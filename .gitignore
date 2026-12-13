@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+.env*
+# design references (screenshots + raw notes) — never committed
+.refs/
+# local PoC scratch
+docs/poc/scratch/
