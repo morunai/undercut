@@ -10,7 +10,7 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from "@/components/ui/command";
-import { laneLabel } from "@/lib/lanes";
+import { isWorkspace, laneLabel } from "@/lib/lanes";
 import { buildProjectTree, flattenTree } from "@/lib/tree";
 import { isMac } from "@/lib/utils";
 import { useApp } from "@/state/context";
@@ -24,6 +24,7 @@ export function CommandPalette() {
   const { projects, threads, lanes } = state.daemon;
   const groups = useMemo(() => buildProjectTree(projects, threads), [projects, threads]);
   const active = store.activeThread();
+  const activeProject = projects.find((p) => p.id === (active?.projectId ?? projects[0]?.id));
 
   const run = (fn: () => void) => {
     store.setPaletteOpen(false);
@@ -91,6 +92,15 @@ export function CommandPalette() {
           >
             <Plus /> New thread
             {active ? ` in ${projects.find((p) => p.id === active.projectId)?.name ?? "project"}` : ""}
+          </CommandItem>
+          <CommandItem
+            value="action:new-worktree-thread"
+            keywords={["new thread in worktree", "branch", "isolated", "agent"]}
+            disabled={projects.length === 0 || isWorkspace(activeProject)}
+            onSelect={() => run(() => void store.createThread(undefined, { worktree: true }))}
+          >
+            <GitBranch /> New thread in a worktree
+            {activeProject ? ` of ${activeProject.name}` : ""}
           </CommandItem>
           <CommandItem
             value="action:add-project"

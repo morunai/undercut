@@ -496,6 +496,26 @@ describe("recovery (D29 lazy placeholders)", () => {
     await waitFor(async () => ((await screen(thread.id)).match(/fake-claude args: --resume s9/g)?.length ?? 0) >= 2);
   });
 
+  test("a session quit before its first message (no transcript) is not resumed: open starts a new one", async () => {
+    svc = makeService({ sessionExists: async (id) => id !== "empty-1" });
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
+    await until(thread.id, "fake-claude args:");
+    svc.sessionStarted({
+      id: "empty-1",
+      threadId: thread.id,
+      transcriptPath: "",
+      cwd: "",
+      startedAt: 1,
+      source: "startup",
+    });
+    const paneId = store.getThread(thread.id)?.tmuxPaneId as string;
+    await tmux.sendKeysToPane(paneId, ["C-d"]);
+    await waitFor(async () => (await tmux.listWindows()).find((w) => w.name === thread.id)?.paneDead);
+    await svc.openThread(thread.id);
+    await waitFor(async () => ((await screen(thread.id)).match(/fake-claude args:/g)?.length ?? 0) >= 2);
+    expect(await screen(thread.id)).not.toContain("--resume empty-1");
+  });
+
   test("orphan windows are reported, never killed", async () => {
     await tmux.ensureSession();
     await tmux.newWindow("stray", repo, {}, ["sleep", "60"]);

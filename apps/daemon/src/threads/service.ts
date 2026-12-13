@@ -559,7 +559,12 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const source = own?.parentSessionId ?? parent?.activeSessionId;
       if (source && source !== pending) return { kind: "fork", sessionId: source, newSessionId: pending };
     }
-    if (thread.activeSessionId) return { kind: "resume", sessionId: thread.activeSessionId };
+    if (thread.activeSessionId) {
+      // Claude Code writes a session's transcript only on its first message: a session quit before that
+      // cannot be resumed ("No conversation found with session ID"), so the thread starts a new one.
+      const resumable = !exists || (await exists(thread.activeSessionId).catch(() => true));
+      if (resumable) return { kind: "resume", sessionId: thread.activeSessionId };
+    }
     return { kind: "new" };
   }
 

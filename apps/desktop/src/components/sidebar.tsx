@@ -113,6 +113,18 @@ export function Sidebar({ inTauri }: { inTauri: boolean }) {
                     <Plus />
                   </Button>
                 </Hint>
+                {!isWorkspace(project) && (
+                  <Hint label="New thread in a worktree (own branch)" side="right">
+                    <Button
+                      size="icon-sm"
+                      aria-label={`New thread in a worktree of ${project.name}`}
+                      className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                      onClick={() => void store.createThread(project.id, { worktree: true })}
+                    >
+                      <GitBranch />
+                    </Button>
+                  </Hint>
+                )}
               </div>
               <Collapsible.Content>
                 <ul className="mt-0.5 space-y-px">

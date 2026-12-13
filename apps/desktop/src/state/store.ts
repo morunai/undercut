@@ -370,14 +370,18 @@ export class AppStore {
     }));
   }
 
-  async createThread(projectId?: string): Promise<void> {
+  /** A new thread runs claude in the project folder; `worktree` gives it its own git worktree and branch. */
+  async createThread(projectId?: string, opts: { worktree?: boolean } = {}): Promise<void> {
     const activeId = this.activeThreadId();
     const activeProject =
       activeId && isLaneId(activeId) ? this.lane(activeId)?.projectId : this.activeThread()?.projectId;
     const pid = projectId ?? activeProject ?? this.state.daemon.projects[0]?.id;
     if (!pid) return;
     await this.command("Couldn't create a thread", async () => {
-      const thread = await this.client.createThread({ projectId: pid });
+      const thread = await this.client.createThread({
+        projectId: pid,
+        ...(opts.worktree ? { worktree: true } : {}),
+      });
       this.openThread(thread.id);
     });
   }
