@@ -7,7 +7,8 @@
  * - lazy placeholder → `dormant`; a window that runs claude again after `dormant`/`exited` → `idle`.
  * - window gone after it was seen (killed by hand) → `exited` (recovery or the next open recreates it).
  * - window / pane ids are refreshed (D27).
- * `done` (user-set, Q8) and unmanaged threads are never touched. Never kills or respawns anything.
+ * `done` (user-set, Q8) and unmanaged threads are never touched. Never kills or respawns anything. Windows ccx
+ * did not create (a user shell in session `ccx`) and lane shells are ignored.
  *
  * Why polling instead of tmux's `pane-died` hook: the hook would need a token-less way into the daemon
  * (0002 D9). One `list-windows` every 2 s is cheap and also catches windows killed by hand. SessionEnd
@@ -15,6 +16,7 @@
  */
 import type { Thread, ThreadStatus } from "@ccx/protocol";
 import type { EventBus, Store, ThreadService, TmuxAdapter, TmuxWindowInfo } from "../interfaces";
+import { isThreadWindow } from "../tmux/adapter";
 import { DORMANT_PROCESS } from "./launch";
 
 export interface PaneMonitorDeps {
@@ -62,7 +64,10 @@ export class PaneMonitor {
       if (threads.length === 0) return;
       // No server at all (e.g. `tmux kill-server`): leave it to recovery / the next open, do not flap.
       if (!(await this.deps.tmux.serverRunning())) return;
-      const windows = new Map((await this.deps.tmux.listWindows()).map((w) => [w.name, w]));
+      // Only ccx thread windows: a user's shell window in session `ccx` is never looked at (ADR 0003 §2.4).
+      const windows = new Map(
+        (await this.deps.tmux.listWindows()).filter(isThreadWindow).map((w) => [w.name, w] as const),
+      );
       for (const t of threads) {
         const current = this.deps.store.getThread(t.id);
         if (current) this.apply(current, windows.get(current.tmuxWindow));

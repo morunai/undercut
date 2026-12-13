@@ -1,4 +1,6 @@
 import {
+  type CreateProjectRequest,
+  type CreateProjectResponse,
   type CreateThreadRequest,
   type CreateThreadResponse,
   DELETE_FORCE_PARAM,
@@ -7,10 +9,12 @@ import {
   type Event,
   type ForkThreadRequest,
   type ForkThreadResponse,
+  type LaneShellResponse,
   type PermissionDecision,
   type PermissionDecisionRequest,
   type PermissionDecisionResponse,
   type PermissionRequest,
+  type Project,
   type PromptRequest,
   type PromptResponse,
   ROUTES,
@@ -86,6 +90,14 @@ export class LiveDaemonClient implements DaemonClient {
     const state = await this.request<StateSnapshot>("state");
     this.lastSeq = Math.max(this.lastSeq, state.seq);
     return state;
+  }
+
+  async createProject(req: CreateProjectRequest): Promise<Project> {
+    return (await this.request<CreateProjectResponse>("createProject", {}, req)).project;
+  }
+
+  openLaneShell(laneId: string): Promise<LaneShellResponse> {
+    return this.request<LaneShellResponse>("laneShell", { id: laneId });
   }
 
   async createThread(req: CreateThreadRequest): Promise<Thread> {

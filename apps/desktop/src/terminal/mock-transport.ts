@@ -1,5 +1,6 @@
-import type { Thread } from "@ccx/protocol";
+import type { Lane, Thread } from "@ccx/protocol";
 import type { MockDaemonClient } from "@/daemon/mock";
+import { baseName, isLaneId, threadCwd } from "@/lib/lanes";
 import type { TerminalSession, TerminalSize, TerminalStatus, TerminalTransport } from "./transport";
 
 const ESC = "\x1b[";
@@ -29,7 +30,7 @@ function screen(t: Thread, model: string, cols: number): string {
         [
           ` ${bold("Do you trust the files in this folder?")}`,
           "",
-          `   ${t.worktreePath}`,
+          `   ${threadCwd(t) ?? ""}`,
           "",
           `   ${dim("Claude Code may read files in this folder.")}`,
           "",
@@ -49,7 +50,7 @@ function screen(t: Thread, model: string, cols: number): string {
         "",
         `   ${dim("/help for help, /status for your current setup")}`,
         "",
-        `   ${dim("cwd:")} ${t.worktreePath}`,
+        `   ${dim("cwd:")} ${threadCwd(t) ?? ""}`,
         `   ${dim("model:")} ${model}  ${dim("·")}  ${dim("tmux:")} ccx:${t.tmuxWindow}`,
       ],
       width,
@@ -67,6 +68,23 @@ function screen(t: Thread, model: string, cols: number): string {
   if (t.status === "exited") lines.push("", red(`claude exited with code ${t.exitCode ?? 0}`), "");
   else lines.push("", PROMPT);
   return lines.join("\r\n");
+}
+
+const SHELL_PROMPT = (lane: Lane) =>
+  `${green(baseName(lane.worktreePath))} ${magenta(`(${lane.branch === "HEAD" ? lane.head.slice(0, 7) : lane.branch})`)} ${dim("%")} `;
+
+/** A lane's shell window (ADR 0003): the user's `$SHELL -l` in the lane worktree, not claude. */
+function laneScreen(lane: Lane): string {
+  return [
+    dim(`Last login: Sat Dec 13 09:41:07 on ttys004`),
+    `${SHELL_PROMPT(lane)}git status --short --branch`,
+    `## ${lane.branch === "HEAD" ? "HEAD (no branch)" : `${lane.branch}...origin/${lane.branch}`}`,
+    ...(lane.dirty ? [` ${red("M")} src/session.ts`, `${red("??")} src/session.test.ts`] : []),
+    "",
+    dim(" ※ mock shell · set VITE_CCX_DAEMON=live for the real lane shell"),
+    "",
+    SHELL_PROMPT(lane),
+  ].join("\r\n");
 }
 
 /**
@@ -95,8 +113,19 @@ export class MockTerminalTransport implements TerminalTransport {
       last = s;
       for (const l of status) l(s);
     };
+    const prompt = () => {
+      const lane = isLaneId(current) ? this.daemon.peek().lanes?.find((l) => l.id === current) : undefined;
+      return lane ? SHELL_PROMPT(lane) : PROMPT;
+    };
     const draw = () => {
       const state = this.daemon.peek();
+      if (isLaneId(current)) {
+        const lane = state.lanes?.find((l) => l.id === current);
+        if (!lane) return;
+        out(`${ESC}2J${ESC}3J${ESC}H${laneScreen(lane)}${line}`);
+        setStatus({ state: "ready", threadId: current });
+        return;
+      }
       const t = state.threads.find((x) => x.id === current);
       if (!t) return;
       const model = state.statuslines.find((s) => s.threadId === current)?.model ?? "Opus";
@@ -126,12 +155,14 @@ export class MockTerminalTransport implements TerminalTransport {
             const text = line.trim();
             line = "";
             out("\r\n");
-            if (text) {
+            if (text && isLaneId(current)) {
+              out(`${dim(`zsh: command not found: ${text.split(" ")[0]} (mock shell)`)}\r\n`);
+            } else if (text) {
               out(
                 `${magenta("●")} ${dim("(mock)")} Got it: “${text}”.\r\n  ${dim("⎿")}  ${dim("A real session would receive this through the PTY bridge.")}\r\n`,
               );
             }
-            out(`\r\n${PROMPT}`);
+            out(`\r\n${prompt()}`);
           } else if (ch === "\x7f" || ch === "\b") {
             if (line.length > 0) {
               line = line.slice(0, -1);
@@ -139,7 +170,7 @@ export class MockTerminalTransport implements TerminalTransport {
             }
           } else if (ch === "\x03") {
             line = "";
-            out(`^C\r\n\r\n${PROMPT}`);
+            out(`^C\r\n\r\n${prompt()}`);
           } else if (ch >= " ") {
             line += ch;
             out(ch);

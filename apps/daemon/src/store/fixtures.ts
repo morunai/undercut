@@ -5,17 +5,19 @@ export const T0 = 1_700_000_000_000;
 
 export function makeProject(over: Partial<Project> = {}): Project {
   const id = over.id ?? "prj_a";
-  return { id, name: id, repoPath: `/repos/${id}`, pinned: false, createdAt: T0, ...over };
+  return { id, name: id, repoPath: `/repos/${id}`, kind: "repo", pinned: false, createdAt: T0, ...over };
 }
 
 export function makeThread(over: Partial<Thread> = {}): Thread {
   const id = over.id ?? "thr_a";
+  const worktreePath = over.worktreePath ?? `/wt/${id}`;
   return {
     id,
     projectId: "prj_a",
     title: `title ${id}`,
     kind: "issue",
-    worktreePath: `/wt/${id}`,
+    cwd: worktreePath,
+    worktreePath,
     branch: `ccx/${id}`,
     tmuxWindow: id,
     status: "idle",

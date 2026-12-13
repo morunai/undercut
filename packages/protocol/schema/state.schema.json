@@ -46,6 +46,13 @@
       "items": {
         "$ref": "permission-request.schema.json"
       }
+    },
+    "lanes": {
+      "type": "array",
+      "description": "Observed git worktrees of workspace projects (ADR 0003). Absent from daemons before ADR 0003.",
+      "items": {
+        "$ref": "lane.schema.json"
+      }
     }
   }
 }

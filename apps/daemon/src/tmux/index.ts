@@ -36,7 +36,15 @@ export {
   type TmuxServer,
   type TmuxWindowInfo,
 } from "../interfaces";
-export { type CcxTmuxWindowInfo, CliTmux, type CreateTmuxOptions, LAZY_OPTION, resolveSocket } from "./adapter";
+export {
+  type CcxTmuxWindowInfo,
+  CliTmux,
+  type CreateTmuxOptions,
+  isThreadWindow,
+  KIND_OPTION,
+  LAZY_OPTION,
+  resolveSocket,
+} from "./adapter";
 export { isScrubbedClaudeVar, scrubbedNames, tmuxClientEnv } from "./env";
 export { PromptInjector, type PromptInjectorDeps, type PromptTarget } from "./inject";
 export { LAZY_PROCESS_NAME, lazyPlaceholderCommand } from "./lazy";

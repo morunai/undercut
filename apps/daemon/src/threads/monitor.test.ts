@@ -97,3 +97,17 @@ test("a missing window counts only after it was seen (rows are written before th
   expect(status("thr_new")).toBe("exited");
   expect(events.filter((e) => e.type === "thread.status")).toHaveLength(1);
 });
+
+test("windows ccx did not create (user shells) and lane shells are never taken for a thread's window", async () => {
+  store.insertThread(makeThread({ id: "thr_a", status: "idle" }));
+  windows = [win("thr_a", { windowId: "@1", paneId: "%1" })];
+  await monitor.check();
+  // The thread's window is killed by hand; a user window (and a lane shell) now carry the same name.
+  windows = [
+    win("thr_a", { managed: false, paneDead: true, paneDeadStatus: 9, windowId: "@9", paneId: "%9" }),
+    win("thr_a", { managed: true, ccxKind: "lane", windowId: "@8", paneId: "%8" }),
+  ];
+  await monitor.check();
+  expect(store.getThread("thr_a")).toMatchObject({ status: "exited", tmuxWindowId: "@1", tmuxPaneId: "%1" });
+  expect(store.getThread("thr_a")?.exitCode).toBeUndefined();
+});

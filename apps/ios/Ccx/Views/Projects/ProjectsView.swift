@@ -53,7 +53,7 @@ private struct ProjectRow: View {
         let working = store.workingCount(projectId: project.id)
 
         HStack(spacing: CCXSpace.s12) {
-            Image(systemName: project.pinned ? "pin.fill" : "folder")
+            Image(systemName: project.pinned ? "pin.fill" : project.isWorkspace ? "square.stack.3d.down.right" : "folder")
                 .font(.system(size: Metrics.glyphLarge, weight: .medium))
                 .foregroundStyle(Color.ccxTextSecondary)
                 .frame(width: Metrics.projectIconColumn)

@@ -5,7 +5,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { Event, Project, StateSnapshot, Thread, ThreadStatus } from "@ccx/protocol";
+import type { Event, Lane, Project, StateSnapshot, Thread, ThreadStatus } from "@ccx/protocol";
 import type { Server, ServerWebSocket } from "bun";
 
 export interface RecordedRequest {
@@ -21,6 +21,8 @@ export interface FakeDaemon {
   /** Env for runCli: CCX_HOME (with a 0600 token file) + CCX_DAEMON_URL. */
   env: Record<string, string>;
   state: StateSnapshot;
+  /** ADR 0003 lanes served by GET /v1/lanes (filter by threadId / projectId) and POST /v1/lanes/:id/shell. */
+  lanes: Lane[];
   requests: RecordedRequest[];
   /** Thread ids whose branch counts as unmerged (DELETE without force → 409 branch_unmerged). */
   unmerged: Set<string>;
@@ -82,6 +84,7 @@ export function startFakeDaemon(home: string): FakeDaemon {
     permissions: [],
   };
   const requests: RecordedRequest[] = [];
+  const lanes: Lane[] = [];
   const unmerged = new Set<string>();
   const sockets = new Set<ServerWebSocket<unknown>>();
   const wsConnects: Array<{ since: string | null }> = [];
@@ -109,6 +112,21 @@ export function startFakeDaemon(home: string): FakeDaemon {
     const route = `${req.method} ${url.pathname}`;
     if (route === "GET /v1/health") return json({ ok: true, version: "0.0.0", pid: process.pid, startedAt: 1 });
     if (route === "GET /v1/state") return json(state);
+    if (route === "GET /v1/lanes") {
+      const threadId = url.searchParams.get("threadId");
+      const projectId = url.searchParams.get("projectId");
+      return json({
+        lanes: lanes.filter(
+          (l) => (threadId === null || l.threadId === threadId) && (projectId === null || l.projectId === projectId),
+        ),
+      });
+    }
+    const shell = /^\/v1\/lanes\/([^/]+)\/shell$/.exec(url.pathname);
+    if (shell && req.method === "POST") {
+      const laneId = decodeURIComponent(shell[1] as string);
+      if (!lanes.some((l) => l.id === laneId)) return apiError(404, "not_found", "unknown lane");
+      return json({ ok: true, laneId, tmuxWindow: laneId, created: true });
+    }
     if (route === "POST /v1/projects") {
       const project = makeProject({ repoPath: body.repoPath, name: body.name ?? basename(body.repoPath) });
       state.projects.push(project);
@@ -183,6 +201,7 @@ export function startFakeDaemon(home: string): FakeDaemon {
     get state() {
       return state;
     },
+    lanes,
     requests,
     unmerged,
     emit,

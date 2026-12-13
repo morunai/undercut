@@ -125,4 +125,74 @@ describe("AppStore", () => {
     await store.start();
     expect(store.getState()).toMatchObject({ loaded: false, connection: { status: "down" } });
   });
+
+  it("opens lane shells as tabs, records conflicts, and closes the tab when the lane goes away", async () => {
+    const { client, store } = await started();
+    const lane = store.getState().daemon.lanes?.find((l) => l.threadId === SEED_IDS.billing);
+    if (!lane) throw new Error("no billing lane");
+    // The seeded warning arrived with the first subscription.
+    expect(store.getState().laneConflicts[lane.id]).toEqual([SEED_IDS.billing, SEED_IDS.loginFlow]);
+
+    const p = store.openLaneShell(lane.id);
+    await vi.advanceTimersByTimeAsync(100);
+    await p;
+    expect(store.getState().ui.openTabs).toContain(lane.id);
+    expect(store.activeThreadId()).toBe(lane.id);
+    expect(store.activeThread()).toBeUndefined();
+
+    // New thread from a lane tab goes to the lane's project.
+    const created = store.createThread();
+    await vi.advanceTimersByTimeAsync(100);
+    await created;
+    const newest = store.getState().daemon.threads.at(-1);
+    expect(newest?.projectId).toBe(SEED_IDS.acme);
+    expect(newest?.worktreePath).toBeUndefined();
+
+    client.removeLane(lane.id);
+    expect(store.getState().ui.openTabs).not.toContain(lane.id);
+    expect(store.getState().laneConflicts[lane.id]).toBeUndefined();
+    expect(store.getState().daemon.lanes?.some((l) => l.id === lane.id)).toBe(false);
+  });
+
+  it("forks the focused thread into a new tab nested under its parent", async () => {
+    const { store } = await started();
+    const p = store.forkActive();
+    await vi.advanceTimersByTimeAsync(100);
+    await p;
+    const fork = store.getState().daemon.threads.at(-1);
+    expect(fork?.parentThreadId).toBe(SEED_IDS.featAuth);
+    expect(store.activeThreadId()).toBe(fork?.id);
+    expect(store.getState().ui.openTabs.at(-1)).toBe(fork?.id);
+  });
+
+  it("adds a project from the path dialog, with inline errors", async () => {
+    const { store } = await started();
+    await store.requestAddProject();
+    expect(store.getState().ui.addProjectOpen).toBe(true);
+    expect(await store.addProject("  ")).toMatch(/absolute path/);
+    expect(await store.addProject("code/x")).toMatch(/absolute path/);
+    const p = store.addProject("/Users/me/code/acme-2/workspace");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await p).toBeNull();
+    expect(store.getState().ui.addProjectOpen).toBe(false);
+    expect(store.getState().daemon.projects.at(-1)).toMatchObject({ name: "workspace", kind: "workspace" });
+  });
+
+  it("adds a project with the native folder picker when there is one, and ignores a cancel", async () => {
+    const client = new MockDaemonClient();
+    const picks: Array<string | null> = [null, "/Users/me/code/picked"];
+    const store = new AppStore(client, { pickFolder: async () => picks.shift() ?? null });
+    const started = store.start();
+    await vi.advanceTimersByTimeAsync(100);
+    await started;
+    const n = store.getState().daemon.projects.length;
+    await store.requestAddProject();
+    expect(store.getState().daemon.projects).toHaveLength(n);
+    const p = store.requestAddProject();
+    await vi.advanceTimersByTimeAsync(100);
+    await p;
+    expect(store.getState().ui.addProjectOpen).toBe(false);
+    expect(store.getState().daemon.projects.at(-1)?.repoPath).toBe("/Users/me/code/picked");
+    expect(store.getState().commandError).toBeNull();
+  });
 });

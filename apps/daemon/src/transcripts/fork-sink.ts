@@ -56,14 +56,20 @@ export function createStoreForkSink(deps: StoreForkSinkDeps): ForkThreadSink {
       if (!parent || store.getSession(info.sessionId)) return undefined;
       const now = clock.now();
       const title = (info.title ?? `${parent.title} (${info.via})`).slice(0, TITLE_MAX);
+      const parentCwd = parent.cwd || parent.worktreePath || "";
       const thread: Thread = {
         id: ids.newId("thread"),
         projectId: parent.projectId,
         title,
         kind: "fork",
         parentThreadId: parent.id,
-        worktreePath: info.cwd ?? parent.worktreePath,
-        branch: info.gitBranch ?? parent.branch,
+        cwd: info.cwd ?? parentCwd,
+        ...(info.cwd !== undefined || parent.worktreePath !== undefined
+          ? { worktreePath: info.cwd ?? parent.worktreePath }
+          : {}),
+        ...(info.gitBranch !== undefined || parent.branch !== undefined
+          ? { branch: info.gitBranch ?? parent.branch }
+          : {}),
         tmuxWindow: "",
         status: "idle",
         sessionIds: [],
@@ -79,7 +85,7 @@ export function createStoreForkSink(deps: StoreForkSinkDeps): ForkThreadSink {
         id: info.sessionId,
         threadId: thread.id,
         transcriptPath: info.transcriptPath,
-        cwd: info.cwd ?? parent.worktreePath,
+        cwd: info.cwd ?? parentCwd,
         startedAt: info.at,
         source: "unknown",
         parentSessionId: info.parentSessionId,

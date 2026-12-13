@@ -4,7 +4,7 @@
  *   config → store → bus / audit / tmux (`-L ccx`) / git → ThreadService, PermissionBroker, transcripts
  *   (tailer, AgentTracker, ForkDetector), HookIngest, PTY bridge → server bound with its gate CLOSED (every
  *   route but /v1/health answers 503) → recovery (D29 lazy placeholders, D21, stale permissions) → gate
- *   opens → transcript tailer + pane monitor start.
+ *   opens → transcript tailer + pane monitor + lane tracker (ADR 0003) start.
  *
  * The server binds before recovery only so that an ephemeral port (tests) is known: lazy placeholders embed
  * CCX_DAEMON_URL. Nothing is served until recovery finished ("reconcile before serving"); hooks that arrive
@@ -25,6 +25,7 @@ import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest
 import { createIdProvider } from "./ids";
 import { ensureLaunchSettings, ensureMcpConfig } from "./install";
 import type { Clock, RecoveryReport } from "./interfaces";
+import { LANE_ID_RE, LaneTracker } from "./lanes";
 import { auditPath, createFileAuditLog, createPermissionBroker, type DaemonPermissionBroker } from "./permissions";
 import { PtyWsHandler, TmuxPtyBridge } from "./pty";
 import { createRecovery } from "./recovery";
@@ -48,6 +49,8 @@ export interface DaemonOptions {
   submitDelayMs?: number;
   /** Pane monitor period (default 2000 ms; 0 = off). */
   paneMonitorMs?: number;
+  /** ADR 0003 lane scan period (default 30 s; 0 = only hook-triggered scans). */
+  laneScanMs?: number;
   /** Tailscale re-detection period for the remote listener (ADR 0002 C3; default 30 s; 0 = off). */
   tailscalePollMs?: number;
   /** D30 trust probe after launches (default 20 × 500 ms; false = off). */
@@ -69,6 +72,7 @@ export interface Daemon {
   readonly permissions: DaemonPermissionBroker;
   readonly hooks: DaemonHookIngest;
   readonly transcripts: Transcripts;
+  readonly lanes: LaneTracker;
   readonly recovery: RecoveryReport;
   /** `http://127.0.0.1:<port>` — what claude windows get as CCX_DAEMON_URL. */
   readonly url: string;
@@ -127,10 +131,24 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const sessionExists = async (sessionId: string) =>
       (await transcripts?.tailer.locate(sessionId).catch(() => undefined)) !== undefined;
 
+    const worktrees = createWorktreeManager();
+    // ADR 0003: lanes of workspace projects (observed git worktrees; never created or removed by ccx).
+    const lanes = new LaneTracker({
+      store,
+      git: worktrees,
+      bus,
+      clock,
+      tmux,
+      ...(opts.laneScanMs !== undefined ? { intervalMs: opts.laneScanMs } : {}),
+      log,
+    });
+    cleanups.push(() => lanes.stop());
+
     const threads = new DaemonThreadService({
       store,
       tmux,
-      worktrees: createWorktreeManager(),
+      worktrees,
+      lanes: () => lanes.list(),
       bus,
       ids,
       clock,
@@ -179,6 +197,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       unmanaged,
       audit,
       tailer: tx.tailer,
+      lanes,
       log,
     });
     cleanups.push(() => hooks.whenIdle());
@@ -187,6 +206,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       new TmuxPtyBridge({
         tmux,
         resolveWindow: (threadId) => {
+          // ADR 0003: a lane id targets the lane's shell window (made by onOpen below).
+          if (LANE_ID_RE.test(threadId)) return threadId;
           const thread = store.getThread(threadId);
           if (!thread) throw new CcxError("not_found", `thread ${threadId} not found`);
           if (thread.unmanaged || !thread.tmuxWindow) {
@@ -196,7 +217,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         },
         // Restart an exited claude / re-run a pending fork before showing the window (D29 release is the
         // view's select-window hook, guarded to fire once).
-        onOpen: (threadId) => threads.openThread(threadId),
+        onOpen: async (threadId) => {
+          if (LANE_ID_RE.test(threadId)) await lanes.openShell(threadId);
+          else await threads.openThread(threadId);
+        },
         log,
       }),
       { log },
@@ -231,6 +255,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       permissions,
       transcripts: tx.tailer,
       pty,
+      lanes,
       ready: () => ready,
       // C15 on any remote listener, including one bound later by the C3 re-detection below.
       ...(env.CCX_TAILSCALE !== "off" ? { peerCheck: (ip: string) => whois.check(ip) } : {}),
@@ -277,6 +302,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     });
     monitor.start();
     cleanups.push(() => monitor.stop());
+    lanes.start();
 
     // C3: Tailscale connected after start-up, changed address, or went away → rebind the remote listener.
     const pollMs = opts.tailscalePollMs ?? 30_000;
@@ -308,6 +334,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       permissions,
       hooks,
       transcripts: tx,
+      lanes,
       recovery,
       url,
       reloadToken() {

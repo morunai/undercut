@@ -36,6 +36,20 @@
                ReferencedContainer = "container:Ccx.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "A438610C0DAEAA2D3FFD3223"
+               BuildableName = "CcxUITests.xctest"
+               BlueprintName = "CcxUITests"
+               ReferencedContainer = "container:Ccx.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -62,6 +76,17 @@
                BlueprintIdentifier = "BF61637BC290F6FD8938B546"
                BuildableName = "CcxTests.xctest"
                BlueprintName = "CcxTests"
+               ReferencedContainer = "container:Ccx.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "A438610C0DAEAA2D3FFD3223"
+               BuildableName = "CcxUITests.xctest"
+               BlueprintName = "CcxUITests"
                ReferencedContainer = "container:Ccx.xcodeproj">
             </BuildableReference>
          </TestableReference>

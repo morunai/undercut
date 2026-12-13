@@ -1,5 +1,6 @@
 import { PTY_PARAMS, type PtyClientMessage, type PtyServerMessage, routePath } from "@ccx/protocol";
 import { WS_PROTOCOL } from "@/daemon/live";
+import { isLaneId } from "@/lib/lanes";
 import type { TerminalSession, TerminalSize, TerminalStatus, TerminalTransport } from "./transport";
 
 export interface WsPtyTransportOptions {
@@ -9,8 +10,9 @@ export interface WsPtyTransportOptions {
 }
 
 /**
- * `WS /v1/threads/:id/pty` (loopback only, ADR 0002 D18): binary frames carry raw terminal bytes both ways,
- * text frames carry `PtyClientMessage` (resize, select) and `PtyServerMessage` (ready, selected, exit, error).
+ * `WS /v1/threads/:id/pty`, or `WS /v1/lanes/:id/pty` when the pane starts on a lane shell (ADR 0003): binary frames
+ * carry raw terminal bytes both ways, text frames carry `PtyClientMessage` (resize, select) and `PtyServerMessage`
+ * (ready, selected, exit, error). `select` takes a thread id or a lane id on either route.
  */
 export class WsPtyTransport implements TerminalTransport {
   private readonly base: string;
@@ -22,7 +24,7 @@ export class WsPtyTransport implements TerminalTransport {
   }
 
   attach(threadId: string, size: TerminalSize): TerminalSession {
-    const url = new URL(routePath("pty", { id: threadId }), this.base);
+    const url = new URL(routePath(isLaneId(threadId) ? "lanePty" : "pty", { id: threadId }), this.base);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set(PTY_PARAMS.cols, String(size.cols));
     url.searchParams.set(PTY_PARAMS.rows, String(size.rows));

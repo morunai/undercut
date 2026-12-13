@@ -10,6 +10,8 @@ import type {
   HookEventName,
   HookIngestRequest,
   HookIngestResponse,
+  LaneShellResponse,
+  ListLanesResponse,
   OkResponse,
   PermissionDecisionRequest,
   PermissionDecisionResponse,
@@ -56,10 +58,16 @@ export const TRANSCRIPT_PAGE_DEFAULT = 200;
 export const TRANSCRIPT_PAGE_MAX = 1000;
 
 /**
- * WS /v1/threads/:id/pty query parameters: initial terminal size. Loopback listener only (ADR 0002 D18).
- * Binary frames carry raw terminal bytes; text frames carry `PtyClientMessage` / `PtyServerMessage` JSON.
+ * WS /v1/threads/:id/pty and WS /v1/lanes/:id/pty query parameters: initial terminal size. Served on the
+ * loopback AND the Tailscale listener (DECISIONS-2026-12-13 "PTY over Tailscale": token + Tailscale whois +
+ * Host/Origin guards; the bearer subprotocol stays loopback-only, so remote clients send the header).
+ * Binary frames carry raw terminal bytes; text frames carry `PtyClientMessage` / `PtyServerMessage` JSON. On a
+ * lane PTY the `threadId` fields of those messages carry the lane id.
  */
 export const PTY_PARAMS = { cols: "cols", rows: "rows" } as const;
+
+/** GET /v1/lanes query parameters (both optional, combined with AND). */
+export const LANE_PARAMS = { threadId: "threadId", projectId: "projectId" } as const;
 
 /**
  * Headers of the raw hook routes (POST /v1/hooks/:event, POST /v1/statusline). Each mirrors a
@@ -175,8 +183,14 @@ export const ROUTES = {
   deleteThread: { method: "DELETE", path: "/v1/threads/:id" },
   /** Query: TRANSCRIPT_PARAMS. */
   transcript: { method: "GET", path: "/v1/threads/:id/transcript" },
-  /** WS PTY bridge to the thread's tmux window through a grouped view session (loopback only). */
+  /** WS PTY bridge to the thread's tmux window through a grouped view session (loopback + Tailscale). */
   pty: { method: "GET", path: "/v1/threads/:id/pty" },
+  /** Observed lanes of workspace projects (ADR 0003). Query: LANE_PARAMS. */
+  lanes: { method: "GET", path: "/v1/lanes" },
+  /** Ensure a shell window (not claude) in the lane's worktree, in tmux session `ccx`. */
+  laneShell: { method: "POST", path: "/v1/lanes/:id/shell" },
+  /** WS PTY bridge to the lane's shell window (created on demand); same frames as `pty`. */
+  lanePty: { method: "GET", path: "/v1/lanes/:id/pty" },
   decidePermission: { method: "POST", path: "/v1/permissions/:id" },
   /** Wrapped hook payload (`HookIngestRequest`). */
   hooks: { method: "POST", path: "/v1/hooks" },
@@ -189,7 +203,7 @@ export const ROUTES = {
 export type RouteName = keyof typeof ROUTES;
 
 /**
- * Request/response body types per route (`undefined` = no body). `events` and `pty` are WebSockets.
+ * Request/response body types per route (`undefined` = no body). `events`, `pty` and `lanePty` are WebSockets.
  * `hookEvent`/`statusline` take raw JSON objects; `hookEvent` answers 204 except for PermissionRequest.
  */
 export interface RouteBodies {
@@ -206,6 +220,9 @@ export interface RouteBodies {
   deleteThread: { request: undefined; response: DeleteThreadResponse };
   transcript: { request: undefined; response: TranscriptPage };
   pty: { request: undefined; response: undefined };
+  lanes: { request: undefined; response: ListLanesResponse };
+  laneShell: { request: undefined; response: LaneShellResponse };
+  lanePty: { request: undefined; response: undefined };
   decidePermission: { request: PermissionDecisionRequest; response: PermissionDecisionResponse };
   hooks: { request: HookIngestRequest; response: HookIngestResponse };
   hookEvent: { request: Record<string, unknown>; response: PermissionHookOutput | undefined };

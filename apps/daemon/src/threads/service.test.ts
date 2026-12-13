@@ -140,8 +140,10 @@ describe("createThread", () => {
     expect(thread).toMatchObject({ projectId: project.id, title: "Fix the cart!", kind: "task", status: "idle" });
     expect(thread.tmuxWindow).toBe(thread.id);
     expect(thread.branch).toMatch(/^ccx\/fix-the-cart-[0-9a-z]{6}$/);
-    expect(thread.worktreePath).toBe(join(repo, "..", ".ccx-worktrees", "app", thread.branch.slice(4)));
-    expect(existsSync(join(thread.worktreePath, "README.md"))).toBe(true);
+    expect(thread.worktreePath as string).toBe(
+      join(repo, "..", ".ccx-worktrees", "app", (thread.branch as string).slice(4)),
+    );
+    expect(existsSync(join(thread.worktreePath as string, "README.md"))).toBe(true);
     expect(store.getThread(thread.id)).toEqual(thread);
     await until(thread.id, "fake-claude args: hello there");
     const out = await screen(thread.id);
@@ -209,7 +211,7 @@ describe("fork, prompt, status, updates", () => {
     const { thread: own } = await svc.forkThread(parent.id, { worktree: true });
     expect(own.title).toBe("parent (fork)");
     expect(own.worktreePath).not.toBe(parent.worktreePath);
-    expect(git(repo, "rev-parse", own.branch)).toBe(git(repo, "rev-parse", parent.branch));
+    expect(git(repo, "rev-parse", own.branch as string)).toBe(git(repo, "rev-parse", parent.branch as string));
     await until(own.id, `fake-claude cwd: ${own.worktreePath}`);
     await expectCode(svc.forkThread("thr_missing", {}), "not_found");
   });
@@ -346,8 +348,8 @@ describe("deleteThread", () => {
     events.length = 0;
     const res = await svc.deleteThread(thread.id, { force: false });
     expect(res).toEqual({ threadId: thread.id, windowKilled: true, worktreeRemoved: true, branchDeleted: true });
-    expect(existsSync(thread.worktreePath)).toBe(false);
-    expect(git(repo, "branch", "--list", thread.branch)).toBe("");
+    expect(existsSync(thread.worktreePath as string)).toBe(false);
+    expect(git(repo, "branch", "--list", thread.branch as string)).toBe("");
     expect(await tmux.hasWindow(thread.id)).toBe(false);
     expect(store.getThread(child.id)?.parentThreadId).toBeUndefined();
     expect(events.map((e) => e.type)).toEqual(["thread.deleted", "thread.updated"]);
@@ -356,30 +358,30 @@ describe("deleteThread", () => {
 
   test("unmerged commits or a dirty worktree need force; nothing changes without it", async () => {
     const { thread } = await svc.createThread({ repoPath: repo });
-    writeFileSync(join(thread.worktreePath, "wip.txt"), "x");
+    writeFileSync(join(thread.worktreePath as string, "wip.txt"), "x");
     await expectCode(svc.deleteThread(thread.id, { force: false }), "branch_unmerged");
-    git(thread.worktreePath, "add", ".");
-    git(thread.worktreePath, "commit", "-q", "-m", "wip");
+    git(thread.worktreePath as string, "add", ".");
+    git(thread.worktreePath as string, "commit", "-q", "-m", "wip");
     await expectCode(svc.deleteThread(thread.id, { force: false }), "branch_unmerged");
     expect(store.getThread(thread.id)).toBeDefined();
     expect(await tmux.hasWindow(thread.id)).toBe(true);
-    expect(existsSync(thread.worktreePath)).toBe(true);
+    expect(existsSync(thread.worktreePath as string)).toBe(true);
 
     const res = await svc.deleteThread(thread.id, { force: true });
     expect(res).toMatchObject({ windowKilled: true, worktreeRemoved: true, branchDeleted: true });
-    expect(git(repo, "branch", "--list", thread.branch)).toBe("");
+    expect(git(repo, "branch", "--list", thread.branch as string)).toBe("");
   });
 
   test("a worktree shared with a fork is kept until its last thread goes", async () => {
     const { thread: parent } = await svc.createThread({ repoPath: repo });
     svc.sessionStarted({ id: "s", threadId: parent.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
     const { thread: fork } = await svc.forkThread(parent.id, {});
-    writeFileSync(join(parent.worktreePath, "wip.txt"), "x"); // dirty, but not ours to judge yet
+    writeFileSync(join(parent.worktreePath as string, "wip.txt"), "x"); // dirty, but not ours to judge yet
     expect(await svc.deleteThread(parent.id, { force: false })).toMatchObject({
       worktreeRemoved: false,
       branchDeleted: false,
     });
-    expect(existsSync(fork.worktreePath)).toBe(true);
+    expect(existsSync(fork.worktreePath as string)).toBe(true);
     await expectCode(svc.deleteThread(fork.id, { force: false }), "branch_unmerged");
     expect(await svc.deleteThread(fork.id, { force: true })).toMatchObject({
       worktreeRemoved: true,
@@ -492,13 +494,13 @@ describe("review hardening", () => {
 
   test("an undeterminable default branch is never read as merged", async () => {
     const { thread } = await svc.createThread({ repoPath: repo });
-    git(thread.worktreePath, "commit", "-q", "--allow-empty", "-m", "work");
+    git(thread.worktreePath as string, "commit", "-q", "--allow-empty", "-m", "work");
     // Main checkout detached, no main/master, no origin: defaultBranch() cannot answer.
     git(repo, "checkout", "-q", "--detach");
     git(repo, "branch", "-m", "main", "trunk");
     await expectCode(svc.deleteThread(thread.id, { force: false }), "branch_unmerged");
-    expect(git(repo, "branch", "--list", thread.branch)).not.toBe("");
-    expect(existsSync(thread.worktreePath)).toBe(true);
+    expect(git(repo, "branch", "--list", thread.branch as string)).not.toBe("");
+    expect(existsSync(thread.worktreePath as string)).toBe(true);
     expect(await tmux.hasWindow(thread.id)).toBe(true);
     expect(await svc.deleteThread(thread.id, { force: true })).toMatchObject({ branchDeleted: true });
   });
@@ -518,6 +520,6 @@ describe("review hardening", () => {
     const deleting2 = svc.deleteThread(p2.id, { force: false });
     const { thread: fork } = await forking2;
     expect(await deleting2).toMatchObject({ worktreeRemoved: false });
-    expect(existsSync(fork.worktreePath)).toBe(true);
+    expect(existsSync(fork.worktreePath as string)).toBe(true);
   });
 });

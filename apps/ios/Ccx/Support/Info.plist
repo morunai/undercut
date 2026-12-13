@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  Keys Xcode cannot generate from INFOPLIST_KEY_* build settings; merged with the generated Info.plist.
+  ATS (apps/ios/README.md "Plain HTTP"): the daemon speaks plain HTTP/WS, reached over loopback (simulator) or
+  Tailscale (WireGuard-encrypted). ATS cannot name an IP range, so:
+  - NSAllowsLocalNetworking lifts ATS for local hosts only: localhost, IP address literals (127.0.0.1 and the
+    Tailscale 100.64.0.0/10 addresses), unqualified names (MagicDNS short names) and .local.
+  - ts.net (MagicDNS full names) is the one domain exception.
+  Everything else keeps full ATS. The app itself refuses plain http:// to any other host
+  (DaemonURLPolicy in Ccx/Data/DaemonConfig.swift), which is the actual 100.64.0.0/10 check.
+  Verified: 127.0.0.1 (simulator e2e). Not yet tried on a device: 100.x addresses and MagicDNS names.
+-->
+<dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>ts.net</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+</dict>
+</plist>

@@ -1,0 +1,191 @@
+# Using ccx
+
+ccx keeps your Claude Code sessions alive in a private tmux server (`tmux -L ccx`). A small daemon watches them; the
+Mac app and the iPhone app are windows onto the **real Claude Code TUI** running there. If a window crashes, the
+sessions keep running.
+
+Short sentences on purpose. Commands are copy-paste ready. `<repo>` means the folder of this checkout.
+
+---
+
+## 1. Requirements
+
+- macOS, [Bun](https://bun.sh) 1.4+, `tmux`, `git`, and `claude` (Claude Code) on your `PATH`.
+- Any backend works: Claude subscription, API key, Bedrock, Vertex, GLM or another Anthropic-compatible endpoint.
+  ccx does not change how `claude` logs in (see "Backend settings" below).
+- iPhone (optional): the Tailscale app, logged in to the **same Tailscale account** as the Mac.
+
+## 2. Install the `ccx` command
+
+```sh
+cd <repo> && bun install
+mkdir -p ~/.local/bin
+printf '#!/bin/sh\nexec bun "%s/apps/daemon/src/cli/main.ts" "$@"\n' "$PWD" > ~/.local/bin/ccx
+chmod +x ~/.local/bin/ccx      # ~/.local/bin must be on your PATH
+ccx version
+```
+
+## 3. Connect Claude Code to ccx: `ccx install`
+
+```sh
+ccx install            # dry run: shows what would change, writes nothing
+ccx install --apply    # writes it (a backup of each edited file is kept next to it)
+```
+
+What `--apply` does:
+
+| Where | What |
+|---|---|
+| `~/.claude/settings.json` | adds the ccx **hooks** (so plain `claude` sessions started outside ccx show up too) and wraps your **statusline** (your own statusline still runs; ccx gets the context/limit meters). |
+| `~/.claude/CLAUDE.md` | adds one line so Claude names the thread itself (`rename_thread`). No more manual naming. |
+| `~/.ccx/mcp.json` | MCP config passed only to the `claude` that ccx starts. |
+
+Threads that ccx starts get their hooks per launch anyway (`--settings ~/.ccx/launch-settings.json`), so status,
+permission cards and fork detection work even without `install`. The hooks do nothing when the daemon is not
+running, so plain `claude` keeps working.
+
+Remove everything again:
+
+```sh
+ccx uninstall          # dry run
+ccx uninstall --apply  # removes exactly what install added
+```
+
+Check the setup at any time: `ccx doctor`.
+
+## 4. Run the daemon
+
+**Foreground** (good for a first try; stop with Ctrl-C, the sessions keep running in tmux):
+
+```sh
+ccx daemon
+```
+
+**Always on, with launchd** (starts at login, restarts if it crashes):
+
+```sh
+bun scripts/install-launchd.ts           # dry run: prints the plist
+bun scripts/install-launchd.ts --apply   # writes ~/Library/LaunchAgents/dev.ccx.daemon.plist (does not load it)
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.ccx.daemon.plist   # start
+launchctl bootout gui/$(id -u)/dev.ccx.daemon                                  # stop
+```
+
+Logs: `~/.ccx/logs/daemon.err.log`. Stopping the daemon never kills tmux or `claude`.
+
+### Backend settings (API key, Bedrock, Vertex, GLM)
+
+ccx passes your backend variables through unchanged (`ANTHROPIC_*`, `AWS_*`, `CLAUDE_CODE_USE_BEDROCK`, ...). But a
+launchd daemon does **not** read `~/.zshrc`. So:
+
+- Best: put them in the `env` block of `~/.claude/settings.json` (Claude Code reads that everywhere), or
+- run `ccx daemon` in the foreground from a shell that has them.
+
+`ccx` never passes `--remote-control`; phone access goes through ccx's own daemon, so it works on every backend.
+
+## 5. The Mac app
+
+Build once (output path below), then drag `ccx.app` to /Applications if you like:
+
+```sh
+cd <repo>/apps/desktop && bun install && bunx @tauri-apps/cli build
+open src-tauri/target/release/bundle/macos/ccx.app
+```
+
+- The app talks to the daemon on `127.0.0.1:47800`. It reads the token itself (`~/.ccx/token`); the page never sees it.
+- It is ad-hoc signed. A copy you built yourself opens normally. A downloaded copy: right-click → Open, once.
+- Daemon not running? The app shows "daemon down" and reconnects by itself when it comes back.
+
+## 6. Add projects and start threads
+
+Two kinds of project. ccx detects the kind; there is no flag.
+
+| You add | Kind | What a new thread gets |
+|---|---|---|
+| a git repo (or any folder inside it) | **repo** | its own git worktree + branch, `claude` runs there |
+| a plain folder whose sub-folders are git repos | **workspace** | `claude` runs at the folder root; ccx makes **no** worktree or branch |
+
+In the app: **Add project** (sidebar, empty screen, or Cmd+K) → pick the folder. Then **+** next to the project for
+a new thread. Or from a terminal:
+
+```sh
+ccx project add ~/code/my-repo
+ccx project add ~/code/acme            # folder with api/ and web/ repos inside → workspace
+ccx thread new my-repo "fix login"     # or use the app
+ccx thread list
+```
+
+- **Fork:** "Fork thread" in the thread header (or `/branch` in the TUI, or `ccx thread fork <thread>`). The fork
+  opens in a new tab.
+- **Lanes** (workspaces only): when a session runs `git worktree add` in a child repo, the worktree shows up under
+  that thread as a lane. Click a lane to open a shell in it. ccx only watches lanes; it never creates or deletes
+  them. If two live threads use the same lane, you get a warning (nothing is blocked). `ccx lanes` lists them.
+- **Delete:** `ccx thread rm <thread>` kills the window. In a repo project it also removes the thread's worktree
+  (refused if there is unmerged or uncommitted work, unless `--force`). In a workspace nothing on disk is touched.
+
+## 7. Attach from Warp (or any terminal)
+
+```sh
+ccx attach "fix login"      # thread id, id prefix, or exact title
+ccx attach lane_0123abcd…   # a lane shell (id from `ccx lanes`)
+```
+
+You get the real Claude Code TUI. Detach with `Ctrl-b d`; claude keeps running. Open as many Warp tabs as you like.
+If Warp crashes, just attach again. Plain `tmux -L ccx attach -t ccx` also works (it shows every window).
+
+## 8. iPhone
+
+### Over Tailscale (real device)
+
+1. Mac and iPhone: Tailscale on, same account. The daemon then also listens on the Mac's Tailscale address (it
+   checks every 30 s, so turning Tailscale on later is fine). Only devices of your own Tailscale login are let in.
+2. Find the address: `tailscale ip -4` (e.g. `100.101.102.103`) or the MagicDNS name (`mymac.tailnet-name.ts.net`).
+3. Get the token on the Mac: `ccx token --show`.
+4. Build the app to your phone: open `apps/ios/Ccx.xcodeproj` in Xcode. For a free Personal Team, first create
+   `apps/ios/Config/Local.xcconfig` with your `DEVELOPMENT_TEAM` and a unique `CCX_BUNDLE_ID_PREFIX`
+   (see `apps/ios/Config/Signing.xcconfig`). Select your iPhone, Run.
+5. In the app: URL `http://100.101.102.103:47800` (or `http://mymac.tailnet-name.ts.net:47800`), paste the token,
+   Connect. It is saved in the iPhone Keychain (this device only).
+
+What you get: thread list with live status, chat view with a composer, permission cards (Allow / Deny), and a
+**Terminal** tab with the real TUI. Workspaces have a lanes menu that opens a shell in a lane.
+
+Plain `http://` is accepted only for loopback, `100.64.0.0/10` and full `*.ts.net` names (not a short name like
+`http://mymac:47800`); Tailscale encrypts the traffic.
+
+### In the Simulator (same Mac)
+
+Build and run the `Ccx` scheme on any iPhone simulator, then connect to `http://127.0.0.1:47800` with the token from
+`ccx token --show`.
+
+Token leaked or phone lost? `ccx token rotate`, then reconnect the apps that you still trust (the Mac app picks the new
+token up by itself).
+
+## 9. What survives what
+
+| What dies | What happens |
+|---|---|
+| Warp / your terminal | Nothing is lost. `ccx attach` again. |
+| The Mac app | Nothing is lost. Reopen it; tabs reattach. |
+| The iPhone app / network | Nothing is lost. It reconnects by itself (backoff up to 15 s). |
+| The daemon | `claude` keeps running in tmux. launchd restarts the daemon; it re-reads tmux and catches up. |
+| The tmux server, or a reboot | Threads come back **dormant**. Opening one (tab, phone, `ccx attach`) resumes its Claude session with `--resume`. Pinned threads restart by themselves, one by one. |
+| A shell you opened yourself inside tmux session `ccx` | ccx never touches it (no recovery, no kill). |
+
+## 10. Known limits
+
+- **No push notifications.** Permission cards appear on the phone only while the app is open. The TUI prompt is
+  always there too; the first answer wins. The permission hook gives up after ~10 minutes.
+- **One token** for every client. No per-device tokens; rotate if in doubt.
+- The Mac app talks only to the local daemon (no remote Mac).
+- **Sessions started outside ccx** (plain `claude` in another terminal) are shown, but get no phone permission cards
+  and no terminal.
+- **Trust dialog**: the first run in a new folder asks "do you trust this folder?". ccx never answers for you; click
+  it in the app or answer in the TUI.
+- **Lanes** are refreshed after `git worktree` commands and every 30 s, so a lane made by hand can take up to 30 s to
+  show.
+- The iPhone over Tailscale (a `100.x` address or a MagicDNS name) has been tested only in the Simulator over
+  `127.0.0.1` so far.
+- **After upgrading ccx**, a `tmux -L ccx` server started by an older daemon keeps its old environment. If a backend
+  variable seems missing in new threads, quit all threads and run `tmux -L ccx kill-server` once; threads come back
+  dormant and resume when opened.
+- If Tailscale was off when the daemon started, the phone can reach it up to 30 s after Tailscale comes up.

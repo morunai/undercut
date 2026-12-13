@@ -1,12 +1,15 @@
 import type {
   Agent,
+  CreateProjectRequest,
   CreateThreadRequest,
   DeleteThreadResponse,
   Event,
   EventType,
   ForkThreadRequest,
+  LaneShellResponse,
   PermissionDecision,
   PermissionRequest,
+  Project,
   PromptRequest,
   PromptResponse,
   Thread,
@@ -16,11 +19,22 @@ import type {
   UpdateThreadRequest,
 } from "@ccx/protocol";
 import type { ConnectionState, DaemonClient, DaemonState, TranscriptQuery, Unsubscribe } from "./client";
-import { SEED_IDS, SPAWN_LABELS, seedState, seedTranscript, sessionIdFor, statusline } from "./mock-seed";
+import {
+  SEED_IDS,
+  SPAWN_LABELS,
+  seedConflicts,
+  seedState,
+  seedTranscript,
+  sessionIdFor,
+  statusline,
+} from "./mock-seed";
 import { applyEvent, emptyState } from "./reduce";
 
 export interface MockDaemonOptions {
-  /** `default`: 2 projects / 8 threads covering every thread status. `empty`: no projects (empty state). */
+  /**
+   * `default`: 2 repo projects covering every thread status, plus the `acme` workspace (ADR 0003) with lanes.
+   * `empty`: no projects (empty state).
+   */
   seed?: "default" | "empty";
   /** Run the timed simulation (status changes, subagents, statusline ticks). */
   simulate?: boolean;
@@ -69,10 +83,14 @@ export class MockDaemonClient implements DaemonClient {
   private spawned = 0;
   private idSeq = 0;
   private seq = 0;
+  private readonly shells = new Set<string>();
+  /** `lane.conflict` warnings announced once, on the first subscription (like the daemon after a scan). */
+  private pendingConflicts: ReturnType<typeof seedConflicts>;
 
   constructor(private readonly opts: MockDaemonOptions = {}) {
     this.now = opts.now ?? Date.now;
     this.state = opts.seed === "empty" ? emptyState() : seedState(this.now());
+    this.pendingConflicts = seedConflicts(this.state.lanes ?? []);
     for (const a of this.state.agents) this.registerTranscript(a);
     if (opts.startDown) {
       this.conn = {
@@ -95,6 +113,12 @@ export class MockDaemonClient implements DaemonClient {
 
   subscribe(onEvent: (event: Event) => void): Unsubscribe {
     this.listeners.add(onEvent);
+    const conflicts = this.pendingConflicts.splice(0);
+    if (conflicts.length > 0) {
+      setTimeout(() => {
+        for (const c of conflicts) this.emit("lane.conflict", c, c.threadIds[0]);
+      }, 0);
+    }
     return () => this.listeners.delete(onEvent);
   }
 
@@ -110,6 +134,39 @@ export class MockDaemonClient implements DaemonClient {
   reconnect(): void {
     clearTimeout(this.outageTimer);
     this.setConnection({ status: "open", attempt: 0 });
+  }
+
+  /**
+   * Registers a folder. The mock cannot look at the disk, so a path whose last segment is `acme` or contains
+   * `workspace` counts as a workspace; anything else is a repo. A known path returns the existing project.
+   */
+  async createProject(req: CreateProjectRequest): Promise<Project> {
+    await this.online();
+    const repoPath = req.repoPath.trim().replace(/\/+$/, "") || "/";
+    if (!repoPath.startsWith("/")) throw new MockDaemonError("bad_request", `repoPath must be absolute: ${repoPath}`);
+    const existing = this.state.projects.find((p) => p.repoPath === repoPath);
+    if (existing) return existing;
+    const base = repoPath.split("/").filter(Boolean).at(-1) ?? "root";
+    const project: Project = {
+      id: `prj_new_${++this.idSeq}`,
+      name: req.name?.trim() || base,
+      repoPath,
+      kind: /^acme$|workspace/i.test(base) ? "workspace" : "repo",
+      createdAt: this.now(),
+      pinned: false,
+    };
+    this.emit("project.created", { project });
+    return project;
+  }
+
+  async openLaneShell(laneId: string): Promise<LaneShellResponse> {
+    await this.online();
+    if (!(this.state.lanes ?? []).some((l) => l.id === laneId)) {
+      throw new MockDaemonError("not_found", `lane ${laneId} not found`);
+    }
+    const created = !this.shells.has(laneId);
+    this.shells.add(laneId);
+    return { ok: true, laneId, tmuxWindow: laneId, created };
   }
 
   async createThread(req: CreateThreadRequest): Promise<Thread> {
@@ -139,7 +196,8 @@ export class MockDaemonClient implements DaemonClient {
       parentThreadId: parent.id,
       forkPointMessageUuid: `msg_${parent.id.slice(4)}_${String(index).padStart(4, "0")}`,
       forkPointMessageIndex: index,
-      ...(req.worktree ? {} : { worktreePath: parent.worktreePath, branch: parent.branch }),
+      // A fork shares the parent's folder unless it asks for its own worktree (workspace forks always share).
+      ...(req.worktree ? {} : sharedPlace(parent)),
     });
     this.emit("thread.created", { thread: t }, t.id);
     const sl = this.state.statuslines.find((s) => s.threadId === parent.id);
@@ -200,7 +258,7 @@ export class MockDaemonClient implements DaemonClient {
       this.emit("thread.updated", { thread: next }, next.id);
     }
     this.emit("thread.deleted", { threadId }, threadId);
-    const shared = this.state.threads.some((t) => t.worktreePath === deleted.worktreePath);
+    const shared = !deleted.worktreePath || this.state.threads.some((t) => t.worktreePath === deleted.worktreePath);
     return { threadId, windowKilled: !deleted.unmanaged, worktreeRemoved: !shared, branchDeleted: false };
   }
 
@@ -267,6 +325,12 @@ export class MockDaemonClient implements DaemonClient {
     this.tickAgents();
     this.tickMainThreadStatus(n);
     if (n % 5 === 2) this.spawnSubagent();
+  }
+
+  /** The session removed a lane's worktree (`git worktree remove`): the daemon's next scan reports `lane.removed`. */
+  removeLane(laneId: string): void {
+    const lane = this.state.lanes?.find((l) => l.id === laneId);
+    if (lane) this.emit("lane.removed", { laneId, projectId: lane.projectId }, lane.threadId);
   }
 
   /** Drop the connection: reconnecting with backoff, then down. `reconnect()` restores it. */
@@ -423,10 +487,19 @@ export class MockDaemonClient implements DaemonClient {
     const id = `thr_new_${seq}`;
     const slug = p.title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
     const session = sessionIdFor(id);
+    const project = this.state.projects.find((x) => x.id === p.projectId);
+    // ADR 0003: workspace threads run at the workspace root with no ccx worktree or branch.
+    const place =
+      project?.kind === "workspace"
+        ? { cwd: project.repoPath }
+        : {
+            worktreePath: `/Users/me/.ccx/worktrees/${slug}`,
+            branch: `ccx/${slug}`,
+            cwd: `/Users/me/.ccx/worktrees/${slug}`,
+          };
     return {
       id,
-      worktreePath: `/Users/me/.ccx/worktrees/${slug}`,
-      branch: `ccx/${slug}`,
+      ...place,
       tmuxWindow: id,
       pinned: false,
       sessionIds: [session],
@@ -459,6 +532,15 @@ export class MockDaemonClient implements DaemonClient {
   private countThreads(projectId: string): number {
     return this.state.threads.filter((t) => t.projectId === projectId).length;
   }
+}
+
+function sharedPlace(parent: Thread): Partial<Thread> {
+  const place: Partial<Thread> = {};
+  if (parent.worktreePath) place.worktreePath = parent.worktreePath;
+  if (parent.branch) place.branch = parent.branch;
+  const cwd = parent.cwd ?? parent.worktreePath;
+  if (cwd) place.cwd = cwd;
+  return place;
 }
 
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

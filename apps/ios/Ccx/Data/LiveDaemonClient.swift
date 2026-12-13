@@ -1,35 +1,29 @@
 import Foundation
 
-/// Where the daemon lives (Tailscale IP / MagicDNS name) and its bearer token (SPEC §0.9, §4.7; ADR 0002 H1
-/// baseline: the one `$CCX_HOME/token`, delivered by QR pairing).
-struct DaemonEndpoint: Sendable, Hashable {
-    var baseURL: URL
-    var token: String
-
-    var eventsURL: URL {
-        var c = URLComponents(url: baseURL.appending(path: "v1/events"), resolvingAgainstBaseURL: false)!
-        c.scheme = baseURL.scheme == "https" ? "wss" : "ws"
-        return c.url!
-    }
-}
-
-enum DaemonClientError: Error, Equatable {
-    case http(status: Int, code: String?)
-    case notImplemented(String)
-}
-
-/// Real client: REST + `WS /v1/events` with `Authorization: Bearer` (also on the upgrade, ADR 0002 D10.1),
-/// decoding the generated protocol types.
-///
-/// STUB — compiled but unused until M5. TODO before M5 sign-off: reconnect with backoff and `?since=<seq>`,
-/// Keychain-backed token (C30), pairing.
+/// Real client: REST + `WS /v1/events` with `Authorization: Bearer` (also on every WS upgrade, ADR 0002 D10.1;
+/// the bearer subprotocol is loopback-only, so remote clients must send the header), decoding the generated
+/// protocol types. Reconnecting is the store's job (`AppStore.run`); this type is stateless apart from the
+/// endpoint.
 final class LiveDaemonClient: DaemonClient {
     let endpoint: DaemonEndpoint
     private let session: URLSession
 
-    init(endpoint: DaemonEndpoint, session: URLSession = .shared) {
+    /// Ping interval on the events socket: a dead socket (Wi-Fi switch, Mac asleep) ends the stream instead of
+    /// hanging, and the store reconnects.
+    static let pingInterval: Duration = .seconds(20)
+
+    init(endpoint: DaemonEndpoint, session: URLSession = LiveDaemonClient.makeSession()) {
         self.endpoint = endpoint
         self.session = session
+    }
+
+    static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.waitsForConnectivity = false
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        return URLSession(configuration: config)
     }
 
     var label: String { endpoint.baseURL.host() ?? endpoint.baseURL.absoluteString }
@@ -39,9 +33,8 @@ final class LiveDaemonClient: DaemonClient {
     }
 
     func events() async -> AsyncStream<DaemonEvent> {
-        var req = URLRequest(url: endpoint.eventsURL)
-        req.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
-        let socket = session.webSocketTask(with: req)
+        let socket = session.webSocketTask(with: authorized(URLRequest(url: endpoint.eventsURL)))
+        socket.maximumMessageSize = 64 * 1024 * 1024 // a snapshot of a big state is one message
         let (stream, continuation) = AsyncStream.makeStream(of: DaemonEvent.self)
 
         let pump = Task {
@@ -61,8 +54,22 @@ final class LiveDaemonClient: DaemonClient {
                 continuation.yield(event)
             }
         }
+        let pinger = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.pingInterval)
+                if Task.isCancelled { return }
+                let alive = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+                    socket.sendPing { error in c.resume(returning: error == nil) }
+                }
+                if !alive {
+                    socket.cancel(with: .goingAway, reason: nil)
+                    return
+                }
+            }
+        }
         continuation.onTermination = { _ in
             pump.cancel()
+            pinger.cancel()
             socket.cancel(with: .goingAway, reason: nil)
         }
         return stream
@@ -95,20 +102,41 @@ final class LiveDaemonClient: DaemonClient {
         _ = try await send(request("v1/threads/\(escape(threadId))/trust", method: "POST"))
     }
 
+    func openLaneShell(laneId: String) async throws {
+        _ = try await send(request("v1/lanes/\(escape(laneId))/shell", method: "POST"))
+    }
+
+    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? {
+        let path = switch target {
+        case .thread(let id): "v1/threads/\(escape(id))/pty"
+        case .lane(let id): "v1/lanes/\(escape(id))/pty"
+        }
+        let url = endpoint.webSocketURL(path: path, query: [
+            URLQueryItem(name: "cols", value: String(Self.clamp(cols))),
+            URLQueryItem(name: "rows", value: String(Self.clamp(rows))),
+        ])
+        return authorized(URLRequest(url: url))
+    }
+
+    /// PTY sizes the daemon accepts (PtyClientMessage: 1…1000).
+    static func clamp(_ n: Int) -> Int { min(1000, max(1, n)) }
+
     // MARK: HTTP
 
     private func escape(_ segment: String) -> String {
         segment.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) ?? segment
     }
 
+    private func authorized(_ req: URLRequest) -> URLRequest {
+        var req = req
+        req.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
+        return req
+    }
+
     private func request(_ path: String, method: String = "GET", query: [URLQueryItem] = [],
                          body: (any Encodable)? = nil) throws -> URLRequest {
-        var c = URLComponents(url: endpoint.baseURL.appending(path: ""), resolvingAgainstBaseURL: false)!
-        c.percentEncodedPath = (c.percentEncodedPath.hasSuffix("/") ? c.percentEncodedPath : c.percentEncodedPath + "/") + path
-        if !query.isEmpty { c.queryItems = query }
-        var req = URLRequest(url: c.url!)
+        var req = authorized(URLRequest(url: endpoint.httpURL(path: path, query: query)))
         req.httpMethod = method
-        req.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -121,8 +149,8 @@ final class LiveDaemonClient: DaemonClient {
         let (data, response) = try await session.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            let code = (try? JSONDecoder().decode(ErrorResponse.self, from: data))?.error.code.rawValue
-            throw DaemonClientError.http(status: status, code: code)
+            let body = (try? JSONDecoder().decode(ErrorResponse.self, from: data))?.error
+            throw DaemonClientError.http(status: status, code: body?.code.rawValue, message: body?.message)
         }
         return data
     }

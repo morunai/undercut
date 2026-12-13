@@ -1,15 +1,44 @@
 /**
- * Environment hygiene for the dedicated tmux server and the claude processes it runs (ADR 0001 D27, D34).
+ * Environment hygiene for the dedicated tmux server and the claude processes it runs (ADR 0001 D27, D34;
+ * DECISIONS-2026-12-13 "Backend env").
  *
- * - `CLAUDECODE` / `CLAUDE_CODE_*`: inherited from a parent Claude Code session (e.g. a daemon started from
- *   a claude shell), they make the child record `derived-from via:"subprocess"`.
+ * Only what the M0 evidence shows is harmful is removed:
+ * - `CLAUDECODE` and the per-process `CLAUDE_CODE_*` markers a running Claude Code sets for its children
+ *   (session id, child-session flag, entrypoint, exec path, IPC socket/token, …). Inherited by a daemon
+ *   started from a claude shell, they make the child record `derived-from via:"subprocess"` against the outer
+ *   session (resume-fork §4.8) or point it at the outer session's IPC. The list is explicit (SESSION_MARKERS).
  * - `ORCA_*`: an active Orca would race ccx for permission decisions (first answer wins).
  * - `TMUX` / `TMUX_PANE`: a tmux client started from inside another tmux must not believe it is nested.
+ *
+ * Everything else is kept, in particular every provider / backend setting: `CLAUDE_CODE_USE_BEDROCK`,
+ * `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`, `CLAUDE_CODE_SKIP_*_AUTH`, `CLAUDE_CODE_OAUTH_TOKEN`,
+ * `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, `CLAUDE_CODE_DISABLE_*`, `ANTHROPIC_*`, `AWS_*`, `CLOUD_ML_REGION`,
+ * `CLAUDE_CONFIG_DIR`, … Users on Bedrock / Vertex / GLM / API-key backends configure claude this way.
  */
 
-/** true for variables a ccx-launched claude must never inherit (D27, D34). */
+/**
+ * Per-process markers a running Claude Code exports to its child processes (observed in a Claude Code
+ * 2.x child env, 2026-12-13). None of them configures a backend; all of them describe the *parent* session.
+ */
+export const SESSION_MARKERS: readonly string[] = [
+  "CLAUDECODE",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_SESSION_ID",
+  "CLAUDE_CODE_CHILD_SESSION",
+  "CLAUDE_CODE_BRIDGE_SESSION_ID",
+  "CLAUDE_CODE_SESSION_ATTENDED",
+  "CLAUDE_CODE_CHILD_NOTES_DIR",
+  "CLAUDE_CODE_EXECPATH",
+  "CLAUDE_CODE_MESSAGING_SOCKET",
+  "CLAUDE_CODE_MESSAGING_TOKEN",
+  "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+];
+
+const MARKER_SET: ReadonlySet<string> = new Set(SESSION_MARKERS);
+
+/** true for variables a ccx-launched claude must never inherit (D27, D34). Backend settings are kept. */
 export function isScrubbedClaudeVar(name: string): boolean {
-  return name === "CLAUDECODE" || name.startsWith("CLAUDE_CODE_") || name.startsWith("ORCA_");
+  return MARKER_SET.has(name) || name.startsWith("ORCA_");
 }
 
 /** Names that `env -u` removes in the launch command: always CLAUDECODE, plus any matching var in `source`. */
@@ -23,7 +52,7 @@ export function scrubbedNames(source: Readonly<Record<string, string | undefined
 
 /**
  * Environment for every tmux client process the daemon spawns. The first one starts the server, which then
- * hands this environment to every window (D27: the server env has CLAUDECODE, CLAUDE_CODE_*, ORCA_* removed).
+ * hands this environment to every window (D27: the server env has the session markers and ORCA_* removed).
  */
 export function tmuxClientEnv(
   source: Readonly<Record<string, string | undefined>> = process.env,

@@ -1,11 +1,12 @@
 import { FolderPlus, Loader2, TerminalSquare, Unplug, X } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { AddProjectDialog } from "@/components/add-project";
 import { BackgroundPanel } from "@/components/background-panel";
 import { CommandPalette } from "@/components/command-palette";
 import { ConnectionBanner } from "@/components/connection-banner";
 import { Sidebar } from "@/components/sidebar";
 import { TabBar } from "@/components/tab-bar";
-import { ThreadPane } from "@/components/thread-pane";
+import { Pane } from "@/components/thread-pane";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn, isMac } from "@/lib/utils";
@@ -65,14 +66,14 @@ export function App() {
                 <span className="text-md text-text-secondary">Loading threads…</span>
               </Centered>
             ) : state.daemon.projects.length === 0 ? (
-              <NoProjects />
+              <NoProjects onAdd={() => void store.requestAddProject()} />
             ) : !panes[0] ? (
               <NoTabs onNew={() => void store.createThread()} />
             ) : (
               panes.map((id, i) =>
                 id ? (
                   <div key={i} className={cn("flex min-w-0 flex-1", i === 1 && "border-l border-border-subtle")}>
-                    <ThreadPane threadId={id} pane={i as 0 | 1} />
+                    <Pane tabId={id} pane={i as 0 | 1} />
                   </div>
                 ) : null,
               )
@@ -82,6 +83,7 @@ export function App() {
         {ui.backgroundOpen && <BackgroundPanel />}
       </div>
       <CommandPalette />
+      <AddProjectDialog />
       {state.commandError && (
         <CommandErrorToast
           key={state.commandError.at}
@@ -120,7 +122,7 @@ function Centered({ children }: { children: React.ReactNode }) {
   return <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">{children}</div>;
 }
 
-function NoProjects() {
+function NoProjects({ onAdd }: { onAdd: () => void }) {
   return (
     <Centered>
       <div className="flex size-10 items-center justify-center rounded-lg border border-border-default bg-surface-panel">
@@ -129,12 +131,16 @@ function NoProjects() {
       <div className="space-y-1">
         <h2 className="ccx-text-heading">No projects yet</h2>
         <p className="max-w-sm text-base text-text-secondary">
-          Add a repository with the daemon CLI. Threads you start there — or in any plain terminal — show up here.
+          Add a git repository, or a folder of repositories (a workspace). Threads you start there, or in any plain
+          terminal, show up here.
         </p>
       </div>
-      <code className="rounded-md border border-border-default bg-surface-sunken px-2.5 py-1.5 font-mono text-sm text-text-secondary select-text">
-        ccx project add ~/code/my-repo
-      </code>
+      <Button variant="primary" size="md" onClick={onAdd}>
+        <FolderPlus /> Add project…
+      </Button>
+      <p className="text-sm text-text-tertiary">
+        or <code className="font-mono select-text">ccx project add ~/code/my-repo</code>
+      </p>
     </Centered>
   );
 }

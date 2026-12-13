@@ -223,6 +223,37 @@ describe("thread fork / rm / prompt", () => {
   });
 });
 
+describe("lanes (ADR 0003)", () => {
+  test("lists all lanes or a thread's; --json; workspace projects are labelled", async () => {
+    const p = makeProject({ name: "acme", repoPath: "/src/acme", kind: "workspace" });
+    const t = makeThread(p.id, { title: "login", cwd: "/src/acme" });
+    daemon.state.projects.push(p);
+    daemon.state.threads.push(t);
+    const lane = {
+      id: "lane_0123456789abcdef",
+      projectId: p.id,
+      threadId: t.id,
+      repo: "/src/acme/api",
+      branch: "feat/login",
+      base: "main",
+      worktreePath: "/src/acme/.worktrees/api-login",
+      head: "a".repeat(40),
+      dirty: true,
+    };
+    daemon.lanes.push(lane, { ...lane, id: "lane_fedcba9876543210", threadId: undefined, worktreePath: "/x" });
+
+    expect(await cli(["lanes"])).toBe(0);
+    expect(out.join("\n")).toContain(`lane_0123456789abcdef  api  feat/login * (from main)  aaaaaaaa  ${t.id}`);
+    expect(out.join("\n")).toContain("unattributed");
+    out = [];
+    expect(await cli(["lanes", "login", "--json"])).toBe(0);
+    expect(JSON.parse(out[0] as string)).toEqual([lane]);
+    expect(daemon.requests.at(-1)).toMatchObject({ path: "/v1/lanes", query: `?threadId=${t.id}` });
+    expect(await cli(["project", "list"])).toBe(0);
+    expect(out.at(-1)).toContain("[workspace]");
+  });
+});
+
 describe("auth and connectivity", () => {
   test("every request carries the bearer token; a wrong token is reported without leaking it", async () => {
     expect(await cli(["project", "list"])).toBe(0); // the fake daemon 401s anything else

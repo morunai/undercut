@@ -1,10 +1,13 @@
 import type {
+  CreateProjectRequest,
   CreateThreadRequest,
   DeleteThreadResponse,
   Event,
   ForkThreadRequest,
+  LaneShellResponse,
   PermissionDecision,
   PermissionRequest,
+  Project,
   PromptRequest,
   PromptResponse,
   StateSnapshot,
@@ -63,6 +66,11 @@ export interface DaemonClient {
   /** Ask the client to retry now instead of waiting for backoff. */
   reconnect(): void;
 
+  /**
+   * `POST /v1/projects`: register a git repository, or a workspace folder whose children are git repositories
+   * (ADR 0003; the daemon decides the kind). Registering a known path returns the existing project.
+   */
+  createProject(req: CreateProjectRequest): Promise<Project>;
   /** `POST /v1/threads` */
   createThread(req: CreateThreadRequest): Promise<Thread>;
   /** `POST /v1/threads/:id/fork` */
@@ -88,4 +96,9 @@ export interface DaemonClient {
   ): Promise<PermissionRequest>;
   /** `GET /v1/threads/:id/transcript`; live updates arrive as `transcript.appended` events. */
   getTranscript(threadId: string, query?: TranscriptQuery): Promise<TranscriptPage>;
+  /**
+   * `POST /v1/lanes/:id/shell`: make sure the lane's shell window (the user's `$SHELL`, not claude) exists. The
+   * terminal then attaches with `WS /v1/lanes/:id/pty` (or `select` with the lane id).
+   */
+  openLaneShell(laneId: string): Promise<LaneShellResponse>;
 }

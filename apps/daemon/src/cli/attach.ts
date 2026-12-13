@@ -13,17 +13,19 @@
 import { randomBytes } from "node:crypto";
 import { TMUX_SESSION } from "../config";
 import { CcxError } from "../errors";
+import { LANE_ID_RE } from "../lanes/scan";
 import { type CliTmuxServer, createTmuxServer } from "../tmux/server";
 import { boolFlag, expectPositionals, parseArgs } from "./args";
 import type { CliContext } from "./context";
 import { CliError, EXIT } from "./errors";
 import { FULL_THREAD_ID, requireThread } from "./resolve";
 
-export const ATTACH_USAGE = `usage: ccx attach <thread> [--no-open]
+export const ATTACH_USAGE = `usage: ccx attach <thread|lane> [--no-open]
 
   Attach this terminal to the thread's claude window (tmux -L ccx) through a private grouped view session.
   Detach with the tmux prefix + d; claude keeps running. A dormant thread starts when attached.
-  --no-open   do not ask the daemon to (re)start claude first (attach to whatever the window shows)
+  A lane id (\`ccx lanes\`) attaches to a shell in that lane's worktree (made on demand; ADR 0003).
+  --no-open   do not ask the daemon to (re)start claude / make the lane shell first
 
 <thread> is a thread id, a unique id prefix, or an exact title.`;
 
@@ -88,6 +90,7 @@ export async function sshAttachCommand(
 }
 
 async function resolveTarget(ctx: CliContext, ref: string): Promise<{ id: string; window: string }> {
+  if (LANE_ID_RE.test(ref)) return { id: ref, window: ref };
   if (FULL_THREAD_ID.test(ref)) {
     // Works without the daemon: the window is named by the thread id.
     try {
@@ -114,7 +117,8 @@ async function attachThread(
   if (opts.open) {
     // Restarts an exited claude / re-runs a pending fork; a dormant window is released by the attach anyway.
     try {
-      await ctx.client().open(threadId);
+      if (LANE_ID_RE.test(threadId)) await ctx.client().laneShell(threadId);
+      else await ctx.client().open(threadId);
     } catch (err) {
       ctx.io.err(`ccx: daemon not reachable (${(err as Error).message}); attaching anyway`);
     }
@@ -132,7 +136,7 @@ async function attachThread(
     view = await tmux.createView(clientId, window);
   } catch (err) {
     if (err instanceof CcxError && err.code === "not_found") {
-      throw new CliError(`thread ${threadId} has no tmux window (is the daemon running? try \`ccx thread open\`)`);
+      throw new CliError(`${threadId} has no tmux window (is the daemon running? try \`ccx thread open\`)`);
     }
     throw err;
   }

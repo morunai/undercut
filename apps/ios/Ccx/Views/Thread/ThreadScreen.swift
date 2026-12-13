@@ -20,6 +20,7 @@ struct ThreadScreen: View {
     @State private var tab: ThreadTab = .chat
     @State private var selection: AgentSelection = .main
     @State private var showBackground = false
+    @State private var laneTerminal: Lane?
 
     var body: some View {
         Group {
@@ -43,7 +44,8 @@ struct ThreadScreen: View {
                 ChatTab(thread: thread, selection: $selection)
             }
             Tab("Terminal", systemImage: "apple.terminal", value: ThreadTab.terminal) {
-                TerminalPlaceholderView(thread: thread)
+                TerminalPane(target: .thread(thread.id),
+                             unavailableReason: thread.isUnmanaged ? "Started outside ccx: there is no tmux window to attach to." : nil)
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
@@ -51,6 +53,11 @@ struct ThreadScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
         .toolbar {
+            if showsLanes(thread) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    LanesMenu(thread: thread) { laneTerminal = $0 }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 BackgroundToolbarButton(threadId: thread.id) { showBackground = true }
             }
@@ -58,6 +65,14 @@ struct ThreadScreen: View {
         .sheet(isPresented: $showBackground) {
             BackgroundSheet(threadId: thread.id)
         }
+        .fullScreenCover(item: $laneTerminal) { lane in
+            LaneTerminalScreen(lane: lane)
+        }
+    }
+
+    /// Workspace projects (ADR 0003), or any project that has lanes.
+    private func showsLanes(_ thread: CcxThread) -> Bool {
+        store.state.project(thread.projectID)?.isWorkspace == true || !store.state.lanes(forThread: thread.id).isEmpty
     }
 
     private func consumeDeepLink() {
@@ -145,6 +160,8 @@ private struct ThreadHeader: View {
             VStack(spacing: CCXSpace.s8) {
                 HStack(spacing: CCXSpace.s12) {
                     StatusIndicator(status: thread.status, size: Metrics.headerStatusIcon)
+                        .accessibilityIdentifier("thread.status")
+                        .accessibilityValue(thread.status.rawValue)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(thread.title)
                             .font(.headline)
@@ -156,12 +173,15 @@ private struct ThreadHeader: View {
                                 .foregroundStyle(Color.ccxTextTertiary)
                                 .lineLimit(1)
                         }
-                        if let statusline {
+                        // Meters only when the backend reported them (API / Bedrock / GLM may report none).
+                        if let statusline, statusline.hasAnyMeter {
                             StatuslineText(statusline: statusline, stale: store.isOffline)
                         } else {
-                            Text(thread.branch)
+                            Text(thread.locationLabel)
                                 .font(CCXFont.monoId)
                                 .foregroundStyle(Color.ccxTextTertiary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
                     }
                     Spacer(minLength: 0)

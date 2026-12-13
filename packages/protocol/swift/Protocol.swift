@@ -9,6 +9,7 @@
 //   let agent = try? JSONDecoder().decode(Agent.self, from: jsonData)
 //   let statusline = try? JSONDecoder().decode(Statusline.self, from: jsonData)
 //   let permissionRequest = try? JSONDecoder().decode(PermissionRequest.self, from: jsonData)
+//   let lane = try? JSONDecoder().decode(Lane.self, from: jsonData)
 //   let stateSnapshot = try? JSONDecoder().decode(StateSnapshot.self, from: jsonData)
 //   let transcriptMessage = try? JSONDecoder().decode(TranscriptMessage.self, from: jsonData)
 //   let event = try? JSONDecoder().decode(Event.self, from: jsonData)
@@ -28,6 +29,8 @@
 //   let forkThreadRequest = try? JSONDecoder().decode(ForkThreadRequest.self, from: jsonData)
 //   let forkThreadResponse = try? JSONDecoder().decode(ForkThreadResponse.self, from: jsonData)
 //   let deleteThreadResponse = try? JSONDecoder().decode(DeleteThreadResponse.self, from: jsonData)
+//   let listLanesResponse = try? JSONDecoder().decode(ListLanesResponse.self, from: jsonData)
+//   let laneShellResponse = try? JSONDecoder().decode(LaneShellResponse.self, from: jsonData)
 //   let permissionDecision = try? JSONDecoder().decode(PermissionDecision.self, from: jsonData)
 //   let permissionDecisionRequest = try? JSONDecoder().decode(PermissionDecisionRequest.self, from: jsonData)
 //   let permissionDecisionResponse = try? JSONDecoder().decode(PermissionDecisionResponse.self, from: jsonData)
@@ -82,6 +85,15 @@ import Foundation
 ///
 /// A permission request left `pending` (allowed, denied, expired or cancelled).
 ///
+/// A lane appeared or changed (head, branch, dirty, attribution). Upsert by `lane.id` (ADR
+/// 0003).
+///
+/// A lane's worktree is no longer listed by git (removed by the session or by hand). ccx
+/// never removes lanes itself.
+///
+/// Warning: two or more live threads touched the same lane worktree (ADR 0003).
+/// Informational; nothing is blocked. Emitted once per lane and set of threads.
+///
 /// Full state; always the first message on a fresh WS /v1/events connection.
 // MARK: - Event
 public struct Event: Codable {
@@ -126,6 +138,11 @@ public struct EventPayload: Codable {
     public let messages: [TranscriptMessage]?
     public let sessionID: String?
     public let permission: PermissionRequest?
+    public let lane: Lane?
+    public let laneID: String?
+    public let projectID: String?
+    /// Live threads that touched the lane, in first-touch order.
+    public let threadIDS: [String]?
     public let state: StateSnapshot?
 
     public enum CodingKeys: String, CodingKey {
@@ -141,10 +158,14 @@ public struct EventPayload: Codable {
         case messages = "messages"
         case sessionID = "sessionId"
         case permission = "permission"
+        case lane = "lane"
+        case laneID = "laneId"
+        case projectID = "projectId"
+        case threadIDS = "threadIds"
         case state = "state"
     }
 
-    public init(project: Project?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, state: StateSnapshot?) {
+    public init(project: Project?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, projectID: String?, threadIDS: [String]?, state: StateSnapshot?) {
         self.project = project
         self.thread = thread
         self.threadID = threadID
@@ -157,6 +178,10 @@ public struct EventPayload: Codable {
         self.messages = messages
         self.sessionID = sessionID
         self.permission = permission
+        self.lane = lane
+        self.laneID = laneID
+        self.projectID = projectID
+        self.threadIDS = threadIDS
         self.state = state
     }
 }
@@ -257,6 +282,60 @@ public enum AgentStatus: String, Codable {
     case running = "running"
     case starting = "starting"
     case stopped = "stopped"
+}
+
+/// A git worktree inside a workspace project, created by the claude session (or its skills),
+/// not by ccx. Observed only: ccx never creates, removes or prunes a lane (ADR 0003).
+// MARK: - Lane
+public struct Lane: Codable {
+    /// Branch of the child repository's main checkout, the lane's likely base. Absent when that
+    /// checkout is detached.
+    public let base: String?
+    /// Checked-out branch; `HEAD` when detached.
+    public let branch: String
+    /// Uncommitted changes or untracked files. Absent when unknown.
+    public let dirty: Bool?
+    /// Commit sha of the lane's HEAD.
+    public let head: String
+    /// `lane_` + 16 hex chars of sha256(worktreePath): stable across daemon restarts. Also the
+    /// tmux window name of the lane's shell window.
+    public let id: String
+    /// Workspace project the lane belongs to.
+    public let projectID: String
+    /// Absolute path of the child repository's main checkout.
+    public let repo: String
+    /// Thread whose session created (or first worked in) the lane; absent = unattributed.
+    public let threadID: String?
+    /// Unix epoch milliseconds of the scan that last changed the lane.
+    public let updatedAt: Int?
+    /// Absolute path of the lane's worktree.
+    public let worktreePath: String
+
+    public enum CodingKeys: String, CodingKey {
+        case base = "base"
+        case branch = "branch"
+        case dirty = "dirty"
+        case head = "head"
+        case id = "id"
+        case projectID = "projectId"
+        case repo = "repo"
+        case threadID = "threadId"
+        case updatedAt = "updatedAt"
+        case worktreePath = "worktreePath"
+    }
+
+    public init(base: String?, branch: String, dirty: Bool?, head: String, id: String, projectID: String, repo: String, threadID: String?, updatedAt: Int?, worktreePath: String) {
+        self.base = base
+        self.branch = branch
+        self.dirty = dirty
+        self.head = head
+        self.id = id
+        self.projectID = projectID
+        self.repo = repo
+        self.threadID = threadID
+        self.updatedAt = updatedAt
+        self.worktreePath = worktreePath
+    }
 }
 
 /// Normalized transcript message (SPEC §4.3, subagents report §5.1), discriminated by
@@ -534,32 +613,49 @@ public enum ThreadStatus: String, Codable {
     case working = "working"
 }
 
-/// A git repository registered with the daemon. Timestamps are Unix epoch milliseconds.
+/// A registered folder: a git repository (`kind: repo`) or a workspace folder whose children
+/// are git repositories (`kind: workspace`, ADR 0003). Timestamps are Unix epoch
+/// milliseconds.
 // MARK: - Project
 public struct Project: Codable {
     public let createdAt: Int
     /// Daemon-assigned id, e.g. prj_01j...
     public let id: String
+    /// Absent = `repo` (daemons before ADR 0003).
+    public let kind: ProjectKind?
     public let name: String
     public let pinned: Bool
-    /// Absolute path of the main checkout.
+    /// Absolute path of the main checkout (`repo`) or of the workspace root (`workspace`).
     public let repoPath: String
 
     public enum CodingKeys: String, CodingKey {
         case createdAt = "createdAt"
         case id = "id"
+        case kind = "kind"
         case name = "name"
         case pinned = "pinned"
         case repoPath = "repoPath"
     }
 
-    public init(createdAt: Int, id: String, name: String, pinned: Bool, repoPath: String) {
+    public init(createdAt: Int, id: String, kind: ProjectKind?, name: String, pinned: Bool, repoPath: String) {
         self.createdAt = createdAt
         self.id = id
+        self.kind = kind
         self.name = name
         self.pinned = pinned
         self.repoPath = repoPath
     }
+}
+
+/// Absent = `repo` (daemons before ADR 0003).
+///
+/// `repo`: a git repository; threads get their own worktree + branch. `workspace`: a non-git
+/// folder containing one or more git repositories; threads run claude at the workspace root
+/// with no ccx worktree, and the worktrees the session creates are observed as lanes (ADR
+/// 0003). Detected when the project is registered.
+public enum ProjectKind: String, Codable {
+    case repo = "repo"
+    case workspace = "workspace"
 }
 
 /// One Claude Code session (one .jsonl transcript) belonging to a thread. A thread spans
@@ -653,6 +749,9 @@ public enum SessionSource: String, Codable {
 // MARK: - StateSnapshot
 public struct StateSnapshot: Codable {
     public let agents: [Agent]
+    /// Observed git worktrees of workspace projects (ADR 0003). Absent from daemons before ADR
+    /// 0003.
+    public let lanes: [Lane]?
     /// Pending permission requests only.
     public let permissions: [PermissionRequest]
     public let projects: [Project]
@@ -664,6 +763,7 @@ public struct StateSnapshot: Codable {
 
     public enum CodingKeys: String, CodingKey {
         case agents = "agents"
+        case lanes = "lanes"
         case permissions = "permissions"
         case projects = "projects"
         case seq = "seq"
@@ -672,8 +772,9 @@ public struct StateSnapshot: Codable {
         case threads = "threads"
     }
 
-    public init(agents: [Agent], permissions: [PermissionRequest], projects: [Project], seq: Int, sessions: [Session], statuslines: [Statusline], threads: [Thread]) {
+    public init(agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], seq: Int, sessions: [Session], statuslines: [Statusline], threads: [Thread]) {
         self.agents = agents
+        self.lanes = lanes
         self.permissions = permissions
         self.projects = projects
         self.seq = seq
@@ -736,8 +837,13 @@ public struct Thread: Codable {
     /// The folder-trust dialog is on screen (ADR 0001 D30). Never auto-accepted; the human
     /// answers with POST /v1/threads/:id/trust (Q12). Absent = false.
     public let awaitingTrust: Bool?
-    public let branch: String
+    /// Branch of worktreePath. Absent for workspace threads (ADR 0003).
+    public let branch: String?
     public let createdAt: Int
+    /// Absolute directory the claude process runs in: the thread's worktree (`repo` projects) or
+    /// the workspace root (`workspace` projects, ADR 0003). Always set by daemons since ADR
+    /// 0003; absent from older daemons (fall back to worktreePath).
+    public let cwd: String?
     /// Exit status of the claude process (tmux `pane-died` / `#{pane_dead_status}`) while status
     /// is `exited` (ADR 0001 D28).
     public let exitCode: Int?
@@ -785,15 +891,16 @@ public struct Thread: Codable {
     /// the app: no tmux window, no prompts, no phone permission cards in v1 (Q6). Absent = false.
     public let unmanaged: Bool?
     public let updatedAt: Int
-    /// Absolute path the claude process runs in. Forks without their own worktree share the
-    /// parent's.
-    public let worktreePath: String
+    /// Git worktree ccx created (or shares with the parent fork) for this thread. Absent for
+    /// workspace threads (no ccx worktree, ADR 0003); unmanaged threads record the session cwd.
+    public let worktreePath: String?
 
     public enum CodingKeys: String, CodingKey {
         case activeSessionID = "activeSessionId"
         case awaitingTrust = "awaitingTrust"
         case branch = "branch"
         case createdAt = "createdAt"
+        case cwd = "cwd"
         case exitCode = "exitCode"
         case forkPointMessageIndex = "forkPointMessageIndex"
         case forkPointMessageUUID = "forkPointMessageUuid"
@@ -817,11 +924,12 @@ public struct Thread: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String, createdAt: Int, exitCode: Int?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, worktreePath: String) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, createdAt: Int, cwd: String?, exitCode: Int?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
         self.createdAt = createdAt
+        self.cwd = cwd
         self.exitCode = exitCode
         self.forkPointMessageIndex = forkPointMessageIndex
         self.forkPointMessageUUID = forkPointMessageUUID
@@ -856,6 +964,9 @@ public enum EventType: String, Codable {
     case agentEnded = "agent.ended"
     case agentStarted = "agent.started"
     case agentUpdated = "agent.updated"
+    case laneConflict = "lane.conflict"
+    case laneRemoved = "lane.removed"
+    case laneUpdated = "lane.updated"
     case permissionRequested = "permission.requested"
     case permissionResolved = "permission.resolved"
     case permissionUpdated = "permission.updated"
@@ -958,13 +1069,15 @@ public struct HealthResponse: Codable {
     }
 }
 
-/// POST /v1/projects. Registers a git repository; answers 200 with the existing project if
-/// repoPath is already registered, else 201.
+/// POST /v1/projects. Registers a git repository or a workspace folder (a non-git folder
+/// containing git repositories, ADR 0003; detected automatically); answers 200 with the
+/// existing project if the path is already registered, else 201.
 // MARK: - CreateProjectRequest
 public struct CreateProjectRequest: Codable {
     /// Display name (default: repo dir name).
     public let name: String?
-    /// Absolute path of a git repository.
+    /// Absolute path of a git repository (a subdirectory registers its repository) or of a
+    /// workspace folder.
     public let repoPath: String
 
     public enum CodingKeys: String, CodingKey {
@@ -1006,11 +1119,13 @@ public struct CreateThreadRequest: Codable {
     public let projectName: String?
     /// Initial prompt sent once claude is ready.
     public let prompt: String?
-    /// Absolute path of a git repository.
+    /// Absolute path of a git repository or workspace folder.
     public let repoPath: String?
     /// Display title; control characters and newlines are replaced by spaces.
     public let title: String?
-    /// Create a git worktree (default true). false = run in repoPath.
+    /// Create a git worktree (default true in `repo` projects). false = run in repoPath.
+    /// Workspace projects never get a ccx worktree: true is refused, branch/baseRef too (ADR
+    /// 0003).
     public let worktree: Bool?
 
     public enum CodingKeys: String, CodingKey {
@@ -1137,7 +1252,8 @@ public struct ForkThreadRequest: Codable {
     public let prompt: String?
     /// Display title; control characters and newlines are replaced by spaces.
     public let title: String?
-    /// Give the fork its own worktree (default false = share the parent's).
+    /// Give the fork its own worktree (default false = share the parent's). Refused in workspace
+    /// projects (forks share the workspace root, ADR 0003).
     public let worktree: Bool?
 
     public enum CodingKeys: String, CodingKey {
@@ -1169,7 +1285,8 @@ public struct ForkThreadResponse: Codable {
 }
 
 /// DELETE /v1/threads/:id[?force=true]. Without force, an unmerged branch yields 409
-/// `branch_unmerged` and nothing is deleted.
+/// `branch_unmerged` and nothing is deleted. Workspace threads only lose their window: lanes
+/// are never touched (ADR 0003).
 // MARK: - DeleteThreadResponse
 public struct DeleteThreadResponse: Codable {
     public let branchDeleted: Bool
@@ -1190,6 +1307,48 @@ public struct DeleteThreadResponse: Codable {
         self.threadID = threadID
         self.windowKilled = windowKilled
         self.worktreeRemoved = worktreeRemoved
+    }
+}
+
+/// GET /v1/lanes[?threadId=&projectId=]. Lanes of workspace projects (ADR 0003), oldest
+/// first.
+// MARK: - ListLanesResponse
+public struct ListLanesResponse: Codable {
+    public let lanes: [Lane]
+
+    public enum CodingKeys: String, CodingKey {
+        case lanes = "lanes"
+    }
+
+    public init(lanes: [Lane]) {
+        self.lanes = lanes
+    }
+}
+
+/// POST /v1/lanes/:id/shell. Ensures a shell window (the user's $SHELL, not claude) in the
+/// lane's worktree inside tmux session `ccx`; attach to it with WS /v1/lanes/:id/pty or `ccx
+/// attach <laneId>`.
+// MARK: - LaneShellResponse
+public struct LaneShellResponse: Codable {
+    /// false when the shell window already existed (a dead shell is restarted).
+    public let created: Bool
+    public let laneID: String
+    public let ok: Bool
+    /// Window name (= lane id).
+    public let tmuxWindow: String
+
+    public enum CodingKeys: String, CodingKey {
+        case created = "created"
+        case laneID = "laneId"
+        case ok = "ok"
+        case tmuxWindow = "tmuxWindow"
+    }
+
+    public init(created: Bool, laneID: String, ok: Bool, tmuxWindow: String) {
+        self.created = created
+        self.laneID = laneID
+        self.ok = ok
+        self.tmuxWindow = tmuxWindow
     }
 }
 

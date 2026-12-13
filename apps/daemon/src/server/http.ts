@@ -5,6 +5,10 @@ import {
   type HealthResponse,
   HOOK_HEADERS,
   type HookIngestRequest,
+  LANE_PARAMS,
+  type Lane,
+  type LaneShellResponse,
+  type ListLanesResponse,
   type OkResponse,
   type PromptResponse,
   ROUTES,
@@ -15,6 +19,7 @@ import type { PeerVerdict } from "../config/whois";
 import { CcxError, notImplemented, toCcxError } from "../errors";
 import { createHookRoutes, HOOK_MAX_BODY_BYTES } from "../hooks/routes";
 import type { Clock, HookIngest, PermissionBroker, SpawnOrigin, ThreadService, TranscriptTailer } from "../interfaces";
+import { LANE_ID_RE } from "../lanes/scan";
 import { type PtyWsData, ptyUpgradeData } from "../pty/ws";
 import { handleTranscriptRequest } from "../transcripts/route";
 import { isAuthorized } from "./auth";
@@ -31,8 +36,9 @@ export const STATUSLINE_PATH = ROUTES.statusline.path;
 
 /**
  * ADR 0002 D1: the listener class decides which endpoints exist on it. `local` = 127.0.0.1 (hooks,
- * statusline, MCP, CLI, desktop, PTY); `remote` = the Tailscale listener (iOS). Local-only endpoints
- * answer 404 on `remote`, and the WS bearer subprotocol is honoured on `local` only (0002 D10).
+ * statusline, MCP, CLI, desktop, PTY); `remote` = the Tailscale listener (iOS, incl. the thread and lane PTYs
+ * since DECISIONS-2026-12-13 "PTY over Tailscale"). Local-only endpoints (hook ingest, statusline) answer 404 on
+ * `remote`, and the WS bearer subprotocol is honoured on `local` only (0002 D10).
  */
 export type ListenerClass = "local" | "remote";
 
@@ -48,8 +54,13 @@ export interface HttpDeps {
   permissions?: PermissionBroker;
   /** Absent → GET /v1/threads/:id/transcript answers 501. */
   transcripts?: Pick<TranscriptTailer, "page">;
-  /** WS /v1/threads/:id/pty is served only when true (a PtyWsHandler is mounted, local listener). */
+  /**
+   * WS /v1/threads/:id/pty and WS /v1/lanes/:id/pty are served only when true (a PtyWsHandler is mounted), on
+   * both listeners (DECISIONS-2026-12-13 "PTY over Tailscale": token + whois + Host/Origin guards still apply).
+   */
   pty?: boolean;
+  /** ADR 0003 lanes. Absent → GET /v1/lanes answers an empty list and the lane routes 501. */
+  lanes?: LaneRoutes;
   /**
    * Startup gate ("reconcile before serving"): until it returns true every route except /v1/health answers
    * 503 `unavailable`. Hook scripts treat that as "no daemon" (fail safe: the TUI keeps its own prompt).
@@ -67,6 +78,12 @@ export interface HttpDeps {
   authFailures?: AuthFailureLimiter;
   /** Never receives the token or request headers. */
   log?: (message: string, err?: unknown) => void;
+}
+
+/** What the lane routes need (LaneTracker). */
+export interface LaneRoutes {
+  list(filter: { threadId?: string; projectId?: string }): Lane[];
+  openShell(laneId: string): Promise<{ lane: Lane; created: boolean }>;
 }
 
 /** Per-connection data of either websocket (events stream or PTY). */
@@ -121,6 +138,11 @@ function spawnOrigin(req: Request): SpawnOrigin {
   if (caller === null) return {};
   if (!PARAM_RE.test(caller)) throw new CcxError("bad_request", "invalid thread id header");
   return { spawnedBy: caller };
+}
+
+function checkLaneId(id: string): string {
+  if (!LANE_ID_RE.test(id)) throw new CcxError("bad_request", `invalid lane id "${id}"`);
+  return id;
 }
 
 const NOT_FOUND = (path: string) => errorResponse(new CcxError("not_found", `no route ${path}`));
@@ -221,22 +243,48 @@ export function createFetchHandler(deps: HttpDeps) {
       const input = await body(req, "PermissionDecisionRequest");
       if (!deps.permissions) throw notImplemented("permission decisions");
       return json({ permission: deps.permissions.decide(id as string, input, listener) });
+    })
+    .add("GET", ROUTES.lanes.path, ({ url }) => {
+      const filter: { threadId?: string; projectId?: string } = {};
+      for (const key of [LANE_PARAMS.threadId, LANE_PARAMS.projectId] as const) {
+        const value = url.searchParams.get(key);
+        if (value === null) continue;
+        if (!PARAM_RE.test(value)) throw new CcxError("bad_request", `invalid ${key}`);
+        filter[key] = value;
+      }
+      const res: ListLanesResponse = { lanes: deps.lanes?.list(filter) ?? [] };
+      return json(res);
+    })
+    .add("POST", ROUTES.laneShell.path, async (_ctx, { id }) => {
+      if (!deps.lanes) throw notImplemented("lanes");
+      const laneId = checkLaneId(id as string);
+      const { created } = await deps.lanes.openShell(laneId);
+      const res: LaneShellResponse = { ok: true, laneId, tmuxWindow: laneId, created };
+      return json(res);
+    })
+    // DECISIONS-2026-12-13 "PTY over Tailscale": both PTYs on both listeners (guards + token + whois above).
+    .add("GET", ROUTES.pty.path, (ctx, { id }) => upgradePty(ctx, id as string))
+    .add("GET", ROUTES.lanePty.path, (ctx, { id }) => {
+      if (!deps.lanes) throw notImplemented("lanes");
+      return upgradePty(ctx, checkLaneId(id as string));
     });
 
-  // ADR 0002 D1/D14/D18: hook ingest, statusline and the PTY bridge exist on the loopback listener only.
+  function upgradePty({ req, url, server }: Ctx, target: string): undefined {
+    if (!deps.pty) throw notImplemented("terminal bridge");
+    if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+      throw new CcxError("bad_request", "websocket upgrade required");
+    }
+    const data = ptyUpgradeData(target, url);
+    // The subprotocol is a credential carrier only on loopback (0002 D10); remote clients send the header.
+    const protocol = local ? selectSubprotocol(req.headers.get("sec-websocket-protocol")) : undefined;
+    const ok = server.upgrade(req, { data, headers: protocol ? { "sec-websocket-protocol": protocol } : {} });
+    if (!ok) throw new CcxError("bad_request", "websocket upgrade failed");
+    return undefined;
+  }
+
+  // ADR 0002 D1/D14: hook ingest and the statusline relay exist on the loopback listener only.
   if (local) {
     router
-      .add("GET", ROUTES.pty.path, ({ req, url, server }, { id }) => {
-        if (!deps.pty) throw notImplemented("terminal bridge");
-        if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-          throw new CcxError("bad_request", "websocket upgrade required");
-        }
-        const data = ptyUpgradeData(id as string, url);
-        const protocol = selectSubprotocol(req.headers.get("sec-websocket-protocol"));
-        const ok = server.upgrade(req, { data, headers: protocol ? { "sec-websocket-protocol": protocol } : {} });
-        if (!ok) throw new CcxError("bad_request", "websocket upgrade failed");
-        return undefined;
-      })
       .add("POST", ROUTES.hooks.path, async ({ req, server }) => {
         const input = await validateBody(
           "HookIngestRequest",

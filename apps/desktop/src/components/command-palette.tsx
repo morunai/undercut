@@ -1,4 +1,4 @@
-import { Columns2, GitFork, PanelRight, Plus, RefreshCw } from "lucide-react";
+import { Columns2, FolderPlus, GitBranch, GitFork, PanelRight, Plus, RefreshCw } from "lucide-react";
 import { useMemo } from "react";
 import {
   CommandDialog,
@@ -10,6 +10,7 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from "@/components/ui/command";
+import { laneLabel } from "@/lib/lanes";
 import { buildProjectTree, flattenTree } from "@/lib/tree";
 import { isMac } from "@/lib/utils";
 import { useApp } from "@/state/context";
@@ -17,12 +18,12 @@ import { StatusDot, THREAD_STATUS_LABEL } from "./status";
 
 const mod = isMac ? "⌘" : "Ctrl+";
 
-/** Cmd+K (SPEC §5): jump to any thread across projects, plus a few actions. */
+/** Cmd+K (SPEC §5): jump to any thread across projects, open a lane shell, plus a few actions. */
 export function CommandPalette() {
   const [state, store] = useApp();
-  const { projects, threads } = state.daemon;
+  const { projects, threads, lanes } = state.daemon;
   const groups = useMemo(() => buildProjectTree(projects, threads), [projects, threads]);
-  const active = threads.find((t) => t.id === store.activeThreadId());
+  const active = store.activeThread();
 
   const run = (fn: () => void) => {
     store.setPaletteOpen(false);
@@ -43,7 +44,7 @@ export function CommandPalette() {
                 <CommandItem
                   key={thread.id}
                   value={thread.id}
-                  keywords={[thread.title, project.name, thread.branch, THREAD_STATUS_LABEL[thread.status]]}
+                  keywords={[thread.title, project.name, thread.branch ?? "", THREAD_STATUS_LABEL[thread.status]]}
                   onSelect={() => run(() => store.openThread(thread.id))}
                 >
                   <StatusDot status={thread.status} />
@@ -60,6 +61,26 @@ export function CommandPalette() {
             </CommandGroup>
           );
         })}
+        {lanes && lanes.length > 0 && (
+          <CommandGroup heading="Lanes">
+            {lanes.map((lane) => {
+              const owner = threads.find((t) => t.id === lane.threadId);
+              return (
+                <CommandItem
+                  key={lane.id}
+                  value={lane.id}
+                  keywords={["shell", "lane", laneLabel(lane), lane.branch, owner?.title ?? "unattributed"]}
+                  onSelect={() => run(() => void store.openLaneShell(lane.id))}
+                >
+                  <GitBranch /> <span className="truncate">Shell in {laneLabel(lane)}</span>
+                  <span className="truncate text-2xs text-text-tertiary in-data-[selected=true]:text-text-secondary">
+                    {owner?.title ?? "unattributed"}
+                  </span>
+                </CommandItem>
+              );
+            })}
+          </CommandGroup>
+        )}
         <CommandSeparator />
         <CommandGroup heading="Actions">
           <CommandItem
@@ -70,6 +91,13 @@ export function CommandPalette() {
           >
             <Plus /> New thread
             {active ? ` in ${projects.find((p) => p.id === active.projectId)?.name ?? "project"}` : ""}
+          </CommandItem>
+          <CommandItem
+            value="action:add-project"
+            keywords={["add project", "register folder", "repository", "workspace"]}
+            onSelect={() => run(() => void store.requestAddProject())}
+          >
+            <FolderPlus /> Add project…
           </CommandItem>
           <CommandItem
             value="action:fork"

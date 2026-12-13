@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lane",
+  "description": "A git worktree inside a workspace project, created by the claude session (or its skills), not by ccx. Observed only: ccx never creates, removes or prunes a lane (ADR 0003).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "projectId", "repo", "branch", "worktreePath", "head"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "`lane_` + 16 hex chars of sha256(worktreePath): stable across daemon restarts. Also the tmux window name of the lane's shell window."
+    },
+    "projectId": {
+      "type": "string",
+      "description": "Workspace project the lane belongs to."
+    },
+    "threadId": {
+      "type": "string",
+      "description": "Thread whose session created (or first worked in) the lane; absent = unattributed."
+    },
+    "repo": {
+      "type": "string",
+      "description": "Absolute path of the child repository's main checkout."
+    },
+    "branch": {
+      "type": "string",
+      "description": "Checked-out branch; `HEAD` when detached."
+    },
+    "base": {
+      "type": "string",
+      "description": "Branch of the child repository's main checkout, the lane's likely base. Absent when that checkout is detached."
+    },
+    "worktreePath": {
+      "type": "string",
+      "description": "Absolute path of the lane's worktree."
+    },
+    "head": {
+      "type": "string",
+      "description": "Commit sha of the lane's HEAD."
+    },
+    "dirty": {
+      "type": "boolean",
+      "description": "Uncommitted changes or untracked files. Absent when unknown."
+    },
+    "updatedAt": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds of the scan that last changed the lane."
+    }
+  }
+}

@@ -16,7 +16,8 @@ protocol DaemonClient: Sendable {
     /// `GET /v1/threads/:id/transcript[?agentId]`: main session (`agentId == nil`) or a subagent (Claude agent id).
     func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage]
 
-    /// `POST /v1/threads/:id/prompt` — gated bracketed paste into the TUI (ADR 0001 D25).
+    /// `POST /v1/threads/:id/prompt` — gated bracketed paste into the TUI (ADR 0001 D25). A refusal (busy, dialog
+    /// on screen, permission pending) is a `DaemonClientError.http(status: 409, …)` carrying the daemon's reason.
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse
 
     /// `POST /v1/permissions/:id`, bound to id + threadId + inputDigest (ADR 0002 D15).
@@ -27,6 +28,48 @@ protocol DaemonClient: Sendable {
 
     /// `POST /v1/threads/:id/trust`: the human answers the folder-trust dialog (Q12, never automatic).
     func trustThread(threadId: String) async throws
+
+    /// `POST /v1/lanes/:id/shell`: make sure the lane's shell window exists (ADR 0003).
+    func openLaneShell(laneId: String) async throws
+
+    /// Upgrade request for `WS /v1/threads/:id/pty` or `WS /v1/lanes/:id/pty` (bearer header set), or nil when this
+    /// client has no terminal (the mock).
+    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest?
+}
+
+enum PtyTarget: Hashable, Sendable {
+    case thread(String)
+    case lane(String)
+
+    var id: String {
+        switch self {
+        case .thread(let id), .lane(let id): id
+        }
+    }
+}
+
+enum DaemonClientError: Error, Equatable, LocalizedError {
+    /// Non-2xx answer. `message` is the daemon's `ErrorResponse.error.message` when it sent one.
+    case http(status: Int, code: String?, message: String? = nil)
+
+    var errorDescription: String? {
+        switch self {
+        case .http(let status, let code, let message):
+            if let message, !message.isEmpty { return message }
+            switch status {
+            case 401: return "The daemon rejected the token."
+            case 404: return "Not found on the daemon."
+            case 429: return "Too many failed attempts; wait a few minutes."
+            default: return "The daemon answered \(status)\(code.map { " (\($0))" } ?? "")."
+            }
+        }
+    }
+
+    var status: Int {
+        switch self {
+        case .http(let status, _, _): status
+        }
+    }
 }
 
 /// Typed view of the generated `Event` (whose payload is a merged struct of optional fields).
@@ -42,6 +85,10 @@ enum DaemonEvent: Sendable {
     case transcriptAppended(threadId: String, agentId: String?, messages: [TranscriptMessage])
     /// requested / updated / resolved: the reducer keeps pending requests only.
     case permission(PermissionRequest)
+    case laneUpserted(Lane)
+    case laneRemoved(laneId: String)
+    /// Two or more live threads touched the same lane worktree (ADR 0003). Informational.
+    case laneConflict(Lane, threadIds: [String])
 }
 
 extension DaemonEvent {
@@ -78,6 +125,15 @@ extension DaemonEvent {
         case .permissionRequested, .permissionUpdated, .permissionResolved:
             guard let request = p.permission else { return nil }
             self = .permission(request)
+        case .laneUpdated:
+            guard let lane = p.lane else { return nil }
+            self = .laneUpserted(lane)
+        case .laneRemoved:
+            guard let id = p.laneID else { return nil }
+            self = .laneRemoved(laneId: id)
+        case .laneConflict:
+            guard let lane = p.lane, let ids = p.threadIDS else { return nil }
+            self = .laneConflict(lane, threadIds: ids)
         }
     }
 }
@@ -97,6 +153,10 @@ struct DaemonState: Sendable {
     var statuslines: [String: Statusline] = [:]
     /// Pending requests only (like `StateSnapshot.permissions`).
     var permissions: [PermissionRequest] = []
+    /// Observed worktrees of workspace projects (ADR 0003).
+    var lanes: [Lane] = []
+    /// Lane id → live threads that touched it (`lane.conflict`); cleared when the lane goes away.
+    var laneConflicts: [String: [String]] = [:]
     var transcripts: [TranscriptKey: [TranscriptMessage]] = [:]
     var seq = 0
 
@@ -113,12 +173,16 @@ struct DaemonState: Sendable {
         agents = s.agents
         statuslines = Dictionary(s.statuslines.map { ($0.threadID, $0) }, uniquingKeysWith: { _, b in b })
         permissions = s.permissions.filter { $0.status == .pending }
+        lanes = s.lanes ?? []
+        let laneIds = Set(lanes.map(\.id))
+        laneConflicts = laneConflicts.filter { laneIds.contains($0.key) }
         seq = s.seq
     }
 
     var snapshot: StateSnapshot {
         StateSnapshot(
             agents: agents,
+            lanes: lanes,
             permissions: permissions,
             projects: projects,
             seq: seq,
@@ -162,6 +226,14 @@ struct DaemonState: Sendable {
             transcripts[key] = list
         case .permission(let p):
             if p.status == .pending { Self.upsert(&permissions, p) } else { permissions.removeAll { $0.id == p.id } }
+        case .laneUpserted(let lane):
+            Self.upsert(&lanes, lane)
+        case .laneRemoved(let id):
+            lanes.removeAll { $0.id == id }
+            laneConflicts[id] = nil
+        case .laneConflict(let lane, let threadIds):
+            Self.upsert(&lanes, lane)
+            laneConflicts[lane.id] = threadIds
         }
     }
 
@@ -193,5 +265,16 @@ extension DaemonState {
 
     func pendingPermission(forThread threadId: String) -> PermissionRequest? {
         permissions.filter { $0.threadID == threadId && $0.status == .pending }.min { $0.createdAt < $1.createdAt }
+    }
+
+    /// Lanes of the thread's project: the thread's own lanes first, then unattributed ones, then other threads'.
+    func lanes(forThread threadId: String) -> [Lane] {
+        guard let thread = thread(threadId) else { return [] }
+        func rank(_ l: Lane) -> Int { l.threadID == threadId ? 0 : l.threadID == nil ? 1 : 2 }
+        return lanes.filter { $0.projectID == thread.projectID }
+            .sorted { a, b in
+                if rank(a) != rank(b) { return rank(a) < rank(b) }
+                return a.worktreePath < b.worktreePath
+            }
     }
 }

@@ -84,6 +84,9 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     await this.ensureSession();
     const args: string[] = [
       ...["set-option", "-s", "focus-events", "on", ";"],
+      // Truecolor through tmux (xterm.js/iTerm/Warp all do 24-bit) and no Esc delay for the Claude TUI.
+      ...["set-option", "-s", "terminal-features[90]", "xterm-256color:RGB", ";"],
+      ...["set-option", "-s", "escape-time", "10", ";"],
       ...["set-option", "-g", "-w", "remain-on-exit", "on", ";"],
       ...["set-option", "-g", "history-limit", HISTORY_LIMIT, ";"],
       ...["set-hook", "-g", "session-window-changed", RELEASE_HOOK, ";"],
@@ -104,7 +107,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     await this.scrubServerEnv();
   }
 
-  /** D27: a server started by someone else may carry CLAUDECODE / CLAUDE_CODE_* / ORCA_* in its global env. */
+  /** D27: a server started by someone else may carry CLAUDECODE / session markers / ORCA_* in its global env. */
   private async scrubServerEnv(): Promise<void> {
     const r = await this.run(["show-environment", "-g"]);
     if (r.code !== 0) return;
@@ -121,7 +124,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
   async paneRef(name: string): Promise<TmuxPaneRef | undefined> {
     checkWindowName(name);
     // Not display-message: with a missing target it silently answers for the current pane.
-    const win = (await this.listWindows()).find((w) => w.name === name);
+    const win = (await this.listWindows()).find((w) => w.name === name && w.managed);
     if (!win?.windowId || !win.paneId) return undefined;
     return { windowId: win.windowId, paneId: win.paneId };
   }
@@ -144,7 +147,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     // The option is set before the placeholder runs, so a release can never be lost or doubled (D29.4).
     const r = await this.run([
       ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, "--", "sleep", "2147483647", ";"],
-      ...windowOptions(target),
+      ...windowOptions(target, "thread"),
       ...["set-option", "-w", "-t", target, LAZY_OPTION, name, ";"],
       ...["respawn-pane", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
     ]);
@@ -250,11 +253,14 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     checkWindowName(threadName);
     const view = `${TMUX_VIEW_SESSION_PREFIX}${clientId}`;
     await this.ensureSession();
-    if (!(await this.hasWindow(threadName))) {
+    if (!(await this.listWindows()).some((w) => w.name === threadName && w.managed)) {
       throw new CcxError("not_found", `tmux window "${threadName}" not found`);
     }
     const r = await this.run([
       ...["new-session", "-d", "-t", `=${this.sessionName}`, "-s", view, ";"],
+      // The app shows its own tabs: no tmux status bar (raw thread ids) in a view. Session option, so the
+      // grouped `ccx` session and the user's own attach keep theirs.
+      ...["set-option", "-t", `=${view}:`, "status", "off", ";"],
       // Fires session-window-changed in the view: a lazy window is released by the hook (D32).
       ...["select-window", "-t", `=${view}:=${threadName}`],
     ]);

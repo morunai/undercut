@@ -1,9 +1,11 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { MockTerminalTransport } from "@/terminal/mock-transport";
 import { WsPtyTransport } from "@/terminal/pty-transport";
 import type { TerminalTransport } from "@/terminal/transport";
 import type { DaemonClient } from "./client";
 import { LiveDaemonClient } from "./live";
 import { MockDaemonClient } from "./mock";
+import { tauriDaemonOptions } from "./tauri-bridge";
 
 /**
  * Mock scenarios, selected with `?scenario=` (used by the Playwright screenshots):
@@ -22,13 +24,21 @@ export function parseScenario(search: string): MockScenario {
 }
 
 /**
- * Mock (default) or the real daemon. `?daemon=live|mock` wins over the build-time `VITE_CCX_DAEMON`.
- * Live mode talks to the page's own origin; the dev/preview server proxies `/v1` (REST, events WS, PTY WS) to
- * the daemon and adds the token (daemon-proxy.ts), so the token never reaches the webview (ADR 0002 D10.1).
+ * Mock or the real daemon. `?daemon=live|mock` wins over the build-time `VITE_CCX_DAEMON`.
+ * - Browser (Vite dev/preview): mock by default. Live talks to the page's own origin; the dev/preview server proxies
+ *   `/v1` (REST, events WS, PTY WS) to the daemon and adds the token (daemon-proxy.ts).
+ * - Tauri app: live by default (mock only when asked: `?daemon=mock`, `VITE_CCX_DAEMON=mock`, or
+ *   `CCX_DESKTOP_DAEMON=mock` at launch). Traffic goes over IPC to the Rust side, which adds the token
+ *   (tauri-bridge.ts, src-tauri/src/bridge.rs).
+ * Either way the token never reaches the webview (ADR 0002 D10.1).
  */
-export function daemonMode(search: string, env: string | undefined = import.meta.env.VITE_CCX_DAEMON): DaemonMode {
-  const fromQuery = new URLSearchParams(search).get("daemon");
-  const mode = fromQuery ?? env;
+export function daemonMode(
+  search: string,
+  env: string | undefined = import.meta.env.VITE_CCX_DAEMON,
+  inTauri: boolean = isTauri(),
+): DaemonMode {
+  const mode = new URLSearchParams(search).get("daemon") ?? env;
+  if (inTauri) return mode === "mock" ? "mock" : "live";
   return mode === "live" ? "live" : "mock";
 }
 
@@ -40,7 +50,8 @@ export interface Connection {
 
 export function createConnection(search: string): Connection {
   if (daemonMode(search) === "live") {
-    return { client: new LiveDaemonClient(), transport: () => new WsPtyTransport() };
+    const opts = isTauri() ? tauriDaemonOptions() : {};
+    return { client: new LiveDaemonClient(opts), transport: () => new WsPtyTransport(opts) };
   }
   const scenario = parseScenario(search);
   const client = new MockDaemonClient({

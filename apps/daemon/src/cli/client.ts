@@ -11,6 +11,9 @@ import {
   type ForkThreadRequest,
   type ForkThreadResponse,
   type HealthResponse,
+  LANE_PARAMS,
+  type LaneShellResponse,
+  type ListLanesResponse,
   type OkResponse,
   type PromptRequest,
   type PromptResponse,
@@ -116,6 +119,20 @@ export class DaemonClient {
   /** Q12: the human answers the folder-trust dialog on screen. */
   trust(id: string): Promise<OkResponse> {
     return this.request("POST", routePath("trustThread", { id }));
+  }
+
+  /** ADR 0003: observed lanes, optionally of one thread / project. */
+  lanes(filter: { threadId?: string; projectId?: string } = {}): Promise<ListLanesResponse> {
+    const q = new URLSearchParams();
+    if (filter.threadId) q.set(LANE_PARAMS.threadId, filter.threadId);
+    if (filter.projectId) q.set(LANE_PARAMS.projectId, filter.projectId);
+    const query = q.size ? `?${q}` : "";
+    return this.request("GET", `${routePath("lanes")}${query}`);
+  }
+
+  /** ADR 0003: make sure the lane has a shell window in session `ccx`. */
+  laneShell(id: string): Promise<LaneShellResponse> {
+    return this.request("POST", routePath("laneShell", { id }));
   }
 
   deleteThread(id: string, force: boolean): Promise<DeleteThreadResponse> {

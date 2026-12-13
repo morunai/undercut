@@ -50,6 +50,8 @@ extension TranscriptMessage {
     /// One line for `.note` items.
     var noteText: String {
         switch kind {
+        case .system where subtype == "turn_duration":
+            durationMS.map { "Turn took \(Format.duration(Double($0) / 1000))" } ?? "Turn ended"
         case .system: text ?? subtype ?? "system"
         case .localCommand: [command, output].compactMap { $0 }.joined(separator: " → ")
         case .taskNotification: "\(summary ?? taskID ?? "task") · \(status ?? "")"

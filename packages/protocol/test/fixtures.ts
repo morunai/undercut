@@ -1,5 +1,6 @@
 import type {
   Agent,
+  Lane,
   PermissionRequest,
   Project,
   Session,
@@ -17,11 +18,21 @@ export const project: Project = {
   pinned: false,
 };
 
+export const workspace: Project = {
+  id: "prj_01jworkspace",
+  name: "acme",
+  repoPath: "/tmp/acme",
+  kind: "workspace",
+  createdAt: 1_700_000_000_000,
+  pinned: false,
+};
+
 export const thread: Thread = {
   id: "thr_01jexample",
   projectId: project.id,
   title: "feat-auth",
   kind: "task",
+  cwd: "/tmp/wt/thr_01jexample",
   worktreePath: "/tmp/wt/thr_01jexample",
   branch: "ccx/thr_01jexample",
   tmuxWindow: "thr_01jexample",
@@ -57,11 +68,39 @@ export const unmanaged: Thread = {
   permissionMode: "auto",
 };
 
+/** ADR 0003: claude at the workspace root, no ccx worktree or branch. */
+export const workspaceThread: Thread = {
+  id: "thr_01jworkspace",
+  projectId: workspace.id,
+  title: "api + web",
+  kind: "task",
+  cwd: workspace.repoPath,
+  tmuxWindow: "thr_01jworkspace",
+  status: "working",
+  sessionIds: [],
+  pinned: false,
+  createdAt: 1_700_000_000_000,
+  updatedAt: 1_700_000_000_000,
+};
+
+export const lane: Lane = {
+  id: "lane_0123456789abcdef",
+  projectId: workspace.id,
+  threadId: workspaceThread.id,
+  repo: "/tmp/acme/api",
+  branch: "feat/login",
+  base: "main",
+  worktreePath: "/tmp/acme/.worktrees/api-login",
+  head: "a".repeat(40),
+  dirty: true,
+  updatedAt: 1_700_000_000_700,
+};
+
 export const session: Session = {
   id: "8f9c0e8e-0000-4000-8000-000000000001",
   threadId: thread.id,
   transcriptPath: "/tmp/claude/projects/x/8f9c.jsonl",
-  cwd: thread.worktreePath,
+  cwd: thread.cwd as string,
   startedAt: 1_700_000_000_100,
   source: "startup",
 };
@@ -70,7 +109,7 @@ export const forkSession: Session = {
   id: "8f9c0e8e-0000-4000-8000-000000000002",
   threadId: fork.id,
   transcriptPath: "",
-  cwd: thread.worktreePath,
+  cwd: thread.cwd as string,
   startedAt: 1_700_000_000_150,
   source: "fork",
   parentSessionId: session.id,
@@ -198,10 +237,11 @@ export const messages: TranscriptMessage[] = [
 
 export const state: StateSnapshot = {
   seq: 7,
-  projects: [project],
-  threads: [thread, fork, unmanaged],
+  projects: [project, workspace],
+  threads: [thread, fork, unmanaged, workspaceThread],
   sessions: [session, forkSession],
   agents: [agent, shell],
   statuslines: [statusline],
   permissions: [permission],
+  lanes: [lane],
 };

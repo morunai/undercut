@@ -1,5 +1,5 @@
 /** Human-readable rendering for `ccx` output: project/thread trees and one-line events. */
-import type { Event, Project, StateSnapshot, Thread, ThreadStatus } from "@ccx/protocol";
+import type { Event, Lane, Project, StateSnapshot, Thread, ThreadStatus } from "@ccx/protocol";
 
 export const STATUS_GLYPH: Readonly<Record<ThreadStatus, string>> = {
   working: "●",
@@ -69,7 +69,17 @@ export function renderThreadTree(threads: readonly Thread[]): string[] {
 
 export function projectHeader(p: Project, threadCount: number): string {
   const n = `${threadCount} thread${threadCount === 1 ? "" : "s"}`;
-  return `${p.name}  ${p.id}  ${p.repoPath}  (${n})`;
+  const kind = p.kind === "workspace" ? "  [workspace]" : "";
+  return `${p.name}  ${p.id}  ${p.repoPath}${kind}  (${n})`;
+}
+
+/** `ccx lanes`: one line per lane (ADR 0003). */
+export function laneLine(l: Lane): string {
+  const repo = l.repo.split("/").pop() ?? l.repo;
+  const dirty = l.dirty ? " *" : "";
+  const base = l.base ? ` (from ${l.base})` : "";
+  const owner = l.threadId ?? "unattributed";
+  return `${l.id}  ${repo}  ${l.branch}${dirty}${base}  ${l.head.slice(0, 8)}  ${owner}\n  ${l.worktreePath}`;
 }
 
 /** `ccx thread list`: every project (or the given ones) with its thread tree. */
@@ -124,6 +134,12 @@ function eventDetail(e: Event): string {
       const s = e.payload.state;
       return `seq ${s.seq}: ${s.projects.length} projects, ${s.threads.length} threads`;
     }
+    case "lane.updated":
+      return `${e.payload.lane.id} ${e.payload.lane.branch} ${e.payload.lane.worktreePath}`;
+    case "lane.removed":
+      return `${e.payload.laneId} removed`;
+    case "lane.conflict":
+      return `warning: ${e.payload.threadIds.join(", ")} all work in ${e.payload.lane.worktreePath}`;
     default:
       return JSON.stringify((e as { payload?: unknown }).payload ?? {});
   }

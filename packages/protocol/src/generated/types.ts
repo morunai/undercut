@@ -379,21 +379,37 @@ export type ProjectCreatedEventPayload = {
 }
 
 /**
- * A git repository registered with the daemon. Timestamps are Unix epoch milliseconds.
+ * A registered folder: a git repository (`kind: repo`) or a workspace folder whose children
+ * are git repositories (`kind: workspace`, ADR 0003). Timestamps are Unix epoch
+ * milliseconds.
  */
 export type Project = {
     createdAt: number;
     /**
      * Daemon-assigned id, e.g. prj_01j...
      */
-    id:     string;
+    id: string;
+    /**
+     * Absent = `repo` (daemons before ADR 0003).
+     */
+    kind?:  ProjectKind;
     name:   string;
     pinned: boolean;
     /**
-     * Absolute path of the main checkout.
+     * Absolute path of the main checkout (`repo`) or of the workspace root (`workspace`).
      */
     repoPath: string;
 }
+
+/**
+ * Absent = `repo` (daemons before ADR 0003).
+ *
+ * `repo`: a git repository; threads get their own worktree + branch. `workspace`: a non-git
+ * folder containing one or more git repositories; threads run claude at the workspace root
+ * with no ccx worktree, and the worktrees the session creates are observed as lanes (ADR
+ * 0003). Detected when the project is registered.
+ */
+export type ProjectKind = "repo" | "workspace";
 
 /**
  * Project fields changed.
@@ -457,8 +473,17 @@ export type Thread = {
      * answers with POST /v1/threads/:id/trust (Q12). Absent = false.
      */
     awaitingTrust?: boolean;
-    branch:         string;
-    createdAt:      number;
+    /**
+     * Branch of worktreePath. Absent for workspace threads (ADR 0003).
+     */
+    branch?:   string;
+    createdAt: number;
+    /**
+     * Absolute directory the claude process runs in: the thread's worktree (`repo` projects) or
+     * the workspace root (`workspace` projects, ADR 0003). Always set by daemons since ADR
+     * 0003; absent from older daemons (fall back to worktreePath).
+     */
+    cwd?: string;
     /**
      * Exit status of the claude process (tmux `pane-died` / `#{pane_dead_status}`) while status
      * is `exited` (ADR 0001 D28).
@@ -537,10 +562,10 @@ export type Thread = {
     unmanaged?: boolean;
     updatedAt:  number;
     /**
-     * Absolute path the claude process runs in. Forks without their own worktree share the
-     * parent's.
+     * Git worktree ccx created (or shares with the parent fork) for this thread. Absent for
+     * workspace threads (no ccx worktree, ADR 0003); unmanaged threads record the session cwd.
      */
-    worktreePath: string;
+    worktreePath?: string;
 }
 
 export type ThreadKind = "issue" | "fork" | "task";
@@ -1121,6 +1146,135 @@ export type PermissionResolvedEventPayload = {
 }
 
 /**
+ * A lane appeared or changed (head, branch, dirty, attribution). Upsert by `lane.id` (ADR
+ * 0003).
+ */
+export type LaneUpdatedEvent = {
+    payload: LaneUpdatedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "lane.updated";
+}
+
+export type LaneUpdatedEventPayload = {
+    lane: Lane;
+}
+
+/**
+ * A git worktree inside a workspace project, created by the claude session (or its skills),
+ * not by ccx. Observed only: ccx never creates, removes or prunes a lane (ADR 0003).
+ */
+export type Lane = {
+    /**
+     * Branch of the child repository's main checkout, the lane's likely base. Absent when that
+     * checkout is detached.
+     */
+    base?: string;
+    /**
+     * Checked-out branch; `HEAD` when detached.
+     */
+    branch: string;
+    /**
+     * Uncommitted changes or untracked files. Absent when unknown.
+     */
+    dirty?: boolean;
+    /**
+     * Commit sha of the lane's HEAD.
+     */
+    head: string;
+    /**
+     * `lane_` + 16 hex chars of sha256(worktreePath): stable across daemon restarts. Also the
+     * tmux window name of the lane's shell window.
+     */
+    id: string;
+    /**
+     * Workspace project the lane belongs to.
+     */
+    projectId: string;
+    /**
+     * Absolute path of the child repository's main checkout.
+     */
+    repo: string;
+    /**
+     * Thread whose session created (or first worked in) the lane; absent = unattributed.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds of the scan that last changed the lane.
+     */
+    updatedAt?: number;
+    /**
+     * Absolute path of the lane's worktree.
+     */
+    worktreePath: string;
+}
+
+/**
+ * A lane's worktree is no longer listed by git (removed by the session or by hand). ccx
+ * never removes lanes itself.
+ */
+export type LaneRemovedEvent = {
+    payload: LaneRemovedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "lane.removed";
+}
+
+export type LaneRemovedEventPayload = {
+    laneId:    string;
+    projectId: string;
+}
+
+/**
+ * Warning: two or more live threads touched the same lane worktree (ADR 0003).
+ * Informational; nothing is blocked. Emitted once per lane and set of threads.
+ */
+export type LaneConflictEvent = {
+    payload: LaneConflictEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "lane.conflict";
+}
+
+export type LaneConflictEventPayload = {
+    lane: Lane;
+    /**
+     * Live threads that touched the lane, in first-touch order.
+     */
+    threadIds: [string, string, ...string[]];
+}
+
+/**
  * Full state; always the first message on a fresh WS /v1/events connection.
  */
 export type SnapshotEvent = {
@@ -1149,6 +1303,11 @@ export type SnapshotEventPayload = {
  */
 export type StateSnapshot = {
     agents: Agent[];
+    /**
+     * Observed git worktrees of workspace projects (ADR 0003). Absent from daemons before ADR
+     * 0003.
+     */
+    lanes?: Lane[];
     /**
      * Pending permission requests only.
      */
@@ -1200,8 +1359,9 @@ export type HealthResponse = {
 }
 
 /**
- * POST /v1/projects. Registers a git repository; answers 200 with the existing project if
- * repoPath is already registered, else 201.
+ * POST /v1/projects. Registers a git repository or a workspace folder (a non-git folder
+ * containing git repositories, ADR 0003; detected automatically); answers 200 with the
+ * existing project if the path is already registered, else 201.
  */
 export type CreateProjectRequest = {
     /**
@@ -1209,7 +1369,8 @@ export type CreateProjectRequest = {
      */
     name?: string;
     /**
-     * Absolute path of a git repository.
+     * Absolute path of a git repository (a subdirectory registers its repository) or of a
+     * workspace folder.
      */
     repoPath: string;
 }
@@ -1245,7 +1406,7 @@ export type CreateThreadRequest = {
      */
     prompt?: string;
     /**
-     * Absolute path of a git repository.
+     * Absolute path of a git repository or workspace folder.
      */
     repoPath?: string;
     /**
@@ -1253,7 +1414,9 @@ export type CreateThreadRequest = {
      */
     title?: string;
     /**
-     * Create a git worktree (default true). false = run in repoPath.
+     * Create a git worktree (default true in `repo` projects). false = run in repoPath.
+     * Workspace projects never get a ccx worktree: true is refused, branch/baseRef too (ADR
+     * 0003).
      */
     worktree?: boolean;
 }
@@ -1326,7 +1489,8 @@ export type ForkThreadRequest = {
      */
     title?: string;
     /**
-     * Give the fork its own worktree (default false = share the parent's).
+     * Give the fork its own worktree (default false = share the parent's). Refused in workspace
+     * projects (forks share the workspace root, ADR 0003).
      */
     worktree?: boolean;
 }
@@ -1337,7 +1501,8 @@ export type ForkThreadResponse = {
 
 /**
  * DELETE /v1/threads/:id[?force=true]. Without force, an unmerged branch yields 409
- * `branch_unmerged` and nothing is deleted.
+ * `branch_unmerged` and nothing is deleted. Workspace threads only lose their window: lanes
+ * are never touched (ADR 0003).
  */
 export type DeleteThreadResponse = {
     branchDeleted: boolean;
@@ -1347,6 +1512,32 @@ export type DeleteThreadResponse = {
      * false when the worktree is shared with another thread.
      */
     worktreeRemoved: boolean;
+}
+
+/**
+ * GET /v1/lanes[?threadId=&projectId=]. Lanes of workspace projects (ADR 0003), oldest
+ * first.
+ */
+export type ListLanesResponse = {
+    lanes: Lane[];
+}
+
+/**
+ * POST /v1/lanes/:id/shell. Ensures a shell window (the user's $SHELL, not claude) in the
+ * lane's worktree inside tmux session `ccx`; attach to it with WS /v1/lanes/:id/pty or `ccx
+ * attach <laneId>`.
+ */
+export type LaneShellResponse = {
+    /**
+     * false when the shell window already existed (a dead shell is restarted).
+     */
+    created: boolean;
+    laneId:  string;
+    ok:      boolean;
+    /**
+     * Window name (= lane id).
+     */
+    tmuxWindow: string;
 }
 
 /**
@@ -1544,6 +1735,9 @@ export type Event =
   | PermissionRequestedEvent
   | PermissionUpdatedEvent
   | PermissionResolvedEvent
+  | LaneUpdatedEvent
+  | LaneRemovedEvent
+  | LaneConflictEvent
   | SnapshotEvent;
 
 export type EventType = Event["type"];
@@ -1569,5 +1763,8 @@ export const EVENT_TYPES = [
   "permission.requested",
   "permission.updated",
   "permission.resolved",
+  "lane.updated",
+  "lane.removed",
+  "lane.conflict",
   "snapshot",
 ] as const satisfies readonly EventType[];

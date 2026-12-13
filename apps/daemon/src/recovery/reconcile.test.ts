@@ -185,7 +185,10 @@ describe("lazy recovery (D29)", () => {
     );
     await waitUntil(async () => (await tmux.listWindows()).find((w) => w.name === ids.idle)?.paneDead);
     store.upsertAgent(makeAgent({ id: "toolu_live", threadId: ids.pinned, sessionId: "s2", status: "running" }));
+    // A shell the user opened inside session `ccx`: not ours, never reported, matched or killed (ADR 0003 §2.4).
     tmuxRaw(socket, "new-window", "-d", "-t", "=ccx:", "-n", "stray", "sleep", "60");
+    // A ccx thread window whose row is gone (pre-marker naming): reported, never killed.
+    tmuxRaw(socket, "new-window", "-d", "-t", "=ccx:", "-n", "thr_gone", "sleep", "60");
 
     events.length = 0;
     dormantMarks = [];
@@ -200,8 +203,9 @@ describe("lazy recovery (D29)", () => {
     ).reconcile();
     expect(again.windowsRecreated).toEqual([]);
     expect(again.resumed).toEqual([]);
-    expect(again.orphanWindows).toEqual(["stray"]);
+    expect(again.orphanWindows).toEqual(["thr_gone"]);
     expect(await tmux.hasWindow("stray")).toBe(true); // never killed
+    expect(await tmux.hasWindow("thr_gone")).toBe(true);
     expect(store.getThread(ids.idle)?.status).toBe("exited");
     expect(store.getThread(ids.idle)?.exitCode).toBe(3);
     expect(store.getThread(ids.pendingFork)?.status).toBe("dormant");

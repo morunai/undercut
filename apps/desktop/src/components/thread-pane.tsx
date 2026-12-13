@@ -2,42 +2,51 @@ import type { PermissionRequest, Thread } from "@ccx/protocol";
 import { Copy, Eye, FolderLock, ShieldQuestion } from "lucide-react";
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
+import { isLaneId, laneLabel, threadCwd } from "@/lib/lanes";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/state/context";
 import type { PaneIndex } from "@/state/store";
 import { TerminalBar, TerminalView } from "@/terminal/terminal-view";
 import { AgentStrip } from "./agent-strip";
+import { LaneHeader } from "./lane-header";
 import { StatusHeader } from "./status-header";
 import { TranscriptPanel } from "./transcript-panel";
 
 /**
- * One terminal pane: statusline header, agent strip, and the real terminal as the main view (patterns §3).
- * A selected subagent's transcript opens BESIDE the terminal; the terminal always stays visible.
+ * One terminal pane (patterns §3): a thread (statusline header, agent strip, terminal) or, when the tab id is a lane
+ * id, a lane shell (ADR 0003). A selected subagent's transcript opens BESIDE the terminal; the terminal always stays
+ * visible. The terminal sits at the same place in the tree for both kinds, so switching tabs is a tmux
+ * `select-window` on the same PTY, never a remount.
  */
-export function ThreadPane({ threadId, pane }: { threadId: string; pane: PaneIndex }) {
+export function Pane({ tabId, pane }: { tabId: string; pane: PaneIndex }) {
   const [state, store] = useApp();
   const { threads, agents, statuslines, permissions } = state.daemon;
-  const thread = threads.find((t) => t.id === threadId);
-  const threadAgents = useMemo(() => agents.filter((a) => a.threadId === threadId), [agents, threadId]);
+  const laneTab = isLaneId(tabId);
+  const lane = laneTab ? state.daemon.lanes?.find((l) => l.id === tabId) : undefined;
+  const thread = laneTab ? undefined : threads.find((t) => t.id === tabId);
+  const threadAgents = useMemo(() => agents.filter((a) => a.threadId === tabId), [agents, tabId]);
   const focused = state.ui.focusedPane === pane;
   const live = state.connection.status === "open";
 
-  if (!thread) {
+  if (!thread && !lane) {
     return (
-      <div className="flex flex-1 items-center justify-center text-md text-text-tertiary">Thread no longer exists.</div>
+      <div className="flex flex-1 items-center justify-center text-md text-text-tertiary">
+        {laneTab ? "Lane no longer exists (its worktree was removed)." : "Thread no longer exists."}
+      </div>
     );
   }
 
-  const selectedId = state.ui.selectedAgent[threadId] ?? null;
-  const selected = threadAgents.find((a) => a.id === selectedId && a.kind === "subagent");
-  const permission = permissions.find((p) => p.threadId === threadId && p.status === "pending");
+  const selectedId = state.ui.selectedAgent[tabId] ?? null;
+  const selected = thread ? threadAgents.find((a) => a.id === selectedId && a.kind === "subagent") : undefined;
+  const permission = thread ? permissions.find((p) => p.threadId === tabId && p.status === "pending") : undefined;
   const runningSubagents = threadAgents.filter(
     (a) => a.kind === "subagent" && (a.status === "running" || a.status === "starting"),
   ).length;
+  const title = lane ? `Lane shell ${laneLabel(lane)}` : `Thread ${thread?.title}`;
 
   return (
     <section
-      aria-label={`Thread ${thread.title}`}
+      aria-label={title}
       data-pane={pane}
       data-focused={focused}
       onMouseDownCapture={() => store.focusPane(pane)}
@@ -47,36 +56,42 @@ export function ThreadPane({ threadId, pane }: { threadId: string; pane: PaneInd
         state.ui.split && focused && "shadow-[inset_0_0_0_1px_var(--ccx-color-accent-default)]",
       )}
     >
-      <StatusHeader
-        thread={thread}
-        threads={threads}
-        statusline={statuslines.find((s) => s.threadId === threadId)}
-        permission={permission}
-        runningSubagents={runningSubagents}
-        live={live}
-        onOpenParent={(id) => store.openThread(id)}
-      />
-      <AgentStrip
-        agents={threadAgents}
-        selectedId={selected ? selected.id : null}
-        live={live}
-        onSelect={(id) => store.selectAgent(threadId, id)}
-      />
-      {thread.awaitingTrust && (
-        <TrustBar disabled={!live} onTrust={() => void store.trustThread(threadId)} path={thread.worktreePath} />
+      {lane && <LaneHeader lane={lane} />}
+      {thread && (
+        <StatusHeader
+          thread={thread}
+          threads={threads}
+          statusline={statuslines.find((s) => s.threadId === tabId)}
+          permission={permission}
+          runningSubagents={runningSubagents}
+          live={live}
+          onOpenParent={(id) => store.openThread(id)}
+          onFork={thread.unmanaged ? undefined : () => void store.fork(tabId)}
+        />
       )}
-      {permission && !thread.awaitingTrust && <PermissionNotice permission={permission} />}
+      {thread && (
+        <AgentStrip
+          agents={threadAgents}
+          selectedId={selected ? selected.id : null}
+          live={live}
+          onSelect={(id) => store.selectAgent(tabId, id)}
+        />
+      )}
+      {thread?.awaitingTrust && (
+        <TrustBar disabled={!live} onTrust={() => void store.trustThread(tabId)} path={threadCwd(thread) ?? ""} />
+      )}
+      {permission && !thread?.awaitingTrust && <PermissionNotice permission={permission} />}
       <div className="flex min-h-0 flex-1">
-        {thread.unmanaged ? (
+        {thread?.unmanaged ? (
           <UnmanagedNotice thread={thread} />
         ) : (
           <TerminalView
-            threadId={threadId}
+            threadId={tabId}
             focused={focused}
             stale={!live}
             footer={
-              thread.status === "exited" ? (
-                <ExitedBar thread={thread} disabled={!live} onResume={() => void store.resumeThread(threadId)} />
+              thread?.status === "exited" ? (
+                <ExitedBar thread={thread} disabled={!live} onResume={() => void store.resumeThread(tabId)} />
               ) : undefined
             }
           />
@@ -89,7 +104,7 @@ export function ThreadPane({ threadId, pane }: { threadId: string; pane: PaneInd
             error={selected.agentId ? state.transcriptErrors[selected.agentId] : undefined}
             live={live}
             onRetry={() => selected.agentId && void store.loadTranscriptById(selected.agentId)}
-            onClose={() => store.selectAgent(threadId, null)}
+            onClose={() => store.selectAgent(tabId, null)}
           />
         )}
       </div>
@@ -177,7 +192,7 @@ function UnmanagedNotice({ thread }: { thread: Thread }) {
         subagents still show up here; answer prompts in that terminal.
       </p>
       <code className="mt-1 rounded-sm border border-border-default bg-surface-sunken px-2 py-1 font-mono text-sm text-text-tertiary select-text">
-        {thread.worktreePath}
+        {threadCwd(thread)}
       </code>
     </div>
   );

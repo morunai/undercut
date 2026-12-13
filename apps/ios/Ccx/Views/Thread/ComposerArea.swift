@@ -54,11 +54,32 @@ private struct Composer: View {
 
     @State private var text = ""
     @State private var sending = false
+    /// Why the daemon refused the last send (gate: busy, dialog, permission); cleared on the next edit.
+    @State private var refusal: String?
     @FocusState private var focused: Bool
 
     var body: some View {
         let readOnly = readOnlyReason != nil
         let canSend = !readOnly && !sending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        VStack(alignment: .leading, spacing: CCXSpace.s4) {
+            if let refusal {
+                Label(refusal, systemImage: "hand.raised")
+                    .font(CCXFont.meta)
+                    .foregroundStyle(CCXStatus.needsInput.fg)
+                    .padding(.horizontal, CCXSpace.s16)
+                    .padding(.top, CCXSpace.s8)
+                    .transition(.opacity)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("composer.refusal")
+            }
+            field(readOnly: readOnly, canSend: canSend)
+        }
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
+        .animation(.snappy, value: refusal)
+        .onChange(of: text) { _, _ in refusal = nil }
+    }
+
+    private func field(readOnly: Bool, canSend: Bool) -> some View {
         HStack(alignment: .bottom, spacing: CCXSpace.s8) {
             TextField(readOnlyReason ?? "Message \(thread.title)", text: $text, axis: .vertical)
                 .lineLimit(1...6)
@@ -86,16 +107,24 @@ private struct Composer: View {
         .padding(.leading, CCXSpace.s16)
         .padding(.trailing, CCXSpace.s6)
         .padding(.vertical, CCXSpace.s6)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
     }
 
     private func send() {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, readOnlyReason == nil else { return }
         sending = true
+        refusal = nil
         Task {
-            // Keep the draft if the daemon rejected it; the store surfaces the error.
-            if await store.sendPrompt(prompt, to: thread.id) { text = "" }
+            // Keep the draft unless it was delivered.
+            switch await store.sendPrompt(prompt, to: thread.id) {
+            case .sent:
+                text = ""
+                focused = false // a prompt starts a turn: get the keyboard out of the way of the reply
+            case .refused(let why):
+                refusal = "Not sent: \(why)"
+            case .failed(let why):
+                refusal = why
+            }
             sending = false
         }
     }
@@ -221,7 +250,7 @@ private struct TrustCard: View {
             Text("Claude Code asks whether it may work in")
                 .font(CCXFont.row)
                 .foregroundStyle(Color.ccxTextSecondary)
-            Text(Format.shortPath(thread.worktreePath))
+            Text(Format.shortPath(thread.workingDirectory ?? ""))
                 .font(CCXFont.monoCode)
                 .foregroundStyle(Color.ccxTextPrimary)
                 .lineLimit(2)

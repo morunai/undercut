@@ -23,6 +23,9 @@ describe("routes", () => {
         "GET /v1/threads/:id/pty",
         "POST /v1/hooks/:event",
         "POST /v1/statusline",
+        "GET /v1/lanes",
+        "POST /v1/lanes/:id/shell",
+        "GET /v1/lanes/:id/pty",
       ]),
     );
   });

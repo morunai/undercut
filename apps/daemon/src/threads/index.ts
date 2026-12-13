@@ -30,6 +30,7 @@ export {
   launchArgs,
   launchEnv,
   MAX_LAUNCH_PROMPT_BYTES,
+  threadCwd,
 } from "./launch";
 export { KeyedLock } from "./lock";
 export { PaneMonitor, type PaneMonitorDeps } from "./monitor";

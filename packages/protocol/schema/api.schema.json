@@ -84,14 +84,14 @@
     },
     "CreateProjectRequest": {
       "title": "CreateProjectRequest",
-      "description": "POST /v1/projects. Registers a git repository; answers 200 with the existing project if repoPath is already registered, else 201.",
+      "description": "POST /v1/projects. Registers a git repository or a workspace folder (a non-git folder containing git repositories, ADR 0003; detected automatically); answers 200 with the existing project if the path is already registered, else 201.",
       "type": "object",
       "additionalProperties": false,
       "required": ["repoPath"],
       "properties": {
         "repoPath": {
           "type": "string",
-          "description": "Absolute path of a git repository."
+          "description": "Absolute path of a git repository (a subdirectory registers its repository) or of a workspace folder."
         },
         "name": {
           "type": "string",
@@ -129,7 +129,7 @@
         },
         "repoPath": {
           "type": "string",
-          "description": "Absolute path of a git repository."
+          "description": "Absolute path of a git repository or workspace folder."
         },
         "projectName": {
           "type": "string",
@@ -157,7 +157,7 @@
         },
         "worktree": {
           "type": "boolean",
-          "description": "Create a git worktree (default true). false = run in repoPath."
+          "description": "Create a git worktree (default true in `repo` projects). false = run in repoPath. Workspace projects never get a ccx worktree: true is refused, branch/baseRef too (ADR 0003)."
         },
         "prompt": {
           "type": "string",
@@ -254,7 +254,7 @@
         },
         "worktree": {
           "type": "boolean",
-          "description": "Give the fork its own worktree (default false = share the parent's)."
+          "description": "Give the fork its own worktree (default false = share the parent's). Refused in workspace projects (forks share the workspace root, ADR 0003)."
         },
         "branch": {
           "type": "string",
@@ -276,7 +276,7 @@
     },
     "DeleteThreadResponse": {
       "title": "DeleteThreadResponse",
-      "description": "DELETE /v1/threads/:id[?force=true]. Without force, an unmerged branch yields 409 `branch_unmerged` and nothing is deleted.",
+      "description": "DELETE /v1/threads/:id[?force=true]. Without force, an unmerged branch yields 409 `branch_unmerged` and nothing is deleted. Workspace threads only lose their window: lanes are never touched (ADR 0003).",
       "type": "object",
       "additionalProperties": false,
       "required": ["threadId", "windowKilled", "worktreeRemoved", "branchDeleted"],
@@ -293,6 +293,44 @@
         },
         "branchDeleted": {
           "type": "boolean"
+        }
+      }
+    },
+    "ListLanesResponse": {
+      "title": "ListLanesResponse",
+      "description": "GET /v1/lanes[?threadId=&projectId=]. Lanes of workspace projects (ADR 0003), oldest first.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lanes"],
+      "properties": {
+        "lanes": {
+          "type": "array",
+          "items": {
+            "$ref": "lane.schema.json"
+          }
+        }
+      }
+    },
+    "LaneShellResponse": {
+      "title": "LaneShellResponse",
+      "description": "POST /v1/lanes/:id/shell. Ensures a shell window (the user's $SHELL, not claude) in the lane's worktree inside tmux session `ccx`; attach to it with WS /v1/lanes/:id/pty or `ccx attach <laneId>`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "laneId", "tmuxWindow", "created"],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "laneId": {
+          "type": "string"
+        },
+        "tmuxWindow": {
+          "type": "string",
+          "description": "Window name (= lane id)."
+        },
+        "created": {
+          "type": "boolean",
+          "description": "false when the shell window already existed (a dead shell is restarted)."
         }
       }
     },

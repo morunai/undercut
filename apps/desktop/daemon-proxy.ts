@@ -7,7 +7,8 @@
  *
  * Only requests from the dev server's own origin are forwarded (a random website in the same browser must not be
  * able to ride on the token), and the browser `Origin` is then dropped so the daemon sees a local non-browser
- * client. In the Tauri app the Rust side must play this role instead (M4); this file is dev tooling only.
+ * client. In the Tauri app the Rust side plays this role over IPC (src-tauri/src/bridge.rs,
+ * src/daemon/tauri-bridge.ts); this file is dev tooling only.
  *
  * Nothing here runs unless a request to /v1 arrives, so unit tests and mock-mode screenshots never touch $CCX_HOME.
  */

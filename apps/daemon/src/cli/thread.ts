@@ -71,7 +71,8 @@ function help(ctx: CliContext): number {
 
 function summary(t: Thread): string {
   const parent = t.parentThreadId ? ` (fork of ${t.parentThreadId})` : "";
-  return `${STATUS_GLYPH[t.status]} ${t.id}  ${t.title}${parent}\n  window ${t.tmuxWindow}  branch ${t.branch}  ${t.worktreePath}`;
+  const where = t.branch ? `branch ${t.branch}  ${t.worktreePath ?? t.cwd}` : `cwd ${t.cwd ?? t.worktreePath}`;
+  return `${STATUS_GLYPH[t.status]} ${t.id}  ${t.title}${parent}\n  window ${t.tmuxWindow}  ${where}`;
 }
 
 /** Full ids go straight to the daemon; anything else is resolved against GET /v1/state. */

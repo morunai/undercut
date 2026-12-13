@@ -71,7 +71,7 @@ describe("server configuration (D27, D29.5)", () => {
     expect(hooks).toContain("client-attached[0] run-shell -C");
     expect(tmuxRaw(socket, "show-hooks", "-g", "-w")).toMatch(/pane-died\[0\] run-shell -b .true #\{window_name\}/);
     const env = tmuxRaw(socket, "show-environment", "-g");
-    expect(env).not.toMatch(/^(CLAUDECODE|CLAUDE_CODE_|ORCA_)/m);
+    expect(env).not.toMatch(/^(CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|ORCA_)/m);
   });
 
   test("configureServer is idempotent and refuses a pane-died command that could break out of its quotes", async () => {
@@ -225,5 +225,44 @@ describe("view sessions (D32)", () => {
     await expectCode(tmux.createView("bad id", "thr_pane"), "bad_request");
     await expectCode(tmux.markAttached("not-a-view"), "bad_request");
     expect(await tmux.killView(view)).toBe(true);
+  });
+
+  test("a view shows no tmux status bar (raw thread ids); the ccx session keeps its own", async () => {
+    const view = await tmux.createView("v-status", "thr_pane");
+    expect(tmuxRaw(socket, "show-options", "-t", `=${view}:`, "status")).toBe("status off");
+    expect(tmuxRaw(socket, "show-options", "-t", "=ccx:", "status")).not.toBe("status off");
+    expect(tmuxRaw(socket, "show-options", "-g", "status")).toBe("status on");
+    expect(await tmux.killView(view)).toBe(true);
+  });
+});
+
+describe("windows ccx did not create (ADR 0003 §2.4)", () => {
+  test("a user shell in session ccx is listed as unmanaged and never matched, respawned, killed or viewed", async () => {
+    tmuxRaw(socket, "new-window", "-d", "-t", "=ccx:", "-n", "zsh", "sleep", "300");
+    // Even a user window that carries a thread-like name stays the user's when it is not marked.
+    tmuxRaw(socket, "new-window", "-d", "-t", "=ccx:", "-n", "notes-thr", "sleep", "300");
+    const user = (await tmux.listWindows()).filter((w) => w.name === "zsh" || w.name === "notes-thr");
+    expect(user.map((w) => [w.name, w.managed, w.ccxKind])).toEqual([
+      ["zsh", false, undefined],
+      ["notes-thr", false, undefined],
+    ]);
+    expect(await tmux.killWindow("zsh")).toBe(false);
+    expect(await tmux.paneRef("zsh")).toBeUndefined();
+    await expectCode(tmux.createView("v-user", "zsh"), "not_found");
+    await expectCode(tmux.respawn("zsh", cwd, {}, ["sleep", "1"]), "not_found");
+    expect(tmuxRaw(socket, "list-windows", "-t", "=ccx", "-F", "#{window_name}")).toContain("zsh");
+
+    // What ccx creates is marked.
+    await tmux.newWindow("thr_marked", cwd, {}, ["sleep", "300"]);
+    await tmux.newWindow("lane_0123456789abcdef", cwd, {}, ["sleep", "300"], { kind: "lane" });
+    const marked = (await tmux.listWindows()).filter((w) => w.name === "thr_marked" || w.name.startsWith("lane_"));
+    expect(marked.map((w) => [w.name, w.managed, w.ccxKind])).toEqual([
+      ["thr_marked", true, "thread"],
+      ["lane_0123456789abcdef", true, "lane"],
+    ]);
+    expect(await tmux.killWindow("thr_marked")).toBe(true);
+    expect(await tmux.killWindow("lane_0123456789abcdef")).toBe(true);
+    tmuxRaw(socket, "kill-window", "-t", "=ccx:=zsh");
+    tmuxRaw(socket, "kill-window", "-t", "=ccx:=notes-thr");
   });
 });

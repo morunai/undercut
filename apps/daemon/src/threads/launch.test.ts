@@ -31,6 +31,7 @@ describe("launch", () => {
       CCX_THREAD_ID: thread.id,
       CCX_DAEMON_URL: ctx.daemonUrl,
       CCX_HOME: ctx.home,
+      COLORTERM: "truecolor",
       [LAUNCH_HOOKS_ENV]: "1",
     });
     const at = spec.cmd.indexOf("/fake/claude");
@@ -125,6 +126,7 @@ describe("launch", () => {
       CCX_THREAD_ID: "thr_01abc",
       CCX_DAEMON_URL: "http://127.0.0.1:47800",
       CCX_HOME: "/tmp/ccx",
+      COLORTERM: "truecolor",
     });
     expect(spec.cmd).toEqual([
       "/usr/bin/env",
@@ -132,6 +134,7 @@ describe("launch", () => {
       "CCX_THREAD_ID=thr_01abc",
       "CCX_DAEMON_URL=http://127.0.0.1:47800",
       "CCX_HOME=/tmp/ccx",
+      "COLORTERM=truecolor",
       "/fake/claude",
     ]);
     expect(JSON.stringify(spec)).not.toMatch(/TOKEN/i);

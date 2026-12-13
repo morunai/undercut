@@ -14,6 +14,7 @@ import type {
   AgentFilter,
   AgentPatch,
   Clock,
+  LaneOwner,
   PermissionFilter,
   PermissionGuard,
   PermissionPatch,
@@ -71,6 +72,7 @@ const THREAD_PATCH_COLUMNS = {
   forkPointMessageUuid: "fork_point_message_uuid",
   forkPointMessageIndex: "fork_point_message_index",
   pinned: "pinned",
+  cwd: "cwd",
   worktreePath: "worktree_path",
   branch: "branch",
   tmuxWindowId: "tmux_window_id",
@@ -199,8 +201,8 @@ class SqliteStoreImpl implements SqliteStore {
   insertProject(p: Project): Project {
     try {
       this.db
-        .query("INSERT INTO projects (id, name, repo_path, pinned, created_at) VALUES (?, ?, ?, ?, ?)")
-        .run(p.id, p.name, p.repoPath, p.pinned ? 1 : 0, p.createdAt);
+        .query("INSERT INTO projects (id, name, repo_path, kind, pinned, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(p.id, p.name, p.repoPath, p.kind ?? "repo", p.pinned ? 1 : 0, p.createdAt);
     } catch (err) {
       mapError(err, `project ${p.id} (${p.repoPath})`);
     }
@@ -261,14 +263,15 @@ class SqliteStoreImpl implements SqliteStore {
     if (t.parentThreadId !== undefined && !this.exists("threads", t.parentThreadId)) {
       throw new CcxError("not_found", `parent thread ${t.parentThreadId} not found`);
     }
+    if (!t.cwd && !t.worktreePath) throw new CcxError("bad_request", `thread ${t.id} needs a cwd`);
     try {
       this.db
         .query(
           `INSERT INTO threads (id, project_id, title, kind, parent_thread_id, fork_point_message_uuid,
              worktree_path, branch, tmux_window, status, status_note, active_session_id, pinned, created_at, updated_at,
              pending_session_id, fork_point_message_index, tmux_window_id, tmux_pane_id, exit_code, permission_mode,
-             awaiting_trust, unmanaged, spawned_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             awaiting_trust, unmanaged, spawned_by, cwd)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           t.id,
@@ -277,8 +280,9 @@ class SqliteStoreImpl implements SqliteStore {
           t.kind,
           n(t.parentThreadId),
           n(t.forkPointMessageUuid),
-          t.worktreePath,
-          t.branch,
+          // ADR 0003: '' = absent (columns stay NOT NULL from schema v1).
+          t.worktreePath ?? "",
+          t.branch ?? "",
           t.tmuxWindow,
           t.status,
           n(t.statusNote),
@@ -295,6 +299,7 @@ class SqliteStoreImpl implements SqliteStore {
           t.awaitingTrust ? 1 : 0,
           t.unmanaged ? 1 : 0,
           n(t.spawnedBy),
+          t.cwd ?? t.worktreePath ?? null,
         );
     } catch (err) {
       mapError(err, `thread ${t.id}`);
@@ -769,6 +774,32 @@ class SqliteStoreImpl implements SqliteStore {
       .query<StatuslineRow, []>("SELECT * FROM statuslines ORDER BY updated_at, thread_id")
       .all()
       .map(toStatusline);
+  }
+
+  // -- lane attribution (ADR 0003) ------------------------------------------------------------
+
+  setLaneOwner(worktreePath: string, threadId: string, at: number): boolean {
+    try {
+      const res = this.db
+        .query("INSERT OR IGNORE INTO lane_owners (worktree_path, thread_id, attributed_at) VALUES (?, ?, ?)")
+        .run(worktreePath, threadId, at);
+      return res.changes > 0;
+    } catch (err) {
+      mapError(err, `lane owner of ${worktreePath}`);
+    }
+  }
+
+  listLaneOwners(): LaneOwner[] {
+    return this.db
+      .query<{ worktree_path: string; thread_id: string }, []>(
+        "SELECT worktree_path, thread_id FROM lane_owners ORDER BY attributed_at, worktree_path",
+      )
+      .all()
+      .map((r) => ({ worktreePath: r.worktree_path, threadId: r.thread_id }));
+  }
+
+  deleteLaneOwner(worktreePath: string): boolean {
+    return this.db.query("DELETE FROM lane_owners WHERE worktree_path = ?").run(worktreePath).changes > 0;
   }
 
   // -- snapshot -------------------------------------------------------------------------------

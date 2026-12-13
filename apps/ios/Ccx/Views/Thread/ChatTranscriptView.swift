@@ -45,13 +45,15 @@ struct ChatTranscriptView: View {
                                        description: Text(agentId == nil ? "Send a prompt to start." : "This subagent has not written anything yet."))
             }
         }
-        .task(id: TranscriptKey(threadId: threadId, agentId: agentId)) {
+        // Reload after every reconnect: transcript events may have been missed while offline.
+        .task(id: LoadKey(key: TranscriptKey(threadId: threadId, agentId: agentId), epoch: store.connectionEpoch)) {
             guard !pendingAgent else { return }
             await store.loadTranscript(threadId: threadId, agentId: agentId)
         }
     }
 
     private enum BottomAnchor { static let id = "chat-bottom" }
+    private struct LoadKey: Hashable { var key: TranscriptKey; var epoch: Int }
 }
 
 private struct BoundaryDivider: View {
@@ -128,6 +130,7 @@ private struct AssistantText: View {
             .tint(Color.ccxAccentDefault)
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
+            .accessibilityIdentifier("chat.assistant")
     }
 }
 
@@ -203,6 +206,8 @@ private struct ToolRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(name), \(ToolSummary.summary(toolName: name, input: use.inputValue))")
+            .accessibilityValue(result == nil ? "running" : result?.isError == true ? "error" : "done")
+            .accessibilityIdentifier("tool.\(name)")
             .accessibilityHint(expanded ? "Collapse" : "Expand")
 
             if expanded {

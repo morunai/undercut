@@ -18,7 +18,7 @@ const THREAD = "thr_01hzzzzzzzzzzzzzzzzzzzzzzz";
 let tmux: CliTmuxServer;
 let cwd: string;
 
-function ctx(opts: { opened?: string[]; daemonDown?: boolean; env?: Record<string, string> } = {}) {
+function ctx(opts: { opened?: string[]; shells?: string[]; daemonDown?: boolean; env?: Record<string, string> } = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const state = {
@@ -34,6 +34,11 @@ function ctx(opts: { opened?: string[]; daemonDown?: boolean; env?: Record<strin
       if (opts.daemonDown) throw new Error("connection refused");
       opts.opened?.push(id);
       return { ok: true };
+    },
+    async laneShell(id: string) {
+      opts.shells?.push(id);
+      await tmux.newWindow(id, cwd, {}, ["sleep", "600"], { kind: "lane" }).catch(() => undefined);
+      return { ok: true, laneId: id, tmuxWindow: id, created: true };
     },
   };
   const c = {
@@ -95,6 +100,20 @@ describe("ccx attach", () => {
       (await tmux.capturePane((await tmux.paneRef(THREAD))?.paneId as string)).includes("attached-claude"),
     );
     expect(await tmux.isLazy(THREAD)).toBe(false);
+  });
+
+  test("a lane id attaches to the lane's shell window, made by the daemon on demand (ADR 0003)", async () => {
+    const lane = "lane_0123456789abcdef";
+    const opened: string[] = [];
+    const shells: string[] = [];
+    const { c } = ctx({ opened, shells });
+    const seen: { view?: string; window?: string } = {};
+    expect(await attachCommand(c, [lane], { tmux, isTty: true, spawn: ptySpawn(seen) })).toBe(0);
+    expect(shells).toEqual([lane]);
+    expect(opened).toEqual([]);
+    expect(seen.window).toBe(lane);
+    expect(await tmux.listViews()).toEqual([]); // the view went with the detach
+    await tmux.killWindow(lane);
   });
 
   test("works without the daemon for a full thread id (default socket from CCX_TMUX_SOCKET)", async () => {

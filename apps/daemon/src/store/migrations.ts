@@ -157,6 +157,24 @@ ALTER TABLE permissions ADD COLUMN decided_by TEXT;
 CREATE INDEX permissions_session ON permissions (session_id, status);
 `,
   },
+  {
+    version: 3,
+    name: "adr-0003-workspace-projects",
+    // ADR 0003: project kind, the directory claude runs in (back-filled from the worktree), and lane attribution.
+    // worktree_path / branch stay NOT NULL (no table rebuild): '' means absent (workspace threads).
+    sql: `
+ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'repo';
+ALTER TABLE threads ADD COLUMN cwd TEXT;
+UPDATE threads SET cwd = worktree_path WHERE cwd IS NULL;
+
+CREATE TABLE lane_owners (
+  worktree_path TEXT PRIMARY KEY NOT NULL,
+  thread_id     TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  attributed_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX lane_owners_thread ON lane_owners (thread_id);
+`,
+  },
 ];
 
 const BOOKKEEPING = `

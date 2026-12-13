@@ -8,6 +8,7 @@ import { isAbsolute } from "node:path";
 import { CcxError } from "../errors";
 import {
   type CaptureOptions,
+  type CcxWindowKind,
   DEFAULT_TMUX_SOCKET,
   type Env,
   TMUX_PLACEHOLDER_WINDOW,
@@ -27,7 +28,8 @@ export interface CreateTmuxOptions extends TmuxOptions {
   submitDelayMs?: number;
   /**
    * Environment the tmux clients (and therefore a server they start) inherit, before scrubbing
-   * CLAUDECODE / CLAUDE_CODE_* / ORCA_* / TMUX (D27). Default process.env.
+   * CLAUDECODE, the parent-session markers of tmux/env.ts, ORCA_* and TMUX (D27; backend settings are kept).
+   * Default process.env.
    */
   env?: Readonly<Record<string, string | undefined>>;
 }
@@ -35,10 +37,28 @@ export interface CreateTmuxOptions extends TmuxOptions {
 /** Window user option marking a lazy placeholder that still waits for its release (D29); value = channel suffix. */
 export const LAZY_OPTION = "@ccx_lazy";
 
+/**
+ * Window user option marking a window ccx created: `thread` (claude) or `lane` (ADR 0003 shell). Windows without
+ * it (a shell the user opened inside session `ccx`) are never matched, reported, respawned or killed.
+ */
+export const KIND_OPTION = "@ccx_kind";
+
+/** Unmarked windows with this name shape were made by daemons before KIND_OPTION existed (thread ids). */
+const LEGACY_THREAD_WINDOW = /^thr_[A-Za-z0-9]+$/;
+
+/**
+ * Windows a thread may be matched to: ccx thread windows only. A user's shell window in session `ccx`
+ * (`managed: false`) and lane shells (ADR 0003) are never matched, reported, respawned or killed by thread code.
+ */
+export function isThreadWindow(win: TmuxWindowInfo): boolean {
+  return win.managed !== false && win.ccxKind !== "lane";
+}
+
 /** TmuxWindowInfo plus what this implementation knows beyond the interface. */
 export interface CcxTmuxWindowInfo extends TmuxWindowInfo {
   /** true while the window runs a lazy placeholder that has not been released (D29). */
   lazy: boolean;
+  managed: boolean;
 }
 
 /** Thread ids (`thr_<ulid>`) and similar: no `:`/`.`/whitespace, not all digits (tmux would read an index). */
@@ -62,6 +82,7 @@ const LIST_FORMAT = [
   "#{pane_id}",
   "#{pane_dead_status}",
   `#{${LAZY_OPTION}}`,
+  `#{${KIND_OPTION}}`,
   "#{window_name}",
 ].join("\t");
 
@@ -116,7 +137,13 @@ export class CliTmux implements TmuxAdapter {
     if (r.code !== 0 && !(await this.hasSession())) throw tmuxError("new-session", r);
   }
 
-  async newWindow(name: string, cwd: string, env: Env, cmd: readonly string[]): Promise<void> {
+  async newWindow(
+    name: string,
+    cwd: string,
+    env: Env,
+    cmd: readonly string[],
+    opts: { kind?: CcxWindowKind } = {},
+  ): Promise<void> {
     checkWindowName(name);
     const argv = commandArgv(cmd);
     const envArgs = envFlags(env);
@@ -128,7 +155,7 @@ export class CliTmux implements TmuxAdapter {
     // real command runs: a command that exits instantly still leaves a dead pane to inspect/respawn.
     const r = await this.run([
       ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, "--", ...HOLD_CMD, ";"],
-      ...windowOptions(target),
+      ...windowOptions(target, opts.kind ?? "thread"),
       ...["respawn-pane", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
     ]);
     if (r.code !== 0) {
@@ -143,9 +170,11 @@ export class CliTmux implements TmuxAdapter {
     const envArgs = envFlags(env);
     const target = this.target(name);
     const dir = cwdArg(cwd);
-    if (!(await this.hasWindow(name))) throw new CcxError("not_found", `tmux window "${name}" not found`);
+    const win = (await this.listWindows()).find((w) => w.name === name);
+    // Never respawn a window ccx did not create (a user shell that happens to carry the name).
+    if (!win?.managed) throw new CcxError("not_found", `tmux window "${name}" not found`);
     const r = await this.run([
-      ...windowOptions(target),
+      ...windowOptions(target, win.ccxKind ?? "thread"),
       // The window no longer runs a placeholder: a later window switch must not signal a channel
       // nobody waits on (that latch would release the next placeholder of this thread at once, D29.4).
       ...["set-option", "-w", "-q", "-u", "-t", target, LAZY_OPTION, ";"],
@@ -156,7 +185,8 @@ export class CliTmux implements TmuxAdapter {
 
   async killWindow(name: string): Promise<boolean> {
     checkWindowName(name);
-    if (!(await this.hasWindow(name))) return false;
+    // Only windows ccx created: a user window in session `ccx` is never killed.
+    if (!(await this.listWindows()).some((w) => w.name === name && w.managed)) return false;
     const r = await this.run(["kill-window", "-t", this.target(name)]);
     if (r.code !== 0) {
       if (!(await this.hasWindow(name))) return false;
@@ -171,17 +201,21 @@ export class CliTmux implements TmuxAdapter {
     const out: CcxTmuxWindowInfo[] = [];
     for (const line of r.stdout.split("\n")) {
       if (!line) continue;
-      const [index, dead, pid, command, windowId, paneId, deadStatus, lazy, ...rest] = line.split("\t");
+      const [index, dead, pid, command, windowId, paneId, deadStatus, lazy, kind, ...rest] = line.split("\t");
       const name = rest.join("\t");
       if (name === TMUX_PLACEHOLDER_WINDOW) continue;
       const panePid = Number(pid);
       const status = Number(deadStatus);
       const paneDead = dead === "1";
+      const ccxKind: CcxWindowKind | undefined =
+        kind === "thread" || kind === "lane" ? kind : !kind && LEGACY_THREAD_WINDOW.test(name) ? "thread" : undefined;
       out.push({
         name,
         index: Number(index),
         paneDead,
         lazy: Boolean(lazy) && !paneDead,
+        managed: ccxKind !== undefined,
+        ...(ccxKind ? { ccxKind } : {}),
         ...(pid && Number.isInteger(panePid) && panePid > 0 ? { panePid } : {}),
         ...(command ? { currentCommand: command } : {}),
         ...(windowId ? { windowId } : {}),
@@ -254,12 +288,13 @@ export class CliTmux implements TmuxAdapter {
   }
 }
 
-/** Per-window options, each followed by the ";" command separator. */
-export function windowOptions(target: string): string[] {
+/** Per-window options (incl. the ownership marker), each followed by the ";" command separator. */
+export function windowOptions(target: string, kind: CcxWindowKind = "thread"): string[] {
   return [
     ["remain-on-exit", "on"],
     ["automatic-rename", "off"],
     ["allow-rename", "off"],
+    [KIND_OPTION, kind],
   ].flatMap(([option, value]) => ["set-option", "-w", "-t", target, option as string, value as string, ";"]);
 }
 

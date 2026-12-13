@@ -1,6 +1,21 @@
 import SwiftUI
 
+/// Connect screen until a daemon is configured, then the project → thread navigation for that daemon.
 struct RootView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let store = model.store {
+            ConnectedRoot()
+                .environment(store)
+                .task(id: ObjectIdentifier(store)) { await store.run() }
+        } else {
+            ConnectView()
+        }
+    }
+}
+
+private struct ConnectedRoot: View {
     @Environment(Router.self) private var router
     @Environment(AppStore.self) private var store
 

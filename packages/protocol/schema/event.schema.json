@@ -52,6 +52,15 @@
       "$ref": "#/$defs/PermissionResolvedEvent"
     },
     {
+      "$ref": "#/$defs/LaneUpdatedEvent"
+    },
+    {
+      "$ref": "#/$defs/LaneRemovedEvent"
+    },
+    {
+      "$ref": "#/$defs/LaneConflictEvent"
+    },
+    {
       "$ref": "#/$defs/SnapshotEvent"
     }
   ],
@@ -614,6 +623,119 @@
           "properties": {
             "permission": {
               "$ref": "permission-request.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "LaneUpdatedEvent": {
+      "title": "LaneUpdatedEvent",
+      "description": "A lane appeared or changed (head, branch, dirty, attribution). Upsert by `lane.id` (ADR 0003).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "lane.updated"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["lane"],
+          "properties": {
+            "lane": {
+              "$ref": "lane.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "LaneRemovedEvent": {
+      "title": "LaneRemovedEvent",
+      "description": "A lane's worktree is no longer listed by git (removed by the session or by hand). ccx never removes lanes itself.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "lane.removed"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["laneId", "projectId"],
+          "properties": {
+            "laneId": {
+              "type": "string"
+            },
+            "projectId": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "LaneConflictEvent": {
+      "title": "LaneConflictEvent",
+      "description": "Warning: two or more live threads touched the same lane worktree (ADR 0003). Informational; nothing is blocked. Emitted once per lane and set of threads.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "lane.conflict"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["lane", "threadIds"],
+          "properties": {
+            "lane": {
+              "$ref": "lane.schema.json"
+            },
+            "threadIds": {
+              "type": "array",
+              "minItems": 2,
+              "items": {
+                "type": "string"
+              },
+              "description": "Live threads that touched the lane, in first-touch order."
             }
           }
         }

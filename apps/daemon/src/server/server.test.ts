@@ -16,6 +16,7 @@ import { FakeHookIngest, FakePermissionBroker, FakeThreadService, fakeThread } f
 import { createFetchHandler, type RunningServer, STATUSLINE_PATH, startServer, THREAD_ID_HEADER } from "./index";
 
 const TOKEN = "t".repeat(43);
+const LANE = "lane_0123456789abcdef";
 const AUTH = { authorization: `Bearer ${TOKEN}` };
 
 let bus: InMemoryEventBus;
@@ -75,6 +76,9 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.trustThread.method, routePath("trustThread", { id: "thr_a" })],
   [ROUTES.transcript.method, routePath("transcript", { id: "thr_a" })],
   [ROUTES.pty.method, routePath("pty", { id: "thr_a" })],
+  [ROUTES.lanes.method, ROUTES.lanes.path],
+  [ROUTES.laneShell.method, routePath("laneShell", { id: LANE })],
+  [ROUTES.lanePty.method, routePath("lanePty", { id: LANE })],
   [
     ROUTES.decidePermission.method,
     routePath("decidePermission", { id: "prm_1" }),
@@ -92,7 +96,10 @@ describe("auth", () => {
     const covered = new Set(ALL.map(([m, p]) => `${m} ${p}`));
     for (const name of Object.keys(ROUTES) as Array<keyof typeof ROUTES>) {
       const path = ROUTES[name].path.includes(":")
-        ? routePath(name, { id: name === "decidePermission" ? "prm_1" : "thr_a", event: "Stop" })
+        ? routePath(name, {
+            id: name === "decidePermission" ? "prm_1" : name.startsWith("lane") ? LANE : "thr_a",
+            event: "Stop",
+          })
         : ROUTES[name].path;
       expect(covered.has(`${ROUTES[name].method} ${path}`), name).toBe(true);
     }
@@ -411,6 +418,64 @@ test("C3: setRemote replaces the remote listener; a failed bind leaves loopback 
   expect(s2.setRemote("100.64.0.78")).toBe(false);
 });
 
+describe("lanes routes (ADR 0003)", () => {
+  const lane = {
+    id: LANE,
+    projectId: "prj_w",
+    threadId: "thr_a",
+    repo: "/acme/api",
+    branch: "feat/x",
+    worktreePath: "/acme/.worktrees/x",
+    head: "a".repeat(40),
+  };
+  const filters: unknown[] = [];
+  const shells: string[] = [];
+  const handler = createFetchHandler({
+    token: TOKEN,
+    threads: new FakeThreadService(new InMemoryEventBus()),
+    lanes: {
+      list: (filter) => {
+        filters.push(filter);
+        return [lane];
+      },
+      openShell: async (id) => {
+        shells.push(id);
+        if (id !== LANE) throw new CcxError("not_found", "no such lane");
+        return { lane, created: true };
+      },
+    },
+    health: { version: "x", startedAt: 0 },
+  });
+  const bare = createFetchHandler({
+    token: TOKEN,
+    threads: new FakeThreadService(new InMemoryEventBus()),
+    health: { version: "x", startedAt: 0 },
+  });
+  const server = { upgrade: () => true, timeout: () => {} } as unknown as Parameters<typeof handler>[1];
+  const hit = (h: typeof handler, method: string, path: string) =>
+    h(new Request(`http://127.0.0.1:47800${path}`, { method, headers: AUTH }), server);
+
+  test("GET /v1/lanes filters by thread / project; POST /v1/lanes/:id/shell opens the shell window", async () => {
+    const res = await hit(handler, "GET", `${ROUTES.lanes.path}?threadId=thr_a&projectId=prj_w`);
+    expect(res?.status).toBe(200);
+    expect(await res?.json()).toEqual({ lanes: [lane] });
+    expect(filters).toEqual([{ threadId: "thr_a", projectId: "prj_w" }]);
+    expect((await hit(handler, "GET", `${ROUTES.lanes.path}?threadId=a%20b`))?.status).toBe(400);
+
+    const shell = await hit(handler, "POST", routePath("laneShell", { id: LANE }));
+    expect(await shell?.json()).toEqual({ ok: true, laneId: LANE, tmuxWindow: LANE, created: true });
+    expect((await hit(handler, "POST", routePath("laneShell", { id: "lane_ffffffffffffffff" })))?.status).toBe(404);
+    expect((await hit(handler, "POST", routePath("laneShell", { id: "thr_a" })))?.status).toBe(400);
+    expect(shells).toEqual([LANE, "lane_ffffffffffffffff"]);
+  });
+
+  test("without a lane tracker: an empty list, and 501 for shells and lane PTYs", async () => {
+    expect(await (await hit(bare, "GET", ROUTES.lanes.path))?.json()).toEqual({ lanes: [] });
+    expect((await hit(bare, "POST", routePath("laneShell", { id: LANE })))?.status).toBe(501);
+    expect((await hit(bare, "GET", routePath("lanePty", { id: LANE })))?.status).toBe(501);
+  });
+});
+
 describe("listener classes (ADR 0002 D1, D14, D18)", () => {
   const remote = createFetchHandler({
     token: TOKEN,
@@ -424,12 +489,11 @@ describe("listener classes (ADR 0002 D1, D14, D18)", () => {
   const hit = (method: string, path: string, headers: Record<string, string> = AUTH, body?: string) =>
     remote(new Request(`http://100.64.0.5:47800${path}`, { method, headers, body }), server);
 
-  test("hooks, statusline and the PTY bridge do not exist on the Tailscale listener (404, not 401)", async () => {
+  test("hooks and statusline do not exist on the Tailscale listener (404, not 401)", async () => {
     for (const [method, path] of [
       ["POST", "/v1/hooks/Stop"],
       ["POST", "/v1/hooks"],
       ["POST", STATUSLINE_PATH],
-      ["GET", routePath("pty", { id: "thr_a" })],
     ] as const) {
       const res = await hit(
         method,
@@ -440,6 +504,53 @@ describe("listener classes (ADR 0002 D1, D14, D18)", () => {
       expect(res?.status).toBe(404);
     }
     expect((await hit("GET", ROUTES.state.path))?.status).toBe(200);
+  });
+
+  test("PTY over Tailscale (DECISIONS 2026-12-13): thread and lane PTYs upgrade on the remote listener, behind every guard", async () => {
+    const upgrades: unknown[] = [];
+    const ws = { upgrade: "websocket", connection: "Upgrade", "sec-websocket-version": "13", "sec-websocket-key": "a" };
+    const handler = createFetchHandler({
+      token: TOKEN,
+      listener: "remote",
+      threads: new FakeThreadService(new InMemoryEventBus()),
+      pty: true,
+      lanes: { list: () => [], openShell: async () => Promise.reject(new Error("unused")) },
+      peerCheck: async (ip) => (ip === "100.64.0.66" ? "forbidden" : "allow"),
+      health: { version: "x", startedAt: 0 },
+    });
+    let peer = "100.64.0.5";
+    const srv = {
+      upgrade: (_req: Request, opts: { data: unknown }) => {
+        upgrades.push(opts.data);
+        return true;
+      },
+      requestIP: () => ({ address: peer }),
+      timeout: () => {},
+    } as unknown as Parameters<typeof handler>[1];
+    const at = (path: string, headers: Record<string, string>, host = "100.64.0.5") =>
+      handler(new Request(`http://${host}:47800${path}`, { headers }), srv);
+    const threadPty = `${routePath("pty", { id: "thr_a" })}?cols=100&rows=30`;
+    const lanePty = routePath("lanePty", { id: LANE });
+
+    expect(await at(threadPty, { ...AUTH, ...ws })).toBeUndefined();
+    expect(await at(lanePty, { ...AUTH, ...ws })).toBeUndefined();
+    expect(upgrades).toEqual([
+      { kind: "pty", threadId: "thr_a", size: { cols: 100, rows: 30 } },
+      { kind: "pty", threadId: LANE, size: { cols: 80, rows: 24 } },
+    ]);
+    // Token required; the bearer subprotocol is a loopback-only carrier (0002 D10).
+    expect((await at(threadPty, ws))?.status).toBe(401);
+    expect((await at(threadPty, { ...ws, "sec-websocket-protocol": `ccx.v1, ccx.bearer.${TOKEN}` }))?.status).toBe(401);
+    // C6 Host / Origin, C11 no secrets in URLs, C15 whois: same as every other route.
+    expect((await at(threadPty, { ...AUTH, ...ws }, "evil.example"))?.status).toBe(421);
+    expect((await at(threadPty, { ...AUTH, ...ws, origin: "https://evil.example" }))?.status).toBe(403);
+    expect((await at(`${threadPty}&token=${TOKEN}`, { ...AUTH, ...ws }))?.status).toBe(400);
+    peer = "100.64.0.66";
+    expect((await at(threadPty, { ...AUTH, ...ws }))?.status).toBe(403);
+    peer = "100.64.0.5";
+    // Malformed lane ids never reach the bridge.
+    expect((await at(routePath("lanePty", { id: "thr_a" }), { ...AUTH, ...ws }))?.status).toBe(400);
+    expect(upgrades).toHaveLength(2);
   });
 
   test("C6: the Tailscale listener answers only Tailscale / MagicDNS hosts", async () => {

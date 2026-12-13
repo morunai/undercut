@@ -1,7 +1,7 @@
 /**
  * How a thread's claude process is started (SPEC §2, §4.1; ADR 0001 D1, D3, D4, D27, D33; ADR 0002 C28, S12).
  *
- * The pane command is `exec env -u CLAUDECODE -u CLAUDE_CODE_… -u ORCA_… CCX_THREAD_ID=… CCX_DAEMON_URL=…
+ * The pane command is `exec env -u CLAUDECODE -u <session markers> -u ORCA_… CCX_THREAD_ID=… CCX_DAEMON_URL=…
  * CCX_HOME=… claude …` (the adapter execs argv through its /bin/sh prelude). Putting the env in the command
  * itself is what survives `respawn-pane` (D27, tmux-io §3.1); `-e` alone does not. The token is never in argv
  * or env (S12): hooks and the MCP server read `$CCX_HOME/token`.
@@ -34,8 +34,8 @@ export interface LaunchContext {
    */
   settingsPath?: string;
   /**
-   * Environment whose CLAUDE_CODE_* / ORCA_* names are unset in the launch command (D27). Default process.env.
-   * CLAUDECODE is always unset.
+   * Environment whose parent-session markers (tmux/env.ts SESSION_MARKERS) and ORCA_* names are unset in the
+   * launch command (D27). Default process.env. CLAUDECODE is always unset; backend settings are kept.
    */
   scrubEnv?: Readonly<Record<string, string | undefined>>;
   /** `env` binary used for the wrapper. Default /usr/bin/env. */
@@ -49,7 +49,12 @@ export interface LaunchOptions {
 
 /** Env every daemon-launched claude gets (SPEC §2). The token itself is never put in the env. */
 export function launchEnv(ctx: LaunchContext, threadId: string): Record<string, string> {
-  const env: Record<string, string> = { CCX_THREAD_ID: threadId, CCX_DAEMON_URL: ctx.daemonUrl, CCX_HOME: ctx.home };
+  const env: Record<string, string> = {
+    CCX_THREAD_ID: threadId,
+    CCX_DAEMON_URL: ctx.daemonUrl,
+    CCX_HOME: ctx.home,
+    COLORTERM: "truecolor",
+  };
   if (ctx.settingsPath) env[LAUNCH_HOOKS_ENV] = "1";
   return env;
 }
@@ -133,10 +138,20 @@ export function dormantCommand(threadId: string): string[] {
 /** pane_current_command of a legacy dormant window (see dormantCommand). */
 export const DORMANT_PROCESS = "sleep";
 
-/** Window spec for a thread's claude process: always in the thread's own worktree (D1). */
+/** Directory a thread's claude runs in: its cwd (ADR 0003), else its worktree (rows from older daemons). */
+export function threadCwd(thread: Pick<Thread, "id" | "cwd" | "worktreePath">): string {
+  const cwd = thread.cwd || thread.worktreePath;
+  if (!cwd) throw new CcxError("conflict", `thread ${thread.id} has no working directory`);
+  return cwd;
+}
+
+/**
+ * Window spec for a thread's claude process: in the thread's own worktree (D1), or at the workspace root for a
+ * workspace project (ADR 0003).
+ */
 export function buildLaunch(
   ctx: LaunchContext,
-  thread: Pick<Thread, "id" | "worktreePath">,
+  thread: Pick<Thread, "id" | "cwd" | "worktreePath">,
   mode: LaunchMode,
   prompt?: string,
   opts: LaunchOptions = {},
@@ -147,5 +162,5 @@ export function buildLaunch(
     ...(ctx.mcpConfig ? { mcpConfig: ctx.mcpConfig } : {}),
     ...(ctx.settingsPath ? { settingsPath: ctx.settingsPath } : {}),
   });
-  return { cwd: thread.worktreePath, env, cmd: wrapLaunchCommand(ctx, env, claude) };
+  return { cwd: threadCwd(thread), env, cmd: wrapLaunchCommand(ctx, env, claude) };
 }

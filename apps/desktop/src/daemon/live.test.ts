@@ -166,6 +166,45 @@ describe("WsPtyTransport", () => {
   });
 });
 
+describe("LiveDaemonClient projects and lanes (ADR 0003)", () => {
+  it("registers a project and opens a lane shell through the protocol routes", async () => {
+    const calls: Array<{ method?: string; url: string; body?: unknown }> = [];
+    const project = { id: "prj_1", name: "acme", repoPath: "/w/acme", kind: "workspace", createdAt: 1, pinned: false };
+    const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
+      calls.push({
+        method: init?.method,
+        url: String(url),
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      if (String(url).endsWith("/v1/projects")) return jsonResponse({ project }, 201);
+      return jsonResponse({
+        ok: true,
+        laneId: "lane_0123456789abcdef",
+        tmuxWindow: "lane_0123456789abcdef",
+        created: true,
+      });
+    }) as unknown as typeof globalThis.fetch;
+    const client = new LiveDaemonClient({ baseUrl: "http://localhost:1420", fetch, WebSocket: asWs });
+
+    expect(await client.createProject({ repoPath: "/w/acme" })).toEqual(project);
+    expect((await client.openLaneShell("lane_0123456789abcdef")).created).toBe(true);
+    expect(calls).toEqual([
+      { method: "POST", url: "http://localhost:1420/v1/projects", body: { repoPath: "/w/acme" } },
+      { method: "POST", url: "http://localhost:1420/v1/lanes/lane_0123456789abcdef/shell", body: undefined },
+    ]);
+  });
+
+  it("attaches a pane that starts on a lane through WS /v1/lanes/:id/pty", () => {
+    FakeSocket.instances = [];
+    const transport = new WsPtyTransport({ baseUrl: "http://localhost:1420", WebSocket: asWs });
+    const session = transport.attach("lane_0123456789abcdef", { cols: 80, rows: 24 });
+    expect(String(FakeSocket.instances[0]?.url)).toBe(
+      "ws://localhost:1420/v1/lanes/lane_0123456789abcdef/pty?cols=80&rows=24",
+    );
+    session.dispose();
+  });
+});
+
 describe("daemon-proxy", () => {
   it("only forwards same-origin dev/preview pages", () => {
     expect(allowedOrigin("http://localhost:1420", [1420])).toBe(true);

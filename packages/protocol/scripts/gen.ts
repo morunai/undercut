@@ -26,6 +26,7 @@ const ENTITY_SOURCES = [
   "agent.schema.json",
   "statusline.schema.json",
   "permission-request.schema.json",
+  "lane.schema.json",
   "state.schema.json",
 ];
 const TS_SOURCES = [

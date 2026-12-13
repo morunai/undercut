@@ -5,6 +5,7 @@ import type { CliContext, CliDeps, CliIO, WsFactory, WsLike } from "./context";
 import { DOCTOR_USAGE, doctorCommand } from "./doctor";
 import { CliError, EXIT } from "./errors";
 import { INSTALL_USAGE, installCommand } from "./install";
+import { LANES_USAGE, lanesCommand } from "./lanes";
 import { PROJECT_USAGE, projectCommand } from "./project";
 import { THREAD_USAGE, threadCommand } from "./thread";
 import { tokenCommand } from "./token";
@@ -17,7 +18,7 @@ const USAGE = `usage: ccx <command>
 
 commands:
   daemon                                  run the daemon in the foreground
-  project add <path> [--name <name>]      register a repository
+  project add <path> [--name <name>]      register a repository or a workspace folder of repositories
   project list                            list projects
   thread new <project> <title> [--prompt <text>]
   thread list [project]                   fork tree with status (↳ = fork)
@@ -27,7 +28,8 @@ commands:
   thread open <thread>                    start claude in a dormant window (resumes its session)
   thread rename <thread> <title>
   thread trust|pin|done|note <thread>     answer the trust dialog, pin, mark done, set a status note
-  attach <thread> [--no-open]             attach this terminal to the thread's claude (tmux -L ccx view session)
+  attach <thread|lane> [--no-open]        attach this terminal to the thread's claude / a lane shell (tmux -L ccx)
+  lanes [thread] [--json]                 worktrees observed in workspace projects (ADR 0003)
   ssh-attach                              SSH forced command: attach for SSH_ORIGINAL_COMMAND="attach <id>"
   watch [--json]                          stream daemon events
   token [--show] | token rotate           print the token file path / replace the token
@@ -114,6 +116,8 @@ async function dispatch(ctx: CliContext, cmd: string, rest: string[]): Promise<n
       return doctorCommand(ctx, rest);
     case "attach":
       return attachCommand(ctx, rest);
+    case "lanes":
+      return lanesCommand(ctx, rest);
     case "ssh-attach":
       return sshAttachCommand(ctx, rest);
     default:
@@ -127,6 +131,7 @@ function helpFor(topic: string | undefined): string {
   if (topic === "install" || topic === "uninstall") return INSTALL_USAGE;
   if (topic === "doctor") return DOCTOR_USAGE;
   if (topic === "attach") return ATTACH_USAGE;
+  if (topic === "lanes") return LANES_USAGE;
   if (topic === "ssh-attach") return SSH_ATTACH_USAGE;
   return USAGE;
 }

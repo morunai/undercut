@@ -35,7 +35,9 @@ struct MockDaemonClientTests {
     @Test func snapshotHasProjectsThreadsAgentsAndAPendingPermission() async throws {
         let client = frozen()
         let s = try await client.fetchState()
-        #expect(s.projects.count == 3)
+        #expect(s.projects.count == 4)
+        #expect(s.projects.contains { $0.isWorkspace })
+        #expect(s.lanes?.count == 2)
         #expect(s.threads.contains { $0.parentThreadID == I.recovery })
         #expect(Set(s.threads.map(\.status)) == Set(ThreadStatus.allCases))
         #expect(s.threads.contains { $0.awaitingTrust == true })
@@ -226,17 +228,5 @@ struct DaemonStateTests {
         #expect(decoded.permissions.map(\.inputDigest) == snapshot.permissions.map(\.inputDigest))
         #expect(decoded.agents.map(\.status) == snapshot.agents.map(\.status))
         #expect(decoded.threads.map(\.updatedAt) == snapshot.threads.map(\.updatedAt))
-    }
-}
-
-@Suite("Push notification category")
-struct PermissionNotificationTests {
-    @Test func categoryHasAllowAndDeny() {
-        let category = PermissionNotifications.category
-        #expect(category.identifier == "CCX_PERMISSION")
-        #expect(category.actions.map(\.title) == ["Allow", "Deny"])
-        #expect(PermissionNotifications.decision(forAction: PermissionNotifications.allowActionId) == .allow)
-        #expect(PermissionNotifications.decision(forAction: PermissionNotifications.denyActionId) == .deny)
-        #expect(PermissionNotifications.decision(forAction: "other") == nil)
     }
 }

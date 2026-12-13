@@ -1,13 +1,17 @@
 import Foundation
 
-/// Launch-argument deep links, used for simulator screenshots and UI debugging:
+/// Launch arguments and environment, used for simulator screenshots, UI tests and debugging:
 ///
+///     -ccxMockScript demo|none  use the in-memory mock daemon (`none` freezes it for stable screenshots)
 ///     -ccxScreen projects|threads|thread|background|permission|terminal
 ///     -ccxProject <projectId>   (defaults to the mock's pinned project)
 ///     -ccxThread <threadId>     (defaults per screen)
 ///     -ccxAgent <agentId>       (preselect a subagent in the agent strip)
-///     -ccxMockScript demo|none  (default demo; `none` freezes the mock for stable screenshots)
-///     -ccxDaemonURL <url> -ccxDaemonToken <token>   (use LiveDaemonClient instead of the mock)
+///     -ccxResetConfig YES       forget the saved daemon (Keychain) before starting
+///
+/// Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN` pre-fill the connect screen (UI tests pass the sandbox
+/// daemon this way; nothing is saved until Connect succeeds). Without `-ccxMockScript` the app talks to the
+/// daemon saved in the Keychain, or shows the connect screen.
 struct LaunchOptions: Sendable {
     enum Screen: String, Sendable {
         case projects, threads, thread, background, permission, terminal
@@ -17,42 +21,44 @@ struct LaunchOptions: Sendable {
     var projectId: String?
     var threadId: String?
     var agentId: String?
-    var mockScript: String = "demo"
-    var daemonURL: URL?
-    var daemonToken: String?
+    /// nil = live daemon.
+    var mockScript: String?
+    var resetConfig = false
+    var prefillURL: String?
+    var prefillToken: String?
 
-    static func fromProcess(_ defaults: UserDefaults = .standard) -> LaunchOptions {
+    var usesMock: Bool { mockScript != nil }
+
+    static func fromProcess(_ defaults: UserDefaults = .standard,
+                            environment: [String: String] = ProcessInfo.processInfo.environment) -> LaunchOptions {
         var o = LaunchOptions()
         if let s = defaults.string(forKey: "ccxScreen"), let screen = Screen(rawValue: s) { o.screen = screen }
         o.projectId = defaults.string(forKey: "ccxProject")
         o.threadId = defaults.string(forKey: "ccxThread")
         o.agentId = defaults.string(forKey: "ccxAgent")
-        o.mockScript = defaults.string(forKey: "ccxMockScript") ?? "demo"
-        o.daemonURL = defaults.string(forKey: "ccxDaemonURL").flatMap(URL.init(string:))
-        o.daemonToken = defaults.string(forKey: "ccxDaemonToken")
+        o.mockScript = defaults.string(forKey: "ccxMockScript")
+        o.resetConfig = defaults.bool(forKey: "ccxResetConfig")
+        o.prefillURL = environment["CCX_CONNECT_URL"].flatMap { $0.isEmpty ? nil : $0 }
+        o.prefillToken = environment["CCX_CONNECT_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
         return o
     }
 
-    func makeClient() -> any DaemonClient {
-        if let daemonURL, let daemonToken {
-            return LiveDaemonClient(endpoint: DaemonEndpoint(baseURL: daemonURL, token: daemonToken))
-        }
-        return MockDaemonClient(options: .init(script: mockScript == "none" ? .none : .demo))
+    func makeMockClient() -> MockDaemonClient {
+        MockDaemonClient(options: .init(script: mockScript == "none" ? .none : .demo))
     }
 
-    /// Initial navigation path for the requested screen.
+    /// Initial navigation path for the requested screen (mock ids by default).
     var initialPath: [Route] {
         typealias I = MockFixture.IDs
-        let project = projectId ?? I.undercut
         switch screen {
         case .projects:
             return []
         case .threads:
-            return [.project(project)]
+            return [.project(projectId ?? I.undercut)]
         case .thread, .background, .terminal:
-            return [.project(project), .thread(threadId ?? I.recovery)]
+            return [.project(projectId ?? I.undercut), .thread(threadId ?? I.recovery)]
         case .permission:
-            return [.project(project), .thread(threadId ?? I.lazyResumeFork)]
+            return [.project(projectId ?? I.undercut), .thread(threadId ?? I.lazyResumeFork)]
         }
     }
 }

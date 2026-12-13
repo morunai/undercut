@@ -12,6 +12,7 @@ import type {
   TmuxWindowInfo,
 } from "../interfaces";
 import { buildLaunch, DORMANT_PROCESS, type LaunchContext } from "../threads/launch";
+import { isThreadWindow } from "../tmux/adapter";
 import { type Releasable, StaggeredReleaser } from "../tmux/release";
 
 /** Live claude processes (D11 `claude agents --json --all`): only the pids are used. */
@@ -78,7 +79,8 @@ function isLazy(win: TmuxWindowInfo): boolean {
  * 4. threads whose claude is not running get their open agents interrupted (D21) via `interruptAgents`;
  * 5. pending permissions of the previous run expire (`expirePermissions`);
  * 6. pinned threads are released one by one, `staggerMs` apart: never N claude at once.
- * Windows without a thread are reported, never killed. Nothing here starts claude for an unpinned thread.
+ * ccx thread windows without a thread are reported, never killed; windows ccx did not create (a user's shell in
+ * session `ccx`) and lane shells are ignored altogether. Nothing here starts claude for an unpinned thread.
  */
 export function createRecovery(deps: RecoveryDeps): Recovery {
   return {
@@ -109,7 +111,7 @@ async function reconcileLazy(
 
   await tmux.ensureSession();
   await tmux.configureServer({ paneDiedCommand: deps.paneDiedCommand ?? "" });
-  const windows = await tmux.listWindows();
+  const windows = (await tmux.listWindows()).filter(isThreadWindow);
   const live = new Map(windows.map((w) => [w.name, w]));
   for (const w of windows) if (!known.has(w.name)) report.orphanWindows.push(w.name);
 
@@ -265,7 +267,7 @@ async function reconcileLegacy(deps: RecoveryDeps): Promise<RecoveryReport> {
   const recreated = new Set<string>();
 
   await deps.tmux.ensureSession();
-  const windows = await deps.tmux.listWindows();
+  const windows = (await deps.tmux.listWindows()).filter(isThreadWindow);
   const live = new Map(windows.map((w) => [w.name, w]));
   for (const w of windows) if (!ids.has(w.name)) report.orphanWindows.push(w.name);
 

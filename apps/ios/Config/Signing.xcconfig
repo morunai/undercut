@@ -1,0 +1,14 @@
+// Signing defaults for the ccx iOS app.
+//
+// The committed default signs with whatever team Xcode picks under "Automatic" signing, which works with a free
+// Personal Team: the app uses no capability a free team cannot have (no push, no app groups, no iCloud).
+// To build for a device, create apps/ios/Config/Local.xcconfig (gitignored) with:
+//
+//   DEVELOPMENT_TEAM = ABCDE12345
+//   CCX_BUNDLE_ID_PREFIX = com.yourname.ccx   // free teams need a bundle id nobody else registered
+//
+// Simulator builds need neither.
+
+CCX_BUNDLE_ID_PREFIX = dev.ccx
+
+#include? "Local.xcconfig"

@@ -20,6 +20,9 @@ extension Session: Identifiable, @unchecked Sendable {}
 extension Agent: Identifiable, @unchecked Sendable {}
 extension Statusline: @unchecked Sendable {}
 extension PermissionRequest: Identifiable, @unchecked Sendable {}
+extension Lane: Identifiable, @unchecked Sendable {}
+extension PtyServerMessage: @unchecked Sendable {}
+extension PtyClientMessage: @unchecked Sendable {}
 extension StateSnapshot: @unchecked Sendable {}
 extension TranscriptMessage: Identifiable, @unchecked Sendable {
     public var id: String { uuid }
@@ -43,6 +46,7 @@ extension PermissionDecidedBy: @unchecked Sendable {}
 extension TranscriptMessageKind: @unchecked Sendable {}
 extension SessionSource: @unchecked Sendable {}
 extension EventType: @unchecked Sendable {}
+extension ProjectKind: @unchecked Sendable {}
 
 // MARK: - Dates (the protocol uses Unix epoch milliseconds)
 
@@ -55,6 +59,30 @@ extension Thread {
     var updatedDate: Date { Date(epochMs: updatedAt) }
     /// Started outside ccx: read-only in the app, no prompts, no permission cards (Q6).
     var isUnmanaged: Bool { unmanaged == true }
+    /// Folder claude runs in: `cwd` (daemons since ADR 0003), else the worktree (older daemons).
+    var workingDirectory: String? { cwd ?? worktreePath }
+    /// Branch, else the folder (workspace threads have no branch, ADR 0003).
+    var locationLabel: String {
+        if let branch, !branch.isEmpty { return branch }
+        return workingDirectory.map(Format.shortPath) ?? ""
+    }
+}
+
+extension Project {
+    var isWorkspace: Bool { kind == .workspace }
+}
+
+extension Lane {
+    /// Last path component of the child repository ("api" for /Users/me/work/api).
+    var repoName: String { (repo as NSString).lastPathComponent }
+    var isDetached: Bool { branch == "HEAD" }
+}
+
+extension Statusline {
+    /// Whether any meter has data (API / Bedrock / GLM backends report no limits and maybe no cost or context).
+    var hasAnyMeter: Bool {
+        model != nil || contextPct != nil || limit5HPct != nil || limit7DPct != nil || costUsd != nil
+    }
 }
 
 extension Agent {

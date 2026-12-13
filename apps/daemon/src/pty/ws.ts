@@ -1,6 +1,8 @@
 /**
- * WS /v1/threads/:id/pty (ROUTES.pty) ⇄ PtyBridge. Authentication and the loopback-only check happen in the
- * server before the upgrade (ADR 0002 D18); this handler only sees authorized sockets.
+ * WS /v1/threads/:id/pty (ROUTES.pty) and WS /v1/lanes/:id/pty (ROUTES.lanePty, ADR 0003; `threadId` then holds
+ * the lane id) ⇄ PtyBridge. Host/Origin guards, the Tailscale whois check (remote listener) and authentication happen
+ * in the server before the upgrade, on both listeners (DECISIONS-2026-12-13 "PTY over Tailscale"); this handler only
+ * sees authorized sockets.
  *
  * Frames: binary = raw terminal bytes (both directions); text = PtyClientMessage (`resize`, `select`) from the
  * client and PtyServerMessage (`ready`, `selected`, `exit`, `error`) from the daemon. Closing the socket closes

@@ -9,8 +9,6 @@
     "projectId",
     "title",
     "kind",
-    "worktreePath",
-    "branch",
     "tmuxWindow",
     "status",
     "sessionIds",
@@ -45,12 +43,17 @@
       "minimum": 0,
       "description": "1-based count of the parent's user + assistant messages up to forkPointMessageUuid, for the \"msg #N\" breadcrumb (ADR 0001 D6)."
     },
+    "cwd": {
+      "type": "string",
+      "description": "Absolute directory the claude process runs in: the thread's worktree (`repo` projects) or the workspace root (`workspace` projects, ADR 0003). Always set by daemons since ADR 0003; absent from older daemons (fall back to worktreePath)."
+    },
     "worktreePath": {
       "type": "string",
-      "description": "Absolute path the claude process runs in. Forks without their own worktree share the parent's."
+      "description": "Git worktree ccx created (or shares with the parent fork) for this thread. Absent for workspace threads (no ccx worktree, ADR 0003); unmanaged threads record the session cwd."
     },
     "branch": {
-      "type": "string"
+      "type": "string",
+      "description": "Branch of worktreePath. Absent for workspace threads (ADR 0003)."
     },
     "tmuxWindow": {
       "type": "string",

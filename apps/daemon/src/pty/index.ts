@@ -3,9 +3,10 @@
  *
  * - bridge.ts  TmuxPtyBridge: grouped view session per terminal pane + `tmux attach` in a Bun PTY
  *              (`Bun.spawn(…, { terminal })`), destroy-unattached after attach, select = tab switch.
- * - ws.ts      PtyWsHandler for WS /v1/threads/:id/pty: binary frames = terminal bytes, text frames =
- *              PtyClientMessage / PtyServerMessage. The server authenticates (loopback only) and upgrades with
- *              `ptyUpgradeData(threadId, url)`, then dispatches sockets whose data `isPtyWsData`.
+ * - ws.ts      PtyWsHandler for WS /v1/threads/:id/pty and /v1/lanes/:id/pty: binary frames = terminal bytes,
+ *              text frames = PtyClientMessage / PtyServerMessage. The server guards and authenticates (loopback
+ *              and Tailscale listeners) and upgrades with `ptyUpgradeData(target, url)`, then dispatches sockets
+ *              whose data `isPtyWsData`.
  */
 export type { PtyBridge, PtySession, PtySize } from "../interfaces";
 export {

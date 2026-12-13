@@ -285,6 +285,65 @@ test("transcript route pages the session's jsonl (D2 locate, D7 chain)", async (
   expect(page.body.messages.length).toBeGreaterThanOrEqual(2);
 });
 
+test("ADR 0003: workspace project, claude at its root, an observed lane, its shell over the PTY bridge", async () => {
+  const acme = join(root, "acme");
+  mkdirSync(acme);
+  for (const child of ["api", "web"]) {
+    const dir = join(acme, child);
+    mkdirSync(dir);
+    git(dir, "init", "-q", "-b", "main");
+    writeFileSync(join(dir, "README.md"), child);
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "init");
+  }
+  const project = await ccxJson<Project>("project", "add", acme);
+  expect(project.kind).toBe("workspace");
+  const created = await ccxJson<{ thread: Thread }>("thread", "new", acme, "login everywhere");
+  const thread = created.thread;
+  expect(thread.cwd).toBe(acme);
+  expect(thread.worktreePath).toBeUndefined();
+  await until(async () => (await screen(thread.id)).includes(`fake-claude cwd: ${acme}`));
+
+  // The session creates a lane; its PostToolUse hook triggers a scan that attributes it to the thread.
+  const lanePath = join(acme, ".worktrees", "api-login");
+  git(join(acme, "api"), "worktree", "add", "-q", "-b", "feat/login", lanePath);
+  const command = `git -C api worktree add -b feat/login ${lanePath}`;
+  const post = await hook("PostToolUse", thread.id, {
+    session_id: "ws-1",
+    cwd: acme,
+    tool_name: "Bash",
+    tool_input: { command },
+  });
+  expect(post.status).toBe(204);
+  await until(async () => (await api<{ lanes: { threadId?: string }[] }>("GET", "/v1/lanes")).body.lanes.length === 1);
+  const lanes = await ccxJson<{ id: string; threadId?: string; worktreePath: string; branch: string }[]>(
+    "lanes",
+    thread.id,
+  );
+  expect(lanes).toMatchObject([{ threadId: thread.id, worktreePath: lanePath, branch: "feat/login" }]);
+  const laneId = lanes[0]?.id as string;
+  expect((await api<StateSnapshot>("GET", "/v1/state")).body.lanes?.map((l) => l.id)).toEqual([laneId]);
+
+  // A shell (not claude) in the lane, attached through the same PTY bridge the apps use.
+  const shell = await api<{ created: boolean }>("POST", `/v1/lanes/${laneId}/shell`);
+  expect(shell).toMatchObject({ status: 200, body: { created: true } });
+  const ws = new WebSocket(`${daemon?.url.replace("http:", "ws:")}/v1/lanes/${laneId}/pty?cols=80&rows=24`, {
+    headers: { authorization: `Bearer ${daemon?.config.token}` },
+  } as unknown as string[]);
+  const ready = await new Promise<Record<string, unknown>>((resolve, reject) => {
+    ws.onmessage = (m) => {
+      if (typeof m.data === "string") resolve(JSON.parse(m.data));
+    };
+    ws.onerror = () => reject(new Error("lane pty failed"));
+    setTimeout(() => reject(new Error("lane pty timed out")), 10_000);
+  });
+  expect(ready).toMatchObject({ type: "ready", threadId: laneId });
+  ws.close();
+  // Deleting the thread never touches the lane.
+  expect((await ccx("thread", "rm", thread.id, "--force")).code).toBe(0);
+  expect(existsSync(lanePath)).toBe(true);
+});
+
 test("stopping the daemon never touches tmux: windows and claude survive, a restart adopts them", async () => {
   const before = (await tmux.listWindows()).map((w) => `${w.name}:${w.panePid}`).sort();
   await daemon?.stop();

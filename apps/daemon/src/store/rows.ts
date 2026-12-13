@@ -7,6 +7,7 @@ import type {
   PermissionRequest,
   PermissionStatus,
   Project,
+  ProjectKind,
   Session,
   SessionLineageVia,
   SessionSource,
@@ -23,6 +24,7 @@ export interface ProjectRow {
   repo_path: string;
   pinned: number;
   created_at: number;
+  kind: string;
 }
 
 export interface ThreadRow {
@@ -50,6 +52,7 @@ export interface ThreadRow {
   awaiting_trust: number;
   unmanaged: number;
   spawned_by: string | null;
+  cwd: string | null;
 }
 
 export interface SessionRow {
@@ -125,7 +128,14 @@ function opt<T extends object, K extends keyof T>(target: T, key: K, value: T[K]
 const bool = (v: number): boolean => v !== 0;
 
 export function toProject(r: ProjectRow): Project {
-  return { id: r.id, name: r.name, repoPath: r.repo_path, pinned: bool(r.pinned), createdAt: r.created_at };
+  return {
+    id: r.id,
+    name: r.name,
+    repoPath: r.repo_path,
+    kind: (r.kind || "repo") as ProjectKind,
+    pinned: bool(r.pinned),
+    createdAt: r.created_at,
+  };
 }
 
 export function toThread(r: ThreadRow, sessionIds: string[]): Thread {
@@ -134,8 +144,7 @@ export function toThread(r: ThreadRow, sessionIds: string[]): Thread {
     projectId: r.project_id,
     title: r.title,
     kind: r.kind as ThreadKind,
-    worktreePath: r.worktree_path,
-    branch: r.branch,
+    cwd: r.cwd || r.worktree_path,
     tmuxWindow: r.tmux_window,
     status: r.status as ThreadStatus,
     pinned: bool(r.pinned),
@@ -143,6 +152,9 @@ export function toThread(r: ThreadRow, sessionIds: string[]): Thread {
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
+  // ADR 0003: '' = absent (workspace threads have no ccx worktree or branch).
+  if (r.worktree_path) t.worktreePath = r.worktree_path;
+  if (r.branch) t.branch = r.branch;
   opt(t, "parentThreadId", r.parent_thread_id);
   opt(t, "forkPointMessageUuid", r.fork_point_message_uuid);
   opt(t, "statusNote", r.status_note);

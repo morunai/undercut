@@ -1,10 +1,11 @@
 import type { Event } from "@ccx/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isLaneId } from "@/lib/lanes";
 import { buildProjectTree, flattenTree } from "@/lib/tree";
 import { THREAD_STATUS } from "@/styles/status";
 import type { ConnectionState } from "./client";
 import { MockDaemonClient } from "./mock";
-import { SEED_IDS } from "./mock-seed";
+import { ACME_ROOT, SEED_IDS } from "./mock-seed";
 import { applyEvent } from "./reduce";
 
 const T0 = Date.UTC(2026, 11, 13, 12, 0, 0);
@@ -27,10 +28,10 @@ describe("MockDaemonClient", () => {
     return p;
   }
 
-  it("seeds 2 projects and threads covering every thread status, with a nested fork", async () => {
+  it("seeds 2 repo projects + 1 workspace and threads covering every thread status, with a nested fork", async () => {
     const client = new MockDaemonClient({ now });
     const state = await settle(client.getState());
-    expect(state.projects).toHaveLength(2);
+    expect(state.projects.map((p) => p.kind)).toEqual(["repo", "repo", "workspace"]);
     expect(new Set(state.threads.map((t) => t.status))).toEqual(new Set(Object.keys(THREAD_STATUS)));
     expect(state.threads.some((t) => t.awaitingTrust)).toBe(true);
     expect(state.threads.some((t) => t.unmanaged)).toBe(true);
@@ -236,5 +237,88 @@ describe("MockDaemonClient", () => {
     await fork;
     await perm;
     expect((await settle(client.getState())).threads.length).toBeGreaterThan(0);
+  });
+});
+
+describe("MockDaemonClient workspaces and lanes (ADR 0003)", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  async function settle<T>(p: Promise<T>): Promise<T> {
+    await vi.advanceTimersByTimeAsync(100);
+    return p;
+  }
+
+  it("seeds workspace threads without worktree or branch, and lanes with daemon-shaped ids", async () => {
+    const client = new MockDaemonClient();
+    const state = await settle(client.getState());
+    const ws = state.threads.filter((t) => t.projectId === SEED_IDS.acme);
+    expect(ws.length).toBeGreaterThan(0);
+    for (const t of ws) {
+      expect(t.worktreePath).toBeUndefined();
+      expect(t.branch).toBeUndefined();
+      expect(t.cwd).toBe(ACME_ROOT);
+    }
+    // Repo threads keep both, and cwd = worktree.
+    const repo = state.threads.find((t) => t.id === SEED_IDS.featAuth);
+    expect(repo?.cwd).toBe(repo?.worktreePath);
+    expect(state.lanes?.length).toBe(4);
+    for (const l of state.lanes ?? []) expect(isLaneId(l.id)).toBe(true);
+    expect(state.lanes?.some((l) => l.threadId === undefined)).toBe(true);
+  });
+
+  it("announces the seeded lane conflict once, on the first subscription", async () => {
+    const client = new MockDaemonClient();
+    const events: Event[] = [];
+    client.subscribe((e) => events.push(e));
+    client.subscribe((e) => events.push(e));
+    await vi.advanceTimersByTimeAsync(10);
+    const conflicts = events.filter((e) => e.type === "lane.conflict");
+    // Two listeners, one announcement.
+    expect(conflicts).toHaveLength(2);
+    expect(new Set(conflicts.map((e) => e.seq)).size).toBe(1);
+  });
+
+  it("registers a repo or a workspace folder; a known path returns the existing project", async () => {
+    const client = new MockDaemonClient();
+    const events: Event[] = [];
+    client.subscribe((e) => events.push(e));
+    const repo = await settle(client.createProject({ repoPath: "/Users/me/code/notes/" }));
+    expect(repo).toMatchObject({ name: "notes", repoPath: "/Users/me/code/notes", kind: "repo" });
+    const ws = await settle(client.createProject({ repoPath: "/Users/me/code/my-workspace" }));
+    expect(ws.kind).toBe("workspace");
+    const again = await settle(client.createProject({ repoPath: "/Users/me/code/notes" }));
+    expect(again.id).toBe(repo.id);
+    expect(events.filter((e) => e.type === "project.created")).toHaveLength(2);
+    const bad = expect(client.createProject({ repoPath: "code/notes" })).rejects.toThrow(/absolute/);
+    await vi.advanceTimersByTimeAsync(100);
+    await bad;
+  });
+
+  it("creates and forks workspace threads at the workspace root", async () => {
+    const client = new MockDaemonClient();
+    const t = await settle(client.createThread({ projectId: SEED_IDS.acme }));
+    expect(t).toMatchObject({ cwd: ACME_ROOT });
+    expect(t.worktreePath).toBeUndefined();
+    expect(t.branch).toBeUndefined();
+    const f = await settle(client.fork(t.id));
+    expect(f).toMatchObject({ cwd: ACME_ROOT, parentThreadId: t.id });
+    expect(f.worktreePath).toBeUndefined();
+  });
+
+  it("opens a lane shell (created once) and refuses unknown lanes", async () => {
+    const client = new MockDaemonClient();
+    const lane = client.peek().lanes?.[0];
+    if (!lane) throw new Error("no seeded lane");
+    expect(await settle(client.openLaneShell(lane.id))).toEqual({
+      ok: true,
+      laneId: lane.id,
+      tmuxWindow: lane.id,
+      created: true,
+    });
+    expect((await settle(client.openLaneShell(lane.id))).created).toBe(false);
+    const unknown = expect(client.openLaneShell("lane_0000000000000000")).rejects.toThrow(/not found/);
+    await vi.advanceTimersByTimeAsync(100);
+    await unknown;
   });
 });

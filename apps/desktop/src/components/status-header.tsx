@@ -1,6 +1,10 @@
 import type { PermissionRequest, Statusline, Thread } from "@ccx/protocol";
-import { AlertTriangle, CornerDownRight, Eye, GitBranch } from "lucide-react";
+import { AlertTriangle, CornerDownRight, Eye, Folder, GitBranch, GitFork } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Hint } from "@/components/ui/tooltip";
 import { useNow } from "@/hooks/use-now";
+import { shortPath, threadCwd } from "@/lib/lanes";
+import { meters } from "@/lib/statusline";
 import { forkOrigin } from "@/lib/tree";
 import { cn, formatElapsed, formatUsd } from "@/lib/utils";
 import { METER_THRESHOLD, TIMING } from "@/styles/status";
@@ -36,9 +40,11 @@ function Meter({ label, pct, hint }: { label: string; pct: number; hint: string 
 }
 
 /**
- * Statusline header (SPEC §5, patterns §6): left = fork breadcrumb or status sentence, right =
- * model · ctx · 5h · 7d · $ plus the permission mode (shown, never forced: Q9). Meters whose field never
- * arrived are hidden, not shown as 0. Stale after `timing.statusline-stale` without a tick while working.
+ * Statusline header (SPEC §5, patterns §6): left = fork breadcrumb or status sentence, then the branch (or, for a
+ * workspace thread with no branch, the folder claude runs in); right = model · ctx · 5h · 7d · $ plus the permission
+ * mode (shown, never forced: Q9) and Fork. A meter whose field is missing or not a finite number is hidden, never
+ * shown as 0% / NaN: API-key, GLM and Bedrock backends send no usage limits and often no cost or context.
+ * Stale after `timing.statusline-stale` without a tick while working.
  */
 export function StatusHeader({
   thread,
@@ -48,6 +54,7 @@ export function StatusHeader({
   runningSubagents,
   live,
   onOpenParent,
+  onFork,
 }: {
   thread: Thread;
   threads: Thread[];
@@ -56,12 +63,17 @@ export function StatusHeader({
   runningSubagents: number;
   live: boolean;
   onOpenParent: (id: string) => void;
+  /** Absent: no Fork button (unmanaged threads). */
+  onFork?: (() => void) | undefined;
 }) {
   const now = useNow(10_000);
   const origin = forkOrigin(thread, threads);
   const sentence = statusSentence(thread, permission, runningSubagents);
   const s = statusline;
+  const m = meters(s);
   const stale = !live || (s !== undefined && thread.status === "working" && now - s.updatedAt > TIMING.statuslineStale);
+  const cwd = threadCwd(thread);
+  const mode = thread.permissionMode && thread.permissionMode !== "default" ? thread.permissionMode : undefined;
 
   return (
     // Container queries: in a split pane the meters collapse to plain percentages first.
@@ -98,59 +110,81 @@ export function StatusHeader({
           </>
         )}
       </span>
-      <span
-        className="hidden min-w-0 items-center gap-1 truncate text-text-tertiary @4xl:flex"
-        title={thread.worktreePath}
-      >
-        <GitBranch className="size-3 shrink-0" />
-        <span className="truncate">{thread.branch}</span>
-      </span>
+      {thread.branch ? (
+        <span
+          className="hidden min-w-0 items-center gap-1 truncate text-text-tertiary @4xl:flex"
+          title={thread.worktreePath ?? cwd}
+          data-testid="thread-branch"
+        >
+          <GitBranch className="size-3 shrink-0" />
+          <span className="truncate">{thread.branch}</span>
+        </span>
+      ) : (
+        cwd && (
+          // Workspace threads (ADR 0003) have no ccx branch: show where claude runs instead.
+          <span
+            className="hidden min-w-0 items-center gap-1 truncate text-text-tertiary @3xl:flex"
+            title={cwd}
+            data-testid="thread-cwd"
+          >
+            <Folder className="size-3 shrink-0" />
+            <span className="truncate">{shortPath(cwd)}</span>
+          </span>
+        )
+      )}
       {thread.unmanaged && (
         <span className="flex shrink-0 items-center gap-1 rounded-full border border-border-default px-1.5 py-px font-sans text-text-secondary">
           <Eye className="size-3" /> outside ccx · read-only
         </span>
       )}
-      {s && (s.model || s.contextPct !== undefined || s.costUsd !== undefined) ? (
-        <span
-          className={cn(
-            "ml-auto flex shrink-0 items-center gap-2 @2xl:gap-3",
-            stale && "opacity-(--ccx-opacity-stale)",
-          )}
-          aria-label="Statusline"
-          title={stale ? `as of ${formatElapsed(s.updatedAt, now)} ago` : undefined}
-        >
-          {thread.permissionMode && thread.permissionMode !== "default" && (
-            <span
-              className="rounded-full border border-border-default px-1.5 py-px text-text-secondary"
-              title="Permission mode (set in Claude Code)"
-            >
-              {thread.permissionMode}
-            </span>
-          )}
-          {s.model && (
-            <span className="rounded-full border border-border-strong px-1.5 py-px ccx-text-mono-meter text-text-primary">
-              {s.model}
-            </span>
-          )}
-          {s.contextPct !== undefined && (
-            <Meter
-              label="ctx"
-              pct={s.contextPct}
-              hint={`Context ${Math.round(s.contextPct)}%${s.contextTokens !== undefined ? ` · ${s.contextTokens.toLocaleString()} tokens` : ""}`}
-            />
-          )}
-          {s.limit5hPct !== undefined && <Meter label="5h" pct={s.limit5hPct} hint="5-hour usage limit" />}
-          {s.limit7dPct !== undefined && <Meter label="7d" pct={s.limit7dPct} hint="7-day usage limit" />}
-          {s.costUsd !== undefined && (
-            <>
-              <span className="h-3 w-px bg-border-default" />
-              <span className="text-text-primary tabular-nums" title="Session cost">
-                {formatUsd(s.costUsd)}
+      <span className="ml-auto flex shrink-0 items-center gap-2 @2xl:gap-3">
+        {mode && (
+          <span
+            className="rounded-full border border-border-default px-1.5 py-px text-text-secondary"
+            title="Permission mode (set in Claude Code)"
+          >
+            {mode}
+          </span>
+        )}
+        {s && m.any ? (
+          <span
+            className={cn("flex shrink-0 items-center gap-2 @2xl:gap-3", stale && "opacity-(--ccx-opacity-stale)")}
+            role="group"
+            aria-label="Statusline"
+            title={stale ? `as of ${formatElapsed(s.updatedAt, now)} ago` : undefined}
+          >
+            {m.model && (
+              <span className="rounded-full border border-border-strong px-1.5 py-px ccx-text-mono-meter text-text-primary">
+                {m.model}
               </span>
-            </>
-          )}
-        </span>
-      ) : null}
+            )}
+            {m.contextPct !== undefined && (
+              <Meter
+                label="ctx"
+                pct={m.contextPct}
+                hint={`Context ${Math.round(m.contextPct)}%${m.contextTokens !== undefined ? ` · ${m.contextTokens.toLocaleString()} tokens` : ""}`}
+              />
+            )}
+            {m.limit5hPct !== undefined && <Meter label="5h" pct={m.limit5hPct} hint="5-hour usage limit" />}
+            {m.limit7dPct !== undefined && <Meter label="7d" pct={m.limit7dPct} hint="7-day usage limit" />}
+            {m.costUsd !== undefined && (
+              <>
+                <span className="h-3 w-px bg-border-default" />
+                <span className="text-text-primary tabular-nums" title="Session cost">
+                  {formatUsd(m.costUsd)}
+                </span>
+              </>
+            )}
+          </span>
+        ) : null}
+        {onFork && (
+          <Hint label="Fork: a new thread that starts from this conversation, in its own tab">
+            <Button size="icon-sm" aria-label="Fork thread" onClick={onFork} className="-mr-1">
+              <GitFork />
+            </Button>
+          </Hint>
+        )}
+      </span>
     </div>
   );
 }

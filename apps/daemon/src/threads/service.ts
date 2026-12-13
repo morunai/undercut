@@ -27,7 +27,9 @@ import type {
   DeleteThreadResponse,
   ForkThreadRequest,
   ForkThreadResponse,
+  Lane,
   Project,
+  ProjectKind,
   PromptRequest,
   PromptResponse,
   Session,
@@ -54,13 +56,15 @@ import type {
   TmuxWindowInfo,
   WorktreeManager,
 } from "../interfaces";
+import { listChildRepos } from "../lanes/scan";
 import type { AuditLog } from "../permissions/audit";
 import type { ThreadQueries } from "../store/sqlite";
 import { singleLine } from "../text";
+import { isThreadWindow } from "../tmux/adapter";
 import { PromptInjector } from "../tmux/inject";
 import { createScreenInspector } from "../tmux/screen";
 import { createStoreForkSink, type DetectedFork, type ForkThreadSink } from "../transcripts/fork-sink";
-import { buildLaunch, DORMANT_PROCESS, type LaunchContext } from "./launch";
+import { buildLaunch, DORMANT_PROCESS, type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
 
@@ -97,6 +101,8 @@ export interface ThreadServiceDeps {
   audit?: AuditLog;
   /** ADR 0002 D17 caps for MCP-origin spawns (defaults: DEFAULT_MCP_SPAWN_LIMITS). */
   mcpLimits?: Partial<McpSpawnLimits>;
+  /** ADR 0003: observed lanes for snapshots (LaneTracker.list). Absent → snapshots carry no `lanes`. */
+  lanes?: () => Lane[];
   log?: (message: string, err?: unknown) => void;
 }
 
@@ -138,13 +144,14 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   // -- projects ---------------------------------------------------------------------------------
 
   async createProject(req: CreateProjectRequest): Promise<CreateProjectResponse & { created: boolean }> {
-    const repoPath = await this.repoRoot(req.repoPath);
+    const { path: repoPath, kind } = await this.classify(req.repoPath);
     const existing = this.deps.store.getProjectByRepoPath(repoPath);
     if (existing) return { project: existing, created: false };
     const project: Project = {
       id: this.deps.ids.newId("project"),
       name: label(req.name) || basename(repoPath),
       repoPath,
+      kind,
       createdAt: this.deps.clock.now(),
       pinned: false,
     };
@@ -155,15 +162,18 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   }
 
   /**
-   * Canonical top level of the git work tree containing `path`. A subdirectory registers its
-   * repository: otherwise worktrees (`<repo>/../.ccx-worktrees`) would land inside the checkout.
+   * ADR 0003 detection. Inside a git work tree → `repo`, registered at its canonical top level (a subdirectory
+   * registers its repository: otherwise worktrees `<repo>/../.ccx-worktrees` would land inside the checkout).
+   * Else a folder with at least one child git repository → `workspace` at the folder's realpath.
    */
-  private async repoRoot(path: string): Promise<string> {
+  private async classify(path: string): Promise<{ path: string; kind: ProjectKind }> {
     if (!isAbsolute(path)) throw new CcxError("bad_request", `repoPath must be absolute: ${path}`);
     if (!existsSync(path)) throw new CcxError("not_found", `repository ${path} not found`);
-    const top = await this.deps.worktrees.topLevel(realpathSync(path));
-    if (!top) throw new CcxError("bad_request", `${path} is not a git repository`);
-    return top;
+    const real = realpathSync(path);
+    const top = await this.deps.worktrees.topLevel(real);
+    if (top) return { path: top, kind: "repo" };
+    if (listChildRepos(real).length > 0) return { path: real, kind: "workspace" };
+    throw new CcxError("bad_request", `${path} is neither a git repository nor a folder of git repositories`);
   }
 
   private async resolveProject(req: CreateThreadRequest): Promise<{ project: Project; created: boolean }> {
@@ -205,6 +215,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const { project } = await this.resolveProject(req);
     const id = this.deps.ids.newId("thread");
     const title = label(req.title) || DEFAULT_TITLE;
+    if (project.kind === "workspace") return this.createWorkspaceThread(project, id, title, req, spawnedBy);
     const useWorktree = req.worktree ?? true;
     let worktreePath = project.repoPath;
     let branch: string;
@@ -231,6 +242,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       projectId: project.id,
       title,
       kind: req.kind ?? "task",
+      cwd: worktreePath,
       worktreePath,
       branch,
       tmuxWindow: id,
@@ -244,6 +256,39 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const created = await this.persistAndLaunch(thread, { kind: "new" }, req.prompt, async () => {
       if (useWorktree) await this.discardWorktree(project.repoPath, worktreePath, branch);
     });
+    return { project, thread: created };
+  }
+
+  /**
+   * ADR 0003: claude at the workspace root. ccx creates no worktree and no branch; the worktrees the session
+   * makes in the child repos are observed as lanes (lanes/).
+   */
+  private async createWorkspaceThread(
+    project: Project,
+    id: string,
+    title: string,
+    req: CreateThreadRequest,
+    spawnedBy: string | undefined,
+  ): Promise<CreateThreadResponse> {
+    if (req.worktree === true || req.branch !== undefined || req.baseRef !== undefined) {
+      throw new CcxError("bad_request", "workspace projects get no ccx worktree (worktree/branch/baseRef refused)");
+    }
+    const now = this.deps.clock.now();
+    const thread: Thread = {
+      id,
+      projectId: project.id,
+      title,
+      kind: req.kind ?? "task",
+      cwd: project.repoPath,
+      tmuxWindow: id,
+      status: "idle",
+      sessionIds: [],
+      pinned: false,
+      ...(spawnedBy !== undefined ? { spawnedBy } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const created = await this.persistAndLaunch(thread, { kind: "new" }, req.prompt, async () => {});
     return { project, thread: created };
   }
 
@@ -284,7 +329,12 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     let worktreePath = parent.worktreePath;
     let branch = parent.branch;
     const ownWorktree = req.worktree === true;
+    // ADR 0003: a workspace fork shares the workspace root (lanes stay observed, never ccx-made).
+    if (project.kind === "workspace" && (ownWorktree || req.branch !== undefined)) {
+      throw new CcxError("bad_request", "workspace projects get no ccx worktree (worktree/branch refused)");
+    }
     if (ownWorktree) {
+      if (!parent.branch) throw new CcxError("conflict", `thread ${threadId} has no branch to fork a worktree from`);
       const slug = `${slugify(title, 30)}-${id.slice(-6)}`;
       branch = req.branch ?? `ccx/${slug}`;
       worktreePath = defaultWorktreePath(project.repoPath, slug, this.deps.worktreeRoot);
@@ -302,8 +352,9 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       title,
       kind: "fork",
       parentThreadId: parent.id,
-      worktreePath,
-      branch,
+      cwd: ownWorktree && worktreePath ? worktreePath : threadCwd(parent),
+      ...(worktreePath !== undefined ? { worktreePath } : {}),
+      ...(branch !== undefined ? { branch } : {}),
       tmuxWindow: id,
       status: "idle",
       sessionIds: [],
@@ -315,7 +366,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     };
     const mode: LaunchMode = { kind: "fork", sessionId: parent.activeSessionId, newSessionId };
     const created = await this.persistAndLaunch(thread, mode, req.prompt, async () => {
-      if (ownWorktree) await this.discardWorktree(project.repoPath, worktreePath, branch);
+      if (ownWorktree && worktreePath && branch) await this.discardWorktree(project.repoPath, worktreePath, branch);
     });
     return { thread: created };
   }
@@ -468,7 +519,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   }
 
   private async window(thread: Thread): Promise<WindowState> {
-    const win = (await this.deps.tmux.listWindows()).find((w) => w.name === thread.tmuxWindow);
+    const win = (await this.deps.tmux.listWindows()).find((w) => w.name === thread.tmuxWindow && isThreadWindow(w));
     if (!win?.paneId) return { kind: "missing" };
     const base = {
       paneId: win.paneId,
@@ -533,36 +584,35 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const project = this.requireProject(thread.projectId);
       const others = this.deps.store.listThreads({ projectId: project.id }).filter((t) => t.id !== threadId);
       // An unmanaged thread only records where an outside session ran: never remove that directory.
+      // ADR 0003: a workspace thread owns nothing on disk (no ccx worktree; lanes are observed only).
+      const worktree = project.kind === "workspace" || thread.unmanaged ? undefined : thread.worktreePath;
       const ownsWorktree =
-        !thread.unmanaged &&
-        thread.worktreePath !== project.repoPath &&
-        !others.some((t) => t.worktreePath === thread.worktreePath);
-      const ownsBranch = ownsWorktree && !others.some((t) => t.branch === thread.branch);
+        worktree !== undefined && worktree !== project.repoPath && !others.some((t) => t.worktreePath === worktree);
+      const branch = ownsWorktree && thread.branch && !others.some((t) => t.branch === thread.branch);
+      const ownedBranch = branch ? thread.branch : undefined;
       const wm = this.deps.worktrees;
 
       // Checks first: without force, nothing changes if work could be lost.
-      if (ownsWorktree && !opts.force) {
-        if (existsSync(thread.worktreePath) && (await wm.isRepo(thread.worktreePath))) {
-          if (await wm.isDirty(thread.worktreePath)) {
-            throw new CcxError("branch_unmerged", `worktree ${thread.worktreePath} has uncommitted changes`);
+      if (ownsWorktree && worktree && !opts.force) {
+        if (existsSync(worktree) && (await wm.isRepo(worktree))) {
+          if (await wm.isDirty(worktree)) {
+            throw new CcxError("branch_unmerged", `worktree ${worktree} has uncommitted changes`);
           }
         }
-        if (ownsBranch && !(await this.isMergedOrMissing(project.repoPath, thread.branch))) {
-          throw new CcxError("branch_unmerged", `branch ${thread.branch} is not merged`);
+        if (ownedBranch && !(await this.isMergedOrMissing(project.repoPath, ownedBranch))) {
+          throw new CcxError("branch_unmerged", `branch ${ownedBranch} is not merged`);
         }
       }
 
       const windowKilled = thread.tmuxWindow ? await this.deps.tmux.killWindow(thread.tmuxWindow) : false;
       let worktreeRemoved = false;
       let branchDeleted = false;
-      if (ownsWorktree) {
-        worktreeRemoved = await this.ignoreNotFound(() =>
-          wm.remove(project.repoPath, thread.worktreePath, { force: opts.force }),
-        );
-        if (ownsBranch) {
+      if (ownsWorktree && worktree) {
+        worktreeRemoved = await this.ignoreNotFound(() => wm.remove(project.repoPath, worktree, { force: opts.force }));
+        if (ownedBranch) {
           // Merged-ness was checked above (or force); -D so a merge into a non-HEAD branch counts.
           branchDeleted = await this.ignoreNotFound(() =>
-            wm.deleteBranch(project.repoPath, thread.branch, { force: true }),
+            wm.deleteBranch(project.repoPath, ownedBranch, { force: true }),
           );
         }
       }
@@ -678,7 +728,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   }
 
   snapshot(): StateSnapshot {
-    return this.deps.store.snapshot(this.deps.bus.lastSeq);
+    const state = this.deps.store.snapshot(this.deps.bus.lastSeq);
+    return this.deps.lanes ? { ...state, lanes: this.deps.lanes() } : state;
   }
 
   // -- auto-detected forks (transcripts/pipeline ForkThreadSink, Q2/D10) -----------------------

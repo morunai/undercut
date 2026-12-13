@@ -72,20 +72,35 @@ struct AgentStatusDot: View {
     }
 }
 
-/// Small glass pill showing which daemon we're talking to.
+/// Small pill showing which daemon we're talking to; its menu retries or switches daemons.
 struct ConnectionPill: View {
     @Environment(AppStore.self) private var store
+    @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(spacing: CCXSpace.s4 + 2) {
-            Circle().fill(color).frame(width: Metrics.connectionDot, height: Metrics.connectionDot)
-            Text(text)
-                .font(CCXFont.label)
-                .foregroundStyle(Color.ccxTextSecondary)
+        Menu {
+            if let endpoint = model.endpoint {
+                Text(endpoint.baseURL.absoluteString)
+            }
+            Button("Reconnect", systemImage: "arrow.clockwise") { Task { await store.retry() } }
+            if !model.isMock {
+                Button("Change daemon…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                    model.disconnect()
+                }
+                .accessibilityIdentifier("connection.disconnect")
+            }
+        } label: {
+            HStack(spacing: CCXSpace.s4 + 2) {
+                Circle().fill(color).frame(width: Metrics.connectionDot, height: Metrics.connectionDot)
+                Text(text)
+                    .font(CCXFont.label)
+                    .foregroundStyle(Color.ccxTextSecondary)
+            }
+            .padding(.horizontal, CCXSpace.s12)
+            .padding(.vertical, CCXSpace.s4 + 2)
         }
-        .padding(.horizontal, CCXSpace.s12)
-        .padding(.vertical, CCXSpace.s4 + 2)
-        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("connection.pill")
+        .accessibilityValue(text)
     }
 
     private var text: String {
@@ -116,7 +131,7 @@ struct OfflineView: View {
             Label("Can't reach the daemon", systemImage: "wifi.exclamationmark")
         } description: {
             if case .offline(let reason) = store.connection {
-                Text("Check that ccx is running on your Mac and Tailscale is connected.\n\(reason)")
+                Text("Check that ccx is running on your Mac and Tailscale is connected. Retrying automatically.\n\(reason)")
             }
         } actions: {
             Button {

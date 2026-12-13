@@ -39,13 +39,35 @@ private actor FlakyClient: DaemonClient {
     func trustThread(threadId: String) async throws {
         if failing { throw DaemonClientError.http(status: 503, code: "unavailable") }
     }
+
+    func openLaneShell(laneId: String) async throws {}
+
+    nonisolated func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? { nil }
+}
+
+/// Answers prompts with the daemon's gate refusal.
+private struct RefusingClient: DaemonClient {
+    let label = "Refusing"
+    let inner = MockDaemonClient(options: .init(script: .none))
+    func fetchState() async throws -> StateSnapshot { try await inner.fetchState() }
+    func events() async -> AsyncStream<DaemonEvent> { await inner.events() }
+    func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { [] }
+    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
+        throw DaemonClientError.http(status: 409, code: "conflict",
+                                     message: "thread \(threadId) is working; prompts are accepted when idle")
+    }
+    func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {}
+    func openThread(threadId: String) async throws {}
+    func trustThread(threadId: String) async throws {}
+    func openLaneShell(laneId: String) async throws {}
+    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? { nil }
 }
 
 @Suite("AppStore errors and offline")
 @MainActor
 struct AppStoreTests {
     @Test func failedSnapshotGoesOfflineInsteadOfLookingEmpty() async {
-        let store = AppStore(client: FlakyClient())
+        let store = AppStore(client: FlakyClient(), autoReconnect: false)
         await store.run()
         #expect(store.isOffline)
         #expect(store.hasLoaded)
@@ -54,7 +76,7 @@ struct AppStoreTests {
 
     @Test func retryRecoversOnceTheDaemonIsBack() async throws {
         let client = FlakyClient()
-        let store = AppStore(client: client)
+        let store = AppStore(client: client, autoReconnect: false)
         await store.run()
         #expect(store.isOffline)
 
@@ -65,15 +87,48 @@ struct AppStoreTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(!store.isOffline)
-        #expect(store.state.projects.count == 3)
+        #expect(store.state.projects.count == 4)
         task.cancel()
     }
 
-    @Test func failedSendReportsErrorAndReturnsFalse() async {
+    @Test func failedSendIsReportedToTheComposer() async {
         let store = AppStore(client: FlakyClient())
-        let ok = await store.sendPrompt("hi", to: "t_any")
-        #expect(!ok)
-        #expect(store.lastError?.contains("Couldn't send prompt") == true)
+        let outcome = await store.sendPrompt("hi", to: "t_any")
+        guard case .failed(let why) = outcome else { Issue.record("expected failure, got \(outcome)"); return }
+        #expect(why.contains("Couldn't send prompt"))
+        #expect(store.lastError == nil) // inline in the composer, not an alert
+    }
+
+    @Test func gateRefusalCarriesTheDaemonReason() async {
+        let store = AppStore(client: RefusingClient())
+        let outcome = await store.sendPrompt("hi", to: "thr_x")
+        #expect(outcome == .refused("Claude is working; prompts are accepted when idle"))
+    }
+
+    @Test func refusalTextKeepsUnknownMessages() {
+        #expect(AppStore.refusalText("thread thr_a shows a dialog; answer it first", threadId: "thr_a")
+            == "Claude shows a dialog; answer it first")
+        #expect(AppStore.refusalText("something else", threadId: "thr_a") == "something else")
+    }
+
+    @Test func reconnectBacksOffUpTo15Seconds() {
+        #expect((1...7).map { AppStore.reconnectDelay(attempt: $0) }
+            == [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15), .seconds(15), .seconds(15)])
+    }
+
+    @Test func reconnectsAfterTheStreamDrops() async throws {
+        let client = FlakyClient()
+        let store = AppStore(client: client)
+        let task = Task { await store.run() }
+        for _ in 0..<100 where !store.isOffline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.isOffline)
+        await client.setFailing(false)
+        // First retry is 1 s after the drop.
+        for _ in 0..<300 where store.state.projects.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!store.isOffline)
+        #expect(store.connectionEpoch == 1)
+        store.stop()
+        task.cancel()
     }
 
     @Test func unknownPermissionIsRefusedWithoutCallingTheDaemon() async {
@@ -106,8 +161,8 @@ struct AppStoreTests {
 
     @Test func successfulSendDoesNotSetError() async {
         let store = AppStore(client: MockDaemonClient(options: .init(script: .none)))
-        let ok = await store.sendPrompt("hi", to: MockFixture.IDs.iosShell)
-        #expect(ok)
+        let outcome = await store.sendPrompt("hi", to: MockFixture.IDs.iosShell)
+        #expect(outcome == .sent(.submitted))
         #expect(store.lastError == nil)
     }
 }

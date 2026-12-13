@@ -21,8 +21,9 @@
  *   with `?since=<last seq>`. Shutdown closes with 1001.
  *
  * Listener classes (ADR 0002 D1): 127.0.0.1 is `local`; the Tailscale address is `remote`. Hook ingest
- * (POST /v1/hooks, /v1/hooks/:event, /v1/statusline) and the PTY bridge (WS /v1/threads/:id/pty) exist on
- * `local` only (404 on `remote`), and the WS bearer subprotocol is honoured on `local` only.
+ * (POST /v1/hooks, /v1/hooks/:event, /v1/statusline) exists on `local` only (404 on `remote`), and the WS bearer
+ * subprotocol is honoured on `local` only. The PTY bridges (WS /v1/threads/:id/pty, /v1/lanes/:id/pty) are on
+ * both (DECISIONS-2026-12-13 "PTY over Tailscale"), behind the same Host/Origin guards, whois check and token.
  *
  * Startup gate: with `ready`, every route but /v1/health answers 503 until it returns true, so start-up
  * recovery finishes before anything is served (hooks then fail safe).
@@ -34,12 +35,19 @@ import type { PeerVerdict } from "../config/whois";
 import { CcxError } from "../errors";
 import type { Clock, EventBus, HookIngest, PermissionBroker, ThreadService, TranscriptTailer } from "../interfaces";
 import { isPtyWsData, type PtyWsData, type PtyWsHandler } from "../pty/ws";
-import { type AnyWsData, createFetchHandler, errorResponse } from "./http";
+import { type AnyWsData, createFetchHandler, errorResponse, type LaneRoutes } from "./http";
 import { DEFAULT_MAX_BODY_BYTES, warmValidators } from "./validate";
 import { EventStream, WS_CLOSE, type WsData } from "./ws";
 
 export { bearerFromHeader, bearerFromWsProtocol, constantTimeEqual, isAuthorized } from "./auth";
-export { type AnyWsData, createFetchHandler, type ListenerClass, STATUSLINE_PATH, THREAD_ID_HEADER } from "./http";
+export {
+  type AnyWsData,
+  createFetchHandler,
+  type LaneRoutes,
+  type ListenerClass,
+  STATUSLINE_PATH,
+  THREAD_ID_HEADER,
+} from "./http";
 export { EventStream, parseSince, selectSubprotocol, WS_APP_PROTOCOL, WS_CLOSE } from "./ws";
 
 export interface ServerOptions {
@@ -53,8 +61,10 @@ export interface ServerOptions {
   hooks?: HookIngest;
   permissions?: PermissionBroker;
   transcripts?: Pick<TranscriptTailer, "page">;
-  /** WS /v1/threads/:id/pty (loopback listener only). */
+  /** WS /v1/threads/:id/pty and /v1/lanes/:id/pty (both listeners). */
   pty?: PtyWsHandler;
+  /** ADR 0003: GET /v1/lanes, POST /v1/lanes/:id/shell, WS /v1/lanes/:id/pty. */
+  lanes?: LaneRoutes;
   /** C15: Tailscale whois check for the remote listener (see config/whois.ts). */
   peerCheck?: (ip: string) => Promise<PeerVerdict>;
   /** Startup gate: 503 on every route but /v1/health until it returns true. */
@@ -113,6 +123,7 @@ export function startServer(opts: ServerOptions): RunningServer {
       permissions: opts.permissions,
       transcripts: opts.transcripts,
       pty: opts.pty !== undefined,
+      ...(opts.lanes ? { lanes: opts.lanes } : {}),
       ...(opts.ready ? { ready: opts.ready } : {}),
       ...(opts.peerCheck && hostname !== LOOPBACK_V4 ? { peerCheck: opts.peerCheck } : {}),
       clock,

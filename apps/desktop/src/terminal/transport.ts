@@ -7,6 +7,7 @@
  * `claude` keeps running (SPEC §4.6).
  */
 export interface TerminalTransport {
+  /** `threadId`: a thread id, or a lane id for the lane's shell window (ADR 0003). */
   attach(threadId: string, size: TerminalSize): TerminalSession;
 }
 
@@ -34,7 +35,7 @@ export interface TerminalSession {
   /** Keystrokes from xterm.js, forwarded to the PTY. */
   write(data: string): void;
   resize(size: TerminalSize): void;
-  /** Show another thread's window in this pane (tab switch). */
+  /** Show another thread's (or lane shell's) window in this pane (tab switch). */
   select(threadId: string): void;
   /** Detach the client. The tmux window and its `claude` process keep running. */
   dispose(): void;

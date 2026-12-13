@@ -1,0 +1,27 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000002",
+  "transcript_path": "/tmp/ccx-poc/home/.claude/projects/-tmp-acme/00000000-0000-4000-8000-000000000002.jsonl",
+  "cwd": "/tmp/acme",
+  "session_name": null,
+  "model": {
+    "id": "example-backend-model"
+  },
+  "workspace": {
+    "current_dir": "/tmp/acme",
+    "project_dir": "/tmp/acme",
+    "added_dirs": []
+  },
+  "version": "2.1.346",
+  "output_style": {
+    "name": "default"
+  },
+  "context_window": {
+    "total_input_tokens": 0,
+    "total_output_tokens": 0,
+    "context_window_size": 200000,
+    "current_usage": null,
+    "used_percentage": null,
+    "remaining_percentage": null
+  },
+  "exceeds_200k_tokens": false
+}

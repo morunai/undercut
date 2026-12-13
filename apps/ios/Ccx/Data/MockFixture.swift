@@ -4,19 +4,26 @@ import Foundation
 enum Make {
     static func thread(
         id: String, project: String, title: String, kind: ThreadKind, status: ThreadStatus,
-        createdAt: Int, updatedAt: Int, parent: String? = nil, forkIndex: Int? = nil, branch: String,
+        createdAt: Int, updatedAt: Int, parent: String? = nil, forkIndex: Int? = nil, branch: String?,
         statusNote: String? = nil, exitCode: Int? = nil, awaitingTrust: Bool? = nil, unmanaged: Bool? = nil,
-        pinned: Bool = false, permissionMode: String? = nil
+        pinned: Bool = false, permissionMode: String? = nil, cwd: String? = nil
     ) -> CcxThread {
-        CcxThread(
+        let worktree: String? = unmanaged == true ? "/Users/me/dotfiles" : branch.map { "/Users/me/.ccx/worktrees/\($0)" }
+        return CcxThread(
             activeSessionID: "ses_\(id)", awaitingTrust: awaitingTrust, branch: branch, createdAt: createdAt,
-            exitCode: exitCode, forkPointMessageIndex: forkIndex, forkPointMessageUUID: parent.map { _ in "msg_\(id)_fork" },
+            cwd: cwd ?? worktree, exitCode: exitCode, forkPointMessageIndex: forkIndex, forkPointMessageUUID: parent.map { _ in "msg_\(id)_fork" },
             id: id, kind: kind, parentThreadID: parent, pendingSessionID: nil, permissionMode: permissionMode,
             pinned: pinned, projectID: project, sessionIDS: ["ses_\(id)"], spawnedBy: nil, status: status,
             statusNote: statusNote, title: title, tmuxPaneID: nil, tmuxWindow: unmanaged == true ? "" : id,
-            tmuxWindowID: nil, unmanaged: unmanaged, updatedAt: updatedAt,
-            worktreePath: unmanaged == true ? "/Users/me/dotfiles" : "/Users/me/.ccx/worktrees/\(branch)"
+            tmuxWindowID: nil, unmanaged: unmanaged, updatedAt: updatedAt, worktreePath: worktree
         )
+    }
+
+    static func lane(project: String, thread: String?, repo: String, branch: String, worktree: String,
+                     dirty: Bool? = nil, updatedAt: Int) -> Lane {
+        Lane(base: "main", branch: branch, dirty: dirty, head: String(Make.mockDigest(worktree).prefix(40)),
+             id: "lane_" + String(Make.mockDigest(worktree).prefix(16)), projectID: project, repo: repo,
+             threadID: thread, updatedAt: updatedAt, worktreePath: worktree)
     }
 
     static func agent(
@@ -84,6 +91,8 @@ struct MockFixture: Sendable {
         static let undercut = "prj_undercut"
         static let storefront = "prj_storefront"
         static let dotfiles = "prj_dotfiles"
+        /// Workspace project (ADR 0003): a folder of repos, threads run at its root, lanes are observed.
+        static let workspace = "prj_work"
 
         /// Main demo thread: working, with subagents and background shells.
         static let recovery = "thr_recovery"
@@ -104,6 +113,8 @@ struct MockFixture: Sendable {
         static let onboarding = "thr_onboarding"
         /// Session started outside ccx: read-only (Q6).
         static let zshProfiling = "thr_zsh"
+        /// Workspace thread (no branch, cwd = workspace root) with two lanes.
+        static let billing = "thr_billing"
 
         static let explore = "toolu_explore_01"
         static let e2e = "toolu_e2e_02"
@@ -125,20 +136,21 @@ struct MockFixture: Sendable {
         typealias I = IDs
 
         let projects = [
-            Project(createdAt: ago(86400 * 30), id: I.undercut, name: "undercut", pinned: true, repoPath: "/Users/me/code/undercut"),
-            Project(createdAt: ago(86400 * 90), id: I.storefront, name: "storefront", pinned: false, repoPath: "/Users/me/code/storefront"),
-            Project(createdAt: ago(86400 * 400), id: I.dotfiles, name: "dotfiles", pinned: false, repoPath: "/Users/me/dotfiles"),
+            Project(createdAt: ago(86400 * 30), id: I.undercut, kind: .repo, name: "undercut", pinned: true, repoPath: "/Users/me/code/undercut"),
+            Project(createdAt: ago(86400 * 90), id: I.storefront, kind: .repo, name: "storefront", pinned: false, repoPath: "/Users/me/code/storefront"),
+            Project(createdAt: ago(86400 * 400), id: I.dotfiles, kind: nil, name: "dotfiles", pinned: false, repoPath: "/Users/me/dotfiles"),
+            Project(createdAt: ago(86400 * 10), id: I.workspace, kind: .workspace, name: "work", pinned: false, repoPath: "/Users/me/work"),
         ]
 
         func thread(
             _ id: String, _ project: String, _ title: String, _ kind: ThreadKind, _ status: ThreadStatus,
-            updated: TimeInterval, parent: String? = nil, branch: String, exitCode: Int? = nil,
-            awaitingTrust: Bool? = nil, unmanaged: Bool? = nil, note: String? = nil
+            updated: TimeInterval, parent: String? = nil, branch: String?, exitCode: Int? = nil,
+            awaitingTrust: Bool? = nil, unmanaged: Bool? = nil, note: String? = nil, cwd: String? = nil
         ) -> CcxThread {
             Make.thread(id: id, project: project, title: title, kind: kind, status: status,
                         createdAt: ago(updated + 3600), updatedAt: ago(updated), parent: parent,
                         forkIndex: parent.map { _ in 12 }, branch: branch, statusNote: note, exitCode: exitCode,
-                        awaitingTrust: awaitingTrust, unmanaged: unmanaged)
+                        awaitingTrust: awaitingTrust, unmanaged: unmanaged, cwd: cwd)
         }
 
         let threads = [
@@ -159,6 +171,15 @@ struct MockFixture: Sendable {
 
             thread(I.zshProfiling, I.dotfiles, "zsh startup profiling", .task, .idle, updated: 86400 * 3, branch: "main",
                    unmanaged: true),
+
+            thread(I.billing, I.workspace, "billing: retry webhooks", .task, .idle, updated: 400, branch: nil,
+                   cwd: "/Users/me/work"),
+        ]
+        let lanes = [
+            Make.lane(project: I.workspace, thread: I.billing, repo: "/Users/me/work/api", branch: "fix/webhook-retry",
+                      worktree: "/Users/me/work/api/.worktrees/webhook-retry", dirty: true, updatedAt: ago(420)),
+            Make.lane(project: I.workspace, thread: nil, repo: "/Users/me/work/web", branch: "HEAD",
+                      worktree: "/Users/me/work/web/.worktrees/scratch", updatedAt: ago(3000)),
         ]
 
         func agent(_ id: String, _ kind: AgentKind, _ label: String, _ status: AgentStatus, started: TimeInterval,
@@ -211,7 +232,7 @@ struct MockFixture: Sendable {
         ]
 
         let sessions = threads.map { t in
-            Session(cwd: t.worktreePath, endedAt: nil, endReason: nil, forkPointMessageUUID: t.forkPointMessageUUID,
+            Session(cwd: t.workingDirectory ?? "/", endedAt: nil, endReason: nil, forkPointMessageUUID: t.forkPointMessageUUID,
                     id: t.activeSessionID ?? "ses_\(t.id)", parentCandidates: nil,
                     parentSessionID: t.parentThreadID.map { "ses_\($0)" }, parentVia: t.parentThreadID.map { _ in .fork },
                     source: t.isUnmanaged ? .unknown : (t.kind == .fork ? .fork : .startup), startedAt: t.createdAt,
@@ -219,7 +240,7 @@ struct MockFixture: Sendable {
         }
 
         var state = DaemonState(snapshot: StateSnapshot(
-            agents: agents, permissions: permissions, projects: projects, seq: 0, sessions: sessions,
+            agents: agents, lanes: lanes, permissions: permissions, projects: projects, seq: 0, sessions: sessions,
             statuslines: statuslines, threads: threads))
 
         // Transcripts

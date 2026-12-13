@@ -699,4 +699,17 @@ describe("statusline (D35)", () => {
     expect(store.getStatusline("thr_a")?.model).toBeUndefined();
     expect(events.filter((e) => e.type === "statusline")).toHaveLength(2);
   });
+
+  test("API / Bedrock / GLM backends (no rate_limits, no cost, null usage): stored and published without NaN", async () => {
+    const raw = JSON.parse(readFileSync(join(FIXTURES, "statusline-stdin.api-backend.json"), "utf8"));
+    await hook("Statusline", { ...raw, session_id: "s1" });
+    const stored = store.getStatusline("thr_a");
+    expect(stored).toMatchObject({ model: "example-backend-model", contextTokens: 0 });
+    for (const key of ["costUsd", "contextPct", "limit5hPct", "limit7dPct"] as const) {
+      expect(stored?.[key]).toBeUndefined();
+    }
+    const sent = JSON.stringify(events.filter((e) => e.type === "statusline"));
+    expect(sent).not.toMatch(/NaN|Infinity|null,"updatedAt"/);
+    expect(JSON.stringify(store.snapshot(0).statuslines)).not.toContain("NaN");
+  });
 });

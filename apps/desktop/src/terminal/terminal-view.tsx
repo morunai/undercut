@@ -1,7 +1,10 @@
 import { FitAddon } from "@xterm/addon-fit";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
-import { Loader2 } from "lucide-react";
+import { Loader2, RotateCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { terminalFont, terminalTheme } from "@/styles/terminal-theme";
 import { useTransport } from "./context";
@@ -15,6 +18,9 @@ const ATTACH_HINT_DELAY_MS = 300;
  * xterm.js attached to the thread's tmux window through the `TerminalTransport` (SPEC §5, ADR 0001 D32).
  * One xterm and one PTY session per pane: switching threads sends `select` (tmux select-window) instead of
  * remounting (patterns §3). Unmounting only detaches — the tmux window and `claude` keep running (SPEC §4.6).
+ *
+ * A session that ended (bridge closed, daemon restarted, tmux server gone) is re-attached on the next tab switch,
+ * when the daemon connection comes back, or with "Reattach". `threadId` may also be a lane id (lane shell, ADR 0003).
  */
 export function TerminalView({
   threadId,
@@ -36,6 +42,11 @@ export function TerminalView({
   const attachedTo = useRef(threadId);
   const [status, setStatus] = useState<TerminalStatus>({ state: "attaching" });
   const [showAttaching, setShowAttaching] = useState(false);
+  /** Bumped to throw away an ended session and attach a fresh one. */
+  const [epoch, setEpoch] = useState(0);
+  const ended = status.state === "detached" || status.state === "exited";
+  const endedRef = useRef(ended);
+  endedRef.current = ended;
 
   // Attach once per pane; the initial thread is read from the ref, later switches go through `select`.
   useEffect(() => {
@@ -47,13 +58,27 @@ export function TerminalView({
       fontSize: terminalFont.fontSize,
       lineHeight: terminalFont.lineHeight,
       cursorBlink: true,
-      allowProposedApi: false,
+      // Unicode11 (emoji / CJK widths, as Claude Code assumes) is a proposed API in xterm 6.
+      allowProposedApi: true,
       scrollback: 5000,
       macOptionIsMeta: true,
+      // Draw box/block glyphs ourselves so they tile seamlessly (logo, borders, meters).
+      customGlyphs: true,
     });
     const fit = new FitAddon();
     t.loadAddon(fit);
+    const unicode = new Unicode11Addon();
+    t.loadAddon(unicode);
+    t.unicode.activeVersion = "11";
     t.open(el);
+    // GPU renderer: crisp glyphs and fast redraws; falls back to the DOM renderer if WebGL is lost.
+    try {
+      const webgl = new WebglAddon();
+      webgl.onContextLoss(() => webgl.dispose());
+      t.loadAddon(webgl);
+    } catch {
+      // No WebGL (rare in WKWebView): the default renderer still works.
+    }
     // Let app shortcuts (Cmd+K, split, …) reach the window instead of the PTY.
     t.attachCustomKeyEventHandler((e) => !isAppShortcut(e));
     safeFit(fit);
@@ -79,13 +104,39 @@ export function TerminalView({
       term.current = null;
       session.current = null;
     };
-  }, [transport]);
+    // `epoch` re-runs the attach on purpose (reattach after the session ended).
+  }, [transport, epoch]);
+
+  const reattach = () => {
+    attachedTo.current = threadId;
+    setStatus({ state: "attaching" });
+    setEpoch((e) => e + 1);
+  };
 
   useEffect(() => {
     if (attachedTo.current === threadId) return;
+    if (endedRef.current) {
+      // The old session is gone: `select` would go nowhere. Attach straight to the new tab.
+      attachedTo.current = threadId;
+      setStatus({ state: "attaching" });
+      setEpoch((e) => e + 1);
+      return;
+    }
     attachedTo.current = threadId;
     session.current?.select(threadId);
   }, [threadId]);
+
+  // Daemon back (e.g. restarted after a crash): re-attach a session that ended while it was away.
+  const wasStale = useRef(stale);
+  useEffect(() => {
+    const cameBack = wasStale.current && !stale;
+    wasStale.current = stale;
+    if (cameBack && endedRef.current) {
+      attachedTo.current = threadId;
+      setStatus({ state: "attaching" });
+      setEpoch((e) => e + 1);
+    }
+  }, [stale, threadId]);
 
   useEffect(() => {
     if (status.state !== "attaching") {
@@ -111,12 +162,15 @@ export function TerminalView({
           Attaching to <code className="font-mono">ccx:{threadId}</code>…
         </div>
       )}
-      {status.state === "detached" && (
+      {ended && (
         <TerminalBar>
-          <span className="text-text-primary">Terminal detached. Your session keeps running in tmux.</span>
-          <code className="ml-auto truncate font-mono text-text-tertiary select-text">
+          <span className="shrink-0 text-text-primary">Terminal detached. Your session keeps running in tmux.</span>
+          <code className="ml-auto min-w-0 truncate font-mono text-text-tertiary select-text">
             tmux -L ccx attach -t ccx:{threadId}
           </code>
+          <Button size="sm" variant="outline" onClick={reattach} disabled={stale}>
+            <RotateCw /> Reattach
+          </Button>
         </TerminalBar>
       )}
       {footer}

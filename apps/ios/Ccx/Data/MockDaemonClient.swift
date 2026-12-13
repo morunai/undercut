@@ -115,6 +115,13 @@ actor MockDaemonClient: DaemonClient {
                                              "updatedAt": .number(Double(Date.now.epochMs))])))
     }
 
+    func openLaneShell(laneId: String) async throws {
+        guard state.lanes.contains(where: { $0.id == laneId }) else { throw MockError.unknownLane(laneId) }
+    }
+
+    /// The mock has no tmux: the terminal tab says so.
+    nonisolated func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? { nil }
+
     // MARK: Internals
 
     /// Test hook: push an arbitrary event through the reducer and to subscribers.
@@ -213,6 +220,7 @@ enum MockError: Error, Equatable {
     case digestMismatch(String)
     case readOnly(String)
     case noTrustDialog(String)
+    case unknownLane(String)
 }
 
 /// A timed sequence of events the mock plays after the first subscriber connects.

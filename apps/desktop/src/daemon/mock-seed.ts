@@ -1,4 +1,13 @@
-import type { Agent, PermissionRequest, Project, Session, Statusline, Thread, TranscriptMessage } from "@ccx/protocol";
+import type {
+  Agent,
+  Lane,
+  PermissionRequest,
+  Project,
+  Session,
+  Statusline,
+  Thread,
+  TranscriptMessage,
+} from "@ccx/protocol";
 import type { DaemonState } from "./client";
 
 /** Fake but plausible data for the mock daemon. No real transcripts (SPEC §10). Timestamps are epoch ms. */
@@ -18,7 +27,14 @@ export const SEED_IDS = {
   bunMigration: "thr_bun_migration",
   unmanaged: "thr_plain_terminal",
   permission: "prm_redis_up",
+  acme: "prj_acme",
+  loginFlow: "thr_login_flow",
+  billing: "thr_billing",
+  loginAlt: "thr_login_alt",
 } as const;
+
+/** Mock workspace root (ADR 0003): a plain folder whose children `api/` and `web/` are git repositories. */
+export const ACME_ROOT = "/Users/me/code/acme";
 
 /**
  * Deterministic stand-in for `inputDigest` (the daemon uses SHA-256 of canonicalJson(toolInput)). The mock only
@@ -34,8 +50,35 @@ export function mockDigest(text: string): string {
   return out.slice(0, 64);
 }
 
-function project(now: number, id: string, name: string, minutesAgo: number, pinned = false): Project {
-  return { id, name, repoPath: `/Users/me/code/${name}`, createdAt: ago(now, minutesAgo), pinned };
+function project(
+  now: number,
+  id: string,
+  name: string,
+  minutesAgo: number,
+  pinned = false,
+  kind: Project["kind"] = "repo",
+): Project {
+  return { id, name, repoPath: `/Users/me/code/${name}`, kind, createdAt: ago(now, minutesAgo), pinned };
+}
+
+/** `lane_` + 16 hex, like the daemon's sha256(worktreePath) ids (deterministic stand-in hash). */
+export function mockLaneId(worktreePath: string): string {
+  return `lane_${mockDigest(worktreePath).slice(0, 16)}`;
+}
+
+function lane(
+  now: number,
+  p: Pick<Lane, "repo" | "branch" | "worktreePath"> & Partial<Lane>,
+  minutesAgo: number,
+  projectId: string = SEED_IDS.acme,
+): Lane {
+  return {
+    id: mockLaneId(p.worktreePath),
+    projectId,
+    head: mockDigest(p.worktreePath + p.branch).slice(0, 40),
+    updatedAt: ago(now, minutesAgo),
+    ...p,
+  };
 }
 
 export function sessionIdFor(threadId: string): string {
@@ -49,10 +92,12 @@ function thread(
 ): Thread {
   const slug = p.title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
   const session = sessionIdFor(p.id);
+  const worktreePath = p.worktreePath ?? `/Users/me/.ccx/worktrees/${slug}`;
   return {
     kind: "issue",
-    worktreePath: `/Users/me/.ccx/worktrees/${slug}`,
+    worktreePath,
     branch: `ccx/${slug}`,
+    cwd: worktreePath,
     tmuxWindow: p.id,
     pinned: false,
     sessionIds: [session],
@@ -63,11 +108,21 @@ function thread(
   };
 }
 
+/** Workspace thread (ADR 0003): claude runs at the workspace root; no ccx worktree, no branch. */
+function workspaceThread(
+  now: number,
+  p: Partial<Thread> & Pick<Thread, "id" | "title" | "status">,
+  minutesAgo: number,
+): Thread {
+  const { worktreePath: _w, branch: _b, ...t } = thread(now, { projectId: SEED_IDS.acme, ...p }, minutesAgo);
+  return { ...t, cwd: ACME_ROOT };
+}
+
 function session(now: number, t: Thread, minutesAgo: number): Session {
   return {
     id: t.activeSessionId ?? sessionIdFor(t.id),
     threadId: t.id,
-    cwd: t.worktreePath,
+    cwd: t.cwd ?? t.worktreePath ?? "",
     source: t.kind === "fork" ? "fork" : "startup",
     startedAt: ago(now, minutesAgo),
     transcriptPath: `/Users/me/.claude/projects/mock/${t.activeSessionId}.jsonl`,
@@ -109,6 +164,7 @@ export function seedState(now: number): DaemonState {
   const projects = [
     project(now, I.undercut, "undercut", 60 * 24 * 3, true),
     project(now, I.storefront, "storefront", 60 * 24 * 9),
+    project(now, I.acme, "acme", 60 * 24 * 2, false, "workspace"),
   ];
   const threads: Thread[] = [
     thread(
@@ -201,6 +257,25 @@ export function seedState(now: number): DaemonState {
       },
       30,
     ),
+    workspaceThread(
+      now,
+      { id: I.loginFlow, title: "login flow", status: "working", statusNote: "api + web on feat/login" },
+      55,
+    ),
+    workspaceThread(
+      now,
+      {
+        id: I.loginAlt,
+        title: "login flow, magic links",
+        kind: "fork",
+        status: "idle",
+        parentThreadId: I.loginFlow,
+        forkPointMessageUuid: "msg_login_flow_0009",
+        forkPointMessageIndex: 9,
+      },
+      20,
+    ),
+    workspaceThread(now, { id: I.billing, title: "billing cleanup", kind: "task", status: "idle" }, 140),
   ];
   const sessions = threads.map((t) => session(now, t, (now - t.createdAt) / 60_000));
   const agents: Agent[] = [
@@ -284,6 +359,10 @@ export function seedState(now: number): DaemonState {
       limit5hPct: 9,
       limit7dPct: 21,
     }),
+    // API-key / GLM / Bedrock backends: no subscription limits, often no cost (fixtures/poc/statusline-stdin.api-backend.json).
+    statusline(I.loginFlow, t, { model: "glm-4.6", contextPct: 23, contextTokens: 46_000 }),
+    // Backend that reports only a model id: every meter stays hidden.
+    statusline(I.billing, ago(now, 30), { model: "example-backend-model" }),
   ];
   const toolInput = { command: "docker compose up -d redis", description: "Start the Redis container" };
   const createdAt = ago(now, 1);
@@ -302,7 +381,61 @@ export function seedState(now: number): DaemonState {
       status: "pending",
     },
   ];
-  return { projects, threads, sessions, agents, statuslines, permissions, seq: 0 };
+  const lanes = seedLanes(now);
+  return { projects, threads, sessions, agents, statuslines, permissions, lanes, seq: 0 };
+}
+
+/**
+ * Lanes of the `acme` workspace: two owned by "login flow" (one dirty, one with a PR), one owned by "billing cleanup"
+ * that "login flow" also touched (conflict warning, see `seedConflicts`), and one nobody claimed.
+ */
+export function seedLanes(now: number): Lane[] {
+  const wt = (repo: string, name: string) => `${ACME_ROOT}/${repo}/.worktrees/${name}`;
+  return [
+    lane(
+      now,
+      {
+        repo: `${ACME_ROOT}/api`,
+        branch: "feat/login",
+        base: "main",
+        worktreePath: wt("api", "feat-login"),
+        threadId: SEED_IDS.loginFlow,
+        dirty: true,
+      },
+      3,
+    ),
+    lane(
+      now,
+      {
+        repo: `${ACME_ROOT}/web`,
+        branch: "feat/login",
+        base: "main",
+        worktreePath: wt("web", "feat-login"),
+        threadId: SEED_IDS.loginFlow,
+        dirty: false,
+      },
+      9,
+    ),
+    lane(
+      now,
+      {
+        repo: `${ACME_ROOT}/api`,
+        branch: "fix/billing-rounding",
+        base: "main",
+        worktreePath: wt("api", "billing"),
+        threadId: SEED_IDS.billing,
+        dirty: true,
+      },
+      25,
+    ),
+    lane(now, { repo: `${ACME_ROOT}/web`, branch: "HEAD", worktreePath: wt("web", "spike"), dirty: false }, 300),
+  ];
+}
+
+/** `lane.conflict` warnings the mock announces on connect: two live threads in the billing lane. */
+export function seedConflicts(lanes: Lane[]): Array<{ lane: Lane; threadIds: [string, string] }> {
+  const billing = lanes.find((l) => l.threadId === SEED_IDS.billing);
+  return billing ? [{ lane: billing, threadIds: [SEED_IDS.billing, SEED_IDS.loginFlow] }] : [];
 }
 
 type Draft = { kind: TranscriptMessage["kind"] } & Record<string, unknown>;

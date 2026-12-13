@@ -7,49 +7,91 @@ enum ConnectionState: Equatable, Sendable {
     case offline(reason: String)
 }
 
+/// Outcome of a composer send, so the composer can keep the draft and say why.
+enum PromptOutcome: Equatable, Sendable {
+    case sent(PromptDelivery?)
+    /// The daemon's gate said no (409): claude is busy, a dialog or a permission prompt is on screen, ….
+    case refused(String)
+    case failed(String)
+}
+
 /// UI-side projection of daemon state. Holds nothing that matters (SPEC §4.6):
-/// it is rebuilt from `fetchState()` + `events()` on every launch.
+/// it is rebuilt from `fetchState()` + `events()` on every launch and every reconnect.
 @MainActor
 @Observable
 final class AppStore {
     private(set) var state = DaemonState()
     private(set) var connection: ConnectionState = .connecting
     private(set) var hasLoaded = false
+    /// Bumped on every successful (re)connect; transcript views reload on change (events may have been missed).
+    private(set) var connectionEpoch = 0
     var lastError: String?
 
     @ObservationIgnored let client: any DaemonClient
+    @ObservationIgnored private let autoReconnect: Bool
     @ObservationIgnored private var loadedTranscripts: Set<TranscriptKey> = []
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var stopped = false
+    @ObservationIgnored private var backoff: Task<Void, Never>?
 
-    init(client: any DaemonClient) {
+    /// `autoReconnect: false` makes `run()` return when the stream ends (tests).
+    init(client: any DaemonClient, autoReconnect: Bool = true) {
         self.client = client
+        self.autoReconnect = autoReconnect
     }
 
-    /// Subscribe first, then snapshot, then drain events until the stream ends.
+    /// Reconnect delays: 1, 2, 4, 8, then every 15 s.
+    static func reconnectDelay(attempt: Int) -> Duration {
+        .seconds(min(15, 1 << min(max(attempt - 1, 0), 4)))
+    }
+
+    /// Subscribe first, then snapshot, then drain events until the stream ends; reconnect with backoff.
     func run() async {
         guard !started else { return }
         started = true
-        let stream = await client.events()
-        do {
-            state.load(try await client.fetchState())
-            connection = .connected(label: client.label)
-        } catch {
-            connection = .offline(reason: error.localizedDescription)
+        defer { started = false }
+        var attempt = 0
+        while !stopped && !Task.isCancelled {
+            let stream = await client.events()
+            do {
+                state.load(try await client.fetchState())
+                connection = .connected(label: client.label)
+                loadedTranscripts.removeAll()
+                connectionEpoch += 1
+                attempt = 0
+            } catch {
+                connection = .offline(reason: error.localizedDescription)
+            }
+            hasLoaded = true
+            for await event in stream {
+                state.apply(event)
+            }
+            // Keep the snapshot error if that is what failed first.
+            if !isOffline { connection = .offline(reason: "Event stream closed") }
+            guard autoReconnect, !stopped, !Task.isCancelled else { return }
+            attempt += 1
+            let delay = Self.reconnectDelay(attempt: attempt)
+            let sleeper = Task<Void, Never> { try? await Task.sleep(for: delay) }
+            backoff = sleeper
+            await sleeper.value
+            backoff = nil
+            if !stopped { connection = .connecting }
         }
-        hasLoaded = true
-        for await event in stream {
-            state.apply(event)
-        }
-        // Keep the snapshot error if that is what failed first.
-        if !isOffline { connection = .offline(reason: "Event stream closed") }
-        started = false
     }
 
-    /// Retry after a failed snapshot or a dropped stream. If the event stream
-    /// is still open only the snapshot is refetched; otherwise reconnect fully.
-    /// TODO(M5 live client): automatic reconnect with backoff.
+    /// Stop reconnecting (disconnect / switching daemons).
+    func stop() {
+        stopped = true
+        backoff?.cancel()
+    }
+
+    /// Retry now: cut the reconnect wait short, or refetch the snapshot if the stream is still open.
     func retry() async {
         guard started else { return await run() }
+        if let backoff {
+            backoff.cancel()
+            return
+        }
         connection = .connecting
         do {
             state.load(try await client.fetchState())
@@ -78,17 +120,23 @@ final class AppStore {
         }
     }
 
-    /// Returns `false` (and sets `lastError`) if the daemon rejected the prompt,
-    /// so the composer can keep the draft instead of silently dropping it.
-    @discardableResult
-    func sendPrompt(_ text: String, to threadId: String) async -> Bool {
+    /// Sends a composer prompt. A refusal is not an alert: the composer shows it inline and keeps the draft.
+    func sendPrompt(_ text: String, to threadId: String) async -> PromptOutcome {
         do {
-            _ = try await client.sendPrompt(threadId: threadId, text: text)
-            return true
+            let response = try await client.sendPrompt(threadId: threadId, text: text)
+            return .sent(response.delivery)
+        } catch let error as DaemonClientError where error.status == 409 {
+            return .refused(Self.refusalText(error.localizedDescription, threadId: threadId))
         } catch {
-            lastError = "Couldn't send prompt: \(error.localizedDescription)"
-            return false
+            return .failed("Couldn't send prompt: \(error.localizedDescription)")
         }
+    }
+
+    /// "thread thr_x is working; prompts are accepted when idle" → "Claude is working; prompts are accepted when idle".
+    static func refusalText(_ message: String, threadId: String) -> String {
+        let prefix = "thread \(threadId) "
+        guard message.hasPrefix(prefix) else { return message }
+        return "Claude " + message.dropFirst(prefix.count)
     }
 
     /// Decide a pending request. The decision echoes threadId + inputDigest of the record (ADR 0002 D15), so it

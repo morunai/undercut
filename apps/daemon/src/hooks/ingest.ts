@@ -45,6 +45,7 @@ import type {
   TranscriptTailer,
   UnmanagedSessions,
 } from "../interfaces";
+import type { LaneHookInput } from "../lanes/tracker";
 import type { AuditLog } from "../permissions/audit";
 import type { HookPermissionBroker } from "../permissions/broker";
 import { inputDigest } from "../permissions/digest";
@@ -102,6 +103,8 @@ export interface HookIngestServiceDeps {
   tailer?: Pick<TranscriptTailer, "track">;
   /** Per thread (or per unmanaged session) token bucket; false disables. */
   rateLimit?: RateLimitOptions | false;
+  /** ADR 0003: lane observation (LaneTracker.observeHook): hook cwd + Bash `worktree` commands. */
+  lanes?: { observeHook(input: LaneHookInput): void };
   /** Pending permission cards per thread beyond which PermissionRequest answers `{}`. Default 16. */
   maxPendingPerThread?: number;
   fileExists?: (path: string) => boolean;
@@ -189,6 +192,7 @@ export class DaemonHookIngest implements HookIngest {
       if (bound && bound.threadId !== thread.id) this.moveSession(bound, thread, false);
     }
     this.notePermissionMode(thread.id, p);
+    if (!thread.unmanaged) this.observeLanes(thread, event, p);
 
     switch (event) {
       case "SessionStart":
@@ -430,8 +434,9 @@ export class DaemonHookIngest implements HookIngest {
         title: singleLine(`${thread.title} (before /branch)`).slice(0, 200),
         kind: "fork",
         ...(thread.parentThreadId ? { parentThreadId: thread.parentThreadId } : {}),
-        worktreePath: thread.worktreePath,
-        branch: thread.branch,
+        ...(thread.cwd ? { cwd: thread.cwd } : {}),
+        ...(thread.worktreePath !== undefined ? { worktreePath: thread.worktreePath } : {}),
+        ...(thread.branch !== undefined ? { branch: thread.branch } : {}),
         tmuxWindow: thread.unmanaged ? "" : id,
         status: "exited",
         sessionIds: [],
@@ -573,6 +578,28 @@ export class DaemonHookIngest implements HookIngest {
     }
     this.applyAgents("PreToolUse", thread, sid, p, now);
     this.leaveNeedsInput(thread.id);
+  }
+
+  /** ADR 0003: lanes learn where sessions work and when they run `git worktree …`. Never fails the hook. */
+  private observeLanes(thread: Thread, event: HookEventName, p: Payload): void {
+    const lanes = this.deps.lanes;
+    if (!lanes) return;
+    try {
+      const cwd = pathOf(p, "cwd");
+      const toolName = str(p, "tool_name", 256);
+      const input = obj(p, "tool_input");
+      const command = input ? str(input, "command", 64 * 1024) : undefined;
+      lanes.observeHook({
+        threadId: thread.id,
+        projectId: thread.projectId,
+        event,
+        ...(cwd ? { cwd } : {}),
+        ...(toolName ? { toolName } : {}),
+        ...(command ? { command } : {}),
+      });
+    } catch (err) {
+      this.deps.log?.("lane observation failed", err);
+    }
   }
 
   private onPostToolUse(thread: Thread, sid: string, p: Payload, now: number): void {

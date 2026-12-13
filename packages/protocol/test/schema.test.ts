@@ -52,6 +52,10 @@ describe("schema files", () => {
 describe("entities", () => {
   test.each([
     ["project.schema.json", fx.project],
+    ["project.schema.json", fx.workspace],
+    ["thread.schema.json", fx.workspaceThread],
+    ["lane.schema.json", fx.lane],
+    ["lane.schema.json", { ...fx.lane, threadId: undefined, dirty: undefined, base: undefined }],
     ["thread.schema.json", fx.thread],
     ["thread.schema.json", fx.fork],
     ["thread.schema.json", fx.unmanaged],
@@ -71,6 +75,9 @@ describe("entities", () => {
     expect(validate("thread.schema.json", { ...fx.thread, status: "sleeping" })).toBe(false);
     expect(validate("agent.schema.json", { ...fx.agent, status: "zombie" })).toBe(false);
     expect(validate("project.schema.json", { ...fx.project, extra: 1 })).toBe(false);
+    expect(validate("project.schema.json", { ...fx.project, kind: "monorepo" })).toBe(false);
+    const { head: _h, ...noHead } = fx.lane;
+    expect(validate("lane.schema.json", noHead)).toBe(false);
     expect(validate("permission-request.schema.json", { ...fx.permission, status: "decided" })).toBe(false);
     expect(validate("permission-request.schema.json", { ...fx.permission, inputDigest: "ABC" })).toBe(false);
     const { expiresAt: _, ...noExpiry } = fx.permission;
@@ -154,6 +161,14 @@ describe("events", () => {
     { type: "permission.updated", seq: 10, ts: 10, payload: { permission: fx.permission } },
     { type: "permission.resolved", seq: 11, ts: 11, payload: { permission: fx.deniedPermission } },
     { type: "snapshot", seq: 12, ts: 12, payload: { state: fx.state } },
+    { type: "lane.updated", seq: 13, ts: 13, threadId: fx.workspaceThread.id, payload: { lane: fx.lane } },
+    { type: "lane.removed", seq: 14, ts: 14, payload: { laneId: fx.lane.id, projectId: fx.workspace.id } },
+    {
+      type: "lane.conflict",
+      seq: 15,
+      ts: 15,
+      payload: { lane: fx.lane, threadIds: [fx.workspaceThread.id, "thr_01jother"] },
+    },
   ];
 
   test("EVENT_TYPES covers the SPEC event set", () => {
@@ -162,6 +177,9 @@ describe("events", () => {
         "agent.ended",
         "agent.started",
         "agent.updated",
+        "lane.conflict",
+        "lane.removed",
+        "lane.updated",
         "permission.requested",
         "permission.resolved",
         "permission.updated",
@@ -243,6 +261,10 @@ describe("api bodies", () => {
     expect(validate(def("ErrorResponse"), { error: { code: "gone", message: "expired" } })).toBe(true);
     expect(validate(def("ErrorResponse"), { error: { code: "branch_unmerged", message: "m" } })).toBe(true);
     expect(validate(def("HealthResponse"), { ok: true, version: "0", pid: 1, startedAt: 1 })).toBe(true);
+    expect(validate(def("ListLanesResponse"), { lanes: [fx.lane] })).toBe(true);
+    expect(
+      validate(def("LaneShellResponse"), { ok: true, laneId: fx.lane.id, tmuxWindow: fx.lane.id, created: true }),
+    ).toBe(true);
   });
 
   test("rejects malformed bodies", () => {
@@ -260,5 +282,13 @@ describe("api bodies", () => {
       }),
     ).toBe(false);
     expect(validate(def("UpdateThreadRequest"), {})).toBe(false);
+    expect(
+      validate("event.schema.json", {
+        type: "lane.conflict",
+        seq: 1,
+        ts: 1,
+        payload: { lane: fx.lane, threadIds: ["only-one"] },
+      }),
+    ).toBe(false);
   });
 });

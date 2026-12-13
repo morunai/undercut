@@ -199,10 +199,58 @@ describe("migration v2", () => {
       `INSERT INTO permissions (id, thread_id, tool_name, tool_input, status, reason, created_at)
        VALUES ('x', 't', 'Bash', '{}', 'denied', 'old', 1)`,
     );
-    expect(migrate(db, 2)).toEqual([2]);
+    expect(migrate(db, 2)).toEqual([2, 3]);
     expect(
       db.query("SELECT message, input_digest, expires_at, awaiting_trust FROM permissions, threads").get(),
     ).toEqual({ message: "old", input_digest: "", expires_at: 0, awaiting_trust: 0 });
     db.close();
+  });
+});
+
+describe("migration v3 (ADR 0003)", () => {
+  test("upgrades a v2 database: projects default to repo, threads get cwd from their worktree", () => {
+    const db = new Database(":memory:");
+    migrate(db, 1, MIGRATIONS.slice(0, 2));
+    db.run("INSERT INTO projects (id, name, repo_path, pinned, created_at) VALUES ('p', 'p', '/r', 0, 1)");
+    db.run(
+      `INSERT INTO threads (id, project_id, title, kind, worktree_path, branch, tmux_window, status, pinned,
+         created_at, updated_at) VALUES ('t', 'p', 't', 'task', '/w', 'b', 't', 'idle', 0, 1, 1)`,
+    );
+    expect(migrate(db, 2)).toEqual([3]);
+    expect(db.query("SELECT kind FROM projects").get()).toEqual({ kind: "repo" });
+    expect(db.query("SELECT cwd, worktree_path FROM threads").get()).toEqual({ cwd: "/w", worktree_path: "/w" });
+    db.close();
+  });
+});
+
+describe("workspace projects and threads (ADR 0003)", () => {
+  test("kind round-trips; a workspace thread has a cwd and no worktree or branch", () => {
+    store.insertProject(makeProject({ id: "prj_w", repoPath: "/acme", kind: "workspace" }));
+    expect(store.getProject("prj_w")?.kind).toBe("workspace");
+    const { worktreePath: _w, branch: _b, ...base } = makeThread({ id: "thr_w", projectId: "prj_w" });
+    const inserted = store.insertThread({ ...base, cwd: "/acme" });
+    expect(inserted.cwd).toBe("/acme");
+    expect(inserted.worktreePath).toBeUndefined();
+    expect(inserted.branch).toBeUndefined();
+    expect(store.listThreads({ projectId: "prj_w" })).toEqual([inserted]);
+    // No directory at all is refused.
+    const { cwd: _c, ...nowhere } = base;
+    expect(() => store.insertThread({ ...nowhere, id: "thr_x" })).toThrow(/cwd/);
+  });
+
+  test("lane owners: sticky first owner, listed in order, cascade with the thread", () => {
+    store.insertThread(makeThread({ id: "thr_b" }));
+    expect(store.setLaneOwner("/acme/.worktrees/a", "thr_a", T0 + 1)).toBe(true);
+    expect(store.setLaneOwner("/acme/.worktrees/a", "thr_b", T0 + 2)).toBe(false);
+    expect(store.setLaneOwner("/acme/.worktrees/b", "thr_b", T0 + 3)).toBe(true);
+    expect(store.listLaneOwners()).toEqual([
+      { worktreePath: "/acme/.worktrees/a", threadId: "thr_a" },
+      { worktreePath: "/acme/.worktrees/b", threadId: "thr_b" },
+    ]);
+    store.deleteThread("thr_b");
+    expect(store.listLaneOwners()).toEqual([{ worktreePath: "/acme/.worktrees/a", threadId: "thr_a" }]);
+    expect(store.deleteLaneOwner("/acme/.worktrees/a")).toBe(true);
+    expect(store.listLaneOwners()).toEqual([]);
+    expect(() => store.setLaneOwner("/x", "thr_missing", T0)).toThrow();
   });
 });

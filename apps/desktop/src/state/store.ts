@@ -1,7 +1,8 @@
-import type { Event, PermissionDecision, TranscriptMessage } from "@ccx/protocol";
+import type { Event, Lane, PermissionDecision, Thread, TranscriptMessage } from "@ccx/protocol";
 import { useSyncExternalStore } from "react";
 import type { ConnectionState, DaemonClient, DaemonState } from "@/daemon/client";
 import { applyEvent, emptyState } from "@/daemon/reduce";
+import { isLaneId } from "@/lib/lanes";
 import { buildProjectTree, flattenTree } from "@/lib/tree";
 
 export type PaneIndex = 0 | 1;
@@ -12,9 +13,9 @@ export type BackgroundScope = "thread" | "all";
  * their open tabs, never their threads.
  */
 export interface UiState {
-  /** Thread ids, in tab order. */
+  /** Tab ids in tab order: thread ids, and lane ids for lane shells (ADR 0003, `isLaneId`). */
   openTabs: string[];
-  /** Thread shown in each pane; pane 1 exists only while split. */
+  /** Tab shown in each pane; pane 1 exists only while split. */
   panes: [string | null, string | null];
   split: boolean;
   focusedPane: PaneIndex;
@@ -24,6 +25,8 @@ export interface UiState {
   backgroundScope: BackgroundScope;
   collapsedProjects: string[];
   paletteOpen: boolean;
+  /** "Add project" dialog (path input). The Tauri app uses the native folder picker instead. */
+  addProjectOpen: boolean;
 }
 
 export interface AppState {
@@ -36,7 +39,17 @@ export interface AppState {
   transcriptErrors: Record<string, string>;
   /** Last failed command (new thread, fork, resume, trust), shown until dismissed. */
   commandError: { message: string; at: number } | null;
+  /**
+   * `lane.conflict` warnings by lane id: threads that touched the same lane worktree (ADR 0003). Events, not part
+   * of the snapshot, so they are kept here; the UI shows one while two of its threads are still live.
+   */
+  laneConflicts: Record<string, string[]>;
   ui: UiState;
+}
+
+export interface AppStoreOptions {
+  /** Native folder picker (Tauri app). Absent: "Add project" opens the path dialog. Resolves null on cancel. */
+  pickFolder?: () => Promise<string | null>;
 }
 
 const initialUi = (): UiState => ({
@@ -49,6 +62,7 @@ const initialUi = (): UiState => ({
   backgroundScope: "thread",
   collapsedProjects: [],
   paletteOpen: false,
+  addProjectOpen: false,
 });
 
 export class AppStore {
@@ -56,7 +70,10 @@ export class AppStore {
   private readonly listeners = new Set<() => void>();
   private readonly cleanup: Array<() => void> = [];
 
-  constructor(readonly client: DaemonClient) {
+  constructor(
+    readonly client: DaemonClient,
+    private readonly opts: AppStoreOptions = {},
+  ) {
     this.state = {
       daemon: emptyState(),
       loaded: false,
@@ -64,6 +81,7 @@ export class AppStore {
       transcripts: {},
       transcriptErrors: {},
       commandError: null,
+      laneConflicts: {},
       ui: initialUi(),
     };
   }
@@ -131,7 +149,8 @@ export class AppStore {
   }
 
   private dropMissingTabs(): void {
-    const alive = new Set(this.state.daemon.threads.map((t) => t.id));
+    const { threads, lanes } = this.state.daemon;
+    const alive = new Set([...threads.map((t) => t.id), ...(lanes ?? []).map((l) => l.id)]);
     for (const id of this.state.ui.openTabs) if (!alive.has(id)) this.closeTab(id);
   }
 
@@ -148,22 +167,40 @@ export class AppStore {
           if (fresh.length) transcripts = { ...transcripts, [agentId]: [...existing, ...fresh] };
         }
       }
-      return { ...s, daemon: applyEvent(s.daemon, event), transcripts };
+      let laneConflicts = s.laneConflicts;
+      if (event.type === "lane.conflict") {
+        laneConflicts = { ...laneConflicts, [event.payload.lane.id]: [...event.payload.threadIds] };
+      } else if (event.type === "lane.removed") {
+        laneConflicts = omit(laneConflicts, event.payload.laneId);
+      }
+      return { ...s, daemon: applyEvent(s.daemon, event), transcripts, laneConflicts };
     });
     if (event.type === "thread.deleted") this.closeTab(event.payload.threadId);
+    if (event.type === "lane.removed") this.closeTab(event.payload.laneId);
     if (event.type === "snapshot") this.dropMissingTabs();
   }
 
   // ── Derived ─────────────────────────────────────────────────────────────────
 
+  /** Tab id (thread or lane) of the focused pane. */
   activeThreadId(): string | null {
     const { panes, focusedPane } = this.state.ui;
     return panes[focusedPane] ?? panes[0];
   }
 
+  /** The focused pane's thread; undefined when it shows a lane shell. */
+  activeThread(): Thread | undefined {
+    const id = this.activeThreadId();
+    return id && !isLaneId(id) ? this.state.daemon.threads.find((t) => t.id === id) : undefined;
+  }
+
+  lane(laneId: string): Lane | undefined {
+    return this.state.daemon.lanes?.find((l) => l.id === laneId);
+  }
+
   // ── Tabs & panes ────────────────────────────────────────────────────────────
 
-  /** Opens a thread in the focused pane (or in the split pane), adding a tab if needed. */
+  /** Opens a thread (or a lane shell, by lane id) in the focused pane or the split pane, adding a tab if needed. */
   openThread(threadId: string, opts: { inSplit?: boolean } = {}): void {
     this.setUi((ui) => {
       const openTabs = ui.openTabs.includes(threadId) ? ui.openTabs : [...ui.openTabs, threadId];
@@ -282,14 +319,62 @@ export class AppStore {
     this.setUi(() => ({ paletteOpen: open }));
   }
 
+  setAddProjectOpen(open: boolean): void {
+    this.setUi(() => ({ addProjectOpen: open }));
+  }
+
   // ── Commands (go to the daemon) ─────────────────────────────────────────────
 
   // Every command reports failure through `commandError` and never rejects, so UI handlers can
   // fire-and-forget them without unhandled rejections.
 
+  /** "Add project": the native folder picker in the app, else the path dialog. */
+  async requestAddProject(): Promise<void> {
+    const pick = this.opts.pickFolder;
+    if (!pick) {
+      this.setAddProjectOpen(true);
+      return;
+    }
+    await this.command("Couldn't add the project", async () => {
+      const path = await pick();
+      if (path) await this.registerProject(path);
+    });
+  }
+
+  /**
+   * Registers a folder (`POST /v1/projects`): a git repository, or a workspace folder of repositories (the daemon
+   * decides, ADR 0003). Resolves to an error message for the dialog, or null on success. Never rejects.
+   */
+  async addProject(path: string): Promise<string | null> {
+    const trimmed = path.trim();
+    if (!trimmed) return "Enter the folder's absolute path.";
+    if (!trimmed.startsWith("/")) return "Use an absolute path (starting with /).";
+    try {
+      await this.registerProject(trimmed);
+      this.setAddProjectOpen(false);
+      return null;
+    } catch (err) {
+      return errorMessage(err);
+    }
+  }
+
+  private async registerProject(path: string): Promise<void> {
+    const project = await this.client.createProject({ repoPath: path });
+    // Make sure it is expanded and visible even if the event is late.
+    this.set((s) => ({
+      ...s,
+      daemon: s.daemon.projects.some((p) => p.id === project.id)
+        ? s.daemon
+        : { ...s.daemon, projects: [...s.daemon.projects, project] },
+      ui: { ...s.ui, collapsedProjects: s.ui.collapsedProjects.filter((id) => id !== project.id) },
+    }));
+  }
+
   async createThread(projectId?: string): Promise<void> {
-    const active = this.state.daemon.threads.find((t) => t.id === this.activeThreadId());
-    const pid = projectId ?? active?.projectId ?? this.state.daemon.projects[0]?.id;
+    const activeId = this.activeThreadId();
+    const activeProject =
+      activeId && isLaneId(activeId) ? this.lane(activeId)?.projectId : this.activeThread()?.projectId;
+    const pid = projectId ?? activeProject ?? this.state.daemon.projects[0]?.id;
     if (!pid) return;
     await this.command("Couldn't create a thread", async () => {
       const thread = await this.client.createThread({ projectId: pid });
@@ -297,12 +382,24 @@ export class AppStore {
     });
   }
 
+  /** Fork the focused thread; the fork opens in a new tab (nested under its parent in the sidebar). */
   async forkActive(): Promise<void> {
-    const id = this.activeThreadId();
-    if (!id) return;
+    const active = this.activeThread();
+    if (active) await this.fork(active.id);
+  }
+
+  async fork(threadId: string): Promise<void> {
     await this.command("Couldn't fork the thread", async () => {
-      const thread = await this.client.fork(id);
+      const thread = await this.client.fork(threadId);
       this.openThread(thread.id);
+    });
+  }
+
+  /** Open a lane's shell window (ADR 0003) in a tab, or in the split pane. */
+  async openLaneShell(laneId: string, opts: { inSplit?: boolean } = {}): Promise<void> {
+    await this.command("Couldn't open a shell in the lane", async () => {
+      await this.client.openLaneShell(laneId);
+      this.openThread(laneId, opts);
     });
   }
 

@@ -1,4 +1,4 @@
-import type { Event } from "@ccx/protocol";
+import type { Event, Lane } from "@ccx/protocol";
 import type { DaemonState } from "./client";
 
 export const emptyState = (): DaemonState => ({
@@ -8,6 +8,7 @@ export const emptyState = (): DaemonState => ({
   agents: [],
   statuslines: [],
   permissions: [],
+  lanes: [],
   seq: 0,
 });
 
@@ -25,7 +26,8 @@ const byId = (x: { id: string }) => x.id;
 /**
  * Pure reducer: applies one daemon event to a state snapshot.
  * Shared by the UI store and the mock daemon so both always agree.
- * The snapshot holds pending permissions only, so a settled request leaves the list.
+ * The snapshot holds pending permissions only, so a settled request leaves the list. `lane.conflict` is a warning,
+ * not state: the store keeps it (AppState.laneConflicts); here it only refreshes the lane it carries.
  */
 export function applyEvent(state: DaemonState, event: Event): DaemonState {
   const s = { ...state, seq: Math.max(state.seq, event.seq) };
@@ -46,6 +48,8 @@ export function applyEvent(state: DaemonState, event: Event): DaemonState {
       const id = event.payload.threadId;
       return {
         ...s,
+        // The daemon drops the lane's owner with the thread (lane_owners cascade): the lane becomes unattributed.
+        ...(s.lanes ? { lanes: s.lanes.map((l) => (l.threadId === id ? withoutOwner(l) : l)) } : {}),
         threads: s.threads.filter((t) => t.id !== id),
         sessions: s.sessions.filter((x) => x.threadId !== id),
         agents: s.agents.filter((a) => a.threadId !== id),
@@ -74,5 +78,16 @@ export function applyEvent(state: DaemonState, event: Event): DaemonState {
     }
     case "permission.resolved":
       return { ...s, permissions: s.permissions.filter((x) => x.id !== event.payload.permission.id) };
+    // ADR 0003 lanes. Snapshots from older daemons have no `lanes`: start an empty list on the first event.
+    case "lane.updated":
+    case "lane.conflict":
+      return { ...s, lanes: upsertBy(s.lanes ?? [], event.payload.lane, byId) };
+    case "lane.removed":
+      return { ...s, lanes: (s.lanes ?? []).filter((l) => l.id !== event.payload.laneId) };
   }
+}
+
+function withoutOwner(lane: Lane): Lane {
+  const { threadId: _, ...rest } = lane;
+  return rest;
 }

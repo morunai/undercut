@@ -98,6 +98,8 @@ export interface ThreadPatch {
   forkPointMessageUuid?: string | null;
   forkPointMessageIndex?: number | null;
   pinned?: boolean;
+  /** ADR 0003: directory claude runs in. */
+  cwd?: string;
   worktreePath?: string;
   branch?: string;
   /** D27: `#{window_id}` / `#{pane_id}` of the thread's window. */
@@ -191,6 +193,12 @@ export interface PermissionPatch {
   toolUseId?: string;
 }
 
+/** ADR 0003: which thread a lane (worktree path) is attributed to. Sticky; cascades away with the thread. */
+export interface LaneOwner {
+  worktreePath: string;
+  threadId: string;
+}
+
 /** Terminal transition of a pending permission (0002 D15 compare-and-swap). */
 export interface PermissionSettle {
   status: Exclude<PermissionStatus, "pending">;
@@ -267,7 +275,13 @@ export interface Store {
   getStatusline(threadId: string): Statusline | undefined;
   listStatuslines(): Statusline[];
 
-  /** Full state for GET /v1/state; `permissions` holds pending requests only. */
+  /** ADR 0003: attribute a lane to a thread unless it already has an owner; true when this call set it. */
+  setLaneOwner(worktreePath: string, threadId: string, at: number): boolean;
+  listLaneOwners(): LaneOwner[];
+  /** The lane is gone from git: forget its owner. */
+  deleteLaneOwner(worktreePath: string): boolean;
+
+  /** Full state for GET /v1/state (without `lanes`: ThreadService adds them); pending permissions only. */
   snapshot(seq: number): StateSnapshot;
   /** Runs fn in a SQLite transaction (nested calls join the outer one). */
   transaction<T>(fn: () => T): T;
@@ -303,8 +317,18 @@ export const TMUX_PLACEHOLDER_WINDOW = "_ccx";
 
 export type Env = Readonly<Record<string, string>>;
 
+/** What a ccx-created window runs (window option `@ccx_kind`): a thread's claude, or a lane shell (ADR 0003). */
+export type CcxWindowKind = "thread" | "lane";
+
 export interface TmuxWindowInfo {
   name: string;
+  /**
+   * false for a window ccx did not create (e.g. a shell the user opened in session `ccx`): recovery, the pane
+   * monitor, orphan reports and killWindow ignore it. Absent = unknown (adapters that only hold ccx windows).
+   */
+  managed?: boolean;
+  /** `@ccx_kind` of a managed window (unmarked `thr_…` windows from older daemons count as `thread`). */
+  ccxKind?: CcxWindowKind;
   index: number;
   /** true when the pane's process exited (windows keep remain-on-exit so they can be respawned). */
   paneDead: boolean;
@@ -338,10 +362,16 @@ export interface TmuxAdapter {
    * in `cwd` with extra `env` (tmux -e). Throws CcxError("conflict") if the window already exists.
    * D27: callers put CCX_* env in the command itself (`env K=V … claude`) so respawns keep it.
    */
-  newWindow(name: string, cwd: string, env: Env, cmd: readonly string[]): Promise<void>;
+  newWindow(
+    name: string,
+    cwd: string,
+    env: Env,
+    cmd: readonly string[],
+    opts?: { kind?: CcxWindowKind },
+  ): Promise<void>;
   /** Replace the window's process (respawn-window -k) — used for lazy resume. */
   respawn(name: string, cwd: string, env: Env, cmd: readonly string[]): Promise<void>;
-  /** false if the window did not exist. */
+  /** false if the window did not exist or is not a ccx window (user windows are never killed). */
   killWindow(name: string): Promise<boolean>;
   /** Windows of the session, excluding the placeholder. Empty if the server/session is gone. */
   listWindows(): Promise<TmuxWindowInfo[]>;
@@ -391,7 +421,8 @@ export interface TmuxServerControl {
   /**
    * Idempotent: `remain-on-exit on`, `focus-events on`, `pane-died` → config.paneDiedCommand, and
    * `session-window-changed` + `client-attached` → `wait-for -S ccx-open-#{window_name}` (D29.5).
-   * The server env has CLAUDECODE, CLAUDE_CODE_* and ORCA_* removed (D27).
+   * The server env has CLAUDECODE, the other parent-session markers (tmux/env.ts) and ORCA_* removed (D27);
+   * backend settings (CLAUDE_CODE_USE_BEDROCK, ANTHROPIC_*, …) are kept.
    */
   configureServer(config: TmuxServerConfig): Promise<void>;
   /** `#{window_id}`/`#{pane_id}` of window `name`; undefined if it does not exist. */
@@ -450,7 +481,8 @@ export interface ScreenInspector {
 }
 
 // ---------------------------------------------------------------------------------------------
-// PTY bridge — xterm.js ⇄ WS /v1/threads/:id/pty ⇄ `tmux attach` of a grouped view session (D31, D32)
+// PTY bridge — xterm.js / iOS ⇄ WS /v1/threads/:id/pty (or /v1/lanes/:id/pty) ⇄ `tmux attach` of a grouped
+// view session (D31, D32)
 // ---------------------------------------------------------------------------------------------
 
 export interface PtySize {
@@ -478,7 +510,8 @@ export interface PtySession {
 
 /**
  * `Bun.spawn(tmux attach-session -t <view>, { terminal: { cols, rows, data } })` with `TMUX=""`,
- * `TERM=xterm-256color`; no native addon (fallback bun-pty, never node-pty). Loopback listener only.
+ * `TERM=xterm-256color`; no native addon (fallback bun-pty, never node-pty). Served on the loopback and the
+ * Tailscale listener (DECISIONS-2026-12-13 "PTY over Tailscale"). A lane id (ADR 0003) targets a lane shell.
  */
 export interface PtyBridge {
   open(threadId: string, size: PtySize, onData: (chunk: Uint8Array) => void): Promise<PtySession>;
