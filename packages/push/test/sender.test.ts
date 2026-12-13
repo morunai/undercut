@@ -217,6 +217,20 @@ for (const [name, makeTransport, available] of transports) {
       expect(log.lines.some((l) => l.includes("system clock"))).toBe(true);
     });
 
+    test("concurrent sends that all hit ExpiredProviderToken each retry with the one refreshed JWT", async () => {
+      await sender.send(DEVICE, perm); // mint token at t0
+      clock += 25 * MIN;
+      mock.reply({ status: 403, reason: "ExpiredProviderToken" }, { status: 403, reason: "ExpiredProviderToken" });
+      const r = await sender.sendMany([DEVICE, DEVICE2], perm);
+      expect(r.results.map((x) => x.result.ok)).toEqual([true, true]);
+      expect(r.results.map((x) => x.result.attempts)).toEqual([2, 2]);
+      const tokens = mock.requests.map((q) => bearer(q.headers));
+      // t0 token for the first send and both rejected requests, then exactly one new token.
+      expect(new Set(tokens).size).toBe(2);
+      expect(tokens[3]).toBe(tokens[4]!);
+      expect(tokens[3]).not.toBe(tokens[0]!);
+    });
+
     test("403 InvalidProviderToken → fail fast, logged once", async () => {
       mock.reply({ status: 403, reason: "InvalidProviderToken" }, { status: 403, reason: "InvalidProviderToken" });
       expect((await sender.send(DEVICE, perm)).attempts).toBe(1);
@@ -322,10 +336,65 @@ describe("Http2Transport connection management", () => {
     await new Promise<void>((r) => stall.close(() => r()));
   });
 
+  test("a timed-out request abandons the session so the retry gets a fresh connection", async () => {
+    // Simulates a half-dead long-lived connection (e.g. after sleep/wake or a network change):
+    // the first session swallows every stream; later sessions answer normally.
+    const { default: http2 } = await import("node:http2");
+    let sessions = 0;
+    const srv = http2.createSecureServer({ key: (mock as unknown as { keyPem: string }).keyPem, cert: mock.certPem });
+    srv.on("session", (s) => {
+      s.on("error", () => {});
+      (s as unknown as { n: number }).n = ++sessions;
+    });
+    srv.on("stream", (stream: import("node:http2").ServerHttp2Stream) => {
+      stream.on("error", () => {});
+      if ((stream.session as unknown as { n: number }).n === 1) return; // black hole
+      stream.respond({ ":status": 200 });
+      stream.end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+    const origin = `https://127.0.0.1:${(srv.address() as { port: number }).port}`;
+    const t = new Http2Transport({ ca: mock.certPem, timeoutMs: 200 });
+    await expect(t.request({ origin, path: "/3/device/x", headers: {}, body: "{}" })).rejects.toThrow(/timed out/);
+    const ok = await t.request({ origin, path: "/3/device/x", headers: {}, body: "{}" });
+    expect(ok.status).toBe(200);
+    expect(t.connectCount).toBe(2);
+    await t.close();
+    await new Promise<void>((r) => srv.close(() => r()));
+  });
+
   test("closed transport rejects", async () => {
     const t = new Http2Transport({ ca: mock.certPem });
     await t.close();
     await expect(t.request({ origin: mock.origin, path: "/", headers: {}, body: "" })).rejects.toThrow(/closed/);
+  });
+});
+
+describe.skipIf(!curlHasHttp2)("CurlTransport", () => {
+  test("ignores the user's ~/.curlrc (a `fail` or `output` line there must not change behaviour)", async () => {
+    const mock = await new MockApns().start();
+    const curlHome = mkdtempSync(join(tmpdir(), "ccx-push-curlrc-"));
+    writeFileSync(join(curlHome, ".curlrc"), `fail\noutput = "${join(curlHome, "leak")}"\n`);
+    const caFile = join(curlHome, "ca.pem");
+    writeFileSync(caFile, mock.certPem);
+    const prev = process.env.CURL_HOME;
+    process.env.CURL_HOME = curlHome;
+    try {
+      mock.reply({ status: 410, reason: "Unregistered" });
+      const r = await new CurlTransport({ caFile, timeoutMs: 5000 }).request({
+        origin: mock.origin,
+        path: `/3/device/${DEVICE}`,
+        headers: { authorization: "bearer secret" },
+        body: "{}",
+      });
+      expect(r.status).toBe(410);
+      expect(JSON.parse(r.body).reason).toBe("Unregistered");
+    } finally {
+      if (prev === undefined) delete process.env.CURL_HOME;
+      else process.env.CURL_HOME = prev;
+      rmSync(curlHome, { recursive: true, force: true });
+      await mock.stop();
+    }
   });
 });
 

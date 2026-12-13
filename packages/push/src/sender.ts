@@ -139,12 +139,13 @@ export class ApnsSender implements PushSender {
 
     for (;;) {
       attempts++;
+      const providerToken = this.tokens.get();
       let res: TransportResponse;
       try {
         res = await this.transport.request({
           origin: this.origin,
           path: `/3/device/${token}`,
-          headers: { ...baseHeaders, authorization: `bearer ${this.tokens.get()}` },
+          headers: { ...baseHeaders, authorization: `bearer ${providerToken}` },
           body,
           ...(this.requestTimeoutMs !== undefined ? { timeoutMs: this.requestTimeoutMs } : {}),
         });
@@ -168,9 +169,11 @@ export class ApnsSender implements PushSender {
       }
       last = { ok: false, status: res.status, apnsId: respId, ...(reason ? { reason } : {}), dropDeviceToken: false, attempts };
 
-      // 403 ExpiredProviderToken → mint a new JWT and retry exactly once.
+      // 403 ExpiredProviderToken → mint a new JWT and retry exactly once. If a concurrent send
+      // already replaced the token we used, retry with that one instead of asking for another
+      // (which would be refused: Apple throttles token updates to one per 20 min).
       if (res.status === 403 && reason === "ExpiredProviderToken") {
-        if (!refreshedProviderToken && this.tokens.forceRefresh()) {
+        if (!refreshedProviderToken && (this.tokens.get() !== providerToken || this.tokens.forceRefresh())) {
           refreshedProviderToken = true;
           this.log.info(`provider token expired; refreshed and retrying ${n.kind}`);
           continue;

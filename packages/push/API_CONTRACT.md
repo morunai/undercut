@@ -31,8 +31,13 @@ await push.close();                          // on daemon shutdown
 
 - Retry policy (inside `send`): 429 / 5xx / network errors → exponential backoff with jitter
   (1 s, 2 s, 4 s, cap 30 s, honours `retry-after`), max 3 retries, same `apns-id` on every attempt.
+  A network-error retry can deliver twice if the first request reached APNs before the connection
+  died; every alert builder sets an `apns-collapse-id`, so the phone shows one notification.
+  A request that times out (default 15 s) also retires its HTTP/2 connection, so the retry opens a
+  new one (recovers from half-dead connections after sleep/wake or a network change).
   403 `ExpiredProviderToken` → mint a new JWT and retry exactly once (only if the cached token is
-  ≥ 20 min old; otherwise it logs "check the system clock" and fails). Other 403s
+  ≥ 20 min old; if a concurrent send already replaced the token, retry with that one; otherwise it
+  logs "check the system clock" and fails). Other 403s
   (`InvalidProviderToken`, …) fail fast and log once. Other 4xx: no retry.
 - Thread input shape (`PushThread`): `{ id, title, projectName? }` — structurally compatible with the
   protocol `Thread`. Permission input (`PushPermissionRequest`): `{ id, toolName, toolInput?, summary?, expiresAt? }`
@@ -60,6 +65,14 @@ code-point boundaries; `send` also refuses anything over 4096 bytes locally.
 | `CCX_PERMISSION` | `ALLOW` → "Allow", `DENY` → "Deny" | `ALLOW` should use `.authenticationRequired` (approving ≈ running code); `DENY` `.destructive` |
 | `CCX_NEEDS_INPUT` | none (tap opens thread) | |
 | `CCX_DONE` | none (tap opens thread) | |
+
+### Privacy of notification text
+
+Alert text leaves the Mac and goes through Apple: the `CCX_PERMISSION` body is the tool input
+summary (e.g. the full Bash command or a file path, truncated to fit 4 KB). Commands can contain
+secrets. The daemon can pass a pre-redacted `summary` to `permissionRequest` to avoid this. The iOS
+app should set `hiddenPreviewsBodyPlaceholder` on the categories so a locked phone set to
+"Show Previews: When Unlocked" shows no command text.
 
 ### `aps` keys
 

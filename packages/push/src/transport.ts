@@ -88,6 +88,11 @@ export class Http2Transport implements ApnsTransport {
     return s;
   }
 
+  private abandon(origin: string, s: http2.ClientHttp2Session) {
+    if (this.sessions.get(origin) === s) this.sessions.delete(origin);
+    if (!s.closed && !s.destroyed) s.close();
+  }
+
   request(req: TransportRequest): Promise<TransportResponse> {
     if (this.closed) return Promise.reject(new TransportError("transport closed", "ECLOSED"));
     return new Promise((resolve, reject) => {
@@ -110,6 +115,10 @@ export class Http2Transport implements ApnsTransport {
       const timer = setTimeout(() => {
         finish(() => reject(new TransportError(`request timed out after ${timeoutMs}ms`, "ETIMEDOUT")));
         stream.close(http2.constants.NGHTTP2_CANCEL);
+        // A stalled stream usually means a half-dead connection (sleep/wake, network change):
+        // stop handing this session out so the retry opens a fresh one. Other in-flight streams
+        // may still finish; their own timers bound how long the old session lingers.
+        this.abandon(req.origin, session);
       }, timeoutMs);
 
       let status = 0;
@@ -192,7 +201,9 @@ export class CurlTransport implements ApnsTransport {
       `data-binary = ${curlQuote(req.body)}`,
       ...(this.opts.caFile ? [`cacert = ${curlQuote(this.opts.caFile)}`] : []),
     ].join("\n");
-    const args = ["--http2", "--silent", "--show-error", "--include", "--max-time", String(Math.ceil(timeoutMs / 1000)), "--config", "-"];
+    // `--disable` must be first: it stops curl from reading the user's ~/.curlrc, which could add
+    // `fail`, `output`, a proxy, etc. and change behaviour or divert the request.
+    const args = ["--disable", "--http2", "--silent", "--show-error", "--include", "--max-time", String(Math.ceil(timeoutMs / 1000)), "--config", "-"];
 
     return new Promise((resolve, reject) => {
       const child = spawn(this.opts.curlPath ?? "curl", args, { stdio: ["pipe", "pipe", "pipe"] });

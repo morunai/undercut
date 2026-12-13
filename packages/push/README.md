@@ -6,10 +6,13 @@ TypeScript on Bun, no runtime dependencies (only `node:crypto`, `node:http2`, `n
 - **Provider auth:** ES256 JWT (`kid` = key id, `iss` = team id, `iat`), signed with the `.p8` key via
   `node:crypto` (`dsaEncoding: "ieee-p1363"`). Cached; re-minted after 50 min (APNs rejects > 60 min);
   a forced refresh after 403 `ExpiredProviderToken` is allowed only if the token is ≥ 20 min old
-  (Apple throttles token updates), and only once per send.
+  (Apple throttles token updates), and only once per send. Concurrent sends that hit
+  `ExpiredProviderToken` together share the one new token instead of each asking for a refresh.
 - **Transport:** `node:http2`, one long-lived multiplexed session per origin, reconnect after
-  GOAWAY/close/error. Fallback `curl --http2` transport (per-request process; JWT and body are passed
-  on stdin via `--config -`, never argv) — select with `"transport": "curl"` in `apns.json`.
+  GOAWAY/close/error. A request that times out retires its connection, so the retry opens a new
+  one (a laptop's long-lived connection can go half-dead after sleep/wake). Fallback `curl --http2`
+  transport (per-request process; JWT and body are passed on stdin via `--config -`, never argv;
+  `--disable` so a user `~/.curlrc` is ignored) — select with `"transport": "curl"` in `apns.json`.
 - **Payloads:** `permissionRequest` (category `CCX_PERMISSION`, actions `ALLOW`/`DENY`, time-sensitive,
   mutable-content, collapse id = permission id, `thread-id` = thread id, `ccx: {permissionId, threadId}`),
   `needsInput`, `done`, plus silent `permissionResolved`. Fitted to the 4 KB limit.
@@ -62,16 +65,20 @@ PASS  curl --http2 available (fallback only)  — yes
 Conclusion: Bun's `node:http2` client is good enough; it is the default. The curl transport exists
 behind the same `ApnsTransport` interface in case a Bun upgrade regresses (system curl 8.7.1 has nghttp2).
 Not verified against real Apple servers (by design — no real Apple calls from this package's checks).
+Production uses Bun's bundled root store (no `ca` option); it contains "USERTrust RSA Certification
+Authority" (checked via `tls.rootCertificates`), which Apple's APNs server certificates chain to
+since the 2025 certificate update.
 
 ## Checks
 
 ```sh
 bun install
-bun test            # 92 tests: JWT (verified with the public key), config, payload snapshots,
+bun test            # 96 tests: JWT (verified with the public key), config, payload snapshots,
                     # sender over BOTH transports against a local HTTP/2 TLS mock APNs
                     # (self-signed cert generated per run): retry/backoff, retry-after,
                     # ExpiredProviderToken refresh, token drop, resets/disconnects, GOAWAY reconnect,
-                    # timeouts, untrusted cert, log redaction
+                    # timeouts (and a fresh connection after one), untrusted cert, log redaction,
+                    # concurrent ExpiredProviderToken, ~/.curlrc isolation
 bun run typecheck
 bun run probe:http2
 ```
