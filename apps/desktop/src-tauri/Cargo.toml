@@ -1,0 +1,18 @@
+[package]
+name = "ccx-desktop"
+version = "0.0.0"
+description = "ccx desktop shell — terminal-first control surface for Claude Code"
+edition = "2021"
+publish = false
+
+[lib]
+name = "ccx_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
