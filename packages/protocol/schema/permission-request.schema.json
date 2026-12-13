@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PermissionRequest",
+  "description": "A tool permission prompt forwarded to the apps (SPEC §4.2). Timestamps are Unix epoch milliseconds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "threadId", "toolName", "toolInput", "createdAt", "status"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Daemon-assigned id, e.g. prm_01j..."
+    },
+    "threadId": {
+      "type": "string"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "toolName": {
+      "type": "string"
+    },
+    "toolInput": {
+      "type": "object",
+      "description": "Raw tool input from the hook payload."
+    },
+    "createdAt": {
+      "type": "integer"
+    },
+    "status": {
+      "$ref": "#/$defs/PermissionStatus"
+    },
+    "resolvedAt": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string",
+      "description": "Optional reason given with a deny."
+    }
+  },
+  "$defs": {
+    "PermissionStatus": {
+      "title": "PermissionStatus",
+      "description": "`expired` = nobody answered in time; Claude Code fell back to its own TUI prompt.",
+      "type": "string",
+      "enum": ["pending", "allowed", "denied", "expired"]
+    }
+  }
+}

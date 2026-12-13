@@ -1,0 +1,383 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import {
+  type CreateProjectResponse,
+  type CreateThreadResponse,
+  type ErrorResponse,
+  type ForkThreadResponse,
+  type PermissionDecisionResponse,
+  ROUTES,
+  routePath,
+  type StateSnapshot,
+  type UpdateThreadResponse,
+} from "@ccx/protocol";
+import { CcxError } from "../errors";
+import { InMemoryEventBus } from "../events";
+import { FakeHookIngest, FakePermissionBroker, FakeThreadService, fakeThread } from "./fake";
+import { type RunningServer, STATUSLINE_PATH, startServer, THREAD_ID_HEADER } from "./index";
+
+const TOKEN = "t".repeat(43);
+const AUTH = { authorization: `Bearer ${TOKEN}` };
+
+let bus: InMemoryEventBus;
+let threads: FakeThreadService;
+let hooks: FakeHookIngest;
+let perms: FakePermissionBroker;
+let srv: RunningServer;
+let base: string;
+let logged: string[];
+
+beforeAll(() => {
+  bus = new InMemoryEventBus();
+  threads = new FakeThreadService(bus);
+  hooks = new FakeHookIngest();
+  perms = new FakePermissionBroker();
+  logged = [];
+  srv = startServer({
+    hostnames: ["127.0.0.1"],
+    port: 0,
+    token: TOKEN,
+    bus,
+    threads,
+    hooks,
+    permissions: perms,
+    version: "9.9.9",
+    log: (m) => logged.push(m),
+  });
+  base = srv.urls[0] as string;
+});
+afterAll(() => srv.stop());
+beforeEach(() => {
+  threads.calls.length = 0;
+  threads.threads.clear();
+  threads.threads.set("thr_a", fakeThread("thr_a"));
+  hooks.received.length = 0;
+});
+
+const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = AUTH) =>
+  fetch(`${base}${path}`, {
+    method,
+    headers: { ...headers, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+  });
+
+/** Every route the server exposes, with a valid body so only auth can fail. */
+const ALL: Array<[string, string, unknown?]> = [
+  [ROUTES.health.method, ROUTES.health.path],
+  [ROUTES.state.method, ROUTES.state.path],
+  [ROUTES.events.method, ROUTES.events.path],
+  [ROUTES.createProject.method, ROUTES.createProject.path, { repoPath: "/tmp/repo" }],
+  [ROUTES.createThread.method, ROUTES.createThread.path, { projectId: "prj_1" }],
+  [ROUTES.updateThread.method, routePath("updateThread", { id: "thr_a" }), { title: "t" }],
+  [ROUTES.openThread.method, routePath("openThread", { id: "thr_a" })],
+  [ROUTES.prompt.method, routePath("prompt", { id: "thr_a" }), { text: "hi" }],
+  [ROUTES.fork.method, routePath("fork", { id: "thr_a" }), {}],
+  [ROUTES.deleteThread.method, routePath("deleteThread", { id: "thr_a" })],
+  [ROUTES.decidePermission.method, routePath("decidePermission", { id: "prm_1" }), { decision: "allow" }],
+  [ROUTES.hooks.method, ROUTES.hooks.path, { hookEvent: "Stop", threadId: "thr_a", payload: {} }],
+  ["POST", "/v1/hooks/Stop", {}],
+  ["POST", STATUSLINE_PATH, {}],
+  ["GET", "/v1/nope"],
+  ["GET", "/"],
+];
+
+describe("auth", () => {
+  test("covers every ROUTES entry", () => {
+    const covered = new Set(ALL.map(([m, p]) => `${m} ${p}`));
+    for (const name of Object.keys(ROUTES) as Array<keyof typeof ROUTES>) {
+      const path = ROUTES[name].path.includes(":")
+        ? routePath(name, { id: name === "decidePermission" ? "prm_1" : "thr_a" })
+        : ROUTES[name].path;
+      expect(covered.has(`${ROUTES[name].method} ${path}`), name).toBe(true);
+    }
+  });
+
+  const bad: Array<[string, Record<string, string>]> = [
+    ["no header", {}],
+    ["wrong token", { authorization: "Bearer nope" }],
+    ["token prefix", { authorization: `Bearer ${TOKEN.slice(0, -1)}` }],
+    ["basic scheme", { authorization: `Basic ${TOKEN}` }],
+    ["subprotocol without upgrade", { "sec-websocket-protocol": `ccx.bearer.${TOKEN}` }],
+  ];
+  for (const [label, headers] of bad) {
+    test(`401 on every route: ${label}`, async () => {
+      for (const [method, path, body] of ALL) {
+        const res = await call(method, path, body, headers);
+        expect(res.status, `${method} ${path}`).toBe(401);
+        expect(res.headers.get("www-authenticate")).toContain("Bearer");
+        expect(await res.json()).toEqual({ error: { code: "unauthorized", message: expect.any(String) } });
+      }
+      expect(threads.calls).toEqual([]);
+      expect(hooks.received).toEqual([]);
+    });
+  }
+
+  test("token in the query string is not accepted", async () => {
+    const res = await call("GET", `/v1/state?token=${TOKEN}`, undefined, {});
+    expect(res.status).toBe(401);
+  });
+
+  test("401 body never echoes the presented token", async () => {
+    const res = await call("GET", "/v1/state", undefined, { authorization: "Bearer secret-guess" });
+    expect(await res.text()).not.toContain("secret-guess");
+  });
+});
+
+describe("routes", () => {
+  test("GET /v1/health", async () => {
+    const res = await call("GET", "/v1/health");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, version: "9.9.9", pid: process.pid, startedAt: expect.any(Number) });
+  });
+
+  test("GET /v1/state returns the ThreadService snapshot", async () => {
+    const res = await call("GET", "/v1/state");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("application/json");
+    const body = (await res.json()) as StateSnapshot;
+    expect(body.threads.map((t) => t.id)).toEqual(["thr_a"]);
+    expect(body.seq).toBe(bus.lastSeq);
+  });
+
+  test("POST /v1/threads → 201 and delegates", async () => {
+    const res = await call("POST", "/v1/threads", { repoPath: "/tmp/repo", title: "x", prompt: "go" });
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as CreateThreadResponse).thread.title).toBe("x");
+    expect(threads.calls[0]).toEqual({
+      method: "createThread",
+      args: [{ repoPath: "/tmp/repo", title: "x", prompt: "go" }],
+    });
+  });
+
+  test("POST /v1/threads validation", async () => {
+    const cases: unknown[] = [
+      {},
+      { projectId: "p", repoPath: "/r" },
+      { repoPath: "relative/path" },
+      { projectId: "p", kind: "fork" },
+      { projectId: "p", extra: 1 },
+      { projectId: 5 },
+      [],
+      "null",
+    ];
+    for (const body of cases) {
+      const res = await call("POST", "/v1/threads", body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(((await res.json()) as ErrorResponse).error.code).toBe("bad_request");
+    }
+    expect(threads.calls).toEqual([]);
+  });
+
+  test("malformed JSON, wrong content-type, oversize body → 400", async () => {
+    expect((await call("POST", "/v1/threads", "{nope")).status).toBe(400);
+    const textCt = await fetch(`${base}/v1/threads`, {
+      method: "POST",
+      headers: { ...AUTH, "content-type": "text/plain" },
+      body: JSON.stringify({ projectId: "p" }),
+    });
+    expect(textCt.status).toBe(400);
+    const big = await call("POST", "/v1/hooks", {
+      hookEvent: "Stop",
+      threadId: "thr_a",
+      payload: { x: "y".repeat(5 * 1024 * 1024) },
+    });
+    expect([400, 413]).toContain(big.status);
+    expect(hooks.received).toEqual([]);
+  });
+
+  test("POST /v1/threads/:id/prompt", async () => {
+    const res = await call("POST", routePath("prompt", { id: "thr_a" }), { text: "hello\nworld", submit: false });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(threads.calls[0]).toEqual({
+      method: "sendPrompt",
+      args: ["thr_a", { text: "hello\nworld", submit: false }],
+    });
+    expect((await call("POST", routePath("prompt", { id: "thr_a" }), {})).status).toBe(400);
+    expect((await call("POST", routePath("prompt", { id: "thr_missing" }), { text: "x" })).status).toBe(404);
+  });
+
+  test("POST /v1/threads/:id/fork (empty body allowed)", async () => {
+    const res = await fetch(`${base}${routePath("fork", { id: "thr_a" })}`, { method: "POST", headers: AUTH });
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as ForkThreadResponse).thread.parentThreadId).toBe("thr_a");
+    expect((await call("POST", routePath("fork", { id: "thr_a" }), { branch: "b" })).status).toBe(400);
+    expect((await call("POST", routePath("fork", { id: "thr_a" }), { worktree: true, branch: "b" })).status).toBe(201);
+  });
+
+  test("PATCH /v1/threads/:id (MCP rename_thread / set_status_note)", async () => {
+    const path = routePath("updateThread", { id: "thr_a" });
+    const res = await call("PATCH", path, { title: "Fix cart", statusNote: "running e2e" });
+    expect(res.status).toBe(200);
+    const { thread } = (await res.json()) as UpdateThreadResponse;
+    expect(thread).toMatchObject({ id: "thr_a", title: "Fix cart", statusNote: "running e2e" });
+    const cleared = (await (await call("PATCH", path, { statusNote: null })).json()) as UpdateThreadResponse;
+    expect("statusNote" in cleared.thread).toBe(false);
+    for (const bad of [{}, { title: "" }, { title: "a\nb" }, { statusNote: 3 }, { pinned: true }]) {
+      expect((await call("PATCH", path, bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect((await call("PATCH", routePath("updateThread", { id: "thr_missing" }), { title: "x" })).status).toBe(404);
+  });
+
+  test("POST /v1/projects: 201 when registered, 200 when it already exists", async () => {
+    const created = await call("POST", ROUTES.createProject.path, { repoPath: "/tmp/other", name: "o" });
+    expect(created.status).toBe(201);
+    expect(((await created.json()) as CreateProjectResponse).project.repoPath).toBe("/tmp/other");
+    expect((await call("POST", ROUTES.createProject.path, { repoPath: "/tmp/repo" })).status).toBe(200);
+    expect((await call("POST", ROUTES.createProject.path, { repoPath: "rel/path" })).status).toBe(400);
+    expect((await call("POST", ROUTES.createProject.path, {})).status).toBe(400);
+  });
+
+  test("POST /v1/threads/:id/open", async () => {
+    const res = await call("POST", routePath("openThread", { id: "thr_a" }));
+    expect(res.status).toBe(200);
+    expect(threads.calls[0]).toEqual({ method: "openThread", args: ["thr_a"] });
+  });
+
+  test("DELETE /v1/threads/:id with force parsing", async () => {
+    const res = await call("DELETE", routePath("deleteThread", { id: "thr_a" }));
+    expect(res.status).toBe(200);
+    expect(threads.calls[0]).toEqual({ method: "deleteThread", args: ["thr_a", { force: false }] });
+    threads.threads.set("thr_a", fakeThread("thr_a"));
+    await call("DELETE", `${routePath("deleteThread", { id: "thr_a" })}?force=true`);
+    expect(threads.calls[1]?.args[1]).toEqual({ force: true });
+    expect((await call("DELETE", `${routePath("deleteThread", { id: "thr_a" })}?force=maybe`)).status).toBe(400);
+  });
+
+  test("service errors map to ErrorResponse; unknown errors are hidden", async () => {
+    threads.failNext = new CcxError("branch_unmerged", "branch ccx/thr_a is not merged");
+    const res = await call("DELETE", routePath("deleteThread", { id: "thr_a" }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: { code: "branch_unmerged", message: "branch ccx/thr_a is not merged" } });
+
+    threads.failNext = new Error("tmux exploded at /secret/path");
+    const boom = await call("POST", routePath("prompt", { id: "thr_a" }), { text: "x" });
+    expect(boom.status).toBe(500);
+    const text = await boom.text();
+    expect(text).not.toContain("/secret/path");
+    expect(JSON.parse(text)).toEqual({ error: { code: "internal", message: "internal error" } });
+    expect(logged.some((l) => l.includes("/v1/threads/thr_a/prompt"))).toBe(true);
+  });
+
+  test("POST /v1/permissions/:id", async () => {
+    const res = await call("POST", routePath("decidePermission", { id: "prm_1" }), { decision: "deny", reason: "no" });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as PermissionDecisionResponse).permission.status).toBe("denied");
+    expect(perms.decisions.at(-1)).toEqual({ id: "prm_1", req: { decision: "deny", reason: "no" } });
+    expect((await call("POST", routePath("decidePermission", { id: "prm_1" }), { decision: "maybe" })).status).toBe(
+      400,
+    );
+  });
+
+  test("404 / 405 / malformed ids", async () => {
+    expect((await call("GET", "/v1/nope")).status).toBe(404);
+    expect((await call("GET", "/v1/state/")).status).toBe(404);
+    expect((await call("POST", "/v1/threads/a.b/prompt", { text: "x" })).status).toBe(404);
+    expect((await call("POST", "/v1/threads/%2e%2e/prompt", { text: "x" })).status).toBe(404);
+    expect((await call("POST", "/v1/threads/a%3Ab/prompt", { text: "x" })).status).toBe(404);
+    expect((await call("POST", "/v1/hooks/NotAHook", {})).status).toBe(404);
+    const res = await call("PUT", "/v1/state");
+    expect(res.status).toBe(405);
+    expect(res.headers.get("allow")).toBe("GET");
+    expect((await call("GET", "/v1/events")).status).toBe(400); // not an upgrade
+    expect(threads.calls.filter((c) => c.method !== "snapshot")).toEqual([]);
+  });
+});
+
+describe("hook ingest", () => {
+  test("POST /v1/hooks with threadId in the body", async () => {
+    const res = await call("POST", "/v1/hooks", {
+      hookEvent: "UserPromptSubmit",
+      threadId: "thr_a",
+      payload: { prompt: "x" },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(hooks.received).toEqual([{ hookEvent: "UserPromptSubmit", threadId: "thr_a", payload: { prompt: "x" } }]);
+  });
+
+  test("threadId from the header; header/body mismatch and absence → 400", async () => {
+    const ok = await call(
+      "POST",
+      "/v1/hooks",
+      { hookEvent: "Stop", payload: {} },
+      { ...AUTH, [THREAD_ID_HEADER]: "thr_a" },
+    );
+    expect(ok.status).toBe(200);
+    expect(hooks.received[0]?.threadId).toBe("thr_a");
+    const mismatch = await call(
+      "POST",
+      "/v1/hooks",
+      { hookEvent: "Stop", threadId: "thr_b", payload: {} },
+      { ...AUTH, [THREAD_ID_HEADER]: "thr_a" },
+    );
+    expect(mismatch.status).toBe(400);
+    expect((await call("POST", "/v1/hooks", { hookEvent: "Stop", payload: {} })).status).toBe(400);
+    expect((await call("POST", "/v1/hooks", { hookEvent: "Stop", threadId: "a b", payload: {} })).status).toBe(400);
+    expect((await call("POST", "/v1/hooks", { hookEvent: "Bogus", threadId: "thr_a", payload: {} })).status).toBe(400);
+    expect((await call("POST", "/v1/hooks", { hookEvent: "Stop", threadId: "thr_a", payload: [] })).status).toBe(400);
+    expect(hooks.received).toHaveLength(1);
+  });
+
+  test("raw shortcuts: /v1/hooks/:event and /v1/statusline", async () => {
+    const h = { ...AUTH, [THREAD_ID_HEADER]: "thr_a" };
+    expect((await call("POST", "/v1/hooks/Notification", { message: "needs you" }, h)).status).toBe(200);
+    expect((await call("POST", STATUSLINE_PATH, { model: { id: "opus" } }, h)).status).toBe(200);
+    expect(hooks.received).toEqual([
+      { hookEvent: "Notification", threadId: "thr_a", payload: { message: "needs you" } },
+      { hookEvent: "Statusline", threadId: "thr_a", payload: { model: { id: "opus" } } },
+    ]);
+    expect((await call("POST", "/v1/hooks/Stop", {})).status).toBe(400); // no thread id
+    expect((await call("POST", "/v1/hooks/Stop", "[1]", h)).status).toBe(400); // payload must be an object
+  });
+});
+
+describe("optional collaborators", () => {
+  test("without HookIngest hooks are acknowledged; without a broker permissions are 501", async () => {
+    const s = startServer({ hostnames: ["127.0.0.1"], port: 0, token: TOKEN, bus, threads });
+    try {
+      const url = s.urls[0];
+      const hook = await fetch(`${url}/v1/hooks`, {
+        method: "POST",
+        headers: { ...AUTH, "content-type": "application/json" },
+        body: JSON.stringify({ hookEvent: "Stop", threadId: "thr_a", payload: {} }),
+      });
+      expect(await hook.json()).toEqual({ ok: true });
+      const perm = await fetch(`${url}/v1/permissions/prm_1`, {
+        method: "POST",
+        headers: { ...AUTH, "content-type": "application/json" },
+        body: JSON.stringify({ decision: "allow" }),
+      });
+      expect(perm.status).toBe(501);
+    } finally {
+      await s.stop();
+    }
+  });
+});
+
+describe("binding", () => {
+  const opts = {
+    port: 0,
+    token: TOKEN,
+    get bus() {
+      return bus;
+    },
+    get threads() {
+      return threads;
+    },
+  };
+  for (const host of ["0.0.0.0", "::", "::1", "192.168.1.10", "8.8.8.8", "localhost", "100.128.0.1", ""]) {
+    test(`refuses ${JSON.stringify(host)}`, () => {
+      expect(() => startServer({ ...opts, hostnames: [host] })).toThrow(/refusing to bind/);
+    });
+  }
+  test("refuses a mixed list before binding anything", async () => {
+    expect(() => startServer({ ...opts, hostnames: ["127.0.0.1", "0.0.0.0"] })).toThrow(/refusing to bind/);
+  });
+  test("refuses an empty list and an empty token", () => {
+    expect(() => startServer({ ...opts, hostnames: [] })).toThrow(/no bind addresses/);
+    expect(() => startServer({ ...opts, token: "", hostnames: ["127.0.0.1"] })).toThrow(/token/);
+  });
+  test("binds exactly 127.0.0.1", () => {
+    expect(srv.urls).toEqual([`http://127.0.0.1:${srv.port}`]);
+  });
+});

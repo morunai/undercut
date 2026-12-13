@@ -1,0 +1,29 @@
+/** `ccx daemon`: run the daemon in the foreground until SIGINT/SIGTERM (launchd runs exactly this). */
+import { startDaemon } from "../daemon";
+import type { DaemonRunOptions } from "./context";
+import { EXIT } from "./errors";
+
+function describeError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export async function runDaemon({ env, io, signal }: DaemonRunOptions): Promise<number> {
+  const log = (message: string, err?: unknown) =>
+    io.err(err === undefined ? `ccx daemon: ${message}` : `ccx daemon: ${message}: ${describeError(err)}`);
+  const daemon = await startDaemon({ env, log });
+  // The token value is never printed; only where it lives.
+  io.out(`ccx daemon ${daemon.server.urls.join(" ")} (token file ${daemon.config.tokenPath})`);
+  const r = daemon.recovery;
+  io.out(
+    `recovery: ${r.windowsRecreated.length} window(s) recreated dormant, ${r.resumed.length} pinned resumed, ` +
+      `${r.agentsInterrupted} agent(s) interrupted, ${r.orphanWindows.length} orphan window(s)`,
+  );
+  await new Promise<void>((resolve) => {
+    if (!signal) return; // no signal: run until the process is killed
+    if (signal.aborted) return resolve();
+    signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+  await daemon.stop();
+  io.out("ccx daemon stopped (tmux windows and claude keep running)");
+  return EXIT.ok;
+}

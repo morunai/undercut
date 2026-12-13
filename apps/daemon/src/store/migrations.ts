@@ -1,0 +1,162 @@
+/**
+ * Forward-only schema migrations. Rules:
+ * - Never edit or reorder a migration that has shipped; append a new one instead.
+ * - Versions are 1..n with no gaps; each runs in its own IMMEDIATE transaction.
+ * - Applied versions are recorded in `schema_migrations` and mirrored in PRAGMA user_version.
+ *
+ * Design notes (v1):
+ * - Enum columns (kind/status/source) have no CHECK constraints: the protocol schema validates them,
+ *   and SQLite cannot alter a CHECK without rebuilding the table, which would make adding an enum
+ *   value a migration.
+ * - Thread.sessionIds is not stored; it is derived from `sessions` rows so it can never drift.
+ * - `threads.active_session_id` has no foreign key: SessionStart may name a session before its row
+ *   exists, and sessions may be re-attributed between threads (TODO(M0): fork detection).
+ * - `agents.session_id` has no foreign key for the same reason (PreToolUse can race SessionStart).
+ * - Deleting a thread cascades to its sessions, agents, permissions and statusline; child forks
+ *   keep existing with parent_thread_id set to NULL (ThreadService decides whether to delete them).
+ */
+import type { Database } from "bun:sqlite";
+import { CcxError } from "../errors";
+
+export interface Migration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    name: "initial",
+    sql: `
+CREATE TABLE projects (
+  id         TEXT PRIMARY KEY NOT NULL,
+  name       TEXT NOT NULL,
+  repo_path  TEXT NOT NULL UNIQUE,
+  pinned     INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+  created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE threads (
+  id                      TEXT PRIMARY KEY NOT NULL,
+  project_id              TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  title                   TEXT NOT NULL,
+  kind                    TEXT NOT NULL,
+  parent_thread_id        TEXT REFERENCES threads(id) ON DELETE SET NULL,
+  fork_point_message_uuid TEXT,
+  worktree_path           TEXT NOT NULL,
+  branch                  TEXT NOT NULL,
+  tmux_window             TEXT NOT NULL,
+  status                  TEXT NOT NULL,
+  status_note             TEXT,
+  active_session_id       TEXT,
+  pinned                  INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+  created_at              INTEGER NOT NULL,
+  updated_at              INTEGER NOT NULL
+) STRICT;
+CREATE INDEX threads_project ON threads (project_id, created_at, id);
+CREATE INDEX threads_parent ON threads (parent_thread_id, created_at, id);
+CREATE INDEX threads_status ON threads (status);
+
+CREATE TABLE sessions (
+  id              TEXT PRIMARY KEY NOT NULL,
+  thread_id       TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  transcript_path TEXT NOT NULL,
+  cwd             TEXT NOT NULL,
+  started_at      INTEGER NOT NULL,
+  source          TEXT NOT NULL
+) STRICT;
+CREATE INDEX sessions_thread ON sessions (thread_id, started_at, id);
+
+CREATE TABLE agents (
+  id              TEXT PRIMARY KEY NOT NULL,
+  thread_id       TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  session_id      TEXT NOT NULL,
+  kind            TEXT NOT NULL,
+  label           TEXT NOT NULL,
+  status          TEXT NOT NULL,
+  started_at      INTEGER NOT NULL,
+  ended_at        INTEGER,
+  transcript_path TEXT
+) STRICT;
+CREATE INDEX agents_thread ON agents (thread_id, started_at, id);
+CREATE INDEX agents_session ON agents (session_id);
+CREATE INDEX agents_status ON agents (status);
+
+CREATE TABLE permissions (
+  id          TEXT PRIMARY KEY NOT NULL,
+  thread_id   TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  session_id  TEXT,
+  tool_name   TEXT NOT NULL,
+  tool_input  TEXT NOT NULL CHECK (json_valid(tool_input)),
+  status      TEXT NOT NULL,
+  reason      TEXT,
+  created_at  INTEGER NOT NULL,
+  resolved_at INTEGER
+) STRICT;
+CREATE INDEX permissions_thread ON permissions (thread_id, created_at, id);
+CREATE INDEX permissions_status ON permissions (status, created_at, id);
+
+CREATE TABLE statuslines (
+  thread_id      TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  model          TEXT,
+  cost_usd       REAL,
+  context_pct    REAL,
+  context_tokens INTEGER,
+  limit_5h_pct   REAL,
+  limit_7d_pct   REAL,
+  raw            TEXT NOT NULL CHECK (json_valid(raw)),
+  updated_at     INTEGER NOT NULL
+) STRICT;
+`,
+  },
+];
+
+const BOOKKEEPING = `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version    INTEGER PRIMARY KEY NOT NULL,
+  name       TEXT NOT NULL,
+  applied_at INTEGER NOT NULL
+) STRICT;`;
+
+/** Highest version this build knows. */
+export function latestVersion(migrations: readonly Migration[] = MIGRATIONS): number {
+  return migrations.at(-1)?.version ?? 0;
+}
+
+/** Current schema version (0 for a fresh database). */
+export function schemaVersion(db: Database): number {
+  const row = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
+  return row?.user_version ?? 0;
+}
+
+/**
+ * Applies every pending migration in order. Refuses to open a database written by a newer build
+ * (never downgrade silently). Returns the versions applied.
+ */
+export function migrate(db: Database, now: number, migrations: readonly Migration[] = MIGRATIONS): number[] {
+  migrations.forEach((m, i) => {
+    if (m.version !== i + 1) throw new Error(`migration versions must be 1..n without gaps (got ${m.version} at ${i})`);
+  });
+  const latest = latestVersion(migrations);
+  const current = schemaVersion(db);
+  if (current > latest) {
+    throw new CcxError(
+      "conflict",
+      `database schema v${current} is newer than this build (v${latest}); upgrade ccx instead of downgrading`,
+    );
+  }
+  db.run(BOOKKEEPING);
+  const applied: number[] = [];
+  for (const m of migrations) {
+    if (m.version <= current) continue;
+    db.transaction(() => {
+      db.run(m.sql);
+      db.run("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)", [m.version, m.name, now]);
+      // PRAGMA does not accept bound parameters; version is a validated integer.
+      db.run(`PRAGMA user_version = ${Math.trunc(m.version)}`);
+    }).immediate();
+    applied.push(m.version);
+  }
+  return applied;
+}

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Project",
+  "description": "A git repository registered with the daemon. Timestamps are Unix epoch milliseconds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "repoPath", "createdAt", "pinned"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Daemon-assigned id, e.g. prj_01j..."
+    },
+    "name": {
+      "type": "string"
+    },
+    "repoPath": {
+      "type": "string",
+      "description": "Absolute path of the main checkout."
+    },
+    "createdAt": {
+      "type": "integer"
+    },
+    "pinned": {
+      "type": "boolean"
+    }
+  }
+}

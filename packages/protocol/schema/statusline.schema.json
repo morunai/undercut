@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Statusline",
+  "description": "Latest statusline sample for a thread (SPEC §4.4). Numeric fields are absent when Claude Code did not report them.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["threadId", "raw", "updatedAt"],
+  "properties": {
+    "threadId": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "costUsd": {
+      "type": "number"
+    },
+    "contextPct": {
+      "type": "number",
+      "description": "0..100"
+    },
+    "contextTokens": {
+      "type": "integer"
+    },
+    "limit5hPct": {
+      "type": "number",
+      "description": "0..100"
+    },
+    "limit7dPct": {
+      "type": "number",
+      "description": "0..100"
+    },
+    "raw": {
+      "type": "object",
+      "description": "Unmodified statusline stdin JSON."
+    },
+    "updatedAt": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    }
+  }
+}

@@ -1,0 +1,196 @@
+/**
+ * Test support: an in-memory stand-in for the daemon's HTTP/WS API on 127.0.0.1:<ephemeral>, used by
+ * the CLI tests. Implements just enough of SPEC §4.7 (+ the proposed POST /v1/projects) to exercise
+ * every command, and records each request.
+ */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import type { Event, Project, StateSnapshot, Thread, ThreadStatus } from "@ccx/protocol";
+import type { Server, ServerWebSocket } from "bun";
+
+export interface RecordedRequest {
+  method: string;
+  path: string;
+  query: string;
+  body: unknown;
+}
+
+export interface FakeDaemon {
+  url: string;
+  token: string;
+  /** Env for runCli: CCX_HOME (with a 0600 token file) + CCX_DAEMON_URL. */
+  env: Record<string, string>;
+  state: StateSnapshot;
+  requests: RecordedRequest[];
+  /** Thread ids whose branch counts as unmerged (DELETE without force → 409 branch_unmerged). */
+  unmerged: Set<string>;
+  /** Broadcast a bus-style event to connected WS clients (seq assigned here). */
+  emit(type: Event["type"], payload: unknown, threadId?: string): Event;
+  /** Drop every WS connection (simulates a daemon restart / network blip). */
+  dropSockets(): void;
+  /** Number of WS upgrades accepted so far, with the `since` each one asked for. */
+  wsConnects: Array<{ since: string | null }>;
+  stop(): void;
+}
+
+let n = 0;
+const ulid = () => (++n).toString(36).padStart(26, "0");
+
+export function makeProject(over: Partial<Project> = {}): Project {
+  return { id: `prj_${ulid()}`, name: "web", repoPath: "/srv/web", createdAt: 1000 + n, pinned: false, ...over };
+}
+
+export function makeThread(projectId: string, over: Partial<Thread> = {}): Thread {
+  const id = over.id ?? `thr_${ulid()}`;
+  return {
+    id,
+    projectId,
+    title: "task",
+    kind: "task",
+    worktreePath: `/wt/${id}`,
+    branch: `ccx/${id}`,
+    tmuxWindow: id,
+    status: "idle",
+    sessionIds: [],
+    pinned: false,
+    createdAt: 2000 + n,
+    updatedAt: 2000 + n,
+    ...over,
+  };
+}
+
+function json(body: unknown, status = 200): Response {
+  return Response.json(body, { status });
+}
+
+function apiError(status: number, code: string, message: string): Response {
+  return json({ error: { code, message } }, status);
+}
+
+export function startFakeDaemon(home: string): FakeDaemon {
+  const token = "t".repeat(43);
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  writeFileSync(join(home, "token"), `${token}\n`, { mode: 0o600 });
+
+  const state: StateSnapshot = {
+    seq: 0,
+    projects: [],
+    threads: [],
+    sessions: [],
+    agents: [],
+    statuslines: [],
+    permissions: [],
+  };
+  const requests: RecordedRequest[] = [];
+  const unmerged = new Set<string>();
+  const sockets = new Set<ServerWebSocket<unknown>>();
+  const wsConnects: Array<{ since: string | null }> = [];
+
+  const emit = (type: Event["type"], payload: unknown, threadId?: string): Event => {
+    state.seq++;
+    const event = { type, payload, seq: state.seq, ts: Date.now(), ...(threadId ? { threadId } : {}) } as Event;
+    for (const ws of sockets) ws.send(JSON.stringify(event));
+    return event;
+  };
+
+  const handle = async (req: Request, server: Server<unknown>): Promise<Response | undefined> => {
+    const url = new URL(req.url);
+    if (req.headers.get("authorization") !== `Bearer ${token}`) {
+      return apiError(401, "unauthorized", "missing or invalid bearer token");
+    }
+    if (url.pathname === "/v1/events") {
+      wsConnects.push({ since: url.searchParams.get("since") });
+      return server.upgrade(req, { data: undefined }) ? undefined : apiError(400, "bad_request", "expected websocket");
+    }
+    const text = req.method === "GET" || req.method === "DELETE" ? "" : await req.text();
+    const body = text ? JSON.parse(text) : undefined;
+    requests.push({ method: req.method, path: url.pathname, query: url.search, body });
+
+    const route = `${req.method} ${url.pathname}`;
+    if (route === "GET /v1/health") return json({ ok: true, version: "0.0.0", pid: process.pid, startedAt: 1 });
+    if (route === "GET /v1/state") return json(state);
+    if (route === "POST /v1/projects") {
+      const project = makeProject({ repoPath: body.repoPath, name: body.name ?? basename(body.repoPath) });
+      state.projects.push(project);
+      return json({ project }, 201);
+    }
+    if (route === "POST /v1/threads") {
+      let project = state.projects.find((p) => p.id === body.projectId);
+      if (!project && body.repoPath) {
+        project = makeProject({ repoPath: body.repoPath, name: basename(body.repoPath) });
+        state.projects.push(project);
+      }
+      if (!project) return apiError(404, "not_found", "unknown project");
+      const thread = makeThread(project.id, { title: body.title ?? "untitled", kind: body.kind ?? "task" });
+      state.threads.push(thread);
+      return json({ project, thread });
+    }
+    const m = /^\/v1\/threads\/([^/]+)(\/fork|\/prompt|\/open)?$/.exec(url.pathname);
+    const thread = m ? state.threads.find((t) => t.id === decodeURIComponent(m[1] as string)) : undefined;
+    if (m && !thread) return apiError(404, "not_found", "unknown thread");
+    if (thread && req.method === "POST" && m?.[2] === "/fork") {
+      const fork = makeThread(thread.projectId, {
+        title: body.title ?? `${thread.title} (fork)`,
+        kind: "fork",
+        parentThreadId: thread.id,
+        worktreePath: thread.worktreePath,
+        branch: thread.branch,
+      });
+      state.threads.push(fork);
+      return json({ thread: fork });
+    }
+    if (thread && req.method === "POST" && (m?.[2] === "/prompt" || m?.[2] === "/open")) return json({ ok: true });
+    if (thread && req.method === "PATCH" && !m?.[2]) {
+      Object.assign(thread, body.title === undefined ? {} : { title: body.title });
+      return json({ thread });
+    }
+    if (thread && req.method === "DELETE" && !m?.[2]) {
+      if (unmerged.has(thread.id) && url.searchParams.get("force") !== "true") {
+        return apiError(409, "branch_unmerged", `branch ${thread.branch} is not merged`);
+      }
+      state.threads = state.threads.filter((t) => t.id !== thread.id);
+      return json({ threadId: thread.id, windowKilled: true, worktreeRemoved: true, branchDeleted: true });
+    }
+    return apiError(404, "not_found", `no route ${route}`);
+  };
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: handle,
+    websocket: {
+      open(ws) {
+        sockets.add(ws);
+        ws.send(JSON.stringify({ type: "snapshot", seq: state.seq, ts: Date.now(), payload: { state } }));
+      },
+      close(ws) {
+        sockets.delete(ws);
+      },
+      message() {},
+    },
+  });
+  const url = `http://127.0.0.1:${server.port}`;
+
+  return {
+    url,
+    token,
+    env: { CCX_HOME: home, CCX_DAEMON_URL: url },
+    get state() {
+      return state;
+    },
+    requests,
+    unmerged,
+    emit,
+    dropSockets() {
+      for (const ws of sockets) ws.close(1012, "restart");
+    },
+    wsConnects,
+    stop() {
+      server.stop(true);
+    },
+  };
+}
+
+export function statusEvent(threadId: string, previousStatus: ThreadStatus, status: ThreadStatus) {
+  return { threadId, previousStatus, status };
+}

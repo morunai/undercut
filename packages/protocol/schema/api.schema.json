@@ -1,0 +1,358 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Api",
+  "description": "HTTP request/response bodies (SPEC §4.7). Every route requires `Authorization: Bearer <token>`. Each $defs entry is generated as a top-level type.",
+  "$defs": {
+    "ErrorCode": {
+      "title": "ErrorCode",
+      "type": "string",
+      "enum": ["bad_request", "unauthorized", "not_found", "conflict", "branch_unmerged", "not_implemented", "internal"]
+    },
+    "ErrorBody": {
+      "title": "ErrorBody",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "ErrorResponse": {
+      "title": "ErrorResponse",
+      "description": "Body of every non-2xx response.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorBody"
+        }
+      }
+    },
+    "OkResponse": {
+      "title": "OkResponse",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok"],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      }
+    },
+    "HealthResponse": {
+      "title": "HealthResponse",
+      "description": "GET /v1/health",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "version", "pid", "startedAt"],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer"
+        },
+        "startedAt": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        }
+      }
+    },
+    "CreateProjectRequest": {
+      "title": "CreateProjectRequest",
+      "description": "POST /v1/projects. Registers a git repository; answers 200 with the existing project if repoPath is already registered, else 201.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repoPath"],
+      "properties": {
+        "repoPath": {
+          "type": "string",
+          "description": "Absolute path of a git repository."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Display name (default: repo dir name)."
+        }
+      }
+    },
+    "CreateProjectResponse": {
+      "title": "CreateProjectResponse",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project"],
+      "properties": {
+        "project": {
+          "$ref": "project.schema.json"
+        }
+      }
+    },
+    "NewThreadKind": {
+      "title": "NewThreadKind",
+      "description": "Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork).",
+      "type": "string",
+      "enum": ["issue", "task"]
+    },
+    "CreateThreadRequest": {
+      "title": "CreateThreadRequest",
+      "description": "POST /v1/threads. Exactly one of projectId / repoPath is required; repoPath registers the project if unknown.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "repoPath": {
+          "type": "string",
+          "description": "Absolute path of a git repository."
+        },
+        "projectName": {
+          "type": "string",
+          "description": "Name when registering a new project (default: repo dir name).",
+          "maxLength": 200
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Display title; control characters and newlines are replaced by spaces."
+        },
+        "kind": {
+          "$ref": "#/$defs/NewThreadKind",
+          "description": "Default `task`."
+        },
+        "branch": {
+          "type": "string",
+          "description": "Branch to create for the worktree (default derived from the thread id).",
+          "maxLength": 255
+        },
+        "baseRef": {
+          "type": "string",
+          "description": "Ref the new branch starts from (default: repo HEAD).",
+          "maxLength": 255
+        },
+        "worktree": {
+          "type": "boolean",
+          "description": "Create a git worktree (default true). false = run in repoPath."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Initial prompt sent once claude is ready."
+        }
+      }
+    },
+    "CreateThreadResponse": {
+      "title": "CreateThreadResponse",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project", "thread"],
+      "properties": {
+        "project": {
+          "$ref": "project.schema.json"
+        },
+        "thread": {
+          "$ref": "thread.schema.json"
+        }
+      }
+    },
+    "UpdateThreadRequest": {
+      "title": "UpdateThreadRequest",
+      "description": "PATCH /v1/threads/:id (MCP rename_thread / set_status_note). Absent keys are unchanged; statusNote null clears the note. Both are single-line.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\r\\n]*$"
+        },
+        "statusNote": {
+          "type": ["string", "null"],
+          "maxLength": 200,
+          "pattern": "^[^\\r\\n]*$"
+        }
+      }
+    },
+    "UpdateThreadResponse": {
+      "title": "UpdateThreadResponse",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["thread"],
+      "properties": {
+        "thread": {
+          "$ref": "thread.schema.json"
+        }
+      }
+    },
+    "PromptRequest": {
+      "title": "PromptRequest",
+      "description": "POST /v1/threads/:id/prompt. Delivered to the TUI with tmux paste + Enter.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "submit": {
+          "type": "boolean",
+          "description": "Press Enter after pasting (default true)."
+        }
+      }
+    },
+    "ForkThreadRequest": {
+      "title": "ForkThreadRequest",
+      "description": "POST /v1/threads/:id/fork. Runs `claude --resume <activeSessionId> --fork-session` in a new window.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Display title; control characters and newlines are replaced by spaces."
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "worktree": {
+          "type": "boolean",
+          "description": "Give the fork its own worktree (default false = share the parent's)."
+        },
+        "branch": {
+          "type": "string",
+          "description": "Branch for the new worktree (only with worktree=true).",
+          "maxLength": 255
+        }
+      }
+    },
+    "ForkThreadResponse": {
+      "title": "ForkThreadResponse",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["thread"],
+      "properties": {
+        "thread": {
+          "$ref": "thread.schema.json"
+        }
+      }
+    },
+    "DeleteThreadResponse": {
+      "title": "DeleteThreadResponse",
+      "description": "DELETE /v1/threads/:id[?force=true]. Without force, an unmerged branch yields 409 `branch_unmerged` and nothing is deleted.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "windowKilled", "worktreeRemoved", "branchDeleted"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "windowKilled": {
+          "type": "boolean"
+        },
+        "worktreeRemoved": {
+          "type": "boolean",
+          "description": "false when the worktree is shared with another thread."
+        },
+        "branchDeleted": {
+          "type": "boolean"
+        }
+      }
+    },
+    "PermissionDecision": {
+      "title": "PermissionDecision",
+      "type": "string",
+      "enum": ["allow", "deny"]
+    },
+    "PermissionDecisionRequest": {
+      "title": "PermissionDecisionRequest",
+      "description": "POST /v1/permissions/:id",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decision"],
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/PermissionDecision"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "PermissionDecisionResponse": {
+      "title": "PermissionDecisionResponse",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["permission"],
+      "properties": {
+        "permission": {
+          "$ref": "permission-request.schema.json"
+        }
+      }
+    },
+    "HookEventName": {
+      "title": "HookEventName",
+      "description": "Claude Code hook that produced the payload, plus `Statusline` for the statusline relay. TODO(M0): confirm the permission hook name.",
+      "type": "string",
+      "enum": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "Notification",
+        "Stop",
+        "PreToolUse",
+        "PostToolUse",
+        "SubagentStop",
+        "PermissionRequest",
+        "Statusline"
+      ]
+    },
+    "HookIngestRequest": {
+      "title": "HookIngestRequest",
+      "description": "POST /v1/hooks. Sent by packages/hooks scripts and the statusline relay.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hookEvent", "payload"],
+      "properties": {
+        "hookEvent": {
+          "$ref": "#/$defs/HookEventName"
+        },
+        "threadId": {
+          "type": "string",
+          "description": "CCX_THREAD_ID; absent for sessions started outside ccx."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Hook stdin JSON, unmodified."
+        }
+      }
+    },
+    "HookIngestResponse": {
+      "title": "HookIngestResponse",
+      "description": "`decision` is only set for PermissionRequest (long-poll until decided or timed out). TODO(M0): payload/decision shape.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok"],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "decision": {
+          "$ref": "#/$defs/PermissionDecision"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

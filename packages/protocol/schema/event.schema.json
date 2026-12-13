@@ -1,0 +1,496 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Event",
+  "description": "Message pushed over WS /v1/events (SPEC §3 Event). Discriminated by `type`.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ProjectCreatedEvent"
+    },
+    {
+      "$ref": "#/$defs/ProjectUpdatedEvent"
+    },
+    {
+      "$ref": "#/$defs/ThreadCreatedEvent"
+    },
+    {
+      "$ref": "#/$defs/ThreadUpdatedEvent"
+    },
+    {
+      "$ref": "#/$defs/ThreadDeletedEvent"
+    },
+    {
+      "$ref": "#/$defs/ThreadStatusEvent"
+    },
+    {
+      "$ref": "#/$defs/SessionStartedEvent"
+    },
+    {
+      "$ref": "#/$defs/AgentStartedEvent"
+    },
+    {
+      "$ref": "#/$defs/AgentEndedEvent"
+    },
+    {
+      "$ref": "#/$defs/StatuslineEvent"
+    },
+    {
+      "$ref": "#/$defs/PermissionRequestedEvent"
+    },
+    {
+      "$ref": "#/$defs/PermissionResolvedEvent"
+    },
+    {
+      "$ref": "#/$defs/SnapshotEvent"
+    }
+  ],
+  "$defs": {
+    "ProjectCreatedEvent": {
+      "title": "ProjectCreatedEvent",
+      "description": "A project was registered.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "project.created"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["project"],
+          "properties": {
+            "project": {
+              "$ref": "project.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "ProjectUpdatedEvent": {
+      "title": "ProjectUpdatedEvent",
+      "description": "Project fields changed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "project.updated"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["project"],
+          "properties": {
+            "project": {
+              "$ref": "project.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "ThreadCreatedEvent": {
+      "title": "ThreadCreatedEvent",
+      "description": "A thread (incl. a fork) was created.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "thread.created"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["thread"],
+          "properties": {
+            "thread": {
+              "$ref": "thread.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "ThreadUpdatedEvent": {
+      "title": "ThreadUpdatedEvent",
+      "description": "Any thread field changed (title, activeSessionId, statusNote, ...).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "thread.updated"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["thread"],
+          "properties": {
+            "thread": {
+              "$ref": "thread.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "ThreadDeletedEvent": {
+      "title": "ThreadDeletedEvent",
+      "description": "A thread was deleted.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "thread.deleted"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["threadId"],
+          "properties": {
+            "threadId": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "ThreadStatusEvent": {
+      "title": "ThreadStatusEvent",
+      "description": "Thread status changed (hot path; also reflected by a later thread.updated).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "thread.status"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["threadId", "status"],
+          "properties": {
+            "threadId": {
+              "type": "string"
+            },
+            "status": {
+              "$ref": "thread.schema.json#/$defs/ThreadStatus"
+            },
+            "previousStatus": {
+              "$ref": "thread.schema.json#/$defs/ThreadStatus"
+            }
+          }
+        }
+      }
+    },
+    "SessionStartedEvent": {
+      "title": "SessionStartedEvent",
+      "description": "A Claude session started in a thread (startup, resume, /clear, compaction, fork).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "session.started"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["session"],
+          "properties": {
+            "session": {
+              "$ref": "session.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "AgentStartedEvent": {
+      "title": "AgentStartedEvent",
+      "description": "A subagent or background shell started.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "agent.started"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["agent"],
+          "properties": {
+            "agent": {
+              "$ref": "agent.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "AgentEndedEvent": {
+      "title": "AgentEndedEvent",
+      "description": "A subagent or background shell finished, failed, or was interrupted.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "agent.ended"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["agent"],
+          "properties": {
+            "agent": {
+              "$ref": "agent.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "StatuslineEvent": {
+      "title": "StatuslineEvent",
+      "description": "New statusline sample for a thread.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "statusline"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["statusline"],
+          "properties": {
+            "statusline": {
+              "$ref": "statusline.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "PermissionRequestedEvent": {
+      "title": "PermissionRequestedEvent",
+      "description": "Claude Code is waiting on a permission decision.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "permission.requested"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["permission"],
+          "properties": {
+            "permission": {
+              "$ref": "permission-request.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "PermissionResolvedEvent": {
+      "title": "PermissionResolvedEvent",
+      "description": "A permission request was allowed, denied, or expired.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "permission.resolved"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["permission"],
+          "properties": {
+            "permission": {
+              "$ref": "permission-request.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "SnapshotEvent": {
+      "title": "SnapshotEvent",
+      "description": "Full state; always the first message on a fresh WS /v1/events connection.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "snapshot"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state"],
+          "properties": {
+            "state": {
+              "$ref": "state.schema.json"
+            }
+          }
+        }
+      }
+    }
+  }
+}

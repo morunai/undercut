@@ -1,0 +1,22 @@
+{
+  "name": "ccx",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p packages/protocol --noEmit && tsc -p apps/daemon --noEmit && tsc -p scripts --noEmit",
+    "test": "bun test ./packages/protocol ./apps/daemon ./scripts",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "gen": "bun run --cwd packages/protocol gen",
+    "gen:check": "bun run --cwd packages/protocol gen:check"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2"
+  }
+}

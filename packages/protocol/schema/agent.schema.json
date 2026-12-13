@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent",
+  "description": "A subagent or background shell (SPEC §3). Timestamps are Unix epoch milliseconds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "threadId", "sessionId", "kind", "label", "status", "startedAt"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "tool_use_id that started it."
+    },
+    "threadId": {
+      "type": "string"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/AgentKind"
+    },
+    "label": {
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/AgentStatus"
+    },
+    "startedAt": {
+      "type": "integer"
+    },
+    "endedAt": {
+      "type": "integer"
+    },
+    "transcriptPath": {
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "AgentKind": {
+      "title": "AgentKind",
+      "type": "string",
+      "enum": ["subagent", "shell"]
+    },
+    "AgentStatus": {
+      "title": "AgentStatus",
+      "description": "`interrupted` = still running when its process died (marked during recovery).",
+      "type": "string",
+      "enum": ["running", "done", "failed", "interrupted"]
+    }
+  }
+}
