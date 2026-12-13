@@ -33,6 +33,9 @@ protocol DaemonClient: Sendable {
     /// `POST /v1/threads/:id/trust`: the human answers the folder-trust dialog (Q12, never automatic).
     func trustThread(threadId: String) async throws
 
+    /// `POST /v1/threads/:id/adopt[?force=true]`: "Move into ccx" — resume an outside session in a ccx window.
+    func adoptThread(threadId: String, force: Bool) async throws
+
     /// `POST /v1/lanes/:id/shell`: make sure the lane's shell window exists (ADR 0003).
     func openLaneShell(laneId: String) async throws
 

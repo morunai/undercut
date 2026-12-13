@@ -112,6 +112,10 @@ export class DaemonClient {
     return this.request("POST", routePath("openThread", { id }));
   }
 
+  adopt(id: string, force = false): Promise<OkResponse> {
+    return this.request("POST", `${routePath("adoptThread", { id })}${force ? "?force=true" : ""}`);
+  }
+
   prompt(id: string, req: PromptRequest): Promise<PromptResponse> {
     return this.request("POST", routePath("prompt", { id }), req);
   }

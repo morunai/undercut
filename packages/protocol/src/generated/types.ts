@@ -1435,9 +1435,9 @@ export type CreateThreadRequest = {
      */
     title?: string;
     /**
-     * Create a git worktree (default true in `repo` projects). false = run in repoPath.
-     * Workspace projects never get a ccx worktree: true is refused, branch/baseRef too (ADR
-     * 0003).
+     * Create a git worktree + branch for the thread (default false: claude runs in repoPath,
+     * like a new terminal tab; `branch`/`baseRef` imply true). Workspace projects never get a
+     * ccx worktree: true is refused, branch/baseRef too (ADR 0003).
      */
     worktree?: boolean;
 }

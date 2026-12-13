@@ -8,7 +8,7 @@ import { existingDir, FULL_THREAD_ID, findProject, requireProject, requireThread
 
 export const THREAD_USAGE = `usage: ccx thread <command>
 
-  new <project> <title> [--prompt <text>] [--kind issue|task] [--branch <b>] [--base <ref>] [--no-worktree] [--json]
+  new <project> <title> [--prompt <text>] [--kind issue|task] [--worktree] [--branch <b>] [--base <ref>] [--json]
       <project> is a project id, name or repo path (an unknown repo path registers the project)
   list [project] [--json]           fork tree per project (↳ = fork; ◆ needs input, ● working, ○ idle, ✓ done, ✗ failed)
   fork <thread> [--name <title>] [--prompt <text>] [--worktree] [--branch <b>] [--json]
@@ -18,6 +18,8 @@ export const THREAD_USAGE = `usage: ccx thread <command>
                                     a dormant/exited thread starts with it). --command: a leading / or !
                                     runs a slash command / bash line (Q10)
   open <thread>                     start claude in the thread's window (resumes its latest session)
+  adopt <thread> [--force]          move a session started outside ccx into a ccx window (quit it there first;
+                                    --force: ignore other claude processes in the same folder)
   rename <thread> <title>           change the thread title
   trust <thread>                    answer "Yes, I trust this folder" on the dialog shown (Q12, never automatic)
   pin <thread> [--off]              pinned threads start right after a daemon restart
@@ -43,6 +45,8 @@ export async function threadCommand(ctx: CliContext, argv: readonly string[]): P
       return threadPrompt(ctx, rest);
     case "open":
       return threadOpen(ctx, rest);
+    case "adopt":
+      return threadAdopt(ctx, rest);
     case "rename":
       return threadRename(ctx, rest);
     case "trust":
@@ -88,6 +92,7 @@ async function threadNew(ctx: CliContext, argv: readonly string[]): Promise<numb
     branch: "string",
     base: "string",
     "no-worktree": "boolean",
+    worktree: "boolean",
     json: "boolean",
   });
   if (boolFlag(args, "help")) return help(ctx);
@@ -115,6 +120,7 @@ async function threadNew(ctx: CliContext, argv: readonly string[]): Promise<numb
   if (branch !== undefined) req.branch = branch;
   const base = stringFlag(args, "base");
   if (base !== undefined) req.baseRef = base;
+  if (boolFlag(args, "worktree")) req.worktree = true;
   if (boolFlag(args, "no-worktree")) req.worktree = false;
 
   const res = await client.createThread(req);
@@ -262,6 +268,16 @@ async function threadOpen(ctx: CliContext, argv: readonly string[]): Promise<num
   const id = await threadId(ctx, ref);
   await ctx.client().open(id);
   ctx.io.out(`opened ${id} (tmux window ${id})`);
+  return EXIT.ok;
+}
+
+async function threadAdopt(ctx: CliContext, argv: readonly string[]): Promise<number> {
+  const args = parseArgs(argv, { force: "boolean" });
+  if (boolFlag(args, "help")) return help(ctx);
+  const [ref] = expectPositionals(args, 1, 1, "ccx thread adopt <thread> [--force]") as [string];
+  const id = await threadId(ctx, ref);
+  await ctx.client().adopt(id, boolFlag(args, "force"));
+  ctx.io.out(`moved ${id} into ccx (tmux window ${id}); attach with: ccx attach ${id}`);
   return EXIT.ok;
 }
 

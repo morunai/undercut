@@ -408,6 +408,16 @@ export class AppStore {
     await this.command("Couldn't resume the thread", () => this.client.openThread(threadId));
   }
 
+  /** "Move into ccx". Returns the daemon's refusal (e.g. still running elsewhere) instead of a toast. */
+  async adoptThread(threadId: string, force = false): Promise<string | undefined> {
+    try {
+      await this.client.adoptThread(threadId, force);
+      return undefined;
+    } catch (err) {
+      return errorMessage(err);
+    }
+  }
+
   /** The human answers the folder-trust dialog (Q12: never automatic). */
   async trustThread(threadId: string): Promise<void> {
     await this.command("Couldn't trust the folder", () => this.client.trustThread(threadId));

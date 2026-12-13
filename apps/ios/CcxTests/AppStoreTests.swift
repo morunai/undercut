@@ -41,6 +41,8 @@ private actor FlakyClient: DaemonClient {
         if failing { throw DaemonClientError.http(status: 503, code: "unavailable") }
     }
 
+    func adoptThread(threadId: String, force: Bool) async throws {}
+
     func openLaneShell(laneId: String) async throws {}
 
     nonisolated func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? { nil }
@@ -61,6 +63,7 @@ private struct RefusingClient: DaemonClient {
     func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {}
     func openThread(threadId: String) async throws {}
     func trustThread(threadId: String) async throws {}
+    func adoptThread(threadId: String, force: Bool) async throws {}
     func openLaneShell(laneId: String) async throws {}
     func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? { nil }
 }

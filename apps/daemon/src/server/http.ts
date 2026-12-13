@@ -231,6 +231,12 @@ export function createFetchHandler(deps: HttpDeps) {
       const res: OkResponse = { ok: true };
       return json(res);
     })
+    .add("POST", ROUTES.adoptThread.path, async ({ url }, { id }) => {
+      if (!deps.threads.adoptThread) throw notImplemented("adopt");
+      await deps.threads.adoptThread(id as string, { force: parseForce(url) });
+      const res: OkResponse = { ok: true };
+      return json(res);
+    })
     .add("DELETE", ROUTES.deleteThread.path, async ({ url }, { id }) => {
       const force = parseForce(url);
       return json(await deps.threads.deleteThread(id as string, { force }));

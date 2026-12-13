@@ -111,6 +111,11 @@ final class LiveDaemonClient: DaemonClient {
         _ = try await send(request("v1/threads/\(escape(threadId))/trust", method: "POST"))
     }
 
+    func adoptThread(threadId: String, force: Bool) async throws {
+        let query = force ? [URLQueryItem(name: "force", value: "true")] : []
+        _ = try await send(request("v1/threads/\(escape(threadId))/adopt", method: "POST", query: query))
+    }
+
     func openLaneShell(laneId: String) async throws {
         _ = try await send(request("v1/lanes/\(escape(laneId))/shell", method: "POST"))
     }

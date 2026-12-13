@@ -81,6 +81,8 @@ export interface DaemonClient {
   openThread(threadId: string): Promise<void>;
   /** `POST /v1/threads/:id/trust`: the human answers "trust this folder" (Q12, never automatic). */
   trustThread(threadId: string): Promise<void>;
+  /** `POST /v1/threads/:id/adopt[?force=true]`: "Move into ccx" — resume an outside session in a ccx window. */
+  adoptThread(threadId: string, force?: boolean): Promise<void>;
   /** `POST /v1/threads/:id/prompt` — gated bracketed paste into the TUI. */
   prompt(threadId: string, req: PromptRequest): Promise<PromptResponse>;
   /** `DELETE /v1/threads/:id[?force=true]` */

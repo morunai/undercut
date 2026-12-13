@@ -179,6 +179,18 @@ final class AppStore {
         }
     }
 
+    /// "Move into ccx": returns the daemon's refusal (e.g. still running in another terminal) or nil on success.
+    func adopt(_ threadId: String, force: Bool = false) async -> String? {
+        do {
+            try await client.adoptThread(threadId: threadId, force: force)
+            return nil
+        } catch let DaemonClientError.http(_, _, message?) {
+            return message
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     /// One-click human answer to the folder-trust dialog (Q12: never automatic).
     @discardableResult
     func trust(_ threadId: String) async -> Bool {

@@ -120,6 +120,10 @@ export class LiveDaemonClient implements DaemonClient {
     await this.request("trustThread", { id: threadId });
   }
 
+  async adoptThread(threadId: string, force = false): Promise<void> {
+    await this.request("adoptThread", { id: threadId }, undefined, force ? { force: "true" } : undefined);
+  }
+
   prompt(threadId: string, req: PromptRequest): Promise<PromptResponse> {
     return this.request<PromptResponse>("prompt", { id: threadId }, req);
   }

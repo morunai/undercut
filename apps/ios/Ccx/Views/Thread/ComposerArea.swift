@@ -20,6 +20,10 @@ struct ComposerArea: View {
                     PermissionCard(request: permission)
                         .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
+                } else if thread.isUnmanaged && selection == .main {
+                    AdoptCard(thread: thread)
+                        .glassEffectID("card", in: glass)
+                        .transition(.blurReplace)
                 } else if thread.status == .exited {
                     ResumeCard(thread: thread)
                         .glassEffectID("card", in: glass)
@@ -38,7 +42,7 @@ struct ComposerArea: View {
     /// Why the composer is disabled (patterns §23), or nil.
     private func readOnlyReason(permission: PermissionRequest?) -> String? {
         if selection != .main { return "Viewing subagent: read-only" }
-        if thread.isUnmanaged { return "Started outside ccx: read-only" }
+        if thread.isUnmanaged { return "Move it into ccx to send" }
         if store.isOffline { return "Offline: will not send" }
         if permission != nil || thread.awaitingTrust == true { return "Answer the card above first" }
         return nil
@@ -272,6 +276,44 @@ private struct TrustCard: View {
 }
 
 /// claude exited; Resume restarts it in its window (patterns §3 "claude exited").
+/// Outside session: quit it in the other terminal, then move it into ccx (same conversation, same folder).
+private struct AdoptCard: View {
+    @Environment(AppStore.self) private var store
+    let thread: CcxThread
+    @State private var sending = false
+    @State private var refusal: String?
+
+    var body: some View {
+        SlotCard(status: .idle, symbol: "eye", eyebrow: "Started outside ccx") {
+            Text(refusal ?? "Quit it in the other terminal (/exit), then move it here to keep chatting.")
+                .font(CCXFont.row)
+                .foregroundStyle(refusal == nil ? Color.ccxTextSecondary : Color.ccxStatusNeedsInputFg)
+            HStack(spacing: CCXSpace.s8) {
+                Button {
+                    move(force: false)
+                } label: {
+                    Label("Move into ccx", systemImage: "arrow.down.to.line").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                if let refusal, refusal.contains("still running") {
+                    Button("Move anyway") { move(force: true) }
+                        .buttonStyle(.bordered)
+                }
+            }
+            .controlSize(.large)
+            .disabled(sending || store.isOffline)
+        }
+    }
+
+    private func move(force: Bool) {
+        sending = true
+        Task {
+            refusal = await store.adopt(thread.id, force: force)
+            sending = false
+        }
+    }
+}
+
 private struct ResumeCard: View {
     @Environment(AppStore.self) private var store
     let thread: CcxThread

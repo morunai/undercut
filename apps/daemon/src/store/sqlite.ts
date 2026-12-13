@@ -80,6 +80,8 @@ const THREAD_PATCH_COLUMNS = {
   exitCode: "exit_code",
   permissionMode: "permission_mode",
   awaitingTrust: "awaiting_trust",
+  unmanaged: "unmanaged",
+  tmuxWindow: "tmux_window",
 } as const satisfies Record<keyof ThreadPatch, string>;
 
 const SESSION_PATCH_COLUMNS = {

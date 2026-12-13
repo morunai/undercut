@@ -16,6 +16,7 @@
  *   their directory or branch.
  * - Operations on one thread are serialised (KeyedLock); every change publishes an event.
  */
+
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
@@ -64,6 +65,7 @@ import { isThreadWindow } from "../tmux/adapter";
 import { PromptInjector } from "../tmux/inject";
 import { createScreenInspector } from "../tmux/screen";
 import { createStoreForkSink, type DetectedFork, type ForkThreadSink } from "../transcripts/fork-sink";
+import { ADOPT_QUIET_MS, type ClaudeProcessProbe, systemClaudeProbe, transcriptAgeMs } from "./adopt";
 import { buildLaunch, DORMANT_PROCESS, type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
@@ -104,6 +106,8 @@ export interface ThreadServiceDeps {
   /** ADR 0003: observed lanes for snapshots (LaneTracker.list). Absent → snapshots carry no `lanes`. */
   lanes?: () => Lane[];
   log?: (message: string, err?: unknown) => void;
+  /** "Move into ccx": finds claude processes still running in a folder (default: ps + lsof). */
+  claudeProbe?: ClaudeProcessProbe;
 }
 
 const DEFAULT_TITLE = "New thread";
@@ -216,7 +220,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const id = this.deps.ids.newId("thread");
     const title = label(req.title) || DEFAULT_TITLE;
     if (project.kind === "workspace") return this.createWorkspaceThread(project, id, title, req, spawnedBy);
-    const useWorktree = req.worktree ?? true;
+    // Default: run in the project folder like a new terminal tab (user decision 2026-12-13); worktree is opt-in.
+    const useWorktree = req.worktree ?? (req.branch !== undefined || req.baseRef !== undefined);
     let worktreePath = project.repoPath;
     let branch: string;
     if (useWorktree) {
@@ -454,6 +459,46 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         return;
       }
       await this.start(thread, win, undefined, false);
+    });
+  }
+
+  async adoptThread(threadId: string, opts: { force?: boolean } = {}): Promise<Thread> {
+    return this.locks.run(threadId, async () => {
+      const thread = this.requireThread(threadId);
+      if (!thread.unmanaged) throw new CcxError("conflict", `thread ${threadId} is already managed by ccx`);
+      const sessionId = thread.activeSessionId;
+      const cwd = thread.cwd;
+      if (!sessionId || !cwd) throw new CcxError("conflict", `thread ${threadId} has no session/folder to resume`);
+      if (!existsSync(cwd)) throw new CcxError("conflict", `folder ${cwd} no longer exists`);
+      const session = this.deps.store.getSession(sessionId);
+      const age = transcriptAgeMs(session?.transcriptPath, this.deps.clock.now());
+      if (age !== undefined && age < ADOPT_QUIET_MS) {
+        throw new CcxError(
+          "conflict",
+          `the session is still being written (${Math.round(age / 1000)}s ago): quit it first (/exit), then move it`,
+        );
+      }
+      if (!opts.force) {
+        const pids = await (this.deps.claudeProbe ?? systemClaudeProbe).claudesIn(cwd);
+        if (pids.length > 0) {
+          throw new CcxError(
+            "conflict",
+            `claude is still running in ${cwd} (pid ${pids.join(", ")}): quit it first (/exit). If that is a different session, move with force.`,
+          );
+        }
+      }
+      // A managed thread now: its own window (named by id), resuming the session in its folder, no worktree.
+      const updated = this.deps.store.updateThread(threadId, {
+        unmanaged: false,
+        tmuxWindow: thread.id,
+        worktreePath: cwd,
+        status: "dormant",
+      });
+      this.deps.audit?.write({ kind: "thread.adopt", threadId, sessionId, cwd, force: opts.force === true });
+      this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+      const win = await this.window(updated);
+      if (win.kind !== "running") await this.start(updated, win, undefined, false);
+      return this.requireThread(threadId);
     });
   }
 

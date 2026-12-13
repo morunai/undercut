@@ -1,6 +1,6 @@
 import type { PermissionRequest, Thread } from "@ccx/protocol";
-import { Copy, Eye, FolderLock, ShieldQuestion } from "lucide-react";
-import { useMemo } from "react";
+import { Copy, Eye, FolderLock, LogIn, ShieldQuestion } from "lucide-react";
+import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { isLaneId, laneLabel, threadCwd } from "@/lib/lanes";
 import { cn } from "@/lib/utils";
@@ -83,7 +83,7 @@ export function Pane({ tabId, pane }: { tabId: string; pane: PaneIndex }) {
       {permission && !thread?.awaitingTrust && <PermissionNotice permission={permission} />}
       <div className="flex min-h-0 flex-1">
         {thread?.unmanaged ? (
-          <UnmanagedNotice thread={thread} />
+          <UnmanagedNotice thread={thread} disabled={!live} />
         ) : (
           <TerminalView
             threadId={tabId}
@@ -181,19 +181,41 @@ function ExitedBar({ thread, disabled, onResume }: { thread: Thread; disabled: b
   );
 }
 
-/** Sessions started outside ccx have no tmux window (principle 4, Q6): read-only here. */
-function UnmanagedNotice({ thread }: { thread: Thread }) {
+/**
+ * Sessions started outside ccx have no tmux window (principle 4, Q6): read-only until moved in. "Move into ccx"
+ * resumes the session in a ccx window in the same folder; the daemon refuses while it still runs elsewhere.
+ */
+function UnmanagedNotice({ thread, disabled }: { thread: Thread; disabled: boolean }) {
+  const [, store] = useApp();
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string>();
+  const move = async (force: boolean) => {
+    setBusy(true);
+    setRefusal(await store.adoptThread(thread.id, force));
+    setBusy(false);
+  };
   return (
     <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-2 bg-surface-terminal p-8 text-center">
       <Eye className="size-5 text-text-tertiary" />
       <p className="ccx-text-heading">Started outside ccx</p>
       <p className="max-w-md text-md text-text-secondary">
-        This session runs in a terminal ccx does not manage, so there is no window to attach to. Its status and
-        subagents still show up here; answer prompts in that terminal.
+        This session runs in another terminal. Quit it there (<code className="font-mono">/exit</code>), then move it
+        into ccx to keep working on it here: same conversation, same folder, no worktree.
       </p>
       <code className="mt-1 rounded-sm border border-border-default bg-surface-sunken px-2 py-1 font-mono text-sm text-text-tertiary select-text">
         {threadCwd(thread)}
       </code>
+      <div className="mt-3 flex items-center gap-2">
+        <Button size="sm" variant="primary" disabled={disabled || busy} onClick={() => void move(false)}>
+          <LogIn /> Move into ccx
+        </Button>
+        {refusal && /still running/.test(refusal) && (
+          <Button size="sm" variant="outline" disabled={disabled || busy} onClick={() => void move(true)}>
+            Move anyway
+          </Button>
+        )}
+      </div>
+      {refusal && <p className="max-w-md text-sm text-status-needs-input-fg">{refusal}</p>}
     </div>
   );
 }

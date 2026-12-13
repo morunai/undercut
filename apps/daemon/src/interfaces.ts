@@ -111,6 +111,9 @@ export interface ThreadPatch {
   permissionMode?: string | null;
   /** D30/Q12: trust dialog on screen. */
   awaitingTrust?: boolean;
+  /** "Move into ccx": an outside session becomes a managed thread with its own window. */
+  unmanaged?: boolean;
+  tmuxWindow?: string;
 }
 
 export interface ThreadFilter {
@@ -642,6 +645,12 @@ export interface ThreadService {
    * Optional until implemented: the server answers 501 when absent.
    */
   trustThread?(threadId: string): Promise<void>;
+  /**
+   * POST /v1/threads/:id/adopt ("Move into ccx"): resume an outside (unmanaged) session in a ccx tmux window, in
+   * the folder it ran in, no worktree. CcxError("conflict") while it still looks live (a claude in that folder,
+   * or the transcript written in the last few seconds); `force` skips the process check only.
+   */
+  adoptThread?(threadId: string, opts?: { force?: boolean }): Promise<Thread>;
   snapshot(): StateSnapshot;
 }
 

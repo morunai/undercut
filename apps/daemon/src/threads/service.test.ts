@@ -133,6 +133,7 @@ describe("projects", () => {
 describe("createThread", () => {
   test("worktree + branch + tmux window running claude with the ccx env and the initial prompt", async () => {
     const { project, thread } = await svc.createThread({
+      worktree: true,
       repoPath: repo,
       title: "Fix the cart!",
       prompt: "hello there",
@@ -156,7 +157,7 @@ describe("createThread", () => {
     const { project } = await svc.createProject({ repoPath: repo });
     const { thread } = await svc.createThread({ projectId: project.id, worktree: false, kind: "issue" });
     expect(thread).toMatchObject({ worktreePath: repo, branch: "main", kind: "issue", title: "New thread" });
-    await expectCode(svc.createThread({ projectId: "prj_missing" }), "not_found");
+    await expectCode(svc.createThread({ worktree: true, projectId: "prj_missing" }), "not_found");
     await expectCode(svc.createThread({ projectId: project.id, worktree: false, branch: "x" }), "bad_request");
   });
 
@@ -165,7 +166,7 @@ describe("createThread", () => {
       newWindow: { value: async () => Promise.reject(new CcxError("internal", "tmux exploded")) },
     });
     const bad = makeService({ tmux: broken });
-    await expectCode(bad.createThread({ repoPath: repo, title: "doomed" }), "internal");
+    await expectCode(bad.createThread({ worktree: true, repoPath: repo, title: "doomed" }), "internal");
     expect(store.listThreads()).toEqual([]);
     expect(git(repo, "branch", "--list", "ccx/*")).toBe("");
     expect(git(repo, "worktree", "list").split("\n")).toHaveLength(1);
@@ -175,7 +176,7 @@ describe("createThread", () => {
 
 describe("fork, prompt, status, updates", () => {
   test("D4 fork: preassigned --session-id, pending until SessionStart(fork) confirms it", async () => {
-    const { thread: parent } = await svc.createThread({ repoPath: repo, title: "parent" });
+    const { thread: parent } = await svc.createThread({ worktree: true, repoPath: repo, title: "parent" });
     await expectCode(svc.forkThread(parent.id, {}), "conflict");
 
     const ingest = ingestFor(svc);
@@ -217,7 +218,7 @@ describe("fork, prompt, status, updates", () => {
   });
 
   test("D25: prompts are pasted into an idle claude at an empty prompt, refused while busy", async () => {
-    const { thread } = await svc.createThread({ repoPath: repo });
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
     await until(thread.id, "❯");
     expect(await svc.sendPrompt(thread.id, { text: "run the tests" })).toEqual({ ok: true, delivery: "submitted" });
     await until(thread.id, "fake-claude got: run the tests");
@@ -237,7 +238,7 @@ describe("fork, prompt, status, updates", () => {
   });
 
   test("hook status mapping publishes thread.status once per change", async () => {
-    const { thread } = await svc.createThread({ repoPath: repo });
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
     const ingest = ingestFor(svc);
     const p = { session_id: "s-status", cwd: thread.worktreePath };
     await ingest.ingest({ hookEvent: "SessionStart", threadId: thread.id, payload: { ...p, source: "startup" } });
@@ -260,7 +261,7 @@ describe("fork, prompt, status, updates", () => {
   });
 
   test("updateThread: title, status note, pin and the user-set done (Q8)", async () => {
-    const { thread } = await svc.createThread({ repoPath: repo });
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
     events.length = 0;
     const t1 = svc.updateThread(thread.id, { title: " Fix\ncart ", statusNote: "running e2e" });
     expect(t1).toMatchObject({ title: "Fix cart", statusNote: "running e2e" });
@@ -280,7 +281,7 @@ describe("fork, prompt, status, updates", () => {
   });
 
   test("a re-announced session keeps its start time", async () => {
-    const { thread } = await svc.createThread({ repoPath: repo });
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
     const base = { threadId: thread.id, transcriptPath: "/a.jsonl", cwd: "/w" };
     svc.sessionStarted({ ...base, id: "s1", startedAt: 100, source: "startup" });
     svc.sessionStarted({ ...base, id: "s2", startedAt: 200, source: "clear" });
@@ -301,11 +302,11 @@ describe("fork, prompt, status, updates", () => {
       launch: { ...ctx, claudeBin: bin },
       trustProbe: { attempts: 40, intervalMs: 50 },
     });
-    const { thread } = await probing.createThread({ repoPath: repo });
+    const { thread } = await probing.createThread({ worktree: true, repoPath: repo });
     await waitFor(() => store.getThread(thread.id)?.awaitingTrust);
     probing.dispose();
 
-    const { thread: plain } = await svc.createThread({ repoPath: repo });
+    const { thread: plain } = await svc.createThread({ worktree: true, repoPath: repo });
     await until(plain.id, "❯");
     await expectCode(svc.trustThread(plain.id), "conflict");
   });
@@ -340,9 +341,43 @@ describe("fork, prompt, status, updates", () => {
   });
 });
 
+describe("adoptThread (Move into ccx)", () => {
+  test("refuses while claude still runs in the folder; force adopts into a resuming window without a worktree", async () => {
+    const { project } = await svc.createProject({ repoPath: repo });
+    const outside = tempDir("svc-adopt-");
+    store.insertThread({
+      id: "thr_adopt1",
+      projectId: project.id,
+      title: "From Warp",
+      kind: "issue",
+      cwd: outside,
+      worktreePath: "",
+      branch: "",
+      tmuxWindow: "",
+      status: "idle",
+      sessionIds: [],
+      activeSessionId: "11111111-2222-4333-8444-555555555555",
+      pinned: false,
+      unmanaged: true,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const busy = makeService({ claudeProbe: { claudesIn: async () => [4242] } });
+    await expectCode(busy.adoptThread("thr_adopt1"), "conflict");
+    expect(store.getThread("thr_adopt1")?.unmanaged).toBe(true);
+
+    const adopted = await busy.adoptThread("thr_adopt1", { force: true });
+    expect(adopted.unmanaged).toBeUndefined();
+    expect(adopted.tmuxWindow).toBe("thr_adopt1");
+    const wins = await tmux.listWindows();
+    expect(wins.some((w) => w.name === "thr_adopt1")).toBe(true);
+    await expectCode(busy.adoptThread("thr_adopt1"), "conflict"); // already managed
+  });
+});
+
 describe("deleteThread", () => {
   test("merged branch: window, worktree and branch go; children become top-level", async () => {
-    const { thread } = await svc.createThread({ repoPath: repo });
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
     svc.sessionStarted({ id: "s", threadId: thread.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
     const { thread: child } = await svc.forkThread(thread.id, { worktree: true });
     events.length = 0;
@@ -357,7 +392,7 @@ describe("deleteThread", () => {
   });
 
   test("unmerged commits or a dirty worktree need force; nothing changes without it", async () => {
-    const { thread } = await svc.createThread({ repoPath: repo });
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
     writeFileSync(join(thread.worktreePath as string, "wip.txt"), "x");
     await expectCode(svc.deleteThread(thread.id, { force: false }), "branch_unmerged");
     git(thread.worktreePath as string, "add", ".");
@@ -373,7 +408,7 @@ describe("deleteThread", () => {
   });
 
   test("a worktree shared with a fork is kept until its last thread goes", async () => {
-    const { thread: parent } = await svc.createThread({ repoPath: repo });
+    const { thread: parent } = await svc.createThread({ worktree: true, repoPath: repo });
     svc.sessionStarted({ id: "s", threadId: parent.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
     const { thread: fork } = await svc.forkThread(parent.id, {});
     writeFileSync(join(parent.worktreePath as string, "wip.txt"), "x"); // dirty, but not ours to judge yet
@@ -403,8 +438,8 @@ describe("deleteThread", () => {
 
 describe("recovery (D29 lazy placeholders)", () => {
   test("tmux server killed: windows come back dormant (no claude), open releases them once", async () => {
-    const { thread: a } = await svc.createThread({ repoPath: repo, title: "a" });
-    const { thread: b } = await svc.createThread({ repoPath: repo, title: "b" });
+    const { thread: a } = await svc.createThread({ worktree: true, repoPath: repo, title: "a" });
+    const { thread: b } = await svc.createThread({ worktree: true, repoPath: repo, title: "b" });
     svc.sessionStarted({ id: "sa", threadId: a.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
     svc.setStatus(a.id, "working");
     store.upsertAgent(makeAgent({ id: "toolu_1", threadId: a.id, sessionId: "sa", status: "running" }));
@@ -443,7 +478,7 @@ describe("recovery (D29 lazy placeholders)", () => {
   });
 
   test("a dormant thread's first prompt starts claude with it; an exited one is respawned", async () => {
-    const { thread } = await svc.createThread({ repoPath: repo });
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
     svc.sessionStarted({ id: "s9", threadId: thread.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
     await tmux.killWindow(thread.id);
     await recovery().reconcile();
@@ -481,6 +516,7 @@ describe("review hardening", () => {
 
   test("titles and names are single-line without control characters", async () => {
     const { project, thread } = await svc.createThread({
+      worktree: true,
       repoPath: repo,
       projectName: "My\x1b]0;x\x07App",
       title: "line one\nline\x1b[31m two",
@@ -493,7 +529,7 @@ describe("review hardening", () => {
   });
 
   test("an undeterminable default branch is never read as merged", async () => {
-    const { thread } = await svc.createThread({ repoPath: repo });
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
     git(thread.worktreePath as string, "commit", "-q", "--allow-empty", "-m", "work");
     // Main checkout detached, no main/master, no origin: defaultBranch() cannot answer.
     git(repo, "checkout", "-q", "--detach");
@@ -506,7 +542,7 @@ describe("review hardening", () => {
   });
 
   test("fork and delete of the same parent are serialised: a shared worktree is never pulled away", async () => {
-    const { thread: parent } = await svc.createThread({ repoPath: repo });
+    const { thread: parent } = await svc.createThread({ worktree: true, repoPath: repo });
     svc.sessionStarted({ id: "s", threadId: parent.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
     const deleting = svc.deleteThread(parent.id, { force: false });
     const forking = svc.forkThread(parent.id, {});
@@ -514,7 +550,7 @@ describe("review hardening", () => {
     await expectCode(forking, "not_found");
     expect(store.listThreads()).toEqual([]);
 
-    const { thread: p2 } = await svc.createThread({ repoPath: repo });
+    const { thread: p2 } = await svc.createThread({ worktree: true, repoPath: repo });
     svc.sessionStarted({ id: "s2", threadId: p2.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
     const forking2 = svc.forkThread(p2.id, {});
     const deleting2 = svc.deleteThread(p2.id, { force: false });

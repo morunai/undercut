@@ -76,6 +76,7 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.trustThread.method, routePath("trustThread", { id: "thr_a" })],
   [ROUTES.transcript.method, routePath("transcript", { id: "thr_a" })],
   [ROUTES.media.method, routePath("media", { id: "thr_a" })],
+  [ROUTES.adoptThread.method, routePath("adoptThread", { id: "thr_a" })],
   [ROUTES.pty.method, routePath("pty", { id: "thr_a" })],
   [ROUTES.lanes.method, ROUTES.lanes.path],
   [ROUTES.laneShell.method, routePath("laneShell", { id: LANE })],

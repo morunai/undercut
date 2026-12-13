@@ -228,6 +228,14 @@ export class MockDaemonClient implements DaemonClient {
     this.emit("thread.updated", { thread: { ...rest, status: "idle", updatedAt: this.now() } }, threadId);
   }
 
+  async adoptThread(threadId: string, _force = false): Promise<void> {
+    await this.online();
+    const t = this.thread(threadId);
+    if (!t.unmanaged) throw new MockDaemonError("conflict", "already managed by ccx");
+    const { unmanaged: _, ...rest } = t;
+    this.emit("thread.updated", { thread: { ...rest, tmuxWindow: t.id, status: "idle", updatedAt: this.now() } }, threadId);
+  }
+
   async trustThread(threadId: string): Promise<void> {
     await this.online();
     const t = this.thread(threadId);

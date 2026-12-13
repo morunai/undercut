@@ -119,6 +119,13 @@ actor MockDaemonClient: DaemonClient {
                                              "updatedAt": .number(Double(Date.now.epochMs))])))
     }
 
+    func adoptThread(threadId: String, force: Bool) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        emit(.threadUpserted(thread.patched(["unmanaged": nil, "tmuxWindow": .string(threadId),
+                                             "status": .string(ThreadStatus.idle.rawValue),
+                                             "updatedAt": .number(Double(Date.now.epochMs))])))
+    }
+
     func openLaneShell(laneId: String) async throws {
         guard state.lanes.contains(where: { $0.id == laneId }) else { throw MockError.unknownLane(laneId) }
     }
