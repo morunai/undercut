@@ -1,0 +1,261 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import type { McpConfig } from "./config.ts";
+import { CcxError, DaemonApi } from "./daemon-api.ts";
+import { describeThread, renderThreadTree, resolveProject } from "./format.ts";
+
+export const SERVER_NAME = "ccx";
+export const SERVER_VERSION = "0.1.0";
+
+export const TITLE_MAX = 80;
+export const STATUS_NOTE_MAX = 80;
+export const PROMPT_MAX = 20_000;
+
+const INSTRUCTIONS = [
+  "This Claude Code session runs inside ccx, a control surface that shows each session as a tab",
+  "(a \"thread\") organized as Project → Thread → Fork. These tools let you manage your own tab:",
+  "after you understand the task, call rename_thread with a short title; use set_status_note for a",
+  "one-line progress hint; use spawn_fork / spawn_thread to start parallel work in new tabs; use",
+  "list_threads to see what else is running.",
+].join(" ");
+
+const NOT_IN_CCX =
+  "This tool only works inside a Claude Code session launched by ccx: CCX_THREAD_ID is not set, so there is " +
+  "no current ccx thread to act on. If this session was started in a plain terminal, open it from the ccx app " +
+  "(or `ccx` CLI) instead. No changes were made.";
+
+function ok(text: string): CallToolResult {
+  return { content: [{ type: "text", text }] };
+}
+
+function fail(text: string): CallToolResult {
+  return { content: [{ type: "text", text }], isError: true };
+}
+
+/** Collapse whitespace/newlines so titles and notes stay single-line. */
+function singleLine(s: string): string {
+  return s.replace(/\s+/g, " ").trim();
+}
+
+function errorText(err: unknown, threadId?: string): string {
+  if (err instanceof CcxError) {
+    if (err.code === "not_found" && threadId) {
+      return (
+        `The ccx daemon could not find thread ${threadId} (it may have been deleted, or this daemon ` +
+        `does not have the route yet). ${err.message}`
+      );
+    }
+    return err.message;
+  }
+  // Unexpected bug: keep the message, never dump objects that could carry headers.
+  return `Unexpected error in the ccx MCP server: ${err instanceof Error ? err.message : String(err)}`;
+}
+
+/** Wrap a handler so every failure becomes a readable tool error and nothing throws past the SDK. */
+async function run(fn: () => Promise<string>, threadId?: string): Promise<CallToolResult> {
+  try {
+    return ok(await fn());
+  } catch (err) {
+    return fail(errorText(err, threadId));
+  }
+}
+
+export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(config)): McpServer {
+  const server = new McpServer(
+    { name: SERVER_NAME, version: SERVER_VERSION },
+    { instructions: INSTRUCTIONS, capabilities: { tools: {} } },
+  );
+  const threadId = config.threadId;
+
+  server.registerTool(
+    "rename_thread",
+    {
+      title: "Rename this ccx thread",
+      description:
+        "Rename the current ccx thread (the tab this session is shown in). Call this once you understand " +
+        "the task, and again if the task's focus changes substantially. Use a short, specific title of about " +
+        `2–6 words in the user's language, like "Fix cart rounding" or "Auth: add OAuth". Max ${TITLE_MAX} characters, single line.`,
+      inputSchema: {
+        title: z
+          .string()
+          .min(1)
+          .max(TITLE_MAX)
+          .describe(`New tab title, 2–6 words, at most ${TITLE_MAX} characters.`),
+      },
+      annotations: { idempotentHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    async ({ title }) => {
+      if (!threadId) return fail(NOT_IN_CCX);
+      const clean = singleLine(title);
+      if (!clean) return fail("title must contain non-whitespace characters. No changes were made.");
+      return run(async () => {
+        const t = await api.patchThread(threadId, { title: clean });
+        return `Renamed this thread to "${singleLine(t?.title || clean)}" (id ${t?.id ?? threadId}).`;
+      }, threadId);
+    },
+  );
+
+  server.registerTool(
+    "set_status_note",
+    {
+      title: "Set the tab's status note",
+      description:
+        "Show a short one-line note under this thread's tab title in the ccx app, so the user can see at a glance " +
+        'what you are doing or waiting on, e.g. "running e2e tests", "waiting for your review of the plan". ' +
+        `Max ${STATUS_NOTE_MAX} characters. Pass an empty string to clear the note. Update it at meaningful ` +
+        "milestones, not on every step.",
+      inputSchema: {
+        note: z
+          .string()
+          .max(STATUS_NOTE_MAX)
+          .describe(`One-line note, at most ${STATUS_NOTE_MAX} characters; "" clears it.`),
+      },
+      annotations: { idempotentHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    async ({ note }) => {
+      if (!threadId) return fail(NOT_IN_CCX);
+      const clean = singleLine(note);
+      return run(async () => {
+        await api.patchThread(threadId, { statusNote: clean ? clean : null });
+        return clean ? `Status note set: "${clean}".` : "Status note cleared.";
+      }, threadId);
+    },
+  );
+
+  server.registerTool(
+    "spawn_fork",
+    {
+      title: "Fork this session into a new tab",
+      description:
+        "Fork the current Claude Code session into a new ccx thread shown as a nested tab under this one. " +
+        "The fork starts with a copy of this whole conversation so far and then runs independently and in " +
+        "parallel; this session continues unaffected. Use it to explore an alternative approach (\"try Redis " +
+        "instead\") or to hand off a side task that needs the current context. If `prompt` is given it is sent " +
+        "to the fork as its first message; otherwise the fork waits for the user. Do not fork for small steps " +
+        "you can do yourself. Returns the new thread's id.",
+      inputSchema: {
+        name: z
+          .string()
+          .min(1)
+          .max(TITLE_MAX)
+          .describe(`Title for the fork's tab, 2–6 words, at most ${TITLE_MAX} characters.`),
+        prompt: z
+          .string()
+          .max(PROMPT_MAX)
+          .optional()
+          .describe("Optional first message for the fork. Write it as a complete, self-contained instruction."),
+      },
+      annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ name, prompt }) => {
+      if (!threadId) return fail(NOT_IN_CCX);
+      const title = singleLine(name);
+      if (!title) return fail("name must contain non-whitespace characters. No fork was created.");
+      const firstMessage = prompt?.trim() ? prompt : undefined;
+      return run(async () => {
+        const t = await api.forkThread(threadId, { title, ...(firstMessage ? { prompt: firstMessage } : {}) });
+        const what = t ? describeThread(t) : `"${title}" (the daemon did not return its id; see list_threads)`;
+        return (
+          `Forked this session into a new thread ${what}, nested under ${threadId}. ` +
+          (firstMessage ? "The prompt was handed to the fork." : "The fork is idle until the user prompts it.")
+        );
+      }, threadId);
+    },
+  );
+
+  server.registerTool(
+    "spawn_thread",
+    {
+      title: "Start a new thread",
+      description:
+        "Start a brand-new, independent Claude Code session in a new ccx thread (its own tab and git worktree), " +
+        "optionally in a different project. Unlike spawn_fork it does NOT inherit this conversation, so `prompt` " +
+        "must be fully self-contained: state the goal, relevant files/paths, constraints and what \"done\" means. " +
+        "`project` is a project name or id as shown by list_threads; omit it to use this thread's project. " +
+        "Returns the new thread's id.",
+      inputSchema: {
+        project: z
+          .string()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Project name or id (see list_threads). Omit to use the current thread's project."),
+        title: z
+          .string()
+          .min(1)
+          .max(TITLE_MAX)
+          .describe(`Title for the new tab, 2–6 words, at most ${TITLE_MAX} characters.`),
+        prompt: z
+          .string()
+          .min(1)
+          .max(PROMPT_MAX)
+          .describe("First message for the new session. Must be self-contained; it has none of this context."),
+      },
+      annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ project, title, prompt }) => {
+      const cleanTitle = singleLine(title);
+      if (!cleanTitle) return fail("title must contain non-whitespace characters. No thread was created.");
+      if (!prompt.trim()) return fail("prompt must not be blank. No thread was created.");
+      if (!project?.trim() && !threadId) {
+        return fail(
+          "No `project` was given and this session is not inside a ccx thread (CCX_THREAD_ID is not set), " +
+            "so there is no current project to default to. Pass a project name or id (see list_threads).",
+        );
+      }
+      return run(async () => {
+        const state = await api.getState();
+        let target;
+        if (project?.trim()) {
+          target = resolveProject(state.projects, project);
+        } else {
+          const me = state.threads.find((t) => t.id === threadId);
+          if (!me) {
+            throw new CcxError(
+              "not_found",
+              `The current thread ${threadId} is unknown to the ccx daemon, so its project cannot be determined. ` +
+                "Pass `project` explicitly.",
+            );
+          }
+          target = resolveProject(state.projects, me.projectId);
+        }
+        const t = await api.createThread({
+          projectId: target.id,
+          title: cleanTitle,
+          kind: "task",
+          prompt,
+        });
+        const what = t ? describeThread(t) : `"${cleanTitle}" (the daemon did not return its id; see list_threads)`;
+        return `Started new thread ${what} in project ${target.name} (id ${target.id}). The prompt was handed to it.`;
+      });
+    },
+  );
+
+  server.registerTool(
+    "list_threads",
+    {
+      title: "List ccx threads",
+      description:
+        "List ccx threads with their status as a compact tree: Project → Thread, forks nested with ↳. Each line " +
+        "shows title, [status] (working, needs input, idle, done, failed), id, and status note if any; your own " +
+        "thread is marked \"← you\". Use it to find project names for spawn_thread or to check on forks you spawned. " +
+        "Pass `project` (name or id) to show just one project.",
+      inputSchema: {
+        project: z.string().min(1).max(200).optional().describe("Optional project name or id to filter by."),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ project }) =>
+      run(async () => {
+        const state = await api.getState();
+        const only = project?.trim() ? resolveProject(state.projects, project) : undefined;
+        return renderThreadTree(state, {
+          ...(threadId ? { currentThreadId: threadId } : {}),
+          ...(only ? { project: only } : {}),
+        });
+      }),
+  );
+
+  return server;
+}
