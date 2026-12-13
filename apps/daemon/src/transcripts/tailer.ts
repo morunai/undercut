@@ -372,16 +372,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
     const belongs = session ? session.threadId === thread.id : thread.sessionIds.includes(sessionId);
     if (!belongs) throw new CcxError("not_found", `session ${sessionId} is not part of thread ${thread.id}`);
 
-    let path: string | undefined;
-    if (query.agentId !== undefined) {
-      path = await this.locateSubagent(sessionId, query.agentId);
-    } else {
-      const known = session?.transcriptPath;
-      path =
-        known && isFile(known) && classifyTranscriptPath(this.projectsDir, known)
-          ? known
-          : await this.locate(sessionId);
-    }
+    const path = await this.pathFor(sessionId, session?.transcriptPath, query.agentId);
     const page: TranscriptPage = { threadId: thread.id, sessionId, messages: [] };
     if (query.agentId !== undefined) page.agentId = query.agentId;
     if (!path) return page; // D4.5: an interactive fork has no file until its first turn.
@@ -392,6 +383,24 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
     page.messages = chain.messages;
     if (chain.nextCursor) page.nextCursor = chain.nextCursor;
     return page;
+  }
+
+  /** Transcript file of a thread's session (or one of its subagents), checked like `page`. */
+  async resolvePath(query: TranscriptQuery): Promise<string | undefined> {
+    const thread = this.store.getThread(query.threadId);
+    if (!thread) throw new CcxError("not_found", `thread ${query.threadId} not found`);
+    const sessionId = query.sessionId ?? thread.activeSessionId;
+    if (!sessionId) return undefined;
+    if (!isSafeId(sessionId)) throw new CcxError("bad_request", `invalid session id "${sessionId}"`);
+    const session = this.store.getSession(sessionId);
+    const belongs = session ? session.threadId === thread.id : thread.sessionIds.includes(sessionId);
+    if (!belongs) throw new CcxError("not_found", `session ${sessionId} is not part of thread ${thread.id}`);
+    return this.pathFor(sessionId, session?.transcriptPath, query.agentId);
+  }
+
+  private async pathFor(sessionId: string, known: string | undefined, agentId: string | undefined) {
+    if (agentId !== undefined) return this.locateSubagent(sessionId, agentId);
+    return known && isFile(known) && classifyTranscriptPath(this.projectsDir, known) ? known : this.locate(sessionId);
   }
 
   // --- scanning ----------------------------------------------------------------------------------

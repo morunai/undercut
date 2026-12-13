@@ -50,6 +50,10 @@ actor MockDaemonClient: DaemonClient {
         state.transcripts[TranscriptKey(threadId: threadId, agentId: agentId)] ?? []
     }
 
+    func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data {
+        throw MockError.unknownThread(threadId)  // the mock transcripts carry no images
+    }
+
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
         guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
         if thread.isUnmanaged { throw MockError.readOnly(threadId) }

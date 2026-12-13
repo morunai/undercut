@@ -60,7 +60,7 @@ export interface ServerOptions {
   threads: ThreadService;
   hooks?: HookIngest;
   permissions?: PermissionBroker;
-  transcripts?: Pick<TranscriptTailer, "page">;
+  transcripts?: Pick<TranscriptTailer, "page" | "resolvePath">;
   /** WS /v1/threads/:id/pty and /v1/lanes/:id/pty (both listeners). */
   pty?: PtyWsHandler;
   /** ADR 0003: GET /v1/lanes, POST /v1/lanes/:id/shell, WS /v1/lanes/:id/pty. */

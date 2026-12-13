@@ -60,7 +60,7 @@ enum Make {
         isError: Bool? = nil
     ) -> TranscriptMessage {
         TranscriptMessage(
-            agentID: agentId, imageCount: nil, kind: kind, parentUUID: nil, sessionID: session, text: text,
+            agentID: agentId, imageCount: nil, images: nil, kind: kind, parentUUID: nil, sessionID: session, text: text,
             truncated: nil, ts: ts, uuid: uuid, messageID: nil, model: nil, durationMS: nil, input: input?.jsonAny,
             name: name, toolUseID: toolUseId, backgroundTaskID: nil, content: content, isError: isError,
             launchedAgentID: nil, resultStatus: nil, logicalParentUUID: nil, postTokens: nil, preTokens: nil,

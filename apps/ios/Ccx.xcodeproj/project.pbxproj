@@ -31,6 +31,7 @@
 		87BB89A4C5CBD9C12CB9F997 /* DaemonClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = E95208DA8122A4761049348B /* DaemonClient.swift */; };
 		89E4B2C7C601051F613D5322 /* ProtocolSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92988E829BB0676D8C73A976 /* ProtocolSupport.swift */; };
 		8F7A9983E3B8394C9D4BE2A9 /* ThreadTreeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22DBDA22B8C2C4D7A950F12 /* ThreadTreeTests.swift */; };
+		96F37802EB9FECC5211893C3 /* MediaViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B76B6E525C5A64B659C77327 /* MediaViews.swift */; };
 		A12DF41317BEE901804F0823 /* LiveDaemonClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D0D4DE69B3F3381F8CDCC75 /* LiveDaemonClient.swift */; };
 		B12566A4B91AC297334F57E5 /* LiveClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BA1F94D367E53A3D09FB6EC /* LiveClientTests.swift */; };
 		B808AF08FCF6718AFFCE80B9 /* ConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6F1725D987621C509207061 /* ConnectView.swift */; };
@@ -96,6 +97,7 @@
 		AD4D7DC60198FEBB72E5C331 /* BackgroundSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundSheet.swift; sourceTree = "<group>"; };
 		B1D32B6678D47BCA0A84EA8D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		B539A6F7F331CF651289A034 /* MockDaemonClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockDaemonClient.swift; sourceTree = "<group>"; };
+		B76B6E525C5A64B659C77327 /* MediaViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaViews.swift; sourceTree = "<group>"; };
 		C2C462B00BE4DC794E466854 /* Metrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Metrics.swift; sourceTree = "<group>"; };
 		D780E8768BE2C2296B88BDE1 /* StatusIndicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusIndicator.swift; sourceTree = "<group>"; };
 		DE108C5AB24492A8B4E91F65 /* Router.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Router.swift; sourceTree = "<group>"; };
@@ -227,6 +229,7 @@
 				6C9AEFA178325B2AEE9D558F /* ChatTranscriptView.swift */,
 				821F4871A6C5C6A20E274A44 /* ComposerArea.swift */,
 				8EA798B5358720FF460FE81F /* LanesMenu.swift */,
+				B76B6E525C5A64B659C77327 /* MediaViews.swift */,
 				9A87ACF32ED2CBD7C5B76371 /* TerminalPane.swift */,
 				49080357470B07B76D1A6168 /* ThreadScreen.swift */,
 			);
@@ -448,6 +451,7 @@
 				F7B7910F1316D94BBEE031DF /* LanesMenu.swift in Sources */,
 				D57BE9444D9864871DFD2249 /* LaunchOptions.swift in Sources */,
 				A12DF41317BEE901804F0823 /* LiveDaemonClient.swift in Sources */,
+				96F37802EB9FECC5211893C3 /* MediaViews.swift in Sources */,
 				5DC04B6F720343632E675081 /* Metrics.swift in Sources */,
 				5524ABDF1EC0E9BCB7A71EF3 /* MockDaemonClient.swift in Sources */,
 				2463E5D1BA174AD5A58F3C55 /* MockFixture.swift in Sources */,

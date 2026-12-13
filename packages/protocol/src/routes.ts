@@ -55,6 +55,21 @@ export const TRANSCRIPT_PARAMS = {
   limit: "limit",
 } as const;
 export const TRANSCRIPT_PAGE_DEFAULT = 200;
+
+/**
+ * GET /v1/threads/:id/media query parameters: the bytes of one image referenced by the transcript.
+ * `source=block` (default): the `index`-th image block of the line `uuid` (see `ImageRef`).
+ * `source=file`: the `index`-th path of a `SendUserFile` tool_use in line `uuid` — served only when it is
+ * an image file (png/jpg/gif/webp/heic) under the size limit, so the route never reads arbitrary files.
+ */
+export const MEDIA_PARAMS = {
+  sessionId: "sessionId",
+  agentId: "agentId",
+  uuid: "uuid",
+  index: "index",
+  source: "source",
+} as const;
+export const MEDIA_MAX_BYTES = 25 * 1024 * 1024;
 export const TRANSCRIPT_PAGE_MAX = 1000;
 
 /**
@@ -183,6 +198,7 @@ export const ROUTES = {
   deleteThread: { method: "DELETE", path: "/v1/threads/:id" },
   /** Query: TRANSCRIPT_PARAMS. */
   transcript: { method: "GET", path: "/v1/threads/:id/transcript" },
+  media: { method: "GET", path: "/v1/threads/:id/media" },
   /** WS PTY bridge to the thread's tmux window through a grouped view session (loopback + Tailscale). */
   pty: { method: "GET", path: "/v1/threads/:id/pty" },
   /** Observed lanes of workspace projects (ADR 0003). Query: LANE_PARAMS. */
@@ -219,6 +235,7 @@ export interface RouteBodies {
   fork: { request: ForkThreadRequest; response: ForkThreadResponse };
   deleteThread: { request: undefined; response: DeleteThreadResponse };
   transcript: { request: undefined; response: TranscriptPage };
+  media: { request: undefined; response: undefined };
   pty: { request: undefined; response: undefined };
   lanes: { request: undefined; response: ListLanesResponse };
   laneShell: { request: undefined; response: LaneShellResponse };

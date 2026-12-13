@@ -82,6 +82,15 @@ final class LiveDaemonClient: DaemonClient {
         return try JSONDecoder().decode(TranscriptPage.self, from: data).messages
     }
 
+    func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data {
+        var query = [URLQueryItem(name: "uuid", value: uuid), URLQueryItem(name: "index", value: String(index)),
+                     URLQueryItem(name: "source", value: source.rawValue)]
+        if let agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
+        var req = try request("v1/threads/\(escape(threadId))/media", query: query)
+        req.setValue("image/*", forHTTPHeaderField: "Accept")
+        return try await send(req)
+    }
+
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
         let body = PromptRequest(asCommand: nil, submit: nil, text: text)
         let data = try await send(request("v1/threads/\(escape(threadId))/prompt", method: "POST", body: body))

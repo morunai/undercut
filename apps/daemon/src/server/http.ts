@@ -21,7 +21,7 @@ import { createHookRoutes, HOOK_MAX_BODY_BYTES } from "../hooks/routes";
 import type { Clock, HookIngest, PermissionBroker, SpawnOrigin, ThreadService, TranscriptTailer } from "../interfaces";
 import { LANE_ID_RE } from "../lanes/scan";
 import { type PtyWsData, ptyUpgradeData } from "../pty/ws";
-import { handleTranscriptRequest } from "../transcripts/route";
+import { handleMediaRequest, handleTranscriptRequest } from "../transcripts/route";
 import { isAuthorized } from "./auth";
 import { AuthFailureLimiter, hasSecretQuery, hostAllowed, originAllowed } from "./guards";
 import { PARAM_RE, Router } from "./router";
@@ -53,7 +53,7 @@ export interface HttpDeps {
   /** Absent → POST /v1/permissions/:id answers 501. */
   permissions?: PermissionBroker;
   /** Absent → GET /v1/threads/:id/transcript answers 501. */
-  transcripts?: Pick<TranscriptTailer, "page">;
+  transcripts?: Pick<TranscriptTailer, "page" | "resolvePath">;
   /**
    * WS /v1/threads/:id/pty and WS /v1/lanes/:id/pty are served only when true (a PtyWsHandler is mounted), on
    * both listeners (DECISIONS-2026-12-13 "PTY over Tailscale": token + whois + Host/Origin guards still apply).
@@ -234,6 +234,10 @@ export function createFetchHandler(deps: HttpDeps) {
     .add("DELETE", ROUTES.deleteThread.path, async ({ url }, { id }) => {
       const force = parseForce(url);
       return json(await deps.threads.deleteThread(id as string, { force }));
+    })
+    .add("GET", ROUTES.media.path, async ({ url }, { id }) => {
+      if (!deps.transcripts) throw notImplemented("transcripts");
+      return handleMediaRequest(deps.transcripts, id as string, new URLSearchParams(url.search));
     })
     .add("GET", ROUTES.transcript.path, async ({ url }, { id }) => {
       if (!deps.transcripts) throw notImplemented("transcripts");

@@ -6,8 +6,10 @@
  * are skipped and logged once per process. Messages carry the line `uuid`; an assistant API message is
  * split one block per line, so blocks of one line share a uuid (clients key by uuid + kind).
  */
+
 import type { TranscriptMessageOf } from "@ccx/protocol";
 import type { LineContext, NormalizedLine, TaskNotification, TranscriptNormalizer } from "../interfaces";
+import { imageRefs } from "./media";
 
 /** Per-message text cap (characters). Longer text is cut and the message gets `truncated: true`. */
 export const MAX_TEXT_CHARS = 32_768;
@@ -354,6 +356,7 @@ export class DefaultTranscriptNormalizer implements TranscriptNormalizer {
   private user(line: Obj, base: BaseFn | undefined, out: NormalizedLineEx): void {
     const message = isObj(line.message) ? line.message : {};
     const { text: rawText, images, blocks } = contentText(message.content);
+    const refs = imageRefs(message.content);
     const toolResults = blocks.filter((b) => b.type === "tool_result");
     if (toolResults.length > 0) {
       const tur = isObj(line.toolUseResult) ? line.toolUseResult : undefined;
@@ -390,6 +393,8 @@ export class DefaultTranscriptNormalizer implements TranscriptNormalizer {
         if (fact.agentId) msg.launchedAgentId = fact.agentId;
         if (fact.backgroundTaskId) msg.backgroundTaskId = fact.backgroundTaskId;
         if (fact.status) msg.resultStatus = fact.status;
+        const shots = refs.byBlock.get(b);
+        if (shots && shots.length > 0) msg.images = shots;
         out.messages.push(msg);
       }
       return;
@@ -452,6 +457,7 @@ export class DefaultTranscriptNormalizer implements TranscriptNormalizer {
     const msg: TranscriptMessageOf<"user"> = { kind: "user", ...base(), text: c.text };
     if (c.truncated) msg.truncated = true;
     if (images > 0) msg.imageCount = images;
+    if (refs.topLevel.length > 0) msg.images = refs.topLevel;
     out.messages.push(msg);
   }
 

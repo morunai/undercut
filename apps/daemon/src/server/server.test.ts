@@ -75,6 +75,7 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.deleteThread.method, routePath("deleteThread", { id: "thr_a" })],
   [ROUTES.trustThread.method, routePath("trustThread", { id: "thr_a" })],
   [ROUTES.transcript.method, routePath("transcript", { id: "thr_a" })],
+  [ROUTES.media.method, routePath("media", { id: "thr_a" })],
   [ROUTES.pty.method, routePath("pty", { id: "thr_a" })],
   [ROUTES.lanes.method, ROUTES.lanes.path],
   [ROUTES.laneShell.method, routePath("laneShell", { id: LANE })],
@@ -638,6 +639,9 @@ describe("listener classes (ADR 0002 D1, D14, D18)", () => {
         async page(q) {
           queries.push(q);
           return { threadId: q.threadId, sessionId: "s1", messages: [] };
+        },
+        async resolvePath() {
+          return undefined;
         },
       },
       health: { version: "x", startedAt: 0 },

@@ -12,7 +12,13 @@ export type UserMessage = {
      * Number of image blocks (images are never sent).
      */
     imageCount?: number;
-    kind:        "user";
+    /**
+     * Images in this message, in order. Fetch the bytes with GET
+     * /v1/threads/:id/media?uuid=<uuid>&index=<index> (plus sessionId / agentId when not the
+     * main session).
+     */
+    images?: ImageRef[];
+    kind:    "user";
     /**
      * Previous message in the chain (absent at the root or across a compact boundary, see
      * logicalParentUuid).
@@ -32,6 +38,15 @@ export type UserMessage = {
      * jsonl line uuid.
      */
     uuid: string;
+}
+
+/**
+ * An image block inside a transcript line (pasted screenshot, image tool result). `index`
+ * counts image blocks in the line's content in document order.
+ */
+export type ImageRef = {
+    index:     number;
+    mediaType: string;
 }
 
 /**
@@ -149,6 +164,12 @@ export type ToolResultMessage = {
      * Text content (non-text blocks summarised).
      */
     content: string;
+    /**
+     * Images in this message, in order. Fetch the bytes with GET
+     * /v1/threads/:id/media?uuid=<uuid>&index=<index> (plus sessionId / agentId when not the
+     * main session).
+     */
+    images?: ImageRef[];
     isError: boolean;
     kind:    "tool_result";
     /**

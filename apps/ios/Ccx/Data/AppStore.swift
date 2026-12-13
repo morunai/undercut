@@ -30,6 +30,7 @@ final class AppStore {
     @ObservationIgnored let client: any DaemonClient
     @ObservationIgnored private let autoReconnect: Bool
     @ObservationIgnored private var loadedTranscripts: Set<TranscriptKey> = []
+    @ObservationIgnored private let mediaCache = NSCache<NSString, NSData>()
     @ObservationIgnored private var started = false
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var backoff: Task<Void, Never>?
@@ -107,6 +108,16 @@ final class AppStore {
     }
 
     /// `agentId` is the Claude agent id (`Agent.agentID`); `nil` = main session.
+    /// Image bytes for a transcript reference, cached in memory (the daemon also sends cache headers).
+    func media(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async -> Data? {
+        let key = "\(threadId)|\(agentId ?? "")|\(uuid)|\(index)|\(source.rawValue)" as NSString
+        if let hit = mediaCache.object(forKey: key) { return hit as Data }
+        guard let data = try? await client.fetchMedia(threadId: threadId, agentId: agentId, uuid: uuid,
+                                                      index: index, source: source) else { return nil }
+        mediaCache.setObject(data as NSData, forKey: key, cost: data.count)
+        return data
+    }
+
     func loadTranscript(threadId: String, agentId: String?) async {
         let key = TranscriptKey(threadId: threadId, agentId: agentId)
         guard !loadedTranscripts.contains(key) else { return }

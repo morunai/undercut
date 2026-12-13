@@ -16,6 +16,10 @@ protocol DaemonClient: Sendable {
     /// `GET /v1/threads/:id/transcript[?agentId]`: main session (`agentId == nil`) or a subagent (Claude agent id).
     func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage]
 
+    /// `GET /v1/threads/:id/media`: one image the transcript refers to — an image block of line `uuid`
+    /// (`.block`) or the `index`-th path of a `SendUserFile` call in that line (`.file`, images only).
+    func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data
+
     /// `POST /v1/threads/:id/prompt` — gated bracketed paste into the TUI (ADR 0001 D25). A refusal (busy, dialog
     /// on screen, permission pending) is a `DaemonClientError.http(status: 409, …)` carrying the daemon's reason.
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse
@@ -277,4 +281,8 @@ extension DaemonState {
                 return a.worktreePath < b.worktreePath
             }
     }
+}
+
+enum MediaSource: String, Sendable {
+    case block, file
 }

@@ -947,6 +947,8 @@ export interface TranscriptTailer {
   locate(sessionId: string): Promise<string | undefined>;
   /** GET /v1/threads/:id/transcript: D7 chain from the newest leaf, oldest first, paged backwards. */
   page(query: TranscriptQuery): Promise<TranscriptPage>;
+  /** The transcript file a query refers to (same checks as `page`); undefined before the first turn. */
+  resolvePath(query: TranscriptQuery): Promise<string | undefined>;
   onBatch(listener: (batch: TranscriptBatch) => void): Unsubscribe;
   onNewSession(listener: (session: DiscoveredSession) => void): Unsubscribe;
 }

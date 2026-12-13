@@ -46,6 +46,7 @@ struct ChatTranscriptView: View {
                 if !empty { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
             }
         }
+        .environment(\.mediaThread, (threadId: threadId, agentId: agentId))
         .overlay {
             if pendingAgent {
                 ContentUnavailableView {
@@ -103,6 +104,7 @@ private struct ChatItemView: View {
         case .orphanResult(let m): ToolResultBody(text: m.content ?? "", isError: m.isError == true)
         case .boundary: BoundaryDivider(label: "Context compacted")
         case .activity(_, let items): ActivityGroup(items: items)
+        case .sentFiles(let m): SentFilesView(use: m)
         case .note(let m):
             Text(m.noteText)
                 .font(CCXFont.monoId)
@@ -133,7 +135,10 @@ private struct UserBubble: View {
             .padding(.vertical, CCXSpace.s10)
             .background(Color.ccxFillSelected, in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
         } else {
-            // Your messages: a right-aligned bubble tinted with the accent.
+            // Your messages: images first, then a right-aligned bubble tinted with the accent.
+            VStack(alignment: .trailing, spacing: CCXSpace.s8) {
+            MessageImages(message: message, alignment: .trailing)
+            if !(message.text ?? "").isEmpty {
             Text(message.text ?? "")
                 .font(CCXFont.body)
                 .foregroundStyle(Color.ccxTextPrimary)
@@ -141,6 +146,8 @@ private struct UserBubble: View {
                 .padding(.horizontal, CCXSpace.s16)
                 .padding(.vertical, CCXSpace.s12)
                 .background(Color.ccxAccentTint, in: .rect(cornerRadius: 22, style: .continuous))
+            }
+            }
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.leading, CCXSpace.s40)
         }
@@ -288,6 +295,7 @@ private struct ToolRow: View {
                     }
                     if let result {
                         ToolResultBody(text: result.content ?? "", isError: result.isError == true)
+                        MessageImages(message: result)
                     }
                 }
                 .padding(CCXSpace.s12)

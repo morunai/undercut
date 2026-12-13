@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "TranscriptMessage",
-  "description": "Normalized transcript message (SPEC §4.3, subagents report §5.1), discriminated by `kind`. Produced by the daemon's tailer from ~/.claude/projects/**.jsonl; GUI views are projections of these. Unknown jsonl line types are dropped.",
+  "description": "Normalized transcript message (SPEC \u00a74.3, subagents report \u00a75.1), discriminated by `kind`. Produced by the daemon's tailer from ~/.claude/projects/**.jsonl; GUI views are projections of these. Unknown jsonl line types are dropped.",
   "oneOf": [
     {
       "$ref": "#/$defs/UserMessage"
@@ -75,6 +75,13 @@
           "type": "integer",
           "minimum": 0,
           "description": "Number of image blocks (images are never sent)."
+        },
+        "images": {
+          "type": "array",
+          "description": "Images in this message, in order. Fetch the bytes with GET /v1/threads/:id/media?uuid=<uuid>&index=<index> (plus sessionId / agentId when not the main session).",
+          "items": {
+            "$ref": "#/$defs/ImageRef"
+          }
         }
       }
     },
@@ -256,7 +263,7 @@
         },
         "launchedAgentId": {
           "type": "string",
-          "description": "`toolUseResult.agentId` for Agent/Task calls: the subagent this call launched (its transcript is GET …/transcript?agentId=)."
+          "description": "`toolUseResult.agentId` for Agent/Task calls: the subagent this call launched (its transcript is GET \u2026/transcript?agentId=)."
         },
         "backgroundTaskId": {
           "type": "string",
@@ -265,6 +272,13 @@
         "resultStatus": {
           "type": "string",
           "description": "`toolUseResult.status` (`async_launched`, `completed`, `forked`, ...)."
+        },
+        "images": {
+          "type": "array",
+          "description": "Images in this message, in order. Fetch the bytes with GET /v1/threads/:id/media?uuid=<uuid>&index=<index> (plus sessionId / agentId when not the main session).",
+          "items": {
+            "$ref": "#/$defs/ImageRef"
+          }
         }
       }
     },
@@ -452,7 +466,7 @@
     },
     "AgentMessageMessage": {
       "title": "AgentMessageMessage",
-      "description": "Message from a peer agent (`origin.kind:peer`, `<agent-message from=…>`, SubagentHandback).",
+      "description": "Message from a peer agent (`origin.kind:peer`, `<agent-message from=\u2026>`, SubagentHandback).",
       "type": "object",
       "additionalProperties": false,
       "required": ["kind", "uuid", "sessionId", "ts", "text"],
@@ -488,6 +502,23 @@
         "truncated": {
           "type": "boolean",
           "description": "Text was cut to the daemon's per-message limit."
+        }
+      }
+    },
+    "ImageRef": {
+      "title": "ImageRef",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "mediaType"],
+      "description": "An image block inside a transcript line (pasted screenshot, image tool result). `index` counts image blocks in the line's content in document order.",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mediaType": {
+          "type": "string",
+          "maxLength": 100
         }
       }
     }

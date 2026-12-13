@@ -16,12 +16,15 @@ enum ChatItem: Identifiable, Sendable {
     /// A run of thinking / tool calls between two pieces of prose, collapsed to one summary line
     /// ("Ran 5 commands, edited 1 file") that expands to the individual rows.
     case activity(id: String, items: [ChatItem])
+    /// `SendUserFile`: Claude shared files with the user (rendered as images / file chips, never collapsed).
+    case sentFiles(TranscriptMessage)
 
     var id: String {
         switch self {
         case .user(let m), .assistant(let m), .thinking(let m), .orphanResult(let m), .boundary(let m), .note(let m): m.uuid
         case .tool(let use, _): use.uuid
         case .activity(let id, _): "activity-\(id)"
+        case .sentFiles(let m): "files-\(m.uuid)"
         }
     }
 
@@ -36,6 +39,9 @@ enum ChatItem: Identifiable, Sendable {
         }
         for item in items(from: messages) {
             switch item {
+            case .tool(let use, _) where use.name == "SendUserFile":
+                flush()
+                out.append(.sentFiles(use))
             case .thinking, .tool, .orphanResult:
                 run.append(item)
             case .note(let m) where m.kind == .system && m.subtype == "turn_duration":

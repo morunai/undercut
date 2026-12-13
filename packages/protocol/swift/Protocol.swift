@@ -371,6 +371,10 @@ public struct TranscriptMessage: Codable {
     public let agentID: String?
     /// Number of image blocks (images are never sent).
     public let imageCount: Int?
+    /// Images in this message, in order. Fetch the bytes with GET
+    /// /v1/threads/:id/media?uuid=<uuid>&index=<index> (plus sessionId / agentId when not the
+    /// main session).
+    public let images: [ImageRef]?
     public let kind: TranscriptMessageKind
     /// Previous message in the chain (absent at the root or across a compact boundary, see
     /// logicalParentUuid).
@@ -422,6 +426,7 @@ public struct TranscriptMessage: Codable {
     public enum CodingKeys: String, CodingKey {
         case agentID = "agentId"
         case imageCount = "imageCount"
+        case images = "images"
         case kind = "kind"
         case parentUUID = "parentUuid"
         case sessionID = "sessionId"
@@ -454,9 +459,10 @@ public struct TranscriptMessage: Codable {
         case fromAgentID = "fromAgentId"
     }
 
-    public init(agentID: String?, imageCount: Int?, kind: TranscriptMessageKind, parentUUID: String?, sessionID: String, text: String?, truncated: Bool?, ts: Int, uuid: String, messageID: String?, model: String?, durationMS: Int?, input: [String: JSONAny]?, name: String?, toolUseID: String?, backgroundTaskID: String?, content: String?, isError: Bool?, launchedAgentID: String?, resultStatus: String?, logicalParentUUID: String?, postTokens: Int?, preTokens: Int?, summary: String?, trigger: String?, subtype: String?, command: String?, output: String?, outputFile: String?, status: String?, taskID: String?, fromAgentID: String?) {
+    public init(agentID: String?, imageCount: Int?, images: [ImageRef]?, kind: TranscriptMessageKind, parentUUID: String?, sessionID: String, text: String?, truncated: Bool?, ts: Int, uuid: String, messageID: String?, model: String?, durationMS: Int?, input: [String: JSONAny]?, name: String?, toolUseID: String?, backgroundTaskID: String?, content: String?, isError: Bool?, launchedAgentID: String?, resultStatus: String?, logicalParentUUID: String?, postTokens: Int?, preTokens: Int?, summary: String?, trigger: String?, subtype: String?, command: String?, output: String?, outputFile: String?, status: String?, taskID: String?, fromAgentID: String?) {
         self.agentID = agentID
         self.imageCount = imageCount
+        self.images = images
         self.kind = kind
         self.parentUUID = parentUUID
         self.sessionID = sessionID
@@ -487,6 +493,24 @@ public struct TranscriptMessage: Codable {
         self.status = status
         self.taskID = taskID
         self.fromAgentID = fromAgentID
+    }
+}
+
+/// An image block inside a transcript line (pasted screenshot, image tool result). `index`
+/// counts image blocks in the line's content in document order.
+// MARK: - ImageRef
+public struct ImageRef: Codable {
+    public let index: Int
+    public let mediaType: String
+
+    public enum CodingKeys: String, CodingKey {
+        case index = "index"
+        case mediaType = "mediaType"
+    }
+
+    public init(index: Int, mediaType: String) {
+        self.index = index
+        self.mediaType = mediaType
     }
 }
 

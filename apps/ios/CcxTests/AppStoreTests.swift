@@ -22,6 +22,7 @@ private actor FlakyClient: DaemonClient {
     }
 
     func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { [] }
+    func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data { Data() }
 
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
         if failing { throw DaemonClientError.http(status: 503, code: "unavailable") }
@@ -52,6 +53,7 @@ private struct RefusingClient: DaemonClient {
     func fetchState() async throws -> StateSnapshot { try await inner.fetchState() }
     func events() async -> AsyncStream<DaemonEvent> { await inner.events() }
     func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { [] }
+    func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data { Data() }
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
         throw DaemonClientError.http(status: 409, code: "conflict",
                                      message: "thread \(threadId) is working; prompts are accepted when idle")
