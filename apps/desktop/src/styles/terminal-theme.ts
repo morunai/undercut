@@ -3,10 +3,10 @@ import type { ITheme } from "@xterm/xterm";
 
 /** xterm.js theme from `color.terminal.*` (xterm cannot read CSS variables). */
 export const terminalTheme: ITheme = {
-  background: "#0a0a0c",
+  background: "#141414",
   foreground: "#e4e4ea",
   cursor: "#e4e4ea",
-  cursorAccent: "#0a0a0c",
+  cursorAccent: "#141414",
   selectionBackground: "#5b94ff4d",
   black: "#2a2a31",
   red: "#f0605d",

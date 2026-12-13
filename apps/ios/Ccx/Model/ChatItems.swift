@@ -13,12 +13,75 @@ enum ChatItem: Identifiable, Sendable {
     case boundary(TranscriptMessage)
     /// system / local command / task notification: one muted line.
     case note(TranscriptMessage)
+    /// A run of thinking / tool calls between two pieces of prose, collapsed to one summary line
+    /// ("Ran 5 commands, edited 1 file") that expands to the individual rows.
+    case activity(id: String, items: [ChatItem])
 
     var id: String {
         switch self {
         case .user(let m), .assistant(let m), .thinking(let m), .orphanResult(let m), .boundary(let m), .note(let m): m.uuid
         case .tool(let use, _): use.uuid
+        case .activity(let id, _): "activity-\(id)"
         }
+    }
+
+    /// Thinking and tool rows are folded into `.activity` groups; turn-duration notes are dropped.
+    static func grouped(from messages: [TranscriptMessage]) -> [ChatItem] {
+        var out: [ChatItem] = []
+        var run: [ChatItem] = []
+        func flush() {
+            guard let first = run.first else { return }
+            out.append(.activity(id: first.id, items: run))
+            run = []
+        }
+        for item in items(from: messages) {
+            switch item {
+            case .thinking, .tool, .orphanResult:
+                run.append(item)
+            case .note(let m) where m.kind == .system && m.subtype == "turn_duration":
+                continue
+            default:
+                flush()
+                out.append(item)
+            }
+        }
+        flush()
+        return out
+    }
+
+    /// "Ran 5 commands, edited 1 file, read 3 files" for an activity group.
+    static func activitySummary(_ items: [ChatItem]) -> String {
+        var counts: [(String, String, Int)] = []  // (singular, plural, n) in first-seen order
+        func bump(_ one: String, _ many: String) {
+            if let i = counts.firstIndex(where: { $0.0 == one }) { counts[i].2 += 1 } else { counts.append((one, many, 1)) }
+        }
+        var thought = false
+        for item in items {
+            switch item {
+            case .thinking: thought = true
+            case .tool(let use, _):
+                switch use.name ?? "" {
+                case "Bash", "BashOutput", "KillShell": bump("ran 1 command", "ran %d commands")
+                case "Edit", "MultiEdit", "Write", "NotebookEdit": bump("edited 1 file", "edited %d files")
+                case "Read": bump("read 1 file", "read %d files")
+                case "Grep", "Glob": bump("searched 1 time", "searched %d times")
+                case "Agent", "Task": bump("started 1 subagent", "started %d subagents")
+                case "WebFetch", "WebSearch": bump("browsed 1 page", "browsed %d pages")
+                default: bump("used 1 tool", "used %d tools")
+                }
+            case .orphanResult: bump("used 1 tool", "used %d tools")
+            default: break
+            }
+        }
+        let parts = counts.map { $0.2 == 1 ? $0.0 : String(format: $0.1, $0.2) }
+        let text = parts.isEmpty ? (thought ? "thought" : "worked") : parts.joined(separator: ", ")
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    /// True while the group's last tool call has no result yet.
+    static func activityRunning(_ items: [ChatItem]) -> Bool {
+        if case .tool(_, let result) = items.last { return result == nil }
+        return false
     }
 
     static func items(from messages: [TranscriptMessage]) -> [ChatItem] {

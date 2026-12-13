@@ -4,11 +4,11 @@
   color-scheme: dark;
 
   /* color.surface */
-  --ccx-color-surface-terminal: #0a0a0c;
-  --ccx-color-surface-base: #0e0e11;
-  --ccx-color-surface-sidebar: #131317;
-  --ccx-color-surface-panel: #17171b;
-  --ccx-color-surface-raised: #1d1d22;
+  --ccx-color-surface-terminal: #141414;
+  --ccx-color-surface-base: #191919;
+  --ccx-color-surface-sidebar: #1e1e1e;
+  --ccx-color-surface-panel: #222222;
+  --ccx-color-surface-raised: #272727;
   --ccx-color-surface-sunken: var(--ccx-color-surface-terminal);
   --ccx-color-surface-inverse: #ececf0;
   --ccx-color-surface-scrim: #00000099;
@@ -19,13 +19,13 @@
   --ccx-color-text-secondary: #b0b0ba;
   --ccx-color-text-tertiary: #94949e;
   --ccx-color-text-disabled: #5d5d67;
-  --ccx-color-text-inverse: #0e0e11;
+  --ccx-color-text-inverse: #191919;
   --ccx-color-text-link: var(--ccx-color-accent-default);
 
   /* color.border */
-  --ccx-color-border-subtle: #222228;
-  --ccx-color-border-default: #2c2c33;
-  --ccx-color-border-strong: #45454f;
+  --ccx-color-border-subtle: #2a2a2a;
+  --ccx-color-border-default: #333333;
+  --ccx-color-border-strong: #4a4a4a;
   --ccx-color-border-control: #74747e;
   --ccx-color-border-focus: var(--ccx-color-accent-default);
 
@@ -45,7 +45,7 @@
   /* color.action */
   --ccx-color-action-primary-bg: #f2f2f5;
   --ccx-color-action-primary-bg-hover: #dcdce2;
-  --ccx-color-action-primary-fg: #0e0e11;
+  --ccx-color-action-primary-fg: #191919;
   --ccx-color-action-destructive-bg: #cc3b3b;
   --ccx-color-action-destructive-bg-hover: #b83434;
   --ccx-color-action-destructive-fg: #ffffff;

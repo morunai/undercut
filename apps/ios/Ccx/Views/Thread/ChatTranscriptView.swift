@@ -11,7 +11,7 @@ struct ChatTranscriptView: View {
 
     var body: some View {
         let messages = store.transcript(threadId: threadId, agentId: agentId)
-        let items = ChatItem.items(from: messages)
+        let items = ChatItem.grouped(from: messages)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: CCXSpace.s12) {
@@ -31,6 +31,19 @@ struct ChatTranscriptView: View {
             .defaultScrollAnchor(.bottom)
             .onChange(of: items.last?.id) { _, _ in
                 withAnimation(Animation.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
+            }
+            // Re-entering a long transcript: LazyVStack + defaultScrollAnchor(.bottom) can restore to the bottom
+            // before any row is laid out and render blank until the next message arrives. Jump explicitly once
+            // the view is on screen (and again on the next run loop, after lazy rows have measured).
+            .onAppear {
+                proxy.scrollTo(BottomAnchor.id, anchor: .bottom)
+                Task { @MainActor in
+                    await Task.yield()
+                    proxy.scrollTo(BottomAnchor.id, anchor: .bottom)
+                }
+            }
+            .onChange(of: items.isEmpty) { _, empty in
+                if !empty { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
             }
         }
         .overlay {
@@ -89,6 +102,7 @@ private struct ChatItemView: View {
         case .tool(let use, let result): ToolRow(use: use, result: result)
         case .orphanResult(let m): ToolResultBody(text: m.content ?? "", isError: m.isError == true)
         case .boundary: BoundaryDivider(label: "Context compacted")
+        case .activity(_, let items): ActivityGroup(items: items)
         case .note(let m):
             Text(m.noteText)
                 .font(CCXFont.monoId)
@@ -103,20 +117,72 @@ private struct UserBubble: View {
     let message: TranscriptMessage
 
     var body: some View {
-        // Full-width block with a soft fill, not a right-aligned bubble (patterns §21).
-        VStack(alignment: .leading, spacing: CCXSpace.s2) {
-            Text(message.agentID == nil ? "You" : "Prompt from main")
-                .font(CCXFont.eyebrow)
-                .foregroundStyle(Color.ccxTextTertiary)
+        if message.agentID != nil {
+            // Subagent transcripts: the first user message is the prompt main gave it.
+            VStack(alignment: .leading, spacing: CCXSpace.s2) {
+                Text("Prompt from main")
+                    .font(CCXFont.eyebrow)
+                    .foregroundStyle(Color.ccxTextTertiary)
+                Text(message.text ?? "")
+                    .font(CCXFont.body)
+                    .foregroundStyle(Color.ccxTextPrimary)
+                    .textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CCXSpace.s12)
+            .padding(.vertical, CCXSpace.s10)
+            .background(Color.ccxFillSelected, in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
+        } else {
+            // Your messages: a right-aligned bubble tinted with the accent.
             Text(message.text ?? "")
                 .font(CCXFont.body)
                 .foregroundStyle(Color.ccxTextPrimary)
                 .textSelection(.enabled)
+                .padding(.horizontal, CCXSpace.s16)
+                .padding(.vertical, CCXSpace.s12)
+                .background(Color.ccxAccentTint, in: .rect(cornerRadius: 22, style: .continuous))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.leading, CCXSpace.s40)
+        }
+    }
+}
+
+/// A run of thinking + tool calls as one muted line ("Ran 5 commands, edited 1 file ›"); tap to expand.
+private struct ActivityGroup: View {
+    let items: [ChatItem]
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CCXSpace.s8) {
+            Button {
+                withAnimation(Animation.snappy) { expanded.toggle() }
+            } label: {
+                HStack(spacing: CCXSpace.s6) {
+                    if ChatItem.activityRunning(items) {
+                        ProgressView().controlSize(.mini)
+                    }
+                    Text(ChatItem.activitySummary(items))
+                        .font(CCXFont.row)
+                        .foregroundStyle(Color.ccxTextTertiary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: Metrics.glyphTiny, weight: .bold))
+                        .foregroundStyle(Color.ccxTextTertiary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.activity")
+
+            if expanded {
+                VStack(alignment: .leading, spacing: CCXSpace.s8) {
+                    ForEach(items) { ChatItemView(item: $0) }
+                }
+                .padding(.leading, CCXSpace.s8)
+                .transition(.opacity)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, CCXSpace.s12)
-        .padding(.vertical, CCXSpace.s10)
-        .background(Color.ccxFillSelected, in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
     }
 }
 
