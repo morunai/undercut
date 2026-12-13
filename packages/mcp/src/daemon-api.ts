@@ -17,6 +17,7 @@ export type CcxErrorCode =
   | "daemon_timeout"
   | "unauthorized"
   | "not_found"
+  | "unsupported"
   | "daemon_error"
   | "bad_response";
 
@@ -53,12 +54,17 @@ function errorDetail(body: unknown, fallback: string): string {
   return fallback ? truncate(fallback) : "";
 }
 
-/** Accept either a bare Thread or `{ thread: Thread }`. */
-function unwrapThread(body: unknown): Thread {
+/**
+ * Accept either a bare Thread or `{ thread: Thread }` (e.g. `{project, thread}`).
+ *
+ * Returns `undefined` for any other 2xx body (e.g. `{ok: true}` or empty):
+ * the daemon accepted the request, so the change HAS happened. Reporting that
+ * as a failure would make Claude retry and, for create/fork, spawn duplicate
+ * threads (worktree + tmux window each).
+ */
+function unwrapThread(body: unknown): Thread | undefined {
   const t = isObject(body) && isObject(body.thread) ? body.thread : body;
-  if (!isObject(t) || typeof t.id !== "string") {
-    throw new CcxError("bad_response", "The ccx daemon returned an unexpected response (no thread id).");
-  }
+  if (!isObject(t) || typeof t.id !== "string") return undefined;
   return t as unknown as Thread;
 }
 
@@ -94,11 +100,11 @@ export class DaemonApi {
     return this.request("GET", "/v1/state", undefined, this.config.timeoutMs).then(unwrapState);
   }
 
-  createThread(body: CreateThreadRequest): Promise<Thread> {
+  createThread(body: CreateThreadRequest): Promise<Thread | undefined> {
     return this.request("POST", "/v1/threads", body, this.config.spawnTimeoutMs).then(unwrapThread);
   }
 
-  forkThread(threadId: string, body: ForkThreadRequest): Promise<Thread> {
+  forkThread(threadId: string, body: ForkThreadRequest): Promise<Thread | undefined> {
     return this.request(
       "POST",
       `/v1/threads/${encodeURIComponent(threadId)}/fork`,
@@ -107,7 +113,7 @@ export class DaemonApi {
     ).then(unwrapThread);
   }
 
-  patchThread(threadId: string, body: PatchThreadRequest): Promise<Thread> {
+  patchThread(threadId: string, body: PatchThreadRequest): Promise<Thread | undefined> {
     return this.request(
       "PATCH",
       `/v1/threads/${encodeURIComponent(threadId)}`,
@@ -129,7 +135,8 @@ export class DaemonApi {
     try {
       url = new URL(raw);
     } catch {
-      throw new CcxError("bad_daemon_url", `CCX_DAEMON_URL is not a valid URL: ${truncate(raw)}`);
+      // Do not echo the raw value: it could carry userinfo credentials.
+      throw new CcxError("bad_daemon_url", "CCX_DAEMON_URL is not a valid URL.");
     }
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       throw new CcxError("bad_daemon_url", `CCX_DAEMON_URL must be http(s), got ${url.protocol}`);
@@ -182,10 +189,16 @@ export class DaemonApi {
       text = await res.text();
     } catch (err) {
       if (controller.signal.aborted) {
+        // A POST may still complete on the daemon after we give up; retrying blindly
+        // would create a duplicate thread. Only GET/PATCH are safe to just retry.
+        const advice =
+          method === "POST"
+            ? "The daemon may still finish this request: call list_threads to check before retrying, " +
+              "or you may create a duplicate."
+            : "It may be overloaded or stuck; try again shortly.";
         throw new CcxError(
           "daemon_timeout",
-          `The ccx daemon at ${where} did not respond within ${timeoutMs} ms (${method} ${url.pathname}). ` +
-            "It may be overloaded or stuck; try again shortly.",
+          `The ccx daemon at ${where} did not respond within ${timeoutMs} ms (${method} ${url.pathname}). ${advice}`,
         );
       }
       throw new CcxError(
@@ -219,6 +232,14 @@ export class DaemonApi {
       if (res.status === 404) {
         throw new CcxError("not_found", `Not found (HTTP 404, ${method} ${url.pathname})${suffix}`, 404);
       }
+      if (res.status === 405 || res.status === 501) {
+        throw new CcxError(
+          "unsupported",
+          `This ccx daemon does not support ${method} ${url.pathname} (HTTP ${res.status})${suffix}. ` +
+            "It may be older than this MCP server; see packages/mcp/API_CONTRACT.md.",
+          res.status,
+        );
+      }
       throw new CcxError(
         "daemon_error",
         `The ccx daemon returned HTTP ${res.status} for ${method} ${url.pathname}${suffix}`,
@@ -226,7 +247,8 @@ export class DaemonApi {
       );
     }
 
-    if (json === undefined && text) {
+    // A 2xx write was applied whatever its body says; only reads need valid JSON.
+    if (json === undefined && text && method === "GET") {
       throw new CcxError("bad_response", `The ccx daemon returned non-JSON for ${method} ${url.pathname}.`);
     }
     return json;

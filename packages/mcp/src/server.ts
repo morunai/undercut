@@ -41,7 +41,10 @@ function singleLine(s: string): string {
 function errorText(err: unknown, threadId?: string): string {
   if (err instanceof CcxError) {
     if (err.code === "not_found" && threadId) {
-      return `The ccx daemon could not find thread ${threadId} (it may have been deleted). ${err.message}`;
+      return (
+        `The ccx daemon could not find thread ${threadId} (it may have been deleted, or this daemon ` +
+        `does not have the route yet). ${err.message}`
+      );
     }
     return err.message;
   }
@@ -88,7 +91,7 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
       if (!clean) return fail("title must contain non-whitespace characters. No changes were made.");
       return run(async () => {
         const t = await api.patchThread(threadId, { title: clean });
-        return `Renamed this thread to "${singleLine(t.title || clean)}" (id ${t.id}).`;
+        return `Renamed this thread to "${singleLine(t?.title || clean)}" (id ${t?.id ?? threadId}).`;
       }, threadId);
     },
   );
@@ -152,8 +155,9 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
       const firstMessage = prompt?.trim() ? prompt : undefined;
       return run(async () => {
         const t = await api.forkThread(threadId, { title, ...(firstMessage ? { prompt: firstMessage } : {}) });
+        const what = t ? describeThread(t) : `"${title}" (the daemon did not return its id; see list_threads)`;
         return (
-          `Forked this session into a new thread ${describeThread(t)}, nested under ${threadId}. ` +
+          `Forked this session into a new thread ${what}, nested under ${threadId}. ` +
           (firstMessage ? "The prompt was handed to the fork." : "The fork is idle until the user prompts it.")
         );
       }, threadId);
@@ -221,9 +225,9 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
           title: cleanTitle,
           kind: "task",
           prompt,
-          ...(threadId ? { spawnedByThreadId: threadId } : {}),
         });
-        return `Started new thread ${describeThread(t)} in project ${target.name} (id ${target.id}). The prompt was handed to it.`;
+        const what = t ? describeThread(t) : `"${cleanTitle}" (the daemon did not return its id; see list_threads)`;
+        return `Started new thread ${what} in project ${target.name} (id ${target.id}). The prompt was handed to it.`;
       });
     },
   );

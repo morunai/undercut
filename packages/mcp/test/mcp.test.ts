@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -22,12 +22,16 @@ interface Session {
 
 const open: Session[] = [];
 
-async function connect(env: Record<string, string>): Promise<Session> {
+async function connect(
+  env: Record<string, string>,
+  launch: { args?: string[]; cwd?: string } = {},
+): Promise<Session> {
   const transport = new StdioClientTransport({
     command: process.execPath, // bun
-    args: ["run", ENTRY],
+    args: launch.args ?? ["run", ENTRY],
     env, // merged by the SDK with a minimal safe default env (HOME, PATH, ...)
     stderr: "pipe",
+    ...(launch.cwd ? { cwd: launch.cwd } : {}),
   });
   let err = "";
   transport.stderr?.on("data", (d: Buffer) => {
@@ -217,7 +221,6 @@ describe("spawn_thread", () => {
       title: "Invoice CSV",
       kind: "task",
       prompt: "Add CSV export.",
-      spawnedByThreadId: "t1",
     });
   });
 
@@ -325,6 +328,8 @@ describe("environment and failure modes", () => {
     expect(performance.now() - t0).toBeLessThan(2000);
     expect(r.isError).toBe(true);
     expect(r.text).toContain("did not respond within 300 ms");
+    // POSTs are not idempotent: Claude must check before retrying.
+    expect(r.text).toContain("list_threads");
   });
 
   test("token file missing → clear error, no request sent", async () => {
@@ -362,5 +367,77 @@ describe("environment and failure modes", () => {
     const s = await connect(ccxEnv());
     const r = await call(s, "rename_thread", { title: "Wrapped" });
     expect(r).toEqual({ isError: false, text: 'Renamed this thread to "Wrapped" (id t1).' });
+  });
+
+  test("2xx without a Thread body still counts as success (no duplicate spawns on retry)", async () => {
+    daemon.override = (req) =>
+      req.method === "POST" || req.method === "PATCH" ? Response.json({ ok: true }, { status: 200 }) : undefined;
+    const s = await connect(ccxEnv());
+    const fork = await call(s, "spawn_fork", { name: "try Redis" });
+    expect(fork.isError).toBe(false);
+    expect(fork.text).toContain("did not return its id");
+    const spawn = await call(s, "spawn_thread", { project: "p2", title: "Invoice CSV", prompt: "go" });
+    expect(spawn.isError).toBe(false);
+    expect(spawn.text).toContain('"Invoice CSV"');
+    const rename = await call(s, "rename_thread", { title: "New name" });
+    expect(rename).toEqual({ isError: false, text: 'Renamed this thread to "New name" (id t1).' });
+  });
+
+  test("accepts {project, thread} create responses", async () => {
+    daemon.override = (req) =>
+      req.method === "POST" && req.path === "/v1/threads"
+        ? Response.json(
+            { project: daemon.state.projects[1], thread: { ...daemon.state.threads[3]!, id: "t77", title: "Invoice CSV" } },
+            { status: 201 },
+          )
+        : undefined;
+    const s = await connect(ccxEnv());
+    const r = await call(s, "spawn_thread", { project: "Billing", title: "Invoice CSV", prompt: "go" });
+    expect(r.isError).toBe(false);
+    expect(r.text).toContain("(id t77)");
+  });
+
+  test("405/501 → route-not-supported error", async () => {
+    daemon.override = (req) =>
+      req.method === "PATCH" ? Response.json({ error: { code: "not_implemented", message: "nope" } }, { status: 501 }) : undefined;
+    const s = await connect(ccxEnv());
+    const r = await call(s, "set_status_note", { note: "x" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("does not support PATCH /v1/threads/t1");
+  });
+
+  test("invalid CCX_DAEMON_URL is reported without echoing its value", async () => {
+    const s = await connect(ccxEnv({ CCX_DAEMON_URL: "not a url user:hunter2" }));
+    const r = await call(s, "list_threads", {});
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("not a valid URL");
+    expect(r.text).not.toContain("hunter2");
+  });
+});
+
+describe("launch isolation (README command)", () => {
+  test("a project's bunfig.toml preload and .env in claude's cwd cannot corrupt stdio or config", async () => {
+    // claude spawns MCP servers with cwd = the thread's worktree. Plain `bun run <entry>` would load that
+    // project's bunfig.toml (preload scripts writing to stdout break JSON-RPC) and .env (could set CCX_HOME).
+    const hostile = mkdtempSync(join(tmpdir(), "ccx-mcp-cwd-"));
+    try {
+      writeFileSync(join(hostile, "pre.ts"), 'console.log("NOT-JSON-RPC");\n');
+      writeFileSync(join(hostile, "bunfig.toml"), 'preload = ["./pre.ts"]\n');
+      writeFileSync(join(hostile, ".env"), `CCX_HOME=${emptyHome}\n`);
+      // No CCX_HOME in the real env, so a loaded .env WOULD take effect; the token lives at $HOME/.ccx/token.
+      const fakeHome = join(hostile, "home");
+      mkdirSync(join(fakeHome, ".ccx"), { recursive: true });
+      writeFileSync(join(fakeHome, ".ccx", "token"), TOKEN, { mode: 0o600 });
+      const pkgDir = join(import.meta.dir, "..");
+      const s = await connect({ CCX_THREAD_ID: "t1", CCX_DAEMON_URL: daemon.url, HOME: fakeHome }, {
+        cwd: hostile,
+        args: [`--cwd=${pkgDir}`, "--no-env-file", "run", ENTRY],
+      });
+      const r = await call(s, "list_threads", {});
+      expect(r.isError).toBe(false);
+      expect(r.text).toContain("feat-auth");
+    } finally {
+      rmSync(hostile, { recursive: true, force: true });
+    }
   });
 });

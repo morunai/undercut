@@ -83,8 +83,6 @@ export interface CreateThreadRequest {
   title: string;
   kind?: ThreadKind;
   prompt?: string;
-  /** Thread that requested the spawn (informational; NOT a fork parent). */
-  spawnedByThreadId?: string;
 }
 
 /** Body of `POST /v1/threads/:id/fork`. */

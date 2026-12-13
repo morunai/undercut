@@ -61,7 +61,12 @@ starting `claude` in a thread's tmux window. `claude` passes its environment
     "ccx": {
       "type": "stdio",
       "command": "bun",
-      "args": ["run", "/Users/you/Desktop/Undercut/packages/mcp/src/index.ts"]
+      "args": [
+        "--cwd=/Users/you/Desktop/Undercut/packages/mcp",
+        "--no-env-file",
+        "run",
+        "/Users/you/Desktop/Undercut/packages/mcp/src/index.ts"
+      ]
     }
   }
 }
@@ -76,8 +81,15 @@ CCX_THREAD_ID=t1 CCX_DAEMON_URL=http://127.0.0.1:<port> \
 degrade gracefully outside ccx (see above).
 
 ```sh
-claude mcp add --scope user ccx -- bun run /Users/you/Desktop/Undercut/packages/mcp/src/index.ts
+claude mcp add --scope user ccx -- \
+  bun --cwd=/Users/you/Desktop/Undercut/packages/mcp --no-env-file run /Users/you/Desktop/Undercut/packages/mcp/src/index.ts
 ```
+
+Keep `--cwd` and `--no-env-file`. `claude` starts MCP servers in the session's
+working directory (the thread's worktree), and Bun otherwise reads that
+project's `bunfig.toml` and `.env`. A `preload` script that prints to stdout
+would corrupt the MCP stream, and a `.env` could change `CCX_HOME`. A test
+checks this ("launch isolation").
 
 ### Global `CLAUDE.md` line (SPEC §4.5)
 

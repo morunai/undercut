@@ -14,6 +14,12 @@ below are the SPEC §3 shapes mirrored in [`src/types.ts`](src/types.ts).
   on every request, so a rotated token is picked up without restarting `claude`.
 - Requests with a body send `Content-Type: application/json`. All responses are
   expected to be JSON. Redirects are treated as errors.
+- A 2xx answer to a write (POST/PATCH) counts as success even if its body has no
+  recognizable `Thread` (e.g. `{ "ok": true }`), so Claude never retries a spawn
+  that actually happened. Including the `Thread` is still preferred: its id is
+  shown to Claude.
+- If a POST times out, Claude is told to check `list_threads` before retrying,
+  because the daemon may still finish creating the thread.
 - Timeouts (client side, covering connect + full body read):
   - `GET /v1/state`, `PATCH /v1/threads/:id`: **5 s**
   - `POST /v1/threads`, `POST /v1/threads/:id/fork`: **30 s** (worktree + tmux window creation)
@@ -36,6 +42,7 @@ Status mapping the client cares about:
 |---|---|
 | 401 / 403 | token missing or wrong → "daemon rejected the token from <path>" |
 | 404 | thread/project not found (for thread-scoped tools: "could not find thread <id>") |
+| 405 / 501 | route not supported by this daemon version |
 | other 4xx/5xx | shown as `HTTP <status> for <METHOD> <path>: <message>` |
 
 ## Routes
@@ -68,13 +75,18 @@ Request:
   "projectId": "p2",            // resolved client-side from a name/id/repo dir name
   "title": "Invoice CSV",       // single line, ≤ 80 chars
   "kind": "task",               // always "task" from MCP
-  "prompt": "Add CSV export…",  // first user message; daemon delivers it once the TUI is ready
-  "spawnedByThreadId": "t1"     // OPTIONAL, informational only (NOT a fork parent; omitted outside ccx)
+  "prompt": "Add CSV export…"   // first user message; daemon delivers it once the TUI is ready
 }
 ```
 
-Response `200`/`201`: the created `Thread` (or `{ "thread": Thread }`). Fields
-read: `id`, `title`, `status`, `tmuxWindow`, `branch`.
+Only SPEC §4.7 fields are sent, so a daemon that rejects unknown request keys
+(`additionalProperties: false`) still accepts it. (Possible later addition, not
+sent today: `spawnedByThreadId`, to record which thread asked for the spawn
+without making it a fork parent.)
+
+Response `200`/`201`: the created `Thread`, or any object with a `thread` key
+(e.g. `{ "project": Project, "thread": Thread }`). Fields read: `id`, `title`,
+`status`, `tmuxWindow`, `branch`.
 
 ### `POST /v1/threads/:id/fork` — existing (SPEC §4.7)
 
