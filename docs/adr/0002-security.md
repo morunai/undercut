@@ -1,6 +1,6 @@
 # ADR 0002 — Security: threat model and controls
 
-- **Status:** Proposed
+- **Status:** Accepted 2026-12-13 (see [DECISIONS-2026-12-13.md](DECISIONS-2026-12-13.md))
 - **Date:** 2026-12-13
 - **Scope:** daemon (`apps/daemon`), hooks (`packages/hooks`), MCP (`packages/mcp`), desktop (`apps/desktop`), iOS (`apps/ios`)
 - **Relates to:** SPEC §0.9 (security principle), §4.2 (hooks), §4.5 (MCP), §4.7 (API), §6 (iOS), §10 (fixtures), ADR 0001 (M0 PoC)
