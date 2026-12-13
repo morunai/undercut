@@ -34,6 +34,19 @@ run_orig() {
   exit 0
 }
 
+# Loopback-only daemon URL, same rule as ccx-hook: otherwise no relay.
+base=${CCX_DAEMON_URL:-http://127.0.0.1:47800}
+base=${base%/}
+case $base in
+  http://127.0.0.1:*) port=${base#http://127.0.0.1:} ;;
+  http://localhost:*) port=${base#http://localhost:} ;;
+  'http://[::1]:'*) port=${base#'http://[::1]:'} ;;
+  *) port= ;;
+esac
+case $port in
+  '' | *[!0-9]*) run_orig ;;
+esac
+
 token=
 if [ -r "$ccx_home/token" ]; then
   { IFS= read -r token || :; } <"$ccx_home/token" 2>/dev/null
@@ -62,14 +75,13 @@ case $thread_id in
   *) headers="$headers
 X-Ccx-Thread-Id: $thread_id" ;;
 esac
-base=${CCX_DAEMON_URL:-http://127.0.0.1:47800}
-base=${base%/}
 # Background job: stdin from fd 3, all output discarded, fd 4 closed so it
 # holds nothing the caller waits on.
-curl -q -s --noproxy '*' \
+curl -q -s -g --noproxy '*' \
   --connect-timeout 0.3 --max-time 0.5 \
   -o /dev/null \
   -H 'Content-Type: application/json' \
+  -H 'Expect:' \
   -H @/dev/fd/5 \
   --data-binary @- \
   "$base/v1/statusline" <&3 >/dev/null 2>&1 4<&- 5<<HDR &

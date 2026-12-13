@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BIN, SHELLS, TOKEN, basePath, blackhole, closedPortUrl, mockDaemon, run, tempHome } from "./helpers.ts";
+import { BIN, SHELLS, TOKEN, basePath, blackhole, closedPortUrl, mockDaemon, rawDaemon, run, tempHome } from "./helpers.ts";
 
 const HOOK = join(BIN, "ccx-hook");
 const payload = JSON.stringify({
@@ -83,6 +83,42 @@ for (const sh of SHELLS) {
       expectSilent(await run([sh, HOOK, "PostToolUse"], { stdin: big, env: env() }));
       expect(daemon.requests.length).toBe(n + 1);
       expect(daemon.requests.at(-1)!.body.length).toBe(big.length);
+    });
+
+    test("> 1 MiB payload is not stalled by Expect: 100-continue (server that never sends 100)", async () => {
+      const raw = await rawDaemon();
+      try {
+        const big = JSON.stringify({ tool_response: "y".repeat(3 << 19) }); // ~1.5 MiB
+        const r = await run([sh, HOOK, "PostToolUse"], { stdin: big, env: env({ CCX_DAEMON_URL: raw.url }) });
+        expectSilent(r);
+        expect(raw.got.length).toBe(1);
+        expect(raw.got[0]!.head).not.toMatch(/^expect:/im);
+        expect(raw.got[0]!.bodyLength).toBe(big.length);
+        expect(r.ms).toBeLessThan(450);
+      } finally {
+        raw.stop();
+      }
+    });
+
+    test("CCX_DAEMON_URL must be loopback http: the token is never sent anywhere else", async () => {
+      const port = new URL(daemon.url).port;
+      // Each of these would reach the mock daemon (or another host) if accepted as-is.
+      for (const url of [
+        `http://127.0.0.1:1@127.0.0.1:${port}`, // userinfo trick: real host is after '@'
+        `http://127.0.0.1:${port}/prefix`,
+        `https://127.0.0.1:${port}`,
+        `http://127.0.0.1.example.com:${port}`,
+        `http://${"127.0.0.1"}:${port}#x`,
+      ]) {
+        const n = daemon.requests.length;
+        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_DAEMON_URL: url }) }));
+        expect(daemon.requests.length).toBe(n);
+      }
+      for (const url of [`http://127.0.0.1:${port}/`, `http://localhost:${port}`]) {
+        const n = daemon.requests.length;
+        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_DAEMON_URL: url }) }));
+        expect(daemon.requests.length).toBe(n + 1);
+      }
     });
 
     test("tolerates CRLF / trailing newline in the token file", async () => {

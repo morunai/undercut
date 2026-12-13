@@ -443,7 +443,9 @@ function writeTarget(path: string): string {
 
 function atomicWrite(path: string, content: string, mode: number): void {
   const target = writeTarget(path);
-  mkdirSync(dirname(target), { recursive: true });
+  // Private files (the $CCX_HOME stash, 0600) get a private parent if we have to create it:
+  // $CCX_HOME also holds the daemon's bearer token.
+  mkdirSync(dirname(target), { recursive: true, mode: (mode & 0o077) === 0 ? 0o700 : 0o755 });
   let fileMode = mode;
   try {
     fileMode = statSync(target).mode & 0o777;

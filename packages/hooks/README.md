@@ -25,6 +25,7 @@ Wire format for the daemon: [API_CONTRACT.md](API_CONTRACT.md).
   Existing entries (e.g. Orca's hooks on every event) stay byte-identical, in their original order, and run first.
   The trailing `# ccx:managed` shell comment is the tag: uninstall removes exactly the commands that carry it,
   and nothing else. If you put your own command into our group, uninstall keeps it.
+  All ten event names (incl. `SubagentStart`, `PostCompact`) occur as strings in the installed Claude Code 2.1.346 binary.
 - **`PermissionRequest` is not installed.** TODO(M0): blocking semantics (wait for the app's decision, fall back to the
   TUI prompt on timeout) are pending the M0 PoC. `ccx-hook PermissionRequest` is a silent no-op until then.
 - **Statusline.** `statusLine.command` becomes `/bin/dash .../bin/ccx-statusline # ccx:managed`; other `statusLine`
@@ -108,11 +109,17 @@ CLAUDE.md block. A backup is written first. Restore any backup with `cp settings
 | `CCX_THREAD_ID` with header-injection chars | header omitted, still sent | same |
 | missing / odd event name, `PermissionRequest` | no request, exit 0 | — |
 | `curl` not on `PATH` | exit 0, silent | output unchanged |
+| `CCX_DAEMON_URL` not loopback `http://…:<port>` | no request, exit 0 | no relay, output unchanged |
 | stashed original is the wrapper itself | — | no recursion (`CCX_STATUSLINE_WRAPPED` guard), prints nothing |
 
 Secrets: the token is read with shell builtins and handed to curl as a header file on an inherited fd
 (`-H @/dev/fd/5` fed by a here-document), so it never appears in `argv` / `ps` (tested with a fake `curl`).
 It is never printed. `-q` makes curl ignore `~/.curlrc`; `--noproxy '*'` keeps it off any proxy.
+`CCX_DAEMON_URL` is accepted only as loopback `http://127.0.0.1|localhost|[::1]:<port>`; any other value (another
+host, a path, `user@host` tricks, https) means no request at all, so a hostile environment (e.g. a repo's
+`.claude/settings.json` `"env"`) cannot redirect the token off the Mac. `-H 'Expect:'` disables curl's
+100-continue handshake for bodies > 1 MiB (large `PostToolUse` payloads), which otherwise stalls until `--max-time`
+against servers that don't answer 100 and silently drops the event.
 Note: under bash-as-`/bin/sh`, here-documents are backed by a short-lived `0600` temp file in `$TMPDIR`
 (per-user on macOS); dash uses a pipe. The statusline wrapper buffers stdin in an unlinked `mktemp` file.
 
@@ -168,7 +175,7 @@ backgrounded). With no token the wrapper skips buffering and `exec`s the origina
 
 ```sh
 bun install
-bun test                 # 88 tests: transport (sh + dash), statusline byte-identity, installer
+bun test                 # 95 tests: transport (sh + dash), statusline byte-identity, installer
 bun run typecheck
 bun run lint:sh          # sh -n on the scripts
 bun run bench            # hook latency table above

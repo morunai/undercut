@@ -92,6 +92,24 @@ for (const sh of SHELLS) {
       }
     });
 
+    test("non-loopback CCX_DAEMON_URL: no relay, output still identical", async () => {
+      const h = withHome(originals[0]![1]);
+      try {
+        const port = new URL(daemon.url).port;
+        const e = env(h.dir, { CCX_DAEMON_URL: `http://127.0.0.1:1@127.0.0.1:${port}` });
+        const n = daemon.requests.length;
+        const direct = await run(["/bin/sh", "-c", originals[0]![1]], { stdin: inputs[0]![1], env: e });
+        const wrapped = await run([sh, WRAP], { stdin: inputs[0]![1], env: e });
+        expect(Array.from(wrapped.stdout)).toEqual(Array.from(direct.stdout));
+        expect(Array.from(wrapped.stderr)).toEqual(Array.from(direct.stderr));
+        expect(wrapped.code).toBe(direct.code);
+        await Bun.sleep(150);
+        expect(daemon.requests.length).toBe(n);
+      } finally {
+        h.cleanup();
+      }
+    });
+
     test("daemon down or hung does not delay the statusline", async () => {
       const bh = await blackhole();
       const h = withHome("cat");

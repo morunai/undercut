@@ -231,6 +231,14 @@ describe("safety", () => {
     expect(existsSync(ccxHome)).toBe(false);
   });
 
+  test("a CCX_HOME created by the installer is private (0700); the stash is 0600", () => {
+    const { ccxHome, opts } = setup("orca-settings.json");
+    install(opts);
+    expect(statSync(ccxHome).mode & 0o777).toBe(0o700);
+    expect(statSync(join(ccxHome, STASH_JSON)).mode & 0o777).toBe(0o600);
+    expect(statSync(join(ccxHome, STASH_CMD)).mode & 0o777).toBe(0o600);
+  });
+
   test("non-default CCX_HOME is pinned into the commands", () => {
     const { settingsPath, ccxHome, opts } = setup("plain-settings.json");
     install(opts);

@@ -13,6 +13,8 @@
 #   - never writes to stderr
 #   - connect timeout 0.3s, total timeout 0.5s
 #   - daemon down / token missing / bad stdin / bad event name => silent no-op
+#   - CCX_DAEMON_URL must be loopback http (127.0.0.1 / localhost / [::1]);
+#     anything else => silent no-op, the token is never sent off-host
 #
 # The token is passed to curl through a here-document on fd 5 (`-H @/dev/fd/5`)
 # so it never appears in argv / `ps` output. It is never printed.
@@ -66,13 +68,34 @@ case $thread_id in
 X-Ccx-Thread-Id: $thread_id" ;;
 esac
 
+# Loopback only: the daemon always runs on this Mac (SPEC §0.9), and the
+# bearer token must never be sent anywhere else, even if CCX_DAEMON_URL comes
+# from an untrusted environment (e.g. a repo's .claude/settings.json "env").
+# Accepted: http://{127.0.0.1|localhost|[::1]}:<port>[/] -- nothing else
+# (no userinfo, no path, no other scheme).
 base=${CCX_DAEMON_URL:-http://127.0.0.1:47800}
 base=${base%/}
+case $base in
+  http://127.0.0.1:*) port=${base#http://127.0.0.1:} ;;
+  http://localhost:*) port=${base#http://localhost:} ;;
+  'http://[::1]:'*) port=${base#'http://[::1]:'} ;;
+  *) port= ;;
+esac
+case $port in
+  '' | *[!0-9]*)
+    cat >/dev/null 2>&1
+    exit 0
+    ;;
+esac
 
-curl -q -s --noproxy '*' \
+# -g: no URL globbing ([::1]). `Expect:` disables curl's 100-continue
+# handshake for bodies > 1 MiB, which would otherwise stall until --max-time
+# against a server that does not answer 100 and silently drop big events.
+curl -q -s -g --noproxy '*' \
   --connect-timeout 0.3 --max-time 0.5 \
   -o /dev/null \
   -H 'Content-Type: application/json' \
+  -H 'Expect:' \
   -H @/dev/fd/5 \
   --data-binary @- \
   "$base/v1/hooks/$event" >/dev/null 2>&1 5<<EOF

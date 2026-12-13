@@ -71,6 +71,47 @@ export async function blackhole(): Promise<{ url: string; stop: () => void }> {
   };
 }
 
+/**
+ * Minimal raw HTTP/1.1 server that never sends `100 Continue` (many simple servers don't).
+ * Records the request head and body length; answers 204 once Content-Length bytes arrived.
+ */
+export async function rawDaemon(): Promise<{ url: string; got: { head: string; bodyLength: number }[]; stop: () => void }> {
+  const got: { head: string; bodyLength: number }[] = [];
+  const sockets: Socket[] = [];
+  const server: Server = createServer((s) => {
+    sockets.push(s);
+    s.on("error", () => {});
+    let buf = Buffer.alloc(0);
+    let head: string | null = null;
+    let need = 0;
+    s.on("data", (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (head === null) {
+        const i = buf.indexOf("\r\n\r\n");
+        if (i === -1) return;
+        head = buf.subarray(0, i).toString("latin1");
+        need = Number(/^content-length:\s*(\d+)/im.exec(head)?.[1] ?? 0);
+        buf = buf.subarray(i + 4);
+      }
+      if (buf.length >= need) {
+        got.push({ head, bodyLength: buf.length });
+        s.end("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    got,
+    stop: () => {
+      sockets.forEach((s) => s.destroy());
+      server.close();
+    },
+  };
+}
+
 /** A port with nothing listening (connection refused). */
 export async function closedPortUrl(): Promise<string> {
   const server = createServer();
