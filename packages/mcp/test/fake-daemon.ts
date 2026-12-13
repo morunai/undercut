@@ -1,0 +1,153 @@
+import type { Server } from "bun";
+import type { Project, Thread } from "../src/types.ts";
+
+export interface RecordedRequest {
+  method: string;
+  path: string;
+  authorization: string | null;
+  contentType: string | null;
+  body: unknown;
+}
+
+export type Override = (req: RecordedRequest) => Response | Promise<Response> | undefined;
+
+export const TOKEN = "test-token-s3cr3t-do-not-leak";
+
+export function makeThread(partial: Partial<Thread> & Pick<Thread, "id" | "projectId" | "title">): Thread {
+  return {
+    kind: "issue",
+    parentThreadId: null,
+    forkPointMessageUuid: null,
+    worktreePath: `/tmp/wt/${partial.id}`,
+    branch: `ccx/${partial.id}`,
+    tmuxWindow: `ccx:${partial.id}`,
+    status: "idle",
+    sessionIds: [`s-${partial.id}`],
+    activeSessionId: `s-${partial.id}`,
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-01T00:00:00Z",
+    statusNote: null,
+    ...partial,
+  };
+}
+
+export function seedState(): { projects: Project[]; threads: Thread[] } {
+  return {
+    projects: [
+      { id: "p1", name: "my-app", repoPath: "/src/my-app", createdAt: "2026-12-01T00:00:00Z", pinned: true },
+      { id: "p2", name: "Billing", repoPath: "/src/billing-svc", createdAt: "2026-12-01T00:00:00Z", pinned: false },
+    ],
+    threads: [
+      makeThread({ id: "t1", projectId: "p1", title: "feat-auth", status: "working" }),
+      makeThread({
+        id: "t2",
+        projectId: "p1",
+        title: "try Redis",
+        kind: "fork",
+        parentThreadId: "t1",
+        status: "needs_input",
+        statusNote: "waiting on CI",
+      }),
+      makeThread({ id: "t3", projectId: "p1", title: "fix-cart", status: "done" }),
+      makeThread({ id: "t4", projectId: "p2", title: "invoice export", status: "failed" }),
+    ],
+  };
+}
+
+/**
+ * In-memory fake of the ccx daemon's HTTP API, implementing exactly the
+ * routes documented in API_CONTRACT.md.
+ */
+export class FakeDaemon {
+  readonly requests: RecordedRequest[] = [];
+  state = seedState();
+  override: Override | undefined;
+  private server: Server<undefined> | undefined;
+  private nextId = 100;
+
+  start(): this {
+    this.server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => this.handle(r) });
+    return this;
+  }
+
+  get url(): string {
+    return `http://127.0.0.1:${this.server!.port}`;
+  }
+
+  get port(): number {
+    return this.server!.port!;
+  }
+
+  stop(): void {
+    this.server?.stop(true);
+  }
+
+  reset(): void {
+    this.requests.length = 0;
+    this.state = seedState();
+    this.override = undefined;
+  }
+
+  private async handle(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const text = await req.text();
+    const rec: RecordedRequest = {
+      method: req.method,
+      path: url.pathname,
+      authorization: req.headers.get("authorization"),
+      contentType: req.headers.get("content-type"),
+      body: text ? JSON.parse(text) : undefined,
+    };
+    this.requests.push(rec);
+
+    if (this.override) {
+      const r = await this.override(rec);
+      if (r) return r;
+    }
+    if (rec.authorization !== `Bearer ${TOKEN}`) {
+      return Response.json({ error: { code: "unauthorized", message: "bad token" } }, { status: 401 });
+    }
+
+    const parts = url.pathname.split("/").filter(Boolean); // ["v1", "threads", ":id", "fork"]
+    const body = (rec.body ?? {}) as Record<string, unknown>;
+
+    if (req.method === "GET" && url.pathname === "/v1/state") {
+      return Response.json(this.state);
+    }
+    if (req.method === "POST" && url.pathname === "/v1/threads") {
+      const t = makeThread({
+        id: `t${this.nextId++}`,
+        projectId: String(body.projectId),
+        title: String(body.title),
+        kind: (body.kind as Thread["kind"]) ?? "task",
+        status: body.prompt ? "working" : "idle",
+      });
+      this.state.threads.push(t);
+      return Response.json(t, { status: 201 });
+    }
+    if (parts[0] === "v1" && parts[1] === "threads" && parts[2]) {
+      const id = decodeURIComponent(parts[2]);
+      const existing = this.state.threads.find((t) => t.id === id);
+      if (!existing) return Response.json({ error: { code: "not_found", message: `no thread ${id}` } }, { status: 404 });
+
+      if (req.method === "POST" && parts[3] === "fork" && parts.length === 4) {
+        const t = makeThread({
+          id: `t${this.nextId++}`,
+          projectId: existing.projectId,
+          title: String(body.title),
+          kind: "fork",
+          parentThreadId: existing.id,
+          status: body.prompt ? "working" : "idle",
+        });
+        this.state.threads.push(t);
+        return Response.json(t, { status: 201 });
+      }
+      if (req.method === "PATCH" && parts.length === 3) {
+        if ("title" in body) existing.title = String(body.title);
+        if ("statusNote" in body) existing.statusNote = body.statusNote as string | null;
+        return Response.json(existing);
+      }
+    }
+    return Response.json({ error: { code: "not_found", message: "no such route" } }, { status: 404 });
+  }
+}

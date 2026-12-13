@@ -1,0 +1,234 @@
+import { readFile } from "node:fs/promises";
+import type { McpConfig } from "./config.ts";
+import type {
+  CreateThreadRequest,
+  ForkThreadRequest,
+  PatchThreadRequest,
+  Project,
+  StateSnapshot,
+  Thread,
+} from "./types.ts";
+
+export type CcxErrorCode =
+  | "no_daemon_url"
+  | "bad_daemon_url"
+  | "no_token"
+  | "daemon_unreachable"
+  | "daemon_timeout"
+  | "unauthorized"
+  | "not_found"
+  | "daemon_error"
+  | "bad_response";
+
+/** An error whose message is safe and useful to show to Claude as a tool error. */
+export class CcxError extends Error {
+  constructor(
+    readonly code: CcxErrorCode,
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+    this.name = "CcxError";
+  }
+}
+
+const MAX_DETAIL = 300;
+
+function truncate(s: string): string {
+  return s.length > MAX_DETAIL ? `${s.slice(0, MAX_DETAIL)}…` : s;
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Extract a human message from `{error: "..."}`, `{error: {message}}` or `{message}`. */
+function errorDetail(body: unknown, fallback: string): string {
+  if (isObject(body)) {
+    const e = body.error;
+    if (typeof e === "string") return truncate(e);
+    if (isObject(e) && typeof e.message === "string") return truncate(e.message);
+    if (typeof body.message === "string") return truncate(body.message);
+  }
+  return fallback ? truncate(fallback) : "";
+}
+
+/** Accept either a bare Thread or `{ thread: Thread }`. */
+function unwrapThread(body: unknown): Thread {
+  const t = isObject(body) && isObject(body.thread) ? body.thread : body;
+  if (!isObject(t) || typeof t.id !== "string") {
+    throw new CcxError("bad_response", "The ccx daemon returned an unexpected response (no thread id).");
+  }
+  return t as unknown as Thread;
+}
+
+/** Accept `{projects, threads}` at the top level or under `state`. */
+function unwrapState(body: unknown): StateSnapshot {
+  const s = isObject(body) && isObject(body.state) ? body.state : body;
+  if (!isObject(s) || !Array.isArray(s.projects) || !Array.isArray(s.threads)) {
+    throw new CcxError("bad_response", "The ccx daemon returned an unexpected /v1/state response.");
+  }
+  return { projects: s.projects as Project[], threads: s.threads as Thread[] };
+}
+
+function causeCode(err: unknown): string | undefined {
+  if (!isObject(err)) return undefined;
+  if (typeof err.code === "string") return err.code;
+  return causeCode(err.cause);
+}
+
+type Method = "GET" | "POST" | "PATCH" | "DELETE";
+
+/**
+ * Minimal HTTP client for the ccx daemon API (see API_CONTRACT.md).
+ *
+ * Guarantees:
+ *  - every request is bounded by a timeout (fetch + body read) — it never hangs;
+ *  - the bearer token is read from disk per request and never appears in any
+ *    error message, log line or tool result.
+ */
+export class DaemonApi {
+  constructor(private readonly config: McpConfig) {}
+
+  getState(): Promise<StateSnapshot> {
+    return this.request("GET", "/v1/state", undefined, this.config.timeoutMs).then(unwrapState);
+  }
+
+  createThread(body: CreateThreadRequest): Promise<Thread> {
+    return this.request("POST", "/v1/threads", body, this.config.spawnTimeoutMs).then(unwrapThread);
+  }
+
+  forkThread(threadId: string, body: ForkThreadRequest): Promise<Thread> {
+    return this.request(
+      "POST",
+      `/v1/threads/${encodeURIComponent(threadId)}/fork`,
+      body,
+      this.config.spawnTimeoutMs,
+    ).then(unwrapThread);
+  }
+
+  patchThread(threadId: string, body: PatchThreadRequest): Promise<Thread> {
+    return this.request(
+      "PATCH",
+      `/v1/threads/${encodeURIComponent(threadId)}`,
+      body,
+      this.config.timeoutMs,
+    ).then(unwrapThread);
+  }
+
+  private baseUrl(): URL {
+    const raw = this.config.daemonUrl;
+    if (!raw) {
+      throw new CcxError(
+        "no_daemon_url",
+        "CCX_DAEMON_URL is not set, so the ccx daemon cannot be reached. " +
+          "These tools only work inside sessions launched by ccx (the daemon sets CCX_DAEMON_URL and CCX_THREAD_ID).",
+      );
+    }
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      throw new CcxError("bad_daemon_url", `CCX_DAEMON_URL is not a valid URL: ${truncate(raw)}`);
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      throw new CcxError("bad_daemon_url", `CCX_DAEMON_URL must be http(s), got ${url.protocol}`);
+    }
+    return url;
+  }
+
+  private async readToken(): Promise<string> {
+    const path = this.config.tokenPath;
+    let token: string;
+    try {
+      token = (await readFile(path, "utf8")).trim();
+    } catch (err) {
+      const code = causeCode(err);
+      const why = code === "ENOENT" ? "does not exist" : `could not be read (${code ?? "unknown error"})`;
+      throw new CcxError(
+        "no_token",
+        `The ccx daemon token file ${path} ${why}. Start the ccx daemon (it creates the token) ` +
+          "or set CCX_HOME to the directory that contains it.",
+      );
+    }
+    if (!token) {
+      throw new CcxError("no_token", `The ccx daemon token file ${path} is empty.`);
+    }
+    return token;
+  }
+
+  private async request(method: Method, path: string, body: unknown, timeoutMs: number): Promise<unknown> {
+    const base = this.baseUrl();
+    const token = await this.readToken();
+    const url = new URL(path.replace(/^\//, ""), base.href.endsWith("/") ? base.href : `${base.href}/`);
+    const where = `${base.origin}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetch(url, {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          accept: "application/json",
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: controller.signal,
+        redirect: "error",
+      });
+      text = await res.text();
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new CcxError(
+          "daemon_timeout",
+          `The ccx daemon at ${where} did not respond within ${timeoutMs} ms (${method} ${url.pathname}). ` +
+            "It may be overloaded or stuck; try again shortly.",
+        );
+      }
+      throw new CcxError(
+        "daemon_unreachable",
+        `The ccx daemon is not reachable at ${where} (${causeCode(err) ?? "connection failed"}). ` +
+          "Is it running? It normally runs as a launchd agent and restarts automatically.",
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+
+    let json: unknown = undefined;
+    if (text) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = undefined;
+      }
+    }
+
+    if (!res.ok) {
+      const detail = errorDetail(json, json === undefined ? text : "");
+      const suffix = detail ? `: ${detail}` : "";
+      if (res.status === 401 || res.status === 403) {
+        throw new CcxError(
+          "unauthorized",
+          `The ccx daemon rejected the token from ${this.config.tokenPath} (HTTP ${res.status})${suffix}.`,
+          res.status,
+        );
+      }
+      if (res.status === 404) {
+        throw new CcxError("not_found", `Not found (HTTP 404, ${method} ${url.pathname})${suffix}`, 404);
+      }
+      throw new CcxError(
+        "daemon_error",
+        `The ccx daemon returned HTTP ${res.status} for ${method} ${url.pathname}${suffix}`,
+        res.status,
+      );
+    }
+
+    if (json === undefined && text) {
+      throw new CcxError("bad_response", `The ccx daemon returned non-JSON for ${method} ${url.pathname}.`);
+    }
+    return json;
+  }
+}
