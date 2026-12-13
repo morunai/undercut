@@ -7,3 +7,4 @@ dist/
 .refs/
 # local PoC scratch
 docs/poc/scratch/
+.claude/worktrees/
