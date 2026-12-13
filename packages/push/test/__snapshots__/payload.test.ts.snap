@@ -1,0 +1,129 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`permissionRequest snapshot 1`] = `
+{
+  "collapseId": "perm_7f3a",
+  "expiration": 1765600120,
+  "kind": "permission_request",
+  "payload": {
+    "aps": {
+      "alert": {
+        "body": "npm run test -- --watch=false",
+        "subtitle": "feat-auth · Project A",
+        "title": "Allow Bash?",
+      },
+      "category": "CCX_PERMISSION",
+      "interruption-level": "time-sensitive",
+      "mutable-content": 1,
+      "relevance-score": 1,
+      "sound": "default",
+      "thread-id": "thr_01JF8Z3K9Q",
+    },
+    "ccx": {
+      "permissionId": "perm_7f3a",
+      "threadId": "thr_01JF8Z3K9Q",
+      "toolName": "Bash",
+      "type": "permission_request",
+    },
+  },
+  "priority": 10,
+  "pushType": "alert",
+}
+`;
+
+exports[`needsInput / done / permissionResolved needsInput snapshot 1`] = `
+{
+  "collapseId": "input:thr_01JF8Z3K9Q",
+  "kind": "needs_input",
+  "payload": {
+    "aps": {
+      "alert": {
+        "body": "Claude needs your permission to use Bash",
+        "subtitle": "Project A",
+        "title": "feat-auth",
+      },
+      "category": "CCX_NEEDS_INPUT",
+      "interruption-level": "active",
+      "sound": "default",
+      "thread-id": "thr_01JF8Z3K9Q",
+    },
+    "ccx": {
+      "threadId": "thr_01JF8Z3K9Q",
+      "type": "needs_input",
+    },
+  },
+  "priority": 10,
+  "pushType": "alert",
+}
+`;
+
+exports[`needsInput / done / permissionResolved needsInput default message, no project 1`] = `
+{
+  "collapseId": "input:t1",
+  "kind": "needs_input",
+  "payload": {
+    "aps": {
+      "alert": {
+        "body": "Claude is waiting for your input",
+        "title": "fix-cart",
+      },
+      "category": "CCX_NEEDS_INPUT",
+      "interruption-level": "active",
+      "sound": "default",
+      "thread-id": "t1",
+    },
+    "ccx": {
+      "threadId": "t1",
+      "type": "needs_input",
+    },
+  },
+  "priority": 10,
+  "pushType": "alert",
+}
+`;
+
+exports[`needsInput / done / permissionResolved done snapshot 1`] = `
+{
+  "collapseId": "done:thr_01JF8Z3K9Q",
+  "kind": "done",
+  "payload": {
+    "aps": {
+      "alert": {
+        "body": "Added JWT refresh and 12 tests.",
+        "subtitle": "Project A",
+        "title": "feat-auth",
+      },
+      "category": "CCX_DONE",
+      "interruption-level": "active",
+      "sound": "default",
+      "thread-id": "thr_01JF8Z3K9Q",
+    },
+    "ccx": {
+      "status": "done",
+      "threadId": "thr_01JF8Z3K9Q",
+      "type": "done",
+    },
+  },
+  "priority": 10,
+  "pushType": "alert",
+}
+`;
+
+exports[`needsInput / done / permissionResolved permissionResolved is a background push 1`] = `
+{
+  "kind": "permission_resolved",
+  "payload": {
+    "aps": {
+      "content-available": 1,
+    },
+    "ccx": {
+      "decision": "allow",
+      "permissionId": "perm_7f3a",
+      "threadId": "thr_01JF8Z3K9Q",
+      "type": "permission_resolved",
+    },
+  },
+  "priority": 5,
+  "pushType": "background",
+}
+`;
