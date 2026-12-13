@@ -111,9 +111,9 @@ private struct AgentRow: View {
     var body: some View {
         HStack(spacing: Theme.Spacing.md) {
             Image(systemName: agent.kind == .shell ? "apple.terminal" : "diamond")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: Theme.Size.glyphRegular, weight: .semibold))
                 .foregroundStyle(Theme.Palette.textSecondary)
-                .frame(width: 20)
+                .frame(width: Theme.Size.rowIconColumn)
 
             VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
                 Text(agent.label)

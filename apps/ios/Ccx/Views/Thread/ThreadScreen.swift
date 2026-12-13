@@ -25,6 +25,8 @@ struct ThreadScreen: View {
         Group {
             if let thread = store.state.thread(threadId) {
                 content(thread)
+            } else if store.isOffline {
+                OfflineView()
             } else if store.hasLoaded {
                 ContentUnavailableView("Thread not found", systemImage: "questionmark.bubble")
             } else {
@@ -141,7 +143,7 @@ private struct ThreadHeader: View {
         GlassEffectContainer(spacing: Theme.Spacing.sm) {
             VStack(spacing: Theme.Spacing.sm) {
                 HStack(spacing: Theme.Spacing.md) {
-                    StatusIndicator(status: thread.status, size: 14)
+                    StatusIndicator(status: thread.status, size: Theme.Size.headerStatusIcon)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(thread.title)
                             .font(.headline)
@@ -213,11 +215,9 @@ private struct AgentStrip: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Theme.Spacing.xxs) {
-                    segment(.main, label: "main",
-                            dot: threadStatus == .working ? .running : (threadStatus == .failed ? .failed : .done),
-                            symbol: "sparkle")
+                    segment(.main, label: "main", dot: AgentStatusDot(threadStatus: threadStatus))
                     ForEach(agents) { a in
-                        segment(.agent(a.id), label: a.label, dot: a.status, symbol: "diamond")
+                        segment(.agent(a.id), label: a.label, dot: AgentStatusDot(status: a.status))
                     }
                 }
                 .padding(Theme.Spacing.xs)
@@ -229,13 +229,13 @@ private struct AgentStrip: View {
         .glassEffect(.regular, in: .capsule)
     }
 
-    private func segment(_ value: AgentSelection, label: String, dot: AgentStatus, symbol: String) -> some View {
+    private func segment(_ value: AgentSelection, label: String, dot: AgentStatusDot) -> some View {
         let selected = selection == value
         return Button {
             withAnimation(Theme.Motion.snappy) { selection = value }
         } label: {
             HStack(spacing: Theme.Spacing.xs + 2) {
-                AgentStatusDot(status: dot)
+                dot
                 Text(label)
                     .font(.footnote.weight(selected ? .semibold : .medium))
                     .lineLimit(1)

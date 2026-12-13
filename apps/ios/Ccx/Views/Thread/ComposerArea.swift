@@ -53,7 +53,6 @@ private struct Composer: View {
                 .foregroundStyle(Theme.Palette.textPrimary)
                 .focused($focused)
                 .disabled(readOnly)
-                .submitLabel(.send)
                 .padding(.vertical, Theme.Spacing.xs + 1)
                 .accessibilityIdentifier("composer.field")
 
@@ -61,7 +60,7 @@ private struct Composer: View {
                 send()
             } label: {
                 Image(systemName: sending ? "ellipsis" : "arrow.up")
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.system(size: Theme.Size.glyphLarge, weight: .bold))
                     .frame(width: Theme.Size.sendButton - 8, height: Theme.Size.sendButton - 8)
                     .symbolEffect(.variableColor.iterative, isActive: sending)
             }
@@ -82,8 +81,8 @@ private struct Composer: View {
         guard !prompt.isEmpty, !readOnly else { return }
         sending = true
         Task {
-            await store.sendPrompt(prompt, to: thread.id)
-            text = ""
+            // Keep the draft if the daemon rejected it; the store surfaces the error.
+            if await store.sendPrompt(prompt, to: thread.id) { text = "" }
             sending = false
         }
     }

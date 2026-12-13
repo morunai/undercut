@@ -59,10 +59,26 @@ enum Theme {
 
     enum Size {
         static let statusIcon: CGFloat = 12
+        static let headerStatusIcon: CGFloat = 14
+        /// Fixed-width leading icon columns so row text aligns.
+        static let toolIconColumn: CGFloat = 16
+        static let rowIconColumn: CGFloat = 20
+        static let projectIconColumn: CGFloat = 22
         static let treeIndent: CGFloat = 18
         static let sendButton: CGFloat = 30
         static let hairline: CGFloat = 1
         static let toolRowMaxLines = 14
+        /// SF Symbol point sizes for small inline glyphs (chevrons, badges, row icons).
+        static let glyphTiny: CGFloat = 9
+        static let glyphSmall: CGFloat = 10
+        static let glyphMedium: CGFloat = 12
+        static let glyphRegular: CGFloat = 13
+        static let glyphLarge: CGFloat = 15
+        static let statusDot: CGFloat = 6
+        static let connectionDot: CGFloat = 7
+        static let countDot: CGFloat = 5
+        /// Working status renders as a smaller filled dot than the other glyphs.
+        static let workingGlyphScale: CGFloat = 0.7
         static let userBubbleMaxWidthFraction: CGFloat = 0.82
     }
 

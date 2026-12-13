@@ -24,7 +24,9 @@ struct ThreadListView: View {
         .background(Theme.Palette.background)
         .animation(Theme.Motion.snappy, value: rows.map(\.id))
         .overlay {
-            if rows.isEmpty && store.hasLoaded {
+            if rows.isEmpty && store.isOffline {
+                OfflineView()
+            } else if rows.isEmpty && store.hasLoaded {
                 ContentUnavailableView("No threads", systemImage: "point.3.connected.trianglepath.dotted")
             }
         }
@@ -80,7 +82,7 @@ private struct ThreadRow: View {
 
             if !running.isEmpty {
                 HStack(spacing: 3) {
-                    Image(systemName: "diamond").font(.system(size: 9, weight: .bold))
+                    Image(systemName: "diamond").font(.system(size: Theme.Size.glyphTiny, weight: .bold))
                     Text("\(running.count)").font(Theme.Typography.captionStrong.monospacedDigit())
                 }
                 .foregroundStyle(Theme.Palette.textSecondary)

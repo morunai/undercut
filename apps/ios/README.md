@@ -18,6 +18,7 @@ xcodebuild -project Ccx.xcodeproj -scheme Ccx -destination 'platform=iOS Simulat
 Launch arguments (deep links for screenshots, see `Ccx/App/LaunchOptions.swift`):
 `-ccxScreen projects|threads|thread|background|permission|terminal`, `-ccxProject <id>`, `-ccxThread <id>`,
 `-ccxAgent <id>`, `-ccxMockScript demo|none`, `-ccxDaemonURL <url> -ccxDaemonToken <token>`.
+`08-offline.png` points `-ccxDaemonURL` at an unreachable port to show the daemon-down state.
 
 Screenshots in `screenshots/` were captured on the iPhone 17 Pro simulator with `-ccxMockScript none`.
 

@@ -40,8 +40,28 @@ final class AppStore {
         for await event in stream {
             state.apply(event)
         }
-        connection = .offline(reason: "Event stream closed")
+        // Keep the snapshot error if that is what failed first.
+        if !isOffline { connection = .offline(reason: "Event stream closed") }
         started = false
+    }
+
+    /// Retry after a failed snapshot or a dropped stream. If the event stream
+    /// is still open only the snapshot is refetched; otherwise reconnect fully.
+    /// TODO(M5 live client): automatic reconnect with backoff.
+    func retry() async {
+        guard started else { return await run() }
+        connection = .connecting
+        do {
+            state.load(try await client.fetchState())
+            connection = .connected(label: client.label)
+        } catch {
+            connection = .offline(reason: error.localizedDescription)
+        }
+    }
+
+    var isOffline: Bool {
+        if case .offline = connection { return true }
+        return false
     }
 
     func loadTranscript(threadId: String, agentId: String?) async {
@@ -53,18 +73,32 @@ final class AppStore {
             state.mergeTranscript(messages, for: key)
         } catch {
             loadedTranscripts.remove(key)
-            lastError = error.localizedDescription
+            lastError = "Couldn't load transcript: \(error.localizedDescription)"
         }
     }
 
-    func sendPrompt(_ text: String, to threadId: String) async {
-        do { try await client.sendPrompt(threadId: threadId, text: text) }
-        catch { lastError = error.localizedDescription }
+    /// Returns `false` (and sets `lastError`) if the daemon rejected the prompt,
+    /// so the composer can keep the draft instead of silently dropping it.
+    @discardableResult
+    func sendPrompt(_ text: String, to threadId: String) async -> Bool {
+        do {
+            try await client.sendPrompt(threadId: threadId, text: text)
+            return true
+        } catch {
+            lastError = "Couldn't send prompt: \(error.localizedDescription)"
+            return false
+        }
     }
 
-    func resolve(_ permissionId: String, _ decision: PermissionDecision) async {
-        do { try await client.resolvePermission(id: permissionId, decision: decision) }
-        catch { lastError = error.localizedDescription }
+    @discardableResult
+    func resolve(_ permissionId: String, _ decision: PermissionDecision) async -> Bool {
+        do {
+            try await client.resolvePermission(id: permissionId, decision: decision)
+            return true
+        } catch {
+            lastError = "Couldn't \(decision.rawValue) the request: \(error.localizedDescription)"
+            return false
+        }
     }
 
     // MARK: Derived

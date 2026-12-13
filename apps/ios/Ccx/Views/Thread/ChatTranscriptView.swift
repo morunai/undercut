@@ -115,7 +115,7 @@ private struct ThinkingRow: View {
                     Image(systemName: "brain")
                     Text("Thinking")
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.system(size: Theme.Size.glyphTiny, weight: .bold))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .font(Theme.Typography.captionStrong)
@@ -150,9 +150,9 @@ private struct ToolRow: View {
             } label: {
                 HStack(spacing: Theme.Spacing.sm) {
                     Image(systemName: ToolSummary.symbol(for: name))
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: Theme.Size.glyphMedium, weight: .semibold))
                         .foregroundStyle(Theme.Palette.textSecondary)
-                        .frame(width: 16)
+                        .frame(width: Theme.Size.toolIconColumn)
                     Text(name)
                         .font(Theme.Typography.monoStrong)
                         .foregroundStyle(Theme.Palette.textPrimary)
@@ -164,7 +164,7 @@ private struct ToolRow: View {
                     Spacer(minLength: Theme.Spacing.xs)
                     resultBadge
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.system(size: Theme.Size.glyphTiny, weight: .bold))
                         .foregroundStyle(Theme.Palette.textTertiary)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
@@ -202,7 +202,7 @@ private struct ToolRow: View {
     @ViewBuilder private var resultBadge: some View {
         if let result {
             Image(systemName: result.isError == true ? "xmark" : "checkmark")
-                .font(.system(size: 10, weight: .bold))
+                .font(.system(size: Theme.Size.glyphSmall, weight: .bold))
                 .foregroundStyle(result.isError == true ? Theme.Palette.danger : Theme.Palette.success)
         } else {
             ProgressView().controlSize(.mini)

@@ -19,7 +19,9 @@ struct ProjectsView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.Palette.background)
         .overlay {
-            if store.hasLoaded && store.state.projects.isEmpty {
+            if store.isOffline && store.state.projects.isEmpty {
+                OfflineView()
+            } else if store.hasLoaded && store.state.projects.isEmpty {
                 ContentUnavailableView("No projects", systemImage: "folder",
                                        description: Text("Run `ccx` on your Mac to register a repo."))
             } else if !store.hasLoaded {
@@ -52,9 +54,9 @@ private struct ProjectRow: View {
 
         HStack(spacing: Theme.Spacing.md) {
             Image(systemName: project.pinned ? "pin.fill" : "folder")
-                .font(.system(size: 15, weight: .medium))
+                .font(.system(size: Theme.Size.glyphLarge, weight: .medium))
                 .foregroundStyle(project.pinned ? Theme.Palette.accent : Theme.Palette.textSecondary)
-                .frame(width: 22)
+                .frame(width: Theme.Size.projectIconColumn)
 
             VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
                 Text(project.name)
@@ -97,7 +99,7 @@ struct DotLabelStyle: LabelStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: Theme.Spacing.xs) {
-            Circle().fill(color).frame(width: 5, height: 5)
+            Circle().fill(color).frame(width: Theme.Size.countDot, height: Theme.Size.countDot)
             configuration.title
         }
     }
