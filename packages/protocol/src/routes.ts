@@ -7,13 +7,17 @@ import type {
   ForkThreadRequest,
   ForkThreadResponse,
   HealthResponse,
+  HookEventName,
   HookIngestRequest,
   HookIngestResponse,
   OkResponse,
   PermissionDecisionRequest,
   PermissionDecisionResponse,
+  PermissionHookOutput,
   PromptRequest,
+  PromptResponse,
   StateSnapshot,
+  TranscriptPage,
   UpdateThreadRequest,
   UpdateThreadResponse,
 } from "./generated/types";
@@ -26,7 +30,8 @@ export const AUTH_SCHEME = "Bearer";
 
 /**
  * Clients that cannot set headers on a WebSocket upgrade (browsers/webviews) may instead offer the
- * subprotocol `${WS_BEARER_PROTOCOL_PREFIX}<token>`. Tokens are never accepted in query strings.
+ * subprotocol `${WS_BEARER_PROTOCOL_PREFIX}<token>` (loopback listener only, ADR 0002 D10). Tokens are
+ * never accepted in query strings.
  */
 export const WS_BEARER_PROTOCOL_PREFIX = "ccx.bearer.";
 
@@ -36,28 +41,157 @@ export const WS_SINCE_PARAM = "since";
 /** DELETE /v1/threads/:id query parameter: delete even if the branch is unmerged. */
 export const DELETE_FORCE_PARAM = "force";
 
+/** GET /v1/threads/:id/transcript query parameters (see `TranscriptPage`). */
+export const TRANSCRIPT_PARAMS = {
+  /** Session to read (default: the thread's activeSessionId). */
+  sessionId: "sessionId",
+  /** Read this subagent's transcript instead of the main session. */
+  agentId: "agentId",
+  /** Opaque `nextCursor` of the previous page. */
+  cursor: "cursor",
+  /** Messages per page (default TRANSCRIPT_PAGE_DEFAULT, max TRANSCRIPT_PAGE_MAX). */
+  limit: "limit",
+} as const;
+export const TRANSCRIPT_PAGE_DEFAULT = 200;
+export const TRANSCRIPT_PAGE_MAX = 1000;
+
 /**
- * SPEC §4.7 routes plus health, hook ingest, project registration (CLI `ccx project add`),
- * thread updates (MCP `rename_thread` / `set_status_note`) and open (lazy resume). `:id` is a path parameter.
+ * WS /v1/threads/:id/pty query parameters: initial terminal size. Loopback listener only (ADR 0002 D18).
+ * Binary frames carry raw terminal bytes; text frames carry `PtyClientMessage` / `PtyServerMessage` JSON.
+ */
+export const PTY_PARAMS = { cols: "cols", rows: "rows" } as const;
+
+/**
+ * Headers of the raw hook routes (POST /v1/hooks/:event, POST /v1/statusline). Each mirrors a
+ * `HookIngestRequest` field; all are omitted when unknown. ADR 0001 D8: thread id first, then pane, then pid.
+ */
+export const HOOK_HEADERS = {
+  /** CCX_THREAD_ID of the claude process (absent = unmanaged session). */
+  threadId: "X-Ccx-Thread-Id",
+  /** TMUX_PANE of the hook process (e.g. `%7`). */
+  tmuxPane: "X-Ccx-Tmux-Pane",
+  /** PID of the claude process (the hook's parent). */
+  claudePid: "X-Ccx-Claude-Pid",
+} as const;
+
+/** Every ingestible hook event (ADR 0002 D14 allowlist, shared with packages/hooks). */
+export const HOOK_EVENT_NAMES = [
+  "SessionStart",
+  "SessionEnd",
+  "UserPromptSubmit",
+  "Notification",
+  "Stop",
+  "PreToolUse",
+  "PostToolUse",
+  "SubagentStart",
+  "SubagentStop",
+  "PermissionRequest",
+  "PreCompact",
+  "PostCompact",
+  "Statusline",
+] as const satisfies readonly HookEventName[];
+
+/** Compile-time check that HOOK_EVENT_NAMES lists every HookEventName (fails to typecheck otherwise). */
+type AssertNever<T extends never> = T;
+export type HookEventNamesComplete = AssertNever<Exclude<HookEventName, (typeof HOOK_EVENT_NAMES)[number]>>;
+
+/**
+ * Claude Code hook registrations `ccx install` writes into user settings (SPEC §4.2 as amended:
+ * ADR 0001 §3.4, Q3, Q4, Q7). `Statusline` is not a hook: it is the wrapped `statusLine.command`.
+ * Only PermissionRequest blocks; every other hook POSTs and exits 0 within HOOK_TOTAL_TIMEOUT_MS.
+ */
+export interface HookRegistration {
+  event: Exclude<HookEventName, "Statusline">;
+  /** Tool-name matcher (tool events only). */
+  matcher?: string;
+  /** Claude Code hook `timeout` in seconds, when it must be set explicitly. */
+  timeoutSec?: number;
+  blocking: boolean;
+}
+
+export const HOOK_REGISTRATIONS: readonly HookRegistration[] = [
+  { event: "SessionStart", blocking: false },
+  { event: "SessionEnd", blocking: false },
+  { event: "UserPromptSubmit", blocking: false },
+  { event: "Notification", blocking: false },
+  { event: "Stop", blocking: false },
+  { event: "PreToolUse", matcher: "Agent|Task|Bash", blocking: false },
+  { event: "PostToolUse", matcher: "Agent|Task|Bash", blocking: false },
+  { event: "SubagentStart", blocking: false },
+  { event: "SubagentStop", blocking: false },
+  { event: "PermissionRequest", matcher: "*", timeoutSec: 600, blocking: true },
+  { event: "PreCompact", blocking: false },
+  { event: "PostCompact", blocking: false },
+];
+
+/**
+ * Hooks for daemon-launched claude (docs/architecture/daemon.md "Hooks for managed threads"). The daemon
+ * passes `--settings $CCX_HOME/launch-settings.json`, whose hook commands end in LAUNCH_HOOK_ARG, and sets
+ * `LAUNCH_HOOKS_ENV=1` in the claude env. A globally installed ccx hook (`ccx install`, no LAUNCH_HOOK_ARG)
+ * that sees LAUNCH_HOOKS_ENV=1 exits at once without sending anything, so every event reaches the daemon
+ * exactly once whether or not ccx is also installed globally. `--settings` merges with user settings
+ * (VERIFIED, ADR 0001 §3.10), and the two command strings differ, so Claude Code never dedupes one away.
+ */
+export const LAUNCH_HOOKS_ENV = "CCX_LAUNCH_HOOKS";
+export const LAUNCH_HOOK_ARG = "--ccx-launch";
+/** File name of the `--settings` file under $CCX_HOME. */
+export const LAUNCH_SETTINGS_FILE = "launch-settings.json";
+
+/** Total budget of a non-blocking hook or the statusline relay (ADR 0002 D14, S14). */
+export const HOOK_TOTAL_TIMEOUT_MS = 500;
+
+/**
+ * PermissionRequest timing (DECISIONS 2026-12-13, ADR 0001 D15): Claude Code hook `timeout` 600 s,
+ * the hook's HTTP client gives up at 590 s, the daemon expires the record and answers `{}` at 580 s.
+ * The TUI prompt is on screen the whole time (first answer wins).
+ */
+export const PERMISSION_HOOK_TIMEOUT_SEC = 600;
+export const PERMISSION_CLIENT_TIMEOUT_MS = 590_000;
+export const PERMISSION_EXPIRY_MS = 580_000;
+
+/** Hook stdout meaning "no decision": Claude Code keeps its own TUI prompt. */
+export const NO_PERMISSION_DECISION: PermissionHookOutput = {};
+
+/**
+ * SPEC §4.7 routes (as amended, docs/spec-amendments.md) plus health, hook ingest, project
+ * registration, thread updates, open (lazy resume), trust, transcript pages and the PTY bridge.
+ * `:param` segments are path parameters. `GET` routes marked WS are WebSocket upgrades.
  */
 export const ROUTES = {
   health: { method: "GET", path: "/v1/health" },
   state: { method: "GET", path: "/v1/state" },
+  /** WS stream of `Event`. */
   events: { method: "GET", path: "/v1/events" },
   createProject: { method: "POST", path: "/v1/projects" },
   createThread: { method: "POST", path: "/v1/threads" },
+  /** {title?, statusNote?, pinned?, done?} — MCP rename_thread / set_status_note, app pin / done. */
   updateThread: { method: "PATCH", path: "/v1/threads/:id" },
+  /** Tab opened: release the dormant window (lazy resume) or restart an exited claude. */
   openThread: { method: "POST", path: "/v1/threads/:id/open" },
+  /** Human answer "trust this folder" to the dialog on screen (Q12); 409 when no dialog is shown. */
+  trustThread: { method: "POST", path: "/v1/threads/:id/trust" },
   prompt: { method: "POST", path: "/v1/threads/:id/prompt" },
   fork: { method: "POST", path: "/v1/threads/:id/fork" },
   deleteThread: { method: "DELETE", path: "/v1/threads/:id" },
+  /** Query: TRANSCRIPT_PARAMS. */
+  transcript: { method: "GET", path: "/v1/threads/:id/transcript" },
+  /** WS PTY bridge to the thread's tmux window through a grouped view session (loopback only). */
+  pty: { method: "GET", path: "/v1/threads/:id/pty" },
   decidePermission: { method: "POST", path: "/v1/permissions/:id" },
+  /** Wrapped hook payload (`HookIngestRequest`). */
   hooks: { method: "POST", path: "/v1/hooks" },
+  /** Raw hook stdin + HOOK_HEADERS. PermissionRequest long-polls and answers a `PermissionHookOutput`. */
+  hookEvent: { method: "POST", path: "/v1/hooks/:event" },
+  /** Raw statusline stdin + HOOK_HEADERS (same as POST /v1/hooks/Statusline). */
+  statusline: { method: "POST", path: "/v1/statusline" },
 } as const satisfies Record<string, { method: "GET" | "POST" | "PATCH" | "DELETE"; path: `/v1/${string}` }>;
 
 export type RouteName = keyof typeof ROUTES;
 
-/** Request/response body types per route (`undefined` = no body). `events` is a WebSocket of `Event`. */
+/**
+ * Request/response body types per route (`undefined` = no body). `events` and `pty` are WebSockets.
+ * `hookEvent`/`statusline` take raw JSON objects; `hookEvent` answers 204 except for PermissionRequest.
+ */
 export interface RouteBodies {
   health: { request: undefined; response: HealthResponse };
   state: { request: undefined; response: StateSnapshot };
@@ -66,11 +200,16 @@ export interface RouteBodies {
   createThread: { request: CreateThreadRequest; response: CreateThreadResponse };
   updateThread: { request: UpdateThreadRequest; response: UpdateThreadResponse };
   openThread: { request: undefined; response: OkResponse };
-  prompt: { request: PromptRequest; response: OkResponse };
+  trustThread: { request: undefined; response: OkResponse };
+  prompt: { request: PromptRequest; response: PromptResponse };
   fork: { request: ForkThreadRequest; response: ForkThreadResponse };
   deleteThread: { request: undefined; response: DeleteThreadResponse };
+  transcript: { request: undefined; response: TranscriptPage };
+  pty: { request: undefined; response: undefined };
   decidePermission: { request: PermissionDecisionRequest; response: PermissionDecisionResponse };
   hooks: { request: HookIngestRequest; response: HookIngestResponse };
+  hookEvent: { request: Record<string, unknown>; response: PermissionHookOutput | undefined };
+  statusline: { request: Record<string, unknown>; response: undefined };
 }
 
 export type RouteRequest<R extends RouteName> = RouteBodies[R]["request"];

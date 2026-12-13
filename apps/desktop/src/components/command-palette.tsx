@@ -48,10 +48,12 @@ export function CommandPalette() {
                 >
                   <StatusDot status={thread.status} />
                   <span style={{ paddingLeft: depth * 12 }} className="truncate">
-                    {depth > 0 && <span className="mr-1 text-subtle-foreground">↳</span>}
+                    {depth > 0 && <span className="mr-1 text-text-tertiary">↳</span>}
                     {thread.title}
                   </span>
-                  <span className="truncate text-2xs text-subtle-foreground">{thread.statusNote}</span>
+                  <span className="truncate text-2xs text-text-tertiary in-data-[selected=true]:text-text-secondary">
+                    {thread.statusNote}
+                  </span>
                   <CommandShortcut>{THREAD_STATUS_LABEL[thread.status]}</CommandShortcut>
                 </CommandItem>
               ))}
@@ -66,7 +68,8 @@ export function CommandPalette() {
             disabled={projects.length === 0}
             onSelect={() => run(() => void store.createThread())}
           >
-            <Plus /> New thread{active ? ` in ${projects.find((p) => p.id === active.projectId)?.name ?? "project"}` : ""}
+            <Plus /> New thread
+            {active ? ` in ${projects.find((p) => p.id === active.projectId)?.name ?? "project"}` : ""}
           </CommandItem>
           <CommandItem
             value="action:fork"
@@ -76,16 +79,28 @@ export function CommandPalette() {
           >
             <GitFork /> Fork current thread{active ? ` (${active.title})` : ""}
           </CommandItem>
-          <CommandItem value="action:split" keywords={["toggle split view", "side by side"]} onSelect={() => run(() => store.toggleSplit())}>
+          <CommandItem
+            value="action:split"
+            keywords={["toggle split view", "side by side"]}
+            onSelect={() => run(() => store.toggleSplit())}
+          >
             <Columns2 /> {state.ui.split ? "Close split" : "Split view"}
             <CommandShortcut>{mod}\</CommandShortcut>
           </CommandItem>
-          <CommandItem value="action:background" keywords={["toggle background panel", "tasks"]} onSelect={() => run(() => store.toggleBackground())}>
+          <CommandItem
+            value="action:background"
+            keywords={["toggle background panel", "tasks"]}
+            onSelect={() => run(() => store.toggleBackground())}
+          >
             <PanelRight /> Toggle background panel
             <CommandShortcut>{mod}B</CommandShortcut>
           </CommandItem>
           {state.connection.status !== "open" && (
-            <CommandItem value="action:reconnect" keywords={["reconnect daemon", "retry"]} onSelect={() => run(() => store.reconnect())}>
+            <CommandItem
+              value="action:reconnect"
+              keywords={["reconnect daemon", "retry"]}
+              onSelect={() => run(() => store.reconnect())}
+            >
               <RefreshCw /> Reconnect to daemon
             </CommandItem>
           )}

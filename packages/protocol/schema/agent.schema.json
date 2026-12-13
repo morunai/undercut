@@ -1,26 +1,44 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Agent",
-  "description": "A subagent or background shell (SPEC §3). Timestamps are Unix epoch milliseconds.",
+  "description": "A subagent or background shell (SPEC §3, ADR 0001 D19-D21). Timestamps are Unix epoch milliseconds.",
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "threadId", "sessionId", "kind", "label", "status", "startedAt"],
   "properties": {
     "id": {
       "type": "string",
-      "description": "tool_use_id that started it."
+      "description": "tool_use_id of the Agent/Task or background Bash call; `agent:<agentId>` for agents that have none (workflow and named/revived agents, Q16)."
     },
     "threadId": {
       "type": "string"
     },
     "sessionId": {
-      "type": "string"
+      "type": "string",
+      "description": "Session whose transcript holds the tool call."
     },
     "kind": {
       "$ref": "#/$defs/AgentKind"
     },
+    "agentId": {
+      "type": "string",
+      "description": "Claude Code agent id (subagent file id, `tool_response.agentId`, SubagentStart `agent_id`). Subagents only; absent until PostToolUse/SubagentStart reports it."
+    },
+    "backgroundTaskId": {
+      "type": "string",
+      "description": "Background shell id (`tool_response.backgroundTaskId`, `b` + 8 chars). Shells only."
+    },
+    "parentAgentId": {
+      "type": "string",
+      "description": "agentId of the subagent that started this one (PreToolUse `agent_id`, or the workflow directory nesting); absent for agents started by the main session."
+    },
+    "agentType": {
+      "type": "string",
+      "description": "Subagent type (`subagent_type` / SubagentStart `agent_type`)."
+    },
     "label": {
-      "type": "string"
+      "type": "string",
+      "description": "tool_input.description, else the shell command."
     },
     "status": {
       "$ref": "#/$defs/AgentStatus"
@@ -31,8 +49,25 @@
     "endedAt": {
       "type": "integer"
     },
+    "turnEndedAt": {
+      "type": "integer",
+      "description": "Last SubagentStop: the agent's turn ended. Not a close signal (Q3); cleared by a later SubagentStart."
+    },
+    "summary": {
+      "type": "string",
+      "description": "`<summary>` of the terminal `<task-notification>` (D22)."
+    },
+    "exitCode": {
+      "type": "integer",
+      "description": "Shell exit code from the notification or the `.output` trailer `[exited with code N]`."
+    },
     "transcriptPath": {
-      "type": "string"
+      "type": "string",
+      "description": "Subagent transcript `<session dir>/subagents/agent-<agentId>.jsonl` (subagents only, D19)."
+    },
+    "outputPath": {
+      "type": "string",
+      "description": "Live output file (`tool_response.outputFile` / `backgroundOutputPath`)."
     }
   },
   "$defs": {
@@ -43,9 +78,9 @@
     },
     "AgentStatus": {
       "title": "AgentStatus",
-      "description": "`interrupted` = still running when its process died (marked during recovery).",
+      "description": "ADR 0001 D19-D21: `starting` (PreToolUse) → `running` (PostToolUse async_launched / SubagentStart) → `done` | `failed` | `stopped` (terminal `<task-notification>` completed/failed/stopped, or PostToolUse status completed for foreground agents) | `interrupted` (`killed`, or still open when its session ended, the process died, or the daemon recovered). An agent can be resumed: a later SubagentStart reopens it.",
       "type": "string",
-      "enum": ["running", "done", "failed", "interrupted"]
+      "enum": ["starting", "running", "done", "failed", "stopped", "interrupted"]
     }
   }
 }

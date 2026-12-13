@@ -1,19 +1,21 @@
-import type { Agent } from "@/protocol/types";
+import type { Agent } from "@ccx/protocol";
 
 export interface BackgroundSummary {
-  /** Running subagents and shells, longest-running first. */
+  /** Starting and running subagents and shells, longest-running first. */
   running: Agent[];
-  /** Killed by a crash/restart (SPEC §4.6), newest first. */
+  /** Killed by a crash/restart (SPEC §4.6) or stopped, newest first. */
   interrupted: Agent[];
   finished: number;
   failed: number;
 }
 
+export const isLive = (a: Agent) => a.status === "running" || a.status === "starting";
+
 export function summarizeBackground(agents: Agent[]): BackgroundSummary {
-  const running = agents.filter((a) => a.status === "running").sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  const running = agents.filter(isLive).sort((a, b) => a.startedAt - b.startedAt);
   const interrupted = agents
-    .filter((a) => a.status === "interrupted")
-    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+    .filter((a) => a.status === "interrupted" || a.status === "stopped")
+    .sort((a, b) => b.startedAt - a.startedAt);
   return {
     running,
     interrupted,

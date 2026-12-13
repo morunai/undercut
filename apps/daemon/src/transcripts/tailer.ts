@@ -1,0 +1,737 @@
+/**
+ * TranscriptTailer (ADR 0001 D2, D7, D23, D24).
+ *
+ * Watches the projects root (`$CCX_CLAUDE_PROJECTS_DIR`, default `~/.claude/projects`):
+ *   <slug>/<sid>.jsonl, <slug>/<sid>/subagents/**\/agent-<id>.jsonl, …/agent-<id>.meta.json
+ * plus background-shell `.output` files registered from `toolUseResult.backgroundOutputPath`.
+ *
+ * - Change sources: recursive fs.watch (FSEvents on macOS) and a periodic rescan as a safety net.
+ *   Each file is read after a short per-file debounce; a read in flight coalesces further events.
+ * - Reading: byte offset + partial-line buffer (FileTail). Rotation (new inode) or truncation restarts
+ *   from 0; lines whose uuid was already emitted are skipped, so a rewrite never duplicates messages.
+ * - Start position: files that exist when the tailer starts are tailed from EOF (history is served by
+ *   page()); files created afterwards are read from byte 0.
+ * - Discovery: the first batch of a main-session file that no thread claims (after a grace period, so a
+ *   SessionStart hook can claim it first) is reported once through onNewSession (D10, principle 4).
+ */
+import {
+  closeSync,
+  type FSWatcher,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  type Stats,
+  statSync,
+  watch,
+} from "node:fs";
+import { join } from "node:path";
+import {
+  TRANSCRIPT_PAGE_DEFAULT,
+  TRANSCRIPT_PAGE_MAX,
+  type TranscriptMessage,
+  type TranscriptMessageOf,
+  type TranscriptPage,
+} from "@ccx/protocol";
+import { systemClock } from "../clock";
+import { CcxError } from "../errors";
+import type {
+  Clock,
+  DiscoveredSession,
+  Store,
+  TaskNotification,
+  TranscriptBatch,
+  TranscriptNormalizer,
+  TranscriptQuery,
+  TranscriptTailer,
+  Unsubscribe,
+} from "../interfaces";
+import { FileTail, type ParsedTranscript, TranscriptFileCache } from "./file";
+import { DefaultTranscriptNormalizer, normalizeRaw, type ToolResultFact } from "./normalize";
+import { pageChain } from "./page";
+import {
+  classifyTranscriptPath,
+  isSafeId,
+  parentAgentFromNesting,
+  predictProjectDir,
+  type TranscriptFileRef,
+} from "./paths";
+
+/** TranscriptBatch plus the facts AgentTracker needs (line timestamps, toolUseResult ids). */
+export interface TailBatch extends TranscriptBatch {
+  /** Notifications with the timestamp of the line they came from. */
+  timedNotifications: { notification: TaskNotification; ts?: number }[];
+  toolResults: (ToolResultFact & { ts?: number })[];
+  /** First `cwd` seen in the batch. */
+  cwd?: string;
+  /** True when this batch re-reads a replaced/truncated file. */
+  reset: boolean;
+  /** The file was first seen after the tailer started (read from byte 0). */
+  newFile: boolean;
+}
+
+/** `agent-<id>.meta.json` content (D19, D23: rewritten in place, re-read on change). */
+export interface AgentMetaUpdate {
+  sessionId: string;
+  agentId: string;
+  path: string;
+  /** Sibling `agent-<id>.jsonl`. */
+  transcriptPath: string;
+  parentAgentId?: string;
+  meta: {
+    toolUseId?: string;
+    description?: string;
+    agentType?: string;
+    finished?: boolean;
+    stoppedByUser?: boolean;
+  };
+}
+
+/** Background shell `.output` trailer `[exited with code N]` / `[killed]` (D20 last resort). */
+export interface ShellTrailer {
+  sessionId: string;
+  backgroundTaskId: string;
+  path: string;
+  exitCode?: number;
+  killed: boolean;
+}
+
+export interface TailerOptions {
+  /** resolveClaudeProjectsDir(env). */
+  projectsDir: string;
+  /** Thread/session lookups for page() and the "claimed" check. */
+  store: Pick<Store, "getThread" | "getSession">;
+  clock?: Clock;
+  normalizer?: TranscriptNormalizer;
+  log?: (message: string, err?: unknown) => void;
+  /** Recursive fs.watch on the projects root. Default true. */
+  watch?: boolean;
+  /** Rescan period (ms) for missed watch events and shell outputs; 0 disables. Default 2000. */
+  pollIntervalMs?: number;
+  /** Per-file debounce after a change (ms). Default 50. */
+  debounceMs?: number;
+  /** Delay before reporting an unclaimed session (ms), so SessionStart can claim it. Default 1500. */
+  newSessionGraceMs?: number;
+  /** Default: a Session row exists. */
+  isClaimed?: (sessionId: string) => boolean;
+  /** Subagent dirs are rescanned only for sessions whose main file changed this recently. Default 6 h. */
+  activeWindowMs?: number;
+}
+
+interface Tracked {
+  ref: TranscriptFileRef;
+  tail?: FileTail;
+  seen: Set<string>;
+  /** Last compact_boundary message (summary folding across batches). */
+  lastBoundary?: TranscriptMessageOf<"compact_boundary">;
+  timer?: ReturnType<typeof setTimeout>;
+  reading: boolean;
+  dirty: boolean;
+  newFile: boolean;
+  /** meta.json signature (size:mtime). */
+  metaSig?: string;
+}
+
+interface ShellWatch {
+  sessionId: string;
+  backgroundTaskId: string;
+  path: string;
+  since: number;
+  lastSize: number;
+}
+
+const SHELL_WATCH_MAX_MS = 24 * 3600_000;
+const TRAILER_RE = /\[(?:exited with code (-?\d+)|(killed))\]\s*$/;
+
+const unref = (t: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>): void => {
+  (t as { unref?: () => void }).unref?.();
+};
+
+export class DefaultTranscriptTailer implements TranscriptTailer {
+  readonly projectsDir: string;
+  readonly cache: TranscriptFileCache;
+  private readonly normalizer: TranscriptNormalizer;
+  private readonly clock: Clock;
+  private readonly log: (message: string, err?: unknown) => void;
+  private readonly opts: Required<
+    Pick<TailerOptions, "debounceMs" | "pollIntervalMs" | "newSessionGraceMs" | "activeWindowMs">
+  > & {
+    watch: boolean;
+  };
+  private readonly isClaimed: (sessionId: string) => boolean;
+  private readonly store: TailerOptions["store"];
+
+  private readonly files = new Map<string, Tracked>();
+  private readonly shells = new Map<string, ShellWatch>();
+  private readonly trackedSessions = new Set<string>();
+  private readonly predicted = new Set<string>();
+  private readonly located = new Map<string, string>();
+  private readonly discovered = new Set<string>();
+  private readonly pendingDiscovery = new Map<string, ReturnType<typeof setTimeout>>();
+
+  private readonly batchListeners = new Set<(b: TailBatch) => void>();
+  private readonly sessionListeners = new Set<(s: DiscoveredSession) => void>();
+  private readonly metaListeners = new Set<(m: AgentMetaUpdate) => void>();
+  private readonly shellListeners = new Set<(t: ShellTrailer) => void>();
+
+  private watcher?: FSWatcher;
+  private poller?: ReturnType<typeof setInterval>;
+  private running = false;
+  private initialScanDone = false;
+  private startedAt = 0;
+
+  constructor(opts: TailerOptions) {
+    this.projectsDir = opts.projectsDir;
+    this.store = opts.store;
+    this.clock = opts.clock ?? systemClock;
+    this.log = opts.log ?? (() => {});
+    this.normalizer = opts.normalizer ?? new DefaultTranscriptNormalizer({ log: (m) => this.log(m) });
+    this.cache = new TranscriptFileCache(this.normalizer);
+    this.opts = {
+      watch: opts.watch ?? true,
+      debounceMs: opts.debounceMs ?? 50,
+      pollIntervalMs: opts.pollIntervalMs ?? 2000,
+      newSessionGraceMs: opts.newSessionGraceMs ?? 1500,
+      activeWindowMs: opts.activeWindowMs ?? 6 * 3600_000,
+    };
+    this.isClaimed = opts.isClaimed ?? ((id) => this.store.getSession(id) !== undefined);
+  }
+
+  // --- lifecycle ---------------------------------------------------------------------------------
+
+  async start(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.initialScanDone = false;
+    this.startedAt = this.clock.now();
+    this.scan();
+    this.initialScanDone = true;
+    if (this.opts.watch) {
+      try {
+        this.watcher = watch(this.projectsDir, { recursive: true }, (_event, filename) => {
+          if (!filename) return;
+          this.touch(join(this.projectsDir, filename.toString()));
+        });
+        this.watcher.on("error", (err) => this.log("transcript watcher error; relying on rescans", err));
+      } catch (err) {
+        // Projects dir missing (claude never ran) or watch unsupported: the rescan still works.
+        this.log(`cannot watch ${this.projectsDir}; relying on rescans`, err);
+      }
+    }
+    if (this.opts.pollIntervalMs > 0) {
+      this.poller = setInterval(() => this.scan(), this.opts.pollIntervalMs);
+      unref(this.poller);
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    this.watcher?.close();
+    this.watcher = undefined;
+    if (this.poller) clearInterval(this.poller);
+    this.poller = undefined;
+    for (const f of this.files.values()) if (f.timer) clearTimeout(f.timer);
+    for (const t of this.pendingDiscovery.values()) clearTimeout(t);
+    this.pendingDiscovery.clear();
+  }
+
+  // --- listeners ---------------------------------------------------------------------------------
+
+  onBatch(listener: (batch: TranscriptBatch) => void): Unsubscribe {
+    return this.onTailBatch(listener);
+  }
+
+  onTailBatch(listener: (batch: TailBatch) => void): Unsubscribe {
+    this.batchListeners.add(listener);
+    return () => this.batchListeners.delete(listener);
+  }
+
+  onNewSession(listener: (session: DiscoveredSession) => void): Unsubscribe {
+    this.sessionListeners.add(listener);
+    return () => this.sessionListeners.delete(listener);
+  }
+
+  onAgentMeta(listener: (meta: AgentMetaUpdate) => void): Unsubscribe {
+    this.metaListeners.add(listener);
+    return () => this.metaListeners.delete(listener);
+  }
+
+  onShellTrailer(listener: (t: ShellTrailer) => void): Unsubscribe {
+    this.shellListeners.add(listener);
+    return () => this.shellListeners.delete(listener);
+  }
+
+  // --- tracking ----------------------------------------------------------------------------------
+
+  track(sessionId: string, hint: { transcriptPath?: string; cwd?: string; threadId?: string } = {}): void {
+    if (!isSafeId(sessionId)) return;
+    this.trackedSessions.add(sessionId);
+    if (hint.transcriptPath) {
+      const ref = classifyTranscriptPath(this.projectsDir, hint.transcriptPath);
+      if (ref?.kind === "main" && ref.sessionId === sessionId) {
+        this.touch(hint.transcriptPath);
+        this.scanSessionDir(join(this.projectsDir, ref.slug), sessionId);
+        return;
+      }
+    }
+    const known = this.located.get(sessionId);
+    if (known) {
+      this.touch(known);
+      return;
+    }
+    if (hint.cwd) {
+      // Arm early: the file will appear in the cwd's project dir (D2: prediction only, never decoding).
+      const p = join(predictProjectDir(this.projectsDir, hint.cwd), `${sessionId}.jsonl`);
+      this.predicted.add(p);
+      this.touch(p);
+    }
+    void this.locate(sessionId)
+      .then((p) => {
+        if (p) this.touch(p);
+      })
+      .catch((err) => this.log(`locate ${sessionId} failed`, err));
+  }
+
+  /** Watch a background shell's `.output` for its trailer (D23: path from toolUseResult). */
+  watchShellOutput(sessionId: string, backgroundTaskId: string, path: string): void {
+    if (this.shells.has(path)) return;
+    this.shells.set(path, { sessionId, backgroundTaskId, path, since: this.clock.now(), lastSize: -1 });
+    this.checkShell(path);
+  }
+
+  /** D2: glob(<projects>/*\/<sid>.jsonl). Exactly one hit; duplicates → CcxError("conflict"). */
+  async locate(sessionId: string): Promise<string | undefined> {
+    if (!isSafeId(sessionId)) throw new CcxError("bad_request", `invalid session id "${sessionId}"`);
+    const cached = this.located.get(sessionId);
+    if (cached && isFile(cached)) return cached;
+    const hits: string[] = [];
+    for (const slug of listDirs(this.projectsDir)) {
+      const p = join(this.projectsDir, slug, `${sessionId}.jsonl`);
+      if (isFile(p)) hits.push(p);
+    }
+    if (hits.length > 1) {
+      throw new CcxError(
+        "conflict",
+        `session ${sessionId} exists in ${hits.length} project dirs (D2): ${hits.join(", ")}`,
+      );
+    }
+    const hit = hits[0];
+    if (hit) this.located.set(sessionId, hit);
+    else this.located.delete(sessionId);
+    return hit;
+  }
+
+  /** Subagent transcript of a session (flat or nested under workflows/). */
+  async locateSubagent(sessionId: string, agentId: string): Promise<string | undefined> {
+    if (!isSafeId(agentId)) throw new CcxError("bad_request", `invalid agent id "${agentId}"`);
+    const main = await this.locate(sessionId);
+    if (!main) return undefined;
+    const root = join(main.slice(0, -".jsonl".length), "subagents");
+    const want = `agent-${agentId}.jsonl`;
+    const stack = [root];
+    while (stack.length > 0) {
+      const dir = stack.pop() as string;
+      for (const ent of readDirEntries(dir)) {
+        if (ent.isDirectory()) stack.push(join(dir, ent.name));
+        else if (ent.name === want && ent.isFile()) return join(dir, ent.name);
+      }
+    }
+    return undefined;
+  }
+
+  /** Whole-file parse (cached) of a session's main transcript. */
+  async readSession(sessionId: string): Promise<ParsedTranscript | undefined> {
+    const p = await this.locate(sessionId);
+    return p ? this.cache.read(p, { sessionId }) : undefined;
+  }
+
+  /** Every main-session file (sessionId, path) in one project dir. */
+  listProjectSessions(slugDir: string): { sessionId: string; path: string }[] {
+    const out: { sessionId: string; path: string }[] = [];
+    for (const ent of readDirEntries(slugDir)) {
+      if (!ent.isFile() || !ent.name.endsWith(".jsonl")) continue;
+      const sessionId = ent.name.slice(0, -".jsonl".length);
+      if (isSafeId(sessionId)) out.push({ sessionId, path: join(slugDir, ent.name) });
+    }
+    return out;
+  }
+
+  // --- paging (GET /v1/threads/:id/transcript) ------------------------------------------------
+
+  async page(query: TranscriptQuery): Promise<TranscriptPage> {
+    const thread = this.store.getThread(query.threadId);
+    if (!thread) throw new CcxError("not_found", `thread ${query.threadId} not found`);
+    const limit = query.limit ?? TRANSCRIPT_PAGE_DEFAULT;
+    if (!Number.isInteger(limit) || limit < 1 || limit > TRANSCRIPT_PAGE_MAX) {
+      throw new CcxError("bad_request", `limit must be an integer in 1..${TRANSCRIPT_PAGE_MAX}`);
+    }
+    const sessionId = query.sessionId ?? thread.activeSessionId;
+    if (!sessionId) return { threadId: thread.id, sessionId: "", messages: [] };
+    if (!isSafeId(sessionId)) throw new CcxError("bad_request", `invalid session id "${sessionId}"`);
+    const session = this.store.getSession(sessionId);
+    const belongs = session ? session.threadId === thread.id : thread.sessionIds.includes(sessionId);
+    if (!belongs) throw new CcxError("not_found", `session ${sessionId} is not part of thread ${thread.id}`);
+
+    let path: string | undefined;
+    if (query.agentId !== undefined) {
+      path = await this.locateSubagent(sessionId, query.agentId);
+    } else {
+      const known = session?.transcriptPath;
+      path =
+        known && isFile(known) && classifyTranscriptPath(this.projectsDir, known)
+          ? known
+          : await this.locate(sessionId);
+    }
+    const page: TranscriptPage = { threadId: thread.id, sessionId, messages: [] };
+    if (query.agentId !== undefined) page.agentId = query.agentId;
+    if (!path) return page; // D4.5: an interactive fork has no file until its first turn.
+    const ctx = query.agentId === undefined ? { sessionId } : { sessionId, agentId: query.agentId };
+    const parsed = await this.cache.read(path, ctx);
+    if (!parsed) return page;
+    const chain = pageChain(parsed, query.cursor === undefined ? { limit } : { limit, cursor: query.cursor });
+    page.messages = chain.messages;
+    if (chain.nextCursor) page.nextCursor = chain.nextCursor;
+    return page;
+  }
+
+  // --- scanning ----------------------------------------------------------------------------------
+
+  /** One rescan of the tree (also run by the poll timer). Exposed for tests. */
+  scan(): void {
+    const now = this.clock.now();
+    for (const slug of listDirs(this.projectsDir)) {
+      const slugDir = join(this.projectsDir, slug);
+      for (const ent of readDirEntries(slugDir)) {
+        if (ent.isFile() && ent.name.endsWith(".jsonl")) {
+          const path = join(slugDir, ent.name);
+          this.touch(path);
+          const sessionId = ent.name.slice(0, -".jsonl".length);
+          const st = safeStat(path);
+          const active =
+            this.trackedSessions.has(sessionId) || (st !== undefined && now - st.mtimeMs < this.opts.activeWindowMs);
+          if (active) this.scanSessionDir(slugDir, sessionId);
+        }
+      }
+    }
+    for (const p of this.predicted) if (isFile(p)) this.touch(p);
+    for (const path of this.shells.keys()) this.checkShell(path);
+  }
+
+  /** Flush: read every tracked file now (no debounce). Exposed for tests. */
+  async flush(): Promise<void> {
+    for (const f of this.files.values()) {
+      if (f.timer) clearTimeout(f.timer);
+      f.timer = undefined;
+      this.readNow(f);
+    }
+    for (const path of this.shells.keys()) this.checkShell(path);
+  }
+
+  private scanSessionDir(slugDir: string, sessionId: string): void {
+    const stack = [join(slugDir, sessionId, "subagents")];
+    while (stack.length > 0) {
+      const dir = stack.pop() as string;
+      for (const ent of readDirEntries(dir)) {
+        const p = join(dir, ent.name);
+        if (ent.isDirectory()) stack.push(p);
+        else if (ent.isFile()) this.touch(p);
+      }
+    }
+  }
+
+  /** A path changed (watch event, scan hit, or track()). */
+  private touch(path: string): void {
+    let f = this.files.get(path);
+    if (f) {
+      // Cheap skip for rescans: nothing changed since the last read.
+      const st = safeStat(path);
+      if (!st) return;
+      if (f.tail && !f.dirty && !f.timer && st.size === f.tail.offset && st.ino === f.tail.inode) return;
+      if (f.ref.kind === "meta" && f.metaSig === `${st.size}:${st.mtimeMs}`) return;
+    } else {
+      const ref = classifyTranscriptPath(this.projectsDir, path);
+      if (!ref) return;
+      const st = safeStat(path);
+      if (!st?.isFile()) return;
+      // Existing before start → tail from EOF (history comes from page()); created later → from byte 0.
+      const born = st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs;
+      const fromStart = this.initialScanDone && born >= this.startedAt - 1000;
+      f = { ref, seen: new Set(), reading: false, dirty: false, newFile: fromStart };
+      if (ref.kind === "meta") {
+        if (!fromStart) f.metaSig = `${st.size}:${st.mtimeMs}`;
+      } else {
+        f.tail = new FileTail(path, fromStart ? 0 : st.size, st.ino);
+      }
+      this.files.set(path, f);
+      if (ref.kind === "main") this.located.set(ref.sessionId, path);
+      if (!fromStart) return;
+    }
+    this.schedule(f);
+  }
+
+  private schedule(f: Tracked): void {
+    if (!this.running) return;
+    if (f.timer) clearTimeout(f.timer);
+    f.timer = setTimeout(() => {
+      f.timer = undefined;
+      this.readNow(f);
+    }, this.opts.debounceMs);
+    unref(f.timer);
+  }
+
+  private readNow(f: Tracked): void {
+    if (f.reading) {
+      f.dirty = true;
+      return;
+    }
+    f.reading = true;
+    try {
+      do {
+        f.dirty = false;
+        if (f.ref.kind === "meta") this.readMeta(f);
+        else this.readLines(f);
+      } while (f.dirty);
+    } catch (err) {
+      this.log(`transcript read failed: ${f.ref.path}`, err);
+    } finally {
+      f.reading = false;
+    }
+  }
+
+  private readLines(f: Tracked): void {
+    const tail = f.tail as FileTail;
+    const r = tail.read();
+    if (r.dropped > 0) this.log(`transcript: dropped ${r.dropped} oversized line(s) in ${f.ref.path}`);
+    if (r.reset) this.log(`transcript: ${f.ref.path} was replaced or truncated; re-reading`);
+    if (r.lines.length === 0) return;
+    const ctx =
+      f.ref.agentId === undefined
+        ? { sessionId: f.ref.sessionId }
+        : { sessionId: f.ref.sessionId, agentId: f.ref.agentId };
+    const batch: TailBatch = {
+      path: f.ref.path,
+      sessionId: f.ref.sessionId,
+      messages: [],
+      meta: [],
+      notifications: [],
+      timedNotifications: [],
+      toolResults: [],
+      reset: r.reset,
+      newFile: f.newFile,
+    };
+    if (f.ref.agentId) batch.agentId = f.ref.agentId;
+    for (const raw of r.lines) {
+      const n = normalizeRaw(this.normalizer, raw, ctx);
+      if (!n) continue;
+      const line = n.line;
+      const uuid = line.chain?.uuid;
+      if (uuid) {
+        if (f.seen.has(uuid)) continue;
+        f.seen.add(uuid);
+      }
+      if (line.cwd && batch.cwd === undefined) batch.cwd = line.cwd;
+      for (const m of line.messages) {
+        batch.messages.push(m);
+        if (m.kind === "compact_boundary") f.lastBoundary = m;
+      }
+      if (line.compactSummary) this.foldSummary(f, batch.messages, line.compactSummary);
+      batch.meta.push(...line.meta);
+      for (const n2 of line.notifications) {
+        batch.notifications.push(n2);
+        batch.timedNotifications.push(line.ts === undefined ? { notification: n2 } : { notification: n2, ts: line.ts });
+      }
+      for (const t of line.toolResults) batch.toolResults.push(line.ts === undefined ? t : { ...t, ts: line.ts });
+    }
+    if (f.ref.kind === "main") this.cache.invalidate(f.ref.path);
+    const empty =
+      batch.messages.length === 0 &&
+      batch.meta.length === 0 &&
+      batch.notifications.length === 0 &&
+      batch.toolResults.length === 0;
+    if (!empty) this.emit(this.batchListeners, batch);
+    if (f.ref.kind === "main") this.maybeDiscover(f, batch);
+  }
+
+  private foldSummary(
+    f: Tracked,
+    batchMessages: TranscriptMessage[],
+    s: { boundaryUuid?: string; text: string; truncated: boolean },
+  ): void {
+    const b = f.lastBoundary;
+    if (!b || (s.boundaryUuid && s.boundaryUuid !== b.uuid)) return;
+    const folded: TranscriptMessageOf<"compact_boundary"> = { ...b, summary: s.text };
+    if (s.truncated) folded.truncated = true;
+    const i = batchMessages.lastIndexOf(b);
+    // Same batch: replace in place. Later batch: re-send the boundary (clients upsert by uuid + kind).
+    if (i >= 0) batchMessages[i] = folded;
+    else batchMessages.push(folded);
+    f.lastBoundary = folded;
+  }
+
+  private maybeDiscover(f: Tracked, batch: TailBatch): void {
+    const sessionId = f.ref.sessionId;
+    if (this.discovered.has(sessionId) || this.pendingDiscovery.has(sessionId)) return;
+    const fire = () => {
+      this.pendingDiscovery.delete(sessionId);
+      if (this.discovered.has(sessionId) || this.isClaimed(sessionId)) {
+        this.discovered.add(sessionId);
+        return;
+      }
+      this.discovered.add(sessionId);
+      const d: DiscoveredSession = { sessionId, path: f.ref.path };
+      const cwd = batch.cwd;
+      if (cwd) d.cwd = cwd;
+      const derived = batch.meta.flatMap((m) => (m.kind === "derived_from" ? m.sessions : []));
+      if (derived.length > 0) d.derivedFrom = derived;
+      this.emit(this.sessionListeners, d);
+    };
+    if (this.isClaimed(sessionId)) {
+      this.discovered.add(sessionId);
+      return;
+    }
+    if (this.opts.newSessionGraceMs <= 0) {
+      fire();
+      return;
+    }
+    const t = setTimeout(fire, this.opts.newSessionGraceMs);
+    unref(t);
+    this.pendingDiscovery.set(sessionId, t);
+  }
+
+  private readMeta(f: Tracked): void {
+    const st = safeStat(f.ref.path);
+    if (!st) return;
+    const sig = `${st.size}:${st.mtimeMs}`;
+    if (sig === f.metaSig) return;
+    const update = readAgentMeta(f.ref);
+    if (!update) return; // being rewritten; the next event re-reads it
+    f.metaSig = sig;
+    this.emit(this.metaListeners, update);
+  }
+
+  private checkShell(path: string): void {
+    const s = this.shells.get(path);
+    if (!s) return;
+    if (this.clock.now() - s.since > SHELL_WATCH_MAX_MS) {
+      this.shells.delete(path);
+      return;
+    }
+    let st: Stats;
+    try {
+      st = lstatSync(path);
+    } catch {
+      return;
+    }
+    // tasks/<agentId>.output are symlinks to agent transcripts: never shells (D23).
+    if (st.isSymbolicLink()) {
+      this.shells.delete(path);
+      return;
+    }
+    if (!st.isFile() || st.size === s.lastSize) return;
+    s.lastSize = st.size;
+    const tailText = readTail(path, 512);
+    const m = TRAILER_RE.exec(tailText);
+    if (!m) return;
+    this.shells.delete(path);
+    const t: ShellTrailer = {
+      sessionId: s.sessionId,
+      backgroundTaskId: s.backgroundTaskId,
+      path,
+      killed: m[2] !== undefined,
+    };
+    if (m[1] !== undefined) t.exitCode = Number(m[1]);
+    this.emit(this.shellListeners, t);
+  }
+
+  private emit<T>(listeners: Set<(v: T) => void>, value: T): void {
+    for (const l of listeners) {
+      try {
+        l(value);
+      } catch (err) {
+        this.log("transcript listener failed", err);
+      }
+    }
+  }
+}
+
+/** Parse an `agent-<id>.meta.json` (D19/D23); undefined while it is being rewritten or malformed. */
+export function readAgentMeta(ref: TranscriptFileRef): AgentMetaUpdate | undefined {
+  if (ref.kind !== "meta" || !ref.agentId) return undefined;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readSmall(ref.path, 1 << 20));
+  } catch {
+    return undefined;
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const meta: AgentMetaUpdate["meta"] = {};
+  if (typeof o.toolUseId === "string") meta.toolUseId = o.toolUseId;
+  if (typeof o.description === "string") meta.description = o.description;
+  if (typeof o.agentType === "string") meta.agentType = o.agentType;
+  if (typeof o.finished === "boolean") meta.finished = o.finished;
+  if (typeof o.stoppedByUser === "boolean") meta.stoppedByUser = o.stoppedByUser;
+  const update: AgentMetaUpdate = {
+    sessionId: ref.sessionId,
+    agentId: ref.agentId,
+    path: ref.path,
+    transcriptPath: ref.path.replace(/\.meta\.json$/, ".jsonl"),
+    meta,
+  };
+  const parent = parentAgentFromNesting(ref.nesting);
+  if (parent && parent !== ref.agentId) update.parentAgentId = parent;
+  return update;
+}
+
+// --- fs helpers ---------------------------------------------------------------------------------
+
+function safeStat(path: string): Stats | undefined {
+  try {
+    return statSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function isFile(path: string): boolean {
+  return safeStat(path)?.isFile() === true;
+}
+
+function readDirEntries(dir: string) {
+  try {
+    return readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+}
+
+function listDirs(dir: string): string[] {
+  return readDirEntries(dir)
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name);
+}
+
+function readSmall(path: string, max: number): string {
+  const fd = openSync(path, "r");
+  try {
+    const buf = Buffer.allocUnsafe(max);
+    const got = readSync(fd, buf, 0, max, 0);
+    return buf.subarray(0, got).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readTail(path: string, bytes: number): string {
+  const st = safeStat(path);
+  if (!st) return "";
+  const fd = openSync(path, "r");
+  try {
+    const len = Math.min(bytes, st.size);
+    const buf = Buffer.allocUnsafe(len);
+    const got = readSync(fd, buf, 0, len, st.size - len);
+    return buf.subarray(0, got).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}

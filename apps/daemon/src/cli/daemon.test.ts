@@ -22,7 +22,8 @@ test("`ccx daemon` serves until aborted, prints the token path but never the tok
   );
   const deadline = Date.now() + 5000;
   while (!out.some((l) => l.startsWith("recovery:")) && Date.now() < deadline) await Bun.sleep(20);
-  expect(out[0]).toBe(`ccx daemon http://127.0.0.1:${port} (token file ${join(home, "token")})`);
+  // Warnings (e.g. no ~/.claude/projects yet) may come first.
+  expect(out).toContain(`ccx daemon http://127.0.0.1:${port} (token file ${join(home, "token")})`);
   const token = readFileSync(join(home, "token"), "utf8").trim();
   const health = await fetch(`http://127.0.0.1:${port}/v1/health`, { headers: { authorization: `Bearer ${token}` } });
   expect(health.status).toBe(200);

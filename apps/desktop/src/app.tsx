@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn, isMac } from "@/lib/utils";
 import { useApp } from "@/state/context";
+import { TIMING } from "@/styles/status";
 import { matchShortcut } from "@/terminal/shortcuts";
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -33,26 +34,25 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [store]);
 
-  const offline = connection.status !== "open";
   const panes = ui.split ? ui.panes : [ui.panes[0], null];
 
   return (
-    <TooltipProvider delayDuration={400}>
-      <div className="flex h-full bg-background text-foreground">
+    <TooltipProvider delayDuration={TIMING.tooltipDelay}>
+      <div className="flex h-full bg-surface-base text-text-primary">
         <Sidebar inTauri={inTauri} />
         <main className="flex min-w-0 flex-1 flex-col">
           <TabBar inTauri={inTauri} />
           <ConnectionBanner connection={connection} onRetry={() => store.reconnect()} />
-          <div className={cn("flex min-h-0 flex-1 transition-opacity", offline && loaded && "opacity-60")}>
+          <div className="flex min-h-0 flex-1">
             {!loaded && connection.status === "down" ? (
               // Never reached the daemon this session: nothing to show yet, say why instead of spinning.
               <Centered>
-                <Unplug className="size-6 text-status-failed" />
+                <Unplug className="size-6 text-status-failed-dot" />
                 <div className="space-y-1">
-                  <h2 className="text-base font-medium">Can't reach the daemon</h2>
-                  <p className="max-w-sm text-sm text-muted-foreground">
-                    It runs as a launchd agent and normally restarts on its own; threads appear as soon as it
-                    answers. Claude sessions already running in tmux are unaffected.
+                  <h2 className="ccx-text-heading">Can't reach the daemon</h2>
+                  <p className="max-w-sm text-base text-text-secondary">
+                    It runs as a launchd agent and normally restarts on its own; threads appear as soon as it answers.
+                    Claude sessions already running in tmux are unaffected.
                   </p>
                 </div>
                 <Button variant="secondary" size="md" onClick={() => store.reconnect()}>
@@ -61,8 +61,8 @@ export function App() {
               </Centered>
             ) : !loaded ? (
               <Centered>
-                <Loader2 className="size-4 animate-spin text-subtle-foreground" />
-                <span className="text-sm text-muted-foreground">Loading threads…</span>
+                <Loader2 className="size-4 animate-spin text-text-tertiary" />
+                <span className="text-md text-text-secondary">Loading threads…</span>
               </Centered>
             ) : state.daemon.projects.length === 0 ? (
               <NoProjects />
@@ -71,7 +71,7 @@ export function App() {
             ) : (
               panes.map((id, i) =>
                 id ? (
-                  <div key={i} className={cn("flex min-w-0 flex-1", i === 1 && "border-l border-border")}>
+                  <div key={i} className={cn("flex min-w-0 flex-1", i === 1 && "border-l border-border-subtle")}>
                     <ThreadPane threadId={id} pane={i as 0 | 1} />
                   </div>
                 ) : null,
@@ -93,21 +93,22 @@ export function App() {
   );
 }
 
-/** A failed command (new thread, fork, permission decision). Dismisses itself after a while. */
+/** A failed command (patterns §12: "An action failed"). Dismisses itself after `timing.toast-with-action`. */
 function CommandErrorToast({ message, onDismiss }: { message: string; onDismiss: () => void }) {
   // Ref, so frequent store re-renders (new onDismiss identity) do not restart the timer.
   const dismiss = useRef(onDismiss);
   dismiss.current = onDismiss;
   useEffect(() => {
-    const t = setTimeout(() => dismiss.current(), 8_000);
+    const t = setTimeout(() => dismiss.current(), TIMING.toastWithAction);
     return () => clearTimeout(t);
   }, []);
   return (
     <div
       role="alert"
-      className="fixed bottom-4 left-1/2 z-50 flex max-w-lg -translate-x-1/2 items-center gap-2 rounded-md border border-status-failed/30 bg-surface-overlay py-1.5 pr-1.5 pl-3 text-xs shadow-lg"
+      className="fixed bottom-4 left-1/2 z-(--ccx-z-index-toast) flex w-(--ccx-layout-toast-width) -translate-x-1/2 items-center gap-2 overflow-hidden rounded-lg border border-border-default bg-surface-raised py-2 pr-1.5 pl-3.5 text-md shadow-toast"
     >
-      <span className="min-w-0 truncate text-foreground">{message}</span>
+      <span className="absolute inset-y-0 left-0 w-0.5 bg-status-failed-dot" />
+      <span className="min-w-0 flex-1 truncate text-text-primary">{message}</span>
       <Button size="icon-sm" aria-label="Dismiss" onClick={onDismiss}>
         <X />
       </Button>
@@ -122,16 +123,16 @@ function Centered({ children }: { children: React.ReactNode }) {
 function NoProjects() {
   return (
     <Centered>
-      <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-surface">
-        <FolderPlus className="size-5 text-muted-foreground" />
+      <div className="flex size-10 items-center justify-center rounded-lg border border-border-default bg-surface-panel">
+        <FolderPlus className="size-5 text-text-secondary" />
       </div>
       <div className="space-y-1">
-        <h2 className="text-base font-medium">No projects yet</h2>
-        <p className="max-w-sm text-sm text-muted-foreground">
+        <h2 className="ccx-text-heading">No projects yet</h2>
+        <p className="max-w-sm text-base text-text-secondary">
           Add a repository with the daemon CLI. Threads you start there — or in any plain terminal — show up here.
         </p>
       </div>
-      <code className="rounded-md border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-muted-foreground select-text">
+      <code className="rounded-md border border-border-default bg-surface-sunken px-2.5 py-1.5 font-mono text-sm text-text-secondary select-text">
         ccx project add ~/code/my-repo
       </code>
     </Centered>
@@ -141,11 +142,11 @@ function NoProjects() {
 function NoTabs({ onNew }: { onNew: () => void }) {
   return (
     <Centered>
-      <TerminalSquare className="size-6 text-subtle-foreground" />
-      <p className="text-sm text-muted-foreground">
+      <TerminalSquare className="size-6 text-text-tertiary" />
+      <p className="text-md text-text-secondary">
         No thread open. Pick one in the sidebar or press <kbd className="font-mono">{isMac ? "⌘" : "Ctrl+"}K</kbd>.
       </p>
-      <Button variant="secondary" size="md" onClick={onNew}>
+      <Button variant="primary" size="md" onClick={onNew}>
         New thread
       </Button>
     </Centered>

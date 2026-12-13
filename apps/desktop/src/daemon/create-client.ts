@@ -1,6 +1,9 @@
+import { MockTerminalTransport } from "@/terminal/mock-transport";
+import { WsPtyTransport } from "@/terminal/pty-transport";
+import type { TerminalTransport } from "@/terminal/transport";
 import type { DaemonClient } from "./client";
+import { LiveDaemonClient } from "./live";
 import { MockDaemonClient } from "./mock";
-import { WsDaemonClient } from "./ws";
 
 /**
  * Mock scenarios, selected with `?scenario=` (used by the Playwright screenshots):
@@ -11,27 +14,39 @@ import { WsDaemonClient } from "./ws";
  */
 export type MockScenario = "live" | "static" | "empty" | "down";
 
+export type DaemonMode = "mock" | "live";
+
 export function parseScenario(search: string): MockScenario {
   const s = new URLSearchParams(search).get("scenario");
   return s === "static" || s === "empty" || s === "down" ? s : "live";
 }
 
 /**
- * Picks the daemon client. The real WebSocket client is only used when a daemon URL is configured
- * (`VITE_CCX_DAEMON_URL`); until the daemon (M2) lands the app always runs against the mock.
- *
- * TODO(M2): read the bearer token from `$CCX_HOME/token` through a Tauri command instead of
- * localStorage. Never bake the token into the bundle via a VITE_ variable.
+ * Mock (default) or the real daemon. `?daemon=live|mock` wins over the build-time `VITE_CCX_DAEMON`.
+ * Live mode talks to the page's own origin; the dev/preview server proxies `/v1` (REST, events WS, PTY WS) to
+ * the daemon and adds the token (daemon-proxy.ts), so the token never reaches the webview (ADR 0002 D10.1).
  */
-export function createDaemonClient(search: string): DaemonClient {
-  const baseUrl = import.meta.env.VITE_CCX_DAEMON_URL as string | undefined;
-  if (baseUrl) {
-    return new WsDaemonClient({ baseUrl, token: localStorage.getItem("ccx.token") ?? "" });
+export function daemonMode(search: string, env: string | undefined = import.meta.env.VITE_CCX_DAEMON): DaemonMode {
+  const fromQuery = new URLSearchParams(search).get("daemon");
+  const mode = fromQuery ?? env;
+  return mode === "live" ? "live" : "mock";
+}
+
+export interface Connection {
+  client: DaemonClient;
+  /** PTY transport. Mock mode needs the client to draw its fake TUI. */
+  transport: (client: DaemonClient) => TerminalTransport;
+}
+
+export function createConnection(search: string): Connection {
+  if (daemonMode(search) === "live") {
+    return { client: new LiveDaemonClient(), transport: () => new WsPtyTransport() };
   }
   const scenario = parseScenario(search);
-  return new MockDaemonClient({
+  const client = new MockDaemonClient({
     seed: scenario === "empty" ? "empty" : "default",
     simulate: scenario === "live",
     startDown: scenario === "down",
   });
+  return { client, transport: () => new MockTerminalTransport(client) };
 }

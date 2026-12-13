@@ -3,62 +3,79 @@ import {
   DELETE_FORCE_PARAM,
   type ErrorResponse,
   type HealthResponse,
-  type HookEventName,
+  HOOK_HEADERS,
   type HookIngestRequest,
-  type HookIngestResponse,
   type OkResponse,
+  type PromptResponse,
   ROUTES,
   WS_SINCE_PARAM,
 } from "@ccx/protocol";
 import type { Server } from "bun";
+import type { PeerVerdict } from "../config/whois";
 import { CcxError, notImplemented, toCcxError } from "../errors";
-import type { HookIngest, PermissionBroker, ThreadService } from "../interfaces";
+import { createHookRoutes, HOOK_MAX_BODY_BYTES } from "../hooks/routes";
+import type { Clock, HookIngest, PermissionBroker, SpawnOrigin, ThreadService, TranscriptTailer } from "../interfaces";
+import { type PtyWsData, ptyUpgradeData } from "../pty/ws";
+import { handleTranscriptRequest } from "../transcripts/route";
 import { isAuthorized } from "./auth";
+import { AuthFailureLimiter, hasSecretQuery, hostAllowed, originAllowed } from "./guards";
 import { PARAM_RE, Router } from "./router";
 import { DEFAULT_MAX_BODY_BYTES, readJson, validateBody } from "./validate";
 import { parseSince, selectSubprotocol, type WsData } from "./ws";
 
+/** Header carrying CCX_THREAD_ID for hook ingest (HOOK_HEADERS.threadId, lower-cased). */
+export const THREAD_ID_HEADER = HOOK_HEADERS.threadId.toLowerCase();
+
+/** Statusline relay route (ROUTES.statusline). */
+export const STATUSLINE_PATH = ROUTES.statusline.path;
+
 /**
- * Header carrying CCX_THREAD_ID for hook ingest. Hook scripts can post the raw hook stdin to
- * POST /v1/hooks/<HookEventName> with this header instead of wrapping it in a HookIngestRequest.
+ * ADR 0002 D1: the listener class decides which endpoints exist on it. `local` = 127.0.0.1 (hooks,
+ * statusline, MCP, CLI, desktop, PTY); `remote` = the Tailscale listener (iOS). Local-only endpoints
+ * answer 404 on `remote`, and the WS bearer subprotocol is honoured on `local` only (0002 D10).
  */
-export const THREAD_ID_HEADER = "x-ccx-thread-id";
-
-/** Statusline relay shortcut: raw statusline JSON, same as POST /v1/hooks/Statusline. */
-export const STATUSLINE_PATH = "/v1/statusline";
-
-/** Keyed by every HookEventName, so adding one to the protocol fails typecheck until listed here. */
-const HOOK_EVENTS = {
-  SessionStart: true,
-  UserPromptSubmit: true,
-  Notification: true,
-  Stop: true,
-  PreToolUse: true,
-  PostToolUse: true,
-  SubagentStop: true,
-  PermissionRequest: true,
-  Statusline: true,
-} as const satisfies Record<HookEventName, true>;
-
-const isHookEvent = (name: string): name is HookEventName => Object.hasOwn(HOOK_EVENTS, name);
+export type ListenerClass = "local" | "remote";
 
 export interface HttpDeps {
-  token: string;
+  /** The bearer token, or a getter for the current one (rotation, C13). */
+  token: string | (() => string);
+  /** Default `local`. */
+  listener?: ListenerClass;
   threads: ThreadService;
-  /** TODO(M0): concrete hook semantics. Absent → hooks are validated and acknowledged only. */
+  /** Absent → hooks are validated and acknowledged only. */
   hooks?: HookIngest;
-  /** TODO(M0): permission flow. Absent → POST /v1/permissions/:id answers 501. */
+  /** Absent → POST /v1/permissions/:id answers 501. */
   permissions?: PermissionBroker;
+  /** Absent → GET /v1/threads/:id/transcript answers 501. */
+  transcripts?: Pick<TranscriptTailer, "page">;
+  /** WS /v1/threads/:id/pty is served only when true (a PtyWsHandler is mounted, local listener). */
+  pty?: boolean;
+  /**
+   * Startup gate ("reconcile before serving"): until it returns true every route except /v1/health answers
+   * 503 `unavailable`. Hook scripts treat that as "no daemon" (fail safe: the TUI keeps its own prompt).
+   */
+  ready?: () => boolean;
+  clock?: Clock;
   health: { version: string; startedAt: number };
   maxBodyBytes?: number;
+  /**
+   * C15 (remote listener only): Tailscale whois login check of the peer address, before authentication.
+   * `forbidden` → 403, `unavailable` → 503 (fail closed). Absent → no check (tests, loopback).
+   */
+  peerCheck?: (ip: string) => Promise<PeerVerdict>;
+  /** C14: failed authentications per remote address (remote listener only). Default: 10 per 10 minutes. */
+  authFailures?: AuthFailureLimiter;
   /** Never receives the token or request headers. */
   log?: (message: string, err?: unknown) => void;
 }
 
+/** Per-connection data of either websocket (events stream or PTY). */
+export type AnyWsData = WsData | PtyWsData;
+
 interface Ctx {
   req: Request;
   url: URL;
-  server: Server<WsData>;
+  server: Server<AnyWsData>;
 }
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
@@ -84,33 +101,46 @@ function parseForce(url: URL): boolean {
   throw new CcxError("bad_request", `${DELETE_FORCE_PARAM} must be true or false`);
 }
 
-/** Thread id for hook ingest: header and body must agree; at least one is required. */
-function resolveHookThreadId(req: Request, bodyThreadId: string | undefined): string {
+/** Thread id of a wrapped hook: header and body must agree; both absent = unmanaged session (principle 4). */
+function resolveHookThreadId(req: Request, bodyThreadId: string | undefined): string | undefined {
   const header = req.headers.get(THREAD_ID_HEADER) ?? undefined;
   if (header !== undefined && !PARAM_RE.test(header)) throw new CcxError("bad_request", "invalid thread id header");
   if (bodyThreadId !== undefined && !PARAM_RE.test(bodyThreadId)) throw new CcxError("bad_request", "invalid threadId");
   if (header !== undefined && bodyThreadId !== undefined && header !== bodyThreadId) {
     throw new CcxError("bad_request", "threadId in header and body differ");
   }
-  const threadId = bodyThreadId ?? header;
-  // TODO(M0): sessions started outside ccx have no CCX_THREAD_ID (SPEC §0.4); once SessionStart
-  // semantics land, ingest them without a thread instead of rejecting.
-  if (threadId === undefined) {
-    throw new CcxError("bad_request", `threadId is required (body field or ${THREAD_ID_HEADER} header)`);
-  }
-  return threadId;
+  return bodyThreadId ?? header;
 }
 
-/** Build the request handler shared by every bound address. Auth runs before routing. */
+/**
+ * ADR 0002 D17: packages/mcp sends the calling thread (CCX_THREAD_ID) in X-Ccx-Thread-Id on every call. On the
+ * thread-creating routes that makes the request an MCP spawn: capped, audited and recorded as `spawnedBy`.
+ */
+function spawnOrigin(req: Request): SpawnOrigin {
+  const caller = req.headers.get(THREAD_ID_HEADER);
+  if (caller === null) return {};
+  if (!PARAM_RE.test(caller)) throw new CcxError("bad_request", "invalid thread id header");
+  return { spawnedBy: caller };
+}
+
+const NOT_FOUND = (path: string) => errorResponse(new CcxError("not_found", `no route ${path}`));
+
+/** Build the request handler of one listener. Auth runs before routing. */
 export function createFetchHandler(deps: HttpDeps) {
   const maxBody = deps.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const listener: ListenerClass = deps.listener ?? "local";
+  const local = listener === "local";
+  const clock = deps.clock ?? { now: () => Date.now() };
+  const authFailures = local ? undefined : (deps.authFailures ?? new AuthFailureLimiter(clock));
   const body = async <N extends Parameters<typeof validateBody>[0]>(req: Request, name: N) =>
     validateBody(name, await readJson(req, maxBody));
-
-  const ingest = async (req: HookIngestRequest): Promise<Response> => {
-    const res: HookIngestResponse = deps.hooks ? await deps.hooks.ingest(req) : { ok: true };
-    return json(res);
-  };
+  const noHooks: HookIngest = { ingest: async () => ({ ok: true }) };
+  const hookRoutes = createHookRoutes({
+    hooks: deps.hooks ?? noHooks,
+    clock,
+    maxBodyBytes: Math.min(maxBody, HOOK_MAX_BODY_BYTES),
+    ...(deps.log ? { log: deps.log } : {}),
+  });
 
   const router = new Router<Ctx>()
     .add("GET", ROUTES.health.path, () => {
@@ -147,12 +177,14 @@ export function createFetchHandler(deps: HttpDeps) {
       if (input.repoPath !== undefined && !isAbsolute(input.repoPath)) {
         throw new CcxError("bad_request", "repoPath must be absolute");
       }
-      return json(await deps.threads.createThread(input), 201);
+      return json(await deps.threads.createThread(input, spawnOrigin(req)), 201);
     })
     .add("POST", ROUTES.prompt.path, async ({ req }, { id }) => {
       const input = await body(req, "PromptRequest");
-      await deps.threads.sendPrompt(id as string, input);
-      const res: OkResponse = { ok: true };
+      const res: PromptResponse = (await deps.threads.sendPrompt(id as string, input)) ?? {
+        ok: true,
+        delivery: "submitted",
+      };
       return json(res);
     })
     .add("POST", ROUTES.fork.path, async ({ req }, { id }) => {
@@ -160,7 +192,7 @@ export function createFetchHandler(deps: HttpDeps) {
       if (input.branch !== undefined && input.worktree !== true) {
         throw new CcxError("bad_request", "branch requires worktree: true");
       }
-      return json(await deps.threads.forkThread(id as string, input), 201);
+      return json(await deps.threads.forkThread(id as string, input, spawnOrigin(req)), 201);
     })
     .add("PATCH", ROUTES.updateThread.path, async ({ req }, { id }) => {
       const input = await body(req, "UpdateThreadRequest");
@@ -171,46 +203,101 @@ export function createFetchHandler(deps: HttpDeps) {
       const res: OkResponse = { ok: true };
       return json(res);
     })
+    .add("POST", ROUTES.trustThread.path, async (_ctx, { id }) => {
+      if (!deps.threads.trustThread) throw notImplemented("trust");
+      await deps.threads.trustThread(id as string);
+      const res: OkResponse = { ok: true };
+      return json(res);
+    })
     .add("DELETE", ROUTES.deleteThread.path, async ({ url }, { id }) => {
       const force = parseForce(url);
       return json(await deps.threads.deleteThread(id as string, { force }));
     })
+    .add("GET", ROUTES.transcript.path, async ({ url }, { id }) => {
+      if (!deps.transcripts) throw notImplemented("transcripts");
+      return json(await handleTranscriptRequest(deps.transcripts, id as string, new URLSearchParams(url.search)));
+    })
     .add("POST", ROUTES.decidePermission.path, async ({ req }, { id }) => {
       const input = await body(req, "PermissionDecisionRequest");
-      if (!deps.permissions) throw notImplemented("permission decisions (TODO(M0))");
-      return json({ permission: deps.permissions.decide(id as string, input) });
-    })
-    .add("POST", ROUTES.hooks.path, async ({ req }) => {
-      const input = await body(req, "HookIngestRequest");
-      return ingest({ ...input, threadId: resolveHookThreadId(req, input.threadId) });
-    })
-    .add("POST", `${ROUTES.hooks.path}/:event`, async ({ req }, { event }) => {
-      if (!event || !isHookEvent(event)) throw new CcxError("not_found", `unknown hook ${event}`);
-      return rawHook(req, event);
-    })
-    .add("POST", STATUSLINE_PATH, ({ req }) => rawHook(req, "Statusline"));
+      if (!deps.permissions) throw notImplemented("permission decisions");
+      return json({ permission: deps.permissions.decide(id as string, input, listener) });
+    });
 
-  /** Raw hook stdin (an object) → HookIngestRequest, validated by the same schema. */
-  async function rawHook(req: Request, hookEvent: HookEventName): Promise<Response> {
-    const payload = await readJson(req, maxBody);
-    const threadId = resolveHookThreadId(req, undefined);
-    return ingest(validateBody("HookIngestRequest", { hookEvent, threadId, payload }));
+  // ADR 0002 D1/D14/D18: hook ingest, statusline and the PTY bridge exist on the loopback listener only.
+  if (local) {
+    router
+      .add("GET", ROUTES.pty.path, ({ req, url, server }, { id }) => {
+        if (!deps.pty) throw notImplemented("terminal bridge");
+        if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+          throw new CcxError("bad_request", "websocket upgrade required");
+        }
+        const data = ptyUpgradeData(id as string, url);
+        const protocol = selectSubprotocol(req.headers.get("sec-websocket-protocol"));
+        const ok = server.upgrade(req, { data, headers: protocol ? { "sec-websocket-protocol": protocol } : {} });
+        if (!ok) throw new CcxError("bad_request", "websocket upgrade failed");
+        return undefined;
+      })
+      .add("POST", ROUTES.hooks.path, async ({ req, server }) => {
+        const input = await validateBody(
+          "HookIngestRequest",
+          await readJson(req, Math.min(maxBody, HOOK_MAX_BODY_BYTES)),
+        );
+        const threadId = resolveHookThreadId(req, input.threadId);
+        const wrapped: HookIngestRequest = { ...input, ...(threadId !== undefined ? { threadId } : {}) };
+        return hookRoutes.wrapped(wrapped, req, server);
+      })
+      .add("POST", ROUTES.hookEvent.path, ({ req, server }, { event }) =>
+        hookRoutes.hookEvent(req, event as string, server),
+      )
+      .add("POST", ROUTES.statusline.path, ({ req }) => hookRoutes.statusline(req));
   }
 
-  return async function fetch(req: Request, server: Server<WsData>): Promise<Response | undefined> {
-    // Auth gate first, for every path (incl. unknown ones, the WS upgrade and hook ingest).
-    if (!isAuthorized(req, deps.token)) return UNAUTHORIZED();
+  return async function fetch(req: Request, server: Server<AnyWsData>): Promise<Response | undefined> {
     let url: URL;
     try {
       url = new URL(req.url);
     } catch {
       return errorResponse(new CcxError("bad_request", "invalid url"));
     }
+    // C6: DNS rebinding (Host) and cross-site requests / WS hijacking (Origin), before anything else.
+    if (!hostAllowed(listener, url.hostname)) {
+      return errorResponse(new CcxError("misdirected", "unexpected Host header"));
+    }
+    const origin = req.headers.get("origin");
+    if (origin !== null && !originAllowed(origin, url.hostname)) {
+      return errorResponse(new CcxError("forbidden", "cross-origin requests are not allowed"));
+    }
+    // C11: credentials never travel in URLs; refuse instead of silently ignoring.
+    if (hasSecretQuery(url)) return errorResponse(new CcxError("bad_request", "credentials in the URL are refused"));
+    const addr = local ? "" : (server.requestIP?.(req)?.address ?? "").replace(/^::ffff:/, "") || "unknown";
+    // C15: only the user's own Tailscale devices reach the remote listener at all (fail closed).
+    if (!local && deps.peerCheck) {
+      const verdict = await deps.peerCheck(addr).catch((): PeerVerdict => "unavailable");
+      if (verdict === "forbidden")
+        return errorResponse(new CcxError("forbidden", "this Tailscale peer is not allowed"));
+      if (verdict === "unavailable") {
+        return errorResponse(new CcxError("unavailable", "cannot verify the Tailscale peer"), { "retry-after": "5" });
+      }
+    }
+    // Auth gate for every path (incl. unknown ones, the WS upgrades and hook ingest).
+    if (authFailures?.blocked(addr)) {
+      return errorResponse(new CcxError("rate_limited", "too many failed authentications"), { "retry-after": "600" });
+    }
+    const token = typeof deps.token === "function" ? deps.token() : deps.token;
+    if (!isAuthorized(req, token, { wsProtocol: local })) {
+      authFailures?.fail(addr);
+      return UNAUTHORIZED();
+    }
     const route = router.resolve(req.method, url.pathname);
-    if (route.kind === "not_found") return errorResponse(new CcxError("not_found", `no route ${url.pathname}`));
+    if (route.kind === "not_found") return NOT_FOUND(url.pathname);
     if (route.kind === "method_not_allowed") {
       const err = new CcxError("bad_request", `method ${req.method} not allowed`);
       return errorResponse(err, { allow: route.allow.join(", ") }, 405);
+    }
+    if (deps.ready && !deps.ready() && url.pathname !== ROUTES.health.path) {
+      return errorResponse(new CcxError("unavailable", "daemon is starting (recovery in progress)"), {
+        "retry-after": "1",
+      });
     }
     try {
       return await route.match.handler({ req, url, server }, route.match.params);

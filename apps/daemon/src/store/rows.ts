@@ -3,10 +3,12 @@ import type {
   Agent,
   AgentKind,
   AgentStatus,
+  PermissionDecidedBy,
   PermissionRequest,
   PermissionStatus,
   Project,
   Session,
+  SessionLineageVia,
   SessionSource,
   Statusline,
   Thread,
@@ -39,6 +41,15 @@ export interface ThreadRow {
   pinned: number;
   created_at: number;
   updated_at: number;
+  pending_session_id: string | null;
+  fork_point_message_index: number | null;
+  tmux_window_id: string | null;
+  tmux_pane_id: string | null;
+  exit_code: number | null;
+  permission_mode: string | null;
+  awaiting_trust: number;
+  unmanaged: number;
+  spawned_by: string | null;
 }
 
 export interface SessionRow {
@@ -48,6 +59,12 @@ export interface SessionRow {
   cwd: string;
   started_at: number;
   source: string;
+  parent_session_id: string | null;
+  parent_via: string | null;
+  parent_candidates: string | null;
+  fork_point_message_uuid: string | null;
+  ended_at: number | null;
+  end_reason: string | null;
 }
 
 export interface AgentRow {
@@ -60,6 +77,14 @@ export interface AgentRow {
   started_at: number;
   ended_at: number | null;
   transcript_path: string | null;
+  agent_id: string | null;
+  background_task_id: string | null;
+  parent_agent_id: string | null;
+  agent_type: string | null;
+  output_path: string | null;
+  summary: string | null;
+  exit_code: number | null;
+  turn_ended_at: number | null;
 }
 
 export interface PermissionRow {
@@ -69,9 +94,15 @@ export interface PermissionRow {
   tool_name: string;
   tool_input: string;
   status: string;
-  reason: string | null;
+  message: string | null;
   created_at: number;
   resolved_at: number | null;
+  input_digest: string;
+  expires_at: number;
+  summary: string | null;
+  tool_use_id: string | null;
+  permission_mode: string | null;
+  decided_by: string | null;
 }
 
 export interface StatuslineRow {
@@ -116,11 +147,20 @@ export function toThread(r: ThreadRow, sessionIds: string[]): Thread {
   opt(t, "forkPointMessageUuid", r.fork_point_message_uuid);
   opt(t, "statusNote", r.status_note);
   opt(t, "activeSessionId", r.active_session_id);
+  opt(t, "pendingSessionId", r.pending_session_id);
+  opt(t, "forkPointMessageIndex", r.fork_point_message_index);
+  opt(t, "tmuxWindowId", r.tmux_window_id);
+  opt(t, "tmuxPaneId", r.tmux_pane_id);
+  opt(t, "exitCode", r.exit_code);
+  opt(t, "permissionMode", r.permission_mode);
+  if (bool(r.awaiting_trust)) t.awaitingTrust = true;
+  if (bool(r.unmanaged)) t.unmanaged = true;
+  opt(t, "spawnedBy", r.spawned_by);
   return t;
 }
 
 export function toSession(r: SessionRow): Session {
-  return {
+  const s: Session = {
     id: r.id,
     threadId: r.thread_id,
     transcriptPath: r.transcript_path,
@@ -128,6 +168,13 @@ export function toSession(r: SessionRow): Session {
     startedAt: r.started_at,
     source: r.source as SessionSource,
   };
+  opt(s, "parentSessionId", r.parent_session_id);
+  opt(s, "parentVia", r.parent_via as SessionLineageVia | null);
+  if (r.parent_candidates !== null) s.parentCandidates = JSON.parse(r.parent_candidates) as string[];
+  opt(s, "forkPointMessageUuid", r.fork_point_message_uuid);
+  opt(s, "endedAt", r.ended_at);
+  opt(s, "endReason", r.end_reason);
+  return s;
 }
 
 export function toAgent(r: AgentRow): Agent {
@@ -142,6 +189,14 @@ export function toAgent(r: AgentRow): Agent {
   };
   opt(a, "endedAt", r.ended_at);
   opt(a, "transcriptPath", r.transcript_path);
+  opt(a, "agentId", r.agent_id);
+  opt(a, "backgroundTaskId", r.background_task_id);
+  opt(a, "parentAgentId", r.parent_agent_id);
+  opt(a, "agentType", r.agent_type);
+  opt(a, "outputPath", r.output_path);
+  opt(a, "summary", r.summary);
+  opt(a, "exitCode", r.exit_code);
+  opt(a, "turnEndedAt", r.turn_ended_at);
   return a;
 }
 
@@ -151,12 +206,18 @@ export function toPermission(r: PermissionRow): PermissionRequest {
     threadId: r.thread_id,
     toolName: r.tool_name,
     toolInput: JSON.parse(r.tool_input) as Record<string, unknown>,
+    inputDigest: r.input_digest,
     status: r.status as PermissionStatus,
     createdAt: r.created_at,
+    expiresAt: r.expires_at,
   };
   opt(p, "sessionId", r.session_id);
-  opt(p, "reason", r.reason);
+  opt(p, "summary", r.summary);
+  opt(p, "toolUseId", r.tool_use_id);
+  opt(p, "permissionMode", r.permission_mode);
+  opt(p, "message", r.message);
   opt(p, "resolvedAt", r.resolved_at);
+  opt(p, "decidedBy", r.decided_by as PermissionDecidedBy | null);
   return p;
 }
 

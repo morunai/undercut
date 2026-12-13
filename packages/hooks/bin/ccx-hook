@@ -1,17 +1,18 @@
 #!/bin/sh
-# ccx-hook <EventName>
+# ccx-hook <EventName> [--ccx-launch]
 #
 # Claude Code hook transport for ccx (SPEC §4.2). Reads the hook JSON payload
 # from stdin and POSTs it, unchanged, to
 #   ${CCX_DAEMON_URL:-http://127.0.0.1:47800}/v1/hooks/<EventName>
 # with `Authorization: Bearer <$CCX_HOME/token>` and, when set,
-# `X-Ccx-Thread-Id: $CCX_THREAD_ID`.
+# `X-Ccx-Thread-Id: $CCX_THREAD_ID` (plus X-Ccx-Tmux-Pane / X-Ccx-Claude-Pid,
+# HOOK_HEADERS in packages/protocol).
 #
 # Contract (do not break): this script must NEVER alter or block Claude Code.
 #   - always exits 0
 #   - never writes to stdout (hook stdout can be interpreted by Claude Code)
 #   - never writes to stderr
-#   - connect timeout 0.3s, total timeout 0.5s
+#   - connect timeout 0.3s, total timeout 0.5s (HOOK_TOTAL_TIMEOUT_MS)
 #   - daemon down / token missing / bad stdin / bad event name => silent no-op
 #   - CCX_DAEMON_URL must be loopback http (127.0.0.1 / localhost / [::1]);
 #     anything else => silent no-op, the token is never sent off-host
@@ -24,24 +25,27 @@
 
 event=${1-}
 
+# Allowlist (ADR 0002 D14): the non-blocking events of HOOK_REGISTRATIONS in
+# packages/protocol/src/routes.ts (test/hook.test.ts keeps the two in sync).
+# PermissionRequest has its own blocking script (ccx-permission-hook); the
+# statusline has ccx-statusline. Anything else: drain stdin, do nothing.
 case $event in
-  '' | *[!A-Za-z]*)
-    # Missing or suspicious event name: drain stdin and do nothing.
-    cat >/dev/null 2>&1
-    exit 0
-    ;;
-  PermissionRequest)
-    # TODO(M0): PermissionRequest is intentionally NOT handled by this
-    # transport. It has blocking semantics (must wait for an allow/deny
-    # decision from the app and print a decision JSON on stdout, falling back
-    # to the normal TUI prompt on timeout). Its name/payload/return contract is
-    # being confirmed in M0 (docs/adr/0001-poc.md). Until then the installer
-    # does not register it and this branch is a silent no-op, which leaves
-    # Claude Code's normal permission prompt untouched.
+  SessionStart | SessionEnd | UserPromptSubmit | Notification | Stop | \
+    PreToolUse | PostToolUse | SubagentStart | SubagentStop | PreCompact | PostCompact) ;;
+  *)
     cat >/dev/null 2>&1
     exit 0
     ;;
 esac
+
+# Daemon-launched claude gets these hooks through `--settings` with the marker
+# argument --ccx-launch, and CCX_LAUNCH_HOOKS=1 in its env (LAUNCH_HOOKS_ENV in
+# packages/protocol). A globally installed copy (`ccx install`, no marker)
+# stands down there, so every event reaches the daemon exactly once.
+if [ "${CCX_LAUNCH_HOOKS-}" = 1 ] && [ "${2-}" != --ccx-launch ]; then
+  cat >/dev/null 2>&1
+  exit 0
+fi
 
 ccx_home=${CCX_HOME:-${HOME:-}/.ccx}
 
@@ -66,6 +70,18 @@ case $thread_id in
   *[!A-Za-z0-9._:-]*) ;; # refuse values that could inject headers
   *) headers="$headers
 X-Ccx-Thread-Id: $thread_id" ;;
+esac
+# Thread fallbacks (ADR 0001 D8): the tmux pane, then the claude pid. Claude
+# Code runs the hook through `sh -c`, which execs this script, so $PPID is
+# the claude process.
+case ${TMUX_PANE-} in
+  %[0-9]*) case ${TMUX_PANE#%} in *[!0-9]*) ;; *) headers="$headers
+X-Ccx-Tmux-Pane: $TMUX_PANE" ;; esac ;;
+esac
+case ${PPID-} in
+  '' | *[!0-9]*) ;;
+  *) headers="$headers
+X-Ccx-Claude-Pid: $PPID" ;;
 esac
 
 # Loopback only: the daemon always runs on this Mac (SPEC §0.9), and the

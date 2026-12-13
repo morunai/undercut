@@ -1,0 +1,339 @@
+/**
+ * TmuxServer over the tmux CLI on the dedicated socket (`tmux -L ccx`, DECISIONS-2026-12-13 / Q11):
+ * server options and hooks (D27, D29.5), lazy placeholder windows and their single release (D29), pane-level
+ * operations addressed by `%pane_id` (D27, D28), bracketed paste through a named buffer (D25.3, S5), and one
+ * grouped view session per attached client (D32, S11).
+ *
+ * Single release (D29.4). `tmux wait-for -S` latches when nobody waits, and a latch left behind would release
+ * the next placeholder of that thread at once. So a signal is only ever sent while the window still carries the
+ * `@ccx_lazy` user option, and the same tmux command list clears it. The daemon's release() and the
+ * session-window-changed / client-attached hooks all use that one guarded command, so any number of opens,
+ * tab switches and attaches signal a placeholder exactly once, and never a window that runs claude.
+ */
+import { randomUUID } from "node:crypto";
+import { CcxError } from "../errors";
+import {
+  type CaptureOptions,
+  type LaunchSpec,
+  type LazyWindowSpec,
+  TMUX_OPEN_CHANNEL_PREFIX,
+  TMUX_VIEW_SESSION_PREFIX,
+  type TmuxPaneRef,
+  type TmuxServer,
+  type TmuxServerConfig,
+} from "../interfaces";
+import { singleLine } from "../text";
+import {
+  CliTmux,
+  type CreateTmuxOptions,
+  checkWindowName,
+  commandArgv,
+  cwdArg,
+  envFlags,
+  LAZY_OPTION,
+  tmuxError,
+  windowOptions,
+} from "./adapter";
+import { isScrubbedClaudeVar } from "./env";
+import { lazyPlaceholderCommand } from "./lazy";
+import { sanitizePaste } from "./text";
+
+/** `%<n>`: tmux pane ids. Targets by id survive window renames (D27). */
+export const PANE_ID = /^%\d{1,9}$/;
+/** View client ids (`ccx-view-<id>`): same alphabet as window names. */
+const CLIENT_ID = /^[A-Za-z0-9_-]{1,48}$/;
+/** tmux key names with optional C-/M-/S- modifiers ("Enter", "C-c", "Escape", "Down", "F5"). */
+const KEY_NAME = /^(?:[CMS]-){0,3}[A-Za-z0-9]{1,12}$/;
+/** Scrollback kept per pane (the TUI redraws, but `ccx attach` users scroll). */
+const HISTORY_LIMIT = "50000";
+
+/**
+ * Guarded release (see the file comment). Expanded by `run-shell -C` in the context of the target window:
+ * only a live pane whose window still has `@ccx_lazy` is signalled, and the option is cleared in the same
+ * command list. `extra` runs after the signal (release() uses it to learn whether it signalled).
+ */
+function guardedRelease(extra = ""): string {
+  const lazy = `#{${LAZY_OPTION}}`;
+  const body = `wait-for -S ${TMUX_OPEN_CHANNEL_PREFIX}${lazy} ; set-option -w -t #{window_id} -u ${LAZY_OPTION}${extra}`;
+  return `#{?#{&&:${lazy},#{!:#{pane_dead}}},${body},}`;
+}
+
+/** Hook command (D29.5): tmux formats are expanded by run-shell -C, never by a shell. */
+export const RELEASE_HOOK = `run-shell -C "${guardedRelease()}"`;
+const RELEASED_MARK = "ccx-released";
+
+export interface CreateTmuxServerOptions extends CreateTmuxOptions {}
+
+/**
+ * The full TmuxServer (TmuxAdapter & TmuxServerControl & TmuxViewSessions). `socket` defaults to
+ * DEFAULT_TMUX_SOCKET ("ccx"): the user's default tmux server is never used.
+ */
+export function createTmuxServer(opts: CreateTmuxServerOptions): CliTmuxServer {
+  return new CliTmuxServer(opts);
+}
+
+/** Kept for existing callers; returns the full server implementation. */
+export function createTmux(opts: CreateTmuxOptions): CliTmuxServer {
+  return new CliTmuxServer(opts);
+}
+
+export class CliTmuxServer extends CliTmux implements TmuxServer {
+  // -- TmuxServerControl ------------------------------------------------------------------------
+
+  async configureServer(config: TmuxServerConfig): Promise<void> {
+    await this.ensureSession();
+    const args: string[] = [
+      ...["set-option", "-s", "focus-events", "on", ";"],
+      ...["set-option", "-g", "-w", "remain-on-exit", "on", ";"],
+      ...["set-option", "-g", "history-limit", HISTORY_LIMIT, ";"],
+      ...["set-hook", "-g", "session-window-changed", RELEASE_HOOK, ";"],
+      ...["set-hook", "-g", "client-attached", RELEASE_HOOK],
+    ];
+    const died = config.paneDiedCommand.trim();
+    if (died) {
+      // tmux single quotes have no escapes; a quote would end the run-shell argument early.
+      if (died.includes("'") || /[\r\n]/.test(died)) {
+        throw new CcxError("bad_request", "paneDiedCommand must be one line without single quotes");
+      }
+      args.push(";", "set-hook", "-g", "pane-died", `run-shell -b '${died}'`);
+    } else {
+      args.push(";", "set-hook", "-g", "-u", "pane-died");
+    }
+    const r = await this.run(args);
+    if (r.code !== 0) throw tmuxError("configure", r);
+    await this.scrubServerEnv();
+  }
+
+  /** D27: a server started by someone else may carry CLAUDECODE / CLAUDE_CODE_* / ORCA_* in its global env. */
+  private async scrubServerEnv(): Promise<void> {
+    const r = await this.run(["show-environment", "-g"]);
+    if (r.code !== 0) return;
+    const names = r.stdout
+      .split("\n")
+      .map((line) => (line.startsWith("-") ? line.slice(1) : line.split("=", 1)[0]) ?? "")
+      .filter((name) => name && isScrubbedClaudeVar(name) && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name));
+    if (names.length === 0) return;
+    const args = names.flatMap((name, i) => [...(i ? [";"] : []), "set-environment", "-g", "-u", name]);
+    const u = await this.run(args);
+    if (u.code !== 0) throw tmuxError("set-environment", u);
+  }
+
+  async paneRef(name: string): Promise<TmuxPaneRef | undefined> {
+    checkWindowName(name);
+    // Not display-message: with a missing target it silently answers for the current pane.
+    const win = (await this.listWindows()).find((w) => w.name === name);
+    if (!win?.windowId || !win.paneId) return undefined;
+    return { windowId: win.windowId, paneId: win.paneId };
+  }
+
+  async newLazyWindow(spec: LazyWindowSpec): Promise<TmuxPaneRef> {
+    const { name, launch } = spec;
+    checkWindowName(name);
+    const placeholder = lazyPlaceholderCommand({
+      tmuxBin: this.tmuxBin,
+      channel: `${TMUX_OPEN_CHANNEL_PREFIX}${name}`,
+      message: singleLine(spec.message ?? `thread ${name} · waiting for tab to open`),
+      launch: launch.cmd,
+    });
+    const argv = commandArgv(placeholder);
+    const envArgs = envFlags(launch.env);
+    const dir = cwdArg(spec.cwd);
+    await this.ensureSession();
+    if (await this.hasWindow(name)) throw new CcxError("conflict", `tmux window "${name}" already exists`);
+    const target = this.target(name);
+    // The option is set before the placeholder runs, so a release can never be lost or doubled (D29.4).
+    const r = await this.run([
+      ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, "--", "sleep", "2147483647", ";"],
+      ...windowOptions(target),
+      ...["set-option", "-w", "-t", target, LAZY_OPTION, name, ";"],
+      ...["respawn-pane", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
+    ]);
+    if (r.code !== 0) {
+      await this.run(["kill-window", "-t", target]);
+      throw tmuxError("new-window", r);
+    }
+    const ref = await this.paneRef(name);
+    if (!ref) throw new CcxError("internal", `tmux window "${name}" vanished after creation`);
+    return ref;
+  }
+
+  /** D29.4: signal the placeholder of `name` once; a no-op when it is not (or no longer) lazy. */
+  async release(name: string): Promise<void> {
+    await this.tryRelease(name);
+  }
+
+  /** release() that resolves true when this call released the placeholder, false when there was nothing to. */
+  async tryRelease(name: string): Promise<boolean> {
+    checkWindowName(name);
+    // run-shell -t with a missing window silently falls back to the current one: check first.
+    if (!(await this.hasWindow(name))) throw new CcxError("not_found", `tmux window "${name}" not found`);
+    const r = await this.run([
+      "run-shell",
+      "-t",
+      this.target(name),
+      "-C",
+      guardedRelease(` ; display-message -p ${RELEASED_MARK}`),
+    ]);
+    if (r.code !== 0) {
+      if (!(await this.hasWindow(name))) throw new CcxError("not_found", `tmux window "${name}" not found`);
+      throw tmuxError("release", r, name);
+    }
+    return r.stdout.includes(RELEASED_MARK);
+  }
+
+  /** true while window `name` runs a placeholder that has not been released. */
+  async isLazy(name: string): Promise<boolean> {
+    checkWindowName(name);
+    return (await this.listWindows()).some((w) => w.name === name && w.lazy);
+  }
+
+  async respawnPane(paneId: string, launch: LaunchSpec, opts: { kill?: boolean } = {}): Promise<void> {
+    checkPaneId(paneId);
+    const argv = commandArgv(launch.cmd);
+    const envArgs = envFlags(launch.env);
+    const dir = cwdArg(launch.cwd);
+    const r = await this.run([
+      ...["set-option", "-w", "-q", "-u", "-t", paneId, LAZY_OPTION, ";"],
+      ...["respawn-pane", ...(opts.kill ? ["-k"] : []), "-t", paneId, "-c", dir, ...envArgs, "--", ...argv],
+    ]);
+    if (r.code !== 0) throw paneError("respawn-pane", r, paneId);
+  }
+
+  async capturePane(paneId: string, opts: CaptureOptions = {}): Promise<string> {
+    checkPaneId(paneId);
+    const args = ["capture-pane", "-p", "-t", paneId];
+    if (opts.ansi) args.push("-e");
+    const scrollback = Math.max(0, Math.floor(opts.scrollback ?? 0));
+    if (scrollback > 0) args.push("-S", String(-scrollback));
+    const r = await this.run(args);
+    if (r.code !== 0) throw paneError("capture-pane", r, paneId);
+    return r.stdout;
+  }
+
+  async pasteBracketed(paneId: string, rawText: string): Promise<void> {
+    checkPaneId(paneId);
+    // Control and bidi characters never reach the TUI: an ESC could end the bracketed paste early
+    // ("\x1b[201~") and turn the rest into keystrokes that answer a dialog (C22).
+    const text = sanitizePaste(rawText);
+    if (text.length === 0) return;
+    const buffer = `ccx-${randomUUID()}`;
+    const load = await this.run(["load-buffer", "-b", buffer, "-"], text);
+    if (load.code !== 0) throw paneError("load-buffer", load, paneId);
+    // -p: bracketed paste; -d: delete the named buffer afterwards (D25.3). Never send-keys -l (S5).
+    const r = await this.run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", paneId]);
+    if (r.code !== 0) {
+      await this.run(["delete-buffer", "-b", buffer]);
+      throw paneError("paste-buffer", r, paneId);
+    }
+  }
+
+  async sendKeysToPane(paneId: string, keys: readonly string[]): Promise<void> {
+    checkPaneId(paneId);
+    for (const key of keys) {
+      if (!KEY_NAME.test(key)) throw new CcxError("bad_request", `invalid tmux key name "${key}"`);
+    }
+    if (keys.length === 0) return;
+    const r = await this.run(["send-keys", "-t", paneId, ...keys]);
+    if (r.code !== 0) throw paneError("send-keys", r, paneId);
+  }
+
+  /** Pane id → window name, or undefined when the pane is gone. */
+  async paneWindow(paneId: string): Promise<string | undefined> {
+    checkPaneId(paneId);
+    return (await this.listWindows()).find((w) => w.paneId === paneId)?.name;
+  }
+
+  // -- TmuxViewSessions -------------------------------------------------------------------------
+
+  async createView(clientId: string, threadName: string): Promise<string> {
+    if (!CLIENT_ID.test(clientId)) throw new CcxError("bad_request", `invalid view client id "${clientId}"`);
+    checkWindowName(threadName);
+    const view = `${TMUX_VIEW_SESSION_PREFIX}${clientId}`;
+    await this.ensureSession();
+    if (!(await this.hasWindow(threadName))) {
+      throw new CcxError("not_found", `tmux window "${threadName}" not found`);
+    }
+    const r = await this.run([
+      ...["new-session", "-d", "-t", `=${this.sessionName}`, "-s", view, ";"],
+      // Fires session-window-changed in the view: a lazy window is released by the hook (D32).
+      ...["select-window", "-t", `=${view}:=${threadName}`],
+    ]);
+    if (r.code !== 0) {
+      // Never kill a view that existed before this call (another client's).
+      if (/duplicate session/i.test(r.stderr)) throw new CcxError("conflict", `view session "${view}" exists`);
+      await this.run(["kill-session", "-t", `=${view}`]);
+      throw tmuxError("new-session", r, threadName);
+    }
+    return view;
+  }
+
+  async markAttached(view: string): Promise<void> {
+    checkView(view);
+    // Only after the client attached: set earlier, tmux destroys the unattached view at once (D32).
+    const r = await this.run(["set-option", "-t", `=${view}:`, "destroy-unattached", "on"]);
+    if (r.code !== 0) throw viewError("set-option", r, view);
+  }
+
+  /** Number of clients attached to `view` (0 when it does not exist). */
+  async viewClients(view: string): Promise<number> {
+    checkView(view);
+    const r = await this.run(["list-clients", "-t", `=${view}`, "-F", "#{client_name}"]);
+    if (r.code !== 0) return 0;
+    return r.stdout.split("\n").filter(Boolean).length;
+  }
+
+  async selectWindow(view: string, threadName: string): Promise<void> {
+    checkView(view);
+    checkWindowName(threadName);
+    const r = await this.run(["select-window", "-t", `=${view}:=${threadName}`]);
+    if (r.code !== 0) throw viewError("select-window", r, view, threadName);
+  }
+
+  async killView(view: string): Promise<boolean> {
+    checkView(view);
+    const r = await this.run(["kill-session", "-t", `=${view}`]);
+    return r.code === 0;
+  }
+
+  async listViews(): Promise<string[]> {
+    const r = await this.run(["list-sessions", "-F", "#{session_name}"]);
+    if (r.code !== 0) return [];
+    return r.stdout.split("\n").filter((s) => s.startsWith(TMUX_VIEW_SESSION_PREFIX));
+  }
+
+  attachArgv(view: string): readonly string[] {
+    checkView(view);
+    return [...this.base, "attach-session", "-t", `=${view}`];
+  }
+
+  /** Environment for an attach client (D31): no TMUX (not nested), xterm-256color. */
+  attachEnv(): Record<string, string> {
+    return { ...this.clientEnv, TERM: "xterm-256color" };
+  }
+}
+
+function checkPaneId(paneId: string): void {
+  if (!PANE_ID.test(paneId)) throw new CcxError("bad_request", `invalid tmux pane id "${paneId}"`);
+}
+
+function checkView(view: string): void {
+  if (!view.startsWith(TMUX_VIEW_SESSION_PREFIX) || !CLIENT_ID.test(view.slice(TMUX_VIEW_SESSION_PREFIX.length))) {
+    throw new CcxError("bad_request", `invalid view session "${view}"`);
+  }
+}
+
+function paneError(op: string, r: { code: number; stderr: string }, paneId: string): CcxError {
+  const msg = r.stderr.trim() || `exit ${r.code}`;
+  if (/can't find (pane|window|session)|no server running|no such file/i.test(msg)) {
+    return new CcxError("not_found", `tmux pane "${paneId}" not found`);
+  }
+  return new CcxError("internal", `tmux ${op} failed: ${msg}`);
+}
+
+function viewError(op: string, r: { code: number; stderr: string }, view: string, window?: string): CcxError {
+  const msg = r.stderr.trim() || `exit ${r.code}`;
+  if (/can't find (pane|window|session)|no server running|no such file/i.test(msg)) {
+    return new CcxError("not_found", window ? `tmux window "${window}" not found in ${view}` : `${view} not found`);
+  }
+  return new CcxError("internal", `tmux ${op} failed: ${msg}`);
+}

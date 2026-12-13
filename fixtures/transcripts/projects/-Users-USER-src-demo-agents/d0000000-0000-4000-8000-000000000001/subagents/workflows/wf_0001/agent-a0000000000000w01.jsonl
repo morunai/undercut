@@ -1,0 +1,2 @@
+{"parentUuid":null,"isSidechain":true,"agentId":"a0000000000000w01","type":"user","message":{"role":"user","content":"phase 1"},"uuid":"w-u1","timestamp":"2026-12-13T10:01:13.000Z","cwd":"/Users/USER/src/demo","sessionId":"d0000000-0000-4000-8000-000000000001"}
+{"parentUuid":"w-u1","isSidechain":true,"agentId":"a0000000000000w01","type":"assistant","message":{"id":"msg_w","role":"assistant","content":[{"type":"text","text":"phase 1 done"}]},"uuid":"w-a1","timestamp":"2026-12-13T10:01:14.000Z","cwd":"/Users/USER/src/demo","sessionId":"d0000000-0000-4000-8000-000000000001"}

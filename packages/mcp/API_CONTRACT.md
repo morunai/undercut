@@ -1,14 +1,17 @@
 # ccx daemon API — what `packages/mcp` relies on
 
-Status: **proposal from the MCP track (M3)**. The daemon (`apps/daemon`) and
-`packages/protocol` were built concurrently; the integrator should reconcile this
-file with the protocol schema and then delete or shrink it. Types referenced
-below are the SPEC §3 shapes mirrored in [`src/types.ts`](src/types.ts).
+Status: **reconciled with `@ccx/protocol`**. Request/response types come from the generated protocol module
+(re-exported by [`src/types.ts`](src/types.ts)); paths come from `ROUTES` / `routePath()`. This file only records
+how the MCP client uses them.
 
 ## Transport & auth
 
 - Base URL: `$CCX_DAEMON_URL` (set by the daemon in the env of every `claude` it
-  launches; must be `http:`/`https:`). Paths below are appended to it.
+  launches). It must be loopback `http://127.0.0.1|localhost|[::1]:<port>` with no userinfo, like the hook
+  scripts (ADR 0002 D14): anything else is refused before the token is read, so a hostile environment cannot
+  send the token off the Mac.
+- Every request carries `X-Ccx-Thread-Id: $CCX_THREAD_ID` (`HOOK_HEADERS.threadId`) when it is set, so the
+  daemon can record `Thread.spawnedBy` and apply the MCP caps/audit of ADR 0002 D17 to spawns.
 - Every request carries `Authorization: Bearer <token>`, where `<token>` is the
   trimmed contents of `$CCX_HOME/token` (default `~/.ccx/token`). The file is read
   on every request, so a rotated token is picked up without restarting `claude`.
@@ -38,12 +41,12 @@ from the first of these that matches, so the daemon should use the first form:
 
 Status mapping the client cares about:
 
-| Status | Meaning to the MCP client |
-|---|---|
-| 401 / 403 | token missing or wrong → "daemon rejected the token from <path>" |
-| 404 | thread/project not found (for thread-scoped tools: "could not find thread <id>") |
-| 405 / 501 | route not supported by this daemon version |
-| other 4xx/5xx | shown as `HTTP <status> for <METHOD> <path>: <message>` |
+| Status        | Meaning to the MCP client                                                        |
+| ------------- | -------------------------------------------------------------------------------- |
+| 401 / 403     | token missing or wrong → "daemon rejected the token from <path>"                 |
+| 404           | thread/project not found (for thread-scoped tools: "could not find thread <id>") |
+| 405 / 501     | route not supported by this daemon version                                       |
+| other 4xx/5xx | shown as `HTTP <status> for <METHOD> <path>: <message>`                          |
 
 ## Routes
 
@@ -72,10 +75,10 @@ Request:
 
 ```jsonc
 {
-  "projectId": "p2",            // resolved client-side from a name/id/repo dir name
-  "title": "Invoice CSV",       // single line, ≤ 80 chars
-  "kind": "task",               // always "task" from MCP
-  "prompt": "Add CSV export…"   // first user message; daemon delivers it once the TUI is ready
+  "projectId": "p2", // resolved client-side from a name/id/repo dir name
+  "title": "Invoice CSV", // single line, ≤ 80 chars
+  "kind": "task", // always "task" from MCP
+  "prompt": "Add CSV export…" // first user message; daemon delivers it once the TUI is ready
 }
 ```
 
@@ -98,8 +101,8 @@ Request:
 
 ```jsonc
 {
-  "title": "try Redis",              // single line, ≤ 80 chars
-  "prompt": "Swap the cache for …"   // OPTIONAL; omitted when Claude gives none
+  "title": "try Redis", // single line, ≤ 80 chars
+  "prompt": "Swap the cache for …" // OPTIONAL; omitted when Claude gives none
 }
 ```
 
@@ -109,7 +112,7 @@ Note: the prompt is sent in the fork request (not via a follow-up
 `POST /v1/threads/:id/prompt`) because only the daemon knows when the new TUI is
 ready to accept `tmux send-keys`.
 
-### `PATCH /v1/threads/:id` — **NEW, proposed by this package**
+### `PATCH /v1/threads/:id` — `ROUTES.updateThread` (`UpdateThreadRequest`)
 
 Used by `rename_thread` and `set_status_note`. Partial update; absent keys are
 left unchanged.
@@ -122,17 +125,14 @@ Request (one or both keys):
 { "statusNote": null }             // set_status_note(""): clear the note
 ```
 
-Response `200`: the updated `Thread` (or `{ "thread": Thread }`).
-`404` if the thread does not exist.
+Response `200`: `UpdateThreadResponse` `{ "thread": Thread }`. `404` if the thread does not exist. The daemon emits
+`thread.updated` so the desktop/iOS tab title and note update live. `Thread.statusNote` is in the protocol schema.
 
-The daemon should emit a WebSocket `Event` (e.g. `type: "thread.updated"`) so the
-desktop/iOS tab title and note update live.
+## Limits
 
-## Proposed data-model addition (SPEC §3)
-
-```
-Thread { …, statusNote?: string | null }   // ≤ 80 chars, single line; shown under the tab title
-```
+- Prompts (`spawn_thread`, `spawn_fork`) are at most **8 KiB of UTF-8**: the daemon passes them to the new claude as
+  its first argument (`MAX_LAUNCH_PROMPT_BYTES`, ADR 0002 D17). Longer prompts are refused before any request.
+- Titles and notes: single line, ≤ 80 chars.
 
 ## Routes not used
 

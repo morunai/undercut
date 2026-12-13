@@ -1,148 +1,393 @@
-# Daemon architecture (M2 foundation)
+# Daemon architecture
 
-Status: M2 foundation integrated (`ccx daemon` runs end to end). Contracts live in `apps/daemon/src/interfaces.ts`
-and `packages/protocol/schema/`. Parts that depend on the M0 PoC (`docs/adr/0001-poc.md`, still *Proposed*) are
-marked `TODO(M0)` and stay minimal until the ADR is accepted.
+Status: M2 integrated. `ccx daemon` runs every track end to end: hook ingest and the permission broker, the
+transcript tailer with agent inference and fork detection, the dedicated `tmux -L ccx` server with lazy recovery,
+gated prompt injection and the PTY bridge, `ccx install` / `doctor` / `attach`. ADR 0001 and ADR 0002 are
+**accepted** with the answers in `docs/adr/DECISIONS-2026-12-13.md` (that file wins over both ADRs). Contracts live
+in `apps/daemon/src/interfaces.ts` and `packages/protocol/schema/`. The SPEC wording these decisions change is
+listed in `docs/spec-amendments.md`. The decision map below says which module owns each decision.
 
 ## Module map
 
 ```
 packages/protocol/
   schema/*.schema.json      JSON Schema 2020-12. Source of truth for every wire type (SPEC §3, §4.7)
-  scripts/gen.ts            quicktype codegen: `bun run gen` / `bun run gen:check`
-  src/generated/types.ts    generated TS (entities, Event union, API bodies). Do not edit
-  swift/Protocol.swift      generated Swift Codable structs. Do not edit
-  src/routes.ts             ROUTES table, RouteBodies type map, DEFAULT_PORT, auth constants
+    thread, session, agent, permission-request, statusline, project, state   entities
+    transcript.schema.json  normalized TranscriptMessage union (discriminator `kind`)
+    event.schema.json       WS Event union (discriminator `type`)
+    api.schema.json         request/response bodies, hook output, PTY control frames, ErrorCode
+  scripts/gen.ts            quicktype codegen: `bun run gen` / `bun run gen:check` (unions emitted by hand for TS)
+  src/generated/types.ts    generated TS (entities, Event + TranscriptMessage unions, API bodies). Do not edit
+  swift/Protocol.swift      generated Swift Codable structs (unions merged into one struct). Do not edit
+  src/routes.ts             ROUTES, RouteBodies, query/header names, HOOK_EVENT_NAMES, HOOK_REGISTRATIONS,
+                            permission timeouts (600/590/580 s), DEFAULT_PORT
+  src/canonical.ts          canonicalJson() for PermissionRequest.inputDigest
 
 apps/daemon/src/
-  interfaces.ts             Store, TmuxAdapter, WorktreeManager, EventBus, Clock, IdProvider,
-                            ThreadService, HookIngest, PermissionBroker, Recovery, TranscriptTailer
+  interfaces.ts             every module contract (see "Interfaces" below)
   clock.ts  ids.ts          systemClock / ManualClock; monotonic ULID ids (prj_/thr_/prm_)
   errors.ts                 CcxError(code) -> HTTP status + ErrorResponse
-  config/                   CCX_HOME paths, port, token file, bind addresses           [implemented]
+  config/                   CCX_HOME paths, port, token file (+ rotation), bind addresses (C2), Tailscale whois
+                            peer check (C15) and serve/funnel refusal (C4)              [implemented]
   events/                   InMemoryEventBus (seq, ts, sync fan-out, replay buffer)    [implemented]
-  server/                   Bun.serve HTTP + WS (one per bind address), router, ajv validation  [implemented]
-  store/                    bun:sqlite Store, migrations, fork-tree helpers            [implemented]
-  tmux/                     TmuxAdapter over the tmux CLI (argv only, /bin/sh exec wrapper)  [implemented]
+  server/                   Bun.serve HTTP + WS, router, ajv validation, auth, listener classes, startup gate,
+                            guards.ts: Host/Origin allowlists (C6), no secrets in URLs (C11), remote auth-failure
+                            limit (C14)
+  store/                    bun:sqlite Store, migrations (v2 = ADR contract fields)     [implemented]
+  tmux/                     TmuxServer on `-L ccx`: windows, lazy placeholders, release, paste, view sessions
   git/                      WorktreeManager over git worktree                          [implemented]
-  threads/                  DaemonThreadService (service.ts), launch argv/env, KeyedLock  [implemented]
-  hooks/                    HookIngest: status mapping + SessionStart → activeSessionId  [partial, TODO(M0)]
-  recovery/                 start-up reconcile: dormant windows, no claude launched    [implemented, TODO(M0)]
-  daemon.ts                 wiring: config → store → tmux/git → ThreadService → server → recovery
-  cli/                      `ccx` (daemon, project, thread, watch, token)              [implemented]
+  threads/                  ThreadService, launch argv/env (+ --settings hooks), PaneMonitor (D28),
+                            mcp-caps.ts: MCP spawn caps / H3 project rule / H5 prompt audit (0002 D17, C25-C27)
+  hooks/                    HookIngest, hook routes, status mapping, UnmanagedSessions, Stop exports
+  permissions/              PermissionBroker (long-poll, CAS, expiry, D16/D17), audit.jsonl, push seam
+  agents/                   AgentTracker (D19-D21 from hooks and transcripts)
+  transcripts/              TranscriptTailer, TranscriptNormalizer, ForkDetector, pipeline, transcript route
+  pty/                      PtyBridge (Bun terminal spawn of `tmux attach`), PTY WS handler
+  recovery/                 start-up reconcile (D29 lazy path; legacy path for plain adapters)
+  install/                  `ccx install` / `uninstall` / `doctor`, mcp.json, launch-settings.json
+  net/                      (not yet) QR pairing (0002 D11/C23). Tailscale re-detection (C3) is a 30 s poll in
+                            daemon.ts → RunningServer.setRemote
+  daemon.ts                 wiring and start-up order (see "Start-up and shutdown")
+  cli/                      `ccx` (daemon, project, thread, watch, token, attach, ssh-attach, install)
   testing/                  test helpers (private tmux socket, fake claude, temp dirs)
-apps/daemon/test/
-  setup.ts                  bun test preload that isolates every run (see Testing)
-  fixtures/fake-claude      stand-in for `claude`
+packages/hooks              hook scripts (`ccx-hook`), permission hook, statusline relay, installer
+packages/mcp                stdio MCP server (D33)
+packages/push               APNs sender (0002 D20)
 ```
 
 Dependency rule: modules depend on `interfaces.ts`, `errors.ts` and `@ccx/protocol` only, never on each other's
 implementations (threads/ and recovery/ also use the git path helpers and `SqliteStore.activateSession`).
 Wiring happens in one place: `daemon.ts` (`startDaemon`), run by `ccx daemon` (`cli/daemon.ts`).
 
+## Interfaces (`apps/daemon/src/interfaces.ts`)
+
+| Interface | Owner | Purpose |
+|---|---|---|
+| `Store` (+ `SessionPatch`, `settlePermission`, filters) | store/ | SQLite persistence; one-shot permission CAS |
+| `TmuxAdapter` | tmux/ | window-level ops on the ccx session (existing) |
+| `TmuxServerControl` | tmux/ | server options + hooks, pane ids, lazy placeholders, `wait-for` release, pane ops, bracketed paste |
+| `TmuxViewSessions` | tmux/ | grouped view session per client (`ccx-view-<id>`), attach argv |
+| `TmuxServer` | tmux/ | `TmuxAdapter & TmuxServerControl & TmuxViewSessions` (what the tmux track implements) |
+| `ScreenInspector` | threads/ (over tmux) | `capture-pane` → `ready \| dialog \| trust \| input_pending \| unknown` |
+| `PtyBridge`, `PtySession` | pty/ | WS `/v1/threads/:id/pty` ⇄ `tmux attach` of a view session |
+| `ThreadService` | threads/ | projects/threads/forks/prompts/open/trust; publishes events |
+| `HookIngest` (+ `HookContext`) | hooks/ | all hook semantics; holds PermissionRequest open |
+| `UnmanagedSessions` | hooks/ | principle 4: adopt sessions started outside ccx |
+| `PermissionBroker` | permissions/ | create / awaitOutcome / decide / cancel / cancelForSession / expireDue / notePreToolUse |
+| `TranscriptTailer` | transcripts/ | watch D23 globs, locate (D2), page (D7), batches, discovered sessions |
+| `TranscriptNormalizer` | transcripts/ | jsonl line → `TranscriptMessage[]` + meta + task notifications |
+| `ForkDetector` | transcripts/ | D5/D6 lineage |
+| `AgentTracker` (+ `AgentSignal`) | agents/ | D19–D21 rules for hook and transcript signals |
+| `Recovery` | recovery/ | D29 start-up reconcile |
+| `Installer` | cli/install.ts over packages/hooks | writes `HOOK_REGISTRATIONS`, statusline wrapper |
+| `EventBus`, `Clock`, `IdProvider`, `WorktreeManager` | events/, clock.ts, ids.ts, git/ | unchanged |
+
+## Decision map
+
+Every accepted decision and its owning module. "→" names the interface or file where it is enforced.
+
+### ADR 0001 decisions (D1–D35)
+
+| # | Decision (short) | Owner |
+|---|---|---|
+| D1 | Resume = `claude --resume <activeSessionId>` in the thread's own worktree; no symlinks, no `--continue` | threads/launch.ts (`LaunchMode.resume`) |
+| D2 | Locate transcripts by `glob(~/.claude/projects/*/<sid>.jsonl)`, exactly one hit; never trust `SessionStart(resume).transcript_path`; expect jsonl-less project dirs; never decode dir names | transcripts/ → `TranscriptTailer.locate`; hooks/ stores the real path via `Store.updateSession` |
+| D3 | Create sessions interactively in the TUI, never `-p` | threads/launch.ts |
+| D4 | App/MCP fork: fresh `--session-id X`, `Thread.pendingSessionId` before launch, confirm on `SessionStart(fork, X)`, fork point once the file exists, recovery re-runs the fork with the same X | threads/ (`LaunchMode.fork.newSessionId`, `sessionStarted`), recovery/ (`RecoveryReport.pendingForks`) |
+| D5 | Parent detection: `derived-from` first (drop self/subprocess/compact), uuid set-membership fallback, birth-time tie-break, else ambiguous | transcripts/ → `ForkDetector.detect` → `Session.parentSessionId/parentVia/parentCandidates` |
+| D6 | Fork point = `parentUuid` of the first child line not in the parent; "msg #N" index | transcripts/ → `Session/Thread.forkPointMessageUuid`, `Thread.forkPointMessageIndex` |
+| D7 | Render by walking `parentUuid` from the newest leaf; splice compact boundaries via `logicalParentUuid` | transcripts/ → `TranscriptTailer.page` (`GET /v1/threads/:id/transcript`) |
+| D8 | Hook → thread: `CCX_THREAD_ID`, then `TMUX_PANE`, then claude PID | packages/hooks (headers `HOOK_HEADERS`), hooks/ (`ThreadFilter.tmuxPaneId`) |
+| D9 | SessionStart source table (startup/resume/clear/compact/fork, unknown fork id = `/branch`) | hooks/ + threads/ (`ThreadService.sessionStarted`) |
+| D10 | TUI `/fork` background sessions: discover via tailer / `claude agents --json` | transcripts/ (`onNewSession`) → hooks/ (`UnmanagedSessions.adopt`), see Q2 |
+| D11 | `claude agents --json [--all]` as live cross-check | recovery/ (and periodic check in hooks/) |
+| D12 | Permission mechanism = `PermissionRequest` command hook, matcher `*` | packages/hooks, protocol `HOOK_REGISTRATIONS` |
+| D13 | Hook behaviour: no thread → exit 0 at once; long-poll; print daemon JSON verbatim; errors → no output; exit on SIGTERM | packages/hooks (permission hook); daemon side `PermissionHookOutput` (server/ raw route) |
+| D14 | No separate fallback phase: TUI prompt and phone race, first answer wins | permissions/ (cancel paths), SPEC M6 wording (amendments) |
+| D15 | 600 s hook timeout / 590 s client / 580 s daemon expiry | protocol `PERMISSION_*` constants; permissions/ (`expireDue`); packages/hooks |
+| D16 | Stale cards: PostToolUse match (or later PreToolUse/Stop/UserPromptSubmit) → cancel; hook disconnect → cancel | hooks/ → `PermissionBroker.cancelForSession`; server/ passes `HookContext.signal` → `awaitOutcome` |
+| D17 | Correlate `toolUseId` via most recent PreToolUse with same tool + input | permissions/ (`notePreToolUse`, `permission.updated`) |
+| D18 | Never force a permission mode; show `permission_mode` | hooks/ → `Thread.permissionMode`, `PermissionRequest.permissionMode` |
+| D19 | Agent rows: create on PreToolUse (Agent/Task, background Bash), attach ids on PostToolUse, SubagentStart → running, agentId-keyed rows for Q16 | agents/ (`AgentTracker.apply`, `AgentSignal`) fed by hooks/ and transcripts/ |
+| D20 | Close rules: terminal `<task-notification>` / foreground `PostToolUse completed`; SubagentStop only refreshes; `background_tasks[]` reconciliation; shell trailer | agents/ |
+| D21 | Interrupted on SessionEnd, recovery, process/pane gone | agents/ (`interruptOpen`), store (`markRunningAgentsInterrupted`), recovery/ |
+| D22 | `<task-notification>` parsing only in allowed fields, require `<task-id>`, dedupe | transcripts/ (`TranscriptNormalizer` → `TaskNotification`) |
+| D23 | Tailer globs (sessions, subagents incl. workflows, meta.json, shell outputs from `backgroundOutputPath`) | transcripts/ |
+| D24 | Byte offsets, partial lines, defensive parsing; tailer creates agent rows when hooks were missed | transcripts/ → agents/ |
+| D25 | Gated prompt injection: hook-state gate, screen gate, bracketed paste, re-check, Enter, confirm by UserPromptSubmit | threads/ (`sendPrompt`, `ScreenInspector`), tmux/ (`pasteBracketed`, `sendKeysToPane`); `PromptResponse.delivery` |
+| D26 | Leading `/` and `!` run commands; explicit flag needed | threads/ (`PromptRequest.asCommand`, Q10) |
+| D27 | Window launch: `exec env CCX_*=… claude`, scrubbed server env, store window/pane ids, `remain-on-exit`, `focus-events`, `pane-died` hook | tmux/ (`TmuxServerControl.configureServer`, `paneRef`), threads/launch.ts (`LaunchSpec`) |
+| D28 | Exit detection by `pane-died`, `#{pane_dead}`, SessionEnd; never by `pane_current_command` | tmux/ + hooks/ (`ThreadStatus.exited`, `Thread.exitCode`) |
+| D29 | Lazy recovery: placeholder per window blocking in `wait-for ccx-open-<tid>`, pinned released at once, single release per open, window-changed / client-attached safety net | recovery/ + tmux/ (`newLazyWindow`, `release`); threads/ (`openThread`); `ThreadStatus.dormant` |
+| D30 | Trust dialog: detect with `capture-pane` after every launch, surface it | threads/ (`ScreenInspector` → `Thread.awaitingTrust`), Q12 |
+| D31 | PTY via `Bun.spawn(…, { terminal })`, `TMUX=""`, `TERM=xterm-256color`; fallback bun-pty; never node-pty | pty/ (`PtyBridge`) |
+| D32 | One grouped view session per terminal pane; `destroy-unattached` only after attach | tmux/ (`TmuxViewSessions`), pty/ |
+| D33 | Hand-rolled stdio MCP, `--mcp-config` per launch, `-32601` for unknown methods | packages/mcp; threads/launch.ts adds `--mcp-config` |
+| D34 | Hooks are additive with user/Orca/plugin hooks; scrub `ORCA_*` | packages/hooks installer (`Installer`), tmux/ (server env) |
+| D35 | Statusline relay wraps the user's command, one atomic POST, every field optional | packages/hooks (relay), hooks/ (`Statusline` ingest) |
+
+### ADR 0001 questions (all accepted as proposed)
+
+| # | Accepted answer | Owner |
+|---|---|---|
+| Q1 | D5/D6 replace SPEC §4.3's leading-uuid rule | transcripts/ (`ForkDetector`) |
+| Q2 | `/branch`: window's thread follows the new session; old session kept as a closed (`exited`) sibling fork node. `/fork`: fork thread (`unmanaged`) with an "open in tmux" action | hooks/ (SessionStart unknown fork id), transcripts/ (`onNewSession`), threads/ (open action) |
+| Q3 | Close on terminal notification / `PostToolUse completed`; SubagentStop refreshes only; hooks list adds PostToolUse + SubagentStart | agents/; protocol `HOOK_REGISTRATIONS` |
+| Q4 | `needs_input` + push from PermissionRequest; Notification is backup | hooks/, permissions/, packages/push |
+| Q5 | M6 reworded: terminal can always answer; phone can answer for up to the timeout (600 s) | permissions/; spec-amendments |
+| Q6 | Unmanaged sessions shown, no phone permission cards | hooks/ (`UnmanagedSessions`, `Thread.unmanaged`), packages/hooks permission hook (exit 0 without thread id) |
+| Q7 | PreToolUse/PostToolUse matcher `Agent\|Task\|Bash`; tailer fills `toolUseId` for other tools | protocol `HOOK_REGISTRATIONS`; permissions/ + transcripts/ |
+| Q8 | `ThreadStatus` adds `exited`, `dormant`; `done` is user-set; Agent statuses enumerated; `pendingSessionId`, `tmuxPaneId`, `agentId`, `backgroundTaskId`, `parentAgentId` | protocol schemas; threads/ (`updateThread` `done`), hooks/ |
+| Q9 | Never force `--permission-mode`; show the mode | threads/launch.ts (C28), hooks/ (`permissionMode`) |
+| Q10 | `PromptRequest.asCommand`; without it a leading `/` gets a space; `!` per H5 baseline | threads/ (`sendPrompt`) |
+| Q11 | Dedicated `tmux -L ccx`, `ccx attach <thread>`, grouped view session per client | tmux/ (`DEFAULT_TMUX_SOCKET`), config/ (`CCX_TMUX_SOCKET` default `ccx`), cli/ (`attach`, `ssh-attach`) |
+| Q12 | Never auto-accept trust; one-click human action in the app | threads/ (`trustThread`, `POST /v1/threads/:id/trust`), apps |
+| Q13 | Pre-allow `mcp__ccx` only with 0002 D17 caps in place | `Installer` (off by default), packages/mcp |
+| Q14 | Global CLAUDE.md line worded "if the `rename_thread` tool is available…" | `Installer` / docs |
+| Q15 | Keep the user's MCP servers; lazy recovery limits cost | recovery/ (no eager launches) |
+| Q16 | Agents without `tool_use_id` keyed `agent:<agentId>`; `status:"forked"` treated as async; reproduce in M2 | agents/ |
+
+### ADR 0001 §4.3 reconciliations with ADR 0002 (S1–S14, all accepted)
+
+| # | Accepted resolution | Owner |
+|---|---|---|
+| S1 | 600/590/580 s, with 0002's one-shot/expiry rules at 580 s | protocol constants, permissions/ |
+| S2 | Cancel on matching PostToolUse (or later PreToolUse/Stop/UserPromptSubmit), not only on disconnect | permissions/ (`cancelForSession`), hooks/ |
+| S3 | `toolUseId` filled by correlation, not from the payload | permissions/ (`notePreToolUse`) |
+| S4 | Fail safe holds for TUI; `-p` auto-denies (tests only) | packages/hooks tests (C34) |
+| S5 | Bracketed paste only; tmux shim requires `paste-buffer -p` | tmux/ (`pasteBracketed`), threads/ (C22 test) |
+| S6 | `!`/`/` prefixes run commands; explicit UI choice | threads/ (`asCommand`), apps |
+| S7 | Never auto-accept trust; no "Down, Enter" | threads/ (trust only via `trustThread`) |
+| S8 | Test whether `--fork-session` carries session grants (still open) | permissions/ track test in M2/M6 |
+| S9 | Different thread on `SessionStart(resume)` = session moved (audited); reject other disagreeing events | hooks/ (session binding), audit/ |
+| S10 | Event allowlist adds `PermissionRequest`, `PreCompact` (and `SessionEnd`, `SubagentStart`) | protocol `HookEventName`, `HOOK_EVENT_NAMES` |
+| S11 | `ccx ssh-attach` uses a grouped view session on `-L ccx` | cli/ (`ssh-attach`), tmux/ (`TmuxViewSessions`) |
+| S12 | `CCX_*` env in the pane command is fine; token never in argv/env | threads/launch.ts |
+| S13 | No `updatedPermissions`; `PermissionHookOutput` has no such field | protocol schema, permissions/ |
+| S14 | Non-blocking hooks ≤ 500 ms total | protocol `HOOK_TOTAL_TIMEOUT_MS`, packages/hooks |
+
+### ADR 0002 §1a (H1–H7: baseline column adopted)
+
+| # | Baseline in force | Owner |
+|---|---|---|
+| H1 | One token `$CCX_HOME/token` on both listeners; iOS gets it by QR pairing; revoke = `ccx token rotate` | config/ (token), server/ (auth), cli/ (`pair`, `token rotate`) |
+| H2 | Any authenticated client may decide; bound to id + threadId + inputDigest, one-shot, expiring, audited; no MCP decide tool | permissions/ (`decide`, `Store.settlePermission`), server/, audit/; protocol `PermissionDecisionRequest` requires `threadId` + `inputDigest` |
+| H3 | Cross-project MCP spawns allowed to registered projects only (`projectId`; a `repoPath` is refused), capped, audited | threads/mcp-caps.ts (MCP origin = `X-Ccx-Thread-Id` on `POST /v1/threads` / `…/fork`), packages/mcp |
+| H4 | Caps and rate limits on MCP-origin spawns only (`Thread.spawnedBy`): 20 live, 4 children per parent, depth 3, 1 per 20 s per parent, 10 per hour | threads/mcp-caps.ts |
+| H5 | MCP prompts with `!`/`/`/`#` accepted (Q10 rules still apply), logged in full (`mcp.spawn` audit entry), badged, sent as claude's argument or a bracketed paste | threads/, audit/, apps (badge from `spawnedBy`) |
+| H6 | `permissions.deny` for `$CCX_HOME/**` only via `ccx install --harden` | `Installer.harden` |
+| H7 | Push carries ids only; NSE fetches details; Allow only after a successful fetch | packages/push, apps/ios |
+
+### ADR 0002 decisions (D1–D23) and controls (C1–C38)
+
+| Decisions | Controls | Owner |
+|---|---|---|
+| D1–D5 listeners, Tailscale IP, rebinding, serve mode, no Funnel | C1–C4, C19 | net/, config/bind.ts |
+| D6–D8 ACL guidance, whois, Host/Origin allowlists | C6, C15 | net/, server/ middleware |
+| D9–D10, D13 token format, WS auth, rotation (H1 baseline) | C7–C14, C16 | config/token.ts, server/auth.ts, ws.ts |
+| D11–D12 pairing, client storage | C23, C24, C30 | cli/ (`pair`), server/, apps |
+| D14 hook/statusline ingest (allowlist, 2 MiB cap, thread binding) | C17, C18 | server/, hooks/, packages/hooks |
+| D15 permission decisions (H2 baseline) | C33–C35 | permissions/, store/, audit/ |
+| D16 audit log + redaction | C16, C35 | audit/ |
+| D17 MCP controls, sanitizing, argv-only spawning | C21, C22, C25–C28 | threads/, server/ `/v1/mcp/*`, packages/mcp |
+| D18 rendering untrusted content | C29, C31 | apps/desktop, apps/ios |
+| D19 SSH (`ccx ssh-attach` → grouped view session, Q11/S11) | C32 | cli/, apps/ios |
+| D20 push | C36, C37 | packages/push |
+| D21 exports in `.ccx/exports` (git-ignored via `info/exclude`) | C20 | hooks/ (Stop export writer) |
+| D22–D23 fixtures, supply chain | C38 | CI, fixtures/ |
+
 ## Runtime layout
 
 | Thing | Value |
 |---|---|
 | State dir | `$CCX_HOME` (default `$HOME/.ccx`, mode 0700) |
-| Token | `$CCX_HOME/token`, 32 random bytes base64url, mode 0600, created on first run |
-| Database | `$CCX_HOME/ccx.db` |
+| Token | `$CCX_HOME/token`, `ccx_` + 32 random bytes base64url, mode 0600, created atomically on first run; `ccx token rotate` replaces it and SIGHUPs the daemon (sockets close with 4401). A foreign-owned `$CCX_HOME` or token is refused; a loose `$CCX_HOME` is tightened to 0700 |
+| Database | `$CCX_HOME/ccx.db` (schema v2) |
 | Worktrees | `<repo>/../.ccx-worktrees/<repo-name>/<title-slug>-<6 id chars>` on branch `ccx/<same slug>`; `CCX_WORKTREE_ROOT=/abs` gives `<root>/<repo-name>/<slug>` |
-| Stop exports | `$CCX_HOME/exports/<threadId>/<ts>.md` |
+| Stop exports | `<worktree>/.ccx/exports/<threadId>/<ts>.md`, git-ignored through `info/exclude`, else `$CCX_HOME/exports/<projectId>/<threadId>/` (0002 D21) |
 | Port | `CCX_PORT`, default 47800 |
-| Bind | `127.0.0.1` and the Tailscale IPv4 (100.64.0.0/10, from interfaces, else `tailscale ip -4`). Never `0.0.0.0` or `::`. `CCX_TAILSCALE=off` gives localhost only |
-| tmux | session `ccx` on the default server (`tmux attach -t ccx`), one window per thread named by thread id. `CCX_TMUX_SOCKET` selects a private server (`tmux -L`) |
-| claude | `CCX_CLAUDE_BIN` (default `claude`), env `CCX_THREAD_ID`, `CCX_DAEMON_URL` (always loopback), `CCX_HOME`. The token is never placed in the env. Hooks read it from `$CCX_HOME/token` |
+| Bind | `127.0.0.1` and the Tailscale IPv4 (from `tailscale ip -4`, 100.64.0.0/10 on `utun*`). Never `0.0.0.0` or `::`. `CCX_TAILSCALE=off` gives localhost only |
+| tmux | Dedicated server `tmux -L ccx` (`CCX_TMUX_SOCKET` overrides; tests `ccx-test-<pid>`), session `ccx`, one window per thread named by thread id, targeted by `#{pane_id}`. Clients attach through grouped view sessions `ccx-view-<clientId>`: `ccx attach <thread>`, the PTY bridge, iOS `ccx ssh-attach`. The user's default tmux server is never touched |
+| claude | `CCX_CLAUDE_BIN` (default `claude`), launched as `/usr/bin/env -u CLAUDECODE -u CLAUDE_CODE_*… -u ORCA_*… CCX_THREAD_ID=… CCX_DAEMON_URL=… CCX_HOME=… CCX_LAUNCH_HOOKS=1 claude --mcp-config $CCX_HOME/mcp.json --settings $CCX_HOME/launch-settings.json …`. The token is never placed in argv or env |
+| Launch files | `$CCX_HOME/mcp.json` (D33) and `$CCX_HOME/launch-settings.json` (hooks, below), both 0600, rewritten at every daemon start |
+| Audit | `$CCX_HOME/audit.jsonl` (0600, append-only, rotated at 10 MiB, 5 kept, secrets redacted; 0002 D16) |
 
 ## Data flow
 
 ```
-claude TUI (tmux window = thread id)
-  ├─ hooks / statusline relay ──POST /v1/hooks (bearer)──▶ HookIngest ─┐
-  └─ ~/.claude/projects/**.jsonl ──▶ TranscriptTailer (TODO M0) ───────┤
-                                                                       ▼
+claude TUI (tmux -L ccx, window = thread id)
+  ├─ hooks / statusline relay ──POST /v1/hooks/:event (bearer)──▶ HookIngest ──┬─▶ PermissionBroker (long-poll)
+  │                                                                            ├─▶ AgentTracker
+  │                                                                            └─▶ ThreadService / Store
+  └─ ~/.claude/projects/**.jsonl ──▶ TranscriptTailer ─▶ Normalizer ─▶ transcript.appended
+                                         ├─▶ ForkDetector ─▶ Session lineage
+                                         └─▶ AgentTracker
 CLI / desktop / iOS ──HTTP (bearer)──▶ server ──▶ ThreadService ──▶ Store (SQLite)
-                                                    │   ├─▶ TmuxAdapter (windows, paste prompts)
-                                                    │   └─▶ WorktreeManager (git worktree)
+                         │                          ├─▶ TmuxServer (windows, lazy release, gated paste)
+                         │                          └─▶ WorktreeManager (git worktree)
+                         └─ WS /v1/threads/:id/pty ─▶ PtyBridge ─▶ tmux attach (view session)
                                                     ▼
                                                  EventBus ──▶ WS /v1/events ──▶ apps, `ccx watch`
 ```
 
-- Every state change goes through ThreadService (or HookIngest). It writes the Store and then publishes one
-  event on the bus. The server never writes the Store directly.
+- Every state change goes through ThreadService, HookIngest, PermissionBroker or AgentTracker. Each writes the Store
+  and then publishes one event on the bus. The server never writes the Store directly.
 - Events carry a monotonic `seq` (per daemon process) and `ts`. On WS connect the server sends a `snapshot`
   event (`seq = bus.lastSeq`) unless `?since=<seq>` can be served from the bus replay buffer
   (`EventBus.since`). `snapshot` is never published on the bus.
-- Auth: `Authorization: Bearer <token>` on every route, including the WS upgrade and hook ingest.
-  WebSocket clients that cannot set headers may offer the subprotocol `ccx.bearer.<token>`.
+- Auth: `Authorization: Bearer <token>` on every route, including the WS upgrades and hook ingest.
+  WebSocket clients that cannot set headers may offer the subprotocol `ccx.bearer.<token>` (loopback only).
   Tokens in query strings are rejected. Comparison is constant time (`server/auth.ts`).
 
 ## Protocol
 
-- Timestamps are Unix epoch milliseconds (integers) everywhere.
-- Optional fields are omitted rather than set to `null`.
+- Timestamps are Unix epoch milliseconds (integers) everywhere. Optional fields are omitted rather than set to `null`.
+- Entities: `Thread.status` = `working | needs_input | idle | exited | dormant | done | failed` (`done` user-set only);
+  `Agent.status` = `starting | running | done | failed | stopped | interrupted`; `PermissionRequest.status` =
+  `pending | allowed | denied | expired | cancelled`; `Session.source` = `startup | resume | clear | compact | fork | unknown`.
 - Event types: `project.created`, `project.updated`, `thread.created`, `thread.updated`, `thread.deleted`,
-  `thread.status`, `session.started`, `agent.started`, `agent.ended`, `statusline`, `permission.requested`,
-  `permission.resolved`, `snapshot`. TS gets a real discriminated union (`Event`, `EventOf<T>`,
-  `EventPayload<T>`, `EVENT_TYPES`). Swift gets one merged `Event` struct (switch on `type` and read the
-  matching optional field of `EventPayload`), because quicktype cannot emit unions of object types.
-- Routes (`ROUTES` in `packages/protocol/src/routes.ts`): `GET /v1/health`, `GET /v1/state`, `WS /v1/events`,
-  `POST /v1/projects` (201 new / 200 existing; `ccx project add`), `POST /v1/threads`,
-  `PATCH /v1/threads/:id` (`{title?, statusNote?}`, null clears the note; MCP `rename_thread` / `set_status_note`),
-  `POST /v1/threads/:id/open` (start claude in a dormant/exited window), `POST /v1/threads/:id/prompt`,
-  `POST /v1/threads/:id/fork`, `DELETE /v1/threads/:id[?force=true]`, `POST /v1/permissions/:id` (501 until M0),
-  `POST /v1/hooks` (+ raw shortcuts `POST /v1/hooks/<HookEventName>` and `POST /v1/statusline` with `X-Ccx-Thread-Id`).
+  `thread.status`, `session.started`, `session.updated`, `agent.started`, `agent.updated`, `agent.ended`,
+  `statusline`, `transcript.appended`, `permission.requested`, `permission.updated`, `permission.resolved`,
+  `snapshot`. TS gets real discriminated unions (`Event`, `EventOf<T>`, `EventPayload<T>`, `EVENT_TYPES`;
+  `TranscriptMessage`, `TranscriptMessageOf<K>`, `TRANSCRIPT_MESSAGE_KINDS`). Swift gets one merged struct per union
+  (switch on `type` / `kind`), because quicktype cannot emit unions of object types.
+- Routes (`ROUTES` in `packages/protocol/src/routes.ts`):
+
+  | Route | Body → response |
+  |---|---|
+  | `GET /v1/health` | → `HealthResponse` |
+  | `GET /v1/state` | → `StateSnapshot` (pending permissions only) |
+  | `WS /v1/events[?since=]` | `Event` stream |
+  | `POST /v1/projects` | `CreateProjectRequest` → `CreateProjectResponse` (201 new / 200 existing) |
+  | `POST /v1/threads` | `CreateThreadRequest` → `CreateThreadResponse` |
+  | `PATCH /v1/threads/:id` | `{title?, statusNote?, pinned?, done?}` → `UpdateThreadResponse` |
+  | `POST /v1/threads/:id/open` | tab opened: release lazy window / restart exited claude / re-run pending fork → `OkResponse` |
+  | `POST /v1/threads/:id/trust` | human trust answer (Q12); 409 without a dialog → `OkResponse` |
+  | `POST /v1/threads/:id/prompt` | `{text, submit?, asCommand?}` → `PromptResponse {ok, delivery?}`; 409 while busy/dialog |
+  | `POST /v1/threads/:id/fork` | `ForkThreadRequest` → `ForkThreadResponse` |
+  | `DELETE /v1/threads/:id[?force=true]` | → `DeleteThreadResponse` |
+  | `GET /v1/threads/:id/transcript?sessionId&agentId&cursor&limit` | → `TranscriptPage` |
+  | `WS /v1/threads/:id/pty?cols&rows` | binary = terminal bytes; text = `PtyClientMessage` / `PtyServerMessage` (loopback only) |
+  | `POST /v1/permissions/:id` | `{decision, threadId, inputDigest, message?}` → `PermissionDecisionResponse`; 409 mismatch/decided, 410 expired/cancelled |
+  | `POST /v1/hooks` | `HookIngestRequest` → `HookIngestResponse` (`hookOutput` for PermissionRequest) |
+  | `POST /v1/hooks/:event` | raw hook stdin + `X-Ccx-Thread-Id`/`X-Ccx-Tmux-Pane`/`X-Ccx-Claude-Pid` (all optional: none = unmanaged) → 204, or the `PermissionHookOutput` JSON to print (long-poll ≤ 580 s); loopback only |
+  | `POST /v1/statusline` | raw statusline stdin + headers → 204; loopback only |
+
 - Delete semantics: without `force`, an unmerged branch **or a dirty worktree** returns 409 `branch_unmerged`
   and nothing is deleted. The client confirms by retrying with `force=true`. A worktree or branch shared with
   another thread (a fork without its own worktree) or the repo itself (`worktree: false`) is never removed.
   Child forks of a deleted thread are kept and become top-level (`thread.updated` is published for each).
-- Initial prompts (`POST /v1/threads`, fork, and a prompt to a dormant thread) are passed as claude's positional
-  argument (≤ 8 KiB, tmux message limit), so nothing is typed into a TUI that may still show a dialog. Prompts to a
-  running claude use bracketed paste + Enter (TODO(M0): ADR 0001 §3.8 gating).
-- Additions beyond SPEC §3 (raised for review): `Thread.pinned` (SPEC §4.6 eager resume for pinned threads),
-  `Thread.statusNote` (MCP `set_status_note`), `Statusline.updatedAt`, `Session.source = "unknown"`
-  for unrecognised SessionStart sources (and `"fork"`, ADR 0001 D9), and `project.*` events.
+- Initial prompts (`POST /v1/threads`, fork, and a prompt to a dormant/exited thread) are passed as claude's positional
+  argument (≤ 8 KiB, tmux message limit), so nothing is typed into a TUI that may still show a dialog
+  (`delivery: "launched"`). Prompts to a running claude follow D25 (`submitted` or `pending`).
+- Additions beyond SPEC §3 are listed in `docs/spec-amendments.md` §3.
 
-## Recovery (SPEC §4.6)
+## Start-up and shutdown
 
-On start `startDaemon` binds the server, then runs `recovery/reconcile.ts`: `tmux.ensureSession()`; every thread
-without a window gets a **dormant** window (`/bin/sh` prints a note and `exec sleep`, claude is not started);
-threads that were `working`/`needs_input` become `idle`; running agents of those threads become `interrupted`;
-pinned threads are opened at once; windows with no thread are reported, never killed. A dormant window is
-recognised after another daemon restart by `pane_current_command == sleep`. `POST /v1/threads/:id/open`
-(`ccx thread open`) or a prompt runs `claude --resume <activeSessionId>` in it. Stopping the daemon never
-touches tmux, so claude keeps running.
+`startDaemon` (daemon.ts):
 
-## Deferred to after M0 (TODO(M0))
+1. config (`$CCX_HOME` 0700, token 0600, bind addresses) → SQLite store → event bus, audit log, `tmux -L ccx`
+   client, git;
+2. `launch-settings.json` and `mcp.json` are (re)written; the launch context reads the bound URL lazily;
+3. ThreadService, PermissionBroker, transcripts (tailer + AgentTracker + ForkDetector + pipeline, with
+   ThreadService as the fork sink), HookIngest (broker, tracker, pipeline D21, tailer, audit), PTY bridge;
+4. the server binds with its **gate closed**: every route except `/v1/health` answers 503 `unavailable`
+   (hooks treat that as "no daemon" and fail safe). Binding first is only needed so an ephemeral port is known
+   before lazy placeholders embed `CCX_DAEMON_URL`;
+5. **recovery** runs (below), then the gate opens: reconcile before serving;
+6. the transcript tailer and the pane monitor start.
 
-These stay interfaces or stubs until `docs/adr/0001-poc.md` is accepted:
+`stop()` (SIGINT/SIGTERM via `ccx daemon`): pane monitor, pending Stop exports, tailer, permission broker (waiting
+hooks get `{}` so the TUI keeps its prompt), trust probes, then the server (PTY view sessions the daemon created
+are closed), then SQLite. tmux, its windows and every claude keep running.
 
-- [ ] Fork session-id preassignment (`--session-id X`, `pendingSessionId`) and its recovery (ADR D4); resume across
-      worktrees needs no workaround (ADR D1), so `buildLaunch` keeps the thread's worktree as cwd
-- [ ] Fork auto-detection from transcripts (`forkPointMessageUuid`)
-- [ ] Remaining hook semantics (`hooks/ingest.ts`): SessionStart source handling (D9), transcript lookup (D2),
-      agent rows (D20), Stop exports. Implemented today: status mapping and SessionStart → activeSessionId
-- [ ] Prompt injection gating (ADR §3.8) and `/` / `!` policy (Q10) in `ThreadService.sendPrompt`
-- [ ] Permission hook name, payload, and blocking allow/deny flow (`PermissionBroker`, `HookEventName.PermissionRequest`)
-- [ ] Transcript tailer: file layout, subagent transcripts, normalisation (`TranscriptTailer`)
-- [ ] Lazy recovery trigger (ADR §3.9: open-on-select hooks); today a dormant window resumes on
-      `POST /v1/threads/:id/open` or a prompt
-- [ ] Statusline relay wrapper (`packages/hooks`). Ingest already accepts `hookEvent: "Statusline"`
-- [ ] MCP server (`packages/mcp`)
+## Hooks for managed threads (decision, 2026-12-13 integration)
+
+Problem: a claude the daemon launches must report its hooks even when the user never ran `ccx install`, and must
+not report them twice when ccx is also installed globally (`~/.claude/settings.json`).
+
+Decision: **always inject, and let a global copy stand down by a per-process marker.**
+
+- Every launched claude gets `--settings $CCX_HOME/launch-settings.json`, holding exactly `HOOK_REGISTRATIONS`
+  (same scripts, matchers and timeouts as `ccx install`, no statusLine) with the marker argument
+  `--ccx-launch` at the end of each command, and `CCX_LAUNCH_HOOKS=1` in its env (both are in the pane command,
+  so respawns keep them).
+- `ccx-hook` and `ccx-permission-hook` exit 0 at once, silently, when `CCX_LAUNCH_HOOKS=1` and they were not
+  called with `--ccx-launch`. That is the globally installed copy inside a ccx-launched claude.
+- `--settings` merges with user settings (VERIFIED, ADR 0001 §3.10), so the user's and Orca's hooks keep running
+  (D34). The two ccx command strings differ, so Claude Code's dedupe of identical commands can never drop the
+  injected one and keep the inert one.
+- Plain-terminal claude: no marker env, no `--settings`; the global install reports as before (unmanaged
+  sessions, principle 4).
+
+Rejected: "inject only when no global install is found" (races with install/uninstall while claude runs, and a
+partial or stale install would double-fire or miss events); relying on Claude Code's dedupe of identical command
+strings (unverified, and the global command carries a `CCX_HOME=` prefix and `# ccx:managed` marker, so the strings
+would not match anyway). The statusline is not injected: `statusLine` is single-valued and a flag setting would
+replace the user's own; the relay needs `ccx install`.
+
+Tests: `packages/hooks/test/launch.test.ts` (a real install plus the launch settings: every event reaches a mock
+daemon exactly once inside a launched claude, and once from a plain terminal), `threads/launch.test.ts` (argv +
+env), `test/e2e.test.ts` (the pane shows `--settings … hooks: 1`).
+
+## Recovery (SPEC §4.6, D29)
+
+Recovery runs inside `startDaemon` before the gate opens (`recovery/reconcile.ts`, lazy path): ensure the `-L ccx`
+server and session `ccx`, configure server options and hooks (D27, D29.5); every managed thread without a window
+gets a **lazy placeholder** window (`ccx-lazy` blocks in `tmux wait-for ccx-open-<tid>`, then execs
+`claude --resume <activeSessionId>`; status `dormant`); pinned threads are released one at a time (1 s apart);
+pending forks whose file never appeared are re-launched with the same `--session-id` (D4.5, `TranscriptTailer.locate`);
+open agents of threads without a running claude become `interrupted` (D21); permission records left `pending` by the
+previous run expire; windows with no thread are reported, never killed. `POST /v1/threads/:id/open`, a PTY open, or
+a direct attach (session-window-changed / client-attached hooks) releases a placeholder exactly once.
+
+Not wired: the D11 `claude agents --json --all` cross-check (it would run the real claude binary at every start;
+`RecoveryDeps.liveClaude` is the seam).
+
+## Exit detection (D28)
+
+`threads/monitor.ts` polls `list-windows` every 2 s: dead pane → `exited` with `exitCode`; lazy placeholder →
+`dormant`; a pane seen dead/lazy/missing that runs again → `idle`; a window that disappears after it was seen →
+`exited`; window/pane ids refreshed. `done` and unmanaged threads are never touched. SessionEnd still marks
+`exited` at once on a clean exit. The tmux `pane-died` hook is **not** installed (`paneDiedCommand` empty): it would
+need a token-less path into the daemon (0002 D9), and polling also catches windows killed by hand. D21 for exited
+threads is the transcript pipeline's sweep.
+
+## Listener classes (ADR 0002 D1, baseline)
+
+127.0.0.1 is `local`, the Tailscale address `remote`. Hook ingest (`/v1/hooks`, `/v1/hooks/:event`,
+`/v1/statusline`) and `WS /v1/threads/:id/pty` exist on `local` only (404 on `remote`), and the WS bearer
+subprotocol is accepted on `local` only. Permission decisions record the listener class as `decidedBy`
+(`local` / `remote`; H2 baseline: any authenticated client may decide). Per-device tokens are not implemented
+(baseline H1).
+
+Before authentication every request passes `server/guards.ts`: the Host must be loopback on `local` and a Tailscale
+IP / `*.ts.net` / MagicDNS short name on `remote` (421), a foreign `Origin` is refused (403; loopback pages, the Tauri
+webview and same-host are allowed), and credential query parameters (`?token=`) answer 400. On `remote` only: the
+Tailscale peer must belong to an allowed login (`tailscale whois`; `CCX_TAILSCALE_LOGINS`, default the owner of this
+node; 403, or 503 when it cannot be verified), and more than 10 failed authentications from one address in 10 minutes
+answer 429. The remote address must sit on a `utun`/`tailscale` interface (CGNAT on a LAN interface is ignored), and
+the daemon refuses to start when `tailscale serve`/`funnel` forwards to its port. The address is re-detected every 30 s (Tailscale
+connecting after the daemon, an address change, or Tailscale going away rebinds or drops the remote listener). `CCX_TAILSCALE_BIN` points all of
+this at a fake CLI in tests.
 
 ## Testing
 
 `bun test` preloads `apps/daemon/test/setup.ts` (via `bunfig.toml`), which for every run:
 
-- points `CCX_HOME` and `HOME` into a fresh temp dir, so the real `~/.ccx` and `~/.claude` are never touched
-- sets `CCX_TMUX_SOCKET=ccx-test-<pid>` and kills that server on exit. Tests never use the default tmux server
-  (`testTmuxSocket()` refuses any socket that does not start with `ccx-test-`)
+- points `CCX_HOME` and `HOME` into a fresh temp dir, so the real `~/.ccx`, `~/.claude/settings.json` and
+  `~/.claude.json` are never touched
+- sets `CCX_TMUX_SOCKET=ccx-test-<pid>` and kills that server on exit. Tests never use the default tmux server nor the
+  production `-L ccx` server (`testTmuxSocket()` refuses any socket that does not start with `ccx-test-`)
 - sets `CCX_CLAUDE_BIN` to `test/fixtures/fake-claude`. The real `claude` is never spawned
 - sets `CCX_TAILSCALE=off` and a git identity, and unsets `TMUX`
 
 `apps/daemon/test/e2e.test.ts` runs the M2 acceptance flow against a real daemon (ephemeral port, temp
-`CCX_HOME`, private tmux socket, fake claude): 2 projects, 3 threads, 1 fork via the CLI, `ccx watch` sees a hook
-status change in < 1 s, delete, then `tmux kill-server` + daemon restart: the tree is intact and windows come back
-dormant without launching claude; `ccx thread open` resumes the latest session.
+`CCX_HOME`, temp Claude projects dir, private tmux socket, fake claude): 2 projects, 3 threads (launched with
+`--settings` hooks), 1 fork via the CLI (D4 `--session-id`), `ccx watch` sees a hook status change in < 1 s,
+delete, then `tmux kill-server` + daemon restart: the tree is intact and windows come back as lazy placeholders
+without launching claude; `ccx thread open` releases one and resumes the latest session. It then drives a
+PermissionRequest long-poll through the raw hook route and decides it over HTTP (digest-bound, one-shot), and
+pages a transcript through `GET /v1/threads/:id/transcript`.
 
 Commands: `bun install`, `bun run gen`, `bun run gen:check`, `bun run typecheck`, `bun run test`, `bun run lint`.

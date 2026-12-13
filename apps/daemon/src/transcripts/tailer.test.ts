@@ -1,0 +1,355 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { appendFileSync, cpSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ManualClock } from "../clock";
+import { CcxError } from "../errors";
+import type { DiscoveredSession } from "../interfaces";
+import { createStore, type SqliteStore } from "../store";
+import { makeProject, makeSession, makeThread, T0 } from "../store/fixtures";
+import { tempDir } from "../testing";
+import { decodeCursor } from "./page";
+import {
+  type AgentMetaUpdate,
+  DefaultTranscriptTailer,
+  type ShellTrailer,
+  type TailBatch,
+  type TailerOptions,
+} from "./tailer";
+import {
+  AGENTS,
+  ASLUG,
+  BASIC,
+  COMPACT,
+  FIXTURES,
+  fixturePath,
+  freshCopy,
+  LSLUG,
+  PARENT,
+  projectsRoot,
+  SLUG,
+  SUB,
+  SUBSLUG,
+} from "./test-helpers";
+
+const tailers: DefaultTranscriptTailer[] = [];
+afterEach(async () => {
+  for (const t of tailers.splice(0)) await t.stop();
+});
+
+function setup(opts: { copy?: string[]; tailer?: Partial<TailerOptions> } = {}) {
+  const root = projectsRoot(opts.copy);
+  const store: SqliteStore = createStore({ path: ":memory:", clock: new ManualClock(T0) });
+  store.insertProject(makeProject());
+  const tailer = new DefaultTranscriptTailer({
+    projectsDir: root,
+    store,
+    watch: false,
+    pollIntervalMs: 0,
+    debounceMs: 0,
+    newSessionGraceMs: 0,
+    ...opts.tailer,
+  });
+  tailers.push(tailer);
+  const batches: TailBatch[] = [];
+  const discovered: DiscoveredSession[] = [];
+  const metas: AgentMetaUpdate[] = [];
+  const trailers: ShellTrailer[] = [];
+  tailer.onTailBatch((b) => batches.push(b));
+  tailer.onNewSession((s) => discovered.push(s));
+  tailer.onAgentMeta((m) => metas.push(m));
+  tailer.onShellTrailer((t) => trailers.push(t));
+  return { root, store, tailer, batches, discovered, metas, trailers };
+}
+
+function claim(store: SqliteStore, threadId: string, sessionId: string, over: Parameters<typeof makeSession>[0] = {}) {
+  if (!store.getThread(threadId)) store.insertThread(makeThread({ id: threadId }));
+  store.upsertSession(makeSession({ id: sessionId, threadId, transcriptPath: "", ...over }));
+  store.updateThread(threadId, { activeSessionId: sessionId });
+}
+
+describe("locate (D2)", () => {
+  test("exactly one hit across project dirs; jsonl-less dirs are fine", async () => {
+    const { tailer, root } = setup();
+    expect(await tailer.locate(PARENT)).toBe(join(root, LSLUG, `${PARENT}.jsonl`));
+    expect(await tailer.locate("ffffffff-0000-4000-8000-000000000000")).toBeUndefined();
+  });
+
+  test("duplicate ids are a conflict, never guessed", async () => {
+    const { tailer, root } = setup({ copy: [LSLUG] });
+    mkdirSync(join(root, "-other"), { recursive: true });
+    cpSync(join(root, LSLUG, `${PARENT}.jsonl`), join(root, "-other", `${PARENT}.jsonl`));
+    const err = await tailer.locate(PARENT).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CcxError);
+    expect((err as CcxError).code).toBe("conflict");
+  });
+
+  test("ids with path characters are rejected", async () => {
+    const { tailer } = setup({ copy: [] });
+    expect(tailer.locate("../etc")).rejects.toThrow(CcxError);
+  });
+});
+
+describe("page (GET /v1/threads/:id/transcript, D7)", () => {
+  test("active chain only: the abandoned rewind branch is skipped; oldest first", async () => {
+    const { tailer, store } = setup({ copy: [SLUG] });
+    claim(store, "thr_a", BASIC);
+    const page = await tailer.page({ threadId: "thr_a" });
+    expect(page.sessionId).toBe(BASIC);
+    expect(page.nextCursor).toBeUndefined();
+    const uuids = page.messages.map((m) => m.uuid);
+    expect(uuids).not.toContain("b-u2");
+    expect(uuids).not.toContain("b-a2");
+    expect(uuids).toEqual([
+      "b-u1",
+      "b-a1t",
+      "b-a1",
+      "b-s1",
+      "b-u2r",
+      "b-a3",
+      "b-r3",
+      "b-a4",
+      "b-lc",
+      "b-lc2",
+      "b-peer",
+      "b-err",
+      "b-info",
+      "b-a5",
+    ]);
+  });
+
+  test("compact boundary is spliced to the pre-compact history and carries the summary", async () => {
+    const { tailer, store } = setup({ copy: [SLUG] });
+    claim(store, "thr_a", COMPACT);
+    const page = await tailer.page({ threadId: "thr_a" });
+    expect(page.messages.map((m) => m.uuid)).toEqual(["c-u1", "c-a1", "c-u2", "c-a2", "c-cb", "c-u3", "c-a3"]);
+    expect(page.messages[4]).toMatchObject({
+      kind: "compact_boundary",
+      trigger: "manual",
+      preTokens: 12000,
+      logicalParentUuid: "c-a2",
+      summary: expect.stringContaining("KIWI, MANGO"),
+    });
+  });
+
+  test("pages backwards with an opaque cursor", async () => {
+    const { tailer, store } = setup({ copy: [SLUG] });
+    claim(store, "thr_a", BASIC);
+    const all = (await tailer.page({ threadId: "thr_a" })).messages.map((m) => m.uuid);
+    const p1 = await tailer.page({ threadId: "thr_a", limit: 5 });
+    expect(p1.messages.map((m) => m.uuid)).toEqual(all.slice(-5));
+    expect(decodeCursor(p1.nextCursor as string)).toBe(all[all.length - 5] as string);
+    const p2 = await tailer.page({ threadId: "thr_a", limit: 5, cursor: p1.nextCursor as string });
+    expect(p2.messages.map((m) => m.uuid)).toEqual(all.slice(-10, -5));
+    const p3 = await tailer.page({ threadId: "thr_a", limit: 5, cursor: p2.nextCursor as string });
+    expect(p3.messages.map((m) => m.uuid)).toEqual(all.slice(0, -10));
+    expect(p3.nextCursor).toBeUndefined();
+  });
+
+  test("errors: unknown thread 404, foreign session 404, bad limit/cursor 400", async () => {
+    const { tailer, store } = setup({ copy: [SLUG] });
+    claim(store, "thr_a", BASIC);
+    store.insertThread(makeThread({ id: "thr_b" }));
+    const code = async (p: Promise<unknown>) => ((await p.catch((e: unknown) => e)) as CcxError).code;
+    expect(await code(tailer.page({ threadId: "thr_x" }))).toBe("not_found");
+    expect(await code(tailer.page({ threadId: "thr_b", sessionId: BASIC }))).toBe("not_found");
+    expect(await code(tailer.page({ threadId: "thr_a", limit: 0 }))).toBe("bad_request");
+    expect(await code(tailer.page({ threadId: "thr_a", limit: 5000 }))).toBe("bad_request");
+    expect(await code(tailer.page({ threadId: "thr_a", cursor: "garbage" }))).toBe("bad_request");
+    expect(await code(tailer.page({ threadId: "thr_a", agentId: "../x" }))).toBe("bad_request");
+  });
+
+  test("thread without session or without a file yet (D4.5): empty page", async () => {
+    const { tailer, store } = setup({ copy: [] });
+    store.insertThread(makeThread({ id: "thr_a" }));
+    expect(await tailer.page({ threadId: "thr_a" })).toEqual({ threadId: "thr_a", sessionId: "", messages: [] });
+    claim(store, "thr_a", "99999999-0000-4000-8000-000000000000");
+    expect((await tailer.page({ threadId: "thr_a" })).messages).toEqual([]);
+  });
+
+  test("subagent transcript, flat and nested under workflows/", async () => {
+    const { tailer, store } = setup({ copy: [SUBSLUG, ASLUG] });
+    claim(store, "thr_a", SUB);
+    const sub = await tailer.page({ threadId: "thr_a", agentId: "af89cd99071b6f6ab" });
+    expect(sub.agentId).toBe("af89cd99071b6f6ab");
+    expect(sub.messages.at(-1)).toMatchObject({ kind: "assistant_text", text: "PONG", agentId: "af89cd99071b6f6ab" });
+    claim(store, "thr_b", AGENTS);
+    const wf = await tailer.page({ threadId: "thr_b", agentId: "a0000000000000w01" });
+    expect(wf.messages.map((m) => m.uuid)).toEqual(["w-u1", "w-a1"]);
+    expect((await tailer.page({ threadId: "thr_b", agentId: "anotthere" })).messages).toEqual([]);
+  });
+});
+
+describe("tailing (D23, D24)", () => {
+  test("files present at start are tailed from EOF; appended lines arrive as one batch per read", async () => {
+    const { tailer, store, root, batches } = setup({ copy: [LSLUG] });
+    claim(store, "thr_a", PARENT);
+    await tailer.start();
+    await tailer.flush();
+    expect(batches).toEqual([]);
+    const p = join(root, LSLUG, `${PARENT}.jsonl`);
+    const line = JSON.stringify({
+      type: "user",
+      uuid: "p-u4",
+      parentUuid: "p-a3",
+      timestamp: "2026-12-13T11:00:00Z",
+      cwd: "/w",
+      message: { content: "next" },
+    });
+    appendFileSync(p, line.slice(0, 20));
+    tailer.scan();
+    await tailer.flush();
+    expect(batches).toEqual([]);
+    appendFileSync(p, `${line.slice(20)}\n`);
+    tailer.scan();
+    await tailer.flush();
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toMatchObject({ sessionId: PARENT, newFile: false, reset: false, cwd: "/w" });
+    expect(batches[0]?.messages.map((m) => m.uuid)).toEqual(["p-u4"]);
+  });
+
+  test("a file created after start is read from byte 0; rewrite never duplicates messages", async () => {
+    const { tailer, root, batches } = setup({ copy: [] });
+    await tailer.start();
+    const dir = join(root, SLUG);
+    mkdirSync(dir, { recursive: true });
+    const p = join(dir, `${BASIC}.jsonl`);
+    writeFileSync(p, readFileSync(fixturePath(SLUG, `${BASIC}.jsonl`)));
+    tailer.scan();
+    await tailer.flush();
+    expect(batches).toHaveLength(1);
+    expect(batches[0]?.newFile).toBe(true);
+    const n = batches[0]?.messages.length ?? 0;
+    expect(n).toBeGreaterThan(10);
+    // CC rewrites the file in place (same content + one new line): only the new line is emitted.
+    writeFileSync(
+      `${p}.tmp`,
+      `${readFileSync(p, "utf8")}${JSON.stringify({ type: "user", uuid: "b-new", parentUuid: "b-a5", message: { content: "more" } })}\n`,
+    );
+    renameSync(`${p}.tmp`, p);
+    tailer.scan();
+    await tailer.flush();
+    expect(batches).toHaveLength(2);
+    expect(batches[1]?.reset).toBe(true);
+    expect(batches[1]?.messages.map((m) => m.uuid)).toEqual(["b-new"]);
+  });
+
+  test("compact summary arriving in a later batch re-sends the boundary with the summary", async () => {
+    const { tailer, root, batches } = setup({ copy: [] });
+    await tailer.start();
+    const dir = join(root, SLUG);
+    mkdirSync(dir, { recursive: true });
+    const src = readFileSync(fixturePath(SLUG, `${COMPACT}.jsonl`), "utf8").split("\n");
+    const p = join(dir, `${COMPACT}.jsonl`);
+    writeFileSync(p, `${src.slice(0, 5).join("\n")}\n`); // up to and including the boundary
+    tailer.scan();
+    await tailer.flush();
+    appendFileSync(p, `${src.slice(5).join("\n")}`);
+    await tailer.flush();
+    const second = batches[1]?.messages ?? [];
+    expect(second[0]).toMatchObject({
+      kind: "compact_boundary",
+      uuid: "c-cb",
+      summary: expect.stringContaining("KIWI"),
+    });
+  });
+
+  test("unclaimed new main file → onNewSession once (D10); claimed ones are not reported", async () => {
+    const { tailer, store, root, discovered } = setup({ copy: [] });
+    claim(store, "thr_a", PARENT);
+    await tailer.start();
+    mkdirSync(join(root, LSLUG), { recursive: true });
+    for (const sid of [PARENT, "10000000-0000-4000-8000-0000000000bb"]) {
+      freshCopy(fixturePath(LSLUG, `${sid}.jsonl`), join(root, LSLUG, `${sid}.jsonl`));
+    }
+    tailer.scan();
+    await tailer.flush();
+    appendFileSync(join(root, LSLUG, "10000000-0000-4000-8000-0000000000bb.jsonl"), "\n");
+    await tailer.flush();
+    expect(discovered).toEqual([
+      {
+        sessionId: "10000000-0000-4000-8000-0000000000bb",
+        path: join(root, LSLUG, "10000000-0000-4000-8000-0000000000bb.jsonl"),
+        cwd: "/Users/USER/src/demo",
+        derivedFrom: [{ id: PARENT, via: "background" }],
+      },
+    ]);
+  });
+
+  test("meta.json changes are re-read; workflow agents carry no toolUseId (Q16)", async () => {
+    const { tailer, store, root, metas } = setup({ copy: [] });
+    claim(store, "thr_a", AGENTS);
+    await tailer.start();
+    freshCopy(join(FIXTURES, "projects", ASLUG), join(root, ASLUG));
+    tailer.track(AGENTS, { transcriptPath: join(root, ASLUG, `${AGENTS}.jsonl`) });
+    await tailer.flush();
+    const byAgent = Object.fromEntries(metas.map((m) => [m.agentId, m]));
+    expect(byAgent.adddddddddddddd01?.meta).toEqual({
+      toolUseId: "toolu_d_agent",
+      description: "fork it",
+      agentType: "fork",
+    });
+    expect(byAgent.a0000000000000w01?.meta).toEqual({
+      description: "phase 1",
+      agentType: "workflow-subagent",
+      finished: true,
+    });
+    expect(byAgent.a0000000000000w01?.transcriptPath).toEndWith("workflows/wf_0001/agent-a0000000000000w01.jsonl");
+    const metaPath = join(root, ASLUG, AGENTS, "subagents", "agent-adddddddddddddd01.meta.json");
+    writeFileSync(metaPath, JSON.stringify({ toolUseId: "toolu_d_agent", finished: true, extra: 1 }));
+    tailer.scan();
+    await tailer.flush();
+    expect(metas.at(-1)).toMatchObject({ agentId: "adddddddddddddd01", meta: { finished: true } });
+  });
+
+  test("shell .output trailers (exit code, killed); symlinks skipped", async () => {
+    const { tailer, trailers } = setup({ copy: [] });
+    await tailer.start();
+    const tasks = join(tempDir("tasks-"), "tasks");
+    cpSync(join(FIXTURES, "tasks"), tasks, { recursive: true });
+    symlinkSync(join(tasks, "bdone0001.output"), join(tasks, "alink.output"));
+    tailer.watchShellOutput("s", "bdone0001", join(tasks, "bdone0001.output"));
+    tailer.watchShellOutput("s", "bfail0001", join(tasks, "bfail0001.output"));
+    tailer.watchShellOutput("s", "bkill0001", join(tasks, "bkill0001.output"));
+    tailer.watchShellOutput("s", "brun00001", join(tasks, "brun00001.output"));
+    tailer.watchShellOutput("s", "alink", join(tasks, "alink.output"));
+    expect(trailers.map((t) => [t.backgroundTaskId, t.exitCode, t.killed])).toEqual([
+      ["bdone0001", 0, false],
+      ["bfail0001", 2, false],
+      ["bkill0001", undefined, true],
+    ]);
+    appendFileSync(join(tasks, "brun00001.output"), "[exited with code 0]\n");
+    tailer.scan();
+    expect(trailers.at(-1)).toMatchObject({ backgroundTaskId: "brun00001", exitCode: 0 });
+  });
+
+  test("track() arms a predicted path from cwd before the file exists", async () => {
+    const { tailer, root, batches, store } = setup({ copy: [] });
+    const cwd = tempDir("cwd-");
+    const sid = "77777777-0000-4000-8000-000000000000";
+    claim(store, "thr_a", sid);
+    await tailer.start();
+    tailer.track(sid, { cwd });
+    const { predictProjectDir } = await import("./paths");
+    const dir = predictProjectDir(root, cwd);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, `${sid}.jsonl`),
+      `${JSON.stringify({ type: "user", uuid: "x1", message: { content: "hi" } })}\n`,
+    );
+    tailer.scan();
+    await tailer.flush();
+    expect(batches.map((b) => b.sessionId)).toEqual([sid]);
+  });
+
+  test("real fs.watch delivers appends without a rescan", async () => {
+    const { tailer, root, batches } = setup({ copy: [], tailer: { watch: true, debounceMs: 20 } });
+    mkdirSync(join(root, SLUG), { recursive: true });
+    const p = join(root, SLUG, "88888888-0000-4000-8000-000000000000.jsonl");
+    writeFileSync(p, "");
+    await tailer.start();
+    appendFileSync(p, `${JSON.stringify({ type: "user", uuid: "w1", message: { content: "watched" } })}\n`);
+    const deadline = Date.now() + 5000;
+    while (batches.length === 0 && Date.now() < deadline) await Bun.sleep(25);
+    expect(batches[0]?.messages[0]).toMatchObject({ kind: "user", text: "watched" });
+  });
+});

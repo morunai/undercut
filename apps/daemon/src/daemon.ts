@@ -1,24 +1,39 @@
 /**
- * Daemon main: config → store → tmux/git → ThreadService → server → recovery (SPEC §4, §4.6).
+ * Daemon main (SPEC §4, §4.6; docs/architecture/daemon.md). Start-up order:
  *
- * - claude processes live in tmux, never as children of the daemon: stopping the daemon (SIGTERM,
- *   launchd restart, crash) kills nothing. stop() only closes the server and the database.
- * - Recovery runs after the server is listening (launches need the bound URL); threads whose
- *   window is gone come back as dormant windows without starting claude.
+ *   config → store → bus / audit / tmux (`-L ccx`) / git → ThreadService, PermissionBroker, transcripts
+ *   (tailer, AgentTracker, ForkDetector), HookIngest, PTY bridge → server bound with its gate CLOSED (every
+ *   route but /v1/health answers 503) → recovery (D29 lazy placeholders, D21, stale permissions) → gate
+ *   opens → transcript tailer + pane monitor start.
+ *
+ * The server binds before recovery only so that an ephemeral port (tests) is known: lazy placeholders embed
+ * CCX_DAEMON_URL. Nothing is served until recovery finished ("reconcile before serving"); hooks that arrive
+ * meanwhile get 503 and fail safe (the TUI keeps its own prompt).
+ *
+ * claude processes live in tmux, never as children of the daemon: stopping the daemon (SIGTERM, launchd
+ * restart, crash) kills nothing. stop() closes terminals, the server, watchers and the database only.
  */
+import { agentSignalsFromHook } from "./agents";
 import { systemClock } from "./clock";
-import { type Config, type EnvSource, type LoadConfigOptions, loadConfig } from "./config";
-import { LOOPBACK_V4 } from "./config/bind";
+import { type Config, type EnvSource, ensureToken, type LoadConfigOptions, loadConfig } from "./config";
+import { LOOPBACK_V4, resolveBindAddresses, tailscaleFromCli } from "./config/bind";
+import { servesDaemonPort, TailscaleWhois, tailscaleJsonRunner } from "./config/whois";
+import { CcxError } from "./errors";
 import { InMemoryEventBus } from "./events";
 import { createWorktreeManager } from "./git";
-import { createHookIngest } from "./hooks";
+import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
+import { ensureLaunchSettings, ensureMcpConfig } from "./install";
 import type { Clock, RecoveryReport } from "./interfaces";
+import { auditPath, createFileAuditLog, createPermissionBroker, type DaemonPermissionBroker } from "./permissions";
+import { PtyWsHandler, TmuxPtyBridge } from "./pty";
 import { createRecovery } from "./recovery";
 import { type RunningServer, startServer } from "./server";
 import { createStore, type SqliteStore } from "./store";
-import { DaemonThreadService } from "./threads";
-import { createTmux } from "./tmux";
+import { DaemonThreadService, type LaunchContext } from "./threads";
+import { PaneMonitor } from "./threads/monitor";
+import { createTmuxServer } from "./tmux";
+import { createTranscripts, type Transcripts } from "./transcripts";
 
 export const DAEMON_VERSION = "0.0.0";
 
@@ -31,6 +46,18 @@ export interface DaemonOptions {
   clock?: Clock;
   /** Tmux paste delay override (tests). */
   submitDelayMs?: number;
+  /** Pane monitor period (default 2000 ms; 0 = off). */
+  paneMonitorMs?: number;
+  /** Tailscale re-detection period for the remote listener (ADR 0002 C3; default 30 s; 0 = off). */
+  tailscalePollMs?: number;
+  /** D30 trust probe after launches (default 20 × 500 ms; false = off). */
+  trustProbe?: { attempts: number; intervalMs: number } | false;
+  /** Pass `--settings $CCX_HOME/launch-settings.json` with ccx's hooks to launched claude (default true). */
+  launchHooks?: boolean;
+  /** Pass `--mcp-config $CCX_HOME/mcp.json` (the ccx MCP server, D33) to launched claude (default true). */
+  mcp?: boolean;
+  /** Override the Claude projects dir watched by the tailer (default CCX_CLAUDE_PROJECTS_DIR or ~/.claude/projects). */
+  claudeProjectsDir?: string;
   log?: (message: string, err?: unknown) => void;
 }
 
@@ -39,10 +66,18 @@ export interface Daemon {
   readonly server: RunningServer;
   readonly store: SqliteStore;
   readonly threads: DaemonThreadService;
+  readonly permissions: DaemonPermissionBroker;
+  readonly hooks: DaemonHookIngest;
+  readonly transcripts: Transcripts;
   readonly recovery: RecoveryReport;
   /** `http://127.0.0.1:<port>` — what claude windows get as CCX_DAEMON_URL. */
   readonly url: string;
-  /** Close the server and the database. Never touches tmux. Idempotent. */
+  /**
+   * Re-read `$CCX_HOME/token` (after `ccx token rotate`, SIGHUP) and switch the server to it; open sockets close
+   * with 4401 (ADR 0002 C13/C24). Returns true when the token changed.
+   */
+  reloadToken(): boolean;
+  /** Close terminals, the server, watchers and the database. Never touches tmux or claude. Idempotent. */
   stop(): Promise<void>;
 }
 
@@ -55,25 +90,136 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
   const clock = opts.clock ?? systemClock;
   const config = await loadConfig({ env, ...(opts.bind ? { bind: opts.bind } : {}) });
   const store = createStore({ path: config.dbPath, clock });
+  const cleanups: (() => Promise<void> | void)[] = [];
   let server: RunningServer | undefined;
   try {
     const bus = new InMemoryEventBus({ clock, onListenerError: (err, e) => log(`listener failed on ${e.type}`, err) });
-    const tmux = createTmux({
+    const ids = createIdProvider();
+    const audit = createFileAuditLog({ path: auditPath(config.home), clock, log });
+    const tmux = createTmuxServer({
       socket: config.tmux.socket,
       sessionName: config.tmux.sessionName,
       ...(opts.submitDelayMs === undefined ? {} : { submitDelayMs: opts.submitDelayMs }),
     });
+
+    // What every launched claude gets (D27, D33, hooks for managed threads). Written once per start.
+    const settingsPath = opts.launchHooks === false ? undefined : ensureLaunchSettings(config.home);
+    let mcpConfig: string | undefined;
+    if (opts.mcp !== false) {
+      try {
+        mcpConfig = ensureMcpConfig(config.home);
+      } catch (err) {
+        log("MCP config not written; claude starts without the ccx MCP tools", err);
+      }
+    }
     let url = config.daemonUrl;
+    const launch = (): LaunchContext => ({
+      claudeBin: config.claudeBin,
+      daemonUrl: url,
+      home: config.home,
+      ...(mcpConfig ? { mcpConfig } : {}),
+      ...(settingsPath ? { settingsPath } : {}),
+    });
+
+    // Late-bound collaborators (ThreadService ⇄ transcripts ⇄ broker reference each other).
+    let transcripts: Transcripts | undefined;
+    let broker: DaemonPermissionBroker | undefined;
+    const sessionExists = async (sessionId: string) =>
+      (await transcripts?.tailer.locate(sessionId).catch(() => undefined)) !== undefined;
+
     const threads = new DaemonThreadService({
       store,
       tmux,
       worktrees: createWorktreeManager(),
       bus,
-      ids: createIdProvider(),
+      ids,
       clock,
-      launch: () => ({ claudeBin: config.claudeBin, daemonUrl: url, home: config.home }),
+      launch,
+      sessionExists,
+      pendingPermissions: (threadId) => broker?.pendingCount(threadId) ?? 0,
+      audit,
+      ...(opts.trustProbe !== undefined ? { trustProbe: opts.trustProbe } : {}),
       ...(config.worktreeRoot ? { worktreeRoot: config.worktreeRoot } : {}),
       log,
+    });
+    cleanups.push(() => threads.dispose());
+
+    broker = createPermissionBroker({ store, bus, clock, threads, audit, log });
+    const permissions = broker;
+    cleanups.push(() => permissions.dispose());
+
+    const unmanaged = createUnmanagedSessions({ store, bus, ids, clock });
+    transcripts = createTranscripts({
+      store,
+      bus,
+      clock,
+      log,
+      env,
+      forkSink: threads,
+      unmanaged,
+      ...(opts.claudeProjectsDir ? { projectsDir: opts.claudeProjectsDir } : {}),
+    });
+    const tx = transcripts;
+    cleanups.push(() => tx.stop());
+
+    const hooks = createHookIngestService({
+      store,
+      bus,
+      threads,
+      clock,
+      ids,
+      exportsDir: config.exportsDir,
+      permissions,
+      agents: tx.agents,
+      agentSignals: agentSignalsFromHook,
+      // D21: re-read the jsonl for terminal records first, then interrupt what is still open.
+      interruptSession: (sessionId, _threadId, at) => {
+        tx.pipeline.interruptSession(sessionId, at).catch((err) => log("interrupting agents failed", err));
+      },
+      unmanaged,
+      audit,
+      tailer: tx.tailer,
+      log,
+    });
+    cleanups.push(() => hooks.whenIdle());
+
+    const pty = new PtyWsHandler(
+      new TmuxPtyBridge({
+        tmux,
+        resolveWindow: (threadId) => {
+          const thread = store.getThread(threadId);
+          if (!thread) throw new CcxError("not_found", `thread ${threadId} not found`);
+          if (thread.unmanaged || !thread.tmuxWindow) {
+            throw new CcxError("conflict", `thread ${threadId} is an unmanaged session: no terminal`);
+          }
+          return thread.tmuxWindow;
+        },
+        // Restart an exited claude / re-run a pending fork before showing the window (D29 release is the
+        // view's select-window hook, guarded to fire once).
+        onOpen: (threadId) => threads.openThread(threadId),
+        log,
+      }),
+      { log },
+    );
+
+    let ready = false;
+    // C4: never run behind `tailscale serve` / `funnel` pointed at our own port.
+    if (env.CCX_TAILSCALE !== "off") {
+      const served = servesDaemonPort(
+        await tailscaleJsonRunner(config.tailscale.bin)(["serve", "status", "--json"]),
+        opts.port ?? config.port,
+      );
+      if (served) {
+        throw new CcxError(
+          "internal",
+          `refusing to start: ${served}, which would expose the daemon beyond this Mac (run \`tailscale serve reset\`)`,
+        );
+      }
+    }
+    const whois = new TailscaleWhois({
+      run: tailscaleJsonRunner(config.tailscale.bin),
+      clock,
+      logins: config.tailscale.logins,
     });
     server = startServer({
       hostnames: config.bindAddresses,
@@ -81,39 +227,125 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       token: config.token,
       bus,
       threads,
-      hooks: createHookIngest({ threads, clock }),
+      hooks,
+      permissions,
+      transcripts: tx.tailer,
+      pty,
+      ready: () => ready,
+      // C15 on any remote listener, including one bound later by the C3 re-detection below.
+      ...(env.CCX_TAILSCALE !== "off" ? { peerCheck: (ip: string) => whois.check(ip) } : {}),
       clock,
       version: DAEMON_VERSION,
       log,
     });
     url = `http://${LOOPBACK_V4}:${server.port}`;
+
     let recovery: RecoveryReport = { windowsRecreated: [], resumed: [], agentsInterrupted: 0, orphanWindows: [] };
     try {
-      recovery = await createRecovery({ store, tmux, threads, bus, clock, log }).reconcile();
+      recovery = await createRecovery({
+        store,
+        tmux,
+        threads,
+        bus,
+        clock,
+        log,
+        launch,
+        sessionExists,
+        interruptAgents: (threadIds, at) =>
+          threadIds.reduce((n, threadId) => n + tx.agents.interruptOpen({ threadId }, at).length, 0),
+        // Hook connections of the previous run died with it: their records can never be answered.
+        expirePermissions: () => permissions.abandonPending().length,
+      }).reconcile();
     } catch (err) {
       // Keep serving (state is intact in SQLite); opening a thread retries its window.
       log("recovery failed", err);
     }
+    ready = true;
+
+    try {
+      await tx.start();
+    } catch (err) {
+      log("transcript tailer failed to start; transcripts and agent inference are degraded", err);
+    }
+    const monitor = new PaneMonitor({
+      store,
+      tmux,
+      threads,
+      bus,
+      ...(opts.paneMonitorMs !== undefined ? { intervalMs: opts.paneMonitorMs } : {}),
+      log,
+    });
+    monitor.start();
+    cleanups.push(() => monitor.stop());
+
+    // C3: Tailscale connected after start-up, changed address, or went away → rebind the remote listener.
+    const pollMs = opts.tailscalePollMs ?? 30_000;
+    if (env.CCX_TAILSCALE !== "off" && pollMs > 0) {
+      const srv = server;
+      let busy = false;
+      const timer = setInterval(() => {
+        if (busy) return;
+        busy = true;
+        resolveBindAddresses({ tailscale: true, cli: () => tailscaleFromCli(config.tailscale.bin), ...opts.bind })
+          .then((addrs) => srv.setRemote(addrs.find((a) => a !== LOOPBACK_V4)))
+          .catch((err) => log("tailscale re-detection failed", err))
+          .finally(() => {
+            busy = false;
+          });
+      }, pollMs);
+      (timer as { unref?: () => void }).unref?.();
+      cleanups.push(() => clearInterval(timer));
+    }
 
     const running = server;
     let stopped = false;
+    let token = config.token;
     return {
       config,
       server: running,
       store,
       threads,
+      permissions,
+      hooks,
+      transcripts: tx,
       recovery,
       url,
+      reloadToken() {
+        const next = ensureToken(config.tokenPath);
+        if (next === token) return false;
+        token = next;
+        running.setToken(next);
+        audit.write({ kind: "token.rotated", actor: { credential: "local" } });
+        log("token reloaded; open event streams and terminals were closed (4401)");
+        return true;
+      },
       async stop() {
         if (stopped) return;
         stopped = true;
+        ready = false;
+        await runCleanups(cleanups, log);
         await running.stop();
         store.close();
       },
     };
   } catch (err) {
+    await runCleanups(cleanups, log);
     await server?.stop();
     store.close();
     throw err;
+  }
+}
+
+/** Last registered first; failures are logged, never thrown (shutdown must finish). */
+async function runCleanups(
+  cleanups: (() => Promise<void> | void)[],
+  log: (message: string, err?: unknown) => void,
+): Promise<void> {
+  for (const fn of cleanups.splice(0).reverse()) {
+    try {
+      await fn();
+    } catch (err) {
+      log("shutdown step failed", err);
+    }
   }
 }

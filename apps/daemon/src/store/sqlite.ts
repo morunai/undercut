@@ -15,8 +15,13 @@ import type {
   AgentPatch,
   Clock,
   PermissionFilter,
+  PermissionGuard,
   PermissionPatch,
+  PermissionSettle,
+  PermissionSettleResult,
   ProjectPatch,
+  SessionFilter,
+  SessionPatch,
   Store,
   StoreOptions,
   ThreadFilter,
@@ -61,24 +66,56 @@ const THREAD_PATCH_COLUMNS = {
   status: "status",
   statusNote: "status_note",
   activeSessionId: "active_session_id",
+  pendingSessionId: "pending_session_id",
+  parentThreadId: "parent_thread_id",
   forkPointMessageUuid: "fork_point_message_uuid",
+  forkPointMessageIndex: "fork_point_message_index",
   pinned: "pinned",
   worktreePath: "worktree_path",
   branch: "branch",
+  tmuxWindowId: "tmux_window_id",
+  tmuxPaneId: "tmux_pane_id",
+  exitCode: "exit_code",
+  permissionMode: "permission_mode",
+  awaitingTrust: "awaiting_trust",
 } as const satisfies Record<keyof ThreadPatch, string>;
+
+const SESSION_PATCH_COLUMNS = {
+  transcriptPath: "transcript_path",
+  cwd: "cwd",
+  parentSessionId: "parent_session_id",
+  parentVia: "parent_via",
+  parentCandidates: "parent_candidates",
+  forkPointMessageUuid: "fork_point_message_uuid",
+  endedAt: "ended_at",
+  endReason: "end_reason",
+} as const satisfies Record<keyof SessionPatch, string>;
 
 const AGENT_PATCH_COLUMNS = {
   status: "status",
   endedAt: "ended_at",
   label: "label",
   transcriptPath: "transcript_path",
+  agentId: "agent_id",
+  backgroundTaskId: "background_task_id",
+  parentAgentId: "parent_agent_id",
+  agentType: "agent_type",
+  outputPath: "output_path",
+  summary: "summary",
+  exitCode: "exit_code",
+  turnEndedAt: "turn_ended_at",
 } as const satisfies Record<keyof AgentPatch, string>;
 
 const PERMISSION_PATCH_COLUMNS = {
   status: "status",
   resolvedAt: "resolved_at",
-  reason: "reason",
+  decidedBy: "decided_by",
+  message: "message",
+  toolUseId: "tool_use_id",
 } as const satisfies Record<keyof PermissionPatch, string>;
+
+/** Agent statuses that are still open (D21 interrupts them). */
+const OPEN_AGENT_STATUSES = ["starting", "running"] as const;
 
 /** Maps SQLite constraint failures to CcxError; rethrows anything else unchanged. */
 function mapError(err: unknown, what: string): never {
@@ -228,8 +265,10 @@ class SqliteStoreImpl implements SqliteStore {
       this.db
         .query(
           `INSERT INTO threads (id, project_id, title, kind, parent_thread_id, fork_point_message_uuid,
-             worktree_path, branch, tmux_window, status, status_note, active_session_id, pinned, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             worktree_path, branch, tmux_window, status, status_note, active_session_id, pinned, created_at, updated_at,
+             pending_session_id, fork_point_message_index, tmux_window_id, tmux_pane_id, exit_code, permission_mode,
+             awaiting_trust, unmanaged, spawned_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           t.id,
@@ -247,6 +286,15 @@ class SqliteStoreImpl implements SqliteStore {
           t.pinned ? 1 : 0,
           t.createdAt,
           t.updatedAt,
+          n(t.pendingSessionId),
+          n(t.forkPointMessageIndex),
+          n(t.tmuxWindowId),
+          n(t.tmuxPaneId),
+          n(t.exitCode),
+          n(t.permissionMode),
+          t.awaitingTrust ? 1 : 0,
+          t.unmanaged ? 1 : 0,
+          n(t.spawnedBy),
         );
     } catch (err) {
       mapError(err, `thread ${t.id}`);
@@ -301,6 +349,18 @@ class SqliteStoreImpl implements SqliteStore {
       where.push(`t.status IN (${placeholders(filter.status.length)})`);
       params.push(...filter.status);
     }
+    if (filter.tmuxPaneId !== undefined) {
+      where.push("t.tmux_pane_id = ?");
+      params.push(filter.tmuxPaneId);
+    }
+    if (filter.pendingSessionId !== undefined) {
+      where.push("t.pending_session_id = ?");
+      params.push(filter.pendingSessionId);
+    }
+    if (filter.unmanaged !== undefined) {
+      where.push("t.unmanaged = ?");
+      params.push(filter.unmanaged ? 1 : 0);
+    }
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
     const rows = this.db
       .query<ThreadRow, Param[]>(`SELECT t.* FROM threads t ${whereSql} ORDER BY ${orderBy}`)
@@ -328,6 +388,7 @@ class SqliteStoreImpl implements SqliteStore {
   }
 
   updateThread(id: string, patch: ThreadPatch): Thread {
+    if (patch.parentThreadId === id) throw new CcxError("bad_request", `thread ${id} cannot be its own parent`);
     const { sql, params } = setClause(patch, THREAD_PATCH_COLUMNS);
     sql.push("updated_at = ?");
     params.push(this.clock.now());
@@ -393,11 +454,33 @@ class SqliteStoreImpl implements SqliteStore {
     try {
       this.db
         .query(
-          `INSERT INTO sessions (id, thread_id, transcript_path, cwd, started_at, source) VALUES (?, ?, ?, ?, ?, ?)
+          `INSERT INTO sessions (id, thread_id, transcript_path, cwd, started_at, source, parent_session_id, parent_via,
+             parent_candidates, fork_point_message_uuid, ended_at, end_reason)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (id) DO UPDATE SET thread_id = excluded.thread_id, transcript_path = excluded.transcript_path,
-             cwd = excluded.cwd, started_at = excluded.started_at, source = excluded.source`,
+             cwd = excluded.cwd, started_at = excluded.started_at, source = excluded.source,
+             parent_session_id = coalesce(excluded.parent_session_id, sessions.parent_session_id),
+             parent_via = coalesce(excluded.parent_via, sessions.parent_via),
+             parent_candidates = coalesce(excluded.parent_candidates, sessions.parent_candidates),
+             fork_point_message_uuid = coalesce(excluded.fork_point_message_uuid, sessions.fork_point_message_uuid),
+             ended_at = excluded.ended_at, end_reason = excluded.end_reason`,
         )
-        .run(s.id, s.threadId, s.transcriptPath, s.cwd, s.startedAt, s.source);
+        // Lineage is never cleared by a re-upsert (SessionStart(resume) knows none); ended_* are, because
+        // a new SessionStart means the session is live again.
+        .run(
+          s.id,
+          s.threadId,
+          s.transcriptPath,
+          s.cwd,
+          s.startedAt,
+          s.source,
+          n(s.parentSessionId),
+          n(s.parentVia),
+          s.parentCandidates === undefined ? null : JSON.stringify(s.parentCandidates),
+          n(s.forkPointMessageUuid),
+          n(s.endedAt),
+          n(s.endReason),
+        );
     } catch (err) {
       mapError(err, `session ${s.id}`);
     }
@@ -408,14 +491,39 @@ class SqliteStoreImpl implements SqliteStore {
     return row ? toSession(row) : undefined;
   }
 
-  listSessions(filter: { threadId?: string } = {}): Session[] {
-    const rows =
-      filter.threadId === undefined
-        ? this.db.query<SessionRow, []>("SELECT * FROM sessions ORDER BY started_at, id").all()
-        : this.db
-            .query<SessionRow, [string]>("SELECT * FROM sessions WHERE thread_id = ? ORDER BY started_at, id")
-            .all(filter.threadId);
-    return rows.map(toSession);
+  listSessions(filter: SessionFilter = {}): Session[] {
+    const where: string[] = [];
+    const params: Param[] = [];
+    if (filter.threadId !== undefined) {
+      where.push("thread_id = ?");
+      params.push(filter.threadId);
+    }
+    if (filter.parentSessionId !== undefined) {
+      where.push("parent_session_id = ?");
+      params.push(filter.parentSessionId);
+    }
+    if (filter.open !== undefined) where.push(filter.open ? "ended_at IS NULL" : "ended_at IS NOT NULL");
+    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    return this.db
+      .query<SessionRow, Param[]>(`SELECT * FROM sessions ${whereSql} ORDER BY started_at, id`)
+      .all(...params)
+      .map(toSession);
+  }
+
+  updateSession(id: string, patch: SessionPatch): Session {
+    const { parentCandidates, ...rest } = patch;
+    const encoded: Record<string, unknown> = { ...rest };
+    if (parentCandidates !== undefined) {
+      encoded.parentCandidates = parentCandidates === null ? null : JSON.stringify(parentCandidates);
+    }
+    const { sql, params } = setClause(encoded, SESSION_PATCH_COLUMNS);
+    if (sql.length > 0) {
+      const res = this.db.query(`UPDATE sessions SET ${sql.join(", ")} WHERE id = ?`).run(...params, id);
+      if (res.changes === 0) throw new CcxError("not_found", `session ${id} not found`);
+    }
+    const s = this.getSession(id);
+    if (!s) throw new CcxError("not_found", `session ${id} not found`);
+    return s;
   }
 
   // -- agents ---------------------------------------------------------------------------------
@@ -425,13 +533,35 @@ class SqliteStoreImpl implements SqliteStore {
     try {
       this.db
         .query(
-          `INSERT INTO agents (id, thread_id, session_id, kind, label, status, started_at, ended_at, transcript_path)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO agents (id, thread_id, session_id, kind, label, status, started_at, ended_at, transcript_path,
+             agent_id, background_task_id, parent_agent_id, agent_type, output_path, summary, exit_code, turn_ended_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (id) DO UPDATE SET thread_id = excluded.thread_id, session_id = excluded.session_id,
              kind = excluded.kind, label = excluded.label, status = excluded.status, started_at = excluded.started_at,
-             ended_at = excluded.ended_at, transcript_path = excluded.transcript_path`,
+             ended_at = excluded.ended_at, transcript_path = excluded.transcript_path, agent_id = excluded.agent_id,
+             background_task_id = excluded.background_task_id, parent_agent_id = excluded.parent_agent_id,
+             agent_type = excluded.agent_type, output_path = excluded.output_path, summary = excluded.summary,
+             exit_code = excluded.exit_code, turn_ended_at = excluded.turn_ended_at`,
         )
-        .run(a.id, a.threadId, a.sessionId, a.kind, a.label, a.status, a.startedAt, n(a.endedAt), n(a.transcriptPath));
+        .run(
+          a.id,
+          a.threadId,
+          a.sessionId,
+          a.kind,
+          a.label,
+          a.status,
+          a.startedAt,
+          n(a.endedAt),
+          n(a.transcriptPath),
+          n(a.agentId),
+          n(a.backgroundTaskId),
+          n(a.parentAgentId),
+          n(a.agentType),
+          n(a.outputPath),
+          n(a.summary),
+          n(a.exitCode),
+          n(a.turnEndedAt),
+        );
     } catch (err) {
       mapError(err, `agent ${a.id}`);
     }
@@ -459,6 +589,18 @@ class SqliteStoreImpl implements SqliteStore {
       where.push(`status IN (${placeholders(filter.status.length)})`);
       params.push(...filter.status);
     }
+    if (filter.kind !== undefined) {
+      where.push("kind = ?");
+      params.push(filter.kind);
+    }
+    if (filter.agentId !== undefined) {
+      where.push("agent_id = ?");
+      params.push(filter.agentId);
+    }
+    if (filter.backgroundTaskId !== undefined) {
+      where.push("background_task_id = ?");
+      params.push(filter.backgroundTaskId);
+    }
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
     return this.db
       .query<AgentRow, Param[]>(`SELECT * FROM agents ${whereSql} ORDER BY started_at, id`)
@@ -477,15 +619,12 @@ class SqliteStoreImpl implements SqliteStore {
     return a;
   }
 
-  markRunningAgentsInterrupted(endedAt: number): Agent[] {
+  markRunningAgentsInterrupted(endedAt: number, filter: { threadId?: string; sessionId?: string } = {}): Agent[] {
     return this.transaction(() => {
-      const ids = this.db
-        .query<{ id: string }, []>("SELECT id FROM agents WHERE status = 'running' ORDER BY started_at, id")
-        .all()
-        .map((r) => r.id);
-      if (ids.length === 0) return [];
-      this.db.query("UPDATE agents SET status = 'interrupted', ended_at = ? WHERE status = 'running'").run(endedAt);
-      return ids.map((id) => this.getAgent(id) as Agent);
+      const open = this.listAgents({ ...filter, status: OPEN_AGENT_STATUSES });
+      const update = this.db.query("UPDATE agents SET status = 'interrupted', ended_at = ? WHERE id = ?");
+      for (const a of open) update.run(endedAt, a.id);
+      return open.map((a) => this.getAgent(a.id) as Agent);
     });
   }
 
@@ -496,8 +635,9 @@ class SqliteStoreImpl implements SqliteStore {
     try {
       this.db
         .query(
-          `INSERT INTO permissions (id, thread_id, session_id, tool_name, tool_input, status, reason, created_at, resolved_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO permissions (id, thread_id, session_id, tool_name, tool_input, status, message, created_at,
+             resolved_at, input_digest, expires_at, summary, tool_use_id, permission_mode, decided_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           p.id,
@@ -506,9 +646,15 @@ class SqliteStoreImpl implements SqliteStore {
           p.toolName,
           jsonObject(p.toolInput, "toolInput"),
           p.status,
-          n(p.reason),
+          n(p.message),
           p.createdAt,
           n(p.resolvedAt),
+          p.inputDigest,
+          p.expiresAt,
+          n(p.summary),
+          n(p.toolUseId),
+          n(p.permissionMode),
+          n(p.decidedBy),
         );
     } catch (err) {
       mapError(err, `permission ${p.id}`);
@@ -528,10 +674,18 @@ class SqliteStoreImpl implements SqliteStore {
       where.push("thread_id = ?");
       params.push(filter.threadId);
     }
+    if (filter.sessionId !== undefined) {
+      where.push("session_id = ?");
+      params.push(filter.sessionId);
+    }
     if (filter.status !== undefined) {
       if (filter.status.length === 0) return [];
       where.push(`status IN (${placeholders(filter.status.length)})`);
       params.push(...filter.status);
+    }
+    if (filter.expiresBefore !== undefined) {
+      where.push("expires_at <= ?");
+      params.push(filter.expiresBefore);
     }
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
     return this.db
@@ -542,9 +696,38 @@ class SqliteStoreImpl implements SqliteStore {
 
   updatePermission(id: string, patch: PermissionPatch): PermissionRequest {
     const { sql, params } = setClause(patch, PERMISSION_PATCH_COLUMNS);
-    const res = this.db.query(`UPDATE permissions SET ${sql.join(", ")} WHERE id = ?`).run(...params, id);
-    if (res.changes === 0) throw new CcxError("not_found", `permission ${id} not found`);
-    return this.getPermission(id) as PermissionRequest;
+    if (sql.length > 0) {
+      const res = this.db.query(`UPDATE permissions SET ${sql.join(", ")} WHERE id = ?`).run(...params, id);
+      if (res.changes === 0) throw new CcxError("not_found", `permission ${id} not found`);
+    }
+    const p = this.getPermission(id);
+    if (!p) throw new CcxError("not_found", `permission ${id} not found`);
+    return p;
+  }
+
+  settlePermission(id: string, settle: PermissionSettle, guard: PermissionGuard): PermissionSettleResult {
+    return this.transaction((): PermissionSettleResult => {
+      const current = this.getPermission(id);
+      if (!current) return { ok: false, reason: "not_found" };
+      if (
+        (guard.threadId !== undefined && guard.threadId !== current.threadId) ||
+        (guard.inputDigest !== undefined && guard.inputDigest !== current.inputDigest)
+      ) {
+        return { ok: false, reason: "mismatch", permission: current };
+      }
+      if (current.status !== "pending") return { ok: false, reason: "not_pending", permission: current };
+      if (settle.status !== "expired" && current.expiresAt <= guard.now) {
+        return { ok: false, reason: "expired", permission: current };
+      }
+      const res = this.db
+        .query(
+          `UPDATE permissions SET status = ?, decided_by = ?, message = ?, resolved_at = ?
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .run(settle.status, settle.decidedBy, n(settle.message), guard.now, id);
+      if (res.changes === 0) return { ok: false, reason: "not_pending", permission: current };
+      return { ok: true, permission: this.getPermission(id) as PermissionRequest };
+    });
   }
 
   // -- statusline -----------------------------------------------------------------------------

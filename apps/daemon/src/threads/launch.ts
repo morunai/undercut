@@ -1,7 +1,19 @@
-import type { Thread } from "@ccx/protocol";
+/**
+ * How a thread's claude process is started (SPEC §2, §4.1; ADR 0001 D1, D3, D4, D27, D33; ADR 0002 C28, S12).
+ *
+ * The pane command is `exec env -u CLAUDECODE -u CLAUDE_CODE_… -u ORCA_… CCX_THREAD_ID=… CCX_DAEMON_URL=…
+ * CCX_HOME=… claude …` (the adapter execs argv through its /bin/sh prelude). Putting the env in the command
+ * itself is what survives `respawn-pane` (D27, tmux-io §3.1); `-e` alone does not. The token is never in argv
+ * or env (S12): hooks and the MCP server read `$CCX_HOME/token`.
+ *
+ * C28 / Q9 / Q12: never `--permission-mode`, `--dangerously-skip-permissions`, `--allowedTools`, nor anything
+ * that answers the trust dialog.
+ */
+import { LAUNCH_HOOKS_ENV, type Thread } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { LaunchMode, LaunchSpec } from "../interfaces";
-import { stripControl } from "../text";
+import { scrubbedNames } from "../tmux/env";
+import { promptText, sanitizePaste } from "../tmux/text";
 
 export interface LaunchContext {
   /** Config.claudeBin (CCX_CLAUDE_BIN). */
@@ -10,11 +22,36 @@ export interface LaunchContext {
   daemonUrl: string;
   /** Config.home, exported as CCX_HOME so hooks can read the token file. */
   home: string;
+  /**
+   * D33: value of `--mcp-config` registering the ccx stdio MCP server for this claude: a file path or inline
+   * JSON, produced by the MCP track's generator (packages/mcp). Omitted → no flag.
+   */
+  mcpConfig?: string;
+  /**
+   * `--settings` file with ccx's hooks (`$CCX_HOME/launch-settings.json`, install/installer.ts
+   * ensureLaunchSettings). When set, the env also gets LAUNCH_HOOKS_ENV=1 so a globally installed copy of the
+   * hooks stands down in this process (docs/architecture/daemon.md "Hooks for managed threads").
+   */
+  settingsPath?: string;
+  /**
+   * Environment whose CLAUDE_CODE_* / ORCA_* names are unset in the launch command (D27). Default process.env.
+   * CLAUDECODE is always unset.
+   */
+  scrubEnv?: Readonly<Record<string, string | undefined>>;
+  /** `env` binary used for the wrapper. Default /usr/bin/env. */
+  envBin?: string;
+}
+
+export interface LaunchOptions {
+  /** Q10 / D26: the initial prompt is a slash command / bash line on purpose. */
+  asCommand?: boolean;
 }
 
 /** Env every daemon-launched claude gets (SPEC §2). The token itself is never put in the env. */
 export function launchEnv(ctx: LaunchContext, threadId: string): Record<string, string> {
-  return { CCX_THREAD_ID: threadId, CCX_DAEMON_URL: ctx.daemonUrl, CCX_HOME: ctx.home };
+  const env: Record<string, string> = { CCX_THREAD_ID: threadId, CCX_DAEMON_URL: ctx.daemonUrl, CCX_HOME: ctx.home };
+  if (ctx.settingsPath) env[LAUNCH_HOOKS_ENV] = "1";
+  return env;
 }
 
 /**
@@ -23,20 +60,40 @@ export function launchEnv(ctx: LaunchContext, threadId: string): Record<string, 
  */
 export const MAX_LAUNCH_PROMPT_BYTES = 8 * 1024;
 
+/** Flags ccx must never pass (ADR 0002 C28, Q9). */
+export const FORBIDDEN_CLAUDE_FLAGS = ["--dangerously-skip-permissions", "--permission-mode", "--allowedTools"];
+
+/** Session ids passed to `--resume` / `--session-id`: Claude Code UUIDs (or test ids), never an option. */
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+function checkSessionId(id: string): string {
+  if (!SESSION_ID.test(id)) throw new CcxError("bad_request", `invalid session id "${id}"`);
+  return id;
+}
+
 /**
- * argv for the real claude TUI (SPEC §4.1). An initial `prompt` is passed as claude's positional
- * argument, so the interactive TUI submits it itself once it is ready: no keystrokes are injected
- * into a starting TUI (which could be showing the folder-trust dialog, ADR 0001 Q12). A prompt
- * starting with "-" is preceded by "--" so it can never be parsed as an option. Control characters
- * other than tab/newline/CR are dropped (a NUL could not even be passed through argv).
- * TODO(M0): ADR 0001 Q10 policy for prompts starting with "/" or "!" (slash/shell commands).
+ * argv for the real claude TUI (SPEC §4.1). An initial `prompt` is passed as claude's positional argument, so
+ * the TUI submits it itself once ready: no keystrokes go into a starting TUI that may show the trust dialog
+ * (Q12). Q10: a leading `/` gets a space unless `asCommand`; a leading `!` needs `asCommand`. A prompt starting
+ * with "-" is preceded by "--". Control and bidi characters are dropped (C22).
+ * D4: an app/MCP fork passes `--session-id <newSessionId>` (Thread.pendingSessionId).
  */
-export function launchArgs(claudeBin: string, mode: LaunchMode, rawPrompt?: string): string[] {
+export function launchArgs(
+  claudeBin: string,
+  mode: LaunchMode,
+  rawPrompt?: string,
+  opts: LaunchOptions & { mcpConfig?: string; settingsPath?: string } = {},
+): string[] {
   const argv = [claudeBin];
-  const prompt = rawPrompt === undefined ? undefined : stripControl(rawPrompt);
-  if (mode.kind === "resume") argv.push("--resume", mode.sessionId);
-  if (mode.kind === "fork") argv.push("--resume", mode.sessionId, "--fork-session");
-  if (prompt !== undefined && prompt !== "") {
+  if (opts.mcpConfig) argv.push("--mcp-config", opts.mcpConfig);
+  if (opts.settingsPath) argv.push("--settings", opts.settingsPath);
+  if (mode.kind === "resume") argv.push("--resume", checkSessionId(mode.sessionId));
+  if (mode.kind === "fork") {
+    argv.push("--resume", checkSessionId(mode.sessionId), "--fork-session");
+    if (mode.newSessionId !== undefined) argv.push("--session-id", checkSessionId(mode.newSessionId));
+  }
+  if (rawPrompt !== undefined && sanitizePaste(rawPrompt).trim() !== "") {
+    const prompt = promptText(rawPrompt, { asCommand: opts.asCommand === true });
     if (Buffer.byteLength(prompt) > MAX_LAUNCH_PROMPT_BYTES) {
       throw new CcxError("bad_request", `initial prompt exceeds ${MAX_LAUNCH_PROMPT_BYTES} bytes`);
     }
@@ -47,9 +104,21 @@ export function launchArgs(claudeBin: string, mode: LaunchMode, rawPrompt?: stri
 }
 
 /**
- * Inert command for a window recreated by recovery (SPEC §4.6 lazy resume): prints a note and
- * sleeps; claude is only started when the thread is opened. The thread id is passed as "$1",
- * never spliced into the script. TODO(M0): ADR 0001 §3.9 lazy-window mechanism.
+ * D27 wrapper: `env -u <scrubbed>… CCX_THREAD_ID=… CCX_DAEMON_URL=… CCX_HOME=… <claude argv>`. The adapter
+ * execs it, so the pane process is `env`, then claude itself (same pid).
+ */
+export function wrapLaunchCommand(ctx: LaunchContext, env: Record<string, string>, claudeArgv: string[]): string[] {
+  // env(1) would read a first word containing "=" as one more assignment.
+  if (claudeArgv[0]?.includes("=")) throw new CcxError("bad_request", "claude binary path must not contain '='");
+  const unset = scrubbedNames(ctx.scrubEnv ?? process.env).flatMap((name) => ["-u", name]);
+  const assign = Object.entries(env).map(([k, v]) => `${k}=${v}`);
+  return [ctx.envBin ?? "/usr/bin/env", ...unset, ...assign, ...claudeArgv];
+}
+
+/**
+ * Inert command for a window recreated by the legacy recovery path (no LaunchContext): prints a note and
+ * sleeps. Superseded by the lazy placeholder (tmux/lazy.ts, D29) once recovery gets a LaunchContext.
+ * The thread id is passed as "$1", never spliced into the script.
  */
 export function dormantCommand(threadId: string): string[] {
   return [
@@ -61,19 +130,22 @@ export function dormantCommand(threadId: string): string[] {
   ];
 }
 
-/** pane_current_command of a dormant window (see dormantCommand). */
+/** pane_current_command of a legacy dormant window (see dormantCommand). */
 export const DORMANT_PROCESS = "sleep";
 
-/**
- * Window spec for a thread's claude process.
- * TODO(M0): resume/fork across worktrees may need a different cwd or session-file handling
- * (see docs/adr/0001-poc.md); for now claude always runs in the thread's worktree.
- */
+/** Window spec for a thread's claude process: always in the thread's own worktree (D1). */
 export function buildLaunch(
   ctx: LaunchContext,
   thread: Pick<Thread, "id" | "worktreePath">,
   mode: LaunchMode,
   prompt?: string,
+  opts: LaunchOptions = {},
 ): LaunchSpec {
-  return { cwd: thread.worktreePath, env: launchEnv(ctx, thread.id), cmd: launchArgs(ctx.claudeBin, mode, prompt) };
+  const env = launchEnv(ctx, thread.id);
+  const claude = launchArgs(ctx.claudeBin, mode, prompt, {
+    ...opts,
+    ...(ctx.mcpConfig ? { mcpConfig: ctx.mcpConfig } : {}),
+    ...(ctx.settingsPath ? { settingsPath: ctx.settingsPath } : {}),
+  });
+  return { cwd: thread.worktreePath, env, cmd: wrapLaunchCommand(ctx, env, claude) };
 }

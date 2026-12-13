@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Session",
-  "description": "One Claude Code session (one .jsonl transcript) belonging to a thread. Timestamps are Unix epoch milliseconds.",
+  "description": "One Claude Code session (one .jsonl transcript) belonging to a thread. A thread spans several sessions through /clear, compaction and forks. Timestamps are Unix epoch milliseconds.",
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "threadId", "transcriptPath", "cwd", "startedAt", "source"],
@@ -14,24 +14,58 @@
       "type": "string"
     },
     "transcriptPath": {
-      "type": "string"
+      "type": "string",
+      "description": "Real path of the main transcript, located with glob(~/.claude/projects/*/<id>.jsonl) (ADR 0001 D2). Empty until the file exists (an interactive fork has no file until its first turn, D4.5). Never taken from SessionStart(source=resume)."
     },
     "cwd": {
-      "type": "string"
+      "type": "string",
+      "description": "Working directory from the hook payload or the jsonl `cwd` (never decoded from the project dir name, D2)."
     },
     "startedAt": {
       "type": "integer"
     },
     "source": {
       "$ref": "#/$defs/SessionSource"
+    },
+    "parentSessionId": {
+      "type": "string",
+      "description": "Session this one was derived from (ADR 0001 D5): `derived-from` record first, uuid set-membership fallback with birth-time tie-break. Absent for root sessions and while unknown."
+    },
+    "parentVia": {
+      "$ref": "#/$defs/SessionLineageVia"
+    },
+    "parentCandidates": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Set instead of parentSessionId when the D5.2 fallback stays tied (no usable birth time): candidate parent session ids, oldest first."
+    },
+    "forkPointMessageUuid": {
+      "type": "string",
+      "description": "Last message uuid shared with parentSessionId (ADR 0001 D6)."
+    },
+    "endedAt": {
+      "type": "integer",
+      "description": "SessionEnd time."
+    },
+    "endReason": {
+      "type": "string",
+      "description": "SessionEnd `reason` as reported (`prompt_input_exit`, `resume` (TUI /branch), `clear`, `other`, ...)."
     }
   },
   "$defs": {
     "SessionSource": {
       "title": "SessionSource",
-      "description": "SessionStart hook `source` (`fork` = --fork-session or TUI /branch, ADR 0001 D9). Unrecognised values are normalised to `unknown`.",
+      "description": "SessionStart hook `source` (ADR 0001 D9): `fork` = --fork-session or TUI /branch. `unknown` = unrecognised value, or a session found by the transcript tailer without a SessionStart (unmanaged, TUI /fork background session).",
       "type": "string",
       "enum": ["startup", "resume", "clear", "compact", "fork", "unknown"]
+    },
+    "SessionLineageVia": {
+      "title": "SessionLineageVia",
+      "description": "How a session was derived from parentSessionId (`derived-from` `via`, ADR 0001 D5): `fork` (--fork-session), `branch` (TUI /branch), `background` (TUI /fork) create a fork thread; `clear` continues the same thread. `compact` entries never name a parent and are not used.",
+      "type": "string",
+      "enum": ["fork", "branch", "background", "clear"]
     }
   }
 }

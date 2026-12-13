@@ -251,8 +251,8 @@ describe("permissions", () => {
     const input = { command: "rm -rf /tmp/x", nested: { a: [1, "two", null] } };
     expect(store.insertPermission(makePermission({ toolInput: input, sessionId: "ses_a" })).toolInput).toEqual(input);
     store.insertPermission(makePermission({ id: "prm_b", createdAt: T0 + 1 }));
-    const p = store.updatePermission("prm_a", { status: "denied", resolvedAt: T0 + 5, reason: "no" });
-    expect(p).toMatchObject({ status: "denied", resolvedAt: T0 + 5, reason: "no", sessionId: "ses_a" });
+    const p = store.updatePermission("prm_a", { status: "denied", resolvedAt: T0 + 5, message: "no" });
+    expect(p).toMatchObject({ status: "denied", resolvedAt: T0 + 5, message: "no", sessionId: "ses_a" });
     expect(store.listPermissions({ status: ["pending"] }).map((x) => x.id)).toEqual(["prm_b"]);
     expect(store.listPermissions({ threadId: "thr_a" })).toHaveLength(2);
     expectCcx(() => store.insertPermission(makePermission({ id: "prm_b" })), "conflict");

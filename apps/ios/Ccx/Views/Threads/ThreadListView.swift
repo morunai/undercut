@@ -13,16 +13,16 @@ struct ThreadListView: View {
                 NavigationLink(value: Route.thread(row.id)) {
                     ThreadRow(row: row)
                 }
-                .listRowBackground(Theme.Palette.surface)
-                .listRowSeparatorTint(Theme.Palette.border)
-                .listRowInsets(EdgeInsets(top: 0, leading: Theme.Spacing.lg + CGFloat(row.depth) * Theme.Size.treeIndent,
-                                          bottom: 0, trailing: Theme.Spacing.lg))
+                .listRowBackground(Color.ccxSurfacePanel)
+                .listRowSeparatorTint(Color.ccxBorderSubtle)
+                .listRowInsets(EdgeInsets(top: 0, leading: CCXSpace.s16 + CGFloat(row.depth) * Metrics.treeIndent,
+                                          bottom: 0, trailing: CCXSpace.s16))
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Theme.Palette.background)
-        .animation(Theme.Motion.snappy, value: rows.map(\.id))
+        .background(Color.ccxSurfaceBase)
+        .animation(Animation.snappy, value: rows.map(\.id))
         .overlay {
             if rows.isEmpty && store.isOffline {
                 OfflineView()
@@ -51,44 +51,63 @@ private struct ThreadRow: View {
         let running = store.runningAgents(threadId: t.id)
         let permission = store.state.pendingPermission(forThread: t.id)
 
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) {
+        HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
             if row.isFork {
                 Text("↳")
-                    .font(Theme.Typography.mono)
-                    .foregroundStyle(Theme.Palette.textTertiary)
+                    .font(CCXFont.monoCode)
+                    .foregroundStyle(Color.ccxTextTertiary)
             }
             StatusIndicator(status: t.status)
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
 
-            VStack(alignment: .leading, spacing: Theme.Spacing.xxs + 1) {
+            VStack(alignment: .leading, spacing: CCXSpace.s2 + 1) {
                 Text(t.title)
-                    .font(Theme.Typography.rowTitle)
-                    .foregroundStyle(Theme.Palette.textPrimary)
+                    .font(CCXFont.bodyStrong)
+                    .foregroundStyle(Color.ccxTextPrimary)
                     .lineLimit(2)
-                HStack(spacing: Theme.Spacing.xs) {
-                    Text(t.branch).font(Theme.Typography.monoSmall)
+                HStack(spacing: CCXSpace.s4) {
+                    let sentence = subtitle(t, permission: permission, running: running.count { $0.kind == .subagent })
+                    Text(sentence.text)
+                        .foregroundStyle(sentence.color)
+                    if t.isUnmanaged {
+                        Text("·")
+                        Label("read-only", systemImage: "eye").labelStyle(.titleAndIcon)
+                    }
                     Text("·")
-                    Text(permission.map { "Approve \($0.toolName)" } ?? t.status.label)
-                        .foregroundStyle(t.status == .needsInput ? Theme.Palette.accent : Theme.Palette.textSecondary)
-                    Text("·")
-                    Text(Format.ago(t.updatedAt))
+                    Text(Format.ago(t.updatedDate))
                 }
-                .font(Theme.Typography.caption)
-                .foregroundStyle(Theme.Palette.textTertiary)
+                .font(CCXFont.meta)
+                .foregroundStyle(Color.ccxTextTertiary)
                 .lineLimit(1)
             }
 
-            Spacer(minLength: Theme.Spacing.xs)
+            Spacer(minLength: CCXSpace.s4)
 
             if !running.isEmpty {
                 HStack(spacing: 3) {
-                    Image(systemName: "diamond").font(.system(size: Theme.Size.glyphTiny, weight: .bold))
-                    Text("\(running.count)").font(Theme.Typography.captionStrong.monospacedDigit())
+                    Image(systemName: "diamond").font(.system(size: Metrics.glyphTiny, weight: .bold))
+                    Text("\(running.count)").font(CCXFont.label.monospacedDigit())
                 }
-                .foregroundStyle(Theme.Palette.textSecondary)
+                .foregroundStyle(Color.ccxTextSecondary)
                 .accessibilityLabel("\(running.count) running in background")
             }
         }
-        .padding(.vertical, Theme.Spacing.sm + 2)
+        .padding(.vertical, CCXSpace.s8 + 2)
+    }
+
+    /// The status sentence replaces the subtitle while something needs attention (patterns §1.2).
+    private func subtitle(_ t: CcxThread, permission: PermissionRequest?, running: Int) -> (text: String, color: Color) {
+        if t.awaitingTrust == true { return ("Needs input · trust this folder", CCXStatus.needsInput.fg) }
+        switch t.status {
+        case .needsInput:
+            return (permission.map { "Needs input · permission for \($0.toolName)" } ?? "Needs input · question",
+                    CCXStatus.needsInput.fg)
+        case .failed: return ("Failed · could not start", CCXStatus.failed.fg)
+        case .exited: return ("Exited · code \(t.exitCode.map(String.init) ?? "?")", CCXStatus.interrupted.fg)
+        case .dormant: return ("Resumes when opened", Color.ccxTextTertiary)
+        case .working where running > 0:
+            return ("Working · \(running) subagent\(running == 1 ? "" : "s")", CCXStatus.working.fg)
+        default: return (t.statusNote ?? t.status.label, Color.ccxTextSecondary)
+        }
     }
 }

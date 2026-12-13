@@ -186,6 +186,23 @@ describe("thread fork / rm / prompt", () => {
   test("prompt", async () => {
     expect(await cli(["thread", "prompt", t.id, "run the tests", "--no-submit"])).toBe(0);
     expect(daemon.requests[0]).toMatchObject({ body: { text: "run the tests", submit: false } });
+    expect(await cli(["thread", "prompt", t.id, "/compact", "--command"])).toBe(0);
+    expect(daemon.requests[1]).toMatchObject({ body: { text: "/compact", asCommand: true } });
+    expect(out.at(-1)).toBe(`sent to ${t.id}`);
+  });
+
+  test("trust, pin, done, note", async () => {
+    expect(await cli(["thread", "trust", t.id])).toBe(0);
+    expect(daemon.requests[0]).toMatchObject({ method: "POST", path: `/v1/threads/${t.id}/trust` });
+    expect(await cli(["thread", "pin", t.id])).toBe(0);
+    expect(daemon.requests[1]).toMatchObject({ method: "PATCH", body: { pinned: true } });
+    expect(await cli(["thread", "done", t.id, "--off"])).toBe(0);
+    expect(daemon.requests[2]).toMatchObject({ method: "PATCH", body: { done: false } });
+    expect(await cli(["thread", "note", t.id, "waiting on CI"])).toBe(0);
+    expect(daemon.requests[3]).toMatchObject({ method: "PATCH", body: { statusNote: "waiting on CI" } });
+    expect(out.at(-1)).toBe(`${t.id}: waiting on CI`);
+    expect(await cli(["thread", "note", t.id, "--clear"])).toBe(0);
+    expect(daemon.requests[4]).toMatchObject({ method: "PATCH", body: { statusNote: null } });
   });
 
   test("open and rename", async () => {

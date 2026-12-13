@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { FakeDaemon, TOKEN } from "./fake-daemon.ts";
+import { FakeDaemon, makeThread, must, TOKEN } from "./fake-daemon";
 
 const ENTRY = join(import.meta.dir, "..", "src", "index.ts");
 
@@ -22,10 +22,7 @@ interface Session {
 
 const open: Session[] = [];
 
-async function connect(
-  env: Record<string, string>,
-  launch: { args?: string[]; cwd?: string } = {},
-): Promise<Session> {
+async function connect(env: Record<string, string>, launch: { args?: string[]; cwd?: string } = {}): Promise<Session> {
   const transport = new StdioClientTransport({
     command: process.execPath, // bun
     args: launch.args ?? ["run", ENTRY],
@@ -101,13 +98,15 @@ describe("tool listing", () => {
       expect(t.description?.length ?? 0).toBeGreaterThan(80);
       expect(t.inputSchema.type).toBe("object");
     }
-    expect(byName.rename_thread!.inputSchema.required).toEqual(["title"]);
-    expect(byName.spawn_fork!.inputSchema.required).toEqual(["name"]);
-    expect(byName.spawn_thread!.inputSchema.required?.sort()).toEqual(["prompt", "title"]);
-    expect(byName.list_threads!.inputSchema.required ?? []).toEqual([]);
-    const note = (byName.set_status_note!.inputSchema.properties as Record<string, { maxLength?: number }>).note!;
+    expect(byName.rename_thread?.inputSchema.required).toEqual(["title"]);
+    expect(byName.spawn_fork?.inputSchema.required).toEqual(["name"]);
+    expect(byName.spawn_thread?.inputSchema.required?.sort()).toEqual(["prompt", "title"]);
+    expect(byName.list_threads?.inputSchema.required ?? []).toEqual([]);
+    const note = must(
+      (must(byName.set_status_note).inputSchema.properties as Record<string, { maxLength?: number }>).note,
+    );
     expect(note.maxLength).toBe(80);
-    expect(byName.list_threads!.annotations?.readOnlyHint).toBe(true);
+    expect(byName.list_threads?.annotations?.readOnlyHint).toBe(true);
   });
 
   test("advertises server instructions mentioning rename_thread", async () => {
@@ -123,7 +122,7 @@ describe("rename_thread", () => {
     expect(r.isError).toBe(false);
     expect(r.text).toBe('Renamed this thread to "Fix cart rounding" (id t1).');
     expect(daemon.requests).toHaveLength(1);
-    const req = daemon.requests[0]!;
+    const req = must(daemon.requests[0]);
     expect(req.method).toBe("PATCH");
     expect(req.path).toBe("/v1/threads/t1");
     expect(req.authorization).toBe(`Bearer ${TOKEN}`);
@@ -134,7 +133,7 @@ describe("rename_thread", () => {
   test("collapses newlines/whitespace into a single line", async () => {
     const s = await connect(ccxEnv());
     await call(s, "rename_thread", { title: "  Auth:\n  add   OAuth \n" });
-    expect(daemon.requests[0]!.body).toEqual({ title: "Auth: add OAuth" });
+    expect(daemon.requests[0]?.body).toEqual({ title: "Auth: add OAuth" });
   });
 
   test("rejects titles over 80 chars without calling the daemon", async () => {
@@ -164,7 +163,7 @@ describe("set_status_note", () => {
     const s = await connect(ccxEnv());
     const r = await call(s, "set_status_note", { note: "running e2e tests" });
     expect(r).toEqual({ isError: false, text: 'Status note set: "running e2e tests".' });
-    const req = daemon.requests[0]!;
+    const req = must(daemon.requests[0]);
     expect([req.method, req.path]).toEqual(["PATCH", "/v1/threads/t1"]);
     expect(req.body).toEqual({ statusNote: "running e2e tests" });
   });
@@ -173,7 +172,7 @@ describe("set_status_note", () => {
     const s = await connect(ccxEnv());
     const r = await call(s, "set_status_note", { note: "" });
     expect(r).toEqual({ isError: false, text: "Status note cleared." });
-    expect(daemon.requests[0]!.body).toEqual({ statusNote: null });
+    expect(daemon.requests[0]?.body).toEqual({ statusNote: null });
   });
 
   test("accepts exactly 80 chars, rejects 81 without a request", async () => {
@@ -192,9 +191,9 @@ describe("spawn_fork", () => {
     const r = await call(s, "spawn_fork", { name: "try Redis", prompt: "Swap the cache for Redis." });
     expect(r.isError).toBe(false);
     expect(r.text).toContain('new thread "try Redis" (id t100)');
-    expect(r.text).toContain("tmux window ccx:t100");
+    expect(r.text).toContain("tmux window t100");
     expect(r.text).toContain("nested under t1");
-    const req = daemon.requests[0]!;
+    const req = must(daemon.requests[0]);
     expect([req.method, req.path]).toEqual(["POST", "/v1/threads/t1/fork"]);
     expect(req.body).toEqual({ title: "try Redis", prompt: "Swap the cache for Redis." });
     expect(daemon.state.threads.find((t) => t.id === "t100")?.parentThreadId).toBe("t1");
@@ -205,7 +204,7 @@ describe("spawn_fork", () => {
     const r = await call(s, "spawn_fork", { name: "alt approach" });
     expect(r.isError).toBe(false);
     expect(r.text).toContain("idle until the user prompts it");
-    expect(daemon.requests[0]!.body).toEqual({ title: "alt approach" });
+    expect(daemon.requests[0]?.body).toEqual({ title: "alt approach" });
   });
 });
 
@@ -216,7 +215,7 @@ describe("spawn_thread", () => {
     expect(r.isError).toBe(false);
     expect(r.text).toContain("in project Billing (id p2)");
     expect(daemon.requests.map((q) => `${q.method} ${q.path}`)).toEqual(["GET /v1/state", "POST /v1/threads"]);
-    expect(daemon.requests[1]!.body).toEqual({
+    expect(daemon.requests[1]?.body).toEqual({
       projectId: "p2",
       title: "Invoice CSV",
       kind: "task",
@@ -236,7 +235,7 @@ describe("spawn_thread", () => {
     const s = await connect(ccxEnv());
     const r = await call(s, "spawn_thread", { title: "Docs pass", prompt: "Update README." });
     expect(r.isError).toBe(false);
-    expect((daemon.requests[1]!.body as { projectId: string }).projectId).toBe("p1");
+    expect((must(daemon.requests[1]).body as { projectId: string }).projectId).toBe("p1");
   });
 
   test("unknown project → error listing known projects, nothing created", async () => {
@@ -252,7 +251,7 @@ describe("spawn_thread", () => {
     const s = await connect({ CCX_DAEMON_URL: daemon.url, CCX_HOME: home });
     const ok = await call(s, "spawn_thread", { project: "my-app", title: "x", prompt: "y" });
     expect(ok.isError).toBe(false);
-    expect(daemon.requests[1]!.body).not.toHaveProperty("spawnedByThreadId");
+    expect(daemon.requests[1]?.body).not.toHaveProperty("spawnedByThreadId");
     const bad = await call(s, "spawn_thread", { title: "x", prompt: "y" });
     expect(bad.isError).toBe(true);
     expect(bad.text).toContain("CCX_THREAD_ID is not set");
@@ -362,7 +361,7 @@ describe("environment and failure modes", () => {
   test("accepts {thread: Thread} envelopes from the daemon", async () => {
     daemon.override = (req) =>
       req.method === "PATCH"
-        ? Response.json({ thread: { ...daemon.state.threads[0]!, title: "Wrapped" } })
+        ? Response.json({ thread: { ...must(daemon.state.threads[0]), title: "Wrapped" } })
         : undefined;
     const s = await connect(ccxEnv());
     const r = await call(s, "rename_thread", { title: "Wrapped" });
@@ -387,7 +386,10 @@ describe("environment and failure modes", () => {
     daemon.override = (req) =>
       req.method === "POST" && req.path === "/v1/threads"
         ? Response.json(
-            { project: daemon.state.projects[1], thread: { ...daemon.state.threads[3]!, id: "t77", title: "Invoice CSV" } },
+            {
+              project: daemon.state.projects[1],
+              thread: { ...must(daemon.state.threads[3]), id: "t77", title: "Invoice CSV" },
+            },
             { status: 201 },
           )
         : undefined;
@@ -399,7 +401,9 @@ describe("environment and failure modes", () => {
 
   test("405/501 → route-not-supported error", async () => {
     daemon.override = (req) =>
-      req.method === "PATCH" ? Response.json({ error: { code: "not_implemented", message: "nope" } }, { status: 501 }) : undefined;
+      req.method === "PATCH"
+        ? Response.json({ error: { code: "not_implemented", message: "nope" } }, { status: 501 })
+        : undefined;
     const s = await connect(ccxEnv());
     const r = await call(s, "set_status_note", { note: "x" });
     expect(r.isError).toBe(true);
@@ -429,15 +433,67 @@ describe("launch isolation (README command)", () => {
       mkdirSync(join(fakeHome, ".ccx"), { recursive: true });
       writeFileSync(join(fakeHome, ".ccx", "token"), TOKEN, { mode: 0o600 });
       const pkgDir = join(import.meta.dir, "..");
-      const s = await connect({ CCX_THREAD_ID: "t1", CCX_DAEMON_URL: daemon.url, HOME: fakeHome }, {
-        cwd: hostile,
-        args: [`--cwd=${pkgDir}`, "--no-env-file", "run", ENTRY],
-      });
+      const s = await connect(
+        { CCX_THREAD_ID: "t1", CCX_DAEMON_URL: daemon.url, HOME: fakeHome },
+        {
+          cwd: hostile,
+          args: [`--cwd=${pkgDir}`, "--no-env-file", "run", ENTRY],
+        },
+      );
       const r = await call(s, "list_threads", {});
       expect(r.isError).toBe(false);
       expect(r.text).toContain("feat-auth");
     } finally {
       rmSync(hostile, { recursive: true, force: true });
     }
+  });
+});
+
+describe("protocol alignment and limits", () => {
+  test("every request names the calling thread in X-Ccx-Thread-Id (spawnedBy, ADR 0002 D17)", async () => {
+    const s = await connect(ccxEnv());
+    await call(s, "list_threads", {});
+    await call(s, "rename_thread", { title: "Fix cart" });
+    expect(daemon.requests.map((q) => q.threadHeader)).toEqual(["t1", "t1"]);
+    const out = await connect({ CCX_DAEMON_URL: daemon.url, CCX_HOME: home });
+    daemon.requests.length = 0;
+    await call(out, "list_threads", {});
+    expect(daemon.requests[0]?.threadHeader).toBeNull();
+  });
+
+  test("the token is only ever sent to a loopback http daemon URL", async () => {
+    const port = new URL(daemon.url).port;
+    for (const url of [`https://127.0.0.1:${port}`, `http://example.com:${port}`, `http://u:p@127.0.0.1:${port}`]) {
+      const s = await connect(ccxEnv({ CCX_DAEMON_URL: url }));
+      const r = await call(s, "list_threads", {});
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain("loopback");
+    }
+    expect(daemon.requests).toHaveLength(0);
+    const ok = await connect(ccxEnv({ CCX_DAEMON_URL: `http://localhost:${port}` }));
+    expect((await call(ok, "list_threads", {})).isError).toBe(false);
+  });
+
+  test("prompts over 8 KiB (UTF-8) are refused before any request", async () => {
+    const s = await connect(ccxEnv());
+    const big = "é".repeat(4097); // 8194 bytes, 4097 chars
+    const r1 = await call(s, "spawn_thread", { title: "x", prompt: big });
+    expect(r1.isError).toBe(true);
+    expect(r1.text).toContain("8192 bytes");
+    const r2 = await call(s, "spawn_fork", { name: "x", prompt: big });
+    expect(r2.isError).toBe(true);
+    expect(daemon.requests).toHaveLength(0);
+    expect((await call(s, "spawn_fork", { name: "x", prompt: "é".repeat(4096) })).isError).toBe(false);
+  });
+
+  test("list_threads labels the exited and dormant statuses", async () => {
+    daemon.state.threads.push(
+      makeThread({ id: "t5", projectId: "p2", title: "gone", status: "exited" }),
+      makeThread({ id: "t6", projectId: "p2", title: "sleepy", status: "dormant" }),
+    );
+    const s = await connect(ccxEnv());
+    const r = await call(s, "list_threads", { project: "p2" });
+    expect(r.text).toContain("gone [exited] (id t5)");
+    expect(r.text).toContain("sleepy [dormant] (id t6)");
   });
 });

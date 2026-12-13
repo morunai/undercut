@@ -110,6 +110,53 @@ CREATE TABLE statuslines (
 ) STRICT;
 `,
   },
+  {
+    version: 2,
+    name: "adr-0001-0002-contract",
+    // ADR 0001 (D4, D5/D6, D8, D17-D21, D27/D28, Q8, Q9, Q12, Q16) and 0002 D15 fields. Existing
+    // permission rows predate inputDigest/expiresAt: they get an empty digest and expire at once.
+    sql: `
+ALTER TABLE threads ADD COLUMN pending_session_id TEXT;
+ALTER TABLE threads ADD COLUMN fork_point_message_index INTEGER;
+ALTER TABLE threads ADD COLUMN tmux_window_id TEXT;
+ALTER TABLE threads ADD COLUMN tmux_pane_id TEXT;
+ALTER TABLE threads ADD COLUMN exit_code INTEGER;
+ALTER TABLE threads ADD COLUMN permission_mode TEXT;
+ALTER TABLE threads ADD COLUMN awaiting_trust INTEGER NOT NULL DEFAULT 0 CHECK (awaiting_trust IN (0, 1));
+ALTER TABLE threads ADD COLUMN unmanaged INTEGER NOT NULL DEFAULT 0 CHECK (unmanaged IN (0, 1));
+ALTER TABLE threads ADD COLUMN spawned_by TEXT;
+CREATE INDEX threads_pane ON threads (tmux_pane_id);
+CREATE INDEX threads_pending_session ON threads (pending_session_id);
+
+ALTER TABLE sessions ADD COLUMN parent_session_id TEXT;
+ALTER TABLE sessions ADD COLUMN parent_via TEXT;
+ALTER TABLE sessions ADD COLUMN parent_candidates TEXT CHECK (parent_candidates IS NULL OR json_valid(parent_candidates));
+ALTER TABLE sessions ADD COLUMN fork_point_message_uuid TEXT;
+ALTER TABLE sessions ADD COLUMN ended_at INTEGER;
+ALTER TABLE sessions ADD COLUMN end_reason TEXT;
+CREATE INDEX sessions_parent ON sessions (parent_session_id);
+
+ALTER TABLE agents ADD COLUMN agent_id TEXT;
+ALTER TABLE agents ADD COLUMN background_task_id TEXT;
+ALTER TABLE agents ADD COLUMN parent_agent_id TEXT;
+ALTER TABLE agents ADD COLUMN agent_type TEXT;
+ALTER TABLE agents ADD COLUMN output_path TEXT;
+ALTER TABLE agents ADD COLUMN summary TEXT;
+ALTER TABLE agents ADD COLUMN exit_code INTEGER;
+ALTER TABLE agents ADD COLUMN turn_ended_at INTEGER;
+CREATE INDEX agents_agent_id ON agents (agent_id);
+CREATE INDEX agents_background_task ON agents (background_task_id);
+
+ALTER TABLE permissions RENAME COLUMN reason TO message;
+ALTER TABLE permissions ADD COLUMN input_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE permissions ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE permissions ADD COLUMN summary TEXT;
+ALTER TABLE permissions ADD COLUMN tool_use_id TEXT;
+ALTER TABLE permissions ADD COLUMN permission_mode TEXT;
+ALTER TABLE permissions ADD COLUMN decided_by TEXT;
+CREATE INDEX permissions_session ON permissions (session_id, status);
+`,
+  },
 ];
 
 const BOOKKEEPING = `

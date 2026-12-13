@@ -9,10 +9,11 @@
 // (backup + atomic write). Dry-run = plan + renderDiff.
 
 import {
+  chmodSync,
   closeSync,
-  constants as fsConstants,
   copyFileSync,
   existsSync,
+  constants as fsConstants,
   fsyncSync,
   lstatSync,
   mkdirSync,
@@ -21,59 +22,87 @@ import {
   realpathSync,
   renameSync,
   statSync,
-  chmodSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import {
+  HOOK_REGISTRATIONS,
+  type HookRegistration,
+  LAUNCH_HOOK_ARG,
+  LAUNCH_SETTINGS_FILE,
+  PERMISSION_HOOK_TIMEOUT_SEC,
+} from "@ccx/protocol";
 
 /** Every ccx-owned command string ends with this shell comment. Uninstall keys off it. */
 export const MANAGED_MARKER = "# ccx:managed";
 
-/** Claude Code hook timeout (seconds) — a safety net; ccx-hook itself gives up after 0.5 s. */
+/**
+ * Claude Code `timeout` (seconds) of the non-blocking hooks: a backstop only. The scripts themselves
+ * give up after HOOK_TOTAL_TIMEOUT_MS (0.3 s connect / 0.5 s total, ADR 0002 D14, S14).
+ */
 export const HOOK_TIMEOUT_S = 5;
 
+/** Script that runs a registration: the fire-and-forget transport or the blocking permission hook. */
+export type HookScript = "ccx-hook" | "ccx-permission-hook";
+
 export interface HookEventSpec {
-  event: string;
-  /** Tool events take a matcher; "*" = all tools (same shape Orca uses). */
+  event: HookRegistration["event"];
+  /** Tool-name matcher (tool events only). */
   matcher?: string;
+  /** Claude Code hook `timeout` in seconds. */
+  timeout: number;
+  script: HookScript;
 }
 
-/** Events forwarded by `ccx-hook` (SPEC §4.2). */
-export const HOOK_EVENTS: readonly HookEventSpec[] = [
-  { event: "SessionStart" },
-  { event: "UserPromptSubmit" },
-  { event: "Notification" },
-  { event: "Stop" },
-  { event: "PreToolUse", matcher: "*" },
-  { event: "PostToolUse", matcher: "*" },
-  { event: "SubagentStart" },
-  { event: "SubagentStop" },
-  { event: "SessionEnd" },
-  { event: "PostCompact" },
-  // TODO(M0): PermissionRequest — blocking semantics (wait for app decision,
-  // print decision JSON, fall back to the TUI prompt on timeout) are pending
-  // the M0 PoC (docs/adr/0001-poc.md). Deliberately NOT installed yet.
-];
+/**
+ * Hooks `ccx install` registers: HOOK_REGISTRATIONS from @ccx/protocol (SPEC §4.2 as amended, ADR 0001
+ * §3.4, Q3, Q4, Q7). PreToolUse/PostToolUse match `Agent|Task|Bash`; PermissionRequest (`*`) is the only
+ * blocking hook, with Claude Code's timeout at 600 s (DECISIONS 2026-12-13, D15).
+ */
+export const HOOK_EVENTS: readonly HookEventSpec[] = HOOK_REGISTRATIONS.map((r) => ({
+  event: r.event,
+  ...(r.matcher !== undefined ? { matcher: r.matcher } : {}),
+  timeout: r.timeoutSec ?? (r.blocking ? PERMISSION_HOOK_TIMEOUT_SEC : HOOK_TIMEOUT_S),
+  script: r.blocking ? "ccx-permission-hook" : "ccx-hook",
+}));
 
 export const CLAUDE_MD_BEGIN = "<!-- ccx:begin rename-thread -->";
 export const CLAUDE_MD_END = "<!-- ccx:end rename-thread -->";
+/**
+ * SPEC §4.5 as amended by Q14: sessions not launched by ccx have no ccx MCP tools but still read the
+ * global CLAUDE.md, so the line is conditional.
+ */
 export const CLAUDE_MD_LINE =
-  "After you understand the task, call `rename_thread` with a short title.";
+  "If the `rename_thread` tool is available, call it with a short title after you understand the task.";
 const CLAUDE_MD_BLOCK = `${CLAUDE_MD_BEGIN}\n${CLAUDE_MD_LINE}\n${CLAUDE_MD_END}`;
 
 export const STASH_JSON = "statusline.original.json";
 export const STASH_CMD = "statusline.original.cmd";
+/** `$CCX_HOME/mcp.json`: the `--mcp-config` file the daemon passes to every claude it launches (D33). */
+export const MCP_CONFIG_FILE = "mcp.json";
+/** Name of the stdio server in the MCP config; Claude Code names the tools `mcp__ccx__<tool>`. */
+export const MCP_SERVER_NAME = "ccx";
+/** Record of the `permissions.deny` rules `--harden` added (H6), so uninstall removes exactly those. */
+export const HARDEN_STASH = "harden.json";
 
 export class InstallerError extends Error {}
+
+/** How claude starts the ccx MCP server (packages/mcp). */
+export interface McpServerSpec {
+  /** Absolute path of the bun binary. */
+  bun: string;
+  /** Absolute path of packages/mcp/src/index.ts. */
+  entry: string;
+}
 
 export interface Options {
   /** Claude Code settings.json to edit. */
   settingsPath: string;
-  /** ccx home (stash for the original statusline). */
+  /** ccx home (stash for the original statusline, mcp.json). */
   ccxHome: string;
-  /** Directory holding ccx-hook / ccx-statusline (absolute). */
+  /** Directory holding ccx-hook / ccx-permission-hook / ccx-statusline (absolute). */
   binDir: string;
   /** Interpreter prefix for hook commands ("/bin/dash" is fastest on macOS); null = run the script directly. */
   shell: string | null;
@@ -81,6 +110,10 @@ export interface Options {
   statusline: boolean;
   /** Also manage the SPEC §4.5 line in this CLAUDE.md. */
   claudeMdPath?: string;
+  /** Also write `$CCX_HOME/mcp.json` for `claude --mcp-config` (never `claude mcp add`). */
+  mcp?: McpServerSpec;
+  /** H6 opt-in: `permissions.deny` Read/Edit rules for `$CCX_HOME/**`. */
+  harden?: boolean;
 }
 
 export function defaultCcxHome(env: Record<string, string | undefined> = process.env): string {
@@ -101,6 +134,16 @@ export function defaultBinDir(): string {
   }
 }
 
+/** bun running this code + packages/mcp/src/index.ts of the same checkout. */
+export function defaultMcpSpec(): McpServerSpec {
+  const entry = resolve(import.meta.dir, "..", "..", "mcp", "src", "index.ts");
+  let real = entry;
+  try {
+    real = realpathSync(entry);
+  } catch {}
+  return { bun: process.execPath, entry: real };
+}
+
 export function defaultShell(): string | null {
   return existsSync("/bin/dash") ? "/bin/dash" : null;
 }
@@ -112,7 +155,9 @@ export function resolveOptions(partial: Partial<Options> & { settingsPath?: stri
     binDir: resolve(partial.binDir ?? defaultBinDir()),
     shell: partial.shell === undefined ? defaultShell() : partial.shell,
     statusline: partial.statusline ?? true,
-    claudeMdPath: partial.claudeMdPath ? resolve(partial.claudeMdPath) : undefined,
+    ...(partial.claudeMdPath ? { claudeMdPath: resolve(partial.claudeMdPath) } : {}),
+    ...(partial.mcp ? { mcp: { bun: resolve(partial.mcp.bun), entry: resolve(partial.mcp.entry) } } : {}),
+    ...(partial.harden ? { harden: true } : {}),
   };
 }
 
@@ -127,16 +172,75 @@ function envPrefix(opts: Options): string {
   return opts.ccxHome === resolve(defaultCcxHome({ HOME: process.env.HOME })) ? "" : `CCX_HOME=${shq(opts.ccxHome)} `;
 }
 
+function scriptRun(opts: Pick<Options, "binDir" | "shell">, name: string): string {
+  const script = shq(join(opts.binDir, name));
+  return opts.shell ? `${shq(opts.shell)} ${script}` : script;
+}
+
 export function hookCommand(opts: Options, event: string): string {
-  const script = shq(join(opts.binDir, "ccx-hook"));
-  const run = opts.shell ? `${shq(opts.shell)} ${script}` : script;
-  return `${envPrefix(opts)}${run} ${event} ${MANAGED_MARKER}`;
+  const spec = HOOK_EVENTS.find((s) => s.event === event);
+  if (spec?.script === "ccx-permission-hook")
+    return `${envPrefix(opts)}${scriptRun(opts, spec.script)} ${MANAGED_MARKER}`;
+  return `${envPrefix(opts)}${scriptRun(opts, "ccx-hook")} ${event} ${MANAGED_MARKER}`;
 }
 
 export function statuslineCommand(opts: Options): string {
-  const script = shq(join(opts.binDir, "ccx-statusline"));
-  const run = opts.shell ? `${shq(opts.shell)} ${script}` : script;
-  return `${envPrefix(opts)}${run} ${MANAGED_MARKER}`;
+  return `${envPrefix(opts)}${scriptRun(opts, "ccx-statusline")} ${MANAGED_MARKER}`;
+}
+
+/**
+ * Hook command of the `--settings` file the daemon passes to every claude it launches: the same scripts as
+ * `ccx install`, plus LAUNCH_HOOK_ARG so a globally installed copy can stand down (LAUNCH_HOOKS_ENV, see
+ * @ccx/protocol). No env prefix: the hooks inherit CCX_HOME / CCX_DAEMON_URL / CCX_THREAD_ID from claude.
+ */
+export function launchHookCommand(opts: Pick<Options, "binDir" | "shell">, event: string): string {
+  const spec = HOOK_EVENTS.find((s) => s.event === event);
+  if (!spec) throw new InstallerError(`unknown hook event ${event}`);
+  const run = scriptRun(opts, spec.script);
+  return spec.script === "ccx-permission-hook" ? `${run} ${LAUNCH_HOOK_ARG}` : `${run} ${event} ${LAUNCH_HOOK_ARG}`;
+}
+
+/** `{"hooks": …}` for `claude --settings` (HOOK_REGISTRATIONS; no statusLine, which would replace the user's). */
+export function renderLaunchSettings(opts: Pick<Options, "binDir" | "shell">): string {
+  const hooks: Record<string, unknown[]> = {};
+  for (const spec of HOOK_EVENTS) {
+    const hook = { type: "command", command: launchHookCommand(opts, spec.event), timeout: spec.timeout };
+    hooks[spec.event] = [spec.matcher !== undefined ? { matcher: spec.matcher, hooks: [hook] } : { hooks: [hook] }];
+  }
+  return `${JSON.stringify({ hooks }, null, 2)}\n`;
+}
+
+export function launchSettingsPath(ccxHome: string): string {
+  return join(ccxHome, LAUNCH_SETTINGS_FILE);
+}
+
+/**
+ * The `--mcp-config` JSON (shape verified in ADR 0001 §3.11 / tmux-io §3.2). No token and no env: the
+ * server inherits CCX_THREAD_ID / CCX_DAEMON_URL / CCX_HOME from claude and reads the token file itself.
+ * `--cwd` + `--no-env-file` keep bun from loading a `bunfig.toml` (preload) or `.env` from the
+ * repository claude runs in.
+ */
+export function renderMcpConfig(spec: McpServerSpec): string {
+  const config = {
+    mcpServers: {
+      [MCP_SERVER_NAME]: {
+        command: spec.bun,
+        args: [`--cwd=${dirname(dirname(spec.entry))}`, "--no-env-file", "run", spec.entry],
+      },
+    },
+  };
+  return `${JSON.stringify(config, null, 2)}\n`;
+}
+
+export function mcpConfigPath(ccxHome: string): string {
+  return join(ccxHome, MCP_CONFIG_FILE);
+}
+
+/** H6: best-effort deny rules for the token directory (they do not stop `Bash(cat …)`). */
+export function hardenRules(ccxHome: string): string[] {
+  // Claude Code permission paths: `//abs` = absolute from the filesystem root.
+  const abs = `/${resolve(ccxHome)}/**`;
+  return [`Read(${abs})`, `Edit(${abs})`];
 }
 
 // ---------------------------------------------------------------------------
@@ -192,6 +296,8 @@ function parseSettings(path: string, text: string | null): Obj {
   }
   if (parsed.statusLine !== undefined && !isObj(parsed.statusLine))
     throw new InstallerError(`refusing to touch ${path}: "statusLine" is not an object`);
+  if (parsed.permissions !== undefined && !isObj(parsed.permissions))
+    throw new InstallerError(`refusing to touch ${path}: "permissions" is not an object`);
   return parsed;
 }
 
@@ -210,7 +316,7 @@ function stripManaged(groups: Json[]): Json[] {
 }
 
 function desiredGroup(opts: Options, spec: HookEventSpec): Obj {
-  const hook: Obj = { type: "command", command: hookCommand(opts, spec.event), timeout: HOOK_TIMEOUT_S };
+  const hook: Obj = { type: "command", command: hookCommand(opts, spec.event), timeout: spec.timeout };
   return spec.matcher !== undefined ? { matcher: spec.matcher, hooks: [hook] } : { hooks: [hook] };
 }
 
@@ -257,8 +363,62 @@ function readStash(opts: Options): { stash: Stash | null; jsonText: string | nul
   }
 }
 
-function change(path: string, before: string | null, after: string | null, backup: boolean, mode = 0o644): FileChange | null {
+function change(
+  path: string,
+  before: string | null,
+  after: string | null,
+  backup: boolean,
+  mode = 0o644,
+): FileChange | null {
   return before === after ? null : { path, before, after, backup, mode };
+}
+
+interface HardenStash {
+  version: 1;
+  settingsPath: string;
+  /** Rules ccx added (rules the user already had are never recorded, so never removed). */
+  added: string[];
+  /** ccx created `permissions` / `permissions.deny`: uninstall drops them again when empty. */
+  createdPermissions: boolean;
+  createdDeny: boolean;
+}
+
+function readHardenStash(opts: Options): { stash: HardenStash | null; text: string | null } {
+  const path = join(opts.ccxHome, HARDEN_STASH);
+  const text = readText(path);
+  if (text === null) return { stash: null, text };
+  try {
+    const s = JSON.parse(text) as HardenStash;
+    if (!isObj(s) || typeof s.settingsPath !== "string" || !Array.isArray(s.added)) throw new Error("bad shape");
+    return { stash: s, text };
+  } catch (e) {
+    throw new InstallerError(
+      `refusing to continue: ${path} is corrupt (${(e as Error).message}); fix or remove it by hand`,
+    );
+  }
+}
+
+function denyList(path: string, settings: Obj): string[] | undefined {
+  const perms = settings.permissions;
+  if (!isObj(perms) || perms.deny === undefined) return undefined;
+  if (!Array.isArray(perms.deny) || !perms.deny.every((r) => typeof r === "string"))
+    throw new InstallerError(`refusing to touch ${path}: "permissions.deny" is not an array of strings`);
+  return perms.deny as string[];
+}
+
+/** True when `text` is an MCP config that holds only the ccx server (i.e. one ccx wrote). */
+function isOurMcpConfig(text: string): boolean {
+  try {
+    const v = JSON.parse(text) as unknown;
+    return (
+      isObj(v) &&
+      Object.keys(v).length === 1 &&
+      isObj(v.mcpServers) &&
+      Object.keys(v.mcpServers).join() === MCP_SERVER_NAME
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function planInstall(opts: Options, now = new Date()): Plan {
@@ -271,9 +431,13 @@ export function planInstall(opts: Options, now = new Date()): Plan {
   // Hooks: replace ours in place if already exactly right, otherwise strip ours and append at the end
   // (after every existing entry, so e.g. Orca's hooks keep running first and in order).
   const hooks: Obj = isObj(next.hooks) ? next.hooks : {};
-  const wanted = new Set(HOOK_EVENTS.map((s) => s.event));
+  const wanted = new Set<string>(HOOK_EVENTS.map((s) => s.event));
   for (const [ev, groups] of Object.entries(hooks)) {
-    if (!wanted.has(ev) && Array.isArray(groups) && groups.some((g) => isObj(g) && Array.isArray(g.hooks) && g.hooks.some(isManagedCommand))) {
+    if (
+      !wanted.has(ev) &&
+      Array.isArray(groups) &&
+      groups.some((g) => isObj(g) && Array.isArray(g.hooks) && g.hooks.some(isManagedCommand))
+    ) {
       const stripped = stripManaged(groups);
       if (stripped.length) hooks[ev] = stripped;
       else delete hooks[ev];
@@ -282,8 +446,10 @@ export function planInstall(opts: Options, now = new Date()): Plan {
   for (const spec of HOOK_EVENTS) {
     const groups = Array.isArray(hooks[spec.event]) ? (hooks[spec.event] as Json[]) : [];
     const desired = desiredGroup(opts, spec);
-    const managedIdx = groups.flatMap((g, i) => (isObj(g) && Array.isArray(g.hooks) && g.hooks.some(isManagedCommand) ? [i] : []));
-    if (managedIdx.length === 1 && deepEqual(groups[managedIdx[0]!], desired)) continue;
+    const managedIdx = groups.flatMap((g, i) =>
+      isObj(g) && Array.isArray(g.hooks) && g.hooks.some(isManagedCommand) ? [i] : [],
+    );
+    if (managedIdx.length === 1 && deepEqual(groups[managedIdx[0] ?? -1], desired)) continue;
     hooks[spec.event] = [...stripManaged(groups), desired];
   }
   if (next.hooks !== undefined || Object.keys(hooks).length) next.hooks = hooks;
@@ -295,19 +461,61 @@ export function planInstall(opts: Options, now = new Date()): Plan {
     const { stash, jsonText, cmdText } = readStash(opts);
     if (isObj(cur) && isManagedCommand(cur)) {
       if (cur.command !== wrapper) next.statusLine = { ...cur, command: wrapper };
-      if (!stash) notes.push(`statusLine is already the ccx wrapper but ${join(opts.ccxHome, STASH_JSON)} is missing; uninstall will just remove statusLine`);
+      if (!stash)
+        notes.push(
+          `statusLine is already the ccx wrapper but ${join(opts.ccxHome, STASH_JSON)} is missing; uninstall will just remove statusLine`,
+        );
     } else {
       if (stash && stash.settingsPath !== opts.settingsPath && stash.original !== null)
         throw new InstallerError(
           `statusline already wrapped for ${stash.settingsPath} (stash in ${opts.ccxHome}); uninstall there first or pass --no-statusline`,
         );
-      const s: Stash = { version: 1, settingsPath: opts.settingsPath, original: cur === undefined ? null : structuredClone(cur), savedAt: now.toISOString() };
+      const s: Stash = {
+        version: 1,
+        settingsPath: opts.settingsPath,
+        original: cur === undefined ? null : structuredClone(cur),
+        savedAt: now.toISOString(),
+      };
       const origCmd = isObj(cur) && typeof cur.command === "string" ? cur.command : null;
-      changes.push(change(join(opts.ccxHome, STASH_JSON), jsonText, JSON.stringify(s, null, 2) + "\n", false, 0o600));
-      changes.push(change(join(opts.ccxHome, STASH_CMD), cmdText, origCmd === null ? null : origCmd + "\n", false, 0o600));
-      next.statusLine = isObj(cur) ? { ...cur, type: "command", command: wrapper } : { type: "command", command: wrapper };
+      changes.push(change(join(opts.ccxHome, STASH_JSON), jsonText, `${JSON.stringify(s, null, 2)}\n`, false, 0o600));
+      changes.push(
+        change(join(opts.ccxHome, STASH_CMD), cmdText, origCmd === null ? null : `${origCmd}\n`, false, 0o600),
+      );
+      next.statusLine = isObj(cur)
+        ? { ...cur, type: "command", command: wrapper }
+        : { type: "command", command: wrapper };
       if (origCmd === null) notes.push("no existing statusLine: the wrapper relays to the daemon and prints nothing");
     }
+  }
+
+  // H6 (opt-in): deny Read/Edit of $CCX_HOME for claude. Best effort; never on by default.
+  if (opts.harden) {
+    const { stash, text } = readHardenStash(opts);
+    if (stash && stash.settingsPath !== opts.settingsPath)
+      throw new InstallerError(`--harden rules already recorded for ${stash.settingsPath}; uninstall there first`);
+    const deny = denyList(opts.settingsPath, next);
+    const perms: Obj = isObj(next.permissions) ? next.permissions : {};
+    const list = [...(deny ?? [])];
+    const added = new Set(stash?.added ?? []);
+    for (const rule of hardenRules(opts.ccxHome)) {
+      if (list.includes(rule)) continue;
+      list.push(rule);
+      added.add(rule);
+    }
+    next.permissions = { ...perms, deny: list };
+    const record: HardenStash = {
+      version: 1,
+      settingsPath: opts.settingsPath,
+      added: [...added],
+      createdPermissions: stash?.createdPermissions ?? settings.permissions === undefined,
+      createdDeny: stash?.createdDeny ?? deny === undefined,
+    };
+    changes.push(change(join(opts.ccxHome, HARDEN_STASH), text, `${JSON.stringify(record, null, 2)}\n`, false, 0o600));
+  }
+
+  if (opts.mcp) {
+    const path = mcpConfigPath(opts.ccxHome);
+    changes.push(change(path, readText(path), renderMcpConfig(opts.mcp), false, 0o600));
   }
 
   const after = deepEqual(next, settings) && before !== null ? before : serialize(next, before);
@@ -349,19 +557,42 @@ export function planUninstall(opts: Options): Plan {
           if (stash.original === null) delete next.statusLine;
           else next.statusLine = stash.original;
         } else {
-          notes.push(`no statusline stash for this settings file in ${opts.ccxHome}; removing the ccx statusLine without restoring`);
+          notes.push(
+            `no statusline stash for this settings file in ${opts.ccxHome}; removing the ccx statusLine without restoring`,
+          );
           delete next.statusLine;
         }
       } else if (stashMine) {
-        notes.push("statusLine is no longer the ccx wrapper (changed by hand?); leaving it as is and dropping the stale stash");
+        notes.push(
+          "statusLine is no longer the ccx wrapper (changed by hand?); leaving it as is and dropping the stale stash",
+        );
       }
       if (stashMine) {
         changes.push(change(join(opts.ccxHome, STASH_JSON), jsonText, null, false));
         changes.push(change(join(opts.ccxHome, STASH_CMD), cmdText, null, false));
       }
     }
+    const { stash: harden, text: hardenText } = readHardenStash(opts);
+    if (harden && harden.settingsPath === opts.settingsPath) {
+      const deny = denyList(opts.settingsPath, next);
+      if (deny && isObj(next.permissions)) {
+        const kept = deny.filter((r) => !harden.added.includes(r));
+        const perms: Obj = { ...next.permissions, deny: kept };
+        if (kept.length === 0 && harden.createdDeny) delete perms.deny;
+        if (Object.keys(perms).length === 0 && harden.createdPermissions) delete next.permissions;
+        else next.permissions = perms;
+      }
+      changes.push(change(join(opts.ccxHome, HARDEN_STASH), hardenText, null, false));
+    }
+
     const after = deepEqual(next, settings) ? before : serialize(next, before);
     changes.push(change(opts.settingsPath, before, after, true));
+  }
+  const mcpPath = mcpConfigPath(opts.ccxHome);
+  const mcpText = readText(mcpPath);
+  if (mcpText !== null) {
+    if (isOurMcpConfig(mcpText)) changes.push(change(mcpPath, mcpText, null, false));
+    else notes.push(`${mcpPath} holds more than the ccx server; leaving it alone`);
   }
   if (opts.claudeMdPath) changes.push(planClaudeMd(opts.claudeMdPath, "uninstall"));
   return { changes: changes.filter((c): c is FileChange => c !== null), notes };
@@ -372,7 +603,8 @@ function planClaudeMd(path: string, mode: "install" | "uninstall"): FileChange |
   const text = before ?? "";
   const begin = text.indexOf(CLAUDE_MD_BEGIN);
   const end = begin === -1 ? -1 : text.indexOf(CLAUDE_MD_END, begin);
-  if (begin !== -1 && end === -1) throw new InstallerError(`${path}: found ${CLAUDE_MD_BEGIN} without ${CLAUDE_MD_END}; fix it by hand`);
+  if (begin !== -1 && end === -1)
+    throw new InstallerError(`${path}: found ${CLAUDE_MD_BEGIN} without ${CLAUDE_MD_END}; fix it by hand`);
   const blockEnd = end + CLAUDE_MD_END.length;
   if (mode === "install") {
     if (begin !== -1) {
@@ -400,6 +632,10 @@ export interface Status {
   statusline: "wrapped" | "wrapped-no-stash" | "not-wrapped";
   stashFor: string | null;
   claudeMd: "present" | "absent" | null;
+  /** `current`/`outdated` compare with Options.mcp; `present` when there is nothing to compare with. */
+  mcpConfig: "current" | "outdated" | "present" | "missing";
+  /** Every H6 deny rule is in the settings file. */
+  hardened: boolean;
 }
 
 export function getStatus(opts: Options): Status {
@@ -409,13 +645,23 @@ export function getStatus(opts: Options): Status {
   const events = HOOK_EVENTS.map((spec) => {
     const groups = Array.isArray(hooks[spec.event]) ? (hooks[spec.event] as Json[]) : [];
     const managed = groups.filter((g) => isObj(g) && Array.isArray(g.hooks) && g.hooks.some(isManagedCommand));
-    return { event: spec.event, installed: managed.length > 0, current: managed.length === 1 && deepEqual(managed[0], desiredGroup(opts, spec)) };
+    return {
+      event: spec.event,
+      installed: managed.length > 0,
+      current: managed.length === 1 && deepEqual(managed[0], desiredGroup(opts, spec)),
+    };
   });
   const { stash } = readStash(opts);
   const sl = settings.statusLine;
   const wrapped = isObj(sl) && isManagedCommand(sl);
   let claudeMd: Status["claudeMd"] = null;
-  if (opts.claudeMdPath) claudeMd = (readText(opts.claudeMdPath) ?? "").includes(CLAUDE_MD_BEGIN) ? "present" : "absent";
+  if (opts.claudeMdPath)
+    claudeMd = (readText(opts.claudeMdPath) ?? "").includes(CLAUDE_MD_BEGIN) ? "present" : "absent";
+  const mcpText = readText(mcpConfigPath(opts.ccxHome));
+  let mcpConfig: Status["mcpConfig"] = "missing";
+  if (mcpText !== null)
+    mcpConfig = opts.mcp ? (mcpText === renderMcpConfig(opts.mcp) ? "current" : "outdated") : "present";
+  const deny = denyList(opts.settingsPath, settings) ?? [];
   return {
     settingsPath: opts.settingsPath,
     settingsExists: text !== null,
@@ -423,6 +669,8 @@ export function getStatus(opts: Options): Status {
     statusline: wrapped ? (stash?.settingsPath === opts.settingsPath ? "wrapped" : "wrapped-no-stash") : "not-wrapped",
     stashFor: stash?.settingsPath ?? null,
     claudeMd,
+    mcpConfig,
+    hardened: hardenRules(opts.ccxHome).every((r) => deny.includes(r)),
   };
 }
 
@@ -430,7 +678,10 @@ export function getStatus(opts: Options): Status {
 // Apply
 
 function timestamp(d: Date): string {
-  return d.toISOString().replace(/[-:]/g, "").replace(/\.(\d+)Z$/, "$1Z");
+  return d
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.(\d+)Z$/, "$1Z");
 }
 
 /** Follow a symlink (e.g. dotfiles-managed settings.json) so we replace the target, not the link. */
@@ -450,7 +701,10 @@ function atomicWrite(path: string, content: string, mode: number): void {
   try {
     fileMode = statSync(target).mode & 0o777;
   } catch {}
-  const tmp = join(dirname(target), `.${basename(target)}.ccx-tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+  const tmp = join(
+    dirname(target),
+    `.${basename(target)}.ccx-tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`,
+  );
   const fd = openSync(tmp, "wx", fileMode);
   try {
     writeSync(fd, content);
@@ -516,42 +770,53 @@ export function applyPlan(plan: Plan, now = new Date()): ApplyResult {
 // ---------------------------------------------------------------------------
 // Unified diff (small LCS; settings files are a few hundred lines at most)
 
-export function unifiedDiff(aText: string | null, bText: string | null, aName: string, bName: string, context = 3): string {
+export function unifiedDiff(
+  aText: string | null,
+  bText: string | null,
+  aName: string,
+  bName: string,
+  context = 3,
+): string {
   if (aText === bText) return "";
   const split = (t: string | null) => (t === null || t === "" ? [] : t.replace(/\n$/, "").split("\n"));
   const a = split(aText);
   const b = split(bText);
   const n = a.length;
   const m = b.length;
-  const lcs: Uint32Array[] = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  // lcs[i * (m + 1) + j] = length of the longest common subsequence of a[i..] and b[j..].
+  const w = m + 1;
+  const lcs = new Uint32Array((n + 1) * w);
+  const L = (i: number, j: number) => lcs[i * w + j] ?? 0;
   for (let i = n - 1; i >= 0; i--)
-    for (let j = m - 1; j >= 0; j--) lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
+    for (let j = m - 1; j >= 0; j--)
+      lcs[i * w + j] = a[i] === b[j] ? L(i + 1, j + 1) + 1 : Math.max(L(i + 1, j), L(i, j + 1));
   type Op = { t: " " | "-" | "+"; s: string; ai: number; bi: number };
   const ops: Op[] = [];
   let i = 0;
   let j = 0;
   while (i < n || j < m) {
-    if (i < n && j < m && a[i] === b[j]) ops.push({ t: " ", s: a[i]!, ai: i++, bi: j++ });
-    else if (j < m && (i >= n || lcs[i]![j + 1]! >= lcs[i + 1]![j]!)) ops.push({ t: "+", s: b[j]!, ai: i, bi: j++ });
-    else ops.push({ t: "-", s: a[i]!, ai: i++, bi: j });
+    if (i < n && j < m && a[i] === b[j]) ops.push({ t: " ", s: a[i] ?? "", ai: i++, bi: j++ });
+    else if (j < m && (i >= n || L(i, j + 1) >= L(i + 1, j))) ops.push({ t: "+", s: b[j] ?? "", ai: i, bi: j++ });
+    else ops.push({ t: "-", s: a[i] ?? "", ai: i++, bi: j });
   }
   const out = [`--- ${aText === null ? "/dev/null" : aName}`, `+++ ${bText === null ? "/dev/null" : bName}`];
+  const same = (x: number) => ops[x]?.t === " ";
   let k = 0;
   while (k < ops.length) {
-    if (ops[k]!.t === " ") {
+    if (same(k)) {
       k++;
       continue;
     }
-    let start = Math.max(0, k - context);
+    const start = Math.max(0, k - context);
     let end = k;
-    // extend hunk while changes are within 2*context of each other
+    // extend the hunk while changes are within 2*context of each other
     while (end < ops.length) {
-      if (ops[end]!.t !== " ") {
+      if (!same(end)) {
         end++;
         continue;
       }
       let run = 0;
-      while (end + run < ops.length && ops[end + run]!.t === " ") run++;
+      while (end + run < ops.length && same(end + run)) run++;
       if (end + run >= ops.length || run > 2 * context) {
         end = Math.min(ops.length, end + context);
         break;
@@ -559,16 +824,15 @@ export function unifiedDiff(aText: string | null, bText: string | null, aName: s
       end += run;
     }
     const hunk = ops.slice(start, end);
-    const aStart = hunk[0]!.ai;
-    const bStart = hunk[0]!.bi;
+    const first = hunk[0];
+    if (!first) break;
     const aLen = hunk.filter((o) => o.t !== "+").length;
     const bLen = hunk.filter((o) => o.t !== "-").length;
-    out.push(`@@ -${aLen ? aStart + 1 : aStart},${aLen} +${bLen ? bStart + 1 : bStart},${bLen} @@`);
+    out.push(`@@ -${aLen ? first.ai + 1 : first.ai},${aLen} +${bLen ? first.bi + 1 : first.bi},${bLen} @@`);
     for (const o of hunk) out.push(o.t + o.s);
     k = end;
-    start = end;
   }
-  return out.join("\n") + "\n";
+  return `${out.join("\n")}\n`;
 }
 
 export function renderPlan(plan: Plan): string {

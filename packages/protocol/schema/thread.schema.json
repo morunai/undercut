@@ -38,7 +38,12 @@
     },
     "forkPointMessageUuid": {
       "type": "string",
-      "description": "First diverging message uuid (forks only)."
+      "description": "Last message uuid shared with the parent session (ADR 0001 D6: parentUuid of the first child line not in the parent). Forks only; absent until the fork's transcript exists."
+    },
+    "forkPointMessageIndex": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "1-based count of the parent's user + assistant messages up to forkPointMessageUuid, for the \"msg #N\" breadcrumb (ADR 0001 D6)."
     },
     "worktreePath": {
       "type": "string",
@@ -49,7 +54,15 @@
     },
     "tmuxWindow": {
       "type": "string",
-      "description": "tmux window name inside the ccx session (equals id)."
+      "description": "tmux window name inside session `ccx` on the dedicated server `tmux -L ccx` (equals id). Unmanaged threads have no window."
+    },
+    "tmuxWindowId": {
+      "type": "string",
+      "description": "tmux `#{window_id}` (e.g. `@3`). Panes and windows are targeted by id because users can rename windows (ADR 0001 D27)."
+    },
+    "tmuxPaneId": {
+      "type": "string",
+      "description": "tmux `#{pane_id}` (e.g. `%7`); also maps hooks to threads through `TMUX_PANE` when CCX_THREAD_ID is missing (ADR 0001 D8)."
     },
     "status": {
       "$ref": "#/$defs/ThreadStatus"
@@ -57,6 +70,18 @@
     "statusNote": {
       "type": "string",
       "description": "Short note set via MCP set_status_note, shown under the tab title."
+    },
+    "exitCode": {
+      "type": "integer",
+      "description": "Exit status of the claude process (tmux `pane-died` / `#{pane_dead_status}`) while status is `exited` (ADR 0001 D28)."
+    },
+    "permissionMode": {
+      "type": "string",
+      "description": "Claude Code permission mode last reported by a hook (`permission_mode`, e.g. `default`, `auto`, `acceptEdits`, `plan`). Shown only; ccx never forces a mode (Q9)."
+    },
+    "awaitingTrust": {
+      "type": "boolean",
+      "description": "The folder-trust dialog is on screen (ADR 0001 D30). Never auto-accepted; the human answers with POST /v1/threads/:id/trust (Q12). Absent = false."
     },
     "sessionIds": {
       "type": "array",
@@ -69,9 +94,21 @@
       "type": "string",
       "description": "Latest session (tracked via SessionStart); absent until the first session starts."
     },
+    "pendingSessionId": {
+      "type": "string",
+      "description": "Session id preassigned with `--session-id` for an app/MCP fork (ADR 0001 D4); cleared once SessionStart(source=fork) with that id arrives. Recovery re-runs the fork launch with the same id while it is set."
+    },
     "pinned": {
       "type": "boolean",
       "description": "Pinned threads are resumed eagerly on recovery (SPEC §4.6)."
+    },
+    "unmanaged": {
+      "type": "boolean",
+      "description": "Session started outside ccx (plain terminal, TUI `/fork` background session), discovered through hooks without CCX_THREAD_ID or the transcript tailer (principle 4). Read-only in the app: no tmux window, no prompts, no phone permission cards in v1 (Q6). Absent = false."
+    },
+    "spawnedBy": {
+      "type": "string",
+      "description": "Thread whose claude created this thread through the ccx MCP server (ADR 0002 D17); absent for user-created threads."
     },
     "createdAt": {
       "type": "integer"
@@ -88,8 +125,9 @@
     },
     "ThreadStatus": {
       "title": "ThreadStatus",
+      "description": "`working`/`needs_input`/`idle` are derived from hooks (ADR 0001 §3.4). `exited` = claude ended (SessionEnd, pane-died) and the window shows the dead pane. `dormant` = lazy window after recovery, claude not started until the tab is opened (SPEC §4.6). `done` is only ever set by the user (Q8). `failed` = ccx could not start the thread (worktree/launch error).",
       "type": "string",
-      "enum": ["working", "needs_input", "idle", "done", "failed"]
+      "enum": ["working", "needs_input", "idle", "exited", "dormant", "done", "failed"]
     }
   }
 }

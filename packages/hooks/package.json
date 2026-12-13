@@ -2,10 +2,11 @@
   "name": "@ccx/hooks",
   "version": "0.1.0",
   "private": true,
-  "description": "ccx hook transport, statusline wrapper and settings.json installer",
+  "description": "ccx hook transport, permission hook, statusline wrapper and settings.json installer",
   "type": "module",
   "bin": {
     "ccx-hook": "bin/ccx-hook",
+    "ccx-permission-hook": "bin/ccx-permission-hook",
     "ccx-statusline": "bin/ccx-statusline",
     "ccx-install": "bin/ccx-install"
   },
@@ -14,12 +15,11 @@
   },
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc --noEmit",
-    "lint:sh": "sh -n bin/ccx-hook && sh -n bin/ccx-statusline && sh -n bin/ccx-install",
+    "typecheck": "tsc --noEmit -p .",
+    "lint:sh": "sh -n bin/ccx-hook && sh -n bin/ccx-permission-hook && sh -n bin/ccx-statusline && sh -n bin/ccx-install",
     "bench": "bun bench/bench.ts 150"
   },
-  "devDependencies": {
-    "@types/bun": "^1.3.0",
-    "typescript": "^5.9.0"
+  "dependencies": {
+    "@ccx/protocol": "workspace:*"
   }
 }

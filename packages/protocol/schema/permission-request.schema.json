@@ -1,17 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "PermissionRequest",
-  "description": "A tool permission prompt forwarded to the apps (SPEC §4.2). Timestamps are Unix epoch milliseconds.",
+  "description": "A pending or settled `PermissionRequest` hook call (SPEC §4.2, ADR 0001 D12-D17, ADR 0002 D15). The hook long-polls the daemon while the TUI prompt is on screen at the same time; the first answer wins. Timestamps are Unix epoch milliseconds.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["id", "threadId", "toolName", "toolInput", "createdAt", "status"],
+  "required": ["id", "threadId", "toolName", "toolInput", "inputDigest", "createdAt", "expiresAt", "status"],
   "properties": {
     "id": {
       "type": "string",
-      "description": "Daemon-assigned id, e.g. prm_01j..."
+      "description": "Daemon-assigned id, e.g. prm_01j... (128-bit random part)."
     },
     "threadId": {
-      "type": "string"
+      "type": "string",
+      "description": "Managed threads only: hooks without CCX_THREAD_ID never create a record (Q6)."
     },
     "sessionId": {
       "type": "string"
@@ -21,28 +22,60 @@
     },
     "toolInput": {
       "type": "object",
-      "description": "Raw tool input from the hook payload."
+      "description": "Raw `tool_input` from the hook payload (untrusted; render as text)."
+    },
+    "inputDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase hex SHA-256 of the canonical JSON of toolInput (keys sorted recursively, no whitespace). A decision must echo it (ADR 0002 D15)."
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "One-line description for cards and pushes (e.g. the Bash command), sanitized."
+    },
+    "toolUseId": {
+      "type": "string",
+      "description": "Filled by correlation with the most recent PreToolUse (or transcript tool_use) of the same session with identical toolName + toolInput (ADR 0001 D17); the hook payload has none."
+    },
+    "permissionMode": {
+      "type": "string",
+      "description": "`permission_mode` from the hook payload (Q9: shown, never forced)."
     },
     "createdAt": {
       "type": "integer"
+    },
+    "expiresAt": {
+      "type": "integer",
+      "description": "createdAt + 580 s (PERMISSION_EXPIRY_MS). After it the daemon answers the hook with no decision and the card shows \"answer in the terminal\"."
     },
     "status": {
       "$ref": "#/$defs/PermissionStatus"
     },
     "resolvedAt": {
-      "type": "integer"
+      "type": "integer",
+      "description": "When status left `pending`."
     },
-    "reason": {
+    "decidedBy": {
+      "$ref": "#/$defs/PermissionDecidedBy"
+    },
+    "message": {
       "type": "string",
-      "description": "Optional reason given with a deny."
+      "description": "Deny message passed to Claude (`decision.message`)."
     }
   },
   "$defs": {
     "PermissionStatus": {
       "title": "PermissionStatus",
-      "description": "`expired` = nobody answered in time; Claude Code fell back to its own TUI prompt.",
+      "description": "`allowed`/`denied` = decided through POST /v1/permissions/:id and returned to the hook. `expired` = nobody answered within 580 s. `cancelled` = answered in the terminal (hook disconnected on No/Esc, or a matching PostToolUse / later PreToolUse, Stop, UserPromptSubmit after Yes, ADR 0001 D16) or the session ended. One-shot: a request never leaves a terminal state.",
       "type": "string",
-      "enum": ["pending", "allowed", "denied", "expired"]
+      "enum": ["pending", "allowed", "denied", "expired", "cancelled"]
+    },
+    "PermissionDecidedBy": {
+      "title": "PermissionDecidedBy",
+      "description": "Who settled the request: `remote` = a client on the Tailscale listener (iOS), `local` = a loopback client (desktop, CLI), `terminal` = the TUI prompt (inferred), `daemon` = expiry or session end.",
+      "type": "string",
+      "enum": ["remote", "local", "terminal", "daemon"]
     }
   }
 }

@@ -2,7 +2,7 @@
 // Cold-start latency benchmark for hook transport candidates.
 // Usage: bun bench/bench.ts [runs]
 // Uses a temp CCX_HOME + fake token and a local mock daemon; never touches ~/.ccx.
-import { mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -12,7 +12,10 @@ const work = mkdtempSync(join(tmpdir(), "ccx-bench-"));
 writeFileSync(join(work, "token"), "benchtoken0123456789\n", { mode: 0o600 });
 
 const compiled = join(work, "ccx-hook-compiled");
-const build = Bun.spawnSync(["bun", "build", "--compile", "--minify", join(root, "bench/candidates/hook.ts"), "--outfile", compiled], { stdout: "ignore", stderr: "pipe" });
+const build = Bun.spawnSync(
+  ["bun", "build", "--compile", "--minify", join(root, "bench/candidates/hook.ts"), "--outfile", compiled],
+  { stdout: "ignore", stderr: "pipe" },
+);
 if (build.exitCode !== 0) console.error("compile failed:", build.stderr.toString());
 
 // The mock daemon must live in another process: spawnSync blocks this event loop.
@@ -20,11 +23,16 @@ const daemon = Bun.spawn(["bun", join(root, "bench/mock-daemon.ts")], { stdout: 
 const reader = daemon.stdout.getReader();
 const port = Number(new TextDecoder().decode((await reader.read()).value).trim());
 
-const payload = Buffer.from(JSON.stringify({
-  session_id: "00000000-0000-0000-0000-000000000000",
-  transcript_path: "/tmp/x.jsonl", cwd: "/tmp", hook_event_name: "PreToolUse",
-  tool_name: "Bash", tool_input: { command: "ls -la", description: "list" },
-}));
+const payload = Buffer.from(
+  JSON.stringify({
+    session_id: "00000000-0000-0000-0000-000000000000",
+    transcript_path: "/tmp/x.jsonl",
+    cwd: "/tmp",
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: { command: "ls -la", description: "list" },
+  }),
+);
 
 const candidates: [string, string[]][] = [
   ["baseline /usr/bin/true", ["/usr/bin/true"]],
@@ -49,12 +57,12 @@ function measureAll(env: Record<string, string>) {
   for (let i = 0; i < runs + 3; i++)
     candidates.forEach(([, cmd], c) => {
       const dt = runOnce(cmd, env);
-      if (i >= 3) times[c]!.push(dt);
+      if (i >= 3) times[c]?.push(dt);
     });
   return times.map((t) => {
     t.sort((a, b) => a - b);
-    const q = (p: number) => t[Math.min(t.length - 1, Math.floor(p * t.length))]!;
-    return { mean: t.reduce((a, b) => a + b, 0) / t.length, p50: q(0.5), p95: q(0.95), min: t[0]! };
+    const q = (p: number) => t[Math.min(t.length - 1, Math.floor(p * t.length))] ?? 0;
+    return { mean: t.reduce((a, b) => a + b, 0) / t.length, p50: q(0.5), p95: q(0.95), min: t[0] ?? 0 };
   });
 }
 
@@ -70,7 +78,8 @@ for (const [sname, env] of scenarios) {
   console.log(`| candidate | mean | p50 | p95 | min |\n|---|---:|---:|---:|---:|`);
   const stats = measureAll(env);
   for (const [i, [name]] of candidates.entries()) {
-    const s = stats[i]!;
+    const s = stats[i];
+    if (!s) continue;
     console.log(`| ${name} | ${fmt(s.mean)} | ${fmt(s.p50)} | ${fmt(s.p95)} | ${fmt(s.min)} |`);
   }
 }

@@ -1,4 +1,13 @@
-import type { Agent, PermissionRequest, Project, Session, StateSnapshot, Statusline, Thread } from "../src";
+import type {
+  Agent,
+  PermissionRequest,
+  Project,
+  Session,
+  StateSnapshot,
+  Statusline,
+  Thread,
+  TranscriptMessage,
+} from "../src";
 
 export const project: Project = {
   id: "prj_01jexample",
@@ -31,6 +40,21 @@ export const fork: Thread = {
   kind: "fork",
   parentThreadId: thread.id,
   forkPointMessageUuid: "msg-uuid-3",
+  forkPointMessageIndex: 3,
+  pendingSessionId: "8f9c0e8e-0000-4000-8000-000000000002",
+  tmuxWindowId: "@4",
+  tmuxPaneId: "%4",
+  status: "dormant",
+};
+
+export const unmanaged: Thread = {
+  ...thread,
+  id: "thr_01junmanaged",
+  tmuxWindow: "thr_01junmanaged",
+  status: "exited",
+  exitCode: 0,
+  unmanaged: true,
+  permissionMode: "auto",
 };
 
 export const session: Session = {
@@ -42,6 +66,20 @@ export const session: Session = {
   source: "startup",
 };
 
+export const forkSession: Session = {
+  id: "8f9c0e8e-0000-4000-8000-000000000002",
+  threadId: fork.id,
+  transcriptPath: "",
+  cwd: thread.worktreePath,
+  startedAt: 1_700_000_000_150,
+  source: "fork",
+  parentSessionId: session.id,
+  parentVia: "fork",
+  forkPointMessageUuid: "msg-uuid-3",
+  endedAt: 1_700_000_000_900,
+  endReason: "other",
+};
+
 export const agent: Agent = {
   id: "toolu_01",
   threadId: thread.id,
@@ -51,6 +89,22 @@ export const agent: Agent = {
   status: "interrupted",
   startedAt: 1_700_000_000_200,
   endedAt: 1_700_000_000_300,
+  agentId: "af8aa349e2b65a5f0",
+  agentType: "general-purpose",
+  transcriptPath: "/tmp/claude/projects/x/8f9c/subagents/agent-af8aa349e2b65a5f0.jsonl",
+};
+
+export const shell: Agent = {
+  id: "toolu_02",
+  threadId: thread.id,
+  sessionId: session.id,
+  kind: "shell",
+  label: "npm run dev",
+  status: "starting",
+  startedAt: 1_700_000_000_250,
+  backgroundTaskId: "bvyysqwcd",
+  outputPath: "/tmp/claude-501/x/8f9c/tasks/bvyysqwcd.output",
+  parentAgentId: "af8aa349e2b65a5f0",
 };
 
 export const statusline: Statusline = {
@@ -67,16 +121,87 @@ export const permission: PermissionRequest = {
   threadId: thread.id,
   toolName: "Bash",
   toolInput: { command: "rm -rf build" },
+  inputDigest: "0".repeat(64),
+  summary: "rm -rf build",
   createdAt: 1_700_000_000_600,
+  expiresAt: 1_700_000_580_600,
   status: "pending",
 };
+
+export const deniedPermission: PermissionRequest = {
+  ...permission,
+  id: "prm_01jdenied",
+  toolUseId: "toolu_03",
+  status: "denied",
+  resolvedAt: 1_700_000_001_000,
+  decidedBy: "remote",
+  message: "not now",
+};
+
+export const messages: TranscriptMessage[] = [
+  { kind: "user", uuid: "u1", sessionId: session.id, ts: 1, text: "hi", imageCount: 1 },
+  { kind: "thinking", uuid: "u2", parentUuid: "u1", sessionId: session.id, ts: 2, text: "" },
+  { kind: "assistant_text", uuid: "u3", parentUuid: "u2", sessionId: session.id, ts: 3, text: "ok", messageId: "m1" },
+  {
+    kind: "tool_use",
+    uuid: "u4",
+    parentUuid: "u3",
+    sessionId: session.id,
+    ts: 4,
+    toolUseId: "toolu_01",
+    name: "Agent",
+    input: { description: "e2e" },
+  },
+  {
+    kind: "tool_result",
+    uuid: "u5",
+    parentUuid: "u4",
+    sessionId: session.id,
+    ts: 5,
+    toolUseId: "toolu_01",
+    content: "launched",
+    isError: false,
+    launchedAgentId: "af8aa349e2b65a5f0",
+    resultStatus: "async_launched",
+  },
+  { kind: "compact_boundary", uuid: "u6", sessionId: session.id, ts: 6, trigger: "auto", logicalParentUuid: "u5" },
+  {
+    kind: "system",
+    uuid: "u7",
+    parentUuid: "u6",
+    sessionId: session.id,
+    ts: 7,
+    subtype: "turn_duration",
+    durationMs: 9,
+  },
+  { kind: "local_command", uuid: "u8", sessionId: session.id, ts: 8, command: "/model", output: "opus" },
+  {
+    kind: "task_notification",
+    uuid: "u9",
+    sessionId: session.id,
+    ts: 9,
+    taskId: "af8aa349e2b65a5f0",
+    toolUseId: "toolu_01",
+    status: "completed",
+    summary: "done",
+  },
+  {
+    kind: "agent_message",
+    uuid: "u10",
+    sessionId: session.id,
+    agentId: "af8aa349e2b65a5f0",
+    ts: 10,
+    fromAgentId: "af8aa349e2b65a5f0",
+    text: "handback",
+  },
+];
 
 export const state: StateSnapshot = {
   seq: 7,
   projects: [project],
-  threads: [thread, fork],
-  sessions: [session],
-  agents: [agent],
+  threads: [thread, fork, unmanaged],
+  sessions: [session, forkSession],
+  agents: [agent, shell],
   statuslines: [statusline],
   permissions: [permission],
 };

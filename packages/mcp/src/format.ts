@@ -1,10 +1,13 @@
-import { CcxError } from "./daemon-api.ts";
-import type { Project, StateSnapshot, Thread, ThreadStatus } from "./types.ts";
+import type { StateView } from "./daemon-api";
+import { CcxError } from "./daemon-api";
+import type { Project, Thread, ThreadStatus } from "./types";
 
 const STATUS_LABEL: Record<ThreadStatus, string> = {
   working: "working",
   needs_input: "needs input",
   idle: "idle",
+  exited: "exited",
+  dormant: "dormant",
   done: "done",
   failed: "failed",
 };
@@ -33,7 +36,8 @@ export function resolveProject(projects: Project[], ref: string): Project {
   ];
   for (const match of tiers) {
     const hits = projects.filter(match);
-    if (hits.length === 1) return hits[0]!;
+    const [only] = hits;
+    if (only && hits.length === 1) return only;
     if (hits.length > 1) {
       throw new CcxError(
         "not_found",
@@ -55,10 +59,7 @@ export function resolveProject(projects: Project[], ref: string): Project {
  *   - feat-auth [working] (id t1) ← you
  *     ↳ try Redis [idle] (id t2) · note: waiting on CI
  */
-export function renderThreadTree(
-  state: StateSnapshot,
-  opts: { currentThreadId?: string; project?: Project } = {},
-): string {
+export function renderThreadTree(state: StateView, opts: { currentThreadId?: string; project?: Project } = {}): string {
   const projects = opts.project ? [opts.project] : state.projects;
   const projectIds = new Set(state.projects.map((p) => p.id));
   const lines: string[] = [];

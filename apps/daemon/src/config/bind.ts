@@ -32,10 +32,17 @@ export function assertAllowedBindAddress(ip: string): void {
   }
 }
 
-/** Tailscale IPv4 addresses found on local interfaces (non-internal, IPv4 only). */
+/**
+ * Interfaces Tailscale creates: `utun<n>` on macOS, `tailscale<n>` on Linux (ADR 0002 C2). A 100.64/10 address on
+ * any other interface is carrier-grade NAT (some ISPs, hotspots and VPNs hand those out), never Tailscale.
+ */
+export const TAILSCALE_INTERFACE = /^(?:utun\d+|tailscale\d*)$/;
+
+/** Tailscale IPv4 addresses found on Tailscale interfaces (non-internal, IPv4 only). */
 export function tailscaleFromInterfaces(ifaces: Interfaces = networkInterfaces()): string[] {
   const found = new Set<string>();
-  for (const addrs of Object.values(ifaces)) {
+  for (const [name, addrs] of Object.entries(ifaces)) {
+    if (!TAILSCALE_INTERFACE.test(name)) continue;
     for (const a of addrs ?? []) {
       if (a.family === "IPv4" && !a.internal && isTailscaleIPv4(a.address)) found.add(a.address);
     }
@@ -67,15 +74,20 @@ export interface BindDetection {
 }
 
 /**
- * 127.0.0.1 plus the first Tailscale IPv4 (interfaces first, `tailscale ip -4` as fallback).
- * Never 0.0.0.0 / :: — every returned address passes isAllowedBindAddress.
+ * 127.0.0.1 plus the Tailscale IPv4 (ADR 0002 C2): it must sit on a Tailscale interface (utun/tailscale). When the
+ * `tailscale` CLI answers, its `ip -4` must be one of those addresses (a disagreement binds nothing remote); without
+ * the CLI the first interface address is used. Never 0.0.0.0 / :: — every returned address passes
+ * isAllowedBindAddress.
  */
 export async function resolveBindAddresses(opts: BindDetection): Promise<string[]> {
   const addrs = [LOOPBACK_V4];
   if (opts.tailscale) {
-    const fromIfaces = tailscaleFromInterfaces((opts.interfaces ?? networkInterfaces)())[0];
-    const ts = fromIfaces ?? (await (opts.cli ?? tailscaleFromCli)());
-    if (ts && isTailscaleIPv4(ts)) addrs.push(ts);
+    const candidates = tailscaleFromInterfaces((opts.interfaces ?? networkInterfaces)());
+    if (candidates.length > 0) {
+      const cli = await (opts.cli ?? tailscaleFromCli)();
+      const ts = cli === undefined ? candidates[0] : candidates.find((c) => c === cli);
+      if (ts && isTailscaleIPv4(ts)) addrs.push(ts);
+    }
   }
   for (const a of addrs) assertAllowedBindAddress(a);
   return addrs;

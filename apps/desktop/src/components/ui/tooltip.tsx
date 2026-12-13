@@ -16,7 +16,7 @@ export function TooltipContent({
       <TooltipPrimitive.Content
         sideOffset={sideOffset}
         className={cn(
-          "z-50 max-w-64 rounded-md border border-border-strong bg-popover px-2 py-1 text-xs text-popover-foreground shadow-lg",
+          "z-(--ccx-z-index-tooltip) max-w-64 rounded-sm bg-surface-inverse px-2 py-1 text-sm text-text-inverse",
           className,
         )}
         {...props}
@@ -26,7 +26,15 @@ export function TooltipContent({
 }
 
 /** Convenience wrapper: `<Hint label="…"><button/></Hint>`. */
-export function Hint({ label, children, side }: { label: React.ReactNode; children: React.ReactNode; side?: "top" | "bottom" | "left" | "right" }) {
+export function Hint({
+  label,
+  children,
+  side,
+}: {
+  label: React.ReactNode;
+  children: React.ReactNode;
+  side?: "top" | "bottom" | "left" | "right";
+}) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>{children}</TooltipTrigger>

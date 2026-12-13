@@ -1,0 +1,495 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TranscriptMessage",
+  "description": "Normalized transcript message (SPEC §4.3, subagents report §5.1), discriminated by `kind`. Produced by the daemon's tailer from ~/.claude/projects/**.jsonl; GUI views are projections of these. Unknown jsonl line types are dropped.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/UserMessage"
+    },
+    {
+      "$ref": "#/$defs/AssistantTextMessage"
+    },
+    {
+      "$ref": "#/$defs/ThinkingMessage"
+    },
+    {
+      "$ref": "#/$defs/ToolUseMessage"
+    },
+    {
+      "$ref": "#/$defs/ToolResultMessage"
+    },
+    {
+      "$ref": "#/$defs/CompactBoundaryMessage"
+    },
+    {
+      "$ref": "#/$defs/SystemMessage"
+    },
+    {
+      "$ref": "#/$defs/LocalCommandMessage"
+    },
+    {
+      "$ref": "#/$defs/TaskNotificationMessage"
+    },
+    {
+      "$ref": "#/$defs/AgentMessageMessage"
+    }
+  ],
+  "$defs": {
+    "UserMessage": {
+      "title": "UserMessage",
+      "description": "Human prompt (`type:user`, not meta, not a tool_result, notification or command).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "uuid", "sessionId", "ts", "text"],
+      "properties": {
+        "kind": {
+          "const": "user"
+        },
+        "uuid": {
+          "type": "string",
+          "description": "jsonl line uuid."
+        },
+        "parentUuid": {
+          "type": "string",
+          "description": "Previous message in the chain (absent at the root or across a compact boundary, see logicalParentUuid)."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string",
+          "description": "Set when the line comes from a subagent transcript."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Line `timestamp`, Unix epoch milliseconds."
+        },
+        "text": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "Text was cut to the daemon's per-message limit."
+        },
+        "imageCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of image blocks (images are never sent)."
+        }
+      }
+    },
+    "AssistantTextMessage": {
+      "title": "AssistantTextMessage",
+      "description": "Assistant `text` block (one jsonl line per block).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "uuid", "sessionId", "ts", "text"],
+      "properties": {
+        "kind": {
+          "const": "assistant_text"
+        },
+        "uuid": {
+          "type": "string",
+          "description": "jsonl line uuid."
+        },
+        "parentUuid": {
+          "type": "string",
+          "description": "Previous message in the chain (absent at the root or across a compact boundary, see logicalParentUuid)."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string",
+          "description": "Set when the line comes from a subagent transcript."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Line `timestamp`, Unix epoch milliseconds."
+        },
+        "text": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "Text was cut to the daemon's per-message limit."
+        },
+        "messageId": {
+          "type": "string",
+          "description": "API `message.id`; blocks of one API message share it."
+        },
+        "model": {
+          "type": "string"
+        }
+      }
+    },
+    "ThinkingMessage": {
+      "title": "ThinkingMessage",
+      "description": "Assistant `thinking` block; text may be empty or redacted.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "uuid", "sessionId", "ts", "text"],
+      "properties": {
+        "kind": {
+          "const": "thinking"
+        },
+        "uuid": {
+          "type": "string",
+          "description": "jsonl line uuid."
+        },
+        "parentUuid": {
+          "type": "string",
+          "description": "Previous message in the chain (absent at the root or across a compact boundary, see logicalParentUuid)."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string",
+          "description": "Set when the line comes from a subagent transcript."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Line `timestamp`, Unix epoch milliseconds."
+        },
+        "text": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "Text was cut to the daemon's per-message limit."
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "durationMs": {
+          "type": "integer"
+        }
+      }
+    },
+    "ToolUseMessage": {
+      "title": "ToolUseMessage",
+      "description": "Assistant `tool_use` block.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "uuid", "sessionId", "ts", "toolUseId", "name", "input"],
+      "properties": {
+        "kind": {
+          "const": "tool_use"
+        },
+        "uuid": {
+          "type": "string",
+          "description": "jsonl line uuid."
+        },
+        "parentUuid": {
+          "type": "string",
+          "description": "Previous message in the chain (absent at the root or across a compact boundary, see logicalParentUuid)."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string",
+          "description": "Set when the line comes from a subagent transcript."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Line `timestamp`, Unix epoch milliseconds."
+        },
+        "toolUseId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "input": {
+          "type": "object",
+          "description": "Tool input (large string values may be truncated by the daemon)."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "Text was cut to the daemon's per-message limit."
+        },
+        "messageId": {
+          "type": "string"
+        }
+      }
+    },
+    "ToolResultMessage": {
+      "title": "ToolResultMessage",
+      "description": "User `tool_result` block plus ids from the structured `toolUseResult`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "uuid", "sessionId", "ts", "toolUseId", "content", "isError"],
+      "properties": {
+        "kind": {
+          "const": "tool_result"
+        },
+        "uuid": {
+          "type": "string",
+          "description": "jsonl line uuid."
+        },
+        "parentUuid": {
+          "type": "string",
+          "description": "Previous message in the chain (absent at the root or across a compact boundary, see logicalParentUuid)."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Line `timestamp`, Unix epoch milliseconds."
+        },
+        "toolUseId": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string",
+          "description": "Text content (non-text blocks summarised)."
+        },
+        "isError": {
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "Text was cut to the daemon's per-message limit."
+        },
+        "launchedAgentId": {
+          "type": "string",
+          "description": "`toolUseResult.agentId` for Agent/Task calls: the subagent this call launched (its transcript is GET …/transcript?agentId=)."
+        },
+        "backgroundTaskId": {
+          "type": "string",
+          "description": "`toolUseResult.backgroundTaskId` for background Bash."
+        },
+        "resultStatus": {
+          "type": "string",
+          "description": "`toolUseResult.status` (`async_launched`, `completed`, `forked`, ...)."
+        }
+      }
+    },
+    "CompactBoundaryMessage": {
+      "title": "CompactBoundaryMessage",
+      "description": "`system/compact_boundary`: history before it was compacted. The following summary line is folded into `summary`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "uuid", "sessionId", "ts"],
+      "properties": {
+        "kind": {
+          "const": "compact_boundary"
+        },
+        "uuid": {
+          "type": "string",
+          "description": "jsonl line uuid."
+        },
+        "parentUuid": {
+          "type": "string",
+          "description": "Previous message in the chain (absent at the root or across a compact boundary, see logicalParentUuid)."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string",
+          "description": "Set when the line comes from a subagent transcript."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Line `timestamp`, Unix epoch milliseconds."
+        },
+        "trigger": {
+          "type": "string",
+          "description": "`manual` or `auto`."
+        },
+        "preTokens": {
+          "type": "integer"
+        },
+        "postTokens": {
+          "type": "integer"
+        },
+        "logicalParentUuid": {
+          "type": "string",
+          "description": "Last message before the boundary (ADR 0001 D7 splices the chain through it)."
+        },
+        "summary": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "Text was cut to the daemon's per-message limit."
+        }
+      }
+    },
+    "SystemMessage": {
+      "title": "SystemMessage",
+      "description": "Other `system` lines worth showing (`informational`, `away_summary`, `agents_killed`, model fallbacks, API errors, `turn_duration`).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "uuid", "sessionId", "ts", "subtype"],
+      "properties": {
+        "kind": {
+          "const": "system"
+        },
+        "uuid": {
+          "type": "string",
+          "description": "jsonl line uuid."
+        },
+        "parentUuid": {
+          "type": "string",
+          "description": "Previous message in the chain (absent at the root or across a compact boundary, see logicalParentUuid)."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string",
+          "description": "Set when the line comes from a subagent transcript."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Line `timestamp`, Unix epoch milliseconds."
+        },
+        "subtype": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "durationMs": {
+          "type": "integer",
+          "description": "`turn_duration` only."
+        }
+      }
+    },
+    "LocalCommandMessage": {
+      "title": "LocalCommandMessage",
+      "description": "Slash or `!` shell command run in the TUI and its output (`system/local_command`, `<command-name>`, `<local-command-stdout>`).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "uuid", "sessionId", "ts"],
+      "properties": {
+        "kind": {
+          "const": "local_command"
+        },
+        "uuid": {
+          "type": "string",
+          "description": "jsonl line uuid."
+        },
+        "parentUuid": {
+          "type": "string",
+          "description": "Previous message in the chain (absent at the root or across a compact boundary, see logicalParentUuid)."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string",
+          "description": "Set when the line comes from a subagent transcript."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Line `timestamp`, Unix epoch milliseconds."
+        },
+        "command": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "Text was cut to the daemon's per-message limit."
+        }
+      }
+    },
+    "TaskNotificationMessage": {
+      "title": "TaskNotificationMessage",
+      "description": "`<task-notification>` for a background agent or shell (ADR 0001 D22).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "uuid", "sessionId", "ts", "taskId", "status"],
+      "properties": {
+        "kind": {
+          "const": "task_notification"
+        },
+        "uuid": {
+          "type": "string",
+          "description": "jsonl line uuid."
+        },
+        "parentUuid": {
+          "type": "string",
+          "description": "Previous message in the chain (absent at the root or across a compact boundary, see logicalParentUuid)."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string",
+          "description": "Set when the line comes from a subagent transcript."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Line `timestamp`, Unix epoch milliseconds."
+        },
+        "taskId": {
+          "type": "string",
+          "description": "agentId or backgroundTaskId."
+        },
+        "toolUseId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "description": "`completed`, `failed`, `stopped`, `killed`."
+        },
+        "summary": {
+          "type": "string"
+        },
+        "outputFile": {
+          "type": "string"
+        }
+      }
+    },
+    "AgentMessageMessage": {
+      "title": "AgentMessageMessage",
+      "description": "Message from a peer agent (`origin.kind:peer`, `<agent-message from=…>`, SubagentHandback).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "uuid", "sessionId", "ts", "text"],
+      "properties": {
+        "kind": {
+          "const": "agent_message"
+        },
+        "uuid": {
+          "type": "string",
+          "description": "jsonl line uuid."
+        },
+        "parentUuid": {
+          "type": "string",
+          "description": "Previous message in the chain (absent at the root or across a compact boundary, see logicalParentUuid)."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string",
+          "description": "Set when the line comes from a subagent transcript."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Line `timestamp`, Unix epoch milliseconds."
+        },
+        "fromAgentId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "Text was cut to the daemon's per-message limit."
+        }
+      }
+    }
+  }
+}

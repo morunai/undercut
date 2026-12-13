@@ -5,15 +5,19 @@ export const STATUS_GLYPH: Readonly<Record<ThreadStatus, string>> = {
   working: "●",
   needs_input: "◆",
   idle: "○",
+  exited: "■",
+  dormant: "◌",
   done: "✓",
   failed: "✗",
 };
 
-/** needs_input first (it is waiting on the user), then working, idle, failed, done. */
+/** needs_input first (it is waiting on the user), then working, idle/exited/dormant, failed, done. */
 const STATUS_RANK: Readonly<Record<ThreadStatus, number>> = {
   needs_input: 0,
   working: 1,
   idle: 2,
+  exited: 2,
+  dormant: 2,
   failed: 3,
   done: 4,
 };

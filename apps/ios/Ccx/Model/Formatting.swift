@@ -2,8 +2,11 @@ import Foundation
 
 enum Format {
     /// "Opus 4.5 · ctx 42% · 5h 31% · 7d 12% · $3.84" (SPEC §5 header order).
+    /// Fields Claude Code did not report are left out, never shown as 0 (patterns §6).
     static func statusline(_ s: Statusline) -> String {
-        [s.model, "ctx \(pct(s.contextPct))", "5h \(pct(s.limit5hPct))", "7d \(pct(s.limit7dPct))", usd(s.costUsd)]
+        [s.model, s.contextPct.map { "ctx \(pct($0))" }, s.limit5HPct.map { "5h \(pct($0))" },
+         s.limit7DPct.map { "7d \(pct($0))" }, s.costUsd.map(usd)]
+            .compactMap { $0 }
             .joined(separator: " · ")
     }
 
@@ -24,6 +27,12 @@ enum Format {
             return m == 0 ? "\(s / 3600)h" : "\(s / 3600)h \(m)m"
         default: return "\(s / 86400)d"
         }
+    }
+
+    /// "9:41" (minutes:seconds) for the permission countdown.
+    static func countdown(_ seconds: TimeInterval) -> String {
+        let s = max(0, Int(seconds))
+        return "\(s / 60):" + String(format: "%02d", s % 60)
     }
 
     static func ago(_ date: Date, now: Date = .now) -> String {

@@ -186,6 +186,8 @@ describe("helpers", () => {
   test("selectSubprotocol", () => {
     expect(selectSubprotocol(null)).toBeUndefined();
     expect(selectSubprotocol(`ccx.bearer.x, ${WS_APP_PROTOCOL}`)).toBe(WS_APP_PROTOCOL);
-    expect(selectSubprotocol("ccx.bearer.x")).toBe("ccx.bearer.x");
+    // C12: the bearer token is never echoed back.
+    expect(selectSubprotocol("ccx.bearer.x")).toBeUndefined();
+    expect(selectSubprotocol("ccx.bearer.x, other")).toBe("other");
   });
 });

@@ -8,6 +8,7 @@ import { isAbsolute } from "node:path";
 import { CcxError } from "../errors";
 import {
   type CaptureOptions,
+  DEFAULT_TMUX_SOCKET,
   type Env,
   TMUX_PLACEHOLDER_WINDOW,
   type TmuxAdapter,
@@ -15,6 +16,7 @@ import {
   type TmuxWindowInfo,
 } from "../interfaces";
 import { stripControl } from "../text";
+import { tmuxClientEnv } from "./env";
 import { type ExecResult, exec } from "./exec";
 
 export interface CreateTmuxOptions extends TmuxOptions {
@@ -23,6 +25,20 @@ export interface CreateTmuxOptions extends TmuxOptions {
    * Enter that arrives in the same read as the paste (M0 drivers use ~300 ms). Default 300.
    */
   submitDelayMs?: number;
+  /**
+   * Environment the tmux clients (and therefore a server they start) inherit, before scrubbing
+   * CLAUDECODE / CLAUDE_CODE_* / ORCA_* / TMUX (D27). Default process.env.
+   */
+  env?: Readonly<Record<string, string | undefined>>;
+}
+
+/** Window user option marking a lazy placeholder that still waits for its release (D29); value = channel suffix. */
+export const LAZY_OPTION = "@ccx_lazy";
+
+/** TmuxWindowInfo plus what this implementation knows beyond the interface. */
+export interface CcxTmuxWindowInfo extends TmuxWindowInfo {
+  /** true while the window runs a lazy placeholder that has not been released (D29). */
+  lazy: boolean;
 }
 
 /** Thread ids (`thr_<ulid>`) and similar: no `:`/`.`/whitespace, not all digits (tmux would read an index). */
@@ -30,26 +46,63 @@ const WINDOW_NAME = /^(?=.*[A-Za-z_-])[A-Za-z0-9_-]{1,64}$/;
 /** tmux key names with optional C-/M-/S- modifiers ("Enter", "C-c", "Escape", "BSpace", "F5"). */
 const KEY_NAME = /^(?:[CMS]-){0,3}[A-Za-z0-9]{1,12}$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
-/** Inert process a new window runs while its options are applied, before respawn swaps in `cmd`. */
+/**
+ * Inert process a new window runs while its options are applied, before respawn swaps in `cmd`. The swap uses
+ * respawn-pane, never respawn-window: respawn-window also selects the window, which fires
+ * session-window-changed and would release a lazy placeholder (D29.5).
+ */
 const HOLD_CMD = ["sleep", "2147483647"];
-const LIST_FORMAT = "#{window_index}\t#{pane_dead}\t#{pane_pid}\t#{pane_current_command}\t#{window_name}";
+/** Window name last: it is the only free-form field (a user may rename a window). */
+const LIST_FORMAT = [
+  "#{window_index}",
+  "#{pane_dead}",
+  "#{pane_pid}",
+  "#{pane_current_command}",
+  "#{window_id}",
+  "#{pane_id}",
+  "#{pane_dead_status}",
+  `#{${LAZY_OPTION}}`,
+  "#{window_name}",
+].join("\t");
 
-export function createTmux(opts: CreateTmuxOptions): TmuxAdapter {
-  return new CliTmux(opts);
+/** tmux socket names: what `tmux -L` accepts without path tricks. */
+const SOCKET_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/**
+ * Socket for `tmux -L`: opts.socket, else DEFAULT_TMUX_SOCKET ("ccx"). The user's default server is never
+ * used (DECISIONS-2026-12-13, Q11).
+ */
+export function resolveSocket(socket: string | undefined): string {
+  const name = socket || DEFAULT_TMUX_SOCKET;
+  if (!SOCKET_NAME.test(name) || name.startsWith(".")) {
+    throw new CcxError("bad_request", `invalid tmux socket name "${name}"`);
+  }
+  return name;
 }
 
-class CliTmux implements TmuxAdapter {
+/** Window-level adapter; the full TmuxServer (server.ts) extends it. */
+export class CliTmux implements TmuxAdapter {
   readonly sessionName: string;
-  private readonly base: string[];
-  private readonly submitDelayMs: number;
+  readonly socket: string;
+  /** Absolute tmux path when found on PATH (placeholders run it from inside panes). */
+  readonly tmuxBin: string;
+  protected readonly base: string[];
+  protected readonly submitDelayMs: number;
+  protected readonly clientEnv: Record<string, string>;
 
   constructor(opts: CreateTmuxOptions) {
     if (!/^[A-Za-z0-9_-]+$/.test(opts.sessionName)) {
       throw new CcxError("bad_request", `invalid tmux session name "${opts.sessionName}"`);
     }
     this.sessionName = opts.sessionName;
-    this.base = [opts.tmuxBin ?? "tmux", ...(opts.socket ? ["-L", opts.socket] : [])];
+    this.socket = resolveSocket(opts.socket);
+    const bin = opts.tmuxBin ?? "tmux";
+    this.tmuxBin = isAbsolute(bin) ? bin : (Bun.which(bin) ?? bin);
+    // -u: the client is UTF-8 whatever the locale (launchd gives no LANG). Without it tmux escapes tabs in
+    // -F output and draws `❯` as `_` for attached clients.
+    this.base = [this.tmuxBin, "-u", "-L", this.socket];
     this.submitDelayMs = opts.submitDelayMs ?? 300;
+    this.clientEnv = tmuxClientEnv(opts.env ?? process.env);
   }
 
   async serverRunning(): Promise<boolean> {
@@ -76,7 +129,7 @@ class CliTmux implements TmuxAdapter {
     const r = await this.run([
       ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, "--", ...HOLD_CMD, ";"],
       ...windowOptions(target),
-      ...["respawn-window", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
+      ...["respawn-pane", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
     ]);
     if (r.code !== 0) {
       await this.run(["kill-window", "-t", target]);
@@ -93,9 +146,12 @@ class CliTmux implements TmuxAdapter {
     if (!(await this.hasWindow(name))) throw new CcxError("not_found", `tmux window "${name}" not found`);
     const r = await this.run([
       ...windowOptions(target),
-      ...["respawn-window", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
+      // The window no longer runs a placeholder: a later window switch must not signal a channel
+      // nobody waits on (that latch would release the next placeholder of this thread at once, D29.4).
+      ...["set-option", "-w", "-q", "-u", "-t", target, LAZY_OPTION, ";"],
+      ...["respawn-pane", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
     ]);
-    if (r.code !== 0) throw tmuxError("respawn-window", r, name);
+    if (r.code !== 0) throw tmuxError("respawn-pane", r, name);
   }
 
   async killWindow(name: string): Promise<boolean> {
@@ -109,22 +165,28 @@ class CliTmux implements TmuxAdapter {
     return true;
   }
 
-  async listWindows(): Promise<TmuxWindowInfo[]> {
+  async listWindows(): Promise<CcxTmuxWindowInfo[]> {
     const r = await this.run(["list-windows", "-t", `=${this.sessionName}`, "-F", LIST_FORMAT]);
     if (r.code !== 0) return []; // no server or no session
-    const out: TmuxWindowInfo[] = [];
+    const out: CcxTmuxWindowInfo[] = [];
     for (const line of r.stdout.split("\n")) {
       if (!line) continue;
-      const [index, dead, pid, command, ...rest] = line.split("\t");
+      const [index, dead, pid, command, windowId, paneId, deadStatus, lazy, ...rest] = line.split("\t");
       const name = rest.join("\t");
       if (name === TMUX_PLACEHOLDER_WINDOW) continue;
       const panePid = Number(pid);
+      const status = Number(deadStatus);
+      const paneDead = dead === "1";
       out.push({
         name,
         index: Number(index),
-        paneDead: dead === "1",
+        paneDead,
+        lazy: Boolean(lazy) && !paneDead,
         ...(pid && Number.isInteger(panePid) && panePid > 0 ? { panePid } : {}),
         ...(command ? { currentCommand: command } : {}),
+        ...(windowId ? { windowId } : {}),
+        ...(paneId ? { paneId } : {}),
+        ...(paneDead && deadStatus !== "" && Number.isInteger(status) ? { paneDeadStatus: status } : {}),
       });
     }
     return out;
@@ -177,22 +239,23 @@ class CliTmux implements TmuxAdapter {
     return r.stdout;
   }
 
-  private async hasSession(): Promise<boolean> {
+  protected async hasSession(): Promise<boolean> {
     return (await this.run(["has-session", "-t", `=${this.sessionName}`])).code === 0;
   }
 
   /** Exact-match target for a window of our session. */
-  private target(name: string): string {
+  protected target(name: string): string {
     return `=${this.sessionName}:=${name}`;
   }
 
-  private run(args: readonly string[], stdin?: string): Promise<ExecResult> {
-    return exec([...this.base, ...args], { stdin });
+  /** Every tmux call: argv only, scrubbed env (D27), never a shell. */
+  protected run(args: readonly string[], stdin?: string): Promise<ExecResult> {
+    return exec([...this.base, ...args], { stdin, env: this.clientEnv });
   }
 }
 
 /** Per-window options, each followed by the ";" command separator. */
-function windowOptions(target: string): string[] {
+export function windowOptions(target: string): string[] {
   return [
     ["remain-on-exit", "on"],
     ["automatic-rename", "off"],
@@ -205,7 +268,7 @@ function windowOptions(target: string): string[] {
  * ";" does not survive tmux's argv parsing there, so such paths are rejected. tmux silently falls back
  * to $HOME for a missing directory, so the directory must exist.
  */
-function cwdArg(cwd: string): string {
+export function cwdArg(cwd: string): string {
   if (!isAbsolute(cwd) || cwd.endsWith(";")) throw new CcxError("bad_request", `invalid working directory "${cwd}"`);
   if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
     throw new CcxError("not_found", `working directory "${cwd}" does not exist`);
@@ -213,13 +276,13 @@ function cwdArg(cwd: string): string {
   return cwd.replaceAll("#", "##");
 }
 
-function checkWindowName(name: string): void {
+export function checkWindowName(name: string): void {
   if (!WINDOW_NAME.test(name) || name === TMUX_PLACEHOLDER_WINDOW) {
     throw new CcxError("bad_request", `invalid tmux window name "${name}"`);
   }
 }
 
-function envFlags(env: Env): string[] {
+export function envFlags(env: Env): string[] {
   const flags: string[] = [];
   for (const [key, value] of Object.entries(env)) {
     if (!ENV_KEY.test(key)) throw new CcxError("bad_request", `invalid environment variable name "${key}"`);
@@ -242,12 +305,12 @@ function envFlags(env: Env): string[] {
 // biome-ignore lint/suspicious/noTemplateCurlyInString: POSIX shell parameter expansion, not a JS template.
 const EXEC_PRELUDE = 'n=$#; for a in "$@"; do set -- "$@" "${a%?}"; done; shift "$n"; exec "$@"';
 
-function commandArgv(cmd: readonly string[]): string[] {
+export function commandArgv(cmd: readonly string[]): string[] {
   if (cmd.length === 0 || cmd[0] === "") throw new CcxError("bad_request", "empty command");
   return ["/bin/sh", "-c", EXEC_PRELUDE, "ccx-exec", ...cmd.map((arg) => `${arg}.`)];
 }
 
-function tmuxError(op: string, r: ExecResult, window?: string): CcxError {
+export function tmuxError(op: string, r: ExecResult, window?: string): CcxError {
   const msg = r.stderr.trim() || `exit ${r.code}`;
   if (window && /can't find (window|session|pane)|no server running|no such file/i.test(msg)) {
     return new CcxError("not_found", `tmux window "${window}" not found`);

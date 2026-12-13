@@ -1,0 +1,195 @@
+/**
+ * Screen classification (D25.2, D30), Q10 prompt rules, and the gated injection (D25) against a recording fake
+ * tmux, plus one end-to-end paste into a fake TUI on a private tmux socket.
+ */
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import type { ThreadStatus } from "@ccx/protocol";
+import { CcxError } from "../errors";
+import { tempDir } from "../testing";
+import { PromptInjector, type PromptTarget } from "./inject";
+import { classifyScreen, nonDimText, stripAnsi } from "./screen";
+import { createTmuxServer } from "./server";
+import { killTestServer, privateSocket, waitUntil, writeFakeTui } from "./testkit";
+import { promptText, sanitizePaste } from "./text";
+
+setDefaultTimeout(20_000);
+
+const IDLE = ["✻ Worked for 3s · done", "", "────────", "❯ ", "────────", "  ? for shortcuts"].join("\n");
+const SUGGESTION = ["────────", "❯ \x1b[2mtry whoami again\x1b[0m", "────────"].join("\n");
+const TYPED = ["────────", "❯ half-typed text", "────────"].join("\n");
+const PERMISSION = [
+  "Bash command",
+  "  rm -rf build",
+  "Do you want to proceed?",
+  "❯ 1. Yes",
+  "  2. No",
+  "Esc to cancel · Tab to amend",
+].join("\n");
+const TYPEAHEAD = ["Send or clear your message to answer · ctrl+s to stash", "❯ say hi"].join("\n");
+const TRUST = [
+  "Quick safety check: Is this a project you created or one you trust?",
+  "❯ No, exit",
+  "  Yes, I trust this folder and its repository",
+].join("\n");
+const BUSY = ["✻ Cogitating… (esc to interrupt)", "❯ ", ""].join("\n");
+
+describe("classifyScreen", () => {
+  test("states", () => {
+    expect(classifyScreen(IDLE)).toBe("ready");
+    expect(classifyScreen(SUGGESTION)).toBe("ready"); // dim suggestion: Enter would not submit it
+    expect(classifyScreen(TYPED)).toBe("input_pending");
+    expect(classifyScreen(PERMISSION)).toBe("dialog");
+    expect(classifyScreen(TYPEAHEAD)).toBe("dialog");
+    expect(classifyScreen(TRUST)).toBe("trust");
+    expect(classifyScreen(BUSY)).toBe("unknown");
+    expect(classifyScreen("ccx · thread x · waiting for tab to open")).toBe("unknown");
+    expect(classifyScreen("")).toBe("unknown");
+  });
+
+  test("ANSI handling", () => {
+    expect(stripAnsi("\x1b[1;38;5;2mhi\x1b[0m \x1b]0;title\x07there")).toBe("hi there");
+    expect(nonDimText("a\x1b[2mdim\x1b[22mb\x1b[38;2;2;2;2mc")).toBe("abc");
+    expect(classifyScreen("│ \x1b[1m❯\x1b[0m \x1b[7m \x1b[0m │")).toBe("ready");
+    expect(classifyScreen("\x1b[38;5;2m❯\x1b[0m text")).toBe("input_pending");
+  });
+});
+
+describe("Q10 / C22 prompt text", () => {
+  test("rules", () => {
+    expect(promptText("hello")).toBe("hello");
+    expect(promptText("/compact")).toBe(" /compact");
+    expect(promptText("  /x")).toBe("  /x");
+    expect(promptText("/compact", { asCommand: true })).toBe("/compact");
+    expect(promptText("!ls", { asCommand: true })).toBe("!ls");
+    expect(() => promptText("!ls")).toThrow(CcxError);
+    expect(() => promptText(" !ls")).toThrow(/asCommand/);
+    expect(() => promptText("\x1b\x00 ")).toThrow(/empty/);
+    expect(sanitizePaste("a\x1b[201~b‮c⁦d\te\nf")).toBe("a[201~bcd\te\nf");
+  });
+});
+
+/** Fake TmuxServerControl: a scripted sequence of screens and a call log. */
+function fakeTmux(screens: string[]) {
+  const calls: string[] = [];
+  let i = 0;
+  return {
+    calls,
+    async capturePane(paneId: string) {
+      calls.push(`capture ${paneId}`);
+      const s = screens[Math.min(i, screens.length - 1)] ?? "";
+      i++;
+      return s;
+    },
+    async pasteBracketed(paneId: string, text: string) {
+      calls.push(`paste ${paneId} ${JSON.stringify(text)}`);
+    },
+    async sendKeysToPane(paneId: string, keys: readonly string[]) {
+      calls.push(`keys ${paneId} ${keys.join(" ")}`);
+    },
+  };
+}
+
+const target = (status: ThreadStatus = "idle", permissionPending = false): PromptTarget => ({
+  threadId: "thr_1",
+  paneId: "%4",
+  status,
+  permissionPending,
+});
+
+async function code(p: Promise<unknown>): Promise<string | undefined> {
+  return p.then(
+    () => undefined,
+    (e: unknown) => (e instanceof CcxError ? e.code : String(e)),
+  );
+}
+
+describe("PromptInjector (D25)", () => {
+  test("idle + ready: paste, re-check, Enter", async () => {
+    const tmux = fakeTmux([IDLE, TYPED]);
+    const res = await new PromptInjector({ tmux, settleMs: 0 }).inject(target(), { text: "/review" });
+    expect(res).toEqual({ ok: true, delivery: "submitted" });
+    expect(tmux.calls).toEqual(["capture %4", 'paste %4 " /review"', "capture %4", "keys %4 Enter"]);
+  });
+
+  test("a dialog that opens between paste and Enter leaves the text pending (no Enter)", async () => {
+    const tmux = fakeTmux([IDLE, PERMISSION]);
+    const res = await new PromptInjector({ tmux, settleMs: 0 }).inject(target(), { text: "go on" });
+    expect(res).toEqual({ ok: true, delivery: "pending" });
+    expect(tmux.calls.some((c) => c.startsWith("keys"))).toBe(false);
+  });
+
+  test("submit:false pastes only", async () => {
+    const tmux = fakeTmux([IDLE]);
+    expect(await new PromptInjector({ tmux, settleMs: 0 }).inject(target(), { text: "x", submit: false })).toEqual({
+      ok: true,
+      delivery: "pending",
+    });
+    expect(tmux.calls).toEqual(["capture %4", 'paste %4 "x"']);
+  });
+
+  test("refusals: status, pending permission, dialog/trust/type-ahead/busy screens, `!` without asCommand", async () => {
+    for (const status of ["needs_input", "working", "dormant", "exited", "failed"] as const) {
+      const tmux = fakeTmux([IDLE]);
+      expect(await code(new PromptInjector({ tmux, settleMs: 0 }).inject(target(status), { text: "x" }))).toBe(
+        "conflict",
+      );
+      expect(tmux.calls).toEqual([]);
+    }
+    const t = fakeTmux([IDLE]);
+    expect(await code(new PromptInjector({ tmux: t, settleMs: 0 }).inject(target("idle", true), { text: "x" }))).toBe(
+      "conflict",
+    );
+    for (const screen of [PERMISSION, TRUST, TYPED, TYPEAHEAD, BUSY, ""]) {
+      const tmux = fakeTmux([screen]);
+      expect(await code(new PromptInjector({ tmux, settleMs: 0 }).inject(target(), { text: "x" }))).toBe("conflict");
+      expect(tmux.calls.filter((c) => !c.startsWith("capture"))).toEqual([]);
+    }
+    const bang = fakeTmux([IDLE]);
+    expect(await code(new PromptInjector({ tmux: bang, settleMs: 0 }).inject(target(), { text: "!rm -rf /" }))).toBe(
+      "bad_request",
+    );
+    expect(bang.calls).toEqual([]);
+    const ok = fakeTmux([IDLE, TYPED]);
+    await new PromptInjector({ tmux: ok, settleMs: 0 }).inject(target("done"), { text: "!ls", asCommand: true });
+    expect(ok.calls).toContain('paste %4 "!ls"');
+  });
+
+  test("Q12: trust is answered only when the dialog shows, moving to Yes first", async () => {
+    const yes = TRUST.replace("❯ No, exit", "  No, exit").replace("  Yes, I trust", "❯ Yes, I trust");
+    const tmux = fakeTmux([TRUST, yes]);
+    await new PromptInjector({ tmux, settleMs: 0 }).answerTrust("thr_1", "%4");
+    expect(tmux.calls).toEqual(["capture %4", "keys %4 Down", "capture %4", "keys %4 Enter"]);
+    expect(await code(new PromptInjector({ tmux: fakeTmux([IDLE]), settleMs: 0 }).answerTrust("t", "%4"))).toBe(
+      "conflict",
+    );
+    // Selection did not move: never press Enter on "No, exit".
+    const stuck = fakeTmux([TRUST, TRUST]);
+    expect(await code(new PromptInjector({ tmux: stuck, settleMs: 0 }).answerTrust("t", "%4"))).toBe("conflict");
+    expect(stuck.calls).not.toContain("keys %4 Enter");
+  });
+});
+
+describe("PromptInjector against a fake TUI in real tmux", () => {
+  const socket = privateSocket("inj");
+  afterAll(() => killTestServer(socket));
+
+  test("bracketed paste of hostile text reaches the TUI as one literal line", async () => {
+    const tmux = createTmuxServer({ socket, sessionName: "ccx" });
+    const { bin } = writeFakeTui();
+    const cwd = tempDir("inj-");
+    await tmux.newWindow("thr_inj", cwd, {}, [bin]);
+    const ref = await tmux.paneRef("thr_inj");
+    const pane = ref?.paneId as string;
+    await waitUntil(async () => classifyScreen(await tmux.capturePane(pane, { ansi: true })) === "ready");
+    const res = await new PromptInjector({ tmux, settleMs: 100 }).inject(
+      { threadId: "thr_inj", paneId: pane, status: "idle" },
+      { text: "/etc 3 \x1b[201~1\r$(id)" },
+    );
+    expect(res.delivery).toBe("submitted");
+    const screen = await waitUntil(async () => {
+      const s = await tmux.capturePane(pane);
+      return s.includes("fake-tui got:") ? s : undefined;
+    });
+    expect(screen).toContain("fake-tui got:  /etc 3 [201~1");
+  });
+});

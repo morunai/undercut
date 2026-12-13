@@ -64,6 +64,7 @@ final class AppStore {
         return false
     }
 
+    /// `agentId` is the Claude agent id (`Agent.agentID`); `nil` = main session.
     func loadTranscript(threadId: String, agentId: String?) async {
         let key = TranscriptKey(threadId: threadId, agentId: agentId)
         guard !loadedTranscripts.contains(key) else { return }
@@ -82,7 +83,7 @@ final class AppStore {
     @discardableResult
     func sendPrompt(_ text: String, to threadId: String) async -> Bool {
         do {
-            try await client.sendPrompt(threadId: threadId, text: text)
+            _ = try await client.sendPrompt(threadId: threadId, text: text)
             return true
         } catch {
             lastError = "Couldn't send prompt: \(error.localizedDescription)"
@@ -90,10 +91,16 @@ final class AppStore {
         }
     }
 
+    /// Decide a pending request. The decision echoes threadId + inputDigest of the record (ADR 0002 D15), so it
+    /// needs the request from the snapshot; a push action for a request we no longer hold is refused.
     @discardableResult
     func resolve(_ permissionId: String, _ decision: PermissionDecision) async -> Bool {
+        guard let request = state.permissions.first(where: { $0.id == permissionId }) else {
+            lastError = "Couldn't \(decision.rawValue) the request: it is no longer pending"
+            return false
+        }
         do {
-            try await client.resolvePermission(id: permissionId, decision: decision)
+            try await client.decide(request, decision: decision)
             return true
         } catch {
             lastError = "Couldn't \(decision.rawValue) the request: \(error.localizedDescription)"
@@ -101,9 +108,33 @@ final class AppStore {
         }
     }
 
+    /// Resume an exited or dormant thread (`POST /v1/threads/:id/open`).
+    @discardableResult
+    func resume(_ threadId: String) async -> Bool {
+        do {
+            try await client.openThread(threadId: threadId)
+            return true
+        } catch {
+            lastError = "Couldn't resume the thread: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    /// One-click human answer to the folder-trust dialog (Q12: never automatic).
+    @discardableResult
+    func trust(_ threadId: String) async -> Bool {
+        do {
+            try await client.trustThread(threadId: threadId)
+            return true
+        } catch {
+            lastError = "Couldn't trust the folder: \(error.localizedDescription)"
+            return false
+        }
+    }
+
     // MARK: Derived
 
-    func transcript(threadId: String, agentId: String?) -> [ChatMessage] {
+    func transcript(threadId: String, agentId: String?) -> [TranscriptMessage] {
         state.transcripts[TranscriptKey(threadId: threadId, agentId: agentId)] ?? []
     }
 
@@ -129,26 +160,27 @@ final class AppStore {
         state.threads(inProject: projectId).filter { $0.status == .working }.count
     }
 
-    /// Subagents for the agent strip (main is implicit): running ones, plus
-    /// those that ended within the last hour. Running first, then newest.
+    /// Subagents for the agent strip (main is implicit): starting/running ones, plus
+    /// those that ended within the last hour. Live first, then newest.
     func stripAgents(threadId: String, now: Date = .now) -> [Agent] {
         state.agents(forThread: threadId)
             .filter { a in
                 a.kind == .subagent
-                    && (a.status == .running || a.endedAt.map { now.timeIntervalSince($0) < 3600 } == true)
+                    && (a.isLive || a.endedDate.map { now.timeIntervalSince($0) < 3600 } == true)
             }
             .sorted { a, b in
-                if (a.status == .running) != (b.status == .running) { return a.status == .running }
+                if a.isLive != b.isLive { return a.isLive }
                 return a.startedAt > b.startedAt
             }
     }
 
     func runningAgents(threadId: String) -> [Agent] {
-        state.agents(forThread: threadId).filter { $0.status == .running }.sorted { $0.startedAt < $1.startedAt }
+        state.agents(forThread: threadId).filter(\.isLive).sorted { $0.startedAt < $1.startedAt }
     }
 
     func agentCounts(threadId: String) -> (finished: Int, failed: Int, interrupted: Int) {
         let all = state.agents(forThread: threadId)
-        return (all.count { $0.status == .done }, all.count { $0.status == .failed }, all.count { $0.status == .interrupted })
+        return (all.count { $0.status == .done }, all.count { $0.status == .failed },
+                all.count { $0.status == .interrupted || $0.status == .stopped })
     }
 }

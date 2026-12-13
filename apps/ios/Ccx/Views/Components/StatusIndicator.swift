@@ -1,41 +1,74 @@
 import SwiftUI
 
-/// Thread status glyph: working pulses, needs-input uses the accent.
+extension ThreadStatus {
+    var label: String {
+        switch self {
+        case .working: "Working"
+        case .needsInput: "Needs input"
+        case .idle: "Idle"
+        case .exited: "Exited"
+        case .dormant: "Resumes when opened"
+        case .done: "Done"
+        case .failed: "Failed"
+        }
+    }
+}
+
+extension AgentStatus {
+    var label: String {
+        switch self {
+        case .starting: "Starting"
+        case .running: "Running"
+        case .done: "Done"
+        case .failed: "Failed"
+        case .stopped: "Stopped"
+        case .interrupted: "Interrupted"
+        }
+    }
+}
+
+/// Status glyph from the shared status map (patterns §1.1): SF Symbol + colour + label. Working breathes,
+/// needs-input pulses (the only status that pulses); both go static under Reduce Motion or when stale.
 struct StatusIndicator: View {
     var status: ThreadStatus
-    var size: CGFloat = Theme.Size.statusIcon
+    var size: CGFloat = Metrics.statusIcon
+    var live = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Image(systemName: status.symbol)
-            .font(.system(size: status == .working ? size * Theme.Size.workingGlyphScale : size, weight: .semibold))
-            .foregroundStyle(status.tint)
-            .symbolEffect(.pulse, options: .repeating, isActive: status == .working)
+        let s = status.ccxStatus
+        let animate = live && !reduceMotion
+        Image(systemName: status == .dormant ? "circle.dashed" : s.symbolName)
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(s.dot)
+            .symbolEffect(.breathe, options: .repeating, isActive: animate && s == .working)
+            .symbolEffect(.pulse, options: .repeating, isActive: animate && s == .needsInput)
             .frame(width: size + 2, height: size + 2)
             .accessibilityLabel(status.label)
     }
 }
 
+/// Small status dot for agent capsules and rows.
 struct AgentStatusDot: View {
     var color: Color
-    var active: Bool
+    var label: String
 
     init(status: AgentStatus) {
-        color = status == .running ? Theme.Palette.accent : status.tint
-        active = status == .running
+        color = status.ccxStatus.dot
+        label = status.label
     }
 
-    /// The "main" chip mirrors the thread's own status, so needs-input reads as
-    /// the accent (not "done" green) and idle reads as neutral.
+    /// The "main" capsule mirrors the thread's own status.
     init(threadStatus: ThreadStatus) {
-        color = threadStatus == .working ? Theme.Palette.accent : threadStatus.tint
-        active = threadStatus == .working || threadStatus == .needsInput
+        color = threadStatus.ccxStatus.dot
+        label = threadStatus.label
     }
 
     var body: some View {
         Circle()
             .fill(color)
-            .frame(width: Theme.Size.statusDot, height: Theme.Size.statusDot)
-            .opacity(active ? 1 : 0.7)
+            .frame(width: Metrics.statusDot, height: Metrics.statusDot)
+            .accessibilityLabel(label)
     }
 }
 
@@ -44,14 +77,14 @@ struct ConnectionPill: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        HStack(spacing: Theme.Spacing.xs + 2) {
-            Circle().fill(color).frame(width: Theme.Size.connectionDot, height: Theme.Size.connectionDot)
+        HStack(spacing: CCXSpace.s4 + 2) {
+            Circle().fill(color).frame(width: Metrics.connectionDot, height: Metrics.connectionDot)
             Text(text)
-                .font(Theme.Typography.captionStrong)
-                .foregroundStyle(Theme.Palette.textSecondary)
+                .font(CCXFont.label)
+                .foregroundStyle(Color.ccxTextSecondary)
         }
-        .padding(.horizontal, Theme.Spacing.md)
-        .padding(.vertical, Theme.Spacing.xs + 2)
+        .padding(.horizontal, CCXSpace.s12)
+        .padding(.vertical, CCXSpace.s4 + 2)
         .accessibilityElement(children: .combine)
     }
 
@@ -65,9 +98,9 @@ struct ConnectionPill: View {
 
     private var color: Color {
         switch store.connection {
-        case .connecting: Theme.Palette.neutral
-        case .connected: Theme.Palette.success
-        case .offline: Theme.Palette.danger
+        case .connecting: CCXStatus.idle.dot
+        case .connected: CCXStatus.done.dot
+        case .offline: CCXStatus.failed.dot
         }
     }
 }
@@ -107,8 +140,8 @@ struct SectionLabel: View {
 
     var body: some View {
         Text(text.uppercased())
-            .font(Theme.Typography.sectionHeader)
+            .font(CCXFont.eyebrow)
             .tracking(0.6)
-            .foregroundStyle(Theme.Palette.textTertiary)
+            .foregroundStyle(Color.ccxTextTertiary)
     }
 }

@@ -1,8 +1,8 @@
+import type { Event, PermissionDecision, TranscriptMessage } from "@ccx/protocol";
 import { useSyncExternalStore } from "react";
-import type { ConnectionState, DaemonClient } from "@/daemon/client";
+import type { ConnectionState, DaemonClient, DaemonState } from "@/daemon/client";
 import { applyEvent, emptyState } from "@/daemon/reduce";
 import { buildProjectTree, flattenTree } from "@/lib/tree";
-import type { DaemonEvent, DaemonState, NormalizedMessage, PermissionDecision } from "@/protocol/types";
 
 export type PaneIndex = 0 | 1;
 export type BackgroundScope = "thread" | "all";
@@ -18,7 +18,7 @@ export interface UiState {
   panes: [string | null, string | null];
   split: boolean;
   focusedPane: PaneIndex;
-  /** Selected subagent per thread (null/absent = main). */
+  /** Selected subagent per thread, by `Agent.id` (null/absent = main). */
   selectedAgent: Record<string, string | null>;
   backgroundOpen: boolean;
   backgroundScope: BackgroundScope;
@@ -30,11 +30,11 @@ export interface AppState {
   daemon: DaemonState;
   loaded: boolean;
   connection: ConnectionState;
-  /** Loaded subagent transcripts, keyed by agent id. */
-  transcripts: Record<string, NormalizedMessage[]>;
-  /** Transcript fetches that failed, keyed by agent id (the panel offers a retry). */
+  /** Loaded subagent transcripts, keyed by Claude agent id (`Agent.agentId`). */
+  transcripts: Record<string, TranscriptMessage[]>;
+  /** Transcript fetches that failed, keyed by Claude agent id (the panel offers a retry). */
   transcriptErrors: Record<string, string>;
-  /** Last failed command (new thread, fork, permission decision), shown until dismissed. */
+  /** Last failed command (new thread, fork, resume, trust), shown until dismissed. */
   commandError: { message: string; at: number } | null;
   ui: UiState;
 }
@@ -113,7 +113,7 @@ export class AppStore {
       if (first) this.openDefaultTabs();
       else this.dropMissingTabs();
       // Transcripts that failed while offline: try again now that the daemon answers.
-      for (const agentId of Object.keys(this.state.transcriptErrors)) void this.loadTranscript(agentId);
+      for (const agentId of Object.keys(this.state.transcriptErrors)) void this.loadTranscriptById(agentId);
     } catch (err) {
       this.set((s) => ({
         ...s,
@@ -135,20 +135,23 @@ export class AppStore {
     for (const id of this.state.ui.openTabs) if (!alive.has(id)) this.closeTab(id);
   }
 
-  private onEvent(event: DaemonEvent): void {
+  private onEvent(event: Event): void {
     this.set((s) => {
       let transcripts = s.transcripts;
-      if (event.type === "agent.message") {
-        const { agentId, message } = event.payload;
+      if (event.type === "transcript.appended" && event.payload.agentId) {
+        const { agentId, messages } = event.payload;
         const existing = transcripts[agentId];
         // Only extend transcripts that were loaded; others are fetched on demand.
-        if (existing && !existing.some((m) => m.uuid === message.uuid)) {
-          transcripts = { ...transcripts, [agentId]: [...existing, message] };
+        if (existing) {
+          const seen = new Set(existing.map((m) => m.uuid));
+          const fresh = messages.filter((m) => !seen.has(m.uuid));
+          if (fresh.length) transcripts = { ...transcripts, [agentId]: [...existing, ...fresh] };
         }
       }
       return { ...s, daemon: applyEvent(s.daemon, event), transcripts };
     });
-    if (event.type === "thread.deleted") this.closeTab(event.threadId);
+    if (event.type === "thread.deleted") this.closeTab(event.payload.threadId);
+    if (event.type === "snapshot") this.dropMissingTabs();
   }
 
   // ── Derived ─────────────────────────────────────────────────────────────────
@@ -184,7 +187,11 @@ export class AppStore {
       if (idx === -1) return {};
       const openTabs = ui.openTabs.filter((id) => id !== threadId);
       const shown = new Set(ui.panes.filter(Boolean));
-      const fallback = openTabs.slice(Math.max(0, idx - 1)).concat(openTabs).find((id) => !shown.has(id)) ?? null;
+      const fallback =
+        openTabs
+          .slice(Math.max(0, idx - 1))
+          .concat(openTabs)
+          .find((id) => !shown.has(id)) ?? null;
       let panes: UiState["panes"] = [...ui.panes];
       let { split, focusedPane } = ui;
       panes = panes.map((p) => (p === threadId ? fallback : p)) as UiState["panes"];
@@ -220,20 +227,31 @@ export class AppStore {
 
   // ── Agents ──────────────────────────────────────────────────────────────────
 
-  selectAgent(threadId: string, agentId: string | null): void {
-    this.setUi((ui) => ({ selectedAgent: { ...ui.selectedAgent, [threadId]: agentId } }));
-    if (agentId) void this.loadTranscript(agentId);
+  /** Select a subagent (by `Agent.id`) or main (`null`) in a thread's agent strip. */
+  selectAgent(threadId: string, agentRowId: string | null): void {
+    this.setUi((ui) => ({ selectedAgent: { ...ui.selectedAgent, [threadId]: agentRowId } }));
+    const agent = this.state.daemon.agents.find((a) => a.id === agentRowId);
+    if (agent?.agentId && !this.state.transcripts[agent.agentId]) void this.loadTranscriptById(agent.agentId);
   }
 
-  async loadTranscript(agentId: string): Promise<void> {
+  /** (Re)load the transcript of a subagent by its Claude agent id. */
+  async loadTranscriptById(agentId: string): Promise<void> {
+    const agent = this.state.daemon.agents.find((a) => a.agentId === agentId);
+    if (!agent) return;
     this.set((s) => ({ ...s, transcriptErrors: omit(s.transcriptErrors, agentId) }));
     try {
-      const messages = await this.client.getAgentTranscript(agentId);
+      const page = await this.client.getTranscript(agent.threadId, { agentId });
       this.set((s) => {
         // Merge with anything streamed in while the request was in flight.
         const streamed = s.transcripts[agentId] ?? [];
-        const seen = new Set(messages.map((m) => m.uuid));
-        return { ...s, transcripts: { ...s.transcripts, [agentId]: [...messages, ...streamed.filter((m) => !seen.has(m.uuid))] } };
+        const seen = new Set(page.messages.map((m) => m.uuid));
+        return {
+          ...s,
+          transcripts: {
+            ...s.transcripts,
+            [agentId]: [...page.messages, ...streamed.filter((m) => !seen.has(m.uuid))],
+          },
+        };
       });
     } catch (err) {
       // Only surface the error if nothing is loaded yet; a stale-but-present transcript is still useful.
@@ -288,8 +306,36 @@ export class AppStore {
     });
   }
 
-  async resolvePermission(permissionId: string, decision: PermissionDecision): Promise<void> {
-    await this.command(`Couldn't send "${decision}"`, () => this.client.resolvePermission(permissionId, decision));
+  /** Resume: restart an exited claude in its window (`POST /v1/threads/:id/open`). */
+  async resumeThread(threadId: string): Promise<void> {
+    await this.command("Couldn't resume the thread", () => this.client.openThread(threadId));
+  }
+
+  /** The human answers the folder-trust dialog (Q12: never automatic). */
+  async trustThread(threadId: string): Promise<void> {
+    await this.command("Couldn't trust the folder", () => this.client.trustThread(threadId));
+  }
+
+  async setPinned(threadId: string, pinned: boolean): Promise<void> {
+    await this.command(`Couldn't ${pinned ? "pin" : "unpin"} the thread`, async () => {
+      await this.client.updateThread(threadId, { pinned });
+    });
+  }
+
+  /** Mark done (user-set only, Q8) or reopen. */
+  async setDone(threadId: string, done: boolean): Promise<void> {
+    await this.command(`Couldn't ${done ? "mark the thread done" : "reopen the thread"}`, async () => {
+      await this.client.updateThread(threadId, { done });
+    });
+  }
+
+  /** Decide a pending permission (bound to id + threadId + inputDigest). Not offered in the desktop UI (patterns §11). */
+  async decidePermission(permissionId: string, decision: PermissionDecision): Promise<void> {
+    const p = this.state.daemon.permissions.find((x) => x.id === permissionId);
+    if (!p) return;
+    await this.command(`Couldn't send "${decision}"`, async () => {
+      await this.client.decidePermission(p, decision);
+    });
   }
 
   dismissCommandError(): void {

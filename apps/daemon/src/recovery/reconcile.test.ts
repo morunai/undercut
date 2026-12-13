@@ -1,0 +1,275 @@
+/**
+ * D29 lazy recovery against a real SQLite store (:memory:) and a real tmux server on a private socket
+ * (`ccx-test-<pid>-rec`), with a fake TUI instead of claude. Never the default or `-L ccx` server.
+ */
+import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ThreadStatus } from "@ccx/protocol";
+import { systemClock } from "../clock";
+import { type BusEvent, InMemoryEventBus } from "../events";
+import { createStore, type SqliteStore } from "../store";
+import { makeAgent, makeProject, makeThread } from "../store/fixtures";
+import { tempDir } from "../testing";
+import type { LaunchContext } from "../threads/launch";
+import { type CliTmuxServer, createTmuxServer } from "../tmux/server";
+import { killTestServer, privateSocket, tmuxRaw, waitUntil, writeFakeTui } from "../tmux/testkit";
+import { createRecovery, type RecoveryDeps } from "./reconcile";
+
+setDefaultTimeout(30_000);
+
+const socket = privateSocket("rec");
+const tmux: CliTmuxServer = createTmuxServer({ socket, sessionName: "ccx" });
+let fake: { bin: string; dir: string };
+let ctx: LaunchContext;
+
+let store: SqliteStore;
+let bus: InMemoryEventBus;
+let events: BusEvent[];
+let dormantMarks: string[];
+
+function launches(threadId: string): string[] {
+  const file = join(fake.dir, `${threadId}.json`);
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => (JSON.parse(l) as { argv: string }).argv);
+}
+
+function threadsDep(): RecoveryDeps["threads"] {
+  return {
+    setStatus(id: string, status: ThreadStatus) {
+      const before = store.getThread(id);
+      const thread = store.updateThread(id, { status });
+      if (before && before.status !== status) {
+        bus.publish("thread.status", { threadId: id, status, previousStatus: before.status }, id);
+      }
+      return thread;
+    },
+    async openThread() {},
+    markDormant(id: string) {
+      dormantMarks.push(id);
+    },
+  };
+}
+
+function deps(over: Partial<RecoveryDeps> = {}): RecoveryDeps {
+  return {
+    store,
+    tmux,
+    threads: threadsDep(),
+    bus,
+    clock: systemClock,
+    launch: ctx,
+    staggerMs: 50,
+    ...over,
+  };
+}
+
+function seed() {
+  const wt = (name: string) => tempDir(`rec-${name}-`);
+  store.insertProject(makeProject({ id: "prj_a", repoPath: wt("repo") }));
+  const ids = {
+    idle: "thr_idle",
+    pinned: "thr_pinned",
+    pendingFork: "thr_pfork",
+    done: "thr_done",
+    unmanaged: "thr_unmanaged",
+  };
+  store.insertThread(makeThread({ id: ids.idle, worktreePath: wt("idle"), status: "working", activeSessionId: "s1" }));
+  store.insertThread(
+    makeThread({ id: ids.pinned, worktreePath: wt("pinned"), pinned: true, activeSessionId: "s2", status: "idle" }),
+  );
+  store.insertThread(
+    makeThread({
+      id: ids.pendingFork,
+      kind: "fork",
+      parentThreadId: ids.idle,
+      pendingSessionId: "x3",
+      worktreePath: wt("fork"),
+    }),
+  );
+  store.insertThread(makeThread({ id: ids.done, worktreePath: wt("done"), status: "done", activeSessionId: "s4" }));
+  store.insertThread(makeThread({ id: ids.unmanaged, worktreePath: wt("unm"), unmanaged: true }));
+  store.upsertAgent(makeAgent({ id: "toolu_1", threadId: ids.idle, sessionId: "s1", status: "running" }));
+  store.upsertAgent(makeAgent({ id: "toolu_2", threadId: ids.idle, sessionId: "s1", status: "starting" }));
+  return ids;
+}
+
+beforeEach(() => {
+  killTestServer(socket);
+  fake = writeFakeTui();
+  ctx = { claudeBin: fake.bin, daemonUrl: "http://127.0.0.1:1", home: tempDir("rec-home-") };
+  store = createStore({ path: ":memory:", clock: systemClock });
+  bus = new InMemoryEventBus({ clock: systemClock });
+  events = [];
+  dormantMarks = [];
+  bus.subscribe((e) => events.push(e));
+});
+
+afterAll(() => killTestServer(socket));
+
+describe("lazy recovery (D29)", () => {
+  test("tmux gone: placeholders for every managed thread, only the pinned one starts, agents interrupted", async () => {
+    const ids = seed();
+    const t0 = performance.now();
+    let expired = 0;
+    const report = await createRecovery(
+      deps({
+        expirePermissions: () => {
+          expired++;
+          return 2;
+        },
+      }),
+    ).reconcile();
+
+    expect(report.windowsRecreated.sort()).toEqual([ids.idle, ids.pinned, ids.pendingFork, ids.done].sort());
+    expect(report.resumed).toEqual([ids.pinned]);
+    expect(report.pendingForks).toEqual([ids.pendingFork]);
+    expect(report.agentsInterrupted).toBe(2);
+    expect(report.permissionsExpired).toBe(2);
+    expect(expired).toBe(1);
+    expect(report.orphanWindows).toEqual([]);
+    expect(store.getAgent("toolu_1")?.status).toBe("interrupted");
+    expect(store.getAgent("toolu_2")?.status).toBe("interrupted");
+    expect(events.filter((e) => e.type === "agent.ended")).toHaveLength(2);
+
+    // Statuses: dormant (done kept: user-set), pinned back to idle after its release.
+    expect(store.getThread(ids.idle)?.status).toBe("dormant");
+    expect(store.getThread(ids.pendingFork)?.status).toBe("dormant");
+    expect(store.getThread(ids.done)?.status).toBe("done");
+    expect(store.getThread(ids.pinned)?.status).toBe("idle");
+    expect(dormantMarks).toContain(ids.idle);
+
+    // Window and pane ids stored (D27).
+    const idle = store.getThread(ids.idle);
+    expect(idle?.tmuxPaneId).toMatch(/^%\d+$/);
+    expect(idle?.tmuxWindowId).toMatch(/^@\d+$/);
+    expect(await tmux.paneRef(ids.idle)).toEqual({
+      windowId: idle?.tmuxWindowId as string,
+      paneId: idle?.tmuxPaneId as string,
+    });
+
+    // Unmanaged sessions have no ccx window.
+    expect(await tmux.hasWindow(ids.unmanaged)).toBe(false);
+
+    // Exactly one claude: the pinned thread's, resuming its session.
+    await waitUntil(() => launches(ids.pinned).length === 1);
+    await Bun.sleep(300);
+    expect(launches(ids.pinned)).toEqual(["--resume s2"]);
+    for (const id of [ids.idle, ids.pendingFork, ids.done]) expect(launches(id)).toEqual([]);
+    expect(performance.now() - t0).toBeLessThan(10_000);
+
+    // Opening later releases exactly once; the pending fork re-runs with the same session id (D4.5).
+    await tmux.release(ids.idle);
+    await tmux.release(ids.idle);
+    await tmux.release(ids.pendingFork);
+    await waitUntil(() => launches(ids.idle).length === 1 && launches(ids.pendingFork).length === 1);
+    expect(launches(ids.idle)).toEqual(["--resume s1"]);
+    expect(launches(ids.pendingFork)).toEqual(["--resume s1 --fork-session --session-id x3"]);
+  });
+
+  test("daemon-only restart: live windows are kept, lazy ones stay dormant, dead panes become exited", async () => {
+    const ids = seed();
+    await createRecovery(deps()).reconcile();
+    await waitUntil(() => launches(ids.pinned).length === 1);
+    // claude of the idle thread exits with 3 after being opened.
+    await tmux.release(ids.idle);
+    await waitUntil(() => launches(ids.idle).length === 1);
+    const pane = store.getThread(ids.idle)?.tmuxPaneId as string;
+    await tmux.respawnPane(
+      pane,
+      { cwd: store.getThread(ids.idle)?.worktreePath as string, env: {}, cmd: ["/bin/sh", "-c", "exit 3"] },
+      { kill: true },
+    );
+    await waitUntil(async () => (await tmux.listWindows()).find((w) => w.name === ids.idle)?.paneDead);
+    store.upsertAgent(makeAgent({ id: "toolu_live", threadId: ids.pinned, sessionId: "s2", status: "running" }));
+    tmuxRaw(socket, "new-window", "-d", "-t", "=ccx:", "-n", "stray", "sleep", "60");
+
+    events.length = 0;
+    dormantMarks = [];
+    const interrupted: string[][] = [];
+    const again = await createRecovery(
+      deps({
+        interruptAgents: (threadIds) => {
+          interrupted.push([...threadIds]);
+          return 0;
+        },
+      }),
+    ).reconcile();
+    expect(again.windowsRecreated).toEqual([]);
+    expect(again.resumed).toEqual([]);
+    expect(again.orphanWindows).toEqual(["stray"]);
+    expect(await tmux.hasWindow("stray")).toBe(true); // never killed
+    expect(store.getThread(ids.idle)?.status).toBe("exited");
+    expect(store.getThread(ids.idle)?.exitCode).toBe(3);
+    expect(store.getThread(ids.pendingFork)?.status).toBe("dormant");
+    expect(dormantMarks).toContain(ids.pendingFork);
+    // The pinned thread's claude is alive: its agent is left alone; the others are handed to the agents module.
+    expect(interrupted).toHaveLength(1);
+    expect(interrupted[0]?.sort()).toEqual([ids.idle, ids.pendingFork, ids.done].sort());
+    expect(store.getAgent("toolu_live")?.status).toBe("running");
+    await Bun.sleep(200);
+    expect(launches(ids.pinned)).toHaveLength(1); // no double launch
+    expect(launches(ids.pendingFork)).toEqual([]);
+  });
+
+  test("D4.5: a confirmed fork whose file never appeared re-forks with the same id; D11 cross-check", async () => {
+    store.insertProject(makeProject({ id: "prj_a" }));
+    store.insertThread(makeThread({ id: "thr_parent", worktreePath: tempDir("p-"), activeSessionId: "sp" }));
+    store.insertThread(
+      makeThread({
+        id: "thr_child",
+        kind: "fork",
+        parentThreadId: "thr_parent",
+        activeSessionId: "x7",
+        worktreePath: tempDir("c-"),
+      }),
+    );
+    const seen: string[] = [];
+    const report = await createRecovery(
+      deps({
+        sessionExists: async (sid) => {
+          seen.push(sid);
+          return sid !== "x7";
+        },
+      }),
+    ).reconcile();
+    expect(report.pendingForks).toEqual(["thr_child"]);
+    expect(seen).toContain("x7");
+    await tmux.release("thr_child");
+    await tmux.release("thr_parent");
+    await waitUntil(() => launches("thr_child").length === 1 && launches("thr_parent").length === 1);
+    expect(launches("thr_child")).toEqual(["--resume sp --fork-session --session-id x7"]);
+    expect(launches("thr_parent")).toEqual(["--resume sp"]);
+
+    // D11: a live pane whose pid is not a claude process counts as "claude not running".
+    const interrupted: string[] = [];
+    await createRecovery(
+      deps({
+        liveClaude: async () => [],
+        interruptAgents: (threadIds) => {
+          interrupted.push(...threadIds);
+          return 0;
+        },
+      }),
+    ).reconcile();
+    expect(interrupted.sort()).toEqual(["thr_child", "thr_parent"]);
+  });
+
+  test("legacy path without a launch context still recreates dormant windows through ThreadService", async () => {
+    store.insertProject(makeProject({ id: "prj_a" }));
+    store.insertThread(makeThread({ id: "thr_legacy", worktreePath: tempDir("l-") }));
+    const recreated: string[] = [];
+    const threads = {
+      ...threadsDep(),
+      async recreateDormant(t: { id: string }) {
+        recreated.push(t.id);
+      },
+    };
+    const report = await createRecovery(deps({ launch: undefined, threads })).reconcile();
+    expect(recreated).toEqual(["thr_legacy"]);
+    expect(report.windowsRecreated).toEqual(["thr_legacy"]);
+  });
+});

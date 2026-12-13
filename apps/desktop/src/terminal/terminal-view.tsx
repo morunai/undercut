@@ -1,29 +1,51 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { useEffect, useRef } from "react";
-import { readTerminalTheme } from "@/theme/xterm";
+import { Loader2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { cn } from "@/lib/utils";
+import { terminalFont, terminalTheme } from "@/styles/terminal-theme";
 import { useTransport } from "./context";
 import { isAppShortcut } from "./shortcuts";
+import type { TerminalSession, TerminalStatus } from "./transport";
+
+/** "Attaching…" shows only if attaching takes longer than this (patterns §3). */
+const ATTACH_HINT_DELAY_MS = 300;
 
 /**
- * xterm.js attached to one thread's tmux window through the `TerminalTransport` (SPEC §5).
- * Re-attaches when `threadId` changes; unmounting only detaches — the tmux window and its
- * `claude` process keep running (SPEC §4.6).
+ * xterm.js attached to the thread's tmux window through the `TerminalTransport` (SPEC §5, ADR 0001 D32).
+ * One xterm and one PTY session per pane: switching threads sends `select` (tmux select-window) instead of
+ * remounting (patterns §3). Unmounting only detaches — the tmux window and `claude` keep running (SPEC §4.6).
  */
-export function TerminalView({ threadId, focused }: { threadId: string; focused: boolean }) {
+export function TerminalView({
+  threadId,
+  focused,
+  stale,
+  footer,
+}: {
+  threadId: string;
+  focused: boolean;
+  /** Daemon down: the last frame dims (patterns §14). */
+  stale?: boolean;
+  /** Bar under the terminal (e.g. "Claude exited"). */
+  footer?: React.ReactNode;
+}) {
   const transport = useTransport();
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
+  const session = useRef<TerminalSession | null>(null);
+  const attachedTo = useRef(threadId);
+  const [status, setStatus] = useState<TerminalStatus>({ state: "attaching" });
+  const [showAttaching, setShowAttaching] = useState(false);
 
+  // Attach once per pane; the initial thread is read from the ref, later switches go through `select`.
   useEffect(() => {
     const el = host.current;
     if (!el) return;
-    const { theme, fontFamily, fontSize, lineHeight } = readTerminalTheme();
     const t = new Terminal({
-      theme,
-      fontFamily,
-      fontSize,
-      lineHeight,
+      theme: terminalTheme,
+      fontFamily: terminalFont.fontFamily,
+      fontSize: terminalFont.fontSize,
+      lineHeight: terminalFont.lineHeight,
       cursorBlink: true,
       allowProposedApi: false,
       scrollback: 5000,
@@ -36,10 +58,12 @@ export function TerminalView({ threadId, focused }: { threadId: string; focused:
     t.attachCustomKeyEventHandler((e) => !isAppShortcut(e));
     safeFit(fit);
 
-    const session = transport.attach(threadId, { cols: t.cols, rows: t.rows });
-    const offData = session.onData((bytes) => t.write(bytes));
-    const input = t.onData((d) => session.write(d));
-    const resize = t.onResize((size) => session.resize(size));
+    const s = transport.attach(attachedTo.current, { cols: t.cols, rows: t.rows });
+    session.current = s;
+    const offData = s.onData((bytes) => t.write(bytes));
+    const offStatus = s.onStatus(setStatus);
+    const input = t.onData((d) => s.write(d));
+    const resize = t.onResize((size) => s.resize(size));
     const ro = new ResizeObserver(() => safeFit(fit));
     ro.observe(el);
     term.current = t;
@@ -48,20 +72,63 @@ export function TerminalView({ threadId, focused }: { threadId: string; focused:
       ro.disconnect();
       resize.dispose();
       input.dispose();
+      offStatus();
       offData();
-      session.dispose();
+      s.dispose();
       t.dispose();
       term.current = null;
+      session.current = null;
     };
-  }, [threadId, transport]);
+  }, [transport]);
+
+  useEffect(() => {
+    if (attachedTo.current === threadId) return;
+    attachedTo.current = threadId;
+    session.current?.select(threadId);
+  }, [threadId]);
+
+  useEffect(() => {
+    if (status.state !== "attaching") {
+      setShowAttaching(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowAttaching(true), ATTACH_HINT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [status]);
 
   useEffect(() => {
     if (focused) term.current?.focus();
   }, [focused, threadId]);
 
   return (
-    <div className="min-h-0 min-w-0 flex-1 bg-(--term-background) py-1.5 pl-2.5">
-      <div ref={host} className="h-full w-full" data-testid="terminal" data-thread-id={threadId} />
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-surface-terminal">
+      <div className={cn("min-h-0 flex-1 py-1.5 pl-2", stale && "opacity-(--ccx-opacity-stale)")}>
+        <div ref={host} className="h-full w-full" data-testid="terminal" data-thread-id={threadId} />
+      </div>
+      {showAttaching && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-sm text-text-secondary">
+          <Loader2 className="size-4 animate-spin" />
+          Attaching to <code className="font-mono">ccx:{threadId}</code>…
+        </div>
+      )}
+      {status.state === "detached" && (
+        <TerminalBar>
+          <span className="text-text-primary">Terminal detached. Your session keeps running in tmux.</span>
+          <code className="ml-auto truncate font-mono text-text-tertiary select-text">
+            tmux -L ccx attach -t ccx:{threadId}
+          </code>
+        </TerminalBar>
+      )}
+      {footer}
+    </div>
+  );
+}
+
+/** Bottom bar inside the terminal well (patterns §3 states). */
+export function TerminalBar({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex h-9 shrink-0 items-center gap-3 border-t border-border-subtle bg-surface-panel px-3 text-sm">
+      {children}
     </div>
   );
 }

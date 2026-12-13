@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { CcxError } from "../errors";
 import type { TmuxAdapter } from "../interfaces";
 import { fakeClaudeBin, tempDir, testTmuxSocket } from "../testing";
-import { createTmux } from "./adapter";
+import { createTmux } from "./server";
 
 const socket = `${testTmuxSocket()}-tmux`;
 let tmux: TmuxAdapter;

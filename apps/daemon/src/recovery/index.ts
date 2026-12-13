@@ -1,11 +1,13 @@
 /**
- * Recovery (SPEC §4.6) — reconcile SQLite with live tmux windows on daemon start (./reconcile.ts).
+ * Recovery (SPEC §4.6, ADR 0001 D29) — reconcile SQLite with live tmux on daemon start (./reconcile.ts).
  *
- * - tmux.ensureSession(); every thread without a window gets a dormant placeholder window (no
- *   claude); pinned threads resume immediately, others on first open (ThreadService.openThread).
- * - Running agents of recreated threads become `interrupted` (agent.ended published).
- * - Windows without a thread are reported as orphans, never killed.
- * TODO(M0): the lazy-resume trigger mechanism of docs/adr/0001-poc.md §3.9.
+ * Lazy path (deps.tmux is a TmuxServer and deps.launch is set): ensure `-L ccx` server/session, configure
+ * options + hooks, one `ccx-lazy` placeholder per managed thread without a window (status `dormant`; pending
+ * forks re-run with the same `--session-id`, D4.5), lazy → dormant / dead pane → exited for existing windows,
+ * open agents of threads without a running claude → interrupted (deps.interruptAgents, D21), stale pending
+ * permissions expired (deps.expirePermissions), pinned threads released one by one (StaggeredReleaser).
+ * Legacy path (no launch context): inert dormant windows via ThreadService.recreateDormant.
+ * Windows without a thread are reported as orphans, never killed. Never starts N claude processes at once.
  */
 export type { Recovery, RecoveryReport } from "../interfaces";
-export { createRecovery, type RecoveryDeps } from "./reconcile";
+export { createRecovery, type LiveClaude, type RecoveryDeps } from "./reconcile";

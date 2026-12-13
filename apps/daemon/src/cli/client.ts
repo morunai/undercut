@@ -13,6 +13,7 @@ import {
   type HealthResponse,
   type OkResponse,
   type PromptRequest,
+  type PromptResponse,
   ROUTES,
   routePath,
   type StateSnapshot,
@@ -108,8 +109,13 @@ export class DaemonClient {
     return this.request("POST", routePath("openThread", { id }));
   }
 
-  prompt(id: string, req: PromptRequest): Promise<OkResponse> {
+  prompt(id: string, req: PromptRequest): Promise<PromptResponse> {
     return this.request("POST", routePath("prompt", { id }), req);
+  }
+
+  /** Q12: the human answers the folder-trust dialog on screen. */
+  trust(id: string): Promise<OkResponse> {
+    return this.request("POST", routePath("trustThread", { id }));
   }
 
   deleteThread(id: string, force: boolean): Promise<DeleteThreadResponse> {

@@ -1,11 +1,14 @@
-import type { DaemonEvent, DaemonState } from "@/protocol/types";
+import type { Event } from "@ccx/protocol";
+import type { DaemonState } from "./client";
 
 export const emptyState = (): DaemonState => ({
   projects: [],
   threads: [],
+  sessions: [],
   agents: [],
   statuslines: [],
   permissions: [],
+  seq: 0,
 });
 
 function upsertBy<T>(list: T[], item: T, key: (x: T) => string): T[] {
@@ -17,43 +20,59 @@ function upsertBy<T>(list: T[], item: T, key: (x: T) => string): T[] {
   return next;
 }
 
+const byId = (x: { id: string }) => x.id;
+
 /**
  * Pure reducer: applies one daemon event to a state snapshot.
  * Shared by the UI store and the mock daemon so both always agree.
+ * The snapshot holds pending permissions only, so a settled request leaves the list.
  */
-export function applyEvent(state: DaemonState, event: DaemonEvent): DaemonState {
+export function applyEvent(state: DaemonState, event: Event): DaemonState {
+  const s = { ...state, seq: Math.max(state.seq, event.seq) };
   switch (event.type) {
-    case "project.upserted":
-      return { ...state, projects: upsertBy(state.projects, event.payload.project, (p) => p.id) };
-    case "thread.upserted":
-      return { ...state, threads: upsertBy(state.threads, event.payload.thread, (t) => t.id) };
-    case "thread.deleted":
+    case "snapshot":
+      return event.payload.state;
+    case "project.created":
+    case "project.updated":
+      return { ...s, projects: upsertBy(s.projects, event.payload.project, byId) };
+    case "thread.created":
+    case "thread.updated":
+      return { ...s, threads: upsertBy(s.threads, event.payload.thread, byId) };
+    case "thread.status": {
+      const { threadId, status } = event.payload;
+      return { ...s, threads: s.threads.map((t) => (t.id === threadId ? { ...t, status, updatedAt: event.ts } : t)) };
+    }
+    case "thread.deleted": {
+      const id = event.payload.threadId;
       return {
-        ...state,
-        threads: state.threads.filter((t) => t.id !== event.threadId),
-        agents: state.agents.filter((a) => a.threadId !== event.threadId),
-        statuslines: state.statuslines.filter((s) => s.threadId !== event.threadId),
-        permissions: state.permissions.filter((p) => p.threadId !== event.threadId),
+        ...s,
+        threads: s.threads.filter((t) => t.id !== id),
+        sessions: s.sessions.filter((x) => x.threadId !== id),
+        agents: s.agents.filter((a) => a.threadId !== id),
+        statuslines: s.statuslines.filter((x) => x.threadId !== id),
+        permissions: s.permissions.filter((p) => p.threadId !== id),
       };
-    case "agent.upserted":
-      return { ...state, agents: upsertBy(state.agents, event.payload.agent, (a) => a.id) };
-    case "agent.message":
-      // Transcripts are not part of the snapshot; consumers that care listen for this event.
-      return state;
+    }
+    case "session.started":
+    case "session.updated":
+      return { ...s, sessions: upsertBy(s.sessions, event.payload.session, byId) };
+    case "agent.started":
+    case "agent.updated":
+    case "agent.ended":
+      return { ...s, agents: upsertBy(s.agents, event.payload.agent, byId) };
     case "statusline":
-      return {
-        ...state,
-        statuslines: upsertBy(state.statuslines, event.payload.statusline, (s) => s.threadId),
-      };
+      return { ...s, statuslines: upsertBy(s.statuslines, event.payload.statusline, (x) => x.threadId) };
+    case "transcript.appended":
+      // Transcripts are not part of the snapshot; the store keeps loaded ones separately.
+      return s;
     case "permission.requested":
-      return {
-        ...state,
-        permissions: upsertBy(state.permissions, event.payload.permission, (p) => p.id),
-      };
+    case "permission.updated": {
+      const p = event.payload.permission;
+      return p.status === "pending"
+        ? { ...s, permissions: upsertBy(s.permissions, p, byId) }
+        : { ...s, permissions: s.permissions.filter((x) => x.id !== p.id) };
+    }
     case "permission.resolved":
-      return {
-        ...state,
-        permissions: state.permissions.filter((p) => p.id !== event.payload.permissionId),
-      };
+      return { ...s, permissions: s.permissions.filter((x) => x.id !== event.payload.permission.id) };
   }
 }

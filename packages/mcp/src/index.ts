@@ -7,8 +7,8 @@
  * Diagnostics go to stderr and must never include the bearer token.
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { loadConfig } from "./config.ts";
-import { createServer } from "./server.ts";
+import { loadConfig } from "./config";
+import { createServer } from "./server";
 
 async function main(): Promise<void> {
   const config = loadConfig();

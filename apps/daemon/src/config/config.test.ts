@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { statSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_PORT } from "@ccx/protocol";
 import { tempDir } from "../testing";
@@ -71,6 +71,14 @@ describe("config", () => {
     await expect(loadConfig({ env: { ...env, CCX_WORKTREE_ROOT: "wt" }, bind: noTailscale })).rejects.toThrow(
       /absolute/,
     );
+  });
+
+  test("C8: an existing CCX_HOME with a loose mode is tightened to 0700", async () => {
+    const home = join(tempDir(), "loose");
+    mkdirSync(home, { mode: 0o755 });
+    chmodSync(home, 0o755);
+    await loadConfig({ env: { CCX_HOME: home }, bind: noTailscale });
+    expect(statSync(home).mode & 0o777).toBe(0o700);
   });
 
   test("CCX_TAILSCALE=off disables detection", async () => {

@@ -5,8 +5,9 @@
  * - CCX_CLAUDE_BIN is a fake script (never the real `claude`);
  * - Tailscale detection is off (tests bind localhost only).
  */
+import { afterAll } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -33,7 +34,23 @@ Object.assign(process.env, {
 delete process.env.TMUX;
 delete process.env.TMUX_PANE;
 
-process.on("exit", () => {
-  spawnSync("tmux", ["-L", socket, "kill-server"], { stdio: "ignore" });
+/**
+ * Every tmux server this run started: the shared `ccx-test-<pid>` socket and the private `ccx-test-<pid>-<suffix>`
+ * ones (tmux/testkit.ts). Never anything else: other processes' test servers are not ours to kill.
+ */
+function cleanup(): void {
+  const dir = join(process.env.TMUX_TMPDIR || "/tmp", `tmux-${process.getuid?.() ?? ""}`);
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir).filter((n) => n === socket || n.startsWith(`${socket}-`));
+  } catch {
+    names = [socket];
+  }
+  for (const name of names) spawnSync("tmux", ["-L", name, "kill-server"], { stdio: "ignore" });
   rmSync(root, { recursive: true, force: true });
-});
+}
+
+// bun test (1.4.x) does not emit process "exit" at the end of a run; a preload afterAll runs once after every
+// test file. The exit handler stays as a fallback for other runners.
+afterAll(cleanup);
+process.on("exit", cleanup);

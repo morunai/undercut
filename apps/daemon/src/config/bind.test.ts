@@ -39,7 +39,7 @@ describe("bind addresses", () => {
   test("tailscaleFromInterfaces ignores internal, IPv6 and non-CGNAT addresses", () => {
     const ifaces: Ifaces = {
       lo0: [iface("127.0.0.1", true)],
-      en0: [iface("192.168.1.5"), iface("fe80::1", false, "IPv6")],
+      en0: [iface("192.168.1.5"), iface("100.70.0.1"), iface("fe80::1", false, "IPv6")],
       utun4: [iface("100.90.1.2"), iface("fd7a:115c:a1e0::1", false, "IPv6")],
     } as Ifaces;
     expect(tailscaleFromInterfaces(ifaces)).toEqual(["100.90.1.2"]);
@@ -55,20 +55,29 @@ describe("bind addresses", () => {
     );
   });
 
-  test("resolveBindAddresses prefers interfaces, falls back to the CLI, validates CLI output", async () => {
-    const fromIface = await resolveBindAddresses({
-      tailscale: true,
-      interfaces: () => ({ utun1: [iface("100.64.1.1")] }) as Ifaces,
-      cli: async () => "100.64.9.9",
-    });
-    expect(fromIface).toEqual(["127.0.0.1", "100.64.1.1"]);
-    const fromCli = await resolveBindAddresses({
-      tailscale: true,
-      interfaces: () => ({}),
-      cli: async () => "100.64.9.9",
-    });
-    expect(fromCli).toEqual(["127.0.0.1", "100.64.9.9"]);
-    const bogus = await resolveBindAddresses({ tailscale: true, interfaces: () => ({}), cli: async () => "0.0.0.0" });
-    expect(bogus).toEqual(["127.0.0.1"]);
+  test("C2: the address must be on a utun/tailscale interface and agree with the CLI", async () => {
+    const utun = () => ({ utun1: [iface("100.64.1.1")], utun2: [iface("100.64.2.2")] }) as Ifaces;
+    // CLI agrees with an interface address → that one.
+    expect(await resolveBindAddresses({ tailscale: true, interfaces: utun, cli: async () => "100.64.2.2" })).toEqual([
+      "127.0.0.1",
+      "100.64.2.2",
+    ]);
+    // No CLI → first interface address.
+    expect(await resolveBindAddresses({ tailscale: true, interfaces: utun, cli: async () => undefined })).toEqual([
+      "127.0.0.1",
+      "100.64.1.1",
+    ]);
+    // CLI names an address that is on no Tailscale interface → nothing remote.
+    expect(await resolveBindAddresses({ tailscale: true, interfaces: utun, cli: async () => "100.64.9.9" })).toEqual([
+      "127.0.0.1",
+    ]);
+    expect(
+      await resolveBindAddresses({ tailscale: true, interfaces: () => ({}), cli: async () => "100.64.9.9" }),
+    ).toEqual(["127.0.0.1"]);
+    // CGNAT on a LAN / hotspot interface is not Tailscale.
+    const cgnat = () => ({ en0: [iface("100.72.3.4")], bridge0: [iface("100.80.0.1")] }) as Ifaces;
+    expect(await resolveBindAddresses({ tailscale: true, interfaces: cgnat, cli: async () => "100.72.3.4" })).toEqual([
+      "127.0.0.1",
+    ]);
   });
 });

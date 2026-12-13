@@ -1,9 +1,12 @@
 #!/bin/sh
 # Stand-in for the real `claude` binary in tests (CCX_CLAUDE_BIN). Never talks to Anthropic.
-# Prints its argv and ccx env, then behaves like an idle TUI: echoes stdin lines until EOF.
+# Prints its argv and ccx env, then behaves like an idle TUI: an empty `❯ ` input line (what the D25 screen
+# gate looks for), echoing each stdin line until EOF.
 echo "fake-claude args: $*"
-echo "fake-claude thread: ${CCX_THREAD_ID:-} daemon: ${CCX_DAEMON_URL:-}"
+echo "fake-claude thread: ${CCX_THREAD_ID:-} daemon: ${CCX_DAEMON_URL:-} hooks: ${CCX_LAUNCH_HOOKS:-}"
 echo "fake-claude cwd: $(pwd)"
+printf '❯ '
 while IFS= read -r line; do
   echo "fake-claude got: $line"
+  printf '❯ '
 done

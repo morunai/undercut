@@ -23,9 +23,15 @@ targets:
     platform: iOS
     sources:
       - path: Ccx
+      # Generated protocol types (packages/protocol, `bun run gen`). Compiled in, never copied or edited.
+      - path: ../../packages/protocol/swift/Protocol.swift
+        group: Ccx/Protocol
     settings:
       base:
         PRODUCT_NAME: Ccx
+        # AccentColor comes from Ccx/Design/DesignTokens.xcassets (generated from color.accent.default).
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
         PRODUCT_BUNDLE_IDENTIFIER: dev.ccx.ios
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"

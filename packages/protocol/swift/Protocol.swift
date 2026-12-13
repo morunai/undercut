@@ -10,6 +10,7 @@
 //   let statusline = try? JSONDecoder().decode(Statusline.self, from: jsonData)
 //   let permissionRequest = try? JSONDecoder().decode(PermissionRequest.self, from: jsonData)
 //   let stateSnapshot = try? JSONDecoder().decode(StateSnapshot.self, from: jsonData)
+//   let transcriptMessage = try? JSONDecoder().decode(TranscriptMessage.self, from: jsonData)
 //   let event = try? JSONDecoder().decode(Event.self, from: jsonData)
 //   let errorCode = try? JSONDecoder().decode(ErrorCode.self, from: jsonData)
 //   let errorBody = try? JSONDecoder().decode(ErrorBody.self, from: jsonData)
@@ -33,6 +34,16 @@
 //   let hookEventName = try? JSONDecoder().decode(HookEventName.self, from: jsonData)
 //   let hookIngestRequest = try? JSONDecoder().decode(HookIngestRequest.self, from: jsonData)
 //   let hookIngestResponse = try? JSONDecoder().decode(HookIngestResponse.self, from: jsonData)
+//   let promptDelivery = try? JSONDecoder().decode(PromptDelivery.self, from: jsonData)
+//   let promptResponse = try? JSONDecoder().decode(PromptResponse.self, from: jsonData)
+//   let permissionHookDecision = try? JSONDecoder().decode(PermissionHookDecision.self, from: jsonData)
+//   let permissionHookSpecificOutput = try? JSONDecoder().decode(PermissionHookSpecificOutput.self, from: jsonData)
+//   let permissionHookOutput = try? JSONDecoder().decode(PermissionHookOutput.self, from: jsonData)
+//   let transcriptPage = try? JSONDecoder().decode(TranscriptPage.self, from: jsonData)
+//   let ptyClientMessageType = try? JSONDecoder().decode(PtyClientMessageType.self, from: jsonData)
+//   let ptyClientMessage = try? JSONDecoder().decode(PtyClientMessage.self, from: jsonData)
+//   let ptyServerMessageType = try? JSONDecoder().decode(PtyServerMessageType.self, from: jsonData)
+//   let ptyServerMessage = try? JSONDecoder().decode(PtyServerMessage.self, from: jsonData)
 
 import Foundation
 
@@ -52,15 +63,24 @@ import Foundation
 ///
 /// A Claude session started in a thread (startup, resume, /clear, compaction, fork).
 ///
+/// Session fields changed: transcript located, lineage detected (D5/D6), or SessionEnd.
+///
 /// A subagent or background shell started.
 ///
-/// A subagent or background shell finished, failed, or was interrupted.
+/// Agent fields changed without ending it (starting → running, ids attached, turn ended,
+/// reopened).
+///
+/// A subagent or background shell reached done, failed, stopped or interrupted.
 ///
 /// New statusline sample for a thread.
 ///
+/// New normalized messages tailed from a session or subagent transcript, in file order.
+///
 /// Claude Code is waiting on a permission decision.
 ///
-/// A permission request was allowed, denied, or expired.
+/// A pending permission request changed (e.g. toolUseId filled by correlation).
+///
+/// A permission request left `pending` (allowed, denied, expired or cancelled).
 ///
 /// Full state; always the first message on a fresh WS /v1/events connection.
 // MARK: - Event
@@ -101,6 +121,10 @@ public struct EventPayload: Codable {
     public let session: Session?
     public let agent: Agent?
     public let statusline: Statusline?
+    /// Set for subagent transcripts.
+    public let agentID: String?
+    public let messages: [TranscriptMessage]?
+    public let sessionID: String?
     public let permission: PermissionRequest?
     public let state: StateSnapshot?
 
@@ -113,11 +137,14 @@ public struct EventPayload: Codable {
         case session = "session"
         case agent = "agent"
         case statusline = "statusline"
+        case agentID = "agentId"
+        case messages = "messages"
+        case sessionID = "sessionId"
         case permission = "permission"
         case state = "state"
     }
 
-    public init(project: Project?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, session: Session?, agent: Agent?, statusline: Statusline?, permission: PermissionRequest?, state: StateSnapshot?) {
+    public init(project: Project?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, state: StateSnapshot?) {
         self.project = project
         self.thread = thread
         self.threadID = threadID
@@ -126,47 +153,90 @@ public struct EventPayload: Codable {
         self.session = session
         self.agent = agent
         self.statusline = statusline
+        self.agentID = agentID
+        self.messages = messages
+        self.sessionID = sessionID
         self.permission = permission
         self.state = state
     }
 }
 
-/// A subagent or background shell (SPEC §3). Timestamps are Unix epoch milliseconds.
+/// A subagent or background shell (SPEC §3, ADR 0001 D19-D21). Timestamps are Unix epoch
+/// milliseconds.
 // MARK: - Agent
 public struct Agent: Codable {
+    /// Claude Code agent id (subagent file id, `tool_response.agentId`, SubagentStart
+    /// `agent_id`). Subagents only; absent until PostToolUse/SubagentStart reports it.
+    public let agentID: String?
+    /// Subagent type (`subagent_type` / SubagentStart `agent_type`).
+    public let agentType: String?
+    /// Background shell id (`tool_response.backgroundTaskId`, `b` + 8 chars). Shells only.
+    public let backgroundTaskID: String?
     public let endedAt: Int?
-    /// tool_use_id that started it.
+    /// Shell exit code from the notification or the `.output` trailer `[exited with code N]`.
+    public let exitCode: Int?
+    /// tool_use_id of the Agent/Task or background Bash call; `agent:<agentId>` for agents that
+    /// have none (workflow and named/revived agents, Q16).
     public let id: String
     public let kind: AgentKind
+    /// tool_input.description, else the shell command.
     public let label: String
+    /// Live output file (`tool_response.outputFile` / `backgroundOutputPath`).
+    public let outputPath: String?
+    /// agentId of the subagent that started this one (PreToolUse `agent_id`, or the workflow
+    /// directory nesting); absent for agents started by the main session.
+    public let parentAgentID: String?
+    /// Session whose transcript holds the tool call.
     public let sessionID: String
     public let startedAt: Int
     public let status: AgentStatus
+    /// `<summary>` of the terminal `<task-notification>` (D22).
+    public let summary: String?
     public let threadID: String
+    /// Subagent transcript `<session dir>/subagents/agent-<agentId>.jsonl` (subagents only, D19).
     public let transcriptPath: String?
+    /// Last SubagentStop: the agent's turn ended. Not a close signal (Q3); cleared by a later
+    /// SubagentStart.
+    public let turnEndedAt: Int?
 
     public enum CodingKeys: String, CodingKey {
+        case agentID = "agentId"
+        case agentType = "agentType"
+        case backgroundTaskID = "backgroundTaskId"
         case endedAt = "endedAt"
+        case exitCode = "exitCode"
         case id = "id"
         case kind = "kind"
         case label = "label"
+        case outputPath = "outputPath"
+        case parentAgentID = "parentAgentId"
         case sessionID = "sessionId"
         case startedAt = "startedAt"
         case status = "status"
+        case summary = "summary"
         case threadID = "threadId"
         case transcriptPath = "transcriptPath"
+        case turnEndedAt = "turnEndedAt"
     }
 
-    public init(endedAt: Int?, id: String, kind: AgentKind, label: String, sessionID: String, startedAt: Int, status: AgentStatus, threadID: String, transcriptPath: String?) {
+    public init(agentID: String?, agentType: String?, backgroundTaskID: String?, endedAt: Int?, exitCode: Int?, id: String, kind: AgentKind, label: String, outputPath: String?, parentAgentID: String?, sessionID: String, startedAt: Int, status: AgentStatus, summary: String?, threadID: String, transcriptPath: String?, turnEndedAt: Int?) {
+        self.agentID = agentID
+        self.agentType = agentType
+        self.backgroundTaskID = backgroundTaskID
         self.endedAt = endedAt
+        self.exitCode = exitCode
         self.id = id
         self.kind = kind
         self.label = label
+        self.outputPath = outputPath
+        self.parentAgentID = parentAgentID
         self.sessionID = sessionID
         self.startedAt = startedAt
         self.status = status
+        self.summary = summary
         self.threadID = threadID
         self.transcriptPath = transcriptPath
+        self.turnEndedAt = turnEndedAt
     }
 }
 
@@ -175,66 +245,289 @@ public enum AgentKind: String, Codable {
     case subagent = "subagent"
 }
 
-/// `interrupted` = still running when its process died (marked during recovery).
+/// ADR 0001 D19-D21: `starting` (PreToolUse) → `running` (PostToolUse async_launched /
+/// SubagentStart) → `done` | `failed` | `stopped` (terminal `<task-notification>`
+/// completed/failed/stopped, or PostToolUse status completed for foreground agents) |
+/// `interrupted` (`killed`, or still open when its session ended, the process died, or the
+/// daemon recovered). An agent can be resumed: a later SubagentStart reopens it.
 public enum AgentStatus: String, Codable {
     case done = "done"
     case failed = "failed"
     case interrupted = "interrupted"
     case running = "running"
+    case starting = "starting"
+    case stopped = "stopped"
 }
 
-/// A tool permission prompt forwarded to the apps (SPEC §4.2). Timestamps are Unix epoch
-/// milliseconds.
+/// Normalized transcript message (SPEC §4.3, subagents report §5.1), discriminated by
+/// `kind`. Produced by the daemon's tailer from ~/.claude/projects/**.jsonl; GUI views are
+/// projections of these. Unknown jsonl line types are dropped.
+///
+/// Human prompt (`type:user`, not meta, not a tool_result, notification or command).
+///
+/// Assistant `text` block (one jsonl line per block).
+///
+/// Assistant `thinking` block; text may be empty or redacted.
+///
+/// Assistant `tool_use` block.
+///
+/// User `tool_result` block plus ids from the structured `toolUseResult`.
+///
+/// `system/compact_boundary`: history before it was compacted. The following summary line is
+/// folded into `summary`.
+///
+/// Other `system` lines worth showing (`informational`, `away_summary`, `agents_killed`,
+/// model fallbacks, API errors, `turn_duration`).
+///
+/// Slash or `!` shell command run in the TUI and its output (`system/local_command`,
+/// `<command-name>`, `<local-command-stdout>`).
+///
+/// `<task-notification>` for a background agent or shell (ADR 0001 D22).
+///
+/// Message from a peer agent (`origin.kind:peer`, `<agent-message from=…>`,
+/// SubagentHandback).
+// MARK: - TranscriptMessage
+public struct TranscriptMessage: Codable {
+    /// Set when the line comes from a subagent transcript.
+    public let agentID: String?
+    /// Number of image blocks (images are never sent).
+    public let imageCount: Int?
+    public let kind: TranscriptMessageKind
+    /// Previous message in the chain (absent at the root or across a compact boundary, see
+    /// logicalParentUuid).
+    public let parentUUID: String?
+    public let sessionID: String
+    public let text: String?
+    /// Text was cut to the daemon's per-message limit.
+    public let truncated: Bool?
+    /// Line `timestamp`, Unix epoch milliseconds.
+    public let ts: Int
+    /// jsonl line uuid.
+    public let uuid: String
+    /// API `message.id`; blocks of one API message share it.
+    public let messageID: String?
+    public let model: String?
+    /// `turn_duration` only.
+    public let durationMS: Int?
+    /// Tool input (large string values may be truncated by the daemon).
+    public let input: [String: JSONAny]?
+    public let name: String?
+    public let toolUseID: String?
+    /// `toolUseResult.backgroundTaskId` for background Bash.
+    public let backgroundTaskID: String?
+    /// Text content (non-text blocks summarised).
+    public let content: String?
+    public let isError: Bool?
+    /// `toolUseResult.agentId` for Agent/Task calls: the subagent this call launched (its
+    /// transcript is GET …/transcript?agentId=).
+    public let launchedAgentID: String?
+    /// `toolUseResult.status` (`async_launched`, `completed`, `forked`, ...).
+    public let resultStatus: String?
+    /// Last message before the boundary (ADR 0001 D7 splices the chain through it).
+    public let logicalParentUUID: String?
+    public let postTokens: Int?
+    public let preTokens: Int?
+    public let summary: String?
+    /// `manual` or `auto`.
+    public let trigger: String?
+    public let subtype: String?
+    public let command: String?
+    public let output: String?
+    public let outputFile: String?
+    /// `completed`, `failed`, `stopped`, `killed`.
+    public let status: String?
+    /// agentId or backgroundTaskId.
+    public let taskID: String?
+    public let fromAgentID: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case agentID = "agentId"
+        case imageCount = "imageCount"
+        case kind = "kind"
+        case parentUUID = "parentUuid"
+        case sessionID = "sessionId"
+        case text = "text"
+        case truncated = "truncated"
+        case ts = "ts"
+        case uuid = "uuid"
+        case messageID = "messageId"
+        case model = "model"
+        case durationMS = "durationMs"
+        case input = "input"
+        case name = "name"
+        case toolUseID = "toolUseId"
+        case backgroundTaskID = "backgroundTaskId"
+        case content = "content"
+        case isError = "isError"
+        case launchedAgentID = "launchedAgentId"
+        case resultStatus = "resultStatus"
+        case logicalParentUUID = "logicalParentUuid"
+        case postTokens = "postTokens"
+        case preTokens = "preTokens"
+        case summary = "summary"
+        case trigger = "trigger"
+        case subtype = "subtype"
+        case command = "command"
+        case output = "output"
+        case outputFile = "outputFile"
+        case status = "status"
+        case taskID = "taskId"
+        case fromAgentID = "fromAgentId"
+    }
+
+    public init(agentID: String?, imageCount: Int?, kind: TranscriptMessageKind, parentUUID: String?, sessionID: String, text: String?, truncated: Bool?, ts: Int, uuid: String, messageID: String?, model: String?, durationMS: Int?, input: [String: JSONAny]?, name: String?, toolUseID: String?, backgroundTaskID: String?, content: String?, isError: Bool?, launchedAgentID: String?, resultStatus: String?, logicalParentUUID: String?, postTokens: Int?, preTokens: Int?, summary: String?, trigger: String?, subtype: String?, command: String?, output: String?, outputFile: String?, status: String?, taskID: String?, fromAgentID: String?) {
+        self.agentID = agentID
+        self.imageCount = imageCount
+        self.kind = kind
+        self.parentUUID = parentUUID
+        self.sessionID = sessionID
+        self.text = text
+        self.truncated = truncated
+        self.ts = ts
+        self.uuid = uuid
+        self.messageID = messageID
+        self.model = model
+        self.durationMS = durationMS
+        self.input = input
+        self.name = name
+        self.toolUseID = toolUseID
+        self.backgroundTaskID = backgroundTaskID
+        self.content = content
+        self.isError = isError
+        self.launchedAgentID = launchedAgentID
+        self.resultStatus = resultStatus
+        self.logicalParentUUID = logicalParentUUID
+        self.postTokens = postTokens
+        self.preTokens = preTokens
+        self.summary = summary
+        self.trigger = trigger
+        self.subtype = subtype
+        self.command = command
+        self.output = output
+        self.outputFile = outputFile
+        self.status = status
+        self.taskID = taskID
+        self.fromAgentID = fromAgentID
+    }
+}
+
+public enum TranscriptMessageKind: String, Codable {
+    case agentMessage = "agent_message"
+    case assistantText = "assistant_text"
+    case compactBoundary = "compact_boundary"
+    case localCommand = "local_command"
+    case system = "system"
+    case taskNotification = "task_notification"
+    case thinking = "thinking"
+    case toolResult = "tool_result"
+    case toolUse = "tool_use"
+    case user = "user"
+}
+
+/// A pending or settled `PermissionRequest` hook call (SPEC §4.2, ADR 0001 D12-D17, ADR 0002
+/// D15). The hook long-polls the daemon while the TUI prompt is on screen at the same time;
+/// the first answer wins. Timestamps are Unix epoch milliseconds.
 // MARK: - PermissionRequest
 public struct PermissionRequest: Codable {
     public let createdAt: Int
-    /// Daemon-assigned id, e.g. prm_01j...
+    public let decidedBy: PermissionDecidedBy?
+    /// createdAt + 580 s (PERMISSION_EXPIRY_MS). After it the daemon answers the hook with no
+    /// decision and the card shows "answer in the terminal".
+    public let expiresAt: Int
+    /// Daemon-assigned id, e.g. prm_01j... (128-bit random part).
     public let id: String
-    /// Optional reason given with a deny.
-    public let reason: String?
+    /// Lowercase hex SHA-256 of the canonical JSON of toolInput (keys sorted recursively, no
+    /// whitespace). A decision must echo it (ADR 0002 D15).
+    public let inputDigest: String
+    /// Deny message passed to Claude (`decision.message`).
+    public let message: String?
+    /// `permission_mode` from the hook payload (Q9: shown, never forced).
+    public let permissionMode: String?
+    /// When status left `pending`.
     public let resolvedAt: Int?
     public let sessionID: String?
     public let status: PermissionStatus
+    /// One-line description for cards and pushes (e.g. the Bash command), sanitized.
+    public let summary: String?
+    /// Managed threads only: hooks without CCX_THREAD_ID never create a record (Q6).
     public let threadID: String
-    /// Raw tool input from the hook payload.
+    /// Raw `tool_input` from the hook payload (untrusted; render as text).
     public let toolInput: [String: JSONAny]
     public let toolName: String
+    /// Filled by correlation with the most recent PreToolUse (or transcript tool_use) of the
+    /// same session with identical toolName + toolInput (ADR 0001 D17); the hook payload has
+    /// none.
+    public let toolUseID: String?
 
     public enum CodingKeys: String, CodingKey {
         case createdAt = "createdAt"
+        case decidedBy = "decidedBy"
+        case expiresAt = "expiresAt"
         case id = "id"
-        case reason = "reason"
+        case inputDigest = "inputDigest"
+        case message = "message"
+        case permissionMode = "permissionMode"
         case resolvedAt = "resolvedAt"
         case sessionID = "sessionId"
         case status = "status"
+        case summary = "summary"
         case threadID = "threadId"
         case toolInput = "toolInput"
         case toolName = "toolName"
+        case toolUseID = "toolUseId"
     }
 
-    public init(createdAt: Int, id: String, reason: String?, resolvedAt: Int?, sessionID: String?, status: PermissionStatus, threadID: String, toolInput: [String: JSONAny], toolName: String) {
+    public init(createdAt: Int, decidedBy: PermissionDecidedBy?, expiresAt: Int, id: String, inputDigest: String, message: String?, permissionMode: String?, resolvedAt: Int?, sessionID: String?, status: PermissionStatus, summary: String?, threadID: String, toolInput: [String: JSONAny], toolName: String, toolUseID: String?) {
         self.createdAt = createdAt
+        self.decidedBy = decidedBy
+        self.expiresAt = expiresAt
         self.id = id
-        self.reason = reason
+        self.inputDigest = inputDigest
+        self.message = message
+        self.permissionMode = permissionMode
         self.resolvedAt = resolvedAt
         self.sessionID = sessionID
         self.status = status
+        self.summary = summary
         self.threadID = threadID
         self.toolInput = toolInput
         self.toolName = toolName
+        self.toolUseID = toolUseID
     }
 }
 
-/// `expired` = nobody answered in time; Claude Code fell back to its own TUI prompt.
+/// Who settled the request: `remote` = a client on the Tailscale listener (iOS), `local` = a
+/// loopback client (desktop, CLI), `terminal` = the TUI prompt (inferred), `daemon` = expiry
+/// or session end.
+public enum PermissionDecidedBy: String, Codable {
+    case daemon = "daemon"
+    case local = "local"
+    case remote = "remote"
+    case terminal = "terminal"
+}
+
+/// `allowed`/`denied` = decided through POST /v1/permissions/:id and returned to the hook.
+/// `expired` = nobody answered within 580 s. `cancelled` = answered in the terminal (hook
+/// disconnected on No/Esc, or a matching PostToolUse / later PreToolUse, Stop,
+/// UserPromptSubmit after Yes, ADR 0001 D16) or the session ended. One-shot: a request never
+/// leaves a terminal state.
 public enum PermissionStatus: String, Codable {
     case allowed = "allowed"
+    case cancelled = "cancelled"
     case denied = "denied"
     case expired = "expired"
     case pending = "pending"
 }
 
+/// `working`/`needs_input`/`idle` are derived from hooks (ADR 0001 §3.4). `exited` = claude
+/// ended (SessionEnd, pane-died) and the window shows the dead pane. `dormant` = lazy window
+/// after recovery, claude not started until the tab is opened (SPEC §4.6). `done` is only
+/// ever set by the user (Q8). `failed` = ccx could not start the thread (worktree/launch
+/// error).
 public enum ThreadStatus: String, Codable {
     case done = "done"
+    case dormant = "dormant"
+    case exited = "exited"
     case failed = "failed"
     case idle = "idle"
     case needsInput = "needs_input"
@@ -269,30 +562,63 @@ public struct Project: Codable {
     }
 }
 
-/// One Claude Code session (one .jsonl transcript) belonging to a thread. Timestamps are
-/// Unix epoch milliseconds.
+/// One Claude Code session (one .jsonl transcript) belonging to a thread. A thread spans
+/// several sessions through /clear, compaction and forks. Timestamps are Unix epoch
+/// milliseconds.
 // MARK: - Session
 public struct Session: Codable {
+    /// Working directory from the hook payload or the jsonl `cwd` (never decoded from the
+    /// project dir name, D2).
     public let cwd: String
+    /// SessionEnd time.
+    public let endedAt: Int?
+    /// SessionEnd `reason` as reported (`prompt_input_exit`, `resume` (TUI /branch), `clear`,
+    /// `other`, ...).
+    public let endReason: String?
+    /// Last message uuid shared with parentSessionId (ADR 0001 D6).
+    public let forkPointMessageUUID: String?
     /// Claude session_id.
     public let id: String
+    /// Set instead of parentSessionId when the D5.2 fallback stays tied (no usable birth time):
+    /// candidate parent session ids, oldest first.
+    public let parentCandidates: [String]?
+    /// Session this one was derived from (ADR 0001 D5): `derived-from` record first, uuid
+    /// set-membership fallback with birth-time tie-break. Absent for root sessions and while
+    /// unknown.
+    public let parentSessionID: String?
+    public let parentVia: SessionLineageVia?
     public let source: SessionSource
     public let startedAt: Int
     public let threadID: String
+    /// Real path of the main transcript, located with glob(~/.claude/projects/*/<id>.jsonl) (ADR
+    /// 0001 D2). Empty until the file exists (an interactive fork has no file until its first
+    /// turn, D4.5). Never taken from SessionStart(source=resume).
     public let transcriptPath: String
 
     public enum CodingKeys: String, CodingKey {
         case cwd = "cwd"
+        case endedAt = "endedAt"
+        case endReason = "endReason"
+        case forkPointMessageUUID = "forkPointMessageUuid"
         case id = "id"
+        case parentCandidates = "parentCandidates"
+        case parentSessionID = "parentSessionId"
+        case parentVia = "parentVia"
         case source = "source"
         case startedAt = "startedAt"
         case threadID = "threadId"
         case transcriptPath = "transcriptPath"
     }
 
-    public init(cwd: String, id: String, source: SessionSource, startedAt: Int, threadID: String, transcriptPath: String) {
+    public init(cwd: String, endedAt: Int?, endReason: String?, forkPointMessageUUID: String?, id: String, parentCandidates: [String]?, parentSessionID: String?, parentVia: SessionLineageVia?, source: SessionSource, startedAt: Int, threadID: String, transcriptPath: String) {
         self.cwd = cwd
+        self.endedAt = endedAt
+        self.endReason = endReason
+        self.forkPointMessageUUID = forkPointMessageUUID
         self.id = id
+        self.parentCandidates = parentCandidates
+        self.parentSessionID = parentSessionID
+        self.parentVia = parentVia
         self.source = source
         self.startedAt = startedAt
         self.threadID = threadID
@@ -300,8 +626,20 @@ public struct Session: Codable {
     }
 }
 
-/// SessionStart hook `source` (`fork` = --fork-session or TUI /branch, ADR 0001 D9).
-/// Unrecognised values are normalised to `unknown`.
+/// How a session was derived from parentSessionId (`derived-from` `via`, ADR 0001 D5):
+/// `fork` (--fork-session), `branch` (TUI /branch), `background` (TUI /fork) create a fork
+/// thread; `clear` continues the same thread. `compact` entries never name a parent and are
+/// not used.
+public enum SessionLineageVia: String, Codable {
+    case background = "background"
+    case branch = "branch"
+    case clear = "clear"
+    case fork = "fork"
+}
+
+/// SessionStart hook `source` (ADR 0001 D9): `fork` = --fork-session or TUI /branch.
+/// `unknown` = unrecognised value, or a session found by the transcript tailer without a
+/// SessionStart (unmanaged, TUI /fork background session).
 public enum SessionSource: String, Codable {
     case clear = "clear"
     case compact = "compact"
@@ -395,26 +733,57 @@ public struct Statusline: Codable {
 public struct Thread: Codable {
     /// Latest session (tracked via SessionStart); absent until the first session starts.
     public let activeSessionID: String?
+    /// The folder-trust dialog is on screen (ADR 0001 D30). Never auto-accepted; the human
+    /// answers with POST /v1/threads/:id/trust (Q12). Absent = false.
+    public let awaitingTrust: Bool?
     public let branch: String
     public let createdAt: Int
-    /// First diverging message uuid (forks only).
+    /// Exit status of the claude process (tmux `pane-died` / `#{pane_dead_status}`) while status
+    /// is `exited` (ADR 0001 D28).
+    public let exitCode: Int?
+    /// 1-based count of the parent's user + assistant messages up to forkPointMessageUuid, for
+    /// the "msg #N" breadcrumb (ADR 0001 D6).
+    public let forkPointMessageIndex: Int?
+    /// Last message uuid shared with the parent session (ADR 0001 D6: parentUuid of the first
+    /// child line not in the parent). Forks only; absent until the fork's transcript exists.
     public let forkPointMessageUUID: String?
     /// Daemon-assigned id, e.g. thr_01j...; also the tmux window name.
     public let id: String
     public let kind: ThreadKind
     /// Set for forks.
     public let parentThreadID: String?
+    /// Session id preassigned with `--session-id` for an app/MCP fork (ADR 0001 D4); cleared
+    /// once SessionStart(source=fork) with that id arrives. Recovery re-runs the fork launch
+    /// with the same id while it is set.
+    public let pendingSessionID: String?
+    /// Claude Code permission mode last reported by a hook (`permission_mode`, e.g. `default`,
+    /// `auto`, `acceptEdits`, `plan`). Shown only; ccx never forces a mode (Q9).
+    public let permissionMode: String?
     /// Pinned threads are resumed eagerly on recovery (SPEC §4.6).
     public let pinned: Bool
     public let projectID: String
     /// Claude session ids in start order. Derived by the store from Session rows.
     public let sessionIDS: [String]
+    /// Thread whose claude created this thread through the ccx MCP server (ADR 0002 D17); absent
+    /// for user-created threads.
+    public let spawnedBy: String?
     public let status: ThreadStatus
     /// Short note set via MCP set_status_note, shown under the tab title.
     public let statusNote: String?
     public let title: String
-    /// tmux window name inside the ccx session (equals id).
+    /// tmux `#{pane_id}` (e.g. `%7`); also maps hooks to threads through `TMUX_PANE` when
+    /// CCX_THREAD_ID is missing (ADR 0001 D8).
+    public let tmuxPaneID: String?
+    /// tmux window name inside session `ccx` on the dedicated server `tmux -L ccx` (equals id).
+    /// Unmanaged threads have no window.
     public let tmuxWindow: String
+    /// tmux `#{window_id}` (e.g. `@3`). Panes and windows are targeted by id because users can
+    /// rename windows (ADR 0001 D27).
+    public let tmuxWindowID: String?
+    /// Session started outside ccx (plain terminal, TUI `/fork` background session), discovered
+    /// through hooks without CCX_THREAD_ID or the transcript tailer (principle 4). Read-only in
+    /// the app: no tmux window, no prompts, no phone permission cards in v1 (Q6). Absent = false.
+    public let unmanaged: Bool?
     public let updatedAt: Int
     /// Absolute path the claude process runs in. Forks without their own worktree share the
     /// parent's.
@@ -422,38 +791,56 @@ public struct Thread: Codable {
 
     public enum CodingKeys: String, CodingKey {
         case activeSessionID = "activeSessionId"
+        case awaitingTrust = "awaitingTrust"
         case branch = "branch"
         case createdAt = "createdAt"
+        case exitCode = "exitCode"
+        case forkPointMessageIndex = "forkPointMessageIndex"
         case forkPointMessageUUID = "forkPointMessageUuid"
         case id = "id"
         case kind = "kind"
         case parentThreadID = "parentThreadId"
+        case pendingSessionID = "pendingSessionId"
+        case permissionMode = "permissionMode"
         case pinned = "pinned"
         case projectID = "projectId"
         case sessionIDS = "sessionIds"
+        case spawnedBy = "spawnedBy"
         case status = "status"
         case statusNote = "statusNote"
         case title = "title"
+        case tmuxPaneID = "tmuxPaneId"
         case tmuxWindow = "tmuxWindow"
+        case tmuxWindowID = "tmuxWindowId"
+        case unmanaged = "unmanaged"
         case updatedAt = "updatedAt"
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, branch: String, createdAt: Int, forkPointMessageUUID: String?, id: String, kind: ThreadKind, parentThreadID: String?, pinned: Bool, projectID: String, sessionIDS: [String], status: ThreadStatus, statusNote: String?, title: String, tmuxWindow: String, updatedAt: Int, worktreePath: String) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String, createdAt: Int, exitCode: Int?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, worktreePath: String) {
         self.activeSessionID = activeSessionID
+        self.awaitingTrust = awaitingTrust
         self.branch = branch
         self.createdAt = createdAt
+        self.exitCode = exitCode
+        self.forkPointMessageIndex = forkPointMessageIndex
         self.forkPointMessageUUID = forkPointMessageUUID
         self.id = id
         self.kind = kind
         self.parentThreadID = parentThreadID
+        self.pendingSessionID = pendingSessionID
+        self.permissionMode = permissionMode
         self.pinned = pinned
         self.projectID = projectID
         self.sessionIDS = sessionIDS
+        self.spawnedBy = spawnedBy
         self.status = status
         self.statusNote = statusNote
         self.title = title
+        self.tmuxPaneID = tmuxPaneID
         self.tmuxWindow = tmuxWindow
+        self.tmuxWindowID = tmuxWindowID
+        self.unmanaged = unmanaged
         self.updatedAt = updatedAt
         self.worktreePath = worktreePath
     }
@@ -468,17 +855,21 @@ public enum ThreadKind: String, Codable {
 public enum EventType: String, Codable {
     case agentEnded = "agent.ended"
     case agentStarted = "agent.started"
+    case agentUpdated = "agent.updated"
     case permissionRequested = "permission.requested"
     case permissionResolved = "permission.resolved"
+    case permissionUpdated = "permission.updated"
     case projectCreated = "project.created"
     case projectUpdated = "project.updated"
     case sessionStarted = "session.started"
+    case sessionUpdated = "session.updated"
     case snapshot = "snapshot"
     case statusline = "statusline"
     case threadCreated = "thread.created"
     case threadDeleted = "thread.deleted"
     case threadStatus = "thread.status"
     case threadUpdated = "thread.updated"
+    case transcriptAppended = "transcript.appended"
 }
 
 /// Body of every non-2xx response.
@@ -511,14 +902,23 @@ public struct ErrorBody: Codable {
     }
 }
 
+/// HTTP status: bad_request 400, unauthorized 401, forbidden 403, not_found 404, conflict
+/// 409, branch_unmerged 409, gone 410, payload_too_large 413, misdirected 421, rate_limited
+/// 429, internal 500, not_implemented 501, unavailable 503 (ADR 0002 §9).
 public enum ErrorCode: String, Codable {
     case badRequest = "bad_request"
     case branchUnmerged = "branch_unmerged"
     case conflict = "conflict"
     case errorCodeInternal = "internal"
+    case forbidden = "forbidden"
+    case gone = "gone"
+    case misdirected = "misdirected"
     case notFound = "not_found"
     case notImplemented = "not_implemented"
+    case payloadTooLarge = "payload_too_large"
+    case rateLimited = "rate_limited"
     case unauthorized = "unauthorized"
+    case unavailable = "unavailable"
 }
 
 // MARK: - OkResponse
@@ -662,19 +1062,28 @@ public struct CreateThreadResponse: Codable {
     }
 }
 
-/// PATCH /v1/threads/:id (MCP rename_thread / set_status_note). Absent keys are unchanged;
-/// statusNote null clears the note. Both are single-line.
+/// PATCH /v1/threads/:id (MCP rename_thread / set_status_note, app pin and done). Absent
+/// keys are unchanged; statusNote null clears the note. title and statusNote are single-line.
 // MARK: - UpdateThreadRequest
 public struct UpdateThreadRequest: Codable {
+    /// true marks the thread `done` (user-set only, Q8); false reopens it (status recomputed:
+    /// idle, exited or dormant).
+    public let done: Bool?
+    /// Pinned threads are resumed eagerly on recovery (SPEC §4.6).
+    public let pinned: Bool?
     public let statusNote: String?
     public let title: String?
 
     public enum CodingKeys: String, CodingKey {
+        case done = "done"
+        case pinned = "pinned"
         case statusNote = "statusNote"
         case title = "title"
     }
 
-    public init(statusNote: String?, title: String?) {
+    public init(done: Bool?, pinned: Bool?, statusNote: String?, title: String?) {
+        self.done = done
+        self.pinned = pinned
         self.statusNote = statusNote
         self.title = title
     }
@@ -693,19 +1102,27 @@ public struct UpdateThreadResponse: Codable {
     }
 }
 
-/// POST /v1/threads/:id/prompt. Delivered to the TUI with tmux paste + Enter.
+/// POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while the
+/// thread is busy or a dialog is on screen; delivered as a bracketed paste, then Enter after
+/// a second screen check. A dormant/exited thread is started with the prompt as claude's
+/// argument.
 // MARK: - PromptRequest
 public struct PromptRequest: Codable {
+    /// Send text starting with `/` or `!` as a TUI command (Q10). Default false: a leading `/`
+    /// is prefixed with a space so it reaches the model as a prompt.
+    public let asCommand: Bool?
     /// Press Enter after pasting (default true).
     public let submit: Bool?
     public let text: String
 
     public enum CodingKeys: String, CodingKey {
+        case asCommand = "asCommand"
         case submit = "submit"
         case text = "text"
     }
 
-    public init(submit: Bool?, text: String) {
+    public init(asCommand: Bool?, submit: Bool?, text: String) {
+        self.asCommand = asCommand
         self.submit = submit
         self.text = text
     }
@@ -776,20 +1193,29 @@ public struct DeleteThreadResponse: Codable {
     }
 }
 
-/// POST /v1/permissions/:id
+/// POST /v1/permissions/:id. Any authenticated client (H2 baseline). threadId and
+/// inputDigest must match the record (409), the request must still be pending (409 if
+/// decided, 410 if expired or cancelled); one-shot compare-and-swap, audited (ADR 0002 D15).
 // MARK: - PermissionDecisionRequest
 public struct PermissionDecisionRequest: Codable {
     public let decision: PermissionDecision
-    public let reason: String?
+    public let inputDigest: String
+    /// Deny reason shown to Claude (ignored for allow).
+    public let message: String?
+    public let threadID: String
 
     public enum CodingKeys: String, CodingKey {
         case decision = "decision"
-        case reason = "reason"
+        case inputDigest = "inputDigest"
+        case message = "message"
+        case threadID = "threadId"
     }
 
-    public init(decision: PermissionDecision, reason: String?) {
+    public init(decision: PermissionDecision, inputDigest: String, message: String?, threadID: String) {
         self.decision = decision
-        self.reason = reason
+        self.inputDigest = inputDigest
+        self.message = message
+        self.threadID = threadID
     }
 }
 
@@ -811,61 +1237,255 @@ public struct PermissionDecisionResponse: Codable {
     }
 }
 
-/// POST /v1/hooks. Sent by packages/hooks scripts and the statusline relay.
+/// POST /v1/hooks. Sent by packages/hooks scripts and the statusline relay. The raw form
+/// POST /v1/hooks/:event carries the same data as the body (hook stdin) plus headers
+/// (HOOK_HEADERS).
 // MARK: - HookIngestRequest
 public struct HookIngestRequest: Codable {
+    /// PID of the claude process (hook PPID); second fallback, stable across /branch, /clear and
+    /// /compact (D8).
+    public let claudePID: Int?
     public let hookEvent: HookEventName
     /// Hook stdin JSON, unmodified.
     public let payload: [String: JSONAny]
     /// CCX_THREAD_ID; absent for sessions started outside ccx.
     public let threadID: String?
+    /// TMUX_PANE of the hook process; thread fallback when threadId is absent (ADR 0001 D8).
+    public let tmuxPane: String?
 
     public enum CodingKeys: String, CodingKey {
+        case claudePID = "claudePid"
         case hookEvent = "hookEvent"
         case payload = "payload"
         case threadID = "threadId"
+        case tmuxPane = "tmuxPane"
     }
 
-    public init(hookEvent: HookEventName, payload: [String: JSONAny], threadID: String?) {
+    public init(claudePID: Int?, hookEvent: HookEventName, payload: [String: JSONAny], threadID: String?, tmuxPane: String?) {
+        self.claudePID = claudePID
         self.hookEvent = hookEvent
         self.payload = payload
         self.threadID = threadID
+        self.tmuxPane = tmuxPane
     }
 }
 
-/// Claude Code hook that produced the payload, plus `Statusline` for the statusline relay.
-/// TODO(M0): confirm the permission hook name.
+/// Hook events the daemon ingests (allowlist shared with packages/hooks, ADR 0002 D14 +
+/// S10), plus `Statusline` for the statusline relay.
 public enum HookEventName: String, Codable {
     case notification = "Notification"
     case permissionRequest = "PermissionRequest"
+    case postCompact = "PostCompact"
     case postToolUse = "PostToolUse"
+    case preCompact = "PreCompact"
     case preToolUse = "PreToolUse"
+    case sessionEnd = "SessionEnd"
     case sessionStart = "SessionStart"
     case statusline = "Statusline"
     case stop = "Stop"
+    case subagentStart = "SubagentStart"
     case subagentStop = "SubagentStop"
     case userPromptSubmit = "UserPromptSubmit"
 }
 
-/// `decision` is only set for PermissionRequest (long-poll until decided or timed out).
-/// TODO(M0): payload/decision shape.
+/// Body for POST /v1/hooks. For PermissionRequest the request is held open (long-poll) until
+/// decided, expired (580 s), cancelled or the hook disconnects, and `hookOutput` is set. The
+/// raw route POST /v1/hooks/PermissionRequest answers with the PermissionHookOutput itself
+/// so the hook can print the body verbatim; other raw hooks get 204.
 // MARK: - HookIngestResponse
 public struct HookIngestResponse: Codable {
-    public let decision: PermissionDecision?
+    public let hookOutput: PermissionHookOutput?
     public let ok: Bool
-    public let reason: String?
+    public let permissionID: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case hookOutput = "hookOutput"
+        case ok = "ok"
+        case permissionID = "permissionId"
+    }
+
+    public init(hookOutput: PermissionHookOutput?, ok: Bool, permissionID: String?) {
+        self.hookOutput = hookOutput
+        self.ok = ok
+        self.permissionID = permissionID
+    }
+}
+
+/// What the PermissionRequest hook prints on stdout, verbatim (ADR 0001 D13). `{}` = no
+/// decision: Claude Code keeps its TUI prompt. Never `updatedInput`/`updatedPermissions`
+/// (ADR 0002 D15).
+// MARK: - PermissionHookOutput
+public struct PermissionHookOutput: Codable {
+    public let hookSpecificOutput: PermissionHookSpecificOutput?
+
+    public enum CodingKeys: String, CodingKey {
+        case hookSpecificOutput = "hookSpecificOutput"
+    }
+
+    public init(hookSpecificOutput: PermissionHookSpecificOutput?) {
+        self.hookSpecificOutput = hookSpecificOutput
+    }
+}
+
+// MARK: - PermissionHookSpecificOutput
+public struct PermissionHookSpecificOutput: Codable {
+    public let decision: PermissionHookDecision
+    public let hookEventName: PermissionHookEventName
 
     public enum CodingKeys: String, CodingKey {
         case decision = "decision"
-        case ok = "ok"
-        case reason = "reason"
+        case hookEventName = "hookEventName"
     }
 
-    public init(decision: PermissionDecision?, ok: Bool, reason: String?) {
+    public init(decision: PermissionHookDecision, hookEventName: PermissionHookEventName) {
         self.decision = decision
-        self.ok = ok
-        self.reason = reason
+        self.hookEventName = hookEventName
     }
+}
+
+// MARK: - PermissionHookDecision
+public struct PermissionHookDecision: Codable {
+    public let behavior: PermissionDecision
+    public let interrupt: Bool?
+    public let message: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case behavior = "behavior"
+        case interrupt = "interrupt"
+        case message = "message"
+    }
+
+    public init(behavior: PermissionDecision, interrupt: Bool?, message: String?) {
+        self.behavior = behavior
+        self.interrupt = interrupt
+        self.message = message
+    }
+}
+
+public enum PermissionHookEventName: String, Codable {
+    case permissionRequest = "PermissionRequest"
+}
+
+// MARK: - PromptResponse
+public struct PromptResponse: Codable {
+    public let delivery: PromptDelivery?
+    public let ok: Bool
+
+    public enum CodingKeys: String, CodingKey {
+        case delivery = "delivery"
+        case ok = "ok"
+    }
+
+    public init(delivery: PromptDelivery?, ok: Bool) {
+        self.delivery = delivery
+        self.ok = ok
+    }
+}
+
+/// `submitted` = pasted and Enter sent (confirmed later by UserPromptSubmit); `pending` = a
+/// dialog appeared after pasting, the text waits in the input box without Enter; `launched`
+/// = passed as the initial prompt of a newly started claude.
+public enum PromptDelivery: String, Codable {
+    case launched = "launched"
+    case pending = "pending"
+    case submitted = "submitted"
+}
+
+/// GET /v1/threads/:id/transcript[?sessionId][&agentId][&cursor][&limit]. Messages of one
+/// session (default: the thread's activeSessionId) or one subagent transcript, along the
+/// chain from the newest leaf (ADR 0001 D7; rewound branches are skipped, compact boundaries
+/// spliced), oldest first. Without cursor the page ends at the newest message; nextCursor
+/// pages further back. Live updates arrive as `transcript.appended` events.
+// MARK: - TranscriptPage
+public struct TranscriptPage: Codable {
+    public let agentID: String?
+    public let messages: [TranscriptMessage]
+    /// Opaque; pass as `cursor` to get the older page. Absent at the start of the chain.
+    public let nextCursor: String?
+    public let sessionID: String
+    public let threadID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case agentID = "agentId"
+        case messages = "messages"
+        case nextCursor = "nextCursor"
+        case sessionID = "sessionId"
+        case threadID = "threadId"
+    }
+
+    public init(agentID: String?, messages: [TranscriptMessage], nextCursor: String?, sessionID: String, threadID: String) {
+        self.agentID = agentID
+        self.messages = messages
+        self.nextCursor = nextCursor
+        self.sessionID = sessionID
+        self.threadID = threadID
+    }
+}
+
+/// Text frame from the client on WS /v1/threads/:id/pty. Binary frames are raw terminal
+/// input. `resize` needs cols+rows; `select` switches the view session to another thread's
+/// window (tab switch, also releases a dormant window).
+// MARK: - PtyClientMessage
+public struct PtyClientMessage: Codable {
+    public let cols: Int?
+    public let rows: Int?
+    public let threadID: String?
+    public let type: PtyClientMessageType
+
+    public enum CodingKeys: String, CodingKey {
+        case cols = "cols"
+        case rows = "rows"
+        case threadID = "threadId"
+        case type = "type"
+    }
+
+    public init(cols: Int?, rows: Int?, threadID: String?, type: PtyClientMessageType) {
+        self.cols = cols
+        self.rows = rows
+        self.threadID = threadID
+        self.type = type
+    }
+}
+
+public enum PtyClientMessageType: String, Codable {
+    case resize = "resize"
+    case select = "select"
+}
+
+/// Text frame from the daemon on WS /v1/threads/:id/pty. Binary frames are raw terminal
+/// output. `ready`/`selected` carry threadId and viewSession; `exit` carries code (the
+/// attach client ended); `error` carries message.
+// MARK: - PtyServerMessage
+public struct PtyServerMessage: Codable {
+    public let code: Int?
+    public let message: String?
+    public let threadID: String?
+    public let type: PtyServerMessageType
+    /// Grouped tmux view session (`ccx-view-<clientId>`, ADR 0001 D32).
+    public let viewSession: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case code = "code"
+        case message = "message"
+        case threadID = "threadId"
+        case type = "type"
+        case viewSession = "viewSession"
+    }
+
+    public init(code: Int?, message: String?, threadID: String?, type: PtyServerMessageType, viewSession: String?) {
+        self.code = code
+        self.message = message
+        self.threadID = threadID
+        self.type = type
+        self.viewSession = viewSession
+    }
+}
+
+public enum PtyServerMessageType: String, Codable {
+    case error = "error"
+    case exit = "exit"
+    case ready = "ready"
+    case selected = "selected"
 }
 
 // MARK: - Encode/decode helpers

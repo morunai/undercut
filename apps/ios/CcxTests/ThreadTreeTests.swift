@@ -8,10 +8,9 @@ struct ThreadTreeTests {
 
     private func thread(_ id: String, _ status: ThreadStatus = .idle, parent: String? = nil, updated: TimeInterval = 0,
                         project: String = "p") -> CcxThread {
-        CcxThread(id: id, projectId: project, title: id, kind: parent == nil ? .issue : .fork,
-                  parentThreadId: parent, forkPointMessageUuid: nil, worktreePath: "/tmp/\(id)", branch: id,
-                  tmuxWindow: "ccx:\(id)", status: status, sessionIds: ["s_\(id)"], activeSessionId: "s_\(id)",
-                  createdAt: base, updatedAt: base.addingTimeInterval(updated))
+        Make.thread(id: id, project: project, title: id, kind: parent == nil ? .issue : .fork, status: status,
+                    createdAt: base.epochMs, updatedAt: base.addingTimeInterval(updated).epochMs, parent: parent,
+                    branch: id)
     }
 
     @Test func mostRecentlyUpdatedFirst() {
@@ -76,12 +75,27 @@ struct ThreadTreeTests {
     }
 }
 
+@Suite("Design tokens")
+struct DesignTokenTests {
+    @Test func everyProtocolStatusMapsToTheSharedStatusMap() {
+        #expect(ThreadStatus.needsInput.ccxStatus == .needsInput)
+        #expect(ThreadStatus.dormant.ccxStatus == .idle)
+        #expect(ThreadStatus.exited.ccxStatus == .interrupted)
+        #expect(AgentStatus.starting.ccxStatus == .idle)
+        #expect(AgentStatus.stopped.ccxStatus == .interrupted)
+        #expect(PermissionStatus.cancelled.ccxStatus == .idle)
+        #expect(CCXStatus.allCases.map(\.priority).sorted() == Array(0..<CCXStatus.allCases.count))
+        #expect(CCXTerminal.ansi.count == 16)
+        #expect(CCXTerminal.ansiHex.count == 16)
+    }
+}
+
 @Suite("ChatItem pairing")
 struct ChatItemTests {
-    private func msg(_ uuid: String, _ kind: MessageKind, toolUse: String? = nil) -> ChatMessage {
-        ChatMessage(uuid: uuid, threadId: "t", sessionId: "s", agentId: nil, kind: kind, text: uuid,
-                    toolName: kind == .toolUse ? "Bash" : nil, toolUseId: toolUse, input: nil, isError: nil,
-                    ts: .now)
+    private func msg(_ uuid: String, _ kind: TranscriptMessageKind, toolUse: String? = nil) -> TranscriptMessage {
+        Make.message(kind, uuid: uuid, session: "s", agentId: nil, ts: 0, text: uuid,
+                     name: kind == .toolUse ? "Bash" : nil, toolUseId: toolUse,
+                     content: kind == .toolResult ? uuid : nil, isError: kind == .toolResult ? false : nil)
     }
 
     @Test func toolUseCollapsesWithItsResult() {
@@ -92,8 +106,9 @@ struct ChatItemTests {
             msg("tr", .toolResult, toolUse: "x"),
             msg("orphan", .toolResult, toolUse: "missing"),
             msg("a1", .assistantText),
+            msg("cb", .compactBoundary),
         ])
-        #expect(items.map(\.id) == ["u1", "tu", "think", "orphan", "a1"])
+        #expect(items.map(\.id) == ["u1", "tu", "think", "orphan", "a1", "cb"])
         guard case .tool(_, let result) = items[1] else { Issue.record("expected tool row"); return }
         #expect(result?.uuid == "tr")
         guard case .orphanResult = items[3] else { Issue.record("expected orphan result"); return }
@@ -115,9 +130,11 @@ struct ChatItemTests {
 @Suite("Formatting")
 struct FormatTests {
     @Test func statuslineOrderMatchesSpec() {
-        let s = Statusline(threadId: "t", model: "Opus 4.5", costUsd: 3.84, contextPct: 42, contextTokens: 84000,
-                           limit5hPct: 31, limit7dPct: 12.4, raw: nil)
+        let s = Make.statusline("t", model: "Opus 4.5", ctx: 42, h5: 31, d7: 12.4, cost: 3.84, updatedAt: 0)
         #expect(Format.statusline(s) == "Opus 4.5 · ctx 42% · 5h 31% · 7d 12% · $3.84")
+        // Fields Claude Code did not report are left out, never shown as 0.
+        let partial = Make.statusline("t", model: "Sonnet", ctx: 10, h5: nil, d7: nil, cost: 0.5, updatedAt: 0)
+        #expect(Format.statusline(partial) == "Sonnet · ctx 10% · $0.50")
     }
 
     @Test func durations() {
@@ -125,5 +142,6 @@ struct FormatTests {
         #expect(Format.duration(240) == "4m")
         #expect(Format.duration(7500) == "2h 5m")
         #expect(Format.duration(3 * 86400) == "3d")
+        #expect(Format.countdown(581) == "9:41")
     }
 }

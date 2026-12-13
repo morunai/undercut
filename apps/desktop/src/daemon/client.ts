@@ -1,12 +1,20 @@
 import type {
   CreateThreadRequest,
-  DaemonEvent,
-  DaemonState,
+  DeleteThreadResponse,
+  Event,
   ForkThreadRequest,
-  NormalizedMessage,
   PermissionDecision,
+  PermissionRequest,
+  PromptRequest,
+  PromptResponse,
+  StateSnapshot,
   Thread,
-} from "@/protocol/types";
+  TranscriptPage,
+  UpdateThreadRequest,
+} from "@ccx/protocol";
+
+/** The daemon state the UI renders: exactly `GET /v1/state` (and the `snapshot` event). */
+export type DaemonState = StateSnapshot;
 
 /**
  * Connection to the daemon as seen by the UI.
@@ -23,20 +31,32 @@ export interface ConnectionState {
   attempt: number;
   /** Epoch ms of the next scheduled retry, if any. */
   nextRetryAt?: number;
+  /** Epoch ms when the connection was lost (drives "as of …" and the escalation timer). */
+  since?: number;
   error?: string;
 }
 
 export type Unsubscribe = () => void;
 
+export interface TranscriptQuery {
+  /** Claude agent id (`Agent.agentId`) for a subagent transcript; absent = main session. */
+  agentId?: string;
+  sessionId?: string;
+  cursor?: string;
+  limit?: number;
+}
+
 /**
- * Everything the desktop UI needs from the daemon (SPEC §4.7).
- * The UI depends only on this interface; `MockDaemonClient` and `WsDaemonClient` implement it.
+ * Everything the desktop UI needs from the daemon (SPEC §4.7 as amended, packages/protocol ROUTES).
+ * The UI depends only on this interface; `MockDaemonClient` and `HttpDaemonClient` implement it.
  */
 export interface DaemonClient {
+  /** "mock" or "live", shown in the sidebar footer. */
+  readonly kind: "mock" | "live";
   /** `GET /v1/state` */
   getState(): Promise<DaemonState>;
   /** `WS /v1/events` — returns an unsubscribe function. */
-  subscribe(onEvent: (event: DaemonEvent) => void): Unsubscribe;
+  subscribe(onEvent: (event: Event) => void): Unsubscribe;
   /** Connection lifecycle (drives the daemon-down / reconnecting banner). */
   connection(): ConnectionState;
   onConnectionChange(listener: (state: ConnectionState) => void): Unsubscribe;
@@ -47,16 +67,25 @@ export interface DaemonClient {
   createThread(req: CreateThreadRequest): Promise<Thread>;
   /** `POST /v1/threads/:id/fork` */
   fork(threadId: string, req?: ForkThreadRequest): Promise<Thread>;
-  /** `POST /v1/threads/:id/prompt` — delivered to the TUI via `tmux send-keys`. */
-  prompt(threadId: string, text: string): Promise<void>;
-  /** `DELETE /v1/threads/:id` */
-  deleteThread(threadId: string): Promise<void>;
-  /** `POST /v1/permissions/:id` */
-  resolvePermission(permissionId: string, decision: PermissionDecision): Promise<void>;
-
+  /** `PATCH /v1/threads/:id` (pin, done, rename). */
+  updateThread(threadId: string, req: UpdateThreadRequest): Promise<Thread>;
+  /** `POST /v1/threads/:id/open`: restart an exited claude (Resume). Dormant windows are released by the PTY. */
+  openThread(threadId: string): Promise<void>;
+  /** `POST /v1/threads/:id/trust`: the human answers "trust this folder" (Q12, never automatic). */
+  trustThread(threadId: string): Promise<void>;
+  /** `POST /v1/threads/:id/prompt` — gated bracketed paste into the TUI. */
+  prompt(threadId: string, req: PromptRequest): Promise<PromptResponse>;
+  /** `DELETE /v1/threads/:id[?force=true]` */
+  deleteThread(threadId: string, opts?: { force?: boolean }): Promise<DeleteThreadResponse>;
   /**
-   * Normalized transcript of one subagent (rendered read-only beside the terminal).
-   * PROPOSED endpoint: `GET /v1/agents/:id/transcript`; live updates arrive as `agent.message` events.
+   * `POST /v1/permissions/:id`, bound to id + threadId + inputDigest (ADR 0002 D15). The desktop UI does not
+   * offer a permission card (patterns §11: answer in the TUI); kept for completeness and tests.
    */
-  getAgentTranscript(agentId: string): Promise<NormalizedMessage[]>;
+  decidePermission(
+    permission: PermissionRequest,
+    decision: PermissionDecision,
+    message?: string,
+  ): Promise<PermissionRequest>;
+  /** `GET /v1/threads/:id/transcript`; live updates arrive as `transcript.appended` events. */
+  getTranscript(threadId: string, query?: TranscriptQuery): Promise<TranscriptPage>;
 }

@@ -1,5 +1,6 @@
 /** What every `ccx` command gets: output sinks plus injectable process dependencies (for tests). */
 import type { EnvSource } from "../config";
+import type { ExecLike } from "../install";
 import type { DaemonClient, FetchLike } from "./client";
 
 export interface CliIO {
@@ -36,6 +37,14 @@ export interface CliDeps {
   confirm?: (question: string) => Promise<boolean>;
   /** Aborting stops long-running commands (`watch`, `daemon`). */
   signal?: AbortSignal;
+  /** Command runner for `ccx doctor` (claude/tmux/launchctl). Tests inject a fake; never a shell. */
+  exec?: ExecLike;
+  /** `ccx doctor` overrides (tests): uid, platform, Tailscale lookup. */
+  uid?: number;
+  platform?: NodeJS.Platform;
+  tailscale?: () => Promise<string | undefined>;
+  /** `ccx token rotate` signals the running daemon (SIGHUP). Tests inject a fake. */
+  kill?: (pid: number, signal: NodeJS.Signals) => void;
 }
 
 export interface CliContext extends CliDeps {

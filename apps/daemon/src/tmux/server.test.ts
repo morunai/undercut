@@ -1,0 +1,229 @@
+/**
+ * CliTmuxServer against a real tmux server on a private socket (`ccx-test-<pid>-srv`), with a fake TUI instead
+ * of claude. Never the default server, never `-L ccx`.
+ */
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { CcxError } from "../errors";
+import type { LaunchSpec } from "../interfaces";
+import { tempDir } from "../testing";
+import { wrapLaunchCommand } from "../threads/launch";
+import { StaggeredReleaser } from "./release";
+import { type CliTmuxServer, createTmuxServer } from "./server";
+import { killTestServer, privateSocket, tmuxRaw, waitUntil, writeFakeTui } from "./testkit";
+
+setDefaultTimeout(30_000);
+
+const socket = privateSocket("srv");
+let tmux: CliTmuxServer;
+let fake: { bin: string; dir: string };
+let cwd: string;
+
+/** Launch spec in the D27 shape (`env -u … CCX_THREAD_ID=… fake-tui …`) with no -e env at all. */
+function launch(threadId: string, ...args: string[]): LaunchSpec {
+  const env = { CCX_THREAD_ID: threadId, CCX_DAEMON_URL: "http://127.0.0.1:1" };
+  return {
+    cwd,
+    env: {},
+    cmd: wrapLaunchCommand({ claudeBin: fake.bin, daemonUrl: "", home: "" }, env, [fake.bin, ...args]),
+  };
+}
+
+function launches(threadId: string): Array<Record<string, string>> {
+  const file = join(fake.dir, `${threadId}.json`);
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
+}
+
+async function expectCode(p: Promise<unknown>, code: CcxError["code"]): Promise<void> {
+  const err = await p.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(CcxError);
+  expect((err as CcxError).code).toBe(code);
+}
+
+beforeAll(async () => {
+  fake = writeFakeTui();
+  cwd = tempDir("srv-cwd-");
+  // The daemon's own env leaks Claude Code / Orca vars: the server must not hand them to windows (D27).
+  tmux = createTmuxServer({
+    socket,
+    sessionName: "ccx",
+    env: { ...process.env, CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", ORCA_TEST: "1" },
+  });
+  await tmux.configureServer({ paneDiedCommand: "true #{window_name} #{pane_dead_status}" });
+});
+
+afterAll(() => killTestServer(socket));
+
+describe("server configuration (D27, D29.5)", () => {
+  test("options, hooks and a scrubbed global environment", async () => {
+    expect(tmuxRaw(socket, "show-options", "-s", "focus-events")).toBe("focus-events on");
+    expect(tmuxRaw(socket, "show-options", "-g", "-w", "remain-on-exit")).toBe("remain-on-exit on");
+    const hooks = tmuxRaw(socket, "show-hooks", "-g");
+    expect(hooks).toContain("session-window-changed[0] run-shell -C");
+    expect(hooks).toContain("client-attached[0] run-shell -C");
+    expect(tmuxRaw(socket, "show-hooks", "-g", "-w")).toMatch(/pane-died\[0\] run-shell -b .true #\{window_name\}/);
+    const env = tmuxRaw(socket, "show-environment", "-g");
+    expect(env).not.toMatch(/^(CLAUDECODE|CLAUDE_CODE_|ORCA_)/m);
+  });
+
+  test("configureServer is idempotent and refuses a pane-died command that could break out of its quotes", async () => {
+    await tmux.configureServer({ paneDiedCommand: "" });
+    expect(tmuxRaw(socket, "show-hooks", "-g", "-w")).not.toContain("pane-died[0]");
+    await expectCode(tmux.configureServer({ paneDiedCommand: "x' ; kill-server ; '" }), "bad_request");
+    await tmux.configureServer({ paneDiedCommand: "true" });
+  });
+
+  test("the user's default socket is never used: no socket means `-L ccx`", () => {
+    const t = createTmuxServer({ sessionName: "ccx" });
+    expect(t.socket).toBe("ccx");
+    expect(t.attachArgv("ccx-view-a").slice(1)).toEqual(["-u", "-L", "ccx", "attach-session", "-t", "=ccx-view-a"]);
+  });
+});
+
+describe("lazy windows (D29)", () => {
+  test("a placeholder starts nothing until released, then execs the launch with its env, exactly once", async () => {
+    const ref = await tmux.newLazyWindow({ name: "thr_lazy1", cwd, launch: launch("thr_lazy1", "--resume", "s1") });
+    expect(ref.paneId).toMatch(/^%\d+$/);
+    expect(ref.windowId).toMatch(/^@\d+$/);
+    expect(await tmux.paneRef("thr_lazy1")).toEqual(ref);
+    await waitUntil(async () => (await tmux.capturePane(ref.paneId)).includes("waiting for tab to open"));
+    await Bun.sleep(200);
+    expect(launches("thr_lazy1")).toEqual([]);
+    expect(await tmux.isLazy("thr_lazy1")).toBe(true);
+
+    expect(await tmux.tryRelease("thr_lazy1")).toBe(true);
+    const [first] = await waitUntil(() => {
+      const l = launches("thr_lazy1");
+      return l.length ? l : undefined;
+    });
+    expect(first).toMatchObject({ argv: "--resume s1", thread: "thr_lazy1", cwd, claudecode: "", orca: "" });
+    expect(await tmux.isLazy("thr_lazy1")).toBe(false);
+    // D28: the pane process itself became the launched program (exec chain, same pid).
+    const win = (await tmux.listWindows()).find((w) => w.name === "thr_lazy1");
+    expect(win?.panePid).toBe(Number(first?.pid));
+
+    expect(await tmux.tryRelease("thr_lazy1")).toBe(false);
+    await tmux.release("thr_lazy1");
+    await Bun.sleep(200);
+    expect(launches("thr_lazy1")).toHaveLength(1);
+  });
+
+  test("releases never leave a latch behind for the next placeholder of the same thread", async () => {
+    await tmux.newLazyWindow({ name: "thr_latch", cwd, launch: launch("thr_latch") });
+    expect(await tmux.tryRelease("thr_latch")).toBe(true);
+    await waitUntil(() => launches("thr_latch").length === 1);
+    // Extra opens / switches after the release must not signal anything.
+    await tmux.release("thr_latch");
+    const view = await tmux.createView("latch", "thr_latch");
+    await tmux.killView(view);
+    await tmux.killWindow("thr_latch");
+
+    await tmux.newLazyWindow({ name: "thr_latch", cwd, launch: launch("thr_latch") });
+    await Bun.sleep(500);
+    expect(launches("thr_latch")).toHaveLength(1);
+    expect(await tmux.isLazy("thr_latch")).toBe(true);
+    await tmux.killWindow("thr_latch");
+  });
+
+  test("a window switch in a view releases through the hook, once (D29.5, D32)", async () => {
+    await tmux.newLazyWindow({ name: "thr_hook", cwd, launch: launch("thr_hook") });
+    await tmux.newLazyWindow({ name: "thr_other", cwd, launch: launch("thr_other") });
+    const view = await tmux.createView("hooktest", "thr_hook");
+    await waitUntil(() => launches("thr_hook").length === 1);
+    // Back and forth: the second switch to thr_hook must not signal again.
+    await tmux.selectWindow(view, "thr_other");
+    await tmux.selectWindow(view, "thr_hook");
+    await Bun.sleep(300);
+    expect(launches("thr_hook")).toHaveLength(1);
+    expect(launches("thr_other")).toHaveLength(1);
+    expect(await tmux.killView(view)).toBe(true);
+    expect(await tmux.killView(view)).toBe(false);
+  });
+
+  test("respawn of a lazy window clears its mark (no signal to a channel nobody waits on)", async () => {
+    await tmux.newLazyWindow({ name: "thr_resp", cwd, launch: launch("thr_resp") });
+    const ref = await tmux.paneRef("thr_resp");
+    await tmux.respawnPane(ref?.paneId as string, launch("thr_resp", "direct"), { kill: true });
+    await waitUntil(() => launches("thr_resp").length === 1);
+    expect(await tmux.isLazy("thr_resp")).toBe(false);
+    expect(await tmux.tryRelease("thr_resp")).toBe(false);
+  });
+
+  test("conflicts and bad input", async () => {
+    await expectCode(tmux.newLazyWindow({ name: "thr_resp", cwd, launch: launch("thr_resp") }), "conflict");
+    await expectCode(tmux.newLazyWindow({ name: "a b", cwd, launch: launch("x") }), "bad_request");
+    await expectCode(tmux.release("thr_missing"), "not_found");
+    expect(await tmux.paneRef("thr_missing")).toBeUndefined();
+  });
+
+  test("StaggeredReleaser spaces real starts and skips no-ops", async () => {
+    for (const n of ["thr_s1", "thr_s2"]) await tmux.newLazyWindow({ name: n, cwd, launch: launch(n) });
+    const releaser = new StaggeredReleaser(tmux, 400);
+    const t0 = performance.now();
+    const results = await Promise.all([
+      releaser.release("thr_s1"),
+      releaser.release("thr_s1"),
+      releaser.release("thr_s2"),
+    ]);
+    expect(results).toEqual([true, false, true]);
+    expect(performance.now() - t0).toBeGreaterThanOrEqual(380);
+    await waitUntil(() => launches("thr_s2").length === 1);
+  });
+});
+
+describe("panes by id (D25, D27, D28)", () => {
+  test("D27: env in the command survives respawn-pane; dead panes report their status", async () => {
+    await tmux.newWindow("thr_pane", cwd, {}, ["/bin/sh", "-c", "exit 3"]);
+    const dead = await waitUntil(async () =>
+      (await tmux.listWindows()).find((w) => w.name === "thr_pane" && w.paneDead),
+    );
+    expect(dead.paneDeadStatus).toBe(3);
+    await tmux.respawnPane(dead.paneId as string, launch("thr_pane", "--resume", "s2"));
+    const [rec] = await waitUntil(() => {
+      const l = launches("thr_pane");
+      return l.length ? l : undefined;
+    });
+    expect(rec).toMatchObject({ thread: "thr_pane", argv: "--resume s2", claudecode: "" });
+    await expectCode(tmux.respawnPane(dead.paneId as string, launch("thr_pane")), "internal"); // live pane, no kill
+    await expectCode(tmux.respawnPane("bogus", launch("thr_pane")), "bad_request");
+  });
+
+  test("bracketed paste through a named buffer, keys by name, capture by id", async () => {
+    const ref = await tmux.paneRef("thr_pane");
+    const pane = ref?.paneId as string;
+    await waitUntil(async () => (await tmux.capturePane(pane)).includes("❯"));
+    await tmux.pasteBracketed(pane, "hello \x1b[201~world‮\x07 $(id) `x`");
+    await tmux.sendKeysToPane(pane, ["Enter"]);
+    await waitUntil(async () => (await tmux.capturePane(pane)).includes("fake-tui got:"));
+    const screen = await tmux.capturePane(pane);
+    expect(screen).toContain("hello [201~world $(id) `x`");
+    expect(tmuxRaw(socket, "list-buffers")).toBe(""); // -d deleted the named buffer
+    await expectCode(tmux.sendKeysToPane(pane, ["Enter; kill-server"]), "bad_request");
+    await expectCode(tmux.capturePane("%999999"), "not_found");
+    expect(await tmux.paneWindow(pane)).toBe("thr_pane");
+  });
+});
+
+describe("view sessions (D32)", () => {
+  test("create, attach marker, list, kill", async () => {
+    const view = await tmux.createView("v1", "thr_pane");
+    expect(view).toBe("ccx-view-v1");
+    expect(await tmux.listViews()).toContain(view);
+    expect(tmuxRaw(socket, "display-message", "-p", "-t", `=${view}:`, "#{window_name}")).toBe("thr_pane");
+    expect(await tmux.viewClients(view)).toBe(0);
+    await expectCode(tmux.createView("v1", "thr_pane"), "conflict");
+    await expectCode(tmux.createView("v2", "thr_nope"), "not_found");
+    expect(await tmux.listViews()).not.toContain("ccx-view-v2");
+    await expectCode(tmux.createView("bad id", "thr_pane"), "bad_request");
+    await expectCode(tmux.markAttached("not-a-view"), "bad_request");
+    expect(await tmux.killView(view)).toBe(true);
+  });
+});

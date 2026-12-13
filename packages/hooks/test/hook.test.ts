@@ -1,7 +1,20 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BIN, SHELLS, TOKEN, basePath, blackhole, closedPortUrl, mockDaemon, rawDaemon, run, tempHome } from "./helpers.ts";
+import { HOOK_REGISTRATIONS } from "@ccx/protocol";
+import {
+  BIN,
+  basePath,
+  blackhole,
+  closedPortUrl,
+  mockDaemon,
+  must,
+  rawDaemon,
+  run,
+  SHELLS,
+  TOKEN,
+  tempHome,
+} from "./helpers";
 
 const HOOK = join(BIN, "ccx-hook");
 const payload = JSON.stringify({
@@ -42,7 +55,7 @@ for (const sh of SHELLS) {
       const r = await run([sh, HOOK, "PreToolUse"], { stdin: payload, env: env() });
       expectSilent(r);
       expect(daemon.requests.length).toBe(n + 1);
-      const req = daemon.requests.at(-1)!;
+      const req = must(daemon.requests.at(-1));
       expect(req.method).toBe("POST");
       expect(req.path).toBe("/v1/hooks/PreToolUse");
       expect(req.headers.authorization).toBe(`Bearer ${TOKEN}`);
@@ -51,11 +64,32 @@ for (const sh of SHELLS) {
       expect(new TextDecoder().decode(req.body)).toBe(payload);
     });
 
+    test("sends the D8 fallbacks: X-Ccx-Tmux-Pane from TMUX_PANE and X-Ccx-Claude-Pid = the parent pid", async () => {
+      const n = daemon.requests.length;
+      const r = await run(["/bin/sh", "-c", `exec ${sh} '${HOOK}' SessionStart`], {
+        stdin: payload,
+        env: env({ TMUX_PANE: "%17" }),
+      });
+      expectSilent(r);
+      expect(daemon.requests.length).toBe(n + 1);
+      const req = must(daemon.requests.at(-1));
+      expect(req.headers["x-ccx-tmux-pane"]).toBe("%17");
+      expect(req.headers["x-ccx-claude-pid"]).toMatch(/^[1-9]\d*$/);
+      expect(Number(req.headers["x-ccx-claude-pid"])).toBe(process.pid);
+      for (const bad of ["%1\r\nX-Evil: 1", "7", "%", "%1a"]) {
+        const m = daemon.requests.length;
+        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ TMUX_PANE: bad }) }));
+        expect(daemon.requests.length).toBe(m + 1);
+        expect(daemon.requests.at(-1)?.headers["x-ccx-tmux-pane"]).toBeUndefined();
+        expect(daemon.requests.at(-1)?.headers["x-evil"]).toBeUndefined();
+      }
+    });
+
     test("omits X-Ccx-Thread-Id when CCX_THREAD_ID is unset (plain terminal) but still reports", async () => {
       const n = daemon.requests.length;
       expectSilent(await run([sh, HOOK, "SessionStart"], { stdin: payload, env: env({ CCX_THREAD_ID: undefined }) }));
       expect(daemon.requests.length).toBe(n + 1);
-      const req = daemon.requests.at(-1)!;
+      const req = must(daemon.requests.at(-1));
       expect(req.path).toBe("/v1/hooks/SessionStart");
       expect(req.headers["x-ccx-thread-id"]).toBeUndefined();
     });
@@ -64,16 +98,20 @@ for (const sh of SHELLS) {
       const n = daemon.requests.length;
       expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_THREAD_ID: "t1\r\nX-Evil: 1" }) }));
       expect(daemon.requests.length).toBe(n + 1);
-      expect(daemon.requests.at(-1)!.headers["x-ccx-thread-id"]).toBeUndefined();
-      expect(daemon.requests.at(-1)!.headers["x-evil"]).toBeUndefined();
+      expect(daemon.requests.at(-1)?.headers["x-ccx-thread-id"]).toBeUndefined();
+      expect(daemon.requests.at(-1)?.headers["x-evil"]).toBeUndefined();
     });
 
     test("forwards malformed / binary / empty stdin byte-for-byte (daemon decides)", async () => {
-      for (const body of [new Uint8Array([0x7b, 0x00, 0xff, 0x0a, 0x0d, 0x22]), new Uint8Array(), new TextEncoder().encode("not json\n\n")]) {
+      for (const body of [
+        new Uint8Array([0x7b, 0x00, 0xff, 0x0a, 0x0d, 0x22]),
+        new Uint8Array(),
+        new TextEncoder().encode("not json\n\n"),
+      ]) {
         const n = daemon.requests.length;
         expectSilent(await run([sh, HOOK, "Notification"], { stdin: body, env: env() }));
         expect(daemon.requests.length).toBe(n + 1);
-        expect(Array.from(daemon.requests.at(-1)!.body)).toEqual(Array.from(body));
+        expect(Array.from(must(daemon.requests.at(-1)).body)).toEqual(Array.from(body));
       }
     });
 
@@ -82,7 +120,7 @@ for (const sh of SHELLS) {
       const n = daemon.requests.length;
       expectSilent(await run([sh, HOOK, "PostToolUse"], { stdin: big, env: env() }));
       expect(daemon.requests.length).toBe(n + 1);
-      expect(daemon.requests.at(-1)!.body.length).toBe(big.length);
+      expect(daemon.requests.at(-1)?.body.length).toBe(big.length);
     });
 
     test("> 1 MiB payload is not stalled by Expect: 100-continue (server that never sends 100)", async () => {
@@ -92,8 +130,8 @@ for (const sh of SHELLS) {
         const r = await run([sh, HOOK, "PostToolUse"], { stdin: big, env: env({ CCX_DAEMON_URL: raw.url }) });
         expectSilent(r);
         expect(raw.got.length).toBe(1);
-        expect(raw.got[0]!.head).not.toMatch(/^expect:/im);
-        expect(raw.got[0]!.bodyLength).toBe(big.length);
+        expect(raw.got[0]?.head).not.toMatch(/^expect:/im);
+        expect(raw.got[0]?.bodyLength).toBe(big.length);
         expect(r.ms).toBeLessThan(450);
       } finally {
         raw.stop();
@@ -126,7 +164,7 @@ for (const sh of SHELLS) {
       try {
         const n = daemon.requests.length;
         expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_HOME: h.dir }) }));
-        expect(daemon.requests.at(-1)!.headers.authorization).toBe(`Bearer ${TOKEN}`);
+        expect(daemon.requests.at(-1)?.headers.authorization).toBe(`Bearer ${TOKEN}`);
         expect(daemon.requests.length).toBe(n + 1);
       } finally {
         h.cleanup();
@@ -159,9 +197,17 @@ for (const sh of SHELLS) {
       }
     });
 
-    test("ignores missing / suspicious event names and PermissionRequest (TODO(M0))", async () => {
+    test("ignores missing / suspicious / unknown event names, PermissionRequest and Statusline", async () => {
       const n = daemon.requests.length;
-      for (const args of [[], [""], ["../../v1/permissions/x"], ["Stop?x=1"], ["PermissionRequest"]]) {
+      for (const args of [
+        [],
+        [""],
+        ["../../v1/permissions/x"],
+        ["Stop?x=1"],
+        ["PermissionRequest"],
+        ["Statusline"],
+        ["Bogus"],
+      ]) {
         expectSilent(await run([sh, HOOK, ...args], { stdin: payload, env: env() }));
       }
       expect(daemon.requests.length).toBe(n);
@@ -207,7 +253,9 @@ for (const sh of SHELLS) {
         const argvLog = join(h.dir, "argv.log");
         writeFileSync(join(fake, "curl"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argvLog}'\ncat >/dev/null\n`);
         chmodSync(join(fake, "curl"), 0o755);
-        expectSilent(await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_HOME: h.dir, PATH: `${fake}:${basePath}` }) }));
+        expectSilent(
+          await run([sh, HOOK, "Stop"], { stdin: payload, env: env({ CCX_HOME: h.dir, PATH: `${fake}:${basePath}` }) }),
+        );
         const argv = readFileSync(argvLog, "utf8");
         expect(argv).not.toContain(TOKEN);
         expect(argv.split("\n")[0]).toBe("-q"); // -q must be first to disable .curlrc
@@ -217,6 +265,22 @@ for (const sh of SHELLS) {
     });
   });
 }
+
+test("the script's event allowlist is exactly the non-blocking HOOK_REGISTRATIONS (ADR 0002 D14)", () => {
+  const text = readFileSync(HOOK, "utf8");
+  const block = /case \$event in\n([\s\S]*?)\) ;;\n/.exec(text)?.[1] ?? "";
+  const names = block
+    .replace(/\\\n/g, " ")
+    .split("|")
+    .map((n) => n.trim())
+    .filter(Boolean);
+  expect(names.sort()).toEqual(
+    HOOK_REGISTRATIONS.filter((r) => !r.blocking)
+      .map((r) => r.event)
+      .sort(),
+  );
+  expect(HOOK_REGISTRATIONS.filter((r) => r.blocking).map((r) => r.event)).toEqual(["PermissionRequest"]);
+});
 
 test("ccx-hook runs directly via its shebang", async () => {
   const n = daemon.requests.length;

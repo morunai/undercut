@@ -63,8 +63,37 @@ test("split view", async ({ page }) => {
 
 test("daemon down", async ({ page }) => {
   await ready(page, "down");
-  await expect(page.getByRole("status")).toContainText("Daemon unreachable");
+  await expect(page.getByRole("status")).toContainText("Daemon down");
   await page.screenshot({ path: shot("daemon-down") });
+});
+
+test("thread states: exited thread with Resume, trust dialog, every status in the sidebar", async ({ page }) => {
+  await ready(page, "static");
+  const nav = page.getByRole("navigation");
+  await nav.getByRole("button", { name: /docs pass/ }).click();
+  await expect(page.getByText("Claude exited (code 0)")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Resume", exact: true })).toBeVisible();
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: shot("exited-thread") });
+
+  await nav.getByRole("button", { name: /onboarding flow/ }).click();
+  await expect(page.getByRole("alert")).toContainText("Claude asks whether to trust this folder");
+  await expect(page.locator(".xterm-rows").first()).toContainText("Do you trust the files in this folder?");
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: shot("trust-dialog") });
+
+  await page.getByRole("button", { name: "Trust folder" }).click();
+  await expect(page.getByRole("alert")).toBeHidden();
+});
+
+test("unmanaged thread is read-only", async ({ page }) => {
+  await ready(page, "static");
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: /session from a plain terminal/ })
+    .click();
+  await expect(page.getByText("Started outside ccx")).toBeVisible();
+  await expect(page.getByText("outside ccx · read-only")).toBeVisible();
 });
 
 test("empty state", async ({ page }) => {
@@ -77,7 +106,7 @@ test("live simulation runs without page errors and keeps fork breadcrumbs readab
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => {
-    if (m.type() === "error") errors.push(m.text());
+    if (m.type() === "error") errors.push(`${m.text()} ${m.location().url}`);
   });
   await ready(page, "live");
   // Narrow fork tabs truncate the parent title, never the "msg #N" part.

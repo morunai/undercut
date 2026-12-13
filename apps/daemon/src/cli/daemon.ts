@@ -18,11 +18,21 @@ export async function runDaemon({ env, io, signal }: DaemonRunOptions): Promise<
     `recovery: ${r.windowsRecreated.length} window(s) recreated dormant, ${r.resumed.length} pinned resumed, ` +
       `${r.agentsInterrupted} agent(s) interrupted, ${r.orphanWindows.length} orphan window(s)`,
   );
+  // `ccx token rotate` writes a new token file and sends SIGHUP (ADR 0002 C24).
+  const onHup = () => {
+    try {
+      daemon.reloadToken();
+    } catch (err) {
+      log("token reload failed; still serving with the previous token", err);
+    }
+  };
+  process.on("SIGHUP", onHup);
   await new Promise<void>((resolve) => {
     if (!signal) return; // no signal: run until the process is killed
     if (signal.aborted) return resolve();
     signal.addEventListener("abort", () => resolve(), { once: true });
   });
+  process.off("SIGHUP", onHup);
   await daemon.stop();
   io.out("ccx daemon stopped (tmux windows and claude keep running)");
   return EXIT.ok;

@@ -1,0 +1,215 @@
+/**
+ * WS /v1/threads/:id/pty (ROUTES.pty) ⇄ PtyBridge. Authentication and the loopback-only check happen in the
+ * server before the upgrade (ADR 0002 D18); this handler only sees authorized sockets.
+ *
+ * Frames: binary = raw terminal bytes (both directions); text = PtyClientMessage (`resize`, `select`) from the
+ * client and PtyServerMessage (`ready`, `selected`, `exit`, `error`) from the daemon. Closing the socket closes
+ * the view session; tmux and claude keep running.
+ */
+import { PTY_PARAMS, type PtyClientMessage, type PtyServerMessage } from "@ccx/protocol";
+import type { ServerWebSocket, WebSocketHandler } from "bun";
+import { CcxError, toCcxError } from "../errors";
+import type { PtyBridge, PtySession, PtySize } from "../interfaces";
+
+/** Per-connection data the server attaches at upgrade time (`kind` lets it share one websocket handler). */
+export interface PtyWsData {
+  kind: "pty";
+  threadId: string;
+  size: PtySize;
+  /** @internal */
+  session?: PtySession;
+  /** @internal input that arrived before the attach finished */
+  pending?: (string | Uint8Array)[];
+  /** @internal */
+  closed?: boolean;
+}
+
+export const PTY_WS_CLOSE = { normal: 1000, serverError: 1011, policy: 1008 } as const;
+
+/** Input queued while the attach is starting (keystrokes only; larger means a misbehaving client). */
+const MAX_PENDING_BYTES = 64 * 1024;
+/** Text frames are small JSON control messages. */
+const MAX_TEXT_FRAME = 4096;
+
+export function isPtyWsData(data: unknown): data is PtyWsData {
+  return typeof data === "object" && data !== null && (data as { kind?: unknown }).kind === "pty";
+}
+
+/** `?cols=&rows=` (PTY_PARAMS): integers 1…1000, default 80×24. Anything else → CcxError("bad_request"). */
+export function parsePtySize(url: URL): PtySize {
+  const read = (name: string, fallback: number): number => {
+    const raw = url.searchParams.get(name);
+    if (raw === null || raw === "") return fallback;
+    if (!/^\d{1,4}$/.test(raw)) throw new CcxError("bad_request", `${name} must be an integer 1-1000`);
+    const n = Number(raw);
+    if (n < 1 || n > 1000) throw new CcxError("bad_request", `${name} must be an integer 1-1000`);
+    return n;
+  };
+  return { cols: read(PTY_PARAMS.cols, 80), rows: read(PTY_PARAMS.rows, 24) };
+}
+
+/** Upgrade data for the server: `server.upgrade(req, { data: ptyUpgradeData(threadId, url) })`. */
+export function ptyUpgradeData(threadId: string, url: URL): PtyWsData {
+  return { kind: "pty", threadId, size: parsePtySize(url) };
+}
+
+/** Validates a text frame; undefined when it is not a well-formed PtyClientMessage. */
+export function parsePtyClientMessage(text: string): PtyClientMessage | undefined {
+  if (text.length > MAX_TEXT_FRAME) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const msg = value as Record<string, unknown>;
+  const allowed = new Set(["type", "cols", "rows", "threadId"]);
+  if (Object.keys(msg).some((k) => !allowed.has(k))) return undefined;
+  const dim = (v: unknown) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 1000;
+  if (msg.type === "resize") {
+    if (!dim(msg.cols) || !dim(msg.rows)) return undefined;
+    return { type: "resize", cols: msg.cols as number, rows: msg.rows as number };
+  }
+  if (msg.type === "select") {
+    if (typeof msg.threadId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(msg.threadId)) return undefined;
+    return { type: "select", threadId: msg.threadId };
+  }
+  return undefined;
+}
+
+export interface PtyWsOptions {
+  /** Bytes buffered per socket before Bun closes it (slow client). Default 8 MiB. */
+  backpressureLimit?: number;
+  log?(message: string, err?: unknown): void;
+}
+
+/**
+ * Bun websocket handler for PTY sockets. The server either uses `handler` directly on a PTY-only server, or
+ * dispatches to `open/message/close` when `isPtyWsData(ws.data)` (one Bun.serve has one websocket handler).
+ */
+export class PtyWsHandler {
+  private readonly sockets = new Set<ServerWebSocket<PtyWsData>>();
+  readonly handler: WebSocketHandler<PtyWsData>;
+
+  constructor(
+    private readonly bridge: PtyBridge,
+    private readonly opts: PtyWsOptions = {},
+  ) {
+    this.handler = {
+      backpressureLimit: opts.backpressureLimit ?? 8 * 1024 * 1024,
+      closeOnBackpressureLimit: true,
+      idleTimeout: 120,
+      sendPings: true,
+      open: (ws) => this.open(ws),
+      message: (ws, msg) => this.message(ws, msg),
+      close: (ws) => this.close(ws),
+    };
+  }
+
+  get connections(): number {
+    return this.sockets.size;
+  }
+
+  open(ws: ServerWebSocket<PtyWsData>): void {
+    this.sockets.add(ws);
+    const data = ws.data;
+    void this.bridge
+      .open(data.threadId, data.size, (chunk) => {
+        if (!data.closed) ws.sendBinary(chunk);
+      })
+      .then(
+        (session) => {
+          if (data.closed) {
+            void session.close();
+            return;
+          }
+          data.session = session;
+          send(ws, { type: "ready", threadId: session.threadId, viewSession: session.viewSession });
+          for (const input of data.pending ?? []) session.write(input);
+          data.pending = undefined;
+          void session.exited.then((code) => {
+            if (data.closed) return;
+            send(ws, code === null ? { type: "exit" } : { type: "exit", code });
+            ws.close(PTY_WS_CLOSE.normal, "terminal closed");
+          });
+        },
+        (err: unknown) => {
+          const e = toCcxError(err);
+          if (e.code === "internal") this.opts.log?.(`pty: open ${data.threadId} failed`, err);
+          if (data.closed) return;
+          send(ws, { type: "error", message: e.message });
+          ws.close(e.code === "internal" ? PTY_WS_CLOSE.serverError : PTY_WS_CLOSE.policy, e.code);
+        },
+      );
+  }
+
+  message(ws: ServerWebSocket<PtyWsData>, msg: string | Buffer): void {
+    const data = ws.data;
+    if (typeof msg !== "string") {
+      const bytes = new Uint8Array(msg);
+      if (data.session) data.session.write(bytes);
+      else this.queue(ws, bytes);
+      return;
+    }
+    const parsed = parsePtyClientMessage(msg);
+    if (!parsed) {
+      send(ws, { type: "error", message: "invalid control message" });
+      return;
+    }
+    const session = data.session;
+    if (!session) {
+      send(ws, { type: "error", message: "terminal is not ready" });
+      return;
+    }
+    if (parsed.type === "resize") {
+      session.resize({ cols: parsed.cols as number, rows: parsed.rows as number });
+      return;
+    }
+    const target = parsed.threadId as string;
+    session.select(target).then(
+      () => send(ws, { type: "selected", threadId: target, viewSession: session.viewSession }),
+      (err: unknown) => send(ws, { type: "error", message: toCcxError(err).message }),
+    );
+  }
+
+  close(ws: ServerWebSocket<PtyWsData>): void {
+    this.sockets.delete(ws);
+    ws.data.closed = true;
+    ws.data.pending = undefined;
+    const session = ws.data.session;
+    ws.data.session = undefined;
+    if (session) {
+      session.close().catch((err) => this.opts.log?.("pty: close failed", err));
+    }
+  }
+
+  /** Token rotation (ADR 0002 C13): close every PTY socket with `code`; the daemon keeps serving. */
+  disconnectAll(code: number, reason: string): void {
+    for (const ws of [...this.sockets]) {
+      this.close(ws);
+      ws.close(code, reason);
+    }
+  }
+
+  /** Daemon shutdown: close every PTY socket (view sessions go with them). */
+  async closeAll(): Promise<void> {
+    for (const ws of [...this.sockets]) {
+      this.close(ws);
+      ws.close(1001, "daemon shutting down");
+    }
+    await this.bridge.closeAll();
+  }
+
+  private queue(ws: ServerWebSocket<PtyWsData>, input: Uint8Array): void {
+    if (!ws.data.pending) ws.data.pending = [];
+    const pending = ws.data.pending;
+    const size = pending.reduce((n, p) => n + (typeof p === "string" ? p.length : p.byteLength), 0);
+    if (size + input.byteLength > MAX_PENDING_BYTES) return;
+    pending.push(input);
+  }
+}
+
+function send(ws: ServerWebSocket<PtyWsData>, msg: PtyServerMessage): void {
+  ws.send(JSON.stringify(msg));
+}

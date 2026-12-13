@@ -1,11 +1,13 @@
 import type { Server } from "bun";
-import type { Project, Thread } from "../src/types.ts";
+import type { Project, Thread } from "../src/types";
 
 export interface RecordedRequest {
   method: string;
   path: string;
   authorization: string | null;
   contentType: string | null;
+  /** X-Ccx-Thread-Id: the calling thread (absent outside ccx sessions). */
+  threadHeader: string | null;
   body: unknown;
 }
 
@@ -16,26 +18,26 @@ export const TOKEN = "test-token-s3cr3t-do-not-leak";
 export function makeThread(partial: Partial<Thread> & Pick<Thread, "id" | "projectId" | "title">): Thread {
   return {
     kind: "issue",
-    parentThreadId: null,
-    forkPointMessageUuid: null,
     worktreePath: `/tmp/wt/${partial.id}`,
     branch: `ccx/${partial.id}`,
-    tmuxWindow: `ccx:${partial.id}`,
+    tmuxWindow: partial.id,
     status: "idle",
     sessionIds: [`s-${partial.id}`],
     activeSessionId: `s-${partial.id}`,
-    createdAt: "2026-12-01T00:00:00Z",
-    updatedAt: "2026-12-01T00:00:00Z",
-    statusNote: null,
+    pinned: false,
+    createdAt: 1_796_000_000_000,
+    updatedAt: 1_796_000_000_000,
     ...partial,
   };
 }
 
+const T0 = 1_796_000_000_000;
+
 export function seedState(): { projects: Project[]; threads: Thread[] } {
   return {
     projects: [
-      { id: "p1", name: "my-app", repoPath: "/src/my-app", createdAt: "2026-12-01T00:00:00Z", pinned: true },
-      { id: "p2", name: "Billing", repoPath: "/src/billing-svc", createdAt: "2026-12-01T00:00:00Z", pinned: false },
+      { id: "p1", name: "my-app", repoPath: "/src/my-app", createdAt: T0, pinned: true },
+      { id: "p2", name: "Billing", repoPath: "/src/billing-svc", createdAt: T0, pinned: false },
     ],
     threads: [
       makeThread({ id: "t1", projectId: "p1", title: "feat-auth", status: "working" }),
@@ -55,8 +57,8 @@ export function seedState(): { projects: Project[]; threads: Thread[] } {
 }
 
 /**
- * In-memory fake of the ccx daemon's HTTP API, implementing exactly the
- * routes documented in API_CONTRACT.md.
+ * In-memory fake of the ccx daemon's HTTP API: the routes this package uses (@ccx/protocol ROUTES
+ * state, createThread, fork, updateThread), answering with the protocol response shapes.
  */
 export class FakeDaemon {
   readonly requests: RecordedRequest[] = [];
@@ -71,11 +73,11 @@ export class FakeDaemon {
   }
 
   get url(): string {
-    return `http://127.0.0.1:${this.server!.port}`;
+    return `http://127.0.0.1:${this.server?.port}`;
   }
 
   get port(): number {
-    return this.server!.port!;
+    return this.server?.port ?? 0;
   }
 
   stop(): void {
@@ -96,6 +98,7 @@ export class FakeDaemon {
       path: url.pathname,
       authorization: req.headers.get("authorization"),
       contentType: req.headers.get("content-type"),
+      threadHeader: req.headers.get("x-ccx-thread-id"),
       body: text ? JSON.parse(text) : undefined,
     };
     this.requests.push(rec);
@@ -123,12 +126,14 @@ export class FakeDaemon {
         status: body.prompt ? "working" : "idle",
       });
       this.state.threads.push(t);
-      return Response.json(t, { status: 201 });
+      const project = this.state.projects.find((p) => p.id === t.projectId);
+      return Response.json({ project, thread: t }, { status: 201 }); // CreateThreadResponse
     }
     if (parts[0] === "v1" && parts[1] === "threads" && parts[2]) {
       const id = decodeURIComponent(parts[2]);
       const existing = this.state.threads.find((t) => t.id === id);
-      if (!existing) return Response.json({ error: { code: "not_found", message: `no thread ${id}` } }, { status: 404 });
+      if (!existing)
+        return Response.json({ error: { code: "not_found", message: `no thread ${id}` } }, { status: 404 });
 
       if (req.method === "POST" && parts[3] === "fork" && parts.length === 4) {
         const t = makeThread({
@@ -140,14 +145,23 @@ export class FakeDaemon {
           status: body.prompt ? "working" : "idle",
         });
         this.state.threads.push(t);
-        return Response.json(t, { status: 201 });
+        return Response.json({ thread: t }, { status: 201 }); // ForkThreadResponse
       }
       if (req.method === "PATCH" && parts.length === 3) {
         if ("title" in body) existing.title = String(body.title);
-        if ("statusNote" in body) existing.statusNote = body.statusNote as string | null;
-        return Response.json(existing);
+        if ("statusNote" in body) {
+          if (body.statusNote === null) delete existing.statusNote;
+          else existing.statusNote = String(body.statusNote);
+        }
+        return Response.json({ thread: existing }); // UpdateThreadResponse
       }
     }
     return Response.json({ error: { code: "not_found", message: "no such route" } }, { status: 404 });
   }
+}
+
+/** Non-null assertion for tests that fails loudly instead of lying to the type checker. */
+export function must<T>(v: T | null | undefined): T {
+  if (v === undefined || v === null) throw new Error("expected a value");
+  return v;
 }

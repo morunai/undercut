@@ -1,0 +1,261 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import type { Thread } from "@ccx/protocol";
+import { ManualClock } from "../clock";
+import { InMemoryEventBus } from "../events";
+import { createIdProvider } from "../ids";
+import type { BusEvent, UnmanagedSessionInfo } from "../interfaces";
+import { createStore, type SqliteStore } from "../store";
+import { makeProject, makeSession, makeThread, T0 } from "../store/fixtures";
+import { createTranscripts, type Transcripts } from "./create";
+import { createStoreForkSink } from "./fork-sink";
+import {
+  AGENTS,
+  ASLUG,
+  BASIC,
+  BG,
+  F1,
+  F2,
+  fixturePath,
+  freshCopy,
+  LSLUG,
+  PARENT,
+  projectsRoot,
+  SLUG,
+  SUB,
+  SUBSLUG,
+  WSLUG,
+} from "./test-helpers";
+
+let clock: ManualClock;
+let store: SqliteStore;
+let bus: InMemoryEventBus;
+let events: BusEvent[];
+let adopted: UnmanagedSessionInfo[];
+let t: Transcripts;
+let root: string;
+
+const BIRTH: Record<string, number> = { [PARENT]: 1, [F1]: 2, [F2]: 3, [BG]: 4 };
+
+async function boot(copy: string[]) {
+  root = projectsRoot(copy);
+  t = createTranscripts({
+    store,
+    bus,
+    clock,
+    projectsDir: root,
+    forkSink: createStoreForkSink({ store, bus, ids: createIdProvider(), clock }),
+    unmanaged: {
+      adopt(info) {
+        adopted.push(info);
+        return undefined;
+      },
+    },
+    tailer: { watch: false, pollIntervalMs: 0, debounceMs: 0, newSessionGraceMs: 0 },
+    sweepIntervalMs: 0,
+    lineageDebounceMs: 0,
+    birthtime: (p) => BIRTH[p.split("/").pop()?.replace(".jsonl", "") ?? ""],
+  });
+  await t.start();
+}
+
+/** Write fixture files after start (they are new files) and let the pipeline settle. */
+async function arrive(...rel: string[][]) {
+  for (const parts of rel) {
+    const dst = join(root, ...parts);
+    mkdirSync(join(dst, ".."), { recursive: true });
+    freshCopy(fixturePath(...parts), dst);
+  }
+  await settle();
+}
+
+async function settle() {
+  t.tailer.scan();
+  await t.tailer.flush();
+  await t.pipeline.idle();
+}
+
+function claim(threadId: string, sessionId: string, over: Partial<Thread> = {}, startedAt = T0) {
+  if (!store.getThread(threadId)) store.insertThread(makeThread({ id: threadId, ...over }));
+  store.upsertSession(makeSession({ id: sessionId, threadId, transcriptPath: "", startedAt }));
+  store.updateThread(threadId, { activeSessionId: sessionId });
+}
+
+beforeEach(() => {
+  clock = new ManualClock(T0);
+  store = createStore({ path: ":memory:", clock });
+  bus = new InMemoryEventBus({ clock });
+  events = [];
+  adopted = [];
+  bus.subscribe((e) => events.push(e));
+  store.insertProject(makeProject());
+});
+
+afterEach(async () => {
+  await t?.stop();
+});
+
+describe("batches → events and agents (D24: hooks missed)", () => {
+  test("transcript.appended and agent rows from the transcript alone", async () => {
+    await boot([]);
+    claim("thr_a", SUB);
+    await arrive([SUBSLUG, `${SUB}.jsonl`]);
+    const appended = events.filter((e) => e.type === "transcript.appended");
+    expect(appended.length).toBe(1);
+    expect(appended[0]).toMatchObject({ threadId: "thr_a", payload: { threadId: "thr_a", sessionId: SUB } });
+    expect(store.getAgent("toolu_011EdeJ3EVh9KV1xwzFpW2Vt")).toMatchObject({
+      status: "done",
+      agentId: "af89cd99071b6f6ab",
+      summary: 'Agent "pong check" finished',
+    });
+    expect(store.getAgent("toolu_01G5wAC5E1D4uUz3ssy4FvuC")).toMatchObject({
+      kind: "shell",
+      status: "done",
+      backgroundTaskId: "bvyysqwcd",
+      exitCode: 0,
+    });
+    // subagent transcript: events carry agentId; meta corroborates only
+    await arrive(
+      [SUBSLUG, SUB, "subagents", "agent-af89cd99071b6f6ab.jsonl"],
+      [SUBSLUG, SUB, "subagents", "agent-af89cd99071b6f6ab.meta.json"],
+    );
+    const sub = events.filter((e) => e.type === "transcript.appended").at(-1);
+    expect(sub).toMatchObject({ payload: { agentId: "af89cd99071b6f6ab" } });
+    expect(store.getAgent("toolu_011EdeJ3EVh9KV1xwzFpW2Vt")?.transcriptPath).toEndWith("agent-af89cd99071b6f6ab.jsonl");
+  });
+
+  test("history copied into a fork (older than the session start) is not replayed as agent signals", async () => {
+    await boot([]);
+    claim("thr_a", AGENTS, {}, Date.parse("2027-01-01T00:00:00Z"));
+    await arrive([ASLUG, `${AGENTS}.jsonl`]);
+    expect(events.some((e) => e.type === "transcript.appended")).toBe(true);
+    expect(store.listAgents()).toEqual([]);
+  });
+
+  test("an unclaimed session's batches publish nothing", async () => {
+    await boot([]);
+    await arrive([SLUG, `${BASIC}.jsonl`]);
+    expect(events).toEqual([]);
+    expect(adopted.map((a) => [a.sessionId, a.title, a.cwd])).toEqual([
+      [BASIC, "My basic thread", "/Users/USER/src/demo"],
+    ]);
+  });
+});
+
+describe("auto-detected forks (D5/D6, D10, Q2)", () => {
+  test("TUI /fork background session of a managed thread → unmanaged fork thread", async () => {
+    await boot([`${LSLUG}/${PARENT}.jsonl`]);
+    claim("thr_p", PARENT);
+    await arrive([LSLUG, `${BG}.jsonl`]);
+    const forks = store.listThreads({ parentThreadId: "thr_p" });
+    expect(forks).toHaveLength(1);
+    expect(forks[0]).toMatchObject({
+      kind: "fork",
+      unmanaged: true,
+      title: "Background research",
+      forkPointMessageUuid: "p-s2",
+      forkPointMessageIndex: 4,
+      activeSessionId: BG,
+      worktreePath: "/Users/USER/src/demo",
+    });
+    expect(store.getSession(BG)).toMatchObject({
+      parentSessionId: PARENT,
+      parentVia: "background",
+      forkPointMessageUuid: "p-s2",
+    });
+    expect(events.map((e) => e.type)).toEqual(expect.arrayContaining(["thread.created", "session.started"]));
+    expect(adopted).toEqual([]);
+  });
+
+  test("--fork-session from another worktree's project dir → via fork", async () => {
+    await boot([`${LSLUG}/${PARENT}.jsonl`]);
+    claim("thr_p", PARENT);
+    await arrive([WSLUG, `${F1}.jsonl`]);
+    const [fork] = store.listThreads({ parentThreadId: "thr_p" });
+    expect(fork).toMatchObject({ kind: "fork", title: "title thr_p (fork)" });
+    expect(store.getSession(F1)?.parentVia).toBe("fork");
+  });
+
+  test("app fork (D4): the fork point is filled once the file exists", async () => {
+    await boot([`${LSLUG}/${PARENT}.jsonl`]);
+    claim("thr_p", PARENT);
+    claim("thr_f", F2, { kind: "fork", parentThreadId: "thr_p" });
+    await arrive([LSLUG, `${F2}.jsonl`]);
+    expect(store.getSession(F2)).toMatchObject({
+      parentSessionId: PARENT,
+      parentVia: "fork",
+      forkPointMessageUuid: "p-s2",
+      transcriptPath: join(root, LSLUG, `${F2}.jsonl`),
+    });
+    expect(store.getThread("thr_f")).toMatchObject({ forkPointMessageUuid: "p-s2", forkPointMessageIndex: 4 });
+    expect(events.some((e) => e.type === "session.updated")).toBe(true);
+    expect(events.some((e) => e.type === "thread.updated" && e.threadId === "thr_f")).toBe(true);
+  });
+});
+
+describe("D21 interrupted", () => {
+  beforeEach(async () => {
+    await boot([ASLUG]);
+    claim("thr_a", AGENTS);
+    const at = Date.parse("2026-12-13T10:00:00Z");
+    for (const [id, input] of [
+      ["toolu_d_agent", { description: "fork it" }],
+      ["toolu_d_fg", { description: "foreground check" }],
+    ] as const) {
+      t.agents.apply({
+        kind: "tool_use",
+        threadId: "thr_a",
+        sessionId: AGENTS,
+        toolUseId: id,
+        toolName: "Agent",
+        input,
+        at,
+      });
+    }
+    t.agents.apply({
+      kind: "tool_use",
+      threadId: "thr_a",
+      sessionId: AGENTS,
+      toolUseId: "toolu_d_shell",
+      toolName: "Bash",
+      input: { command: "sleep 600", run_in_background: true },
+      at,
+    });
+    t.agents.apply({
+      kind: "tool_result",
+      sessionId: AGENTS,
+      toolUseId: "toolu_d_shell",
+      backgroundTaskId: "bkilled01",
+      at,
+    });
+    t.agents.apply({
+      kind: "agent_meta",
+      sessionId: AGENTS,
+      agentId: "a0000000000000w01",
+      meta: { description: "phase 1" },
+      transcriptPath: "/x",
+      at,
+    });
+  });
+
+  test("interruptSession re-reads the jsonl and meta.json first, then interrupts the rest", async () => {
+    const interrupted = await t.pipeline.interruptSession(AGENTS, T0 + 99);
+    expect(store.getAgent("toolu_d_shell")).toMatchObject({
+      status: "interrupted",
+      summary: expect.stringContaining("killed"),
+    });
+    expect(store.getAgent("toolu_d_fg")?.status).toBe("done"); // toolUseResult completed
+    expect(store.getAgent("agent:a0000000000000w01")?.status).toBe("done"); // meta finished (Q16)
+    expect(interrupted.map((a) => a.id)).toEqual(["toolu_d_agent"]); // forked, no terminal record
+    expect(store.getAgent("toolu_d_agent")).toMatchObject({ status: "interrupted", endedAt: T0 + 99 });
+  });
+
+  test("sweep interrupts rows whose thread exited; recoverAgents counts", async () => {
+    expect(await t.pipeline.sweep(T0 + 1)).toEqual([]);
+    store.updateThread("thr_a", { status: "exited" });
+    const swept = await t.pipeline.sweep(T0 + 2);
+    expect(swept.length).toBe(1);
+    expect(await t.pipeline.recoverAgents(T0 + 3)).toBe(0);
+  });
+});

@@ -92,11 +92,17 @@ function absolute(name: string, p: string): string {
   return p;
 }
 
-export function resolveVars(opts: Options, env: Env, execPath: string): PlistVars {
+/**
+ * `claudePath`: where `claude` is found on the installing user's PATH (e.g. ~/.local/bin/claude from the native
+ * installer). Its directory goes on the agent's PATH: the daemon (and the tmux server it starts) execs `claude`
+ * by name, and launchd's minimal PATH would not find it after a reboot.
+ */
+export function resolveVars(opts: Options, env: Env, execPath: string, claudePath?: string): PlistVars {
   const home = absolute("HOME", env.HOME || homedir());
   const ccxHome = absolute("--ccx-home / CCX_HOME", opts.ccxHome ?? (env.CCX_HOME || join(home, ".ccx")));
   const bun = absolute("--bun", opts.bun ?? execPath);
-  const path = [...new Set([dirname(bun), ...BASE_PATH])].join(":");
+  const claudeDir = claudePath && isAbsolute(claudePath) ? [dirname(claudePath)] : [];
+  const path = [...new Set([dirname(bun), ...claudeDir, ...BASE_PATH])].join(":");
   return {
     LABEL,
     BUN: bun,
@@ -119,6 +125,8 @@ export interface Io {
   platform: NodeJS.Platform;
   env: Env;
   execPath: string;
+  /** `claude` on the installing user's PATH, if any (see resolveVars). */
+  claudePath?: string;
   uid: number;
 }
 
@@ -135,7 +143,7 @@ export function run(argv: readonly string[], io: Io): number {
       io.out(USAGE);
       return 0;
     }
-    vars = resolveVars(opts, io.env, io.execPath);
+    vars = resolveVars(opts, io.env, io.execPath, io.claudePath);
   } catch (e) {
     if (!(e instanceof UsageError)) throw e;
     io.err(`install-launchd: ${e.message}\n${USAGE}`);
@@ -177,6 +185,7 @@ if (import.meta.main) {
     env: process.env,
     // Prefer the PATH shim (e.g. /opt/homebrew/bin/bun): stable across bun upgrades, unlike the versioned binary.
     execPath: Bun.which("bun") ?? process.execPath,
+    claudePath: Bun.which("claude") ?? undefined,
     uid: process.getuid?.() ?? 0,
   });
 }

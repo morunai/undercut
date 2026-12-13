@@ -11,6 +11,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@ccx/hooks": "workspace:*",
     "@ccx/protocol": "workspace:*",
     "ajv": "8.20.0"
   }

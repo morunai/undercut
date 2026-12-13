@@ -2,12 +2,13 @@
 
 SPEC §4.2 (hooks), §4.4 (statusline relay), §4.5 (CLAUDE.md line), §0.4 / §0.8.
 
-| Piece | What it does |
-|---|---|
-| `bin/ccx-hook <Event>` | POSIX sh + curl. Reads hook JSON on stdin, POSTs it unchanged to `$CCX_DAEMON_URL/v1/hooks/<Event>`. Always exits 0, never writes stdout/stderr, gives up after 0.3 s connect / 0.5 s total. |
-| `bin/ccx-statusline` | Statusline wrapper. Buffers stdin once, relays it in the background to `/v1/statusline`, then `exec`s your original statusline command with the identical bytes, so its stdout / stderr / exit code are unchanged. |
-| `bin/ccx-install` | `install` / `uninstall` / `status` for a Claude Code `settings.json` (+ optional `CLAUDE.md`). Dry run by default. Needs `bun`. |
-| `src/installer.ts` | The installer as a library (`planInstall`, `planUninstall`, `applyPlan`, `getStatus`, `renderPlan`). |
+| Piece                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bin/ccx-hook <Event>`    | POSIX sh + curl. Reads hook JSON on stdin, POSTs it unchanged to `$CCX_DAEMON_URL/v1/hooks/<Event>`. Always exits 0, never writes stdout/stderr, gives up after 0.3 s connect / 0.5 s total.                                                                                                                                                                                                                                                    |
+| `bin/ccx-permission-hook` | The blocking `PermissionRequest` hook (ADR 0001 D12–D16). Exits at once with no output without `CCX_THREAD_ID` (Q6); otherwise POSTs stdin to `/v1/hooks/PermissionRequest`, waits for the daemon's long-poll answer (curl `--max-time 590`), and prints a decision verbatim. Any error, timeout, `{}` or non-2xx prints nothing, so the TUI prompt stays (S4). SIGTERM (terminal No/Esc) kills curl at once so the daemon sees the disconnect. |
+| `bin/ccx-statusline`      | Statusline wrapper. Buffers stdin once, relays it in the background to `/v1/statusline`, then `exec`s your original statusline command with the identical bytes, so its stdout / stderr / exit code are unchanged.                                                                                                                                                                                                                              |
+| `bin/ccx-install`         | `install` / `uninstall` / `status` for a Claude Code `settings.json` (+ optional `CLAUDE.md`, `$CCX_HOME/mcp.json`). Dry run by default. Needs `bun`. `ccx install` (apps/daemon) is the same library behind the main CLI.                                                                                                                                                                                                                      |
+| `src/installer.ts`        | The installer as a library (`planInstall`, `planUninstall`, `applyPlan`, `getStatus`, `renderPlan`, `renderMcpConfig`). Hook list = `HOOK_REGISTRATIONS` from `@ccx/protocol`.                                                                                                                                                                                                                                                                  |
 
 Wire format for the daemon: [API_CONTRACT.md](API_CONTRACT.md).
 
@@ -15,31 +16,56 @@ Wire format for the daemon: [API_CONTRACT.md](API_CONTRACT.md).
 
 `ccx-install install --apply` changes `settings.json` like this:
 
-- **Hooks.** For each of `SessionStart`, `UserPromptSubmit`, `Notification`, `Stop`, `PreToolUse` (matcher `*`),
-  `PostToolUse` (matcher `*`), `SubagentStart`, `SubagentStop`, `SessionEnd`, `PostCompact`, one matcher group
-  is **appended after** whatever is already there:
+- **Hooks.** One matcher group per entry of `HOOK_REGISTRATIONS` (`@ccx/protocol`, SPEC §4.2 as amended):
+  `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `Notification`, `Stop`, `PreToolUse` and `PostToolUse`
+  (matcher `Agent|Task|Bash`, Q7), `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact`, and
+  `PermissionRequest` (matcher `*`). Each group is **appended after** whatever is already there:
+
   ```json
   { "hooks": [ { "type": "command", "timeout": 5,
                  "command": "/bin/dash /path/to/packages/hooks/bin/ccx-hook Stop # ccx:managed" } ] }
+  { "matcher": "*", "hooks": [ { "type": "command", "timeout": 600,
+                 "command": "/bin/dash /path/to/packages/hooks/bin/ccx-permission-hook # ccx:managed" } ] }
   ```
+
+  `timeout: 5` on the non-blocking hooks is only a backstop: the script itself gives up after 0.3 s connect /
+  0.5 s total (HOOK_TOTAL_TIMEOUT_MS). `PermissionRequest` gets `timeout: 600`; the hook's curl gives up at 590 s and
+  the daemon answers `{}` at 580 s (DECISIONS 2026-12-13, D15). The TUI prompt is on screen the whole time; the
+  first answer wins (D14).
   Existing entries (e.g. Orca's hooks on every event) stay byte-identical, in their original order, and run first.
   The trailing `# ccx:managed` shell comment is the tag: uninstall removes exactly the commands that carry it,
-  and nothing else. If you put your own command into our group, uninstall keeps it.
-  All ten event names (incl. `SubagentStart`, `PostCompact`) occur as strings in the installed Claude Code 2.1.346 binary.
-- **`PermissionRequest` is not installed.** TODO(M0): blocking semantics (wait for the app's decision, fall back to the
-  TUI prompt on timeout) are pending the M0 PoC. `ccx-hook PermissionRequest` is a silent no-op until then.
+  and nothing else. If you put your own command into our group, uninstall keeps it. Re-installing over an older
+  install (matcher `*`, no PermissionRequest) updates our groups in place.
 - **Statusline.** `statusLine.command` becomes `/bin/dash .../bin/ccx-statusline # ccx:managed`; other `statusLine`
   fields (e.g. `padding`) are kept. The original `statusLine` object is stashed in `$CCX_HOME/statusline.original.json`
   (for exact restore) and its command in `$CCX_HOME/statusline.original.cmd` (read by the wrapper). With no existing
   statusline the wrapper only relays and prints nothing. Skip all of this with `--no-statusline`.
   Only one settings file can have its statusline wrapped per `$CCX_HOME`; a second one is refused.
 - **CLAUDE.md** (only with `--claude-md <path>`): appends
+
   ```
   <!-- ccx:begin rename-thread -->
-  After you understand the task, call `rename_thread` with a short title.
+  If the `rename_thread` tool is available, call it with a short title after you understand the task.
   <!-- ccx:end rename-thread -->
   ```
+
   once; uninstall removes the block (and the blank line it added).
+- **MCP config** (default on, `--no-mcp` skips it): `$CCX_HOME/mcp.json` (0600), the file the daemon passes as
+  `claude --mcp-config` to every claude it launches (ADR 0001 D33). ccx never runs `claude mcp add` and never edits
+  `~/.claude.json`. It holds no token and no env:
+
+  ```json
+  { "mcpServers": { "ccx": { "command": "/abs/bun",
+      "args": ["--cwd=/repo/packages/mcp", "--no-env-file", "run", "/repo/packages/mcp/src/index.ts"] } } }
+  ```
+
+  `--cwd` + `--no-env-file` keep bun from loading a `bunfig.toml` preload or `.env` from the repo claude runs in.
+  Uninstall removes it (only if it holds nothing but the ccx server).
+- **`--harden`** (opt-in, ADR 0002 H6): adds `permissions.deny` rules `Read(//<CCX_HOME>/**)` and
+  `Edit(//<CCX_HOME>/**)`. The rules ccx added are recorded in `$CCX_HOME/harden.json`; uninstall removes exactly
+  those (a rule you already had is never touched). Best effort: they do not stop `Bash(cat …)`.
+- Never written: `permissions.defaultMode` / `--permission-mode` (Q9), an MCP allow rule (Q13), trust flags (Q12),
+  persistent allow rules (ADR 0002 D15).
 - `CCX_HOME=...` is prefixed to the commands only if you install with a non-default `--ccx-home` / `$CCX_HOME`.
 - `/bin/dash` is used as the interpreter when present (3 ms faster per call than macOS `/bin/sh`, see below);
   `--shell none` runs the scripts via their `#!/bin/sh` shebang instead.
@@ -58,6 +84,15 @@ Guarantees (all covered by `test/installer.test.ts`):
 - Unknown keys and key order are preserved. Nothing outside the given `--settings` / `--ccx-home` / `--claude-md`
   paths is read or written; tests only use temp dirs.
 
+## Hooks for claude launched by the daemon
+
+`ccx install` is for sessions started anywhere. Claude processes the daemon launches do not need it: they get the
+same hooks through `claude --settings $CCX_HOME/launch-settings.json` (written by the daemon at start,
+`renderLaunchSettings`), whose commands end in `--ccx-launch`, plus `CCX_LAUNCH_HOOKS=1` in their env. When both
+are present, the globally installed copy (no `--ccx-launch`) sees the env marker and stands down, so nothing is
+reported twice. The statusline relay is not injected (it would replace the user's `statusLine`); it needs
+`ccx install`.
+
 ## Install / verify / uninstall
 
 ```sh
@@ -71,7 +106,7 @@ bin/ccx-install status                                    # ok / outdated / miss
 
 Options: `--settings <path>` (default `$CLAUDE_CONFIG_DIR/settings.json` or `~/.claude/settings.json`),
 `--ccx-home <path>` (default `$CCX_HOME` or `~/.ccx`), `--bin-dir <path>`, `--shell <path|none>`,
-`--claude-md <path>`, `--no-statusline`, `--apply`.
+`--claude-md <path>`, `--no-statusline`, `--no-mcp`, `--mcp-entry <path>`, `--harden`, `--apply`.
 
 Verify by hand with a fake daemon (does not need the real one):
 
@@ -98,19 +133,19 @@ CLAUDE.md block. A backup is written first. Restore any backup with `cp settings
 
 ## Failure behaviour
 
-| Situation | `ccx-hook` | `ccx-statusline` |
-|---|---|---|
-| daemon down (connection refused) | exit 0, silent, ~8 ms | original output unchanged, relay dropped |
-| daemon hung (accepts, never answers) | exit 0, silent, ≤ ~0.52 s (curl `--max-time 0.5`) | unchanged; the relay is a detached background job, not waited on |
-| daemon returns 4xx / 5xx | exit 0, silent | unchanged |
-| token file missing / empty / non-token characters | no request, exit 0 | no relay; stdin goes straight to the original command |
-| malformed / empty / binary stdin | forwarded byte-for-byte, exit 0 | passed through byte-for-byte |
-| `CCX_THREAD_ID` unset (plain terminal) | sent without `X-Ccx-Thread-Id` | same |
-| `CCX_THREAD_ID` with header-injection chars | header omitted, still sent | same |
-| missing / odd event name, `PermissionRequest` | no request, exit 0 | — |
-| `curl` not on `PATH` | exit 0, silent | output unchanged |
-| `CCX_DAEMON_URL` not loopback `http://…:<port>` | no request, exit 0 | no relay, output unchanged |
-| stashed original is the wrapper itself | — | no recursion (`CCX_STATUSLINE_WRAPPED` guard), prints nothing |
+| Situation                                                             | `ccx-hook`                                        | `ccx-statusline`                                                 |
+| --------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------------------------- |
+| daemon down (connection refused)                                      | exit 0, silent, ~8 ms                             | original output unchanged, relay dropped                         |
+| daemon hung (accepts, never answers)                                  | exit 0, silent, ≤ ~0.52 s (curl `--max-time 0.5`) | unchanged; the relay is a detached background job, not waited on |
+| daemon returns 4xx / 5xx                                              | exit 0, silent                                    | unchanged                                                        |
+| token file missing / empty / non-token characters                     | no request, exit 0                                | no relay; stdin goes straight to the original command            |
+| malformed / empty / binary stdin                                      | forwarded byte-for-byte, exit 0                   | passed through byte-for-byte                                     |
+| `CCX_THREAD_ID` unset (plain terminal)                                | sent without `X-Ccx-Thread-Id`                    | same                                                             |
+| `CCX_THREAD_ID` with header-injection chars                           | header omitted, still sent                        | same                                                             |
+| missing / odd / unknown event name, `PermissionRequest`, `Statusline` | no request, exit 0                                | —                                                                |
+| `curl` not on `PATH`                                                  | exit 0, silent                                    | output unchanged                                                 |
+| `CCX_DAEMON_URL` not loopback `http://…:<port>`                       | no request, exit 0                                | no relay, output unchanged                                       |
+| stashed original is the wrapper itself                                | —                                                 | no recursion (`CCX_STATUSLINE_WRAPPED` guard), prints nothing    |
 
 Secrets: the token is read with shell builtins and handed to curl as a header file on an inherited fd
 (`-H @/dev/fd/5` fed by a here-document), so it never appears in `argv` / `ps` (tested with a fake `curl`).
@@ -133,23 +168,23 @@ pessimistic; the relative order was stable across runs.
 
 **Daemon up**
 
-| candidate | mean | p50 | p95 | min |
-|---|---:|---:|---:|---:|
-| baseline `/usr/bin/true` | 1.2 | 1.2 | 1.5 | 0.9 |
-| `bin/ccx-hook` via `/bin/sh` (bash 3.2) | 11.1 | 11.0 | 13.2 | 9.1 |
+| candidate                                              |    mean |     p50 |     p95 | min |
+| ------------------------------------------------------ | ------: | ------: | ------: | --: |
+| baseline `/usr/bin/true`                               |     1.2 |     1.2 |     1.5 | 0.9 |
+| `bin/ccx-hook` via `/bin/sh` (bash 3.2)                |    11.1 |    11.0 |    13.2 | 9.1 |
 | **`bin/ccx-hook` via `/bin/dash`** (installed default) | **7.8** | **8.0** | **9.2** | 6.0 |
-| Bun script (`bun hook.ts`, same logic with `fetch`) | 7.1 | 7.1 | 8.3 | 5.9 |
-| `bun build --compile` binary | 6.9 | 6.8 | 7.8 | 5.8 |
+| Bun script (`bun hook.ts`, same logic with `fetch`)    |     7.1 |     7.1 |     8.3 | 5.9 |
+| `bun build --compile` binary                           |     6.9 |     6.8 |     7.8 | 5.8 |
 
 **Daemon down (connection refused)**
 
-| candidate | mean | p50 | p95 | min |
-|---|---:|---:|---:|---:|
-| baseline `/usr/bin/true` | 1.2 | 1.2 | 1.5 | 1.0 |
-| `bin/ccx-hook` via `/bin/sh` | 11.0 | 11.0 | 12.2 | 9.1 |
+| candidate                          |    mean |     p50 |     p95 | min |
+| ---------------------------------- | ------: | ------: | ------: | --: |
+| baseline `/usr/bin/true`           |     1.2 |     1.2 |     1.5 | 1.0 |
+| `bin/ccx-hook` via `/bin/sh`       |    11.0 |    11.0 |    12.2 | 9.1 |
 | **`bin/ccx-hook` via `/bin/dash`** | **7.8** | **7.9** | **8.8** | 6.0 |
-| Bun script | 7.2 | 7.1 | 8.0 | 5.9 |
-| `bun build --compile` binary | 6.7 | 6.8 | 7.3 | 5.9 |
+| Bun script                         |     7.2 |     7.1 |     8.0 | 5.9 |
+| `bun build --compile` binary       |     6.7 |     6.8 |     7.3 | 5.9 |
 
 **Daemon hung:** 514 / 522 / 579 ms (min / p50 / max of 10) — bounded by curl's `--max-time 0.5`.
 
@@ -162,11 +197,11 @@ same ordering with larger spread (dash p50 8.5 ms, p95 24 ms).
 
 **Statusline wrapper overhead** (`bun bench/statusline-bench.ts 40`, original = a small `cat; printf` command):
 
-| | daemon up mean / p50 / p95 | daemon down mean / p50 / p95 |
-|---|---:|---:|
-| original command directly (`/bin/sh -c`) | 5.0 / 5.0 / 5.7 | 4.8 / 4.7 / 6.1 |
-| `ccx-statusline` via `/bin/sh` | 12.7 / 12.4 / 17.0 | 12.3 / 12.4 / 14.1 |
-| **`ccx-statusline` via `/bin/dash`** | **9.9 / 10.0 / 11.5** | **9.7 / 9.7 / 11.3** |
+|                                          | daemon up mean / p50 / p95 | daemon down mean / p50 / p95 |
+| ---------------------------------------- | -------------------------: | ---------------------------: |
+| original command directly (`/bin/sh -c`) |            5.0 / 5.0 / 5.7 |              4.8 / 4.7 / 6.1 |
+| `ccx-statusline` via `/bin/sh`           |         12.7 / 12.4 / 17.0 |           12.3 / 12.4 / 14.1 |
+| **`ccx-statusline` via `/bin/dash`**     |      **9.9 / 10.0 / 11.5** |         **9.7 / 9.7 / 11.3** |
 
 ≈ +5 ms per statusline refresh (dash start, `mktemp`, `cat`; the original command is `exec`'d, the relay is
 backgrounded). With no token the wrapper skips buffering and `exec`s the original directly.
@@ -175,7 +210,7 @@ backgrounded). With no token the wrapper skips buffering and `exec`s the origina
 
 ```sh
 bun install
-bun test                 # 95 tests: transport (sh + dash), statusline byte-identity, installer
+bun test                 # 126 tests: transport (sh + dash), permission hook, statusline byte-identity, installer
 bun run typecheck
 bun run lint:sh          # sh -n on the scripts
 bun run bench            # hook latency table above

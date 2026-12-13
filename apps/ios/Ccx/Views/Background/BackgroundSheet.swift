@@ -24,14 +24,14 @@ struct BackgroundSheet: View {
                 Section {
                     if running.isEmpty {
                         Text("Nothing running")
-                            .font(Theme.Typography.rowSubtitle)
-                            .foregroundStyle(Theme.Palette.textTertiary)
+                            .font(CCXFont.row)
+                            .foregroundStyle(Color.ccxTextTertiary)
                     }
                     ForEach(running) { AgentRow(agent: $0) }
                 } header: {
                     SectionLabel(text: "Running")
                 }
-                .listRowBackground(Theme.Palette.surface)
+                .listRowBackground(Color.ccxSurfacePanel)
 
                 if !recent.isEmpty {
                     Section {
@@ -39,12 +39,12 @@ struct BackgroundSheet: View {
                     } header: {
                         SectionLabel(text: "Recently ended")
                     }
-                    .listRowBackground(Theme.Palette.surface)
+                    .listRowBackground(Color.ccxSurfacePanel)
                 }
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .animation(Theme.Motion.snappy, value: running.map(\.id))
+            .animation(Animation.snappy, value: running.map(\.id))
             .navigationTitle("Background")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -60,7 +60,7 @@ struct BackgroundSheet: View {
     /// Failed / interrupted agents plus the latest few finished ones.
     private var recentlyEnded: [Agent] {
         let ended = store.state.agents(forThread: threadId)
-            .filter { $0.status != .running }
+            .filter { !$0.isLive }
             .sorted { ($0.endedAt ?? $0.startedAt) > ($1.endedAt ?? $1.startedAt) }
         let notable = ended.filter { $0.status != .done }
         let done = ended.filter { $0.status == .done }.prefix(3)
@@ -75,32 +75,32 @@ private struct CountsRow: View {
     let interrupted: Int
 
     var body: some View {
-        GlassEffectContainer(spacing: Theme.Spacing.sm) {
-            HStack(spacing: Theme.Spacing.sm) {
-                tile("\(running)", "running", tint: Theme.Palette.accent)
-                tile("\(finished)", "finished", tint: Theme.Palette.success)
-                tile("\(failed)", "failed", tint: failed > 0 ? Theme.Palette.danger : Theme.Palette.textSecondary)
+        GlassEffectContainer(spacing: CCXSpace.s8) {
+            HStack(spacing: CCXSpace.s8) {
+                tile("\(running)", "running", tint: running > 0 ? CCXStatus.working.fg : Color.ccxTextSecondary)
+                tile("\(finished)", "finished", tint: Color.ccxTextPrimary)
+                tile("\(failed)", "failed", tint: failed > 0 ? CCXStatus.failed.fg : Color.ccxTextSecondary)
                 if interrupted > 0 {
-                    tile("\(interrupted)", "interrupted", tint: Theme.Palette.neutral)
+                    tile("\(interrupted)", "interrupted", tint: CCXStatus.interrupted.fg)
                 }
             }
         }
-        .padding(.vertical, Theme.Spacing.xs)
+        .padding(.vertical, CCXSpace.s4)
     }
 
     private func tile(_ value: String, _ label: String, tint: Color) -> some View {
-        VStack(spacing: Theme.Spacing.xxs) {
+        VStack(spacing: CCXSpace.s2) {
             Text(value)
                 .font(.title3.weight(.semibold).monospacedDigit())
                 .foregroundStyle(tint)
                 .contentTransition(.numericText())
             Text(label)
-                .font(Theme.Typography.caption)
-                .foregroundStyle(Theme.Palette.textSecondary)
+                .font(CCXFont.meta)
+                .foregroundStyle(Color.ccxTextSecondary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, Theme.Spacing.md)
-        .glassEffect(.regular, in: .rect(cornerRadius: Theme.Radius.lg))
+        .padding(.vertical, CCXSpace.s12)
+        .glassEffect(.regular, in: .rect(cornerRadius: CCXRadius.lg))
         .accessibilityElement(children: .combine)
     }
 }
@@ -109,30 +109,30 @@ private struct AgentRow: View {
     let agent: Agent
 
     var body: some View {
-        HStack(spacing: Theme.Spacing.md) {
+        HStack(spacing: CCXSpace.s12) {
             Image(systemName: agent.kind == .shell ? "apple.terminal" : "diamond")
-                .font(.system(size: Theme.Size.glyphRegular, weight: .semibold))
-                .foregroundStyle(Theme.Palette.textSecondary)
-                .frame(width: Theme.Size.rowIconColumn)
+                .font(.system(size: Metrics.glyphRegular, weight: .semibold))
+                .foregroundStyle(Color.ccxTextSecondary)
+                .frame(width: Metrics.rowIconColumn)
 
-            VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
+            VStack(alignment: .leading, spacing: CCXSpace.s2) {
                 Text(agent.label)
-                    .font(agent.kind == .shell ? Theme.Typography.monoStrong : Theme.Typography.rowTitle)
-                    .foregroundStyle(Theme.Palette.textPrimary)
+                    .font(agent.kind == .shell ? CCXFont.monoCode.weight(.semibold) : CCXFont.bodyStrong)
+                    .foregroundStyle(Color.ccxTextPrimary)
                     .lineLimit(1)
-                HStack(spacing: Theme.Spacing.xs) {
+                HStack(spacing: CCXSpace.s4) {
                     AgentStatusDot(status: agent.status)
                     Text(agent.kind == .shell ? "shell" : "subagent")
                     Text("·")
                     elapsed
                 }
-                .font(Theme.Typography.caption)
-                .foregroundStyle(Theme.Palette.textTertiary)
+                .font(CCXFont.meta)
+                .foregroundStyle(Color.ccxTextTertiary)
             }
 
-            Spacer(minLength: Theme.Spacing.sm)
+            Spacer(minLength: CCXSpace.s8)
 
-            if agent.status == .running {
+            if agent.isLive {
                 // Stopping an individual subagent is "Later" in SPEC §1.
                 Button("Stop", systemImage: "stop.fill") {}
                     .labelStyle(.iconOnly)
@@ -141,32 +141,26 @@ private struct AgentRow: View {
                     .accessibilityHint("Not available yet")
             } else {
                 Text(statusText)
-                    .font(Theme.Typography.captionStrong)
-                    .foregroundStyle(agent.status.tint)
+                    .font(CCXFont.label)
+                    .foregroundStyle(agent.status.ccxStatus.fg)
             }
         }
-        .padding(.vertical, Theme.Spacing.xxs)
+        .padding(.vertical, CCXSpace.s2)
     }
 
     @ViewBuilder private var elapsed: some View {
-        if agent.status == .running {
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                Text(Format.duration(ctx.date.timeIntervalSince(agent.startedAt)))
-                    .monospacedDigit()
-            }
-        } else if let end = agent.endedAt {
-            Text("ran \(Format.duration(end.timeIntervalSince(agent.startedAt))) · \(Format.ago(end))")
+        if agent.isLive {
+            // The system keeps it ticking (patterns §25).
+            Text(timerInterval: agent.startedDate...Date.distantFuture, countsDown: false)
+                .monospacedDigit()
+        } else if let end = agent.endedDate {
+            Text("ran \(Format.duration(end.timeIntervalSince(agent.startedDate))) · \(Format.ago(end))")
         } else {
-            Text(Format.ago(agent.startedAt))
+            Text(Format.ago(agent.startedDate))
         }
     }
 
     private var statusText: String {
-        switch agent.status {
-        case .running: "Running"
-        case .done: "Done"
-        case .failed: "Failed"
-        case .interrupted: "Interrupted"
-        }
+        agent.exitCode.map { "\(agent.status.label) · exit \($0)" } ?? agent.status.label
     }
 }

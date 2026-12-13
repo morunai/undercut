@@ -1,7 +1,10 @@
 import pkg from "../../package.json" with { type: "json" };
+import { ATTACH_USAGE, attachCommand, SSH_ATTACH_USAGE, sshAttachCommand } from "./attach";
 import { DaemonClient } from "./client";
 import type { CliContext, CliDeps, CliIO, WsFactory, WsLike } from "./context";
+import { DOCTOR_USAGE, doctorCommand } from "./doctor";
 import { CliError, EXIT } from "./errors";
+import { INSTALL_USAGE, installCommand } from "./install";
 import { PROJECT_USAGE, projectCommand } from "./project";
 import { THREAD_USAGE, threadCommand } from "./thread";
 import { tokenCommand } from "./token";
@@ -20,11 +23,18 @@ commands:
   thread list [project]                   fork tree with status (↳ = fork)
   thread fork <thread> [--name <title>]
   thread rm <thread> [--force]
-  thread prompt <thread> <text>
+  thread prompt <thread> <text> [--command]
   thread open <thread>                    start claude in a dormant window (resumes its session)
   thread rename <thread> <title>
+  thread trust|pin|done|note <thread>     answer the trust dialog, pin, mark done, set a status note
+  attach <thread> [--no-open]             attach this terminal to the thread's claude (tmux -L ccx view session)
+  ssh-attach                              SSH forced command: attach for SSH_ORIGINAL_COMMAND="attach <id>"
   watch [--json]                          stream daemon events
-  token [--show]                          print the token file path
+  token [--show] | token rotate           print the token file path / replace the token
+  install [--apply] [--settings <path>] [--claude-md <path>]
+                                          add hooks, statusline wrapper, CLAUDE.md line, MCP config (dry run by default)
+  uninstall [--apply]                     remove exactly what install added
+  doctor [--json]                         check versions, install state, daemon, token, Tailscale, launchd
   version | help
 
 Run \`ccx <command> --help\` for options. The daemon URL is $CCX_DAEMON_URL or http://127.0.0.1:$CCX_PORT
@@ -42,6 +52,11 @@ function withDefaults(deps: Partial<CliDeps>): CliDeps {
     runDaemon: deps.runDaemon,
     confirm: deps.confirm,
     signal: deps.signal,
+    exec: deps.exec,
+    uid: deps.uid,
+    platform: deps.platform,
+    tailscale: deps.tailscale,
+    kill: deps.kill,
   };
 }
 
@@ -92,6 +107,15 @@ async function dispatch(ctx: CliContext, cmd: string, rest: string[]): Promise<n
       return watchCommand(ctx, rest);
     case "token":
       return tokenCommand(ctx, rest);
+    case "install":
+    case "uninstall":
+      return installCommand(ctx, cmd, rest);
+    case "doctor":
+      return doctorCommand(ctx, rest);
+    case "attach":
+      return attachCommand(ctx, rest);
+    case "ssh-attach":
+      return sshAttachCommand(ctx, rest);
     default:
       throw new CliError(`unknown command "${cmd}"\n\n${USAGE}`, EXIT.usage);
   }
@@ -100,6 +124,10 @@ async function dispatch(ctx: CliContext, cmd: string, rest: string[]): Promise<n
 function helpFor(topic: string | undefined): string {
   if (topic === "project") return PROJECT_USAGE;
   if (topic === "thread") return THREAD_USAGE;
+  if (topic === "install" || topic === "uninstall") return INSTALL_USAGE;
+  if (topic === "doctor") return DOCTOR_USAGE;
+  if (topic === "attach") return ATTACH_USAGE;
+  if (topic === "ssh-attach") return SSH_ATTACH_USAGE;
   return USAGE;
 }
 

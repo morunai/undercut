@@ -125,7 +125,7 @@ export function startFakeDaemon(home: string): FakeDaemon {
       state.threads.push(thread);
       return json({ project, thread });
     }
-    const m = /^\/v1\/threads\/([^/]+)(\/fork|\/prompt|\/open)?$/.exec(url.pathname);
+    const m = /^\/v1\/threads\/([^/]+)(\/fork|\/prompt|\/open|\/trust)?$/.exec(url.pathname);
     const thread = m ? state.threads.find((t) => t.id === decodeURIComponent(m[1] as string)) : undefined;
     if (m && !thread) return apiError(404, "not_found", "unknown thread");
     if (thread && req.method === "POST" && m?.[2] === "/fork") {
@@ -139,9 +139,14 @@ export function startFakeDaemon(home: string): FakeDaemon {
       state.threads.push(fork);
       return json({ thread: fork });
     }
-    if (thread && req.method === "POST" && (m?.[2] === "/prompt" || m?.[2] === "/open")) return json({ ok: true });
+    if (thread && req.method === "POST" && m?.[2] === "/prompt") return json({ ok: true, delivery: "submitted" });
+    if (thread && req.method === "POST" && (m?.[2] === "/open" || m?.[2] === "/trust")) return json({ ok: true });
     if (thread && req.method === "PATCH" && !m?.[2]) {
-      Object.assign(thread, body.title === undefined ? {} : { title: body.title });
+      if (body.title !== undefined) thread.title = body.title;
+      if (body.pinned !== undefined) thread.pinned = body.pinned;
+      if (body.done !== undefined) thread.status = body.done ? "done" : "idle";
+      if (body.statusNote === null) delete thread.statusNote;
+      else if (body.statusNote !== undefined) thread.statusNote = body.statusNote;
       return json({ thread });
     }
     if (thread && req.method === "DELETE" && !m?.[2]) {

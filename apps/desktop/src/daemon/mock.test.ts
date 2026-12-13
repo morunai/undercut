@@ -1,9 +1,11 @@
+import type { Event } from "@ccx/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildProjectTree, flattenTree } from "@/lib/tree";
-import type { DaemonEvent } from "@/protocol/types";
+import { THREAD_STATUS } from "@/styles/status";
 import type { ConnectionState } from "./client";
 import { MockDaemonClient } from "./mock";
 import { SEED_IDS } from "./mock-seed";
+import { applyEvent } from "./reduce";
 
 const T0 = Date.UTC(2026, 11, 13, 12, 0, 0);
 
@@ -25,11 +27,13 @@ describe("MockDaemonClient", () => {
     return p;
   }
 
-  it("seeds 2 projects and 5 threads including a nested fork", async () => {
+  it("seeds 2 projects and threads covering every thread status, with a nested fork", async () => {
     const client = new MockDaemonClient({ now });
     const state = await settle(client.getState());
     expect(state.projects).toHaveLength(2);
-    expect(state.threads).toHaveLength(5);
+    expect(new Set(state.threads.map((t) => t.status))).toEqual(new Set(Object.keys(THREAD_STATUS)));
+    expect(state.threads.some((t) => t.awaitingTrust)).toBe(true);
+    expect(state.threads.some((t) => t.unmanaged)).toBe(true);
 
     const undercut = buildProjectTree(state.projects, state.threads).find((g) => g.project.id === SEED_IDS.undercut);
     const flat = flattenTree(undercut?.roots ?? []).map((r) => [r.thread.id, r.depth]);
@@ -37,67 +41,86 @@ describe("MockDaemonClient", () => {
       [SEED_IDS.featAuth, 0],
       [SEED_IDS.tryRedis, 1],
       [SEED_IDS.redisCluster, 2],
+      [SEED_IDS.docsPass, 0],
     ]);
     expect(state.agents.some((a) => a.kind === "shell" && a.status === "running")).toBe(true);
-    expect(state.statuslines).toHaveLength(5);
+    expect(state.permissions).toHaveLength(1);
+    expect(state.permissions[0]?.inputDigest).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("returns snapshots that callers cannot mutate", async () => {
     const client = new MockDaemonClient({ now });
     const s = await settle(client.getState());
+    const n = s.threads.length;
     s.threads.length = 0;
-    expect(client.peek().threads).toHaveLength(5);
+    expect(client.peek().threads).toHaveLength(n);
   });
 
-  it("cycles the main thread working → needs_input → idle → working", () => {
+  it("streams protocol events with increasing seq that the shared reducer can replay", async () => {
+    const client = new MockDaemonClient({ now });
+    const start = await settle(client.getState());
+    const events: Event[] = [];
+    client.subscribe((e) => events.push(e));
+    for (let i = 0; i < 8; i++) client.tick();
+    expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1));
+    expect(events.reduce(applyEvent, start)).toEqual(client.peek());
+  });
+
+  it("cycles the main thread working → needs_input → idle → working via thread.status", () => {
     const client = new MockDaemonClient({ now });
     const seen: string[] = [];
     client.subscribe((e) => {
-      if (e.type === "thread.upserted" && e.threadId === SEED_IDS.featAuth) seen.push(e.payload.thread.status);
+      if (e.type === "thread.status" && e.payload.threadId === SEED_IDS.featAuth) seen.push(e.payload.status);
     });
     for (let i = 0; i < 6; i++) client.tick();
     expect(seen).toEqual(["needs_input", "idle", "working"]);
   });
 
-  it("spawns subagents that stream transcript messages and then finish", async () => {
+  it("spawns subagents as starting, then running with an agent id, streams transcript, then ends", async () => {
     const client = new MockDaemonClient({ now });
-    const events: DaemonEvent[] = [];
+    const events: Event[] = [];
     client.subscribe((e) => events.push(e));
 
     for (let i = 0; i < 3; i++) client.tick();
-    const spawned = events.find((e) => e.type === "agent.upserted" && e.payload.agent.id === "toolu_sim_1");
-    expect(spawned).toBeDefined();
-    expect(client.peek().agents.find((a) => a.id === "toolu_sim_1")?.status).toBe("running");
+    const started = events.find((e) => e.type === "agent.started" && e.payload.agent.id === "toolu_sim_1");
+    expect(started?.type === "agent.started" && started.payload.agent.status).toBe("starting");
+    client.tick();
+    const agent = client.peek().agents.find((a) => a.id === "toolu_sim_1");
+    expect(agent).toMatchObject({ status: "running", agentId: "agt_sim_1" });
 
     for (let i = 0; i < 12; i++) client.tick();
-    const messages = events.filter((e) => e.type === "agent.message" && e.payload.agentId === "toolu_sim_1");
-    expect(messages.length).toBeGreaterThan(0);
+    const appended = events.filter((e) => e.type === "transcript.appended" && e.payload.agentId === "agt_sim_1");
+    expect(appended.length).toBeGreaterThan(0);
     expect(client.peek().agents.find((a) => a.id === "toolu_sim_1")?.status).toBe("done");
+    expect(events.some((e) => e.type === "agent.ended" && e.payload.agent.id === "toolu_sim_1")).toBe(true);
 
-    const transcript = await settle(client.getAgentTranscript("toolu_sim_1"));
-    expect(transcript.map((m) => m.type)).toContain("tool_use");
+    const page = await settle(client.getTranscript(SEED_IDS.featAuth, { agentId: "agt_sim_1" }));
+    expect(page.messages.map((m) => m.kind)).toContain("tool_use");
+    expect(page.agentId).toBe("agt_sim_1");
   });
 
   it("ticks statuslines of working threads only", () => {
     const client = new MockDaemonClient({ now });
     const before = client.peek().statuslines.find((s) => s.threadId === SEED_IDS.featAuth);
-    const idleBefore = client.peek().statuslines.find((s) => s.threadId === SEED_IDS.fixCart);
+    const idleBefore = client.peek().statuslines.find((s) => s.threadId === SEED_IDS.docsPass);
     client.tick();
     const after = client.peek().statuslines.find((s) => s.threadId === SEED_IDS.featAuth);
     expect(after?.contextPct).toBe((before?.contextPct ?? 0) + 1);
     expect(after?.costUsd).toBeGreaterThan(before?.costUsd ?? 0);
-    expect(client.peek().statuslines.find((s) => s.threadId === SEED_IDS.fixCart)).toEqual(idleBefore);
+    expect(client.peek().statuslines.find((s) => s.threadId === SEED_IDS.docsPass)).toEqual(idleBefore);
   });
 
   it("creates threads and nested forks", async () => {
     const client = new MockDaemonClient({ now });
+    const n = client.peek().threads.length;
     const t = await settle(client.createThread({ projectId: SEED_IDS.storefront, title: "perf pass" }));
-    expect(t).toMatchObject({ projectId: SEED_IDS.storefront, title: "perf pass", kind: "issue", status: "idle" });
+    expect(t).toMatchObject({ projectId: SEED_IDS.storefront, title: "perf pass", kind: "task", status: "idle" });
 
     const f = await settle(client.fork(t.id, { title: "try memo" }));
     expect(f).toMatchObject({ kind: "fork", parentThreadId: t.id, projectId: SEED_IDS.storefront });
+    expect(f.worktreePath).toBe(t.worktreePath); // forks share the parent's worktree by default
     expect(f.forkPointMessageIndex).toBeGreaterThan(0);
-    expect(client.peek().threads).toHaveLength(7);
+    expect(client.peek().threads).toHaveLength(n + 2);
     expect(client.peek().statuslines.some((s) => s.threadId === f.id)).toBe(true);
   });
 
@@ -112,21 +135,68 @@ describe("MockDaemonClient", () => {
 
   it("re-parents forks when their parent is deleted", async () => {
     const client = new MockDaemonClient({ now });
-    await settle(client.deleteThread(SEED_IDS.tryRedis));
+    const res = await settle(client.deleteThread(SEED_IDS.tryRedis));
+    expect(res.threadId).toBe(SEED_IDS.tryRedis);
     const threads = client.peek().threads;
     expect(threads.find((t) => t.id === SEED_IDS.tryRedis)).toBeUndefined();
     expect(threads.find((t) => t.id === SEED_IDS.redisCluster)?.parentThreadId).toBe(SEED_IDS.featAuth);
     expect(client.peek().permissions.some((p) => p.threadId === SEED_IDS.tryRedis)).toBe(false);
   });
 
-  it("prompt sets the thread working; resolving a permission clears it", async () => {
+  it("prompts: submitted to a live TUI, launched for exited threads, refused for unmanaged ones", async () => {
     const client = new MockDaemonClient({ now });
-    await settle(client.prompt(SEED_IDS.fixCart, "ship it"));
-    expect(client.peek().threads.find((t) => t.id === SEED_IDS.fixCart)?.status).toBe("working");
+    expect(await settle(client.prompt(SEED_IDS.featAuth, { text: "ship it" }))).toEqual({
+      ok: true,
+      delivery: "submitted",
+    });
+    expect(await settle(client.prompt(SEED_IDS.docsPass, { text: "again" }))).toEqual({
+      ok: true,
+      delivery: "launched",
+    });
+    expect(client.peek().threads.find((t) => t.id === SEED_IDS.docsPass)?.status).toBe("working");
+    const refused = expect(client.prompt(SEED_IDS.unmanaged, { text: "x" })).rejects.toThrow(/read-only/);
+    await vi.advanceTimersByTimeAsync(100);
+    await refused;
+  });
 
-    await settle(client.resolvePermission("perm_1", "deny"));
+  it("resumes exited threads and answers the trust dialog only when one is shown", async () => {
+    const client = new MockDaemonClient({ now });
+    await settle(client.openThread(SEED_IDS.docsPass));
+    expect(client.peek().threads.find((t) => t.id === SEED_IDS.docsPass)).toMatchObject({ status: "idle" });
+    expect(client.peek().threads.find((t) => t.id === SEED_IDS.docsPass)?.exitCode).toBeUndefined();
+
+    await settle(client.trustThread(SEED_IDS.onboarding));
+    expect(client.peek().threads.find((t) => t.id === SEED_IDS.onboarding)?.awaitingTrust).toBeUndefined();
+    const again = expect(client.trustThread(SEED_IDS.onboarding)).rejects.toThrow(/no trust dialog/);
+    await vi.advanceTimersByTimeAsync(100);
+    await again;
+  });
+
+  it("pins and marks threads done through updateThread", async () => {
+    const client = new MockDaemonClient({ now });
+    const t = await settle(client.updateThread(SEED_IDS.docsPass, { pinned: true, done: true }));
+    expect(t).toMatchObject({ pinned: true, status: "done" });
+    expect((await settle(client.updateThread(SEED_IDS.docsPass, { done: false }))).status).toBe("idle");
+  });
+
+  it("decides a permission only with matching threadId and inputDigest, once", async () => {
+    const client = new MockDaemonClient({ now });
+    const p = client.peek().permissions[0];
+    if (!p) throw new Error("seed permission missing");
+    const wrong = expect(client.decidePermission({ ...p, inputDigest: "0".repeat(64) }, "allow")).rejects.toThrow(
+      /inputDigest/,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await wrong;
+
+    const settled = await settle(client.decidePermission(p, "deny", "not now"));
+    expect(settled).toMatchObject({ status: "denied", decidedBy: "local", message: "not now" });
     expect(client.peek().permissions).toHaveLength(0);
     expect(client.peek().threads.find((t) => t.id === SEED_IDS.tryRedis)?.status).toBe("idle");
+
+    const twice = expect(client.decidePermission(p, "allow")).rejects.toThrow(/no longer pending/);
+    await vi.advanceTimersByTimeAsync(100);
+    await twice;
   });
 
   it("escalates an outage from reconnecting to down and recovers on reconnect", async () => {
@@ -154,14 +224,17 @@ describe("MockDaemonClient", () => {
     const empty = await settle(new MockDaemonClient({ now, seed: "empty" }).getState());
     expect(empty.projects).toHaveLength(0);
   });
+
   it("rejects commands while the daemon is unreachable but still serves the last snapshot", async () => {
     const client = new MockDaemonClient({ now, startDown: true });
+    const p = client.peek().permissions[0];
+    if (!p) throw new Error("seed permission missing");
     // Attach the rejection handlers before advancing the simulated latency.
     const fork = expect(client.fork(SEED_IDS.featAuth)).rejects.toThrow(/ECONNREFUSED/);
-    const perm = expect(client.resolvePermission("perm_1", "allow")).rejects.toThrow(/ECONNREFUSED/);
+    const perm = expect(client.decidePermission(p, "allow")).rejects.toThrow(/ECONNREFUSED/);
     await vi.advanceTimersByTimeAsync(100);
     await fork;
     await perm;
-    expect((await settle(client.getState())).threads).toHaveLength(5);
+    expect((await settle(client.getState())).threads.length).toBeGreaterThan(0);
   });
 });

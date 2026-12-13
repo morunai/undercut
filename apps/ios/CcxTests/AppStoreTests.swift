@@ -11,7 +11,7 @@ private actor FlakyClient: DaemonClient {
     func setFailing(_ value: Bool) { failing = value }
 
     func fetchState() async throws -> StateSnapshot {
-        if failing { throw DaemonClientError.http(status: 503) }
+        if failing { throw DaemonClientError.http(status: 503, code: "unavailable") }
         return try await healthy.fetchState()
     }
 
@@ -21,14 +21,23 @@ private actor FlakyClient: DaemonClient {
         return await healthy.events()
     }
 
-    func fetchTranscript(threadId: String, agentId: String?) async throws -> [ChatMessage] { [] }
+    func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { [] }
 
-    func sendPrompt(threadId: String, text: String) async throws {
-        if failing { throw DaemonClientError.http(status: 503) }
+    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
+        if failing { throw DaemonClientError.http(status: 503, code: "unavailable") }
+        return PromptResponse(delivery: .submitted, ok: true)
     }
 
-    func resolvePermission(id: String, decision: PermissionDecision) async throws {
-        if failing { throw DaemonClientError.http(status: 503) }
+    func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {
+        if failing { throw DaemonClientError.http(status: 503, code: "unavailable") }
+    }
+
+    func openThread(threadId: String) async throws {
+        if failing { throw DaemonClientError.http(status: 503, code: "unavailable") }
+    }
+
+    func trustThread(threadId: String) async throws {
+        if failing { throw DaemonClientError.http(status: 503, code: "unavailable") }
     }
 }
 
@@ -67,11 +76,32 @@ struct AppStoreTests {
         #expect(store.lastError?.contains("Couldn't send prompt") == true)
     }
 
-    @Test func failedPermissionDecisionReportsError() async {
+    @Test func unknownPermissionIsRefusedWithoutCallingTheDaemon() async {
         let store = AppStore(client: FlakyClient())
-        let ok = await store.resolve("perm_x", .allow)
+        let ok = await store.resolve("prm_x", .allow)
         #expect(!ok)
-        #expect(store.lastError != nil)
+        #expect(store.lastError?.contains("no longer pending") == true)
+    }
+
+    @Test func decidesPendingPermissionsFromTheSnapshot() async throws {
+        let client = MockDaemonClient(options: .init(script: .none, replyDelay: .milliseconds(10)))
+        let store = AppStore(client: client)
+        let task = Task { await store.run() }
+        for _ in 0..<100 where store.state.permissions.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await store.resolve(MockFixture.IDs.lazyPermission, .deny))
+        #expect(await client.currentState.permissions.isEmpty)
+        task.cancel()
+    }
+
+    @Test func resumeAndTrustGoThroughTheClient() async throws {
+        let client = MockDaemonClient(options: .init(script: .none))
+        let store = AppStore(client: client)
+        #expect(await store.resume(MockFixture.IDs.hookLatency))
+        #expect(await store.trust(MockFixture.IDs.onboarding))
+        let state = await client.currentState
+        #expect(state.thread(MockFixture.IDs.hookLatency)?.status == .idle)
+        #expect(state.thread(MockFixture.IDs.onboarding)?.awaitingTrust == nil)
+        #expect(await !store.trust(MockFixture.IDs.onboarding)) // no dialog any more
     }
 
     @Test func successfulSendDoesNotSetError() async {

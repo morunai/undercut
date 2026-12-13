@@ -1,96 +1,135 @@
-import type { TerminalSession, TerminalSize, TerminalTransport } from "./transport";
-
-export interface MockThreadInfo {
-  title: string;
-  cwd: string;
-  model: string;
-}
+import type { Thread } from "@ccx/protocol";
+import type { MockDaemonClient } from "@/daemon/mock";
+import type { TerminalSession, TerminalSize, TerminalStatus, TerminalTransport } from "./transport";
 
 const ESC = "\x1b[";
 const dim = (s: string) => `${ESC}2m${s}${ESC}22m`;
 const bold = (s: string) => `${ESC}1m${s}${ESC}22m`;
-const accent = (s: string) => `${ESC}38;5;209m${s}${ESC}39m`;
+// The TUI's own colours come from the terminal palette (color.terminal.ansi.*), never from app tokens.
+const red = (s: string) => `${ESC}31m${s}${ESC}39m`;
 const green = (s: string) => `${ESC}32m${s}${ESC}39m`;
+const yellow = (s: string) => `${ESC}33m${s}${ESC}39m`;
+const magenta = (s: string) => `${ESC}35m${s}${ESC}39m`;
 
 const PROMPT = `${dim(">")} `;
 
 /** Pads a line to `width` visible columns, ignoring ANSI escapes. */
-function box(lines: string[], width: number): string[] {
+function box(lines: string[], width: number, paint: (s: string) => string): string[] {
   const visible = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "").length;
   const inner = width - 2;
-  const top = accent(`╭${"─".repeat(inner)}╮`);
-  const bottom = accent(`╰${"─".repeat(inner)}╯`);
-  const body = lines.map((l) => `${accent("│")}${l}${" ".repeat(Math.max(0, inner - visible(l)))}${accent("│")}`);
-  return [top, ...body, bottom];
+  const body = lines.map((l) => `${paint("│")}${l}${" ".repeat(Math.max(0, inner - visible(l)))}${paint("│")}`);
+  return [paint(`╭${"─".repeat(inner)}╮`), ...body, paint(`╰${"─".repeat(inner)}╯`)];
+}
+
+function screen(t: Thread, model: string, cols: number): string {
+  const width = Math.max(40, Math.min(64, cols - 2));
+  if (t.awaitingTrust) {
+    return [
+      ...box(
+        [
+          ` ${bold("Do you trust the files in this folder?")}`,
+          "",
+          `   ${t.worktreePath}`,
+          "",
+          `   ${dim("Claude Code may read files in this folder.")}`,
+          "",
+          ` ${yellow("❯")} 1. Yes, proceed`,
+          "   2. No, exit",
+        ],
+        width,
+        yellow,
+      ),
+      "",
+    ].join("\r\n");
+  }
+  const lines = [
+    ...box(
+      [
+        ` ${magenta("✻")} ${bold("Welcome to Claude Code!")}`,
+        "",
+        `   ${dim("/help for help, /status for your current setup")}`,
+        "",
+        `   ${dim("cwd:")} ${t.worktreePath}`,
+        `   ${dim("model:")} ${model}  ${dim("·")}  ${dim("tmux:")} ccx:${t.tmuxWindow}`,
+      ],
+      width,
+      magenta,
+    ),
+    "",
+    dim(" ※ mock PTY · set VITE_CCX_DAEMON=live for the real bridge"),
+    "",
+    `${PROMPT}${dim(`continue with ${t.title}`)}`,
+    "",
+    `${magenta("●")} Picking up where we left off on ${bold(t.title)}.`,
+    `  ${dim("⎿")}  Read ${bold("SPEC.md")} ${dim("(249 lines)")}`,
+    `  ${dim("⎿")}  ${green("✓")} bun test ${dim("— 48 pass, 0 fail")}`,
+  ];
+  if (t.status === "exited") lines.push("", red(`claude exited with code ${t.exitCode ?? 0}`), "");
+  else lines.push("", PROMPT);
+  return lines.join("\r\n");
 }
 
 /**
- * Stand-in for the PTY bridge: prints a fake Claude Code TUI banner and echoes input with
+ * Stand-in for the PTY bridge: draws a fake Claude Code TUI for the selected thread and echoes input with
  * minimal line editing. Purely local; nothing is sent anywhere.
  */
 export class MockTerminalTransport implements TerminalTransport {
-  constructor(private readonly info: (threadId: string) => MockThreadInfo | undefined) {}
+  constructor(private readonly daemon: Pick<MockDaemonClient, "peek">) {}
 
   attach(threadId: string, size: TerminalSize): TerminalSession {
-    const listeners = new Set<(b: Uint8Array) => void>();
+    const data = new Set<(b: Uint8Array) => void>();
+    const status = new Set<(s: TerminalStatus) => void>();
     const encoder = new TextEncoder();
+    let current = threadId;
     let line = "";
     let disposed = false;
     let cols = size.cols;
+    let last: TerminalStatus = { state: "attaching" };
 
     const out = (s: string) => {
       if (disposed) return;
       const bytes = encoder.encode(s);
-      for (const l of listeners) l(bytes);
+      for (const l of data) l(bytes);
+    };
+    const setStatus = (s: TerminalStatus) => {
+      last = s;
+      for (const l of status) l(s);
+    };
+    const draw = () => {
+      const state = this.daemon.peek();
+      const t = state.threads.find((x) => x.id === current);
+      if (!t) return;
+      const model = state.statuslines.find((s) => s.threadId === current)?.model ?? "Opus";
+      // tmux repaints the whole screen on attach, select-window and resize.
+      out(`${ESC}2J${ESC}3J${ESC}H${screen(t, model, cols)}${line}`);
+      setStatus({ state: "ready", threadId: current });
     };
 
-    const info = this.info(threadId) ?? { title: threadId, cwd: "~", model: "Opus" };
-    const banner = () => {
-      const width = Math.max(40, Math.min(64, cols - 2));
-      const lines = box(
-        [
-          ` ${accent("✻")} ${bold("Welcome to Claude Code!")}`,
-          "",
-          `   ${dim("/help for help, /status for your current setup")}`,
-          "",
-          `   ${dim("cwd:")} ${info.cwd}`,
-          `   ${dim("model:")} ${info.model}  ${dim("·")}  ${dim("tmux:")} ccx:${threadId}`,
-        ],
-        width,
-      );
-      return [
-        ...lines,
-        "",
-        dim(" ※ mock transport · TODO(M0): tmux attach"),
-        "",
-        `${PROMPT}${dim(`continue with ${info.title}`)}`,
-        "",
-        `${accent("●")} Picking up where we left off on ${bold(info.title)}.`,
-        `  ${dim("⎿")}  Read ${bold("SPEC.md")} ${dim("(249 lines)")}`,
-        `  ${dim("⎿")}  ${green("✓")} bun test ${dim("— 48 pass, 0 fail")}`,
-        "",
-        PROMPT,
-      ].join("\r\n");
-    };
-
-    // Deliver the banner asynchronously, like a real attach would.
-    const t = setTimeout(() => out(banner()), 0);
+    // Deliver the first screen asynchronously, like a real attach would.
+    let timer = setTimeout(draw, 0);
 
     return {
       onData(listener) {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
+        data.add(listener);
+        return () => data.delete(listener);
       },
-      write(data) {
+      onStatus(listener) {
+        status.add(listener);
+        listener(last);
+        return () => status.delete(listener);
+      },
+      write(input) {
         // The mock ignores escape sequences (arrows, function keys, focus reports).
-        const plain = data.replace(/\x1b(\[[0-9;?]*[ -/]*[@-~]|O.|.)?/g, "");
+        const plain = input.replace(/\x1b(\[[0-9;?]*[ -/]*[@-~]|O.|.)?/g, "");
         for (const ch of plain) {
           if (ch === "\r") {
             const text = line.trim();
             line = "";
             out("\r\n");
             if (text) {
-              out(`${accent("●")} ${dim("(mock)")} Got it: “${text}”.\r\n  ${dim("⎿")}  ${dim("A real session would receive this via tmux.")}\r\n`);
+              out(
+                `${magenta("●")} ${dim("(mock)")} Got it: “${text}”.\r\n  ${dim("⎿")}  ${dim("A real session would receive this through the PTY bridge.")}\r\n`,
+              );
             }
             out(`\r\n${PROMPT}`);
           } else if (ch === "\x7f" || ch === "\b") {
@@ -110,13 +149,20 @@ export class MockTerminalTransport implements TerminalTransport {
       resize(next) {
         if (next.cols === cols) return;
         cols = next.cols;
-        // tmux repaints the whole screen on resize; mimic that instead of letting xterm reflow the box.
-        out(`${ESC}2J${ESC}3J${ESC}H${banner()}${line}`);
+        draw();
+      },
+      select(id) {
+        current = id;
+        line = "";
+        setStatus({ state: "attaching" });
+        clearTimeout(timer);
+        timer = setTimeout(draw, 0);
       },
       dispose() {
         disposed = true;
-        clearTimeout(t);
-        listeners.clear();
+        clearTimeout(timer);
+        data.clear();
+        status.clear();
       },
     };
   }

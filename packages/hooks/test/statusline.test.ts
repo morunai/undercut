@@ -1,7 +1,19 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BIN, FIXTURES, SHELLS, TOKEN, basePath, blackhole, closedPortUrl, mockDaemon, run, tempHome } from "./helpers.ts";
+import {
+  BIN,
+  basePath,
+  blackhole,
+  closedPortUrl,
+  FIXTURES,
+  mockDaemon,
+  must,
+  run,
+  SHELLS,
+  TOKEN,
+  tempHome,
+} from "./helpers";
 
 const WRAP = join(BIN, "ccx-statusline");
 const daemon = mockDaemon();
@@ -9,7 +21,12 @@ afterAll(() => daemon.stop());
 
 const enc = new TextEncoder();
 const inputs: [string, Uint8Array][] = [
-  ["json + trailing newline", enc.encode(JSON.stringify({ model: { display_name: "Opus" }, cost: { total_cost_usd: 1.23 }, cwd: "/tmp/ü x" }) + "\n")],
+  [
+    "json + trailing newline",
+    enc.encode(
+      `${JSON.stringify({ model: { display_name: "Opus" }, cost: { total_cost_usd: 1.23 }, cwd: "/tmp/ü x" })}\n`,
+    ),
+  ],
   ["no trailing newline", enc.encode('{"session_id":"abc"}')],
   ["multiple trailing newlines", enc.encode('{"a":1}\n\n\n')],
   ["empty", new Uint8Array()],
@@ -24,7 +41,7 @@ const originals: [string, string][] = [
 
 function withHome(orig: string | null) {
   const h = tempHome();
-  if (orig !== null) writeFileSync(join(h.dir, "statusline.original.cmd"), orig + "\n");
+  if (orig !== null) writeFileSync(join(h.dir, "statusline.original.cmd"), `${orig}\n`);
   return h;
 }
 
@@ -51,7 +68,7 @@ for (const sh of SHELLS) {
             expect(Array.from(wrapped.stderr)).toEqual(Array.from(direct.stderr));
             expect(wrapped.code).toBe(direct.code);
             expect(await daemon.waitFor(n + 1)).toBe(true);
-            const req = daemon.requests.at(-1)!;
+            const req = must(daemon.requests.at(-1));
             expect(req.path).toBe("/v1/statusline");
             expect(req.headers.authorization).toBe(`Bearer ${TOKEN}`);
             expect(req.headers["x-ccx-thread-id"]).toBe("t_status");
@@ -67,7 +84,7 @@ for (const sh of SHELLS) {
       const h = withHome(null);
       try {
         const n = daemon.requests.length;
-        const r = await run([sh, WRAP], { stdin: inputs[0]![1], env: env(h.dir) });
+        const r = await run([sh, WRAP], { stdin: must(inputs[0])[1], env: env(h.dir) });
         expect(r.code).toBe(0);
         expect(r.stdout.length + r.stderr.length).toBe(0);
         expect(await daemon.waitFor(n + 1)).toBe(true);
@@ -77,12 +94,15 @@ for (const sh of SHELLS) {
     });
 
     test("missing token: no relay, output still identical", async () => {
-      const h = withHome(originals[0]![1]);
+      const h = withHome(must(originals[0])[1]);
       try {
         writeFileSync(join(h.dir, "token"), "");
         const n = daemon.requests.length;
-        const direct = await run(["/bin/sh", "-c", originals[0]![1]], { stdin: inputs[0]![1], env: env(h.dir) });
-        const wrapped = await run([sh, WRAP], { stdin: inputs[0]![1], env: env(h.dir) });
+        const direct = await run(["/bin/sh", "-c", must(originals[0])[1]], {
+          stdin: must(inputs[0])[1],
+          env: env(h.dir),
+        });
+        const wrapped = await run([sh, WRAP], { stdin: must(inputs[0])[1], env: env(h.dir) });
         expect(Array.from(wrapped.stdout)).toEqual(Array.from(direct.stdout));
         expect(wrapped.code).toBe(direct.code);
         await Bun.sleep(150);
@@ -93,13 +113,13 @@ for (const sh of SHELLS) {
     });
 
     test("non-loopback CCX_DAEMON_URL: no relay, output still identical", async () => {
-      const h = withHome(originals[0]![1]);
+      const h = withHome(must(originals[0])[1]);
       try {
         const port = new URL(daemon.url).port;
         const e = env(h.dir, { CCX_DAEMON_URL: `http://127.0.0.1:1@127.0.0.1:${port}` });
         const n = daemon.requests.length;
-        const direct = await run(["/bin/sh", "-c", originals[0]![1]], { stdin: inputs[0]![1], env: e });
-        const wrapped = await run([sh, WRAP], { stdin: inputs[0]![1], env: e });
+        const direct = await run(["/bin/sh", "-c", must(originals[0])[1]], { stdin: must(inputs[0])[1], env: e });
+        const wrapped = await run([sh, WRAP], { stdin: must(inputs[0])[1], env: e });
         expect(Array.from(wrapped.stdout)).toEqual(Array.from(direct.stdout));
         expect(Array.from(wrapped.stderr)).toEqual(Array.from(direct.stderr));
         expect(wrapped.code).toBe(direct.code);
@@ -115,8 +135,8 @@ for (const sh of SHELLS) {
       const h = withHome("cat");
       try {
         for (const url of [await closedPortUrl(), bh.url]) {
-          const r = await run([sh, WRAP], { stdin: inputs[0]![1], env: env(h.dir, { CCX_DAEMON_URL: url }) });
-          expect(Array.from(r.stdout)).toEqual(Array.from(inputs[0]![1]));
+          const r = await run([sh, WRAP], { stdin: must(inputs[0])[1], env: env(h.dir, { CCX_DAEMON_URL: url }) });
+          expect(Array.from(r.stdout)).toEqual(Array.from(must(inputs[0])[1]));
           expect(r.code).toBe(0);
           // The relay is backgrounded with stdout/stderr detached: the 0.5 s curl timeout is not on our path.
           expect(r.ms).toBeLessThan(250);
@@ -130,7 +150,10 @@ for (const sh of SHELLS) {
     test("does not recurse if the stashed original is the wrapper itself", async () => {
       const h = withHome(`${sh} '${WRAP}'`);
       try {
-        const r = await run([sh, WRAP], { stdin: inputs[0]![1], env: env(h.dir, { CCX_DAEMON_URL: await closedPortUrl() }) });
+        const r = await run([sh, WRAP], {
+          stdin: must(inputs[0])[1],
+          env: env(h.dir, { CCX_DAEMON_URL: await closedPortUrl() }),
+        });
         expect(r.code).toBe(0);
         expect(r.stdout.length).toBe(0);
         expect(r.ms).toBeLessThan(1000);

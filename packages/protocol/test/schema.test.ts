@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import Ajv2020 from "ajv/dist/2020";
-import { EVENT_TYPES, type Event } from "../src";
+import { canonicalJson, EVENT_TYPES, type Event, TRANSCRIPT_MESSAGE_KINDS } from "../src";
 import * as fx from "./fixtures";
 
 const SCHEMA_DIR = join(import.meta.dir, "..", "schema");
@@ -34,7 +34,7 @@ function walkObjects(node: unknown, path: string, out: string[]): void {
 
 describe("schema files", () => {
   test("all are draft 2020-12 with a title and compile", () => {
-    expect(files.length).toBeGreaterThanOrEqual(9);
+    expect(files.length).toBeGreaterThanOrEqual(10);
     for (const [file, schema] of Object.entries(schemas)) {
       expect(schema.$schema, file).toBe("https://json-schema.org/draft/2020-12/schema");
       expect(typeof schema.title, file).toBe("string");
@@ -54,10 +54,14 @@ describe("entities", () => {
     ["project.schema.json", fx.project],
     ["thread.schema.json", fx.thread],
     ["thread.schema.json", fx.fork],
+    ["thread.schema.json", fx.unmanaged],
     ["session.schema.json", fx.session],
+    ["session.schema.json", fx.forkSession],
     ["agent.schema.json", fx.agent],
+    ["agent.schema.json", fx.shell],
     ["statusline.schema.json", fx.statusline],
     ["permission-request.schema.json", fx.permission],
+    ["permission-request.schema.json", fx.deniedPermission],
     ["state.schema.json", fx.state],
   ] as const)("%s accepts fixture", (ref, data) => {
     expect(validate(ref, data)).toBe(true);
@@ -67,6 +71,56 @@ describe("entities", () => {
     expect(validate("thread.schema.json", { ...fx.thread, status: "sleeping" })).toBe(false);
     expect(validate("agent.schema.json", { ...fx.agent, status: "zombie" })).toBe(false);
     expect(validate("project.schema.json", { ...fx.project, extra: 1 })).toBe(false);
+    expect(validate("permission-request.schema.json", { ...fx.permission, status: "decided" })).toBe(false);
+    expect(validate("permission-request.schema.json", { ...fx.permission, inputDigest: "ABC" })).toBe(false);
+    const { expiresAt: _, ...noExpiry } = fx.permission;
+    expect(validate("permission-request.schema.json", noExpiry)).toBe(false);
+  });
+
+  test("status enums follow the accepted decisions (Q8, D20/D21)", () => {
+    const enumOf = (file: string, def: string) => schemas[file].$defs[def].enum as string[];
+    expect(enumOf("thread.schema.json", "ThreadStatus")).toEqual(
+      expect.arrayContaining(["working", "needs_input", "idle", "exited", "dormant", "done", "failed"]),
+    );
+    expect(enumOf("agent.schema.json", "AgentStatus")).toEqual([
+      "starting",
+      "running",
+      "done",
+      "failed",
+      "stopped",
+      "interrupted",
+    ]);
+    expect(enumOf("permission-request.schema.json", "PermissionStatus")).toEqual([
+      "pending",
+      "allowed",
+      "denied",
+      "expired",
+      "cancelled",
+    ]);
+  });
+});
+
+describe("transcript messages", () => {
+  test("every kind has a fixture and validates", () => {
+    expect(new Set(fx.messages.map((m) => m.kind))).toEqual(new Set(TRANSCRIPT_MESSAGE_KINDS));
+    for (const m of fx.messages) expect(validate("transcript.schema.json", m), m.kind).toBe(true);
+  });
+
+  test("fields must match the kind", () => {
+    expect(validate("transcript.schema.json", { kind: "user", uuid: "u", sessionId: "s", ts: 1 })).toBe(false);
+    expect(
+      validate("transcript.schema.json", { kind: "user", uuid: "u", sessionId: "s", ts: 1, text: "x", toolUseId: "t" }),
+    ).toBe(false);
+    expect(validate("transcript.schema.json", { kind: "nope", uuid: "u", sessionId: "s", ts: 1 })).toBe(false);
+  });
+});
+
+describe("canonicalJson", () => {
+  test("sorts keys at every depth and drops undefined members", () => {
+    expect(canonicalJson({ b: 1, a: { d: [1, { z: null, y: "x" }], c: undefined } })).toBe(
+      '{"a":{"d":[1,{"y":"x","z":null}]},"b":1}',
+    );
+    expect(canonicalJson("é\n")).toBe(JSON.stringify("é\n"));
   });
 });
 
@@ -84,11 +138,21 @@ describe("events", () => {
       payload: { threadId: fx.thread.id, status: "working", previousStatus: "idle" },
     },
     { type: "session.started", seq: 6, ts: 6, threadId: fx.thread.id, payload: { session: fx.session } },
-    { type: "agent.started", seq: 7, ts: 7, threadId: fx.thread.id, payload: { agent: fx.agent } },
+    { type: "session.updated", seq: 6, ts: 6, threadId: fx.fork.id, payload: { session: fx.forkSession } },
+    { type: "agent.started", seq: 7, ts: 7, threadId: fx.thread.id, payload: { agent: fx.shell } },
+    { type: "agent.updated", seq: 7, ts: 7, threadId: fx.thread.id, payload: { agent: fx.shell } },
     { type: "agent.ended", seq: 8, ts: 8, threadId: fx.thread.id, payload: { agent: fx.agent } },
     { type: "statusline", seq: 9, ts: 9, threadId: fx.thread.id, payload: { statusline: fx.statusline } },
+    {
+      type: "transcript.appended",
+      seq: 9,
+      ts: 9,
+      threadId: fx.thread.id,
+      payload: { threadId: fx.thread.id, sessionId: fx.session.id, messages: fx.messages },
+    },
     { type: "permission.requested", seq: 10, ts: 10, payload: { permission: fx.permission } },
-    { type: "permission.resolved", seq: 11, ts: 11, payload: { permission: fx.permission } },
+    { type: "permission.updated", seq: 10, ts: 10, payload: { permission: fx.permission } },
+    { type: "permission.resolved", seq: 11, ts: 11, payload: { permission: fx.deniedPermission } },
     { type: "snapshot", seq: 12, ts: 12, payload: { state: fx.state } },
   ];
 
@@ -97,13 +161,17 @@ describe("events", () => {
       [
         "agent.ended",
         "agent.started",
+        "agent.updated",
         "permission.requested",
         "permission.resolved",
+        "permission.updated",
         "project.created",
         "project.updated",
         "session.started",
+        "session.updated",
         "snapshot",
         "statusline",
+        "transcript.appended",
         "thread.created",
         "thread.deleted",
         "thread.status",
@@ -141,10 +209,38 @@ describe("api bodies", () => {
         branchDeleted: false,
       }),
     ).toBe(true);
-    expect(validate(def("PermissionDecisionRequest"), { decision: "deny", reason: "no" })).toBe(true);
+    const digest = fx.permission.inputDigest;
+    expect(
+      validate(def("PermissionDecisionRequest"), {
+        decision: "deny",
+        threadId: fx.thread.id,
+        inputDigest: digest,
+        message: "no",
+      }),
+    ).toBe(true);
     expect(validate(def("PermissionDecisionResponse"), { permission: fx.permission })).toBe(true);
     expect(validate(def("HookIngestRequest"), { hookEvent: "SessionStart", threadId: "t", payload: {} })).toBe(true);
-    expect(validate(def("HookIngestResponse"), { ok: true, decision: "allow" })).toBe(true);
+    expect(
+      validate(def("HookIngestRequest"), { hookEvent: "SubagentStart", tmuxPane: "%3", claudePid: 42, payload: {} }),
+    ).toBe(true);
+    const allow = { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } };
+    expect(validate(def("PermissionHookOutput"), allow)).toBe(true);
+    expect(validate(def("PermissionHookOutput"), {})).toBe(true);
+    expect(validate(def("HookIngestResponse"), { ok: true, permissionId: "prm_1", hookOutput: allow })).toBe(true);
+    expect(validate(def("UpdateThreadRequest"), { pinned: true, done: false })).toBe(true);
+    expect(validate(def("PromptRequest"), { text: "/model", asCommand: true })).toBe(true);
+    expect(validate(def("PromptResponse"), { ok: true, delivery: "pending" })).toBe(true);
+    expect(
+      validate(def("TranscriptPage"), {
+        threadId: fx.thread.id,
+        sessionId: fx.session.id,
+        messages: fx.messages,
+        nextCursor: "c1",
+      }),
+    ).toBe(true);
+    expect(validate(def("PtyClientMessage"), { type: "resize", cols: 120, rows: 40 })).toBe(true);
+    expect(validate(def("PtyServerMessage"), { type: "ready", threadId: "t", viewSession: "ccx-view-1" })).toBe(true);
+    expect(validate(def("ErrorResponse"), { error: { code: "gone", message: "expired" } })).toBe(true);
     expect(validate(def("ErrorResponse"), { error: { code: "branch_unmerged", message: "m" } })).toBe(true);
     expect(validate(def("HealthResponse"), { ok: true, version: "0", pid: 1, startedAt: 1 })).toBe(true);
   });
@@ -153,6 +249,16 @@ describe("api bodies", () => {
     expect(validate(def("CreateThreadRequest"), { kind: "fork" })).toBe(false);
     expect(validate(def("PromptRequest"), {})).toBe(false);
     expect(validate(def("PermissionDecisionRequest"), { decision: "maybe" })).toBe(false);
+    expect(validate(def("PermissionDecisionRequest"), { decision: "allow" })).toBe(false);
+    expect(
+      validate(def("PermissionDecisionRequest"), { decision: "allow", threadId: "t", inputDigest: "x".repeat(64) }),
+    ).toBe(false);
     expect(validate(def("HookIngestRequest"), { hookEvent: "Bogus", payload: {} })).toBe(false);
+    expect(
+      validate(def("PermissionHookOutput"), {
+        hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow", updatedInput: {} } },
+      }),
+    ).toBe(false);
+    expect(validate(def("UpdateThreadRequest"), {})).toBe(false);
   });
 });

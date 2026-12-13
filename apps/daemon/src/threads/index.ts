@@ -1,20 +1,25 @@
 /**
- * ThreadService (src/interfaces.ts) — orchestration of Store + TmuxAdapter + WorktreeManager + EventBus,
- * implemented by DaemonThreadService (./service.ts).
+ * ThreadService (src/interfaces.ts) — orchestration of Store + TmuxServer + WorktreeManager + EventBus,
+ * implemented by DaemonThreadService (./service.ts); PaneMonitor (./monitor.ts) keeps statuses in step with tmux.
  *
  * - createThread: resolve/register the project (projectId or repoPath), id = ids.newId("thread"),
  *   worktree at defaultWorktreePath(repo, "<title-slug>-<id tail>") on branch `ccx/<slug>` unless
  *   overridden (worktree: false runs in the repo itself), tmux window named by thread id running
- *   claude (initial prompt as claude's positional argument); publishes project.created (if new) and
- *   thread.created. A failed launch rolls back the row and the fresh worktree/branch.
- * - forkThread: requires activeSessionId; `claude --resume <sid> --fork-session` in a new window,
- *   sharing the parent's worktree unless worktree: true. TODO(M0): ADR 0001 D4 session-id preassignment.
- * - sendPrompt: tmux paste into a running claude; a dormant/exited thread is (re)started with the
- *   prompt as its first message. TODO(M0): §3.8 injection gating.
- * - deleteThread: kill window; remove worktree/branch only when no other thread uses them; without
- *   force, an unmerged branch or dirty worktree → CcxError("branch_unmerged") and nothing changes.
- *   Child forks are kept (they become top-level; thread.updated is published for each).
- * - openThread: start claude (resume the active session) in a dormant, dead or missing window.
+ *   claude (initial prompt as claude's positional argument; `--settings` hooks, `--mcp-config`); window/pane
+ *   ids stored; publishes project.created (if new) and thread.created. A failed launch rolls back the row and
+ *   the fresh worktree/branch. The screen is then probed for the trust dialog (D30).
+ * - forkThread (D4): requires activeSessionId; `claude --resume <sid> --fork-session --session-id <new uuid>` in a
+ *   new window (Thread.pendingSessionId until SessionStart(fork) confirms it), sharing the parent's worktree
+ *   unless worktree: true.
+ * - sendPrompt (D25/D26/Q10): gated paste into a running claude (PromptInjector); a dormant/exited/missing
+ *   window is (re)started with the prompt as its first message (`launched`).
+ * - openThread: release a lazy placeholder once (D29.4), respawn a dead pane, recreate a missing window, re-run a
+ *   pending fork with the same session id (D4.5). trustThread: the human's trust answer (Q12).
+ * - updateThread: title, statusNote, pinned, done (Q8).
+ * - deleteThread: kill window; remove worktree/branch only when no other thread uses them (never for unmanaged
+ *   threads); without force, an unmerged branch or dirty worktree → CcxError("branch_unmerged") and nothing
+ *   changes. Child forks are kept (they become top-level; thread.updated is published for each).
+ * - forkDetected / forkPointResolved: the transcript pipeline's ForkThreadSink (Q2, D10).
  */
 export type { LaunchMode, LaunchSpec, ThreadService } from "../interfaces";
 export {
@@ -27,4 +32,5 @@ export {
   MAX_LAUNCH_PROMPT_BYTES,
 } from "./launch";
 export { KeyedLock } from "./lock";
-export { DaemonThreadService, type ThreadServiceDeps } from "./service";
+export { PaneMonitor, type PaneMonitorDeps } from "./monitor";
+export { DaemonThreadService, type ThreadServiceDeps, type ThreadTmux } from "./service";

@@ -59,8 +59,10 @@ export function makePermission(over: Partial<PermissionRequest> = {}): Permissio
     threadId: "thr_a",
     toolName: "Bash",
     toolInput: { command: "ls" },
+    inputDigest: "0".repeat(64),
     status: "pending",
     createdAt: T0,
+    expiresAt: T0 + 580_000,
     ...over,
   };
 }

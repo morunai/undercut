@@ -12,30 +12,34 @@
  * - WS /v1/events: the same header (native clients: Swift URLSessionWebSocketTask, Bun, Tauri/Rust),
  *   or, for clients that cannot set upgrade headers (browser/webview `WebSocket`), the subprotocol
  *   offer `new WebSocket(url, ["ccx.v1", "ccx.bearer.<token>"])`. The server answers with
- *   `Sec-WebSocket-Protocol: ccx.v1`, so the token is not echoed back; a client offering only the
- *   bearer protocol gets it echoed (handshakes require a selected offer) — prefer offering ccx.v1.
+ *   `Sec-WebSocket-Protocol: ccx.v1`; the token is never echoed back (C12), so such clients must offer
+ *   ccx.v1 as well.
  *   The subprotocol is honoured only on upgrade requests, never on plain HTTP.
  * - WS stream: first message is a `snapshot` event (or, with `?since=<seq>`, the buffered events
  *   after seq when the bus still has them), then every bus event as one JSON text frame. Control
  *   pings every 15 s; a client that falls 4 MiB behind is closed with 1013 and should reconnect
  *   with `?since=<last seq>`. Shutdown closes with 1001.
  *
- * Hook ingest: POST /v1/hooks with a HookIngestRequest, or the raw-stdin shortcuts
- * POST /v1/hooks/<HookEventName> and POST /v1/statusline with header `X-Ccx-Thread-Id`
- * (= CCX_THREAD_ID). A thread id is required (body or header; they must agree).
- * Bodies must be application/json (or no content-type) and at most 4 MiB.
+ * Listener classes (ADR 0002 D1): 127.0.0.1 is `local`; the Tailscale address is `remote`. Hook ingest
+ * (POST /v1/hooks, /v1/hooks/:event, /v1/statusline) and the PTY bridge (WS /v1/threads/:id/pty) exist on
+ * `local` only (404 on `remote`), and the WS bearer subprotocol is honoured on `local` only.
+ *
+ * Startup gate: with `ready`, every route but /v1/health answers 503 until it returns true, so start-up
+ * recovery finishes before anything is served (hooks then fail safe).
  */
-import type { Server } from "bun";
+import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import { systemClock } from "../clock";
-import { assertAllowedBindAddress } from "../config/bind";
+import { assertAllowedBindAddress, LOOPBACK_V4 } from "../config/bind";
+import type { PeerVerdict } from "../config/whois";
 import { CcxError } from "../errors";
-import type { Clock, EventBus, HookIngest, PermissionBroker, ThreadService } from "../interfaces";
-import { createFetchHandler, errorResponse } from "./http";
+import type { Clock, EventBus, HookIngest, PermissionBroker, ThreadService, TranscriptTailer } from "../interfaces";
+import { isPtyWsData, type PtyWsData, type PtyWsHandler } from "../pty/ws";
+import { type AnyWsData, createFetchHandler, errorResponse } from "./http";
 import { DEFAULT_MAX_BODY_BYTES, warmValidators } from "./validate";
-import { EventStream, type WsData } from "./ws";
+import { EventStream, WS_CLOSE, type WsData } from "./ws";
 
 export { bearerFromHeader, bearerFromWsProtocol, constantTimeEqual, isAuthorized } from "./auth";
-export { createFetchHandler, STATUSLINE_PATH, THREAD_ID_HEADER } from "./http";
+export { type AnyWsData, createFetchHandler, type ListenerClass, STATUSLINE_PATH, THREAD_ID_HEADER } from "./http";
 export { EventStream, parseSince, selectSubprotocol, WS_APP_PROTOCOL, WS_CLOSE } from "./ws";
 
 export interface ServerOptions {
@@ -48,6 +52,13 @@ export interface ServerOptions {
   threads: ThreadService;
   hooks?: HookIngest;
   permissions?: PermissionBroker;
+  transcripts?: Pick<TranscriptTailer, "page">;
+  /** WS /v1/threads/:id/pty (loopback listener only). */
+  pty?: PtyWsHandler;
+  /** C15: Tailscale whois check for the remote listener (see config/whois.ts). */
+  peerCheck?: (ip: string) => Promise<PeerVerdict>;
+  /** Startup gate: 503 on every route but /v1/health until it returns true. */
+  ready?: () => boolean;
   clock?: Clock;
   version?: string;
   heartbeatMs?: number;
@@ -57,10 +68,21 @@ export interface ServerOptions {
 }
 
 export interface RunningServer {
-  /** `http://<host>:<port>` per bound address, in hostnames order. */
+  /** `http://<host>:<port>` per bound address (loopback first). */
   readonly urls: string[];
   readonly port: number;
   readonly events: EventStream;
+  /**
+   * ADR 0002 C13/C24: switch to a new token. Every event stream and PTY socket is closed with 4401 (they were
+   * authenticated with the old token); requests with the old token answer 401 from now on.
+   */
+  setToken(token: string): void;
+  /**
+   * ADR 0002 C3: Tailscale came up late, changed address or went away. Replaces the non-loopback listener
+   * (undefined = loopback only); connections on the old address are closed. A bind failure leaves loopback only.
+   * Returns true when something changed.
+   */
+  setRemote(hostname: string | undefined): boolean;
   /** Close WS clients and stop listening. Idempotent. */
   stop(): Promise<void>;
 }
@@ -81,37 +103,51 @@ export function startServer(opts: ServerOptions): RunningServer {
     heartbeatMs: opts.heartbeatMs,
     onError: (err) => log("event stream failed", err),
   });
-  const fetch = createFetchHandler({
-    token: opts.token,
-    threads: opts.threads,
-    hooks: opts.hooks,
-    permissions: opts.permissions,
-    health: { version: opts.version ?? "0.0.0", startedAt: clock.now() },
-    maxBodyBytes,
-    log,
-  });
+  let currentToken = opts.token;
+  const handlerFor = (hostname: string) =>
+    createFetchHandler({
+      token: () => currentToken,
+      listener: hostname === LOOPBACK_V4 ? "local" : "remote",
+      threads: opts.threads,
+      hooks: opts.hooks,
+      permissions: opts.permissions,
+      transcripts: opts.transcripts,
+      pty: opts.pty !== undefined,
+      ...(opts.ready ? { ready: opts.ready } : {}),
+      ...(opts.peerCheck && hostname !== LOOPBACK_V4 ? { peerCheck: opts.peerCheck } : {}),
+      clock,
+      health: { version: opts.version ?? "0.0.0", startedAt: clock.now() },
+      maxBodyBytes,
+      log,
+    });
+  const websocket = combinedWebSocket(events.handler, opts.pty?.handler);
 
-  const servers: Server<WsData>[] = [];
+  let servers: Server<AnyWsData>[] = [];
   let port = opts.port;
+  const bind = (hostname: string): Server<AnyWsData> => {
+    assertAllowedBindAddress(hostname);
+    const server: Server<AnyWsData> = Bun.serve<AnyWsData>({
+      hostname,
+      port,
+      development: false,
+      maxRequestBodySize: maxBodyBytes,
+      fetch: handlerFor(hostname),
+      websocket,
+      error(err) {
+        log("unhandled request error", err);
+        return errorResponse(new CcxError("internal", "internal error"));
+      },
+    });
+    // Defence in depth: Bun must report the exact address we asked for.
+    if (server.hostname !== hostname) {
+      server.stop(true);
+      throw new CcxError("internal", `bound ${server.hostname} instead of ${hostname}`);
+    }
+    return server;
+  };
   try {
     for (const hostname of opts.hostnames) {
-      const server: Server<WsData> = Bun.serve<WsData>({
-        hostname,
-        port,
-        development: false,
-        maxRequestBodySize: maxBodyBytes,
-        fetch,
-        websocket: events.handler,
-        error(err) {
-          log("unhandled request error", err);
-          return errorResponse(new CcxError("internal", "internal error"));
-        },
-      });
-      // Defence in depth: Bun must report the exact address we asked for.
-      if (server.hostname !== hostname) {
-        server.stop(true);
-        throw new CcxError("internal", `bound ${server.hostname} instead of ${hostname}`);
-      }
+      const server = bind(hostname);
       servers.push(server);
       port = server.port as number;
     }
@@ -123,14 +159,78 @@ export function startServer(opts: ServerOptions): RunningServer {
 
   let stopped = false;
   return {
-    urls: servers.map((s) => `http://${s.hostname}:${s.port}`),
+    get urls() {
+      return servers.map((s) => `http://${s.hostname}:${s.port}`);
+    },
     port,
     events,
+    setRemote(hostname: string | undefined): boolean {
+      if (stopped) return false;
+      const current = servers.find((s) => s.hostname !== LOOPBACK_V4);
+      if ((current?.hostname ?? undefined) === hostname) return false;
+      if (current) {
+        // Connections of the old address (incl. its websockets) end with it (C3).
+        servers = servers.filter((s) => s !== current);
+        current.stop(true);
+        log(`stopped listening on ${current.hostname}:${port}`);
+      }
+      if (hostname !== undefined) {
+        try {
+          servers.push(bind(hostname));
+          log(`listening on ${hostname}:${port}`);
+        } catch (err) {
+          log(`cannot listen on ${hostname}:${port}; loopback only`, err);
+        }
+      }
+      return true;
+    },
+    setToken(token: string) {
+      if (token.length === 0) throw new CcxError("internal", "refusing an empty token");
+      if (token === currentToken) return;
+      currentToken = token;
+      events.disconnectAll(WS_CLOSE.revoked, "token rotated");
+      opts.pty?.disconnectAll(WS_CLOSE.revoked, "token rotated");
+    },
     async stop() {
       if (stopped) return;
       stopped = true;
       events.closeAll();
+      await opts.pty?.closeAll().catch((err) => log("closing terminals failed", err));
       await Promise.all(servers.map((s) => s.stop(true)));
+    },
+  };
+}
+
+/** One Bun.serve has one websocket handler: dispatch PTY sockets (data.kind === "pty") and event streams. */
+function combinedWebSocket(
+  events: WebSocketHandler<WsData>,
+  pty: WebSocketHandler<PtyWsData> | undefined,
+): WebSocketHandler<AnyWsData> {
+  const pick = (ws: ServerWebSocket<AnyWsData>) =>
+    isPtyWsData(ws.data)
+      ? { h: pty as WebSocketHandler<PtyWsData>, ws: ws as ServerWebSocket<PtyWsData> }
+      : { h: events, ws: ws as ServerWebSocket<WsData> };
+  return {
+    // The larger of the two limits; EventStream closes a lagging events client itself (1013).
+    backpressureLimit: Math.max(events.backpressureLimit ?? 0, pty?.backpressureLimit ?? 0) || undefined,
+    closeOnBackpressureLimit: true,
+    idleTimeout: Math.max(events.idleTimeout ?? 60, pty?.idleTimeout ?? 0),
+    sendPings: true,
+    open(ws) {
+      const { h, ws: w } = pick(ws);
+      (h.open as ((ws: ServerWebSocket<unknown>) => void) | undefined)?.(w as ServerWebSocket<unknown>);
+    },
+    message(ws, msg) {
+      const { h, ws: w } = pick(ws);
+      (h.message as (ws: ServerWebSocket<unknown>, m: string | Buffer) => void)(w as ServerWebSocket<unknown>, msg);
+    },
+    close(ws, code, reason) {
+      const { h, ws: w } = pick(ws);
+      (h.close as ((ws: ServerWebSocket<unknown>, c: number, r: string) => void) | undefined)?.(
+        w as ServerWebSocket<unknown>,
+        code,
+        reason,
+      );
     },
   };
 }

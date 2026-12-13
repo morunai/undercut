@@ -1,20 +1,26 @@
 import type {
   Agent,
   CreateThreadRequest,
-  DaemonEvent,
-  DaemonState,
+  DeleteThreadResponse,
+  Event,
+  EventType,
   ForkThreadRequest,
-  NormalizedMessage,
   PermissionDecision,
+  PermissionRequest,
+  PromptRequest,
+  PromptResponse,
   Thread,
   ThreadStatus,
-} from "@/protocol/types";
-import type { ConnectionState, DaemonClient, Unsubscribe } from "./client";
-import { SEED_IDS, SPAWN_LABELS, seedState, seedTranscript, statusline } from "./mock-seed";
+  TranscriptMessage,
+  TranscriptPage,
+  UpdateThreadRequest,
+} from "@ccx/protocol";
+import type { ConnectionState, DaemonClient, DaemonState, TranscriptQuery, Unsubscribe } from "./client";
+import { SEED_IDS, SPAWN_LABELS, seedState, seedTranscript, sessionIdFor, statusline } from "./mock-seed";
 import { applyEvent, emptyState } from "./reduce";
 
 export interface MockDaemonOptions {
-  /** `default`: 2 projects / 5 threads. `empty`: no projects (empty state). */
+  /** `default`: 2 projects / 8 threads covering every thread status. `empty`: no projects (empty state). */
   seed?: "default" | "empty";
   /** Run the timed simulation (status changes, subagents, statusline ticks). */
   simulate?: boolean;
@@ -29,31 +35,54 @@ export interface MockDaemonOptions {
 /** Simulated round-trip latency so the UI never relies on synchronous replies. */
 const LATENCY_MS = 40;
 
+/** Error shaped like the daemon's (`ErrorResponse.error.code`). */
+export class MockDaemonError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "MockDaemonError";
+  }
+}
+
+type Payload<T extends EventType> = Extract<Event, { type: T }>["payload"];
+
 /**
- * In-memory daemon for building the UI before the real one exists.
- * Owns a `DaemonState`, mutates it only through `applyEvent`, and streams the same events a
- * real daemon would. `tick()` advances the scripted simulation one step and is public so
- * tests can drive it deterministically without timers.
+ * In-memory daemon for building the UI without the real one.
+ * Owns a `DaemonState`, mutates it only through `applyEvent`, and streams the same events the daemon would
+ * (`packages/protocol` Event union). `tick()` advances the scripted simulation one step and is public so tests
+ * can drive it deterministically without timers.
  */
 export class MockDaemonClient implements DaemonClient {
+  readonly kind = "mock" as const;
   private state: DaemonState;
-  private readonly listeners = new Set<(e: DaemonEvent) => void>();
+  private readonly listeners = new Set<(e: Event) => void>();
   private readonly connListeners = new Set<(s: ConnectionState) => void>();
   private conn: ConnectionState = { status: "open", attempt: 0 };
-  /** Full scripted transcript per agent, and how much of it has been "written" so far. */
-  private readonly transcripts = new Map<string, { script: NormalizedMessage[]; emitted: number }>();
+  /** Full scripted transcript per Claude agent id, and how much of it has been "written" so far. */
+  private readonly transcripts = new Map<string, { script: TranscriptMessage[]; emitted: number }>();
   private readonly now: () => number;
   private timer: ReturnType<typeof setInterval> | undefined;
   private outageTimer: ReturnType<typeof setTimeout> | undefined;
   private step = 0;
   private spawned = 0;
   private idSeq = 0;
+  private seq = 0;
 
   constructor(private readonly opts: MockDaemonOptions = {}) {
     this.now = opts.now ?? Date.now;
     this.state = opts.seed === "empty" ? emptyState() : seedState(this.now());
     for (const a of this.state.agents) this.registerTranscript(a);
-    if (opts.startDown) this.conn = { status: "down", attempt: 4, nextRetryAt: this.now() + 8_000, error: "ECONNREFUSED 127.0.0.1:7777" };
+    if (opts.startDown) {
+      this.conn = {
+        status: "down",
+        attempt: 4,
+        since: this.now() - 42_000,
+        nextRetryAt: this.now() + 8_000,
+        error: "ECONNREFUSED 127.0.0.1:47800",
+      };
+    }
     if (opts.simulate) this.start();
   }
 
@@ -64,7 +93,7 @@ export class MockDaemonClient implements DaemonClient {
     return structuredClone(this.state);
   }
 
-  subscribe(onEvent: (event: DaemonEvent) => void): Unsubscribe {
+  subscribe(onEvent: (event: Event) => void): Unsubscribe {
     this.listeners.add(onEvent);
     return () => this.listeners.delete(onEvent);
   }
@@ -84,23 +113,22 @@ export class MockDaemonClient implements DaemonClient {
   }
 
   async createThread(req: CreateThreadRequest): Promise<Thread> {
-    await delay(LATENCY_MS);
-    this.assertOnline();
-    this.assertProject(req.projectId);
+    await this.online();
+    const projectId = req.projectId ?? this.state.projects[0]?.id ?? "";
+    this.assertProject(projectId);
     const t = this.newThread({
-      projectId: req.projectId,
-      title: req.title ?? `thread ${this.countThreads(req.projectId) + 1}`,
-      kind: req.kind ?? "issue",
+      projectId,
+      title: req.title ?? `thread ${this.countThreads(projectId) + 1}`,
+      kind: req.kind ?? "task",
       status: req.prompt ? "working" : "idle",
     });
-    this.emit({ type: "thread.upserted", threadId: t.id, payload: { thread: t }, ts: this.iso() });
+    this.emit("thread.created", { thread: t }, t.id);
     this.emitStatusline(t.id, "Opus", 0, 0);
     return t;
   }
 
   async fork(threadId: string, req: ForkThreadRequest = {}): Promise<Thread> {
-    await delay(LATENCY_MS);
-    this.assertOnline();
+    await this.online();
     const parent = this.thread(threadId);
     const index = 8 + (this.idSeq % 17);
     const t = this.newThread({
@@ -109,50 +137,108 @@ export class MockDaemonClient implements DaemonClient {
       kind: "fork",
       status: req.prompt ? "working" : "idle",
       parentThreadId: parent.id,
-      forkPointMessageUuid: `m_${parent.id.slice(2)}_${String(index).padStart(4, "0")}`,
+      forkPointMessageUuid: `msg_${parent.id.slice(4)}_${String(index).padStart(4, "0")}`,
       forkPointMessageIndex: index,
+      ...(req.worktree ? {} : { worktreePath: parent.worktreePath, branch: parent.branch }),
     });
-    this.emit({ type: "thread.upserted", threadId: t.id, payload: { thread: t }, ts: this.iso() });
+    this.emit("thread.created", { thread: t }, t.id);
     const sl = this.state.statuslines.find((s) => s.threadId === parent.id);
     this.emitStatusline(t.id, sl?.model ?? "Opus", sl?.contextPct ?? 0, 0);
     return t;
   }
 
-  async prompt(threadId: string, text: string): Promise<void> {
-    await delay(LATENCY_MS);
-    this.assertOnline();
-    if (!text.trim()) return;
-    this.setStatus(threadId, "working");
+  async updateThread(threadId: string, req: UpdateThreadRequest): Promise<Thread> {
+    await this.online();
+    const t = this.thread(threadId);
+    const next: Thread = { ...t, updatedAt: this.now() };
+    if (req.title !== undefined) next.title = req.title.replace(/[\u0000-\u001f]+/g, " ");
+    if (req.pinned !== undefined) next.pinned = req.pinned;
+    if (req.statusNote === null) delete next.statusNote;
+    else if (req.statusNote !== undefined) next.statusNote = req.statusNote;
+    if (req.done === true) next.status = "done";
+    else if (req.done === false && t.status === "done") next.status = "idle";
+    this.emit("thread.updated", { thread: next }, threadId);
+    return next;
   }
 
-  async deleteThread(threadId: string): Promise<void> {
-    await delay(LATENCY_MS);
-    this.assertOnline();
+  async openThread(threadId: string): Promise<void> {
+    await this.online();
+    const t = this.thread(threadId);
+    if (t.unmanaged) throw new MockDaemonError("conflict", "unmanaged threads have no tmux window");
+    if (t.status !== "exited" && t.status !== "dormant") return;
+    const { exitCode: _, ...rest } = t;
+    this.emit("thread.updated", { thread: { ...rest, status: "idle", updatedAt: this.now() } }, threadId);
+  }
+
+  async trustThread(threadId: string): Promise<void> {
+    await this.online();
+    const t = this.thread(threadId);
+    if (!t.awaitingTrust) throw new MockDaemonError("conflict", "no trust dialog on screen");
+    const { awaitingTrust: _, ...rest } = t;
+    this.emit("thread.updated", { thread: { ...rest, status: "idle", updatedAt: this.now() } }, threadId);
+  }
+
+  async prompt(threadId: string, req: PromptRequest): Promise<PromptResponse> {
+    await this.online();
+    const t = this.thread(threadId);
+    if (t.unmanaged) throw new MockDaemonError("conflict", "unmanaged threads are read-only");
+    if (t.status === "needs_input" || t.awaitingTrust) throw new MockDaemonError("conflict", "a dialog is on screen");
+    if (!req.text.trim()) return { ok: true };
+    const launched = t.status === "dormant" || t.status === "exited";
+    this.setStatus(threadId, "working");
+    return { ok: true, delivery: launched ? "launched" : "submitted" };
+  }
+
+  async deleteThread(threadId: string): Promise<DeleteThreadResponse> {
+    await this.online();
     // Forks of a deleted thread are re-parented to its parent, never silently deleted.
     const deleted = this.thread(threadId);
     for (const child of this.state.threads.filter((t) => t.parentThreadId === threadId)) {
-      const next: Thread = { ...child, updatedAt: this.iso() };
+      const next: Thread = { ...child, updatedAt: this.now() };
       if (deleted.parentThreadId) next.parentThreadId = deleted.parentThreadId;
       else delete next.parentThreadId;
-      this.emit({ type: "thread.upserted", threadId: next.id, payload: { thread: next }, ts: this.iso() });
+      this.emit("thread.updated", { thread: next }, next.id);
     }
-    this.emit({ type: "thread.deleted", threadId, payload: {}, ts: this.iso() });
+    this.emit("thread.deleted", { threadId }, threadId);
+    const shared = this.state.threads.some((t) => t.worktreePath === deleted.worktreePath);
+    return { threadId, windowKilled: !deleted.unmanaged, worktreeRemoved: !shared, branchDeleted: false };
   }
 
-  async resolvePermission(permissionId: string, decision: PermissionDecision): Promise<void> {
-    await delay(LATENCY_MS);
-    this.assertOnline();
-    const p = this.state.permissions.find((x) => x.id === permissionId);
-    if (!p) throw new Error(`unknown permission ${permissionId}`);
-    this.emit({ type: "permission.resolved", threadId: p.threadId, payload: { permissionId }, ts: this.iso() });
+  async decidePermission(
+    p: PermissionRequest,
+    decision: PermissionDecision,
+    message?: string,
+  ): Promise<PermissionRequest> {
+    await this.online();
+    const current = this.state.permissions.find((x) => x.id === p.id);
+    if (!current) throw new MockDaemonError("gone", `permission ${p.id} is no longer pending`);
+    if (current.threadId !== p.threadId || current.inputDigest !== p.inputDigest) {
+      throw new MockDaemonError("conflict", "threadId or inputDigest does not match the request");
+    }
+    const settled: PermissionRequest = {
+      ...current,
+      status: decision === "allow" ? "allowed" : "denied",
+      decidedBy: "local",
+      resolvedAt: this.now(),
+      ...(decision === "deny" && message ? { message } : {}),
+    };
+    this.emit("permission.resolved", { permission: settled }, p.threadId);
     this.setStatus(p.threadId, decision === "allow" ? "working" : "idle");
+    return settled;
   }
 
-  async getAgentTranscript(agentId: string): Promise<NormalizedMessage[]> {
-    await delay(LATENCY_MS);
-    this.assertOnline();
-    const t = this.transcripts.get(agentId);
-    return t ? t.script.slice(0, t.emitted) : [];
+  async getTranscript(threadId: string, q: TranscriptQuery = {}): Promise<TranscriptPage> {
+    await this.online();
+    const t = this.thread(threadId);
+    const sessionId = q.sessionId ?? t.activeSessionId ?? sessionIdFor(threadId);
+    const entry = q.agentId ? this.transcripts.get(q.agentId) : undefined;
+    if (q.agentId && !entry) throw new MockDaemonError("not_found", `no transcript for agent ${q.agentId}`);
+    return {
+      threadId,
+      sessionId,
+      ...(q.agentId ? { agentId: q.agentId } : {}),
+      messages: entry ? entry.script.slice(0, entry.emitted) : [],
+    };
   }
 
   // ── Simulation ──────────────────────────────────────────────────────────────
@@ -168,7 +254,7 @@ export class MockDaemonClient implements DaemonClient {
     this.timer = undefined;
   }
 
-  /** Snapshot without latency, for tests. */
+  /** Snapshot without latency, for tests and the mock terminal. */
   peek(): DaemonState {
     return this.state;
   }
@@ -178,7 +264,7 @@ export class MockDaemonClient implements DaemonClient {
     if (this.conn.status !== "open") return;
     const n = this.step++;
     this.tickStatuslines();
-    this.tickTranscripts();
+    this.tickAgents();
     this.tickMainThreadStatus(n);
     if (n % 5 === 2) this.spawnSubagent();
   }
@@ -186,13 +272,15 @@ export class MockDaemonClient implements DaemonClient {
   /** Drop the connection: reconnecting with backoff, then down. `reconnect()` restores it. */
   simulateOutage(): void {
     clearTimeout(this.outageTimer);
+    const since = this.now();
     const escalate = (attempt: number) => {
       const backoff = Math.min(8_000, 1_000 * 2 ** (attempt - 1));
       this.setConnection({
         status: attempt >= 3 ? "down" : "reconnecting",
         attempt,
+        since,
         nextRetryAt: this.now() + backoff,
-        error: "ECONNREFUSED 127.0.0.1:7777",
+        error: "ECONNREFUSED 127.0.0.1:47800",
       });
       this.outageTimer = setTimeout(() => escalate(attempt + 1), backoff);
     };
@@ -203,38 +291,57 @@ export class MockDaemonClient implements DaemonClient {
     const working = new Set(this.state.threads.filter((t) => t.status === "working").map((t) => t.id));
     for (const s of this.state.statuslines) {
       if (!working.has(s.threadId)) continue;
-      const contextPct = Math.min(97, s.contextPct + 1);
-      this.emit({
-        type: "statusline",
-        threadId: s.threadId,
-        payload: {
+      const contextPct = Math.min(97, (s.contextPct ?? 0) + 1);
+      this.emit(
+        "statusline",
+        {
           statusline: {
             ...s,
             contextPct,
             contextTokens: Math.round((contextPct / 100) * 200_000),
-            costUsd: round2(s.costUsd + 0.04),
-            limit5hPct: Math.min(100, s.limit5hPct + 1),
-            limit7dPct: s.limit7dPct + (this.step % 4 === 0 ? 1 : 0),
+            costUsd: round2((s.costUsd ?? 0) + 0.04),
+            limit5hPct: Math.min(100, (s.limit5hPct ?? 0) + 1),
+            limit7dPct: (s.limit7dPct ?? 0) + (this.step % 4 === 0 ? 1 : 0),
+            updatedAt: this.now(),
           },
         },
-        ts: this.iso(),
-      });
+        s.threadId,
+      );
     }
   }
 
-  private tickTranscripts(): void {
+  /** `starting` agents get their agent id and start running; running subagents stream, then end. */
+  private tickAgents(): void {
     for (const a of this.state.agents) {
-      if (a.status !== "running" || a.kind !== "subagent") continue;
-      const t = this.transcripts.get(a.id);
+      if (a.status === "starting") {
+        const running: Agent = {
+          ...a,
+          status: "running",
+          ...(a.kind === "subagent" ? { agentId: `agt_${a.id.slice(6)}`, agentType: "general-purpose" } : {}),
+        };
+        this.registerTranscript(running, 1);
+        this.emit("agent.updated", { agent: running }, a.threadId);
+        continue;
+      }
+      if (a.status !== "running" || a.kind !== "subagent" || !a.agentId) continue;
+      const t = this.transcripts.get(a.agentId);
       if (!t) continue;
       const next = t.script[t.emitted];
       if (next) {
         t.emitted++;
-        this.emit({ type: "agent.message", threadId: a.threadId, payload: { agentId: a.id, message: next }, ts: this.iso() });
+        this.emit(
+          "transcript.appended",
+          { threadId: a.threadId, sessionId: a.sessionId, agentId: a.agentId, messages: [next] },
+          a.threadId,
+        );
       } else {
         // Every third spawned subagent fails, so the failed counter moves too.
         const failed = a.label.endsWith("#3") || a.label.endsWith("#6");
-        this.emitAgent({ ...a, status: failed ? "failed" : "done", endedAt: this.iso() });
+        this.emit(
+          "agent.ended",
+          { agent: { ...a, status: failed ? "failed" : "done", endedAt: this.now() } },
+          a.threadId,
+        );
       }
     }
   }
@@ -257,51 +364,53 @@ export class MockDaemonClient implements DaemonClient {
     const a: Agent = {
       id: `toolu_sim_${this.spawned}`,
       threadId: host.id,
-      sessionId: host.activeSessionId,
+      sessionId: host.activeSessionId ?? sessionIdFor(host.id),
       kind: "subagent",
       label: `${base} #${this.spawned}`,
-      status: "running",
-      startedAt: this.iso(),
-      transcriptPath: `~/.claude/projects/mock/toolu_sim_${this.spawned}.jsonl`,
+      status: "starting",
+      startedAt: this.now(),
     };
-    this.registerTranscript(a, 1);
-    this.emitAgent(a);
+    this.emit("agent.started", { agent: a }, host.id);
   }
 
   // ── Helpers ─────────────────────────────────────────────────────────────────
 
   private registerTranscript(a: Agent, emitted?: number): void {
-    if (a.kind !== "subagent") return;
-    const script = seedTranscript(a.id, a.label.replace(/ #\d+$/, "-sim"), a.startedAt);
+    if (a.kind !== "subagent" || !a.agentId || this.transcripts.has(a.agentId)) return;
+    const script = seedTranscript(a, a.label.replace(/ #\d+$/, "-sim"));
     // Running seed agents are mid-way through their transcript; finished ones are complete.
     const done = emitted ?? (a.status === "running" ? Math.ceil(script.length / 2) + 1 : script.length);
-    this.transcripts.set(a.id, { script, emitted: Math.min(done, script.length) });
+    this.transcripts.set(a.agentId, { script, emitted: Math.min(done, script.length) });
   }
 
-  private emit(event: DaemonEvent): void {
+  private emit<T extends EventType>(type: T, payload: Payload<T>, threadId?: string): void {
+    const event = { type, payload, seq: ++this.seq, ts: this.now(), ...(threadId ? { threadId } : {}) } as Event;
     this.state = applyEvent(this.state, event);
     for (const l of this.listeners) l(event);
   }
 
-  private emitAgent(agent: Agent): void {
-    this.emit({ type: "agent.upserted", threadId: agent.threadId, payload: { agent }, ts: this.iso() });
-  }
-
   private emitStatusline(threadId: string, model: string, contextPct: number, costUsd: number): void {
     const any = this.state.statuslines[0];
-    this.emit({
-      type: "statusline",
+    this.emit(
+      "statusline",
+      {
+        statusline: statusline(threadId, this.now(), {
+          model,
+          contextPct,
+          contextTokens: Math.round((contextPct / 100) * 200_000),
+          costUsd,
+          ...(any?.limit5hPct !== undefined ? { limit5hPct: any.limit5hPct } : {}),
+          ...(any?.limit7dPct !== undefined ? { limit7dPct: any.limit7dPct } : {}),
+        }),
+      },
       threadId,
-      payload: { statusline: statusline(threadId, model, contextPct, costUsd, any?.limit5hPct ?? 0, any?.limit7dPct ?? 0) },
-      ts: this.iso(),
-    });
+    );
   }
 
   private setStatus(threadId: string, status: ThreadStatus): void {
     const t = this.thread(threadId);
     if (t.status === status) return;
-    const next = { ...t, status, updatedAt: this.iso() };
-    this.emit({ type: "thread.upserted", threadId, payload: { thread: next }, ts: this.iso() });
+    this.emit("thread.status", { threadId, status, previousStatus: t.status }, threadId);
   }
 
   private setConnection(next: ConnectionState): void {
@@ -311,46 +420,44 @@ export class MockDaemonClient implements DaemonClient {
 
   private newThread(p: Pick<Thread, "projectId" | "title" | "kind" | "status"> & Partial<Thread>): Thread {
     const seq = ++this.idSeq;
-    const id = `t_new_${seq}`;
+    const id = `thr_new_${seq}`;
     const slug = p.title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-    const session = `s_new_${seq}`;
+    const session = sessionIdFor(id);
     return {
       id,
-      worktreePath: `~/code/.ccx/worktrees/${slug}`,
+      worktreePath: `/Users/me/.ccx/worktrees/${slug}`,
       branch: `ccx/${slug}`,
-      tmuxWindow: `ccx:${id}`,
+      tmuxWindow: id,
+      pinned: false,
       sessionIds: [session],
       activeSessionId: session,
-      createdAt: this.iso(),
-      updatedAt: this.iso(),
+      createdAt: this.now(),
+      updatedAt: this.now(),
       ...p,
     };
   }
 
   private thread(id: string): Thread {
     const t = this.state.threads.find((x) => x.id === id);
-    if (!t) throw new Error(`unknown thread ${id}`);
+    if (!t) throw new MockDaemonError("not_found", `unknown thread ${id}`);
     return t;
   }
 
   /**
-   * Commands fail while the daemon is unreachable, exactly like the real client's fetches would.
+   * Simulated latency; commands fail while the daemon is unreachable, exactly like the real client's fetches.
    * `getState` stays available so the `down` scenario can show the last known state.
    */
-  private assertOnline(): void {
+  private async online(): Promise<void> {
+    await delay(LATENCY_MS);
     if (this.conn.status !== "open") throw new Error(this.conn.error ?? "daemon unreachable");
   }
 
   private assertProject(id: string): void {
-    if (!this.state.projects.some((p) => p.id === id)) throw new Error(`unknown project ${id}`);
+    if (!this.state.projects.some((p) => p.id === id)) throw new MockDaemonError("not_found", `unknown project ${id}`);
   }
 
   private countThreads(projectId: string): number {
     return this.state.threads.filter((t) => t.projectId === projectId).length;
-  }
-
-  private iso(): string {
-    return new Date(this.now()).toISOString();
   }
 }
 

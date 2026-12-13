@@ -1,0 +1,123 @@
+#!/bin/sh
+# ccx-permission-hook [--ccx-launch]
+#
+# Claude Code `PermissionRequest` hook for ccx (SPEC §4.2 as amended, ADR 0001
+# D12-D16, DECISIONS 2026-12-13). The only blocking ccx hook.
+#
+#   - No CCX_THREAD_ID (a session ccx did not launch): exit 0 at once, no
+#     output (Q6: no phone cards for unmanaged sessions in v1).
+#   - Otherwise POST the hook stdin, unchanged, to
+#       ${CCX_DAEMON_URL:-http://127.0.0.1:47800}/v1/hooks/PermissionRequest
+#     and wait for the daemon's long-poll answer (it decides or gives up at
+#     580 s; this client gives up at 590 s; Claude Code's hook timeout is 600 s).
+#   - A 2xx answer carrying a decision
+#       {"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{...}}}
+#     is printed on stdout VERBATIM. Anything else (`{}`, 204, 4xx/5xx, daemon
+#     down, timeout, token missing, bad URL, curl missing) prints NOTHING, so
+#     Claude Code keeps its own TUI prompt (S4). Never exit non-zero: exit codes
+#     must not decide anything (D13).
+#   - SIGTERM / SIGINT / SIGHUP (Claude Code kills the hook on a terminal
+#     No/Esc and at its timeout): kill curl at once so the daemon sees the
+#     connection close (D16, "answered in the terminal"), print nothing.
+#
+# The TUI prompt is on screen the whole time; the first answer wins (D14).
+# Token handling, loopback-only URL and header rules are the same as ccx-hook:
+# the token goes to curl through a here-document on fd 5, never argv/env.
+
+# Launch-injected copy vs global install: see ccx-hook (CCX_LAUNCH_HOOKS).
+if [ "${CCX_LAUNCH_HOOKS-}" = 1 ] && [ "${1-}" != --ccx-launch ]; then
+  exit 0
+fi
+
+thread_id=${CCX_THREAD_ID-}
+case $thread_id in
+  '' | *[!A-Za-z0-9._:-]*) exit 0 ;;
+esac
+
+ccx_home=${CCX_HOME:-${HOME:-}/.ccx}
+
+token=
+if [ -r "$ccx_home/token" ]; then
+  { IFS= read -r token || :; } <"$ccx_home/token" 2>/dev/null
+fi
+token=${token%[[:space:]]}
+case $token in
+  '' | *[!A-Za-z0-9._~+/=-]*) exit 0 ;;
+esac
+
+base=${CCX_DAEMON_URL:-http://127.0.0.1:47800}
+base=${base%/}
+case $base in
+  http://127.0.0.1:*) port=${base#http://127.0.0.1:} ;;
+  http://localhost:*) port=${base#http://localhost:} ;;
+  'http://[::1]:'*) port=${base#'http://[::1]:'} ;;
+  *) port= ;;
+esac
+case $port in
+  '' | *[!0-9]*) exit 0 ;;
+esac
+
+headers="Authorization: Bearer $token
+X-Ccx-Thread-Id: $thread_id"
+case ${TMUX_PANE-} in
+  %[0-9]*) case ${TMUX_PANE#%} in *[!0-9]*) ;; *) headers="$headers
+X-Ccx-Tmux-Pane: $TMUX_PANE" ;; esac ;;
+esac
+case ${PPID-} in
+  '' | *[!0-9]*) ;;
+  *) headers="$headers
+X-Ccx-Claude-Pid: $PPID" ;;
+esac
+
+# The answer goes to an unlinked-on-exit 0600 temp file (mktemp), read after
+# curl finished. curl runs in the background so a trapped signal interrupts
+# `wait` immediately instead of waiting for the long poll to end.
+out=$(mktemp "${TMPDIR:-/tmp}/ccx-permission.XXXXXX" 2>/dev/null) || exit 0
+pid=
+cleanup() {
+  [ -n "$pid" ] && kill "$pid" >/dev/null 2>&1
+  rm -f "$out" >/dev/null 2>&1
+}
+trap 'cleanup; exit 0' TERM INT HUP
+trap 'rm -f "$out" >/dev/null 2>&1' EXIT
+
+# An asynchronous list gets /dev/null as stdin unless redirected, so hand the
+# hook payload over on fd 3.
+exec 3<&0
+# -f: HTTP >= 400 is a failure (no output). --max-filesize bounds the answer.
+# 590 s = PERMISSION_CLIENT_TIMEOUT_MS (packages/protocol/src/routes.ts).
+curl -q -s -f -g --noproxy '*' \
+  --connect-timeout 0.3 --max-time 590 \
+  --max-filesize 65536 \
+  -o "$out" \
+  -H 'Content-Type: application/json' \
+  -H 'Expect:' \
+  -H @/dev/fd/5 \
+  --data-binary @- \
+  "$base/v1/hooks/PermissionRequest" <&3 >/dev/null 2>&1 5<<EOF &
+$headers
+EOF
+pid=$!
+exec 3<&-
+wait "$pid"
+rc=$?
+pid=
+[ "$rc" -eq 0 ] || exit 0
+
+# Print the daemon's answer verbatim, but only if it carries a decision.
+# `{}` (no decision) and anything unexpected print nothing.
+body=
+while IFS= read -r line || [ -n "$line" ]; do
+  body="$body$line
+"
+done <"$out" 2>/dev/null
+case $body in
+  *'"hookSpecificOutput"'*'"decision"'*'"behavior"'*) ;;
+  *) exit 0 ;;
+esac
+case $body in
+  '{'*) ;;
+  *) exit 0 ;;
+esac
+cat "$out" 2>/dev/null
+exit 0

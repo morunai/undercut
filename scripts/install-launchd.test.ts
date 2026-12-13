@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  BASE_PATH,
   DAEMON_ENTRY,
   type Io,
   LABEL,
@@ -126,6 +127,13 @@ describe("resolveVars", () => {
     expect(v.LOG_DIR).toBe("/Users/u/.ccx/logs");
     expect(v.PATH.split(":")[0]).toBe("/Users/u/.bun/bin");
     expect(v.PATH.split(":")).toContain("/opt/homebrew/bin");
+  });
+  test("puts the directory of `claude` on PATH (native installer: ~/.local/bin is not on launchd's PATH)", () => {
+    const opts = { apply: false, help: false };
+    const v = resolveVars(opts, { HOME: "/Users/u" }, "/opt/homebrew/bin/bun", "/Users/u/.local/bin/claude");
+    expect(v.PATH.split(":")).toEqual(["/opt/homebrew/bin", "/Users/u/.local/bin", ...BASE_PATH.slice(1)]);
+    expect(resolveVars(opts, { HOME: "/Users/u" }, "/opt/homebrew/bin/bun").PATH).toBe(BASE_PATH.join(":"));
+    expect(resolveVars(opts, { HOME: "/Users/u" }, "/opt/homebrew/bin/bun", "claude").PATH).toBe(BASE_PATH.join(":"));
   });
   test("honours CCX_HOME and --ccx-home; rejects relative paths", () => {
     expect(resolveVars({ apply: false, help: false }, { HOME: "/h", CCX_HOME: "/c" }, "/b/bun").CCX_HOME).toBe("/c");

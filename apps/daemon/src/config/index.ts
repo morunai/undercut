@@ -1,13 +1,14 @@
-import { mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { DEFAULT_PORT } from "@ccx/protocol";
 import { CcxError } from "../errors";
-import { type BindDetection, LOOPBACK_V4, resolveBindAddresses } from "./bind";
+import { type BindDetection, LOOPBACK_V4, resolveBindAddresses, tailscaleFromCli } from "./bind";
 import { ensureToken } from "./token";
+import { parseLogins } from "./whois";
 
 export { assertAllowedBindAddress, isAllowedBindAddress, isTailscaleIPv4, resolveBindAddresses } from "./bind";
-export { ensureToken, generateToken } from "./token";
+export { ensureToken, generateToken, rotateToken } from "./token";
 
 /** Production tmux session name (SPEC §4.1). */
 export const TMUX_SESSION = "ccx";
@@ -42,6 +43,11 @@ export interface Config extends Paths {
   /** CCX_CLAUDE_BIN, default "claude". Tests point this at a fake script. */
   claudeBin: string;
   /**
+   * CCX_TAILSCALE_BIN (default `tailscale`; tests use a fake) and CCX_TAILSCALE_LOGINS (comma-separated logins
+   * allowed on the Tailscale listener; empty = the owner of this node). ADR 0002 C2, C15.
+   */
+  tailscale: { bin: string; logins: string[] };
+  /**
    * CCX_WORKTREE_ROOT (absolute): worktrees go to `<root>/<repo-name>/<slug>`. Unset = the default
    * `<repo>/../.ccx-worktrees/<repo-name>/<slug>` (git/worktrees.ts defaultWorktreePath).
    */
@@ -74,17 +80,37 @@ export interface LoadConfigOptions {
   bind?: Partial<BindDetection>;
 }
 
+/**
+ * ADR 0002 C7/C8: `$CCX_HOME` holds the token, the database and the audit log. It must belong to this user (a
+ * foreign owner is refused) and be private: a looser mode left by an older version or a manual mkdir is tightened
+ * to 0700.
+ */
+export function securePrivateDir(dir: string): void {
+  const st = statSync(dir);
+  const uid = process.getuid?.();
+  if (uid !== undefined && st.uid !== uid) {
+    throw new CcxError("internal", `${dir} is owned by another user; refusing to use it as CCX_HOME`);
+  }
+  if ((st.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+}
+
 /** Resolve configuration, creating $CCX_HOME (0700) and the token file (0600) if needed. */
 export async function loadConfig(opts: LoadConfigOptions = {}): Promise<Config> {
   const env = opts.env ?? process.env;
   const paths = resolvePaths(env);
   mkdirSync(paths.home, { recursive: true, mode: 0o700 });
+  securePrivateDir(paths.home);
   const port = parsePort(env.CCX_PORT);
   const worktreeRoot = env.CCX_WORKTREE_ROOT || undefined;
   if (worktreeRoot !== undefined && !isAbsolute(worktreeRoot)) {
     throw new CcxError("bad_request", `CCX_WORKTREE_ROOT must be an absolute path, got "${worktreeRoot}"`);
   }
-  const bindAddresses = await resolveBindAddresses({ tailscale: env.CCX_TAILSCALE !== "off", ...opts.bind });
+  const tailscaleBin = env.CCX_TAILSCALE_BIN || "tailscale";
+  const bindAddresses = await resolveBindAddresses({
+    tailscale: env.CCX_TAILSCALE !== "off",
+    cli: () => tailscaleFromCli(tailscaleBin),
+    ...opts.bind,
+  });
   return {
     ...paths,
     port,
@@ -93,6 +119,7 @@ export async function loadConfig(opts: LoadConfigOptions = {}): Promise<Config> 
     daemonUrl: `http://${LOOPBACK_V4}:${port}`,
     tmux: { socket: env.CCX_TMUX_SOCKET || undefined, sessionName: TMUX_SESSION },
     claudeBin: env.CCX_CLAUDE_BIN || "claude",
+    tailscale: { bin: tailscaleBin, logins: parseLogins(env.CCX_TAILSCALE_LOGINS) },
     ...(worktreeRoot ? { worktreeRoot } : {}),
   };
 }

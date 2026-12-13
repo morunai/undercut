@@ -1,27 +1,45 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { main } from "../src/cli.ts";
+import { HOOK_REGISTRATIONS, PERMISSION_HOOK_TIMEOUT_SEC } from "@ccx/protocol";
+import { main } from "../src/cli";
 import {
+  applyPlan,
   CLAUDE_MD_LINE,
+  getStatus,
+  HARDEN_STASH,
   HOOK_EVENTS,
+  HOOK_TIMEOUT_S,
+  hardenRules,
   InstallerError,
   MANAGED_MARKER,
-  STASH_CMD,
-  STASH_JSON,
-  applyPlan,
-  getStatus,
+  MCP_CONFIG_FILE,
+  mcpConfigPath,
+  type Options,
   planInstall,
   planUninstall,
+  renderMcpConfig,
   resolveOptions,
-  type Options,
-} from "../src/installer.ts";
-import { BIN, FIXTURES, TOKEN, basePath, mockDaemon, run } from "./helpers.ts";
+  STASH_CMD,
+  STASH_JSON,
+} from "../src/installer";
+import { BIN, basePath, FIXTURES, mockDaemon, must, run, TOKEN } from "./helpers";
 
 const dirs: string[] = [];
 afterEach(() => {
-  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+  while (dirs.length) rmSync(must(dirs.pop()), { recursive: true, force: true });
 });
 
 function setup(fixture: string | null, extra: Partial<Options> = {}) {
@@ -57,11 +75,17 @@ describe("install on an Orca-like multi-event settings.json", () => {
       const groups = after.hooks[spec.event];
       const ours = groups.at(-1);
       expect(ours.hooks).toHaveLength(1);
-      expect(ours.hooks[0].command).toContain(`ccx-hook ${spec.event} ${MANAGED_MARKER}`);
+      const expected =
+        spec.event === "PermissionRequest"
+          ? `ccx-permission-hook ${MANAGED_MARKER}`
+          : `ccx-hook ${spec.event} ${MANAGED_MARKER}`;
+      expect(ours.hooks[0].command).toEndWith(expected);
       expect(ours.matcher).toBe(spec.matcher);
-      expect(groups.filter((g: any) => JSON.stringify(g).includes(MANAGED_MARKER))).toHaveLength(1);
+      expect(ours.hooks[0].timeout).toBe(spec.timeout);
+      expect(groups.filter((g: unknown) => JSON.stringify(g).includes(MANAGED_MARKER))).toHaveLength(1);
     }
-    expect(after.hooks.PermissionRequest).toEqual(before.hooks.PermissionRequest); // TODO(M0): not ours yet
+    // Orca's own PermissionRequest group still runs first; ours is appended after it.
+    expect(after.hooks.PermissionRequest.slice(0, -1)).toEqual(before.hooks.PermissionRequest);
     // unknown keys + key order preserved
     expect(Object.keys(after)).toEqual(Object.keys(before));
     expect(after.tui).toEqual(before.tui);
@@ -111,7 +135,9 @@ describe("install on an Orca-like multi-event settings.json", () => {
     const after = JSON.parse(read(settingsPath));
     const all = JSON.stringify(after);
     expect(all.split(MANAGED_MARKER).length - 1).toBe(HOOK_EVENTS.length + 1);
-    expect(after.hooks.Stop.at(-1).hooks[0].command).toBe(`CCX_HOME=${ccxHome} /bin/dash '/opt/ccx dir/bin/ccx-hook' Stop ${MANAGED_MARKER}`);
+    expect(after.hooks.Stop.at(-1).hooks[0].command).toBe(
+      `CCX_HOME=${ccxHome} /bin/dash '/opt/ccx dir/bin/ccx-hook' Stop ${MANAGED_MARKER}`,
+    );
     // stash still holds the user's original, not our wrapper
     uninstall(opts);
     expect(JSON.parse(read(settingsPath)).statusLine.command).toBe("bash ~/.claude/statusline.sh");
@@ -122,7 +148,7 @@ describe("install on an Orca-like multi-event settings.json", () => {
     install(opts);
     const s = JSON.parse(read(settingsPath));
     s.hooks.Stop.at(-1).hooks.push({ type: "command", command: "echo mine" });
-    writeFileSync(settingsPath, JSON.stringify(s, null, 2) + "\n");
+    writeFileSync(settingsPath, `${JSON.stringify(s, null, 2)}\n`);
     uninstall(opts);
     const after = JSON.parse(read(settingsPath));
     expect(after.hooks.Stop.at(-1)).toEqual({ hooks: [{ type: "command", command: "echo mine" }] });
@@ -135,8 +161,8 @@ describe("safety", () => {
     const orig = read(settingsPath);
     const res = install(opts);
     expect(res.backups).toHaveLength(1);
-    expect(read(res.backups[0]!)).toBe(orig);
-    expect(res.backups[0]!).toMatch(/settings\.json\.ccx-backup-\d{8}T\d{9}Z$/);
+    expect(read(must(res.backups[0]))).toBe(orig);
+    expect(must(res.backups[0])).toMatch(/settings\.json\.ccx-backup-\d{8}T\d{9}Z$/);
     // atomic write leaves no temp files
     expect(readdirSync(join(dir, "claude")).filter((f) => f.includes("ccx-tmp"))).toEqual([]);
   });
@@ -277,7 +303,11 @@ describe("CLI", () => {
   const cli = async (args: string[]) => {
     let out = "";
     let err = "";
-    const code = await main(args, (s) => (out += s), (s) => (err += s));
+    const code = await main(
+      args,
+      (s) => (out += s),
+      (s) => (err += s),
+    );
     return { code, out, err };
   };
 
@@ -325,7 +355,9 @@ describe("CLI", () => {
 
   test("bin/ccx-install launcher works", async () => {
     const { settingsPath, ccxHome } = setup("plain-settings.json");
-    const r = await run([join(BIN, "ccx-install"), "status", "--settings", settingsPath, "--ccx-home", ccxHome], { env: { PATH: basePath, HOME: ccxHome } });
+    const r = await run([join(BIN, "ccx-install"), "status", "--settings", settingsPath, "--ccx-home", ccxHome], {
+      env: { PATH: basePath, HOME: ccxHome },
+    });
     expect(r.code).toBe(0);
     expect(new TextDecoder().decode(r.stdout)).toContain("missing  SessionStart");
   });
@@ -363,4 +395,151 @@ test("status reports missing / outdated", () => {
   expect(getStatus(opts).events.every((e) => !e.installed)).toBe(true);
   install(opts);
   expect(getStatus({ ...opts, binDir: "/elsewhere" }).events.every((e) => e.installed && !e.current)).toBe(true);
+});
+
+describe("registrations (SPEC §4.2 as amended, Q7, D15)", () => {
+  test("HOOK_EVENTS mirror HOOK_REGISTRATIONS from @ccx/protocol", () => {
+    expect(HOOK_EVENTS.map((e) => e.event)).toEqual(HOOK_REGISTRATIONS.map((r) => r.event));
+    expect(HOOK_EVENTS.map((e): string => e.event).sort()).toEqual(
+      [
+        "Notification",
+        "PermissionRequest",
+        "PostCompact",
+        "PostToolUse",
+        "PreCompact",
+        "PreToolUse",
+        "SessionEnd",
+        "SessionStart",
+        "Stop",
+        "SubagentStart",
+        "SubagentStop",
+        "UserPromptSubmit",
+      ].sort(),
+    );
+  });
+
+  test("tool matchers are Agent|Task|Bash; PermissionRequest is * with timeout 600 and the blocking script", () => {
+    const { settingsPath, opts } = setup("plain-settings.json");
+    install(opts);
+    const s = JSON.parse(read(settingsPath));
+    expect(s.hooks.PreToolUse[0].matcher).toBe("Agent|Task|Bash");
+    expect(s.hooks.PostToolUse[0].matcher).toBe("Agent|Task|Bash");
+    expect(s.hooks.PermissionRequest[0].matcher).toBe("*");
+    expect(s.hooks.PermissionRequest[0].hooks[0].timeout).toBe(PERMISSION_HOOK_TIMEOUT_SEC);
+    expect(PERMISSION_HOOK_TIMEOUT_SEC).toBe(600);
+    expect(s.hooks.PermissionRequest[0].hooks[0].command).toContain("ccx-permission-hook");
+    expect(s.hooks.Stop[0].hooks[0].timeout).toBe(HOOK_TIMEOUT_S);
+    expect(s.hooks.SessionStart[0].matcher).toBeUndefined();
+  });
+
+  test("an old install (matcher *, no PermissionRequest) is upgraded in place", () => {
+    const { settingsPath, opts } = setup("plain-settings.json");
+    install(opts);
+    const s = JSON.parse(read(settingsPath));
+    s.hooks.PreToolUse[0].matcher = "*";
+    delete s.hooks.PermissionRequest;
+    writeFileSync(settingsPath, `${JSON.stringify(s, null, 2)}\n`);
+    expect(getStatus(opts).events.find((e) => e.event === "PreToolUse")?.current).toBe(false);
+    install(opts);
+    const after = JSON.parse(read(settingsPath));
+    expect(after.hooks.PreToolUse).toHaveLength(1);
+    expect(after.hooks.PreToolUse[0].matcher).toBe("Agent|Task|Bash");
+    expect(after.hooks.PermissionRequest).toHaveLength(1);
+    expect(getStatus(opts).events.every((e) => e.current)).toBe(true);
+  });
+
+  test("ccx never writes permission-mode, allow rules or trust flags (Q9, Q12, Q13, 0002 D15)", () => {
+    const { settingsPath, opts } = setup("plain-settings.json");
+    install({ ...opts, mcp: { bun: "/usr/local/bin/bun", entry: "/x/packages/mcp/src/index.ts" } });
+    const text = read(settingsPath);
+    expect(JSON.parse(text).permissions).toEqual({ allow: ["Bash(ls:*)"] }); // the fixture's, untouched
+    expect(text).not.toContain("defaultMode");
+    expect(text).not.toContain("mcp__ccx");
+    expect(text).not.toContain("mcpServers");
+  });
+
+  test("the CLAUDE.md line is conditional on the tool being available (Q14)", () => {
+    expect(CLAUDE_MD_LINE).toBe(
+      "If the `rename_thread` tool is available, call it with a short title after you understand the task.",
+    );
+  });
+});
+
+describe("MCP config ($CCX_HOME/mcp.json for --mcp-config)", () => {
+  const spec = { bun: "/opt/homebrew/bin/bun", entry: "/repo/packages/mcp/src/index.ts" };
+
+  test("written 0600 with the ccx stdio server, no token, no env; idempotent; removed on uninstall", () => {
+    const { ccxHome, opts } = setup("plain-settings.json");
+    const o = { ...opts, mcp: spec };
+    install(o);
+    const path = mcpConfigPath(ccxHome);
+    expect(path).toBe(join(ccxHome, MCP_CONFIG_FILE));
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(read(path))).toEqual({
+      mcpServers: {
+        ccx: {
+          command: "/opt/homebrew/bin/bun",
+          args: ["--cwd=/repo/packages/mcp", "--no-env-file", "run", "/repo/packages/mcp/src/index.ts"],
+        },
+      },
+    });
+    expect(read(path)).toBe(renderMcpConfig(spec));
+    expect(getStatus(o).mcpConfig).toBe("current");
+    expect(getStatus({ ...o, mcp: { ...spec, bun: "/other/bun" } }).mcpConfig).toBe("outdated");
+    expect(planInstall(o).changes).toEqual([]);
+    uninstall(opts);
+    expect(existsSync(path)).toBe(false);
+    expect(getStatus(opts).mcpConfig).toBe("missing");
+  });
+
+  test("uninstall leaves an mcp.json that holds other servers", () => {
+    const { ccxHome, opts } = setup("plain-settings.json");
+    Bun.spawnSync(["mkdir", "-p", ccxHome]);
+    const foreign = JSON.stringify({ mcpServers: { ccx: {}, other: {} } });
+    writeFileSync(mcpConfigPath(ccxHome), foreign);
+    const plan = planUninstall(opts);
+    expect(plan.notes.join("\n")).toContain("leaving it alone");
+    applyPlan(plan);
+    expect(read(mcpConfigPath(ccxHome))).toBe(foreign);
+  });
+});
+
+describe("--harden (ADR 0002 H6, opt-in)", () => {
+  test("adds Read/Edit deny rules for $CCX_HOME, keeps the user's rules, uninstall restores exactly", () => {
+    const { settingsPath, ccxHome, opts } = setup("plain-settings.json");
+    const s = JSON.parse(read(settingsPath));
+    s.permissions = { deny: ["Bash(rm:*)", `Read(/${ccxHome}/**)`] };
+    writeFileSync(settingsPath, `${JSON.stringify(s, null, 2)}\n`);
+    const orig = read(settingsPath);
+    const o = { ...opts, harden: true };
+    install(o);
+    const after = JSON.parse(read(settingsPath));
+    expect(after.permissions.deny).toEqual(["Bash(rm:*)", `Read(/${ccxHome}/**)`, `Edit(/${ccxHome}/**)`]);
+    expect(hardenRules(ccxHome)).toEqual([`Read(/${ccxHome}/**)`, `Edit(/${ccxHome}/**)`]);
+    expect(getStatus(o).hardened).toBe(true);
+    expect(planInstall(o).changes).toEqual([]);
+    // The user's pre-existing Read rule is not ours and survives uninstall.
+    uninstall(opts);
+    expect(read(settingsPath)).toBe(orig);
+    expect(existsSync(join(ccxHome, HARDEN_STASH))).toBe(false);
+  });
+
+  test("creates and removes permissions / deny when there were none", () => {
+    for (const text of [read(join(FIXTURES, "plain-settings.json")), '{\n\t"model": "opus"\n}\n']) {
+      const { settingsPath, opts } = setup("plain-settings.json");
+      writeFileSync(settingsPath, text);
+      const orig = read(settingsPath);
+      install({ ...opts, harden: true });
+      expect(JSON.parse(read(settingsPath)).permissions.deny).toHaveLength(2);
+      uninstall(opts);
+      expect(read(settingsPath)).toBe(orig);
+    }
+  });
+
+  test("off by default", () => {
+    const { settingsPath, opts } = setup("plain-settings.json");
+    install(opts);
+    expect(JSON.parse(read(settingsPath)).permissions.deny).toBeUndefined();
+    expect(getStatus(opts).hardened).toBe(false);
+  });
 });

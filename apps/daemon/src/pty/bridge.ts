@@ -1,0 +1,233 @@
+/**
+ * PtyBridge (ADR 0001 D31, D32): one terminal pane in the app = one grouped tmux view session
+ * (`ccx-view-<clientId>`) + one `tmux attach-session` client running in a Bun PTY
+ * (`Bun.spawn(argv, { terminal: { cols, rows, data } })`, TERM=xterm-256color, no TMUX). No native addon,
+ * never node-pty.
+ *
+ * - The view is created with the thread's window selected; the session-window-changed / client-attached hooks
+ *   release a lazy placeholder exactly once (D29.5). Tab switches are select-window on the view.
+ * - `destroy-unattached on` is set only after tmux lists the client (set earlier, tmux kills the view at once).
+ * - close() kills the attach client and the view; claude and its window keep running (SPEC §4.6).
+ */
+import { randomBytes } from "node:crypto";
+import { CcxError } from "../errors";
+import type { PtyBridge, PtySession, PtySize, TmuxViewSessions } from "../interfaces";
+
+/** What the bridge needs from the tmux track (CliTmuxServer provides all of it). */
+export interface PtyTmux
+  extends Pick<TmuxViewSessions, "createView" | "markAttached" | "selectWindow" | "killView" | "attachArgv"> {
+  /** Clients attached to a view (to know when destroy-unattached is safe). Without it: a fixed delay. */
+  viewClients?(view: string): Promise<number>;
+  /** Env for the attach client; default process.env minus TMUX/TMUX_PANE, TERM=xterm-256color. */
+  attachEnv?(): Record<string, string>;
+}
+
+/** Minimal process surface (Bun.Subprocess with a terminal). */
+export interface PtyProcess {
+  readonly terminal?: {
+    write(data: string | Uint8Array): number;
+    resize(cols: number, rows: number): void;
+    close(): void;
+  };
+  readonly exited: Promise<number>;
+  kill(signal?: number | NodeJS.Signals): void;
+}
+
+export type PtySpawn = (
+  argv: readonly string[],
+  opts: { env: Record<string, string>; size: PtySize; onData: (chunk: Uint8Array) => void },
+) => PtyProcess;
+
+export interface PtyBridgeDeps {
+  tmux: PtyTmux;
+  /** Thread id → tmux window name (Thread.tmuxWindow). Throws CcxError("not_found") for unknown threads. */
+  resolveWindow(threadId: string): string;
+  /**
+   * Called before a thread is shown (open and select): e.g. ThreadService.openThread to restart an exited
+   * claude or re-run a pending fork. Errors are logged, never fatal: the terminal still attaches.
+   */
+  onOpen?(threadId: string): Promise<void>;
+  /** Default: Bun.spawn with the terminal option. */
+  spawn?: PtySpawn;
+  /** How long to wait for tmux to list the attached client. Default 5000 ms. */
+  attachTimeoutMs?: number;
+  log?(message: string, err?: unknown): void;
+}
+
+/** Bounds of PtySize (protocol PtyClientMessage: 1…1000). */
+export function clampSize(size: PtySize): PtySize {
+  const c = (n: number, d: number) => (Number.isFinite(n) ? Math.min(1000, Math.max(1, Math.floor(n))) : d);
+  return { cols: c(size.cols, 80), rows: c(size.rows, 24) };
+}
+
+const bunSpawn: PtySpawn = (argv, opts) =>
+  Bun.spawn([...argv], {
+    env: opts.env,
+    terminal: {
+      cols: opts.size.cols,
+      rows: opts.size.rows,
+      name: "xterm-256color",
+      data: (_t, chunk) => opts.onData(chunk),
+    },
+  }) as unknown as PtyProcess;
+
+function defaultAttachEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && k !== "TMUX" && k !== "TMUX_PANE") env[k] = v;
+  }
+  return { ...env, TERM: "xterm-256color" };
+}
+
+export class TmuxPtyBridge implements PtyBridge {
+  private readonly sessions = new Set<TmuxPtySession>();
+
+  constructor(private readonly deps: PtyBridgeDeps) {}
+
+  /** Open sessions (tests, diagnostics). */
+  get size(): number {
+    return this.sessions.size;
+  }
+
+  async open(threadId: string, rawSize: PtySize, onData: (chunk: Uint8Array) => void): Promise<PtySession> {
+    const { tmux } = this.deps;
+    const size = clampSize(rawSize);
+    const window = this.deps.resolveWindow(threadId);
+    await this.notifyOpen(threadId);
+    const clientId = `pty-${randomBytes(6).toString("hex")}`;
+    const view = await tmux.createView(clientId, window);
+    let proc: PtyProcess;
+    try {
+      proc = (this.deps.spawn ?? bunSpawn)(tmux.attachArgv(view), {
+        env: tmux.attachEnv?.() ?? defaultAttachEnv(),
+        size,
+        onData,
+      });
+    } catch (err) {
+      await tmux.killView(view).catch(() => false);
+      throw new CcxError("internal", `could not start tmux attach: ${(err as Error).message}`, { cause: err });
+    }
+    const session = new TmuxPtySession(clientId, view, threadId, proc, this);
+    this.sessions.add(session);
+    try {
+      await this.awaitAttached(view, proc);
+      await tmux.markAttached(view);
+    } catch (err) {
+      await session.close();
+      throw err;
+    }
+    return session;
+  }
+
+  async closeAll(): Promise<void> {
+    await Promise.all([...this.sessions].map((s) => s.close()));
+  }
+
+  /** @internal */
+  async notifyOpen(threadId: string): Promise<void> {
+    if (!this.deps.onOpen) return;
+    try {
+      await this.deps.onOpen(threadId);
+    } catch (err) {
+      this.deps.log?.(`pty: opening thread ${threadId} failed`, err);
+    }
+  }
+
+  /** @internal */
+  windowOf(threadId: string): string {
+    return this.deps.resolveWindow(threadId);
+  }
+
+  /** @internal */
+  get tmux(): PtyTmux {
+    return this.deps.tmux;
+  }
+
+  /** @internal */
+  forget(session: TmuxPtySession): void {
+    this.sessions.delete(session);
+  }
+
+  private async awaitAttached(view: string, proc: PtyProcess): Promise<void> {
+    const { tmux } = this.deps;
+    let exited = false;
+    void proc.exited.then(() => {
+      exited = true;
+    });
+    const deadline = performance.now() + (this.deps.attachTimeoutMs ?? 5000);
+    for (;;) {
+      if (exited) throw new CcxError("internal", `tmux attach to ${view} exited before attaching`);
+      if (!tmux.viewClients) {
+        await Bun.sleep(300);
+        return;
+      }
+      if ((await tmux.viewClients(view)) > 0) return;
+      if (performance.now() > deadline) throw new CcxError("internal", `tmux attach to ${view} timed out`);
+      await Bun.sleep(20);
+    }
+  }
+}
+
+class TmuxPtySession implements PtySession {
+  private _threadId: string;
+  private closing: Promise<void> | undefined;
+  readonly exited: Promise<number | null>;
+
+  constructor(
+    readonly id: string,
+    readonly viewSession: string,
+    threadId: string,
+    private readonly proc: PtyProcess,
+    private readonly bridge: TmuxPtyBridge,
+  ) {
+    this._threadId = threadId;
+    this.exited = proc.exited.then(
+      (code) => code,
+      () => null,
+    );
+    // The client ended on its own (C-b d, view killed, server gone): clean up the view too.
+    void this.exited.then(() => this.close());
+  }
+
+  get threadId(): string {
+    return this._threadId;
+  }
+
+  write(data: Uint8Array | string): void {
+    if (this.closing) return;
+    this.proc.terminal?.write(data);
+  }
+
+  resize(size: PtySize): void {
+    if (this.closing) return;
+    const { cols, rows } = clampSize(size);
+    this.proc.terminal?.resize(cols, rows);
+  }
+
+  async select(threadId: string): Promise<void> {
+    if (this.closing) throw new CcxError("conflict", "terminal session is closed");
+    const window = this.bridge.windowOf(threadId);
+    await this.bridge.notifyOpen(threadId);
+    await this.bridge.tmux.selectWindow(this.viewSession, window);
+    this._threadId = threadId;
+  }
+
+  close(): Promise<void> {
+    this.closing ??= (async () => {
+      try {
+        this.proc.kill("SIGHUP");
+      } catch {
+        // already gone
+      }
+      await Promise.race([this.exited, Bun.sleep(2000)]);
+      try {
+        this.proc.terminal?.close();
+      } catch {
+        // already closed
+      }
+      await this.bridge.tmux.killView(this.viewSession).catch(() => false);
+      this.bridge.forget(this);
+    })();
+    return this.closing;
+  }
+}

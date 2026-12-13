@@ -25,7 +25,13 @@
       "$ref": "#/$defs/SessionStartedEvent"
     },
     {
+      "$ref": "#/$defs/SessionUpdatedEvent"
+    },
+    {
       "$ref": "#/$defs/AgentStartedEvent"
+    },
+    {
+      "$ref": "#/$defs/AgentUpdatedEvent"
     },
     {
       "$ref": "#/$defs/AgentEndedEvent"
@@ -34,7 +40,13 @@
       "$ref": "#/$defs/StatuslineEvent"
     },
     {
+      "$ref": "#/$defs/TranscriptAppendedEvent"
+    },
+    {
       "$ref": "#/$defs/PermissionRequestedEvent"
+    },
+    {
+      "$ref": "#/$defs/PermissionUpdatedEvent"
     },
     {
       "$ref": "#/$defs/PermissionResolvedEvent"
@@ -288,6 +300,40 @@
         }
       }
     },
+    "SessionUpdatedEvent": {
+      "title": "SessionUpdatedEvent",
+      "description": "Session fields changed: transcript located, lineage detected (D5/D6), or SessionEnd.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "session.updated"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["session"],
+          "properties": {
+            "session": {
+              "$ref": "session.schema.json"
+            }
+          }
+        }
+      }
+    },
     "AgentStartedEvent": {
       "title": "AgentStartedEvent",
       "description": "A subagent or background shell started.",
@@ -322,9 +368,43 @@
         }
       }
     },
+    "AgentUpdatedEvent": {
+      "title": "AgentUpdatedEvent",
+      "description": "Agent fields changed without ending it (starting → running, ids attached, turn ended, reopened).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "agent.updated"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["agent"],
+          "properties": {
+            "agent": {
+              "$ref": "agent.schema.json"
+            }
+          }
+        }
+      }
+    },
     "AgentEndedEvent": {
       "title": "AgentEndedEvent",
-      "description": "A subagent or background shell finished, failed, or was interrupted.",
+      "description": "A subagent or background shell reached done, failed, stopped or interrupted.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "seq", "ts", "payload"],
@@ -390,6 +470,53 @@
         }
       }
     },
+    "TranscriptAppendedEvent": {
+      "title": "TranscriptAppendedEvent",
+      "description": "New normalized messages tailed from a session or subagent transcript, in file order.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "transcript.appended"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["threadId", "sessionId", "messages"],
+          "properties": {
+            "threadId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "agentId": {
+              "type": "string",
+              "description": "Set for subagent transcripts."
+            },
+            "messages": {
+              "type": "array",
+              "items": {
+                "$ref": "transcript.schema.json"
+              }
+            }
+          }
+        }
+      }
+    },
     "PermissionRequestedEvent": {
       "title": "PermissionRequestedEvent",
       "description": "Claude Code is waiting on a permission decision.",
@@ -424,9 +551,43 @@
         }
       }
     },
+    "PermissionUpdatedEvent": {
+      "title": "PermissionUpdatedEvent",
+      "description": "A pending permission request changed (e.g. toolUseId filled by correlation).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "permission.updated"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["permission"],
+          "properties": {
+            "permission": {
+              "$ref": "permission-request.schema.json"
+            }
+          }
+        }
+      }
+    },
     "PermissionResolvedEvent": {
       "title": "PermissionResolvedEvent",
-      "description": "A permission request was allowed, denied, or expired.",
+      "description": "A permission request left `pending` (allowed, denied, expired or cancelled).",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "seq", "ts", "payload"],

@@ -1,42 +1,60 @@
 import Foundation
 
-/// What the chat view renders: normalized messages, with each `tool_use`
-/// paired with its `tool_result` so tools collapse into a single row.
-enum ChatItem: Identifiable, Hashable, Sendable {
-    case user(ChatMessage)
-    case assistant(ChatMessage)
-    case thinking(ChatMessage)
-    case tool(use: ChatMessage, result: ChatMessage?)
+/// What the chat view renders: normalized transcript messages (`TranscriptMessage`, SPEC §4.3), with each
+/// `tool_use` paired with its `tool_result` so tools collapse into a single row.
+enum ChatItem: Identifiable, Sendable {
+    case user(TranscriptMessage)
+    case assistant(TranscriptMessage)
+    case thinking(TranscriptMessage)
+    case tool(use: TranscriptMessage, result: TranscriptMessage?)
     /// A `tool_result` whose `tool_use` is not in this transcript (e.g. truncated).
-    case orphanResult(ChatMessage)
+    case orphanResult(TranscriptMessage)
+    /// Compaction boundary: "Context compacted" divider (patterns §21).
+    case boundary(TranscriptMessage)
+    /// system / local command / task notification: one muted line.
+    case note(TranscriptMessage)
 
     var id: String {
         switch self {
-        case .user(let m), .assistant(let m), .thinking(let m), .orphanResult(let m): m.uuid
+        case .user(let m), .assistant(let m), .thinking(let m), .orphanResult(let m), .boundary(let m), .note(let m): m.uuid
         case .tool(let use, _): use.uuid
         }
     }
 
-    static func items(from messages: [ChatMessage]) -> [ChatItem] {
-        var resultsByToolUse: [String: ChatMessage] = [:]
-        let toolUseIds = Set(messages.filter { $0.kind == .toolUse }.compactMap(\.toolUseId))
+    static func items(from messages: [TranscriptMessage]) -> [ChatItem] {
+        var resultsByToolUse: [String: TranscriptMessage] = [:]
+        let toolUseIds = Set(messages.filter { $0.kind == .toolUse }.compactMap(\.toolUseID))
         for m in messages where m.kind == .toolResult {
-            if let id = m.toolUseId, toolUseIds.contains(id) { resultsByToolUse[id] = m }
+            if let id = m.toolUseID, toolUseIds.contains(id) { resultsByToolUse[id] = m }
         }
 
         var out: [ChatItem] = []
         for m in messages {
             switch m.kind {
             case .user: out.append(.user(m))
-            case .assistantText: out.append(.assistant(m))
+            case .assistantText, .agentMessage: out.append(.assistant(m))
             case .thinking: out.append(.thinking(m))
-            case .toolUse: out.append(.tool(use: m, result: m.toolUseId.flatMap { resultsByToolUse[$0] }))
+            case .toolUse: out.append(.tool(use: m, result: m.toolUseID.flatMap { resultsByToolUse[$0] }))
             case .toolResult:
-                if let id = m.toolUseId, toolUseIds.contains(id) { continue }
+                if let id = m.toolUseID, toolUseIds.contains(id) { continue }
                 out.append(.orphanResult(m))
+            case .compactBoundary: out.append(.boundary(m))
+            case .system, .localCommand, .taskNotification: out.append(.note(m))
             }
         }
         return out
+    }
+}
+
+extension TranscriptMessage {
+    /// One line for `.note` items.
+    var noteText: String {
+        switch kind {
+        case .system: text ?? subtype ?? "system"
+        case .localCommand: [command, output].compactMap { $0 }.joined(separator: " → ")
+        case .taskNotification: "\(summary ?? taskID ?? "task") · \(status ?? "")"
+        default: text ?? ""
+        }
     }
 }
 

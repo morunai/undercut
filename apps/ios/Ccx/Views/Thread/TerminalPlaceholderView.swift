@@ -2,13 +2,14 @@ import SwiftUI
 
 /// Terminal tab (SPEC §2, §6).
 ///
-/// TODO(M5): SwiftTerm over SSH (Tailscale) running `tmux attach -t <tmuxWindow>`,
-/// so the phone shows the same untouched Claude Code TUI (SPEC §0.2).
+/// TODO(M5): SwiftTerm over SSH (Tailscale) running `ccx attach <thread>` (a grouped view session on the
+/// dedicated `tmux -L ccx` server, DECISIONS 2026-12-13 / ADR 0001 D32), colours from `CCXTerminal`, so the
+/// phone shows the same untouched Claude Code TUI (SPEC §0.2).
 struct TerminalPlaceholderView: View {
     let thread: CcxThread
 
     var body: some View {
-        VStack(spacing: Theme.Spacing.lg) {
+        VStack(spacing: CCXSpace.s16) {
             ContentUnavailableView {
                 Label("Terminal coming soon", systemImage: "apple.terminal")
             } description: {
@@ -16,20 +17,20 @@ struct TerminalPlaceholderView: View {
             }
             .frame(maxHeight: 260)
 
-            Text("$ ssh mac tmux attach -t \(thread.tmuxWindow)")
-                .font(Theme.Typography.mono)
-                .foregroundStyle(Theme.Palette.textSecondary)
-                .padding(.horizontal, Theme.Spacing.lg)
-                .padding(.vertical, Theme.Spacing.md)
+            Text(thread.isUnmanaged ? "Started outside ccx: no window to attach to" : "$ ssh mac ccx attach \(thread.id)")
+                .font(CCXFont.monoCode)
+                .foregroundStyle(Color.ccxTextSecondary)
+                .padding(.horizontal, CCXSpace.s16)
+                .padding(.vertical, CCXSpace.s12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.Palette.surfaceSunken, in: .rect(cornerRadius: Theme.Radius.md))
-                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md).stroke(Theme.Palette.border))
+                .background(CCXTerminal.background, in: .rect(cornerRadius: CCXRadius.lg))
+                .overlay(RoundedRectangle(cornerRadius: CCXRadius.lg).stroke(Color.ccxBorderSubtle))
                 .textSelection(.enabled)
-                .padding(.horizontal, Theme.Spacing.xl)
+                .padding(.horizontal, CCXSpace.s24)
             Spacer()
         }
-        .padding(.top, Theme.Spacing.xxl)
+        .padding(.top, CCXSpace.s32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.Palette.background)
+        .background(Color.ccxSurfaceBase)
     }
 }

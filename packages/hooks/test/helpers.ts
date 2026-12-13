@@ -65,7 +65,7 @@ export async function blackhole(): Promise<{ url: string; stop: () => void }> {
   return {
     url: `http://127.0.0.1:${port}`,
     stop: () => {
-      sockets.forEach((s) => s.destroy());
+      for (const s of sockets) s.destroy();
       server.close();
     },
   };
@@ -75,7 +75,11 @@ export async function blackhole(): Promise<{ url: string; stop: () => void }> {
  * Minimal raw HTTP/1.1 server that never sends `100 Continue` (many simple servers don't).
  * Records the request head and body length; answers 204 once Content-Length bytes arrived.
  */
-export async function rawDaemon(): Promise<{ url: string; got: { head: string; bodyLength: number }[]; stop: () => void }> {
+export async function rawDaemon(): Promise<{
+  url: string;
+  got: { head: string; bodyLength: number }[];
+  stop: () => void;
+}> {
   const got: { head: string; bodyLength: number }[] = [];
   const sockets: Socket[] = [];
   const server: Server = createServer((s) => {
@@ -106,7 +110,7 @@ export async function rawDaemon(): Promise<{ url: string; got: { head: string; b
     url: `http://127.0.0.1:${port}`,
     got,
     stop: () => {
-      sockets.forEach((s) => s.destroy());
+      for (const s of sockets) s.destroy();
       server.close();
     },
   };
@@ -136,10 +140,16 @@ export interface RunResult {
 }
 
 /** Run a command asynchronously (the mock daemon lives in this process, so never spawnSync). */
-export async function run(cmd: string[], opts: { stdin?: Uint8Array | string; env?: Record<string, string | undefined> }): Promise<RunResult> {
+export async function run(
+  cmd: string[],
+  opts: { stdin?: Uint8Array | string; env?: Record<string, string | undefined> },
+): Promise<RunResult> {
   const t0 = performance.now();
   const stdin = typeof opts.stdin === "string" ? new TextEncoder().encode(opts.stdin) : opts.stdin;
-  const env = Object.fromEntries(Object.entries(opts.env ?? {}).filter(([, v]) => v !== undefined)) as Record<string, string>;
+  const env = Object.fromEntries(Object.entries(opts.env ?? {}).filter(([, v]) => v !== undefined)) as Record<
+    string,
+    string
+  >;
   const p = Bun.spawn(cmd, { stdin: stdin ?? "ignore", stdout: "pipe", stderr: "pipe", env });
   const [stdout, stderr, code] = await Promise.all([
     new Response(p.stdout).arrayBuffer(),
@@ -152,3 +162,9 @@ export async function run(cmd: string[], opts: { stdin?: Uint8Array | string; en
 export const SHELLS = ["/bin/sh", "/bin/dash"].filter((s) => Bun.file(s).size > 0);
 
 export const basePath = process.env.PATH ?? "/usr/bin:/bin";
+
+/** Non-null assertion for tests that fails loudly instead of lying to the type checker. */
+export function must<T>(v: T | null | undefined): T {
+  if (v === undefined || v === null) throw new Error("expected a value");
+  return v;
+}

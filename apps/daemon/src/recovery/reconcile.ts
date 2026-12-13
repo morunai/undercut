@@ -1,76 +1,312 @@
-import type { Clock, EventBus, Recovery, RecoveryReport, Store, TmuxAdapter } from "../interfaces";
-import { DORMANT_PROCESS } from "../threads/launch";
-import type { DaemonThreadService } from "../threads/service";
+import type { Thread, ThreadStatus } from "@ccx/protocol";
+import type {
+  Clock,
+  EventBus,
+  LaunchMode,
+  Recovery,
+  RecoveryReport,
+  Store,
+  ThreadService,
+  TmuxAdapter,
+  TmuxServer,
+  TmuxWindowInfo,
+} from "../interfaces";
+import { buildLaunch, DORMANT_PROCESS, type LaunchContext } from "../threads/launch";
+import { type Releasable, StaggeredReleaser } from "../tmux/release";
+
+/** Live claude processes (D11 `claude agents --json --all`): only the pids are used. */
+export interface LiveClaude {
+  pid: number;
+}
 
 export interface RecoveryDeps {
   store: Store;
+  /** A TmuxServer enables the D29 lazy path (with `launch`); a plain TmuxAdapter only the legacy one. */
   tmux: TmuxAdapter;
-  threads: Pick<DaemonThreadService, "recreateDormant" | "markDormant" | "openThread" | "setStatus">;
+  threads: Pick<ThreadService, "setStatus" | "openThread"> & {
+    /** Legacy path: recreate a missing window as an inert dormant window. */
+    recreateDormant?(thread: Thread): Promise<void>;
+    /** Tells ThreadService that the window does not run claude yet (its isRunning check). */
+    markDormant?(threadId: string): void;
+  };
   bus: EventBus;
   clock: Clock;
   log?: (message: string, err?: unknown) => void;
+  /**
+   * D29: what a lazy placeholder execs once released. Required for the lazy path; without it recovery
+   * falls back to the legacy inert dormant windows (ThreadService.recreateDormant).
+   */
+  launch?: LaunchContext | (() => LaunchContext);
+  /** D27/D28: shell command for the global pane-died hook (see TmuxServerConfig). Default: no hook. */
+  paneDiedCommand?: string;
+  /** D4.5: whether a session's transcript exists (TranscriptTailer.locate). Without it, files are assumed present. */
+  sessionExists?: (sessionId: string) => Promise<boolean>;
+  /**
+   * D21 hand-off to the agents module (AgentTracker.interruptOpen): open agents of threads whose claude is not
+   * running become `interrupted`; returns how many. Default: Store.markRunningAgentsInterrupted + agent.ended.
+   */
+  interruptAgents?: (threadIds: readonly string[], at: number) => number;
+  /** Permission records left `pending` by the previous daemon run → expired; returns how many. */
+  expirePermissions?: (at: number) => number;
+  /** D11 cross-check: claude processes alive right now. A live pane whose pid is not listed runs no claude. */
+  liveClaude?: () => Promise<readonly LiveClaude[]>;
+  /** Releases pinned placeholders one at a time (default: StaggeredReleaser over tmux, staggerMs apart). */
+  releaser?: Releasable;
+  /** Default 1000 ms between pinned claude starts. */
+  staggerMs?: number;
+}
+
+function isTmuxServer(tmux: TmuxAdapter): tmux is TmuxServer {
+  const t = tmux as Partial<TmuxServer>;
+  return typeof t.newLazyWindow === "function" && typeof t.release === "function";
+}
+
+/** `lazy` is reported by CliTmuxServer.listWindows (CcxTmuxWindowInfo); absent → not lazy. */
+function isLazy(win: TmuxWindowInfo): boolean {
+  return (win as TmuxWindowInfo & { lazy?: boolean }).lazy === true;
 }
 
 /**
- * Start-up reconciliation of SQLite with live tmux (SPEC §4.6):
- * - every thread without a window gets a dormant placeholder window (claude is NOT started); its
- *   claude resumes when the thread is opened (ThreadService.openThread / a prompt). Pinned threads
- *   are opened immediately. Never starts N claude processes at once for unpinned threads.
- * - threads whose window was recreated cannot still be working: working/needs_input → idle.
- * - running agents of those threads become `interrupted` (they died with the old claude).
- * - windows without a thread are reported, never killed.
- * TODO(M0): ADR 0001 §3.9 lazy-window mechanism (open-on-select hooks) and D11 cross-check with
- * `claude agents --json`.
+ * Start-up reconciliation of SQLite with live tmux (SPEC §4.6, D29). See Recovery in interfaces.ts.
+ *
+ * Lazy path (TmuxServer + launch):
+ * 1. ensure the `-L ccx` server and session; configure options and the release / pane-died hooks (D27, D29.5);
+ * 2. every managed thread without a window gets a `ccx-lazy` placeholder (status `dormant`, window/pane ids
+ *    stored). Its launch resumes `activeSessionId`; a fork whose file never appeared re-runs
+ *    `--resume <parent> --fork-session --session-id <same id>` (D4.5, D29.7);
+ * 3. existing windows: lazy → `dormant`, dead pane → `exited` (+ exit code), ids refreshed. `done` is kept;
+ * 4. threads whose claude is not running get their open agents interrupted (D21) via `interruptAgents`;
+ * 5. pending permissions of the previous run expire (`expirePermissions`);
+ * 6. pinned threads are released one by one, `staggerMs` apart: never N claude at once.
+ * Windows without a thread are reported, never killed. Nothing here starts claude for an unpinned thread.
  */
 export function createRecovery(deps: RecoveryDeps): Recovery {
   return {
     async reconcile(): Promise<RecoveryReport> {
-      const report: RecoveryReport = { windowsRecreated: [], resumed: [], agentsInterrupted: 0, orphanWindows: [] };
-      const threads = deps.store.listThreads();
-      const ids = new Set(threads.map((t) => t.id));
-      const recreated = new Set<string>();
-
-      await deps.tmux.ensureSession();
-      const windows = await deps.tmux.listWindows();
-      const live = new Map(windows.map((w) => [w.name, w]));
-      for (const w of windows) if (!ids.has(w.name)) report.orphanWindows.push(w.name);
-
-      for (const thread of threads) {
-        const win = live.get(thread.tmuxWindow);
-        if (win) {
-          if (win.currentCommand === DORMANT_PROCESS) deps.threads.markDormant(thread.id);
-          continue;
-        }
-        try {
-          await deps.threads.recreateDormant(thread);
-          report.windowsRecreated.push(thread.id);
-          recreated.add(thread.id);
-        } catch (err) {
-          deps.log?.(`recovery: could not recreate window for ${thread.id}`, err);
-        }
-      }
-
-      for (const thread of threads) {
-        if (!recreated.has(thread.id)) continue;
-        if (thread.status === "working" || thread.status === "needs_input") deps.threads.setStatus(thread.id, "idle");
-        if (!thread.pinned) continue;
-        try {
-          await deps.threads.openThread(thread.id);
-          report.resumed.push(thread.id);
-        } catch (err) {
-          deps.log?.(`recovery: could not resume pinned thread ${thread.id}`, err);
-        }
-      }
-
-      // Only agents whose claude died with its window; a daemon-only restart leaves them running.
-      const endedAt = deps.clock.now();
-      for (const agent of deps.store.listAgents({ status: ["running"] })) {
-        if (!recreated.has(agent.threadId)) continue;
-        const ended = deps.store.updateAgent(agent.id, { status: "interrupted", endedAt });
-        deps.bus.publish("agent.ended", { agent: ended }, ended.threadId);
-        report.agentsInterrupted++;
-      }
-      return report;
+      const { tmux } = deps;
+      if (deps.launch && isTmuxServer(tmux)) return reconcileLazy(deps, tmux, deps.launch);
+      return reconcileLegacy(deps);
     },
   };
+}
+
+async function reconcileLazy(
+  deps: RecoveryDeps,
+  tmux: TmuxServer,
+  launch: LaunchContext | (() => LaunchContext),
+): Promise<RecoveryReport> {
+  const report: RecoveryReport = {
+    windowsRecreated: [],
+    resumed: [],
+    agentsInterrupted: 0,
+    orphanWindows: [],
+    pendingForks: [],
+  };
+  const log = deps.log ?? (() => {});
+  const ctx = () => (typeof launch === "function" ? launch() : launch);
+  const threads = deps.store.listThreads().filter((t) => !t.unmanaged);
+  const known = new Set(threads.map((t) => t.tmuxWindow));
+
+  await tmux.ensureSession();
+  await tmux.configureServer({ paneDiedCommand: deps.paneDiedCommand ?? "" });
+  const windows = await tmux.listWindows();
+  const live = new Map(windows.map((w) => [w.name, w]));
+  for (const w of windows) if (!known.has(w.name)) report.orphanWindows.push(w.name);
+
+  const claudePids = await liveClaudePids(deps, log);
+  const notRunning: string[] = [];
+  const lazy = new Set<string>();
+
+  for (const thread of threads) {
+    const win = live.get(thread.tmuxWindow);
+    try {
+      if (win) {
+        refreshIds(deps, thread, win);
+        if (isLazy(win)) {
+          lazy.add(thread.id);
+          notRunning.push(thread.id);
+          deps.threads.markDormant?.(thread.id);
+          setStatus(deps, thread, "dormant");
+        } else if (win.paneDead) {
+          notRunning.push(thread.id);
+          if (thread.status !== "done") {
+            setStatus(deps, thread, "exited", win.paneDeadStatus);
+          }
+        } else if (claudePids && win.panePid !== undefined && !claudePids.has(win.panePid)) {
+          // D11: the pane is alive but claude is not (e.g. a legacy dormant window, or a shell).
+          notRunning.push(thread.id);
+          if (win.currentCommand === DORMANT_PROCESS) deps.threads.markDormant?.(thread.id);
+        }
+        continue;
+      }
+      const mode = await launchMode(deps, thread, report);
+      const spec = buildLaunch(ctx(), thread, mode);
+      const ref = await tmux.newLazyWindow({ name: thread.tmuxWindow, cwd: spec.cwd, launch: spec });
+      report.windowsRecreated.push(thread.id);
+      lazy.add(thread.id);
+      notRunning.push(thread.id);
+      deps.threads.markDormant?.(thread.id);
+      updateThread(deps, thread.id, { tmuxWindowId: ref.windowId, tmuxPaneId: ref.paneId });
+      setStatus(deps, deps.store.getThread(thread.id) ?? thread, "dormant");
+    } catch (err) {
+      log(`recovery: could not restore the window of ${thread.id}`, err);
+    }
+  }
+
+  report.agentsInterrupted = interrupt(deps, notRunning);
+  if (deps.expirePermissions) report.permissionsExpired = deps.expirePermissions(deps.clock.now());
+
+  const releaser = deps.releaser ?? new StaggeredReleaser(tmux, deps.staggerMs ?? 1000);
+  for (const thread of threads) {
+    if (!thread.pinned || !lazy.has(thread.id)) continue;
+    try {
+      if ((await releaser.release(thread.tmuxWindow)) === false) continue;
+      report.resumed.push(thread.id);
+      const now = deps.store.getThread(thread.id);
+      if (now?.status === "dormant") deps.threads.setStatus(thread.id, "idle");
+    } catch (err) {
+      log(`recovery: could not release pinned thread ${thread.id}`, err);
+    }
+  }
+  return report;
+}
+
+/** D1 / D4.5 / D29.7: what the placeholder of `thread` execs once released. */
+async function launchMode(deps: RecoveryDeps, thread: Thread, report: RecoveryReport): Promise<LaunchMode> {
+  const exists = deps.sessionExists;
+  const forkSource = () => {
+    const pendingId = thread.pendingSessionId ?? thread.activeSessionId;
+    const own = pendingId ? deps.store.getSession(pendingId) : undefined;
+    const parent = thread.parentThreadId ? deps.store.getThread(thread.parentThreadId) : undefined;
+    return own?.parentSessionId ?? parent?.activeSessionId;
+  };
+  const pending = thread.pendingSessionId;
+  if (pending && (!exists || !(await exists(pending)))) {
+    const source = forkSource();
+    if (source) {
+      report.pendingForks?.push(thread.id);
+      return { kind: "fork", sessionId: source, newSessionId: pending };
+    }
+  }
+  const active = thread.activeSessionId;
+  if (!active) return { kind: "new" };
+  if (exists && thread.kind === "fork" && !(await exists(active))) {
+    // A confirmed fork that never had a first turn has no file: `--resume <id>` would fail (D4.5).
+    const source = forkSource();
+    if (source && source !== active) {
+      report.pendingForks?.push(thread.id);
+      return { kind: "fork", sessionId: source, newSessionId: active };
+    }
+  }
+  return { kind: "resume", sessionId: active };
+}
+
+async function liveClaudePids(
+  deps: RecoveryDeps,
+  log: (message: string, err?: unknown) => void,
+): Promise<Set<number> | undefined> {
+  if (!deps.liveClaude) return undefined;
+  try {
+    return new Set((await deps.liveClaude()).map((c) => c.pid));
+  } catch (err) {
+    log("recovery: live claude cross-check failed (D11); skipped", err);
+    return undefined;
+  }
+}
+
+function refreshIds(deps: RecoveryDeps, thread: Thread, win: TmuxWindowInfo): void {
+  const patch: { tmuxWindowId?: string; tmuxPaneId?: string } = {};
+  if (win.windowId && win.windowId !== thread.tmuxWindowId) patch.tmuxWindowId = win.windowId;
+  if (win.paneId && win.paneId !== thread.tmuxPaneId) patch.tmuxPaneId = win.paneId;
+  if (Object.keys(patch).length) updateThread(deps, thread.id, patch);
+}
+
+function updateThread(
+  deps: RecoveryDeps,
+  threadId: string,
+  patch: { tmuxWindowId?: string; tmuxPaneId?: string; exitCode?: number | null },
+): void {
+  const thread = deps.store.updateThread(threadId, patch);
+  deps.bus.publish("thread.updated", { thread }, thread.id);
+}
+
+function setStatus(deps: RecoveryDeps, thread: Thread, status: ThreadStatus, exitCode?: number): void {
+  if (thread.status === "done") return; // Q8: user-set, kept until the user clears it
+  if (status === "exited" && exitCode !== undefined && thread.exitCode !== exitCode) {
+    updateThread(deps, thread.id, { exitCode });
+  }
+  if (thread.status !== status) deps.threads.setStatus(thread.id, status);
+}
+
+/** D21: open agents of threads whose claude died with its process / window. */
+function interrupt(deps: RecoveryDeps, threadIds: readonly string[]): number {
+  if (threadIds.length === 0) return 0;
+  const at = deps.clock.now();
+  if (deps.interruptAgents) return deps.interruptAgents(threadIds, at);
+  let n = 0;
+  for (const threadId of threadIds) {
+    for (const agent of deps.store.markRunningAgentsInterrupted(at, { threadId })) {
+      deps.bus.publish("agent.ended", { agent }, agent.threadId);
+      n++;
+    }
+  }
+  return n;
+}
+
+/**
+ * Legacy path (no LaunchContext / plain TmuxAdapter): every thread without a window gets an inert dormant
+ * window via ThreadService.recreateDormant; pinned threads are opened (one at a time); working/needs_input of
+ * recreated threads → idle; their running agents → interrupted; windows without a thread are reported.
+ */
+async function reconcileLegacy(deps: RecoveryDeps): Promise<RecoveryReport> {
+  const report: RecoveryReport = { windowsRecreated: [], resumed: [], agentsInterrupted: 0, orphanWindows: [] };
+  const threads = deps.store.listThreads().filter((t) => !t.unmanaged);
+  const ids = new Set(threads.map((t) => t.tmuxWindow));
+  const recreated = new Set<string>();
+
+  await deps.tmux.ensureSession();
+  const windows = await deps.tmux.listWindows();
+  const live = new Map(windows.map((w) => [w.name, w]));
+  for (const w of windows) if (!ids.has(w.name)) report.orphanWindows.push(w.name);
+
+  for (const thread of threads) {
+    const win = live.get(thread.tmuxWindow);
+    if (win) {
+      if (win.currentCommand === DORMANT_PROCESS) deps.threads.markDormant?.(thread.id);
+      continue;
+    }
+    if (!deps.threads.recreateDormant) {
+      deps.log?.(`recovery: no way to recreate the window of ${thread.id} (no launch context)`);
+      continue;
+    }
+    try {
+      await deps.threads.recreateDormant(thread);
+      report.windowsRecreated.push(thread.id);
+      recreated.add(thread.id);
+    } catch (err) {
+      deps.log?.(`recovery: could not recreate window for ${thread.id}`, err);
+    }
+  }
+
+  for (const thread of threads) {
+    if (!recreated.has(thread.id)) continue;
+    if (thread.status === "working" || thread.status === "needs_input") deps.threads.setStatus(thread.id, "idle");
+    if (!thread.pinned) continue;
+    try {
+      await deps.threads.openThread(thread.id);
+      report.resumed.push(thread.id);
+    } catch (err) {
+      deps.log?.(`recovery: could not resume pinned thread ${thread.id}`, err);
+    }
+  }
+
+  // Only agents whose claude died with its window; a daemon-only restart leaves them running.
+  const endedAt = deps.clock.now();
+  for (const agent of deps.store.listAgents({ status: ["running"] })) {
+    if (!recreated.has(agent.threadId)) continue;
+    const ended = deps.store.updateAgent(agent.id, { status: "interrupted", endedAt });
+    deps.bus.publish("agent.ended", { agent: ended }, ended.threadId);
+    report.agentsInterrupted++;
+  }
+  return report;
 }

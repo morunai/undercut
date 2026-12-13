@@ -6,10 +6,13 @@
  * - Timestamps are Unix epoch milliseconds (Clock.now()).
  * - Store methods are synchronous (bun:sqlite); everything that shells out is async.
  * - Failures surface as CcxError (src/errors.ts) so the server can map them to ErrorResponse.
- * - Items marked TODO(M0) depend on docs/adr/0001-poc.md and must stay stubs until it lands.
+ * - `Dn`, `Qn`, `Sn` cite docs/adr/0001-poc.md, `Hn`/`Cn` and "0002 Dn" cite docs/adr/0002-security.md;
+ *   docs/adr/DECISIONS-2026-12-13.md wins over both. docs/architecture/daemon.md maps every decision
+ *   to the module that owns it.
  */
 import type {
   Agent,
+  AgentKind,
   AgentStatus,
   CreateProjectRequest,
   CreateProjectResponse,
@@ -24,16 +27,22 @@ import type {
   ForkThreadResponse,
   HookIngestRequest,
   HookIngestResponse,
+  PermissionDecidedBy,
   PermissionDecisionRequest,
+  PermissionHookOutput,
   PermissionRequest,
   PermissionStatus,
   Project,
   PromptRequest,
+  PromptResponse,
   Session,
+  SessionLineageVia,
   StateSnapshot,
   Statusline,
   Thread,
   ThreadStatus,
+  TranscriptMessage,
+  TranscriptPage,
   UpdateThreadRequest,
 } from "@ccx/protocol";
 
@@ -53,6 +62,8 @@ export interface IdProvider {
   /**
    * `prj_` / `thr_` / `prm_` + 26-char lowercase ULID. Lexicographically sortable by creation time,
    * monotonic within a process, and safe as a tmux window name (no `:` or `.`).
+   * Permission ids must carry ≥ 128 random bits (0002 D15): the permissions track mints them with
+   * crypto.getRandomValues, not with this provider's ULID.
    */
   newId(kind: IdKind): string;
 }
@@ -80,41 +91,125 @@ export interface ThreadPatch {
   status?: ThreadStatus;
   statusNote?: string | null;
   activeSessionId?: string | null;
+  /** D4: preassigned `--session-id` of an app/MCP fork until SessionStart(fork) confirms it. */
+  pendingSessionId?: string | null;
+  /** Q2: re-parent (e.g. a tailer-discovered `/fork` session once its parent is known). */
+  parentThreadId?: string | null;
   forkPointMessageUuid?: string | null;
+  forkPointMessageIndex?: number | null;
   pinned?: boolean;
   worktreePath?: string;
   branch?: string;
+  /** D27: `#{window_id}` / `#{pane_id}` of the thread's window. */
+  tmuxWindowId?: string | null;
+  tmuxPaneId?: string | null;
+  /** D28: exit status while status is `exited`. */
+  exitCode?: number | null;
+  /** D18/Q9: last `permission_mode` reported by a hook. */
+  permissionMode?: string | null;
+  /** D30/Q12: trust dialog on screen. */
+  awaitingTrust?: boolean;
 }
 
 export interface ThreadFilter {
   projectId?: string;
   parentThreadId?: string;
   status?: readonly ThreadStatus[];
+  /** D8 fallback: thread whose window has this `TMUX_PANE`. */
+  tmuxPaneId?: string;
+  /** D4: thread waiting for this preassigned fork session id. */
+  pendingSessionId?: string;
+  unmanaged?: boolean;
+}
+
+/** Fields a session update may change. `null` clears an optional field. */
+export interface SessionPatch {
+  /** D2: set once glob(~/.claude/projects/*\/<id>.jsonl) finds exactly one file. */
+  transcriptPath?: string;
+  cwd?: string;
+  /** D5/D6 lineage. */
+  parentSessionId?: string | null;
+  parentVia?: SessionLineageVia | null;
+  parentCandidates?: readonly string[] | null;
+  forkPointMessageUuid?: string | null;
+  /** SessionEnd. */
+  endedAt?: number | null;
+  endReason?: string | null;
+}
+
+export interface SessionFilter {
+  threadId?: string;
+  parentSessionId?: string;
+  /** true = not ended (no endedAt); false = ended. */
+  open?: boolean;
 }
 
 export interface AgentFilter {
   threadId?: string;
   sessionId?: string;
   status?: readonly AgentStatus[];
+  kind?: AgentKind;
+  /** SubagentStart / SubagentStop / meta.json carry agent_id only (D19). */
+  agentId?: string;
+  /** `<task-notification>` `<task-id>` of a shell (D20). */
+  backgroundTaskId?: string;
 }
 
+/** Fields an agent update may change. `null` clears an optional field. */
 export interface AgentPatch {
   status?: AgentStatus;
-  endedAt?: number;
+  /** null reopens (an agent resumed by a later SubagentStart, D20). */
+  endedAt?: number | null;
   label?: string;
-  transcriptPath?: string;
+  transcriptPath?: string | null;
+  agentId?: string | null;
+  backgroundTaskId?: string | null;
+  parentAgentId?: string | null;
+  agentType?: string | null;
+  outputPath?: string | null;
+  summary?: string | null;
+  exitCode?: number | null;
+  /** SubagentStop "turn ended" marker (Q3); null clears it on SubagentStart. */
+  turnEndedAt?: number | null;
 }
 
 export interface PermissionFilter {
   threadId?: string;
+  sessionId?: string;
   status?: readonly PermissionStatus[];
+  /** Only records with expiresAt ≤ this (expiry sweep). */
+  expiresBefore?: number;
 }
 
+/** Fields a permission update may change outside the one-shot settle path. */
 export interface PermissionPatch {
-  status: PermissionStatus;
+  status?: PermissionStatus;
   resolvedAt?: number;
-  reason?: string;
+  decidedBy?: PermissionDecidedBy;
+  message?: string;
+  /** D17 correlation. */
+  toolUseId?: string;
 }
+
+/** Terminal transition of a pending permission (0002 D15 compare-and-swap). */
+export interface PermissionSettle {
+  status: Exclude<PermissionStatus, "pending">;
+  decidedBy: PermissionDecidedBy;
+  message?: string;
+}
+
+/** What a decision must match; omitted fields are not checked (expiry/cancel paths). */
+export interface PermissionGuard {
+  threadId?: string;
+  inputDigest?: string;
+  /** Records with expiresAt ≤ now are not decidable (`expired`), except by an `expired` settle. */
+  now: number;
+}
+
+export type PermissionSettleResult =
+  | { ok: true; permission: PermissionRequest }
+  | { ok: false; reason: "not_found" }
+  | { ok: false; reason: "mismatch" | "not_pending" | "expired"; permission: PermissionRequest };
 
 /**
  * Persistence contract.
@@ -144,19 +239,28 @@ export interface Store {
   /** Insert or replace by id. Does not change Thread.activeSessionId (ThreadService does). */
   upsertSession(session: Session): Session;
   getSession(id: string): Session | undefined;
-  listSessions(filter?: { threadId?: string }): Session[];
+  listSessions(filter?: SessionFilter): Session[];
+  updateSession(id: string, patch: SessionPatch): Session;
 
   upsertAgent(agent: Agent): Agent;
   getAgent(id: string): Agent | undefined;
   listAgents(filter?: AgentFilter): Agent[];
   updateAgent(id: string, patch: AgentPatch): Agent;
-  /** Recovery: every `running` agent becomes `interrupted` with endedAt; returns the changed rows. */
-  markRunningAgentsInterrupted(endedAt: number): Agent[];
+  /**
+   * D21: every open (`starting` or `running`) agent matching `filter` (all when omitted) becomes
+   * `interrupted` with endedAt; returns the changed rows.
+   */
+  markRunningAgentsInterrupted(endedAt: number, filter?: { threadId?: string; sessionId?: string }): Agent[];
 
   insertPermission(permission: PermissionRequest): PermissionRequest;
   getPermission(id: string): PermissionRequest | undefined;
   listPermissions(filter?: PermissionFilter): PermissionRequest[];
   updatePermission(id: string, patch: PermissionPatch): PermissionRequest;
+  /**
+   * One-shot transition out of `pending` in a single IMMEDIATE transaction
+   * (`UPDATE … WHERE id = ? AND status = 'pending'`), with resolvedAt = guard.now.
+   */
+  settlePermission(id: string, settle: PermissionSettle, guard: PermissionGuard): PermissionSettleResult;
 
   /** One row per thread (latest sample wins). */
   upsertStatusline(statusline: Statusline): Statusline;
@@ -171,11 +275,22 @@ export interface Store {
 }
 
 // ---------------------------------------------------------------------------------------------
-// tmux — session `ccx`, one window per thread named by thread id (SPEC §4.1)
+// tmux — dedicated server `tmux -L ccx`, session `ccx`, one window per thread (SPEC §4.1 as
+// amended by DECISIONS/Q11). The user's default tmux server is never touched.
 // ---------------------------------------------------------------------------------------------
 
+/** `tmux -L` socket name used when CCX_TMUX_SOCKET is unset (Q11). Tests use `ccx-test-<pid>`. */
+export const DEFAULT_TMUX_SOCKET = "ccx";
+/** Grouped view session per attached client: `ccx-view-<clientId>` (D32, S11). */
+export const TMUX_VIEW_SESSION_PREFIX = "ccx-view-";
+/** `tmux wait-for` channel that releases a lazy placeholder: `ccx-open-<threadId>` (D29). */
+export const TMUX_OPEN_CHANNEL_PREFIX = "ccx-open-";
+
 export interface TmuxOptions {
-  /** `tmux -L <socket>`; undefined = the user's default server (production). Tests always set one. */
+  /**
+   * `tmux -L <socket>`. Config resolves CCX_TMUX_SOCKET ?? DEFAULT_TMUX_SOCKET; undefined (the user's
+   * default server) is legacy and must not be used in production after Q11.
+   */
   socket?: string;
   /** Session name; production is always "ccx". */
   sessionName: string;
@@ -194,7 +309,14 @@ export interface TmuxWindowInfo {
   /** true when the pane's process exited (windows keep remain-on-exit so they can be respawned). */
   paneDead: boolean;
   panePid?: number;
+  /** Never use it to detect claude: a running claude reports its version string (D28). */
   currentCommand?: string;
+  /** `#{window_id}` (e.g. `@3`). */
+  windowId?: string;
+  /** `#{pane_id}` (e.g. `%7`). */
+  paneId?: string;
+  /** `#{pane_dead_status}` when paneDead. */
+  paneDeadStatus?: number;
 }
 
 export interface CaptureOptions {
@@ -204,6 +326,7 @@ export interface CaptureOptions {
   ansi?: boolean;
 }
 
+/** Window-level operations (implemented today by tmux/adapter.ts). */
 export interface TmuxAdapter {
   readonly sessionName: string;
   /** true when a tmux server answers on the configured socket. */
@@ -213,6 +336,7 @@ export interface TmuxAdapter {
   /**
    * Create a detached window `name` in the session running argv `cmd` (exec'd directly, no shell)
    * in `cwd` with extra `env` (tmux -e). Throws CcxError("conflict") if the window already exists.
+   * D27: callers put CCX_* env in the command itself (`env K=V … claude`) so respawns keep it.
    */
   newWindow(name: string, cwd: string, env: Env, cmd: readonly string[]): Promise<void>;
   /** Replace the window's process (respawn-window -k) — used for lazy resume. */
@@ -227,9 +351,139 @@ export interface TmuxAdapter {
   /**
    * Paste literal text via a tmux buffer (bracketed paste), then Enter when submit (default true).
    * Control characters other than tab/newline/CR are dropped (no escape sequences reach the TUI).
+   * D25: ThreadService gates on hook state and screen (ScreenInspector) before calling it.
    */
   paste(name: string, text: string, opts?: { submit?: boolean }): Promise<void>;
   capture(name: string, opts?: CaptureOptions): Promise<string>;
+}
+
+export interface TmuxPaneRef {
+  windowId: string;
+  paneId: string;
+}
+
+/** Server-wide setup applied once per daemon start on the ccx socket (D27, D29.5). */
+export interface TmuxServerConfig {
+  /**
+   * tmux command run by the global `pane-died` hook (via `run-shell -b`), with tmux formats such as
+   * `#{window_name}`, `#{pane_id}`, `#{pane_dead_status}` expanded by tmux. It must reach the daemon
+   * without the token in argv (0002 D9), e.g. a ccx helper that reads $CCX_HOME/token itself.
+   */
+  paneDiedCommand: string;
+}
+
+/** A window whose claude starts only when released (D29.2). */
+export interface LazyWindowSpec {
+  /** Window name (= thread id). */
+  name: string;
+  cwd: string;
+  /** What the placeholder execs once `wait-for ccx-open-<name>` returns (env inside cmd, D27). */
+  launch: LaunchSpec;
+  /** One line shown while waiting (default: "waiting for tab to open"). */
+  message?: string;
+}
+
+/**
+ * Server/pane-level control on the dedicated socket (tmux track). Never call these on a socket that
+ * is not CCX_TMUX_SOCKET ?? DEFAULT_TMUX_SOCKET; tests use `ccx-test-<pid>`.
+ */
+export interface TmuxServerControl {
+  /**
+   * Idempotent: `remain-on-exit on`, `focus-events on`, `pane-died` → config.paneDiedCommand, and
+   * `session-window-changed` + `client-attached` → `wait-for -S ccx-open-#{window_name}` (D29.5).
+   * The server env has CLAUDECODE, CLAUDE_CODE_* and ORCA_* removed (D27).
+   */
+  configureServer(config: TmuxServerConfig): Promise<void>;
+  /** `#{window_id}`/`#{pane_id}` of window `name`; undefined if it does not exist. */
+  paneRef(name: string): Promise<TmuxPaneRef | undefined>;
+  /** D29.2: new window running the `ccx-lazy` placeholder. Throws CcxError("conflict") if it exists. */
+  newLazyWindow(spec: LazyWindowSpec): Promise<TmuxPaneRef>;
+  /**
+   * D29.4: `wait-for -S ccx-open-<name>`, at most once per open (a second unconsumed signal would
+   * release the next placeholder for that name). Never `select-window` a lazy window as a side effect.
+   */
+  release(name: string): Promise<void>;
+  /** D28: respawn a pane by id (`respawn-pane`, `-k` when kill is true for a live pane). */
+  respawnPane(paneId: string, launch: LaunchSpec, opts?: { kill?: boolean }): Promise<void>;
+  /** capture-pane by pane id (D25.2 / D30 screen gates). */
+  capturePane(paneId: string, opts?: CaptureOptions): Promise<string>;
+  /** D25.3: `load-buffer -b ccx-<uuid>` + `paste-buffer -p -d -b ccx-<uuid> -t <pane>`; no Enter. */
+  pasteBracketed(paneId: string, text: string): Promise<void>;
+  /** tmux key names to a pane by id (Enter after the D25.4 re-check, trust answer keys). */
+  sendKeysToPane(paneId: string, keys: readonly string[]): Promise<void>;
+}
+
+/** Grouped view sessions, one per attached client (desktop pane, iOS SSH, `ccx attach`; D32, S11). */
+export interface TmuxViewSessions {
+  /**
+   * `new-session -d -t ccx -s ccx-view-<clientId>` + `select-window -t <view>:<threadName>`; returns the
+   * view session name. Selecting a lazy window releases it through the session-window-changed hook.
+   */
+  createView(clientId: string, threadName: string): Promise<string>;
+  /** `set-option -t <view> destroy-unattached on`, only after the client attached (else tmux kills it at once). */
+  markAttached(view: string): Promise<void>;
+  /** Tab switch inside a view session. */
+  selectWindow(view: string, threadName: string): Promise<void>;
+  killView(view: string): Promise<boolean>;
+  listViews(): Promise<string[]>;
+  /** argv that attaches a client to `view`: `[tmux, -L, <socket>, attach-session, -t, <view>]`. */
+  attachArgv(view: string): readonly string[];
+}
+
+/** Everything the tmux track implements on the dedicated server. */
+export interface TmuxServer extends TmuxAdapter, TmuxServerControl, TmuxViewSessions {}
+
+/** D25.2 / D30: what the TUI shows right now, from capture-pane. */
+export type ScreenState =
+  /** Input prompt with an empty `❯` line: safe to paste. */
+  | "ready"
+  /** Permission or other dialog (`Do you want to proceed?`, `esc to cancel`, `tab to amend`, …). */
+  | "dialog"
+  /** Folder-trust dialog (`trust this folder`). */
+  | "trust"
+  /** The input line already has text. */
+  | "input_pending"
+  | "unknown";
+
+export interface ScreenInspector {
+  inspect(paneId: string): Promise<ScreenState>;
+}
+
+// ---------------------------------------------------------------------------------------------
+// PTY bridge — xterm.js ⇄ WS /v1/threads/:id/pty ⇄ `tmux attach` of a grouped view session (D31, D32)
+// ---------------------------------------------------------------------------------------------
+
+export interface PtySize {
+  cols: number;
+  rows: number;
+}
+
+/** One attached terminal pane (one WS connection). */
+export interface PtySession {
+  readonly id: string;
+  /** `ccx-view-<id>`. */
+  readonly viewSession: string;
+  readonly threadId: string;
+  /** Raw input bytes from the client. */
+  write(data: Uint8Array | string): void;
+  /** proc.terminal.resize. */
+  resize(size: PtySize): void;
+  /** Switch the view session to another thread's window (tab switch). */
+  select(threadId: string): Promise<void>;
+  /** Detach and kill the view session. Idempotent. */
+  close(): Promise<void>;
+  /** Resolves with the attach client's exit code when it ends. */
+  readonly exited: Promise<number | null>;
+}
+
+/**
+ * `Bun.spawn(tmux attach-session -t <view>, { terminal: { cols, rows, data } })` with `TMUX=""`,
+ * `TERM=xterm-256color`; no native addon (fallback bun-pty, never node-pty). Loopback listener only.
+ */
+export interface PtyBridge {
+  open(threadId: string, size: PtySize, onData: (chunk: Uint8Array) => void): Promise<PtySession>;
+  /** Daemon shutdown: close every session (tmux and claude keep running). */
+  closeAll(): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -291,22 +545,41 @@ export interface EventBus {
 // Orchestration
 // ---------------------------------------------------------------------------------------------
 
-/** How a thread's claude process is (re)started. */
-export type LaunchMode = { kind: "new" } | { kind: "resume"; sessionId: string } | { kind: "fork"; sessionId: string };
+/**
+ * How a thread's claude process is (re)started. D1: resume runs in the thread's own worktree.
+ * D4: app/MCP forks always pass `newSessionId` (fresh crypto.randomUUID(), `--session-id`), stored as
+ * Thread.pendingSessionId before launch; recovery re-runs the same fork launch while the file is missing.
+ */
+export type LaunchMode =
+  { kind: "new" } | { kind: "resume"; sessionId: string } | { kind: "fork"; sessionId: string; newSessionId?: string };
 
 export interface LaunchSpec {
   cwd: string;
+  /** D27: also spelled into cmd as `env CCX_THREAD_ID=… CCX_DAEMON_URL=… CCX_HOME=…` (never the token). */
   env: Env;
   cmd: readonly string[];
 }
 
-/** Backs the HTTP routes, the CLI and (later) MCP tools. Publishes events for every change. */
+/** Who asked for a new thread: absent = the user (CLI, desktop, iOS); `spawnedBy` = an MCP call from that thread. */
+export interface SpawnOrigin {
+  spawnedBy?: string;
+}
+
+/** Backs the HTTP routes, the CLI and the MCP tools. Publishes events for every change. */
 export interface ThreadService {
   /** Register a git repository (idempotent by repoPath: `created` false returns the existing project). */
   createProject(req: CreateProjectRequest): Promise<CreateProjectResponse & { created: boolean }>;
-  createThread(req: CreateThreadRequest): Promise<CreateThreadResponse>;
-  forkThread(threadId: string, req: ForkThreadRequest): Promise<ForkThreadResponse>;
-  sendPrompt(threadId: string, req: PromptRequest): Promise<void>;
+  /** `origin.spawnedBy`: the calling thread of an MCP spawn (ADR 0002 D17 caps apply; see threads/mcp-caps.ts). */
+  createThread(req: CreateThreadRequest, origin?: SpawnOrigin): Promise<CreateThreadResponse>;
+  /** D4 fork with a preassigned session id (pendingSessionId). */
+  forkThread(threadId: string, req: ForkThreadRequest, origin?: SpawnOrigin): Promise<ForkThreadResponse>;
+  /**
+   * D25/D26/Q10: gated injection. Throws CcxError("conflict") while the thread is not idle, a
+   * permission is pending, or the screen shows a dialog. A dormant/exited thread is started with the
+   * prompt as claude's argument (`launched`). Returning nothing means `submitted` (legacy).
+   */
+  // biome-ignore lint/suspicious/noConfusingVoidType: current implementations resolve void (= submitted).
+  sendPrompt(threadId: string, req: PromptRequest): Promise<PromptResponse | void>;
   /**
    * Without force, an unmerged branch or a dirty worktree throws CcxError("branch_unmerged") and
    * nothing changes.
@@ -314,30 +587,340 @@ export interface ThreadService {
   deleteThread(threadId: string, opts: { force: boolean }): Promise<DeleteThreadResponse>;
   renameThread(threadId: string, title: string): Thread;
   setStatusNote(threadId: string, note: string | null): Thread;
-  /** PATCH /v1/threads/:id: title and/or statusNote (null clears it); one thread.updated event. */
+  /**
+   * PATCH /v1/threads/:id: title, statusNote (null clears it), pinned, done (Q8: `done` is user-set
+   * only; done=false recomputes idle/exited/dormant). One thread.updated event.
+   */
   updateThread(threadId: string, req: UpdateThreadRequest): Thread;
   /**
-   * SessionStart: record the session and make it the thread's activeSessionId (SPEC §4.6).
-   * TODO(M0): ADR 0001 D4/D9 (pending fork ids, /branch, compact boundaries, transcript lookup D2).
+   * SessionStart (D9): record the session and make it the thread's activeSessionId (SPEC §4.6);
+   * `fork` with id == pendingSessionId confirms an app/MCP fork (clears pendingSessionId).
    */
   sessionStarted(session: Session): Thread;
   setStatus(threadId: string, status: ThreadStatus): Thread;
-  /** Make sure the thread's window runs claude (lazy resume after recovery). TODO(M0). */
+  /**
+   * POST /v1/threads/:id/open (tab opened): release a lazy window once (D29.4), restart an exited
+   * claude with `--resume <activeSessionId>`, or re-run a pending fork (D4.5). No-op when running.
+   */
   openThread(threadId: string): Promise<void>;
+  /**
+   * POST /v1/threads/:id/trust (Q12): the human chose "trust" in the app. Verifies the trust dialog
+   * is on screen (else CcxError("conflict")) and answers it; never called automatically.
+   * Optional until implemented: the server answers 501 when absent.
+   */
+  trustThread?(threadId: string): Promise<void>;
   snapshot(): StateSnapshot;
 }
 
-/** POST /v1/hooks. TODO(M0): concrete payload parsing per hook. */
-export interface HookIngest {
-  ingest(req: HookIngestRequest): Promise<HookIngestResponse>;
+// ---------------------------------------------------------------------------------------------
+// Hooks — POST /v1/hooks and /v1/hooks/:event (SPEC §4.2 as amended, ADR 0001 §3.4)
+// ---------------------------------------------------------------------------------------------
+
+/** Per-request context the server adds to a hook. */
+export interface HookContext {
+  receivedAt: number;
+  /**
+   * Aborted when the hook's HTTP connection closes. For PermissionRequest that means Claude Code
+   * SIGTERMed the hook (terminal No/Esc, or its 600 s timeout): the request becomes `cancelled` (D16).
+   */
+  signal?: AbortSignal;
 }
 
-/** Permission hook flow: block the hook until an app decides or the timeout expires. TODO(M0). */
-export interface PermissionBroker {
-  /** Resolves when decided; "expired" on timeout (Claude Code then falls back to its TUI prompt). */
-  request(permission: PermissionRequest, timeoutMs: number): Promise<"allow" | "deny" | "expired">;
-  decide(permissionId: string, req: PermissionDecisionRequest): PermissionRequest;
+/**
+ * Hook semantics:
+ * - Thread mapping (D8): `threadId` (CCX_THREAD_ID), else `tmuxPane` → Thread.tmuxPaneId, else
+ *   `claudePid`. No match → unmanaged (UnmanagedSessions), except PermissionRequest (Q6: no record,
+ *   answer `{}` at once).
+ * - Session binding (0002 D14 + S9): a different thread on SessionStart(resume) moves the session
+ *   (audited); other events that disagree with the bound thread are rejected (409) and audited.
+ * - Status (§3.4 table, Q4): UserPromptSubmit → working; PermissionRequest → needs_input (+ push);
+ *   Notification(permission_prompt) → needs_input as backup only; PostToolUse / UserPromptSubmit /
+ *   Stop or a permission hook disconnect leave needs_input; Stop → idle; SessionEnd → exited.
+ *   `done` is never derived (Q8).
+ * - SessionStart (D9): startup/clear/fork → append + activate; resume → activate; compact → no id
+ *   change; unknown fork id → TUI /branch (Q2). transcript_path is trusted only if the file exists (D2).
+ * - Agents (D19–D21): PreToolUse/PostToolUse/SubagentStart/SubagentStop/Stop feed AgentTracker.
+ * - Permissions (D12–D17): PermissionRequest creates a record through PermissionBroker and holds the
+ *   request open until awaitOutcome resolves; the response carries `hookOutput` (the raw route
+ *   answers with the PermissionHookOutput itself). PreToolUse feeds D17 correlation; PostToolUse /
+ *   later PreToolUse / Stop / UserPromptSubmit / SessionEnd cancel stale cards (D16).
+ * - Stop: export last_assistant_message (0002 D21 path rules).
+ * - Statusline: parse every field as optional, keep the last rate_limits (D35).
+ */
+export interface HookIngest {
+  ingest(req: HookIngestRequest, ctx?: HookContext): Promise<HookIngestResponse>;
 }
+
+/** Principle 4: sessions started outside ccx appear in the app as `unmanaged` threads. */
+export interface UnmanagedSessionInfo {
+  sessionId: string;
+  cwd: string;
+  transcriptPath?: string;
+  /** ai-title / custom-title / session_name hint. */
+  title?: string;
+  at: number;
+}
+
+export interface UnmanagedSessions {
+  /**
+   * Find or create the unmanaged thread for a session (project = registered project whose repoPath
+   * or ccx worktree root contains cwd). undefined when no registered project matches (not shown).
+   * Unmanaged threads get no tmux window, no prompts and no permission cards (Q6).
+   */
+  adopt(info: UnmanagedSessionInfo): Thread | undefined;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Permissions — PermissionRequest long-poll (D12–D17, 0002 D15, DECISIONS: 600/590/580 s)
+// ---------------------------------------------------------------------------------------------
+
+export interface PermissionRequestInput {
+  threadId: string;
+  sessionId?: string;
+  toolName: string;
+  toolInput: Record<string, unknown>;
+  permissionMode?: string;
+}
+
+export type PermissionCancelReason =
+  /** Hook connection closed: terminal No/Esc (D16) or Claude Code's hook timeout. */
+  | "hook_disconnected"
+  /** Matching PostToolUse, or a later PreToolUse / Stop / UserPromptSubmit: answered Yes in the terminal (D16). */
+  | "answered_in_terminal"
+  | "session_ended"
+  | "thread_deleted";
+
+/** How a long-poll ended, plus the exact stdout for the hook (`{}` unless allowed/denied). */
+export interface PermissionOutcome {
+  permission: PermissionRequest;
+  output: PermissionHookOutput;
+}
+
+export interface PermissionBroker {
+  /**
+   * New `pending` record: 128-bit random id, inputDigest = sha256(canonicalJson(toolInput)),
+   * expiresAt = createdAt + PERMISSION_EXPIRY_MS, toolUseId from D17 correlation when known.
+   * Publishes permission.requested and sets the thread `needs_input`.
+   */
+  create(input: PermissionRequestInput): PermissionRequest;
+  /**
+   * Resolves when the record leaves `pending` (decided, expired at 580 s, cancelled). An aborted
+   * `signal` cancels it with "hook_disconnected" (decidedBy `terminal`).
+   */
+  awaitOutcome(permissionId: string, signal?: AbortSignal): Promise<PermissionOutcome>;
+  /**
+   * POST /v1/permissions/:id (H2 baseline: any authenticated client). One-shot CAS via
+   * Store.settlePermission; 404 unknown, 409 threadId/inputDigest mismatch or already decided,
+   * 410 expired or cancelled. Publishes permission.resolved and audits (0002 D16).
+   * `by` is the listener class of the caller (default `local`).
+   */
+  decide(permissionId: string, req: PermissionDecisionRequest, by?: PermissionDecidedBy): PermissionRequest;
+  /** Cancel one pending record; undefined when it is not pending. */
+  cancel(permissionId: string, reason: PermissionCancelReason): PermissionRequest | undefined;
+  /**
+   * D16: cancel the pending records of a session — only those with the same toolName + inputDigest
+   * when `match` is given (PostToolUse), else all of them (later PreToolUse/Stop/UserPromptSubmit,
+   * SessionEnd).
+   */
+  cancelForSession(
+    sessionId: string,
+    reason: PermissionCancelReason,
+    match?: { toolName: string; inputDigest: string },
+  ): PermissionRequest[];
+  /** Expire every pending record with expiresAt ≤ now (timer, and at startup for records left pending). */
+  expireDue(now: number): PermissionRequest[];
+  /**
+   * D17: remember a PreToolUse (or transcript tool_use) so a PermissionRequest ~100 ms later with the
+   * same session + toolName + inputDigest gets its toolUseId (published as permission.updated when late).
+   */
+  notePreToolUse(sessionId: string, toolUseId: string, toolName: string, toolInput: Record<string, unknown>): void;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Transcripts — tailer, normalizer, fork detector, agent inference (SPEC §4.3, D2, D5–D7, D19–D24)
+// ---------------------------------------------------------------------------------------------
+
+/** Non-message facts from a jsonl line (subagents report §5.1 "metadata"). */
+export type TranscriptMeta =
+  | { kind: "title"; source: "ai-title" | "custom-title" | "agent-name"; title: string }
+  | { kind: "permission_mode"; mode: string }
+  | { kind: "derived_from"; sessions: { id: string; via: string }[] }
+  | { kind: "last_prompt"; leafUuid: string }
+  | { kind: "continued_in"; sessionId: string };
+
+/** Parsed `<task-notification>` (D22). */
+export interface TaskNotification {
+  taskId: string;
+  toolUseId?: string;
+  /** `completed` | `failed` | `stopped` | `killed` (others kept verbatim). */
+  status: string;
+  summary?: string;
+  result?: string;
+  outputFile?: string;
+  usage?: { subagentTokens?: number; toolUses?: number; durationMs?: number };
+}
+
+export interface LineContext {
+  sessionId: string;
+  /** Set for subagent transcript files. */
+  agentId?: string;
+}
+
+export interface NormalizedLine {
+  messages: TranscriptMessage[];
+  meta: TranscriptMeta[];
+  /** Only from user text, `attachment.queued_command.prompt` and `queue-operation` enqueue (D22). */
+  notifications: TaskNotification[];
+  /** Chain links of any line that has a uuid (also non-message lines), for D6/D7 walks. */
+  chain?: { uuid: string; parentUuid?: string; logicalParentUuid?: string };
+}
+
+/** Pure line → messages mapping. Never throws on unknown or malformed shapes (D24). */
+export interface TranscriptNormalizer {
+  normalizeLine(line: unknown, ctx: LineContext): NormalizedLine;
+}
+
+export interface LineageResult {
+  parentSessionId?: string;
+  via?: SessionLineageVia;
+  /** D5.2 unresolved tie (no usable birth time): candidates, oldest first. */
+  candidates?: string[];
+  forkPointMessageUuid?: string;
+  forkPointMessageIndex?: number;
+  method: "derived-from" | "uuid-overlap" | "none";
+}
+
+/**
+ * D5 (parent: `derived-from` union minus self/subprocess/compact, most-derived id, via preference
+ * branch > fork/background > clear; fallback: first-uuid set membership, most shared uuids, birth-time
+ * tie-break, else ambiguous) and D6 (fork point = parentUuid of the first child line not in the parent).
+ * Re-run when the child file grows: `derived-from` is rewritten several times.
+ */
+export interface ForkDetector {
+  detect(sessionId: string): Promise<LineageResult>;
+}
+
+/** Inputs to the agent row rules, from hooks or from the transcript when hooks were missed. */
+export type AgentSignal =
+  | {
+      kind: "tool_use";
+      threadId: string;
+      sessionId: string;
+      toolUseId: string;
+      toolName: string;
+      input: Record<string, unknown>;
+      /** PreToolUse `agent_id` (nested agents). */
+      parentAgentId?: string;
+      at: number;
+    }
+  | {
+      kind: "tool_result";
+      sessionId: string;
+      toolUseId: string;
+      /** `async_launched` | `completed` | `forked` (treated as async, Q16) | other. */
+      status?: string;
+      agentId?: string;
+      outputFile?: string;
+      backgroundTaskId?: string;
+      backgroundOutputPath?: string;
+      /** Real main transcript path (from PostToolUse, never SessionStart(resume), D2). */
+      transcriptPath?: string;
+      at: number;
+    }
+  | { kind: "subagent_start"; sessionId: string; agentId: string; agentType?: string; at: number }
+  | { kind: "subagent_stop"; sessionId: string; agentId: string; transcriptPath?: string; at: number }
+  | {
+      kind: "background_tasks";
+      sessionId: string;
+      /** Stop / SubagentStop `background_tasks[]` snapshot (D20 reconciliation). */
+      tasks: { id: string; type: string; status?: string; description?: string }[];
+      at: number;
+    }
+  | { kind: "task_notification"; sessionId: string; notification: TaskNotification; at: number }
+  | {
+      kind: "agent_meta";
+      sessionId: string;
+      agentId: string;
+      /** From `agent-<id>.meta.json` (re-read on change). */
+      meta: {
+        toolUseId?: string;
+        description?: string;
+        agentType?: string;
+        finished?: boolean;
+        stoppedByUser?: boolean;
+      };
+      parentAgentId?: string;
+      transcriptPath: string;
+      at: number;
+    }
+  | {
+      kind: "shell_trailer";
+      sessionId: string;
+      backgroundTaskId: string;
+      exitCode?: number;
+      killed: boolean;
+      at: number;
+    };
+
+/**
+ * D19–D21 in one place for both sources (hooks, transcript). Buffers out-of-order signals (SubagentStart
+ * and PostToolUse arrive in the same ms). Writes the Store and publishes agent.started / agent.updated /
+ * agent.ended; returns the rows it changed. SubagentStop never closes a row (Q3).
+ */
+export interface AgentTracker {
+  apply(signal: AgentSignal): Agent[];
+  /** D21: open rows of the session/thread → interrupted (SessionEnd, pane gone, recovery). */
+  interruptOpen(filter: { threadId?: string; sessionId?: string }, at: number): Agent[];
+}
+
+export interface TranscriptQuery {
+  threadId: string;
+  /** Default: the thread's activeSessionId. */
+  sessionId?: string;
+  agentId?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+/** Newly tailed lines of one file, in file order. */
+export interface TranscriptBatch {
+  path: string;
+  sessionId: string;
+  agentId?: string;
+  messages: TranscriptMessage[];
+  meta: TranscriptMeta[];
+  notifications: TaskNotification[];
+}
+
+/** A main-session file that no ccx thread claimed (plain terminal, TUI /fork background, D10). */
+export interface DiscoveredSession {
+  sessionId: string;
+  path: string;
+  cwd?: string;
+  derivedFrom?: { id: string; via: string }[];
+}
+
+/**
+ * D23 globs under ~/.claude/projects (main sessions, `*\/subagents/**\/agent-*.jsonl`, `agent-*.meta.json`),
+ * shell outputs from toolUseResult.backgroundOutputPath. D24: byte offsets, partial-line buffering,
+ * defensive parsing. Feeds TranscriptNormalizer → events `transcript.appended`, AgentTracker, ForkDetector.
+ */
+export interface TranscriptTailer {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  /** Arm or refresh watching for a session (hooks report the real transcript_path on most events, D2). */
+  track(sessionId: string, hint?: { transcriptPath?: string; cwd?: string; threadId?: string }): void;
+  /** D2: glob(~/.claude/projects/*\/<sid>.jsonl). undefined when absent; CcxError("conflict") on duplicates. */
+  locate(sessionId: string): Promise<string | undefined>;
+  /** GET /v1/threads/:id/transcript: D7 chain from the newest leaf, oldest first, paged backwards. */
+  page(query: TranscriptQuery): Promise<TranscriptPage>;
+  onBatch(listener: (batch: TranscriptBatch) => void): Unsubscribe;
+  onNewSession(listener: (session: DiscoveredSession) => void): Unsubscribe;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Recovery (SPEC §4.6, D29)
+// ---------------------------------------------------------------------------------------------
 
 export interface RecoveryReport {
   /** Threads whose window was missing and recreated (idle until opened, unless pinned). */
@@ -347,15 +930,64 @@ export interface RecoveryReport {
   agentsInterrupted: number;
   /** tmux windows with no matching thread (left alone, reported only). */
   orphanWindows: string[];
+  /** D29.7 / D4.5: forks whose file never appeared, re-launched with the same pendingSessionId. */
+  pendingForks?: string[];
+  /** Permission records left `pending` by the previous daemon run, now expired. */
+  permissionsExpired?: number;
 }
 
-/** Start-up reconciliation of SQLite with live tmux (SPEC §4.6). TODO(M0): lazy resume mechanism. */
+/**
+ * Start-up reconciliation of SQLite with live tmux (D29): ensure server/session, configure hooks,
+ * one lazy placeholder per open thread without a window (status `dormant`), release pinned threads,
+ * cross-check `claude agents --json --all` (D11), interrupt open agents (D21), relaunch pending forks.
+ * Never starts N claude processes at once; never kills windows it does not own.
+ */
 export interface Recovery {
   reconcile(): Promise<RecoveryReport>;
 }
 
-/** Watches ~/.claude/projects/**.jsonl (SPEC §4.3). TODO(M0): layout, parsing, fork detection. */
-export interface TranscriptTailer {
-  start(): Promise<void>;
-  stop(): Promise<void>;
+// ---------------------------------------------------------------------------------------------
+// Installer — `ccx install` / `ccx uninstall` (SPEC §4.2, D34, D35, H6, Q13, Q14)
+// ---------------------------------------------------------------------------------------------
+
+export interface InstallOptions {
+  /** HOME whose ~/.claude/settings.json is edited (tests: a temp dir, never the real one). */
+  home: string;
+  ccxHome: string;
+  /** Default `<home>/.claude/settings.json`. */
+  settingsPath?: string;
+  /** Absolute path of the hook script (packages/hooks `ccx-hook`). */
+  hookBin: string;
+  /** Absolute path of the statusline relay (`ccx-statusline`); wraps the existing statusLine.command. */
+  statuslineBin: string;
+  /** H6 opt-in: `permissions.deny` for `$CCX_HOME/**`. Off by default. */
+  harden?: boolean;
+  /** Report what would change without writing. */
+  dryRun?: boolean;
+}
+
+export interface InstallChange {
+  path: string;
+  action: "add" | "update" | "remove" | "unchanged";
+  /** e.g. "hook PermissionRequest (matcher *, timeout 600)". */
+  description: string;
+}
+
+export interface InstallReport {
+  changes: InstallChange[];
+  /** Copy of the settings file taken before the first write. */
+  backupPath?: string;
+}
+
+/**
+ * Writes HOOK_REGISTRATIONS (@ccx/protocol) into user settings next to the user's own hooks (D34:
+ * additive, never replacing Orca/plugin entries), wraps statusLine (D35), and nothing else by default:
+ * no `--permission-mode` (Q9), no MCP allow rule unless the 0002 D17 caps are in place (Q13), no
+ * trust flags (Q12), no persistent allow rules (0002 D15). Idempotent; uninstall restores exactly.
+ */
+export interface Installer {
+  install(opts: InstallOptions): Promise<InstallReport>;
+  uninstall(opts: InstallOptions): Promise<InstallReport>;
+  /** What install would change (dry run). */
+  status(opts: InstallOptions): Promise<InstallReport>;
 }

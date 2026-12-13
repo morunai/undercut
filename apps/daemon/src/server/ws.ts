@@ -1,4 +1,4 @@
-import type { Event, SnapshotEvent } from "@ccx/protocol";
+import { type Event, type SnapshotEvent, WS_BEARER_PROTOCOL_PREFIX } from "@ccx/protocol";
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 import type { BusEvent, Clock, EventBus, ThreadService, Unsubscribe } from "../interfaces";
 
@@ -15,6 +15,8 @@ export const WS_CLOSE = {
   lagging: 1013,
   serverError: 1011,
   shutdown: 1001,
+  /** ADR 0002 C13: the token was rotated; reconnect with the new one. */
+  revoked: 4401,
 } as const;
 
 /** Per-connection data attached at upgrade time. */
@@ -68,6 +70,14 @@ export class EventStream {
 
   get connections(): number {
     return this.sockets.size;
+  }
+
+  /** Close every client but keep serving (token rotation, C13). */
+  disconnectAll(code: number, reason: string): void {
+    for (const ws of [...this.sockets]) {
+      this.close(ws);
+      ws.close(code, reason);
+    }
   }
 
   /** Close every client (daemon shutdown) and stop the heartbeat. */
@@ -135,15 +145,16 @@ export function parseSince(raw: string | null): number | undefined {
 }
 
 /**
- * Response `Sec-WebSocket-Protocol`: `ccx.v1` if offered; otherwise, when the client offered only
- * protocols (e.g. just the bearer one), echo the first offer so handshake-strict clients accept it.
+ * Response `Sec-WebSocket-Protocol`: `ccx.v1` if offered; otherwise the first offer that is not a bearer token.
+ * The token is never echoed back (ADR 0002 C12): a client offering only `ccx.bearer.<token>` gets no protocol
+ * header, and handshake-strict clients (browsers) then fail; they must offer `ccx.v1` too.
  */
 export function selectSubprotocol(offered: string | null): string | undefined {
   if (!offered) return undefined;
   const list = offered
     .split(",")
     .map((p) => p.trim())
-    .filter(Boolean);
+    .filter((p) => p !== "" && !p.startsWith(WS_BEARER_PROTOCOL_PREFIX));
   if (list.includes(WS_APP_PROTOCOL)) return WS_APP_PROTOCOL;
   return list[0];
 }

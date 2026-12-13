@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// Bottom overlay of the chat: pending permission card (if any) above a
-/// floating glass composer. Both are system Liquid Glass and morph into each
-/// other via `glassEffectID` when a permission arrives or is resolved.
+/// Bottom overlay of the chat: the card that takes the composer slot (permission, trust dialog, resume)
+/// above a floating glass composer. Both are system Liquid Glass and morph into each other via `glassEffectID`.
 struct ComposerArea: View {
     @Environment(AppStore.self) private var store
     let thread: CcxThread
@@ -11,24 +10,38 @@ struct ComposerArea: View {
 
     var body: some View {
         let permission = store.state.pendingPermission(forThread: thread.id)
-        GlassEffectContainer(spacing: Theme.Spacing.md) {
-            VStack(spacing: Theme.Spacing.sm) {
-                if let permission {
-                    PermissionCard(request: permission, agentLabel: agentLabel(permission))
-                        .glassEffectID("permission", in: glass)
+        GlassEffectContainer(spacing: CCXSpace.s12) {
+            VStack(spacing: CCXSpace.s8) {
+                if thread.awaitingTrust == true {
+                    TrustCard(thread: thread)
+                        .glassEffectID("card", in: glass)
+                        .transition(.blurReplace)
+                } else if let permission, !thread.isUnmanaged {
+                    PermissionCard(request: permission)
+                        .glassEffectID("card", in: glass)
+                        .transition(.blurReplace)
+                } else if thread.status == .exited {
+                    ResumeCard(thread: thread)
+                        .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 }
-                Composer(thread: thread, readOnly: selection != .main)
+                Composer(thread: thread, readOnlyReason: readOnlyReason(permission: permission))
                     .glassEffectID("composer", in: glass)
             }
         }
-        .padding(.horizontal, Theme.Spacing.md)
-        .padding(.bottom, Theme.Spacing.sm)
-        .animation(Theme.Motion.spring, value: permission?.id)
+        .padding(.horizontal, CCXSpace.s12)
+        .padding(.bottom, CCXSpace.s8)
+        .animation(.smooth, value: permission?.id)
+        .animation(.smooth, value: thread.awaitingTrust)
     }
 
-    private func agentLabel(_ p: PermissionRequest) -> String? {
-        p.agentId.flatMap { id in store.state.agents.first { $0.id == id }?.label }
+    /// Why the composer is disabled (patterns §23), or nil.
+    private func readOnlyReason(permission: PermissionRequest?) -> String? {
+        if selection != .main { return "Viewing subagent: read-only" }
+        if thread.isUnmanaged { return "Started outside ccx: read-only" }
+        if store.isOffline { return "Offline: will not send" }
+        if permission != nil || thread.awaitingTrust == true { return "Answer the card above first" }
+        return nil
     }
 }
 
@@ -37,31 +50,31 @@ struct ComposerArea: View {
 private struct Composer: View {
     @Environment(AppStore.self) private var store
     let thread: CcxThread
-    let readOnly: Bool
+    let readOnlyReason: String?
 
     @State private var text = ""
     @State private var sending = false
     @FocusState private var focused: Bool
 
     var body: some View {
+        let readOnly = readOnlyReason != nil
         let canSend = !readOnly && !sending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        HStack(alignment: .bottom, spacing: Theme.Spacing.sm) {
-            TextField(readOnly ? "Read-only — switch to main to reply" : "Message \(thread.title)",
-                      text: $text, axis: .vertical)
+        HStack(alignment: .bottom, spacing: CCXSpace.s8) {
+            TextField(readOnlyReason ?? "Message \(thread.title)", text: $text, axis: .vertical)
                 .lineLimit(1...6)
-                .font(Theme.Typography.body)
-                .foregroundStyle(Theme.Palette.textPrimary)
+                .font(CCXFont.body)
+                .foregroundStyle(Color.ccxTextPrimary)
                 .focused($focused)
                 .disabled(readOnly)
-                .padding(.vertical, Theme.Spacing.xs + 1)
+                .padding(.vertical, CCXSpace.s4 + 1)
                 .accessibilityIdentifier("composer.field")
 
             Button {
                 send()
             } label: {
                 Image(systemName: sending ? "ellipsis" : "arrow.up")
-                    .font(.system(size: Theme.Size.glyphLarge, weight: .bold))
-                    .frame(width: Theme.Size.sendButton - 8, height: Theme.Size.sendButton - 8)
+                    .font(.system(size: Metrics.glyphLarge, weight: .bold))
+                    .frame(width: Metrics.sendButton - CCXSpace.s8, height: Metrics.sendButton - CCXSpace.s8)
                     .symbolEffect(.variableColor.iterative, isActive: sending)
             }
             .buttonStyle(.glassProminent)
@@ -70,15 +83,15 @@ private struct Composer: View {
             .accessibilityLabel("Send")
             .accessibilityIdentifier("composer.send")
         }
-        .padding(.leading, Theme.Spacing.lg)
-        .padding(.trailing, Theme.Spacing.xs + 2)
-        .padding(.vertical, Theme.Spacing.xs + 2)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.xxl))
+        .padding(.leading, CCXSpace.s16)
+        .padding(.trailing, CCXSpace.s6)
+        .padding(.vertical, CCXSpace.s6)
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
     }
 
     private func send() {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty, !readOnly else { return }
+        guard !prompt.isEmpty, readOnlyReason == nil else { return }
         sending = true
         Task {
             // Keep the draft if the daemon rejected it; the store surfaces the error.
@@ -88,76 +101,102 @@ private struct Composer: View {
     }
 }
 
-// MARK: - Permission card
+// MARK: - Cards
 
-/// In-app permission prompt (SPEC §6). The same decision can come from the
-/// push-notification actions registered in `PermissionNotifications`.
+/// Glass card that takes the composer slot. Buttons inside use bordered styles, never glass on glass (§17).
+private struct SlotCard<Content: View>: View {
+    let status: CCXStatus
+    let symbol: String
+    let eyebrow: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CCXSpace.s12) {
+            HStack(spacing: CCXSpace.s8) {
+                Image(systemName: symbol)
+                    .font(.system(size: Metrics.glyphRegular, weight: .semibold))
+                    .foregroundStyle(status.dot)
+                    .frame(width: CCXSize.controlXs, height: CCXSize.controlXs)
+                    .background(status.tint, in: .rect(cornerRadius: CCXRadius.sm, style: .continuous))
+                Text(eyebrow.uppercased())
+                    .font(CCXFont.eyebrow)
+                    .tracking(CCXTracking.eyebrow * 11)
+                    .foregroundStyle(status.fg)
+                Spacer(minLength: 0)
+            }
+            content
+        }
+        .padding(CCXSpace.s16)
+        .glassEffect(.regular, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
+    }
+}
+
+/// In-app permission prompt (SPEC §6, patterns §24). The decision is bound to id + threadId + inputDigest
+/// (ADR 0002 D15); the TUI can answer too, first answer wins. The same decision can come from the push actions.
 struct PermissionCard: View {
     @Environment(AppStore.self) private var store
     let request: PermissionRequest
-    var agentLabel: String?
 
     @State private var resolving: PermissionDecision?
 
     var body: some View {
-        let summary = ToolSummary.summary(toolName: request.toolName, input: request.input)
-        let description = request.input["description"]?.stringValue
+        let input = request.input
+        let summary = request.summary ?? ToolSummary.summary(toolName: request.toolName, input: input)
+        let description = input["description"]?.stringValue
 
-        VStack(alignment: .leading, spacing: Theme.Spacing.md) {
-            HStack(spacing: Theme.Spacing.sm) {
-                Image(systemName: "hand.raised.fill")
-                    .foregroundStyle(Theme.Palette.accent)
-                Text("Allow \(request.toolName)?")
-                    .font(.headline)
-                    .foregroundStyle(Theme.Palette.textPrimary)
-                Spacer(minLength: 0)
-                Text(Format.ago(request.createdAt))
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Palette.textTertiary)
+        SlotCard(status: .needsInput, symbol: "shield.lefthalf.filled", eyebrow: "Permission required") {
+            HStack(spacing: CCXSpace.s8) {
+                Text(request.toolName)
+                    .font(CCXFont.monoMeter)
+                    .foregroundStyle(Color.ccxTextPrimary)
+                    .padding(.horizontal, CCXSpace.s8)
+                    .padding(.vertical, CCXSpace.s2)
+                    .background(Color.ccxFillSelected, in: .capsule)
+                if let description {
+                    Text(description)
+                        .font(CCXFont.row)
+                        .foregroundStyle(Color.ccxTextSecondary)
+                        .lineLimit(1)
+                }
             }
 
-            if let description {
-                Text(description)
-                    .font(Theme.Typography.rowSubtitle)
-                    .foregroundStyle(Theme.Palette.textSecondary)
-            }
-            if let agentLabel {
-                Label("Requested by \(agentLabel)", systemImage: "diamond")
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Palette.textTertiary)
-            }
-
-            HStack(alignment: .top, spacing: Theme.Spacing.sm) {
-                Image(systemName: ToolSummary.symbol(for: request.toolName))
-                    .foregroundStyle(Theme.Palette.textTertiary)
+            ScrollView {
                 Text(summary)
-                    .font(Theme.Typography.mono)
-                    .foregroundStyle(Theme.Palette.textPrimary)
-                    .lineLimit(4)
+                    .font(CCXFont.monoCode)
+                    .foregroundStyle(Color.ccxTextPrimary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(Theme.Spacing.md)
-            .background(Theme.Palette.surfaceSunken.opacity(0.7), in: .rect(cornerRadius: Theme.Radius.md))
+            .frame(maxHeight: 6 * 18)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(CCXSpace.s12)
+            .background(Color.ccxSurfaceSunken, in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
 
-            HStack(spacing: Theme.Spacing.sm) {
-                Button { resolve(.deny) } label: {
+            HStack(spacing: CCXSpace.s8) {
+                Button(role: .destructive) { resolve(.deny) } label: {
                     Label("Deny", systemImage: "xmark").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.bordered)
+                .tint(Color.ccxActionDestructiveText)
                 .accessibilityIdentifier("permission.deny")
 
                 Button { resolve(.allow) } label: {
-                    Label("Allow", systemImage: "checkmark").frame(maxWidth: .infinity)
+                    Label("Allow once", systemImage: "checkmark").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("permission.allow")
             }
             .controlSize(.large)
-            .disabled(resolving != nil)
+            .disabled(resolving != nil || store.isOffline)
+
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                let left = max(0, request.expiresDate.timeIntervalSince(ctx.date))
+                Text("The terminal can also answer · phone can answer for \(Format.countdown(left))")
+                    .font(CCXFont.meta)
+                    .foregroundStyle(Color.ccxTextTertiary)
+                    .monospacedDigit()
+            }
         }
-        .padding(Theme.Spacing.lg)
-        .glassEffect(.regular, in: .rect(cornerRadius: Theme.Radius.xxl))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Permission request for \(request.toolName)")
     }
@@ -167,6 +206,65 @@ struct PermissionCard: View {
         Task {
             await store.resolve(request.id, decision)
             resolving = nil
+        }
+    }
+}
+
+/// Folder-trust dialog on screen (ADR 0001 D30). Never auto-accepted: one tap is the human answer (Q12).
+private struct TrustCard: View {
+    @Environment(AppStore.self) private var store
+    let thread: CcxThread
+    @State private var sending = false
+
+    var body: some View {
+        SlotCard(status: .needsInput, symbol: "folder.badge.questionmark", eyebrow: "Trust this folder?") {
+            Text("Claude Code asks whether it may work in")
+                .font(CCXFont.row)
+                .foregroundStyle(Color.ccxTextSecondary)
+            Text(Format.shortPath(thread.worktreePath))
+                .font(CCXFont.monoCode)
+                .foregroundStyle(Color.ccxTextPrimary)
+                .lineLimit(2)
+                .truncationMode(.middle)
+            Button {
+                sending = true
+                Task {
+                    await store.trust(thread.id)
+                    sending = false
+                }
+            } label: {
+                Label("Trust folder", systemImage: "checkmark.shield").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(sending || store.isOffline)
+        }
+    }
+}
+
+/// claude exited; Resume restarts it in its window (patterns §3 "claude exited").
+private struct ResumeCard: View {
+    @Environment(AppStore.self) private var store
+    let thread: CcxThread
+    @State private var sending = false
+
+    var body: some View {
+        SlotCard(status: .interrupted, symbol: "stop.circle", eyebrow: "Claude exited · code \(thread.exitCode.map(String.init) ?? "?")") {
+            Text("Sending a message starts it again, or resume now.")
+                .font(CCXFont.row)
+                .foregroundStyle(Color.ccxTextSecondary)
+            Button {
+                sending = true
+                Task {
+                    await store.resume(thread.id)
+                    sending = false
+                }
+            } label: {
+                Label("Resume", systemImage: "play.fill").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(sending || store.isOffline)
         }
     }
 }

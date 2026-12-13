@@ -1,33 +1,36 @@
 /**
- * DaemonThreadService + recovery against a real SQLite store (:memory:), real git (temp repos) and
- * real tmux on the private test socket, with the fake claude script. Never the default tmux server.
+ * DaemonThreadService + lazy recovery against a real SQLite store (:memory:), real git (temp repos) and
+ * real tmux on a private test socket (`ccx-test-<pid>-svc`), with the fake claude script. Never the
+ * default tmux server, never the real claude.
  */
 import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { systemClock } from "../clock";
 import { CcxError } from "../errors";
 import type { BusEvent } from "../events";
 import { InMemoryEventBus } from "../events";
 import { createWorktreeManager } from "../git";
-import { createHookIngest } from "../hooks";
+import { createHookIngestService, type DaemonHookIngest } from "../hooks";
 import { createIdProvider } from "../ids";
-import type { TmuxAdapter } from "../interfaces";
 import { createRecovery } from "../recovery";
 import { createStore, type SqliteStore } from "../store";
 import { makeAgent } from "../store/fixtures";
-import { fakeClaudeBin, tempDir, testTmuxSocket } from "../testing";
-import { createTmux } from "../tmux";
-import { DaemonThreadService } from "./service";
+import { fakeClaudeBin, tempDir } from "../testing";
+import { createTmuxServer } from "../tmux";
+import { killTestServer, privateSocket } from "../tmux/testkit";
+import type { LaunchContext } from "./launch";
+import { DaemonThreadService, type ThreadServiceDeps } from "./service";
 
 setDefaultTimeout(30_000);
 
 const SESSION = "ccxsvc";
-const socket = testTmuxSocket();
-const tmux = createTmux({ socket, sessionName: SESSION, submitDelayMs: 30 });
+const socket = privateSocket("svc");
+const tmux = createTmuxServer({ socket, sessionName: SESSION, submitDelayMs: 30 });
 const wm = createWorktreeManager();
 const home = tempDir("svc-home-");
+const ctx: LaunchContext = { claudeBin: fakeClaudeBin(), daemonUrl: "http://127.0.0.1:1", home };
 
 let store: SqliteStore;
 let bus: InMemoryEventBus;
@@ -51,17 +54,34 @@ function newRepo(name: string): string {
   return dir;
 }
 
-function makeService(t: TmuxAdapter = tmux): DaemonThreadService {
+function makeService(over: Partial<ThreadServiceDeps> = {}): DaemonThreadService {
   return new DaemonThreadService({
     store,
-    tmux: t,
+    tmux,
     worktrees: wm,
     bus,
     ids: createIdProvider(),
     clock: systemClock,
-    launch: { claudeBin: fakeClaudeBin(), daemonUrl: "http://127.0.0.1:1", home },
+    launch: ctx,
+    trustProbe: false,
+    ...over,
   });
 }
+
+function ingestFor(service: DaemonThreadService): DaemonHookIngest {
+  return createHookIngestService({
+    store,
+    bus,
+    threads: service,
+    clock: systemClock,
+    ids: createIdProvider(),
+    exportsDir: tempDir("svc-exports-"),
+    rateLimit: false,
+  });
+}
+
+const recovery = () =>
+  createRecovery({ store, tmux, threads: svc, bus, clock: systemClock, launch: ctx, staggerMs: 10 });
 
 async function waitFor<T>(fn: () => Promise<T | undefined> | T | undefined, ms = 5000): Promise<T> {
   const deadline = Date.now() + ms;
@@ -95,9 +115,7 @@ beforeEach(() => {
   repo = newRepo("app");
 });
 
-afterAll(() => {
-  spawnSync("tmux", ["-L", socket, "kill-session", "-t", `=${SESSION}`], { stdio: "ignore" });
-});
+afterAll(() => killTestServer(socket));
 
 describe("projects", () => {
   test("createProject is idempotent by canonical repo path and validates the repo", async () => {
@@ -141,10 +159,10 @@ describe("createThread", () => {
   });
 
   test("a failed launch rolls back the row, the worktree and the branch", async () => {
-    const broken: TmuxAdapter = Object.create(tmux, {
+    const broken: typeof tmux = Object.create(tmux, {
       newWindow: { value: async () => Promise.reject(new CcxError("internal", "tmux exploded")) },
     });
-    const bad = makeService(broken);
+    const bad = makeService({ tmux: broken });
     await expectCode(bad.createThread({ repoPath: repo, title: "doomed" }), "internal");
     expect(store.listThreads()).toEqual([]);
     expect(git(repo, "branch", "--list", "ccx/*")).toBe("");
@@ -154,15 +172,15 @@ describe("createThread", () => {
 });
 
 describe("fork, prompt, status, updates", () => {
-  test("fork needs a session; resumes it with --fork-session in a shared or own worktree", async () => {
+  test("D4 fork: preassigned --session-id, pending until SessionStart(fork) confirms it", async () => {
     const { thread: parent } = await svc.createThread({ repoPath: repo, title: "parent" });
     await expectCode(svc.forkThread(parent.id, {}), "conflict");
 
-    const ingest = createHookIngest({ threads: svc, clock: systemClock });
+    const ingest = ingestFor(svc);
     await ingest.ingest({
       hookEvent: "SessionStart",
       threadId: parent.id,
-      payload: { session_id: "sess-1", source: "startup", cwd: parent.worktreePath, transcript_path: "/t.jsonl" },
+      payload: { session_id: "sess-1", source: "startup", cwd: parent.worktreePath },
     });
     expect(store.getThread(parent.id)).toMatchObject({ activeSessionId: "sess-1", sessionIds: ["sess-1"] });
 
@@ -174,7 +192,19 @@ describe("fork, prompt, status, updates", () => {
       branch: parent.branch,
       title: "try redis",
     });
-    await until(shared.id, "fake-claude args: --resume sess-1 --fork-session go");
+    const pending = shared.pendingSessionId as string;
+    expect(pending).toMatch(/^[0-9a-f-]{36}$/);
+    expect(shared.tmuxPaneId).toMatch(/^%\d+$/);
+    await until(shared.id, `fake-claude args: --resume sess-1 --fork-session --session-id ${pending} go`);
+
+    await ingest.ingest({
+      hookEvent: "SessionStart",
+      threadId: shared.id,
+      payload: { session_id: pending, source: "fork", cwd: shared.worktreePath },
+    });
+    const confirmed = store.getThread(shared.id);
+    expect(confirmed?.pendingSessionId).toBeUndefined();
+    expect(confirmed?.activeSessionId).toBe(pending);
 
     const { thread: own } = await svc.forkThread(parent.id, { worktree: true });
     expect(own.title).toBe("parent (fork)");
@@ -184,28 +214,50 @@ describe("fork, prompt, status, updates", () => {
     await expectCode(svc.forkThread("thr_missing", {}), "not_found");
   });
 
-  test("sendPrompt pastes into the running claude", async () => {
+  test("D25: prompts are pasted into an idle claude at an empty prompt, refused while busy", async () => {
     const { thread } = await svc.createThread({ repoPath: repo });
-    await until(thread.id, "fake-claude cwd:");
-    await svc.sendPrompt(thread.id, { text: "run the tests" });
+    await until(thread.id, "❯");
+    expect(await svc.sendPrompt(thread.id, { text: "run the tests" })).toEqual({ ok: true, delivery: "submitted" });
     await until(thread.id, "fake-claude got: run the tests");
+    // Q10: a leading "/" is a prompt unless asCommand.
+    await svc.sendPrompt(thread.id, { text: "/compact" });
+    await until(thread.id, "fake-claude got:  /compact");
+    await svc.sendPrompt(thread.id, { text: "/compact", asCommand: true });
+    await until(thread.id, "fake-claude got: /compact");
+    // D25.1: hook-state gate.
+    svc.setStatus(thread.id, "working");
+    await expectCode(svc.sendPrompt(thread.id, { text: "x" }), "conflict");
+    svc.setStatus(thread.id, "idle");
+    const gated = makeService({ pendingPermissions: () => 1 });
+    await expectCode(gated.sendPrompt(thread.id, { text: "x" }), "conflict");
+    await expectCode(svc.sendPrompt(thread.id, { text: "!rm -rf /" }), "bad_request");
     await expectCode(svc.sendPrompt("thr_missing", { text: "x" }), "not_found");
   });
 
   test("hook status mapping publishes thread.status once per change", async () => {
     const { thread } = await svc.createThread({ repoPath: repo });
-    const ingest = createHookIngest({ threads: svc, clock: systemClock });
+    const ingest = ingestFor(svc);
+    const p = { session_id: "s-status", cwd: thread.worktreePath };
+    await ingest.ingest({ hookEvent: "SessionStart", threadId: thread.id, payload: { ...p, source: "startup" } });
     events.length = 0;
-    for (const hookEvent of ["UserPromptSubmit", "UserPromptSubmit", "Notification", "Stop", "PreToolUse"] as const) {
-      await ingest.ingest({ hookEvent, threadId: thread.id, payload: {} });
-    }
+    await ingest.ingest({ hookEvent: "UserPromptSubmit", threadId: thread.id, payload: { ...p, prompt: "a" } });
+    await ingest.ingest({ hookEvent: "UserPromptSubmit", threadId: thread.id, payload: { ...p, prompt: "b" } });
+    await ingest.ingest({
+      hookEvent: "Notification",
+      threadId: thread.id,
+      payload: { ...p, notification_type: "permission_prompt" },
+    });
+    await ingest.ingest({ hookEvent: "Stop", threadId: thread.id, payload: p });
+    await ingest.ingest({ hookEvent: "PreToolUse", threadId: thread.id, payload: p });
     expect(
-      events.map((e) => (e.type === "thread.status" ? `${e.payload.previousStatus}>${e.payload.status}` : e.type)),
+      events
+        .filter((e) => e.type === "thread.status")
+        .map((e) => (e.type === "thread.status" ? `${e.payload.previousStatus}>${e.payload.status}` : "")),
     ).toEqual(["idle>working", "working>needs_input", "needs_input>idle"]);
-    await expectCode(ingest.ingest({ hookEvent: "Stop", threadId: "thr_missing", payload: {} }), "not_found");
+    await expectCode(ingest.ingest({ hookEvent: "Stop", threadId: "thr_missing", payload: p }), "not_found");
   });
 
-  test("updateThread renames and sets/clears the status note (single line)", async () => {
+  test("updateThread: title, status note, pin and the user-set done (Q8)", async () => {
     const { thread } = await svc.createThread({ repoPath: repo });
     events.length = 0;
     const t1 = svc.updateThread(thread.id, { title: " Fix\ncart ", statusNote: "running e2e" });
@@ -214,6 +266,12 @@ describe("fork, prompt, status, updates", () => {
     expect("statusNote" in t2).toBe(false);
     expect(svc.renameThread(thread.id, "Renamed").title).toBe("Renamed");
     expect(events.map((e) => e.type)).toEqual(["thread.updated", "thread.updated", "thread.updated"]);
+    expect(svc.updateThread(thread.id, { pinned: true }).pinned).toBe(true);
+    events.length = 0;
+    expect(svc.updateThread(thread.id, { done: true }).status).toBe("done");
+    expect(events.map((e) => e.type)).toEqual(["thread.status", "thread.updated"]);
+    expect(svc.updateThread(thread.id, { done: true }).status).toBe("done"); // no-op
+    expect(svc.updateThread(thread.id, { done: false }).status).toBe("idle");
     await expectCode(() => svc.updateThread(thread.id, {}), "bad_request");
     await expectCode(() => svc.updateThread(thread.id, { title: "  " }), "bad_request");
     await expectCode(() => svc.updateThread("thr_missing", { title: "x" }), "not_found");
@@ -227,6 +285,56 @@ describe("fork, prompt, status, updates", () => {
     svc.sessionStarted({ ...base, id: "s1", startedAt: 300, source: "resume", transcriptPath: "" });
     expect(store.getSession("s1")).toMatchObject({ startedAt: 100, transcriptPath: "/a.jsonl" });
     expect(store.getThread(thread.id)).toMatchObject({ sessionIds: ["s1", "s2"], activeSessionId: "s1" });
+  });
+
+  test("D30: the folder-trust dialog sets awaitingTrust; trust is refused without a dialog", async () => {
+    const dir = tempDir("svc-trust-");
+    const bin = join(dir, "trusting-claude");
+    writeFileSync(
+      bin,
+      "#!/bin/sh\necho 'Quick safety check: Is this a project you created or one you trust?'\necho '❯ No, exit'\necho '  Yes, I trust this folder'\nexec cat\n",
+    );
+    chmodSync(bin, 0o755);
+    const probing = makeService({
+      launch: { ...ctx, claudeBin: bin },
+      trustProbe: { attempts: 40, intervalMs: 50 },
+    });
+    const { thread } = await probing.createThread({ repoPath: repo });
+    await waitFor(() => store.getThread(thread.id)?.awaitingTrust);
+    probing.dispose();
+
+    const { thread: plain } = await svc.createThread({ repoPath: repo });
+    await until(plain.id, "❯");
+    await expectCode(svc.trustThread(plain.id), "conflict");
+  });
+
+  test("unmanaged threads have no window: no prompt, open or trust; delete never touches their directory", async () => {
+    const { project } = await svc.createProject({ repoPath: repo });
+    const outside = tempDir("svc-outside-");
+    store.insertThread({
+      id: "thr_unmanaged1",
+      projectId: project.id,
+      title: "Terminal session",
+      kind: "issue",
+      worktreePath: outside,
+      branch: "",
+      tmuxWindow: "",
+      status: "idle",
+      sessionIds: [],
+      pinned: false,
+      unmanaged: true,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    await expectCode(svc.sendPrompt("thr_unmanaged1", { text: "x" }), "conflict");
+    await expectCode(svc.openThread("thr_unmanaged1"), "conflict");
+    await expectCode(svc.trustThread("thr_unmanaged1"), "conflict");
+    expect(await svc.deleteThread("thr_unmanaged1", { force: true })).toMatchObject({
+      windowKilled: false,
+      worktreeRemoved: false,
+      branchDeleted: false,
+    });
+    expect(existsSync(outside)).toBe(true);
   });
 });
 
@@ -291,8 +399,8 @@ describe("deleteThread", () => {
   });
 });
 
-describe("recovery", () => {
-  test("tmux server killed: windows come back dormant (no claude), open resumes the latest session", async () => {
+describe("recovery (D29 lazy placeholders)", () => {
+  test("tmux server killed: windows come back dormant (no claude), open releases them once", async () => {
     const { thread: a } = await svc.createThread({ repoPath: repo, title: "a" });
     const { thread: b } = await svc.createThread({ repoPath: repo, title: "b" });
     svc.sessionStarted({ id: "sa", threadId: a.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
@@ -301,51 +409,60 @@ describe("recovery", () => {
     store.updateThread(b.id, { pinned: true });
     await until(a.id, "fake-claude cwd:");
 
-    spawnSync("tmux", ["-L", socket, "kill-server"], { stdio: "ignore" });
+    killTestServer(socket);
     expect(await tmux.serverRunning()).toBe(false);
 
-    // A fresh daemon process: new service (empty dormant set), same store.
+    // A fresh daemon process: new service, same store.
     svc = makeService();
     events.length = 0;
-    const report = await createRecovery({ store, tmux, threads: svc, bus, clock: systemClock }).reconcile();
+    const report = await recovery().reconcile();
     expect(report.windowsRecreated.sort()).toEqual([a.id, b.id].sort());
     expect(report.resumed).toEqual([b.id]);
     expect(report.agentsInterrupted).toBe(1);
     expect(store.getAgent("toolu_1")?.status).toBe("interrupted");
-    expect(store.getThread(a.id)?.status).toBe("idle");
+    expect(store.getThread(a.id)?.status).toBe("dormant");
 
-    await until(a.id, `thread ${a.id} is dormant`);
+    await until(a.id, "waiting for tab to open");
     expect(await screen(a.id)).not.toContain("fake-claude");
-    await until(b.id, "fake-claude args:"); // pinned: resumed eagerly (no session yet → new)
+    await until(b.id, "fake-claude args:"); // pinned: released at once (no session yet → new)
 
-    // A second daemon restart with tmux alive keeps the dormant window dormant (no double launch).
+    // A second daemon restart with tmux alive keeps the lazy window lazy (no double launch).
     svc = makeService();
-    const again = await createRecovery({ store, tmux, threads: svc, bus, clock: systemClock }).reconcile();
+    const again = await recovery().reconcile();
     expect(again.windowsRecreated).toEqual([]);
-    expect(svc.isDormant(a.id)).toBe(true);
+    expect(store.getThread(a.id)?.status).toBe("dormant");
 
     await svc.openThread(a.id);
     await until(a.id, "fake-claude args: --resume sa");
-    expect(svc.isDormant(a.id)).toBe(false);
-    await svc.openThread(a.id); // already running: no respawn
+    expect(store.getThread(a.id)?.status).toBe("idle");
+    await svc.openThread(a.id); // already running: nothing happens
+    await Bun.sleep(100);
     expect((await screen(a.id)).match(/fake-claude args/g)).toHaveLength(1);
   });
 
-  test("a dormant thread's first prompt starts claude with it", async () => {
+  test("a dormant thread's first prompt starts claude with it; an exited one is respawned", async () => {
     const { thread } = await svc.createThread({ repoPath: repo });
     svc.sessionStarted({ id: "s9", threadId: thread.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
     await tmux.killWindow(thread.id);
-    await createRecovery({ store, tmux, threads: svc, bus, clock: systemClock }).reconcile();
-    expect(svc.isDormant(thread.id)).toBe(true);
+    await recovery().reconcile();
+    expect(store.getThread(thread.id)?.status).toBe("dormant");
     await expectCode(svc.sendPrompt(thread.id, { text: "x", submit: false }), "conflict");
-    await svc.sendPrompt(thread.id, { text: "continue please" });
+    expect(await svc.sendPrompt(thread.id, { text: "continue please" })).toEqual({ ok: true, delivery: "launched" });
     await until(thread.id, "fake-claude args: --resume s9 continue please");
+    expect(store.getThread(thread.id)?.status).toBe("idle");
+
+    // claude exits: the pane stays (remain-on-exit) and open respawns it.
+    const paneId = store.getThread(thread.id)?.tmuxPaneId as string;
+    await tmux.sendKeysToPane(paneId, ["C-d"]);
+    await waitFor(async () => (await tmux.listWindows()).find((w) => w.name === thread.id)?.paneDead);
+    await svc.openThread(thread.id);
+    await waitFor(async () => ((await screen(thread.id)).match(/fake-claude args: --resume s9/g)?.length ?? 0) >= 2);
   });
 
   test("orphan windows are reported, never killed", async () => {
     await tmux.ensureSession();
     await tmux.newWindow("stray", repo, {}, ["sleep", "60"]);
-    const report = await createRecovery({ store, tmux, threads: svc, bus, clock: systemClock }).reconcile();
+    const report = await recovery().reconcile();
     expect(report.orphanWindows).toContain("stray");
     expect(await tmux.hasWindow("stray")).toBe(true);
     await tmux.killWindow("stray");

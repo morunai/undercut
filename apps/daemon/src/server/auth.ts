@@ -31,12 +31,12 @@ export function bearerFromWsProtocol(header: string | null | undefined): string 
 
 /**
  * Gate for every route, including WS upgrade and hook ingest. Accepts the Authorization header;
- * for WebSocket upgrades also the bearer subprotocol. Never reads tokens from the query string.
+ * for WebSocket upgrades also the bearer subprotocol, unless `wsProtocol` is false (remote listener, 0002 D10). Never reads tokens from the query string.
  */
-export function isAuthorized(req: Request, token: string): boolean {
+export function isAuthorized(req: Request, token: string, opts: { wsProtocol?: boolean } = {}): boolean {
   const presented =
     bearerFromHeader(req.headers.get("authorization")) ??
-    (req.headers.get("upgrade")?.toLowerCase() === "websocket"
+    (opts.wsProtocol !== false && req.headers.get("upgrade")?.toLowerCase() === "websocket"
       ? bearerFromWsProtocol(req.headers.get("sec-websocket-protocol"))
       : undefined);
   return presented !== undefined && token.length > 0 && constantTimeEqual(presented, token);

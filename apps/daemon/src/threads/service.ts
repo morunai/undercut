@@ -1,13 +1,23 @@
 /**
- * ThreadService: orchestrates Store + TmuxAdapter + WorktreeManager + EventBus (SPEC §4.1, §4.6).
+ * ThreadService: orchestrates Store + TmuxServer + WorktreeManager + EventBus (SPEC §4.1, §4.6).
  *
  * - The store row is written before the tmux window is opened, so a crash in between leaves a
  *   thread that recovery recreates; a failed launch rolls the row (and a fresh worktree) back.
  * - claude only ever runs inside tmux (never as a child of the daemon), with CCX_THREAD_ID,
  *   CCX_DAEMON_URL and CCX_HOME in its env (launch.ts). The token is never put in the env.
+ * - D4: app/MCP forks get a fresh `--session-id` stored as Thread.pendingSessionId before launch; the hook
+ *   ingest confirms it on SessionStart(fork). Opening a fork whose file never appeared re-runs the same fork.
+ * - D25/D26/Q10: prompts to a running claude go through PromptInjector (hook-state gate, screen gate,
+ *   bracketed paste, re-check, Enter). A dormant / exited / missing window starts claude with the prompt as
+ *   its argument (`launched`).
+ * - D29: a lazy placeholder is released at most once (TmuxServer.release); D30: after every launch the
+ *   screen is probed for the folder-trust dialog (Thread.awaitingTrust), answered only by trustThread (Q12).
+ * - Unmanaged threads (principle 4, Q6) have no window: no prompts, no open, no trust; delete never touches
+ *   their directory or branch.
  * - Operations on one thread are serialised (KeyedLock); every change publishes an event.
  */
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import type {
   CreateProjectRequest,
@@ -19,6 +29,7 @@ import type {
   ForkThreadResponse,
   Project,
   PromptRequest,
+  PromptResponse,
   Session,
   StateSnapshot,
   Thread,
@@ -33,20 +44,39 @@ import type {
   IdProvider,
   LaunchMode,
   LaunchSpec,
+  ScreenInspector,
+  SpawnOrigin,
   Store,
   ThreadPatch,
   ThreadService,
   TmuxAdapter,
+  TmuxServerControl,
+  TmuxWindowInfo,
   WorktreeManager,
 } from "../interfaces";
+import type { AuditLog } from "../permissions/audit";
 import type { ThreadQueries } from "../store/sqlite";
 import { singleLine } from "../text";
-import { buildLaunch, DORMANT_PROCESS, dormantCommand, type LaunchContext } from "./launch";
+import { PromptInjector } from "../tmux/inject";
+import { createScreenInspector } from "../tmux/screen";
+import { createStoreForkSink, type DetectedFork, type ForkThreadSink } from "../transcripts/fork-sink";
+import { buildLaunch, DORMANT_PROCESS, type LaunchContext } from "./launch";
 import { KeyedLock } from "./lock";
+import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
+
+/** What ThreadService needs from tmux: window ops plus pane-level control on the dedicated server. */
+export type ThreadTmux = TmuxAdapter &
+  Pick<
+    TmuxServerControl,
+    "paneRef" | "release" | "respawnPane" | "capturePane" | "pasteBracketed" | "sendKeysToPane"
+  > & {
+    /** CliTmuxServer: true when this call released a placeholder (preferred over release). */
+    tryRelease?(name: string): Promise<boolean>;
+  };
 
 export interface ThreadServiceDeps {
   store: Store & Pick<ThreadQueries, "activateSession">;
-  tmux: TmuxAdapter;
+  tmux: ThreadTmux;
   worktrees: WorktreeManager;
   bus: EventBus;
   ids: IdProvider;
@@ -55,17 +85,55 @@ export interface ThreadServiceDeps {
   launch: LaunchContext | (() => LaunchContext);
   /** Worktrees go to `<root>/<repo-name>/<slug>`; default `<repo>/../.ccx-worktrees/...` (git/worktrees.ts). */
   worktreeRoot?: string;
+  /** D25 gated injection. Default: PromptInjector over deps.tmux. */
+  injector?: Pick<PromptInjector, "inject" | "answerTrust">;
+  /** D25.1: pending PermissionRequest cards of a thread (PermissionBroker). Default: none. */
+  pendingPermissions?: (threadId: string) => number;
+  /** D4.5: whether a session's transcript exists (TranscriptTailer.locate). Default: assume it does. */
+  sessionExists?: (sessionId: string) => Promise<boolean>;
+  /** D30 probe after each launch: attempts × intervalMs of capture-pane. false disables. Default 20 × 500 ms. */
+  trustProbe?: { attempts: number; intervalMs: number } | false;
+  /** ADR 0002 D16/D17: `mcp.spawn` / `mcp.denied` entries. */
+  audit?: AuditLog;
+  /** ADR 0002 D17 caps for MCP-origin spawns (defaults: DEFAULT_MCP_SPAWN_LIMITS). */
+  mcpLimits?: Partial<McpSpawnLimits>;
   log?: (message: string, err?: unknown) => void;
 }
 
 const DEFAULT_TITLE = "New thread";
 
-export class DaemonThreadService implements ThreadService {
-  private readonly locks = new KeyedLock();
-  /** Threads whose window runs the dormant placeholder (recovery) instead of claude. */
-  private readonly dormant = new Set<string>();
+/** What the thread's window runs right now (D28: never judged by pane_current_command, except legacy). */
+type WindowState =
+  | { kind: "missing" }
+  | { kind: "running" | "lazy" | "dead" | "legacy"; paneId: string; windowId?: string; exitCode?: number };
 
-  constructor(private readonly deps: ThreadServiceDeps) {}
+export class DaemonThreadService implements ThreadService, ForkThreadSink {
+  private readonly locks = new KeyedLock();
+  private readonly injector: Pick<PromptInjector, "inject" | "answerTrust">;
+  private readonly screen: ScreenInspector;
+  private readonly forkSink: ForkThreadSink;
+  private readonly probes = new Map<string, AbortController>();
+  private readonly mcp: McpSpawnGuard;
+  private disposed = false;
+
+  constructor(private readonly deps: ThreadServiceDeps) {
+    this.injector = deps.injector ?? new PromptInjector({ tmux: deps.tmux });
+    this.screen = createScreenInspector(deps.tmux);
+    this.forkSink = createStoreForkSink({ store: deps.store, bus: deps.bus, ids: deps.ids, clock: deps.clock });
+    this.mcp = new McpSpawnGuard({
+      store: deps.store,
+      clock: deps.clock,
+      ...(deps.audit ? { audit: deps.audit } : {}),
+      ...(deps.mcpLimits ? { limits: deps.mcpLimits } : {}),
+    });
+  }
+
+  /** Stop background trust probes (daemon shutdown). tmux and claude are left alone. */
+  dispose(): void {
+    this.disposed = true;
+    for (const c of this.probes.values()) c.abort();
+    this.probes.clear();
+  }
 
   // -- projects ---------------------------------------------------------------------------------
 
@@ -111,7 +179,29 @@ export class DaemonThreadService implements ThreadService {
 
   // -- threads ----------------------------------------------------------------------------------
 
-  async createThread(req: CreateThreadRequest): Promise<CreateThreadResponse> {
+  async createThread(req: CreateThreadRequest, origin: SpawnOrigin = {}): Promise<CreateThreadResponse> {
+    const spawnedBy = origin.spawnedBy;
+    const release =
+      spawnedBy === undefined
+        ? undefined
+        : this.mcp.admit(spawnedBy, {
+            op: "thread",
+            ...(req.projectId !== undefined ? { projectId: req.projectId } : {}),
+            ...(req.repoPath !== undefined ? { repoPath: req.repoPath } : {}),
+            ...(req.title !== undefined ? { title: req.title } : {}),
+            ...(req.prompt !== undefined ? { prompt: req.prompt } : {}),
+          });
+    try {
+      return await this.createThreadAdmitted(req, spawnedBy);
+    } finally {
+      release?.();
+    }
+  }
+
+  private async createThreadAdmitted(
+    req: CreateThreadRequest,
+    spawnedBy: string | undefined,
+  ): Promise<CreateThreadResponse> {
     const { project } = await this.resolveProject(req);
     const id = this.deps.ids.newId("thread");
     const title = label(req.title) || DEFAULT_TITLE;
@@ -147,6 +237,7 @@ export class DaemonThreadService implements ThreadService {
       status: "idle",
       sessionIds: [],
       pinned: false,
+      ...(spawnedBy !== undefined ? { spawnedBy } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -160,15 +251,31 @@ export class DaemonThreadService implements ThreadService {
    * Runs under the parent's lock: a concurrent deleteThread(parent) must not decide it owns the
    * worktree (and remove it) while a fork that shares it is being created.
    */
-  async forkThread(threadId: string, req: ForkThreadRequest): Promise<ForkThreadResponse> {
-    return this.locks.run(threadId, () => this.forkLocked(threadId, req));
+  async forkThread(threadId: string, req: ForkThreadRequest, origin: SpawnOrigin = {}): Promise<ForkThreadResponse> {
+    const spawnedBy = origin.spawnedBy;
+    const release =
+      spawnedBy === undefined
+        ? undefined
+        : this.mcp.admit(spawnedBy, {
+            op: "fork",
+            forkOf: threadId,
+            ...(req.title !== undefined ? { title: req.title } : {}),
+            ...(req.prompt !== undefined ? { prompt: req.prompt } : {}),
+          });
+    try {
+      return await this.locks.run(threadId, () => this.forkLocked(threadId, req, spawnedBy));
+    } finally {
+      release?.();
+    }
   }
 
-  private async forkLocked(threadId: string, req: ForkThreadRequest): Promise<ForkThreadResponse> {
+  private async forkLocked(
+    threadId: string,
+    req: ForkThreadRequest,
+    spawnedBy: string | undefined,
+  ): Promise<ForkThreadResponse> {
     const parent = this.requireThread(threadId);
     const project = this.requireProject(parent.projectId);
-    // TODO(M0): ADR 0001 D4 — preassign the fork's session id (--session-id X, pendingSessionId) and
-    // confirm it on SessionStart(source=fork); recovery of a fork whose file never appeared re-forks.
     if (!parent.activeSessionId) {
       throw new CcxError("conflict", `thread ${threadId} has no claude session yet; nothing to fork`);
     }
@@ -185,6 +292,9 @@ export class DaemonThreadService implements ThreadService {
       // directory (ADR 0001 D1: no session-file workaround needed).
       await this.deps.worktrees.add(project.repoPath, branch, worktreePath, { baseRef: parent.branch });
     }
+    // D4: the fork's session id is chosen here, so SessionStart(fork, X) and the transcript file can be
+    // matched to this thread without guessing, and recovery can re-run the very same fork.
+    const newSessionId = randomUUID();
     const now = this.deps.clock.now();
     const thread: Thread = {
       id,
@@ -198,17 +308,19 @@ export class DaemonThreadService implements ThreadService {
       status: "idle",
       sessionIds: [],
       pinned: false,
+      pendingSessionId: newSessionId,
+      ...(spawnedBy !== undefined ? { spawnedBy } : {}),
       createdAt: now,
       updatedAt: now,
     };
-    const mode: LaunchMode = { kind: "fork", sessionId: parent.activeSessionId };
+    const mode: LaunchMode = { kind: "fork", sessionId: parent.activeSessionId, newSessionId };
     const created = await this.persistAndLaunch(thread, mode, req.prompt, async () => {
       if (ownWorktree) await this.discardWorktree(project.repoPath, worktreePath, branch);
     });
     return { thread: created };
   }
 
-  /** Insert the row, open the window, publish; on a launch failure undo the row and call `undo`. */
+  /** Insert the row, open the window, store its ids, publish; on a launch failure undo the row and call `undo`. */
   private async persistAndLaunch(
     thread: Thread,
     mode: LaunchMode,
@@ -222,75 +334,197 @@ export class DaemonThreadService implements ThreadService {
       await undo();
       throw err;
     }
-    let inserted: Thread;
     try {
-      inserted = this.deps.store.insertThread(thread);
+      this.deps.store.insertThread(thread);
     } catch (err) {
       await undo().catch((e) => this.deps.log?.(`rollback of ${thread.id} failed`, e));
       throw err;
     }
+    let launched: Thread;
     try {
-      await this.locks.run(thread.id, async () => {
+      launched = await this.locks.run(thread.id, async () => {
         await this.deps.tmux.ensureSession();
         await this.deps.tmux.newWindow(thread.tmuxWindow, spec.cwd, spec.env, spec.cmd);
+        return this.storePaneRef(thread.id, false);
       });
     } catch (err) {
       this.deps.store.deleteThread(thread.id);
       await undo().catch((e) => this.deps.log?.(`rollback of ${thread.id} failed`, e));
       throw err;
     }
-    this.deps.bus.publish("thread.created", { thread: inserted }, inserted.id);
-    return inserted;
+    this.deps.bus.publish("thread.created", { thread: launched }, launched.id);
+    this.probeTrust(launched.id);
+    return launched;
   }
 
-  async sendPrompt(threadId: string, req: PromptRequest): Promise<void> {
-    await this.locks.run(threadId, async () => {
-      const thread = this.requireThread(threadId);
-      if (await this.isRunning(thread)) {
-        // TODO(M0): ADR 0001 §3.8 — gate injection on an idle prompt with no dialog open (a bare
-        // Enter can approve a pending tool), and the Q10 policy for "/" and "!" prompts.
-        await this.deps.tmux.paste(thread.tmuxWindow, req.text, { submit: req.submit ?? true });
-        return;
+  async sendPrompt(threadId: string, req: PromptRequest): Promise<PromptResponse> {
+    return this.locks.run(threadId, async () => {
+      const thread = this.requireManaged(threadId, "prompts");
+      const win = await this.window(thread);
+      if (win.kind === "running") {
+        return this.injector.inject(
+          {
+            threadId,
+            paneId: win.paneId,
+            status: thread.status,
+            permissionPending: (this.deps.pendingPermissions?.(threadId) ?? 0) > 0,
+          },
+          req,
+        );
       }
       if (req.submit === false) {
         throw new CcxError("conflict", `thread ${threadId} is not running; open it before pasting without submit`);
       }
-      // Dormant or exited: start claude with the prompt as its first message.
-      await this.launchInWindow(thread, req.text);
+      // Dormant, exited or missing: start claude with the prompt as its first message (nothing is typed
+      // into a TUI that may still show the trust dialog).
+      await this.start(thread, win, req.text, req.asCommand === true);
+      return { ok: true, delivery: "launched" };
     });
   }
 
   async openThread(threadId: string): Promise<void> {
     await this.locks.run(threadId, async () => {
-      const thread = this.requireThread(threadId);
-      if (await this.isRunning(thread)) return;
-      await this.launchInWindow(thread, undefined);
+      const thread = this.requireManaged(threadId, "open");
+      const win = await this.window(thread);
+      if (win.kind === "running") return;
+      if (win.kind === "lazy") {
+        // D29.4: one guarded release; the placeholder execs its launch command in the same pane.
+        let released = true;
+        if (this.deps.tmux.tryRelease) released = await this.deps.tmux.tryRelease(thread.tmuxWindow);
+        else await this.deps.tmux.release(thread.tmuxWindow);
+        if (released) {
+          this.afterStart(thread.id);
+          return;
+        }
+        // Raced with a hook release or the placeholder died: look again.
+        const again = await this.window(thread);
+        if (again.kind === "running") return;
+        await this.start(thread, again, undefined, false);
+        return;
+      }
+      await this.start(thread, win, undefined, false);
     });
   }
 
-  /** (Re)start claude in the thread's window: resume the active session, or a new one if none yet. */
-  private async launchInWindow(thread: Thread, prompt: string | undefined): Promise<void> {
-    const mode: LaunchMode = thread.activeSessionId
-      ? { kind: "resume", sessionId: thread.activeSessionId }
-      : { kind: "new" };
-    const spec = this.spec(thread, mode, prompt);
+  async trustThread(threadId: string): Promise<void> {
+    await this.locks.run(threadId, async () => {
+      const thread = this.requireManaged(threadId, "trust");
+      const win = await this.window(thread);
+      if (win.kind !== "running") throw new CcxError("conflict", `thread ${threadId} is not running`);
+      await this.injector.answerTrust(threadId, win.paneId);
+      const current = this.requireThread(threadId);
+      if (current.awaitingTrust) {
+        const updated = this.deps.store.updateThread(threadId, { awaitingTrust: false });
+        this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+      }
+    });
+  }
+
+  /** (Re)start claude in the thread's window: pending fork (D4.5), resume, or a new session. */
+  private async start(thread: Thread, win: WindowState, prompt: string | undefined, asCommand: boolean): Promise<void> {
+    const mode = await this.launchMode(thread);
+    const spec = buildLaunch(this.launchCtx(), thread, mode, prompt, { asCommand });
     if (!existsSync(spec.cwd)) {
       throw new CcxError("conflict", `worktree ${spec.cwd} of thread ${thread.id} no longer exists`);
     }
     await this.deps.tmux.ensureSession();
-    if (await this.deps.tmux.hasWindow(thread.tmuxWindow)) {
-      await this.deps.tmux.respawn(thread.tmuxWindow, spec.cwd, spec.env, spec.cmd);
-    } else {
+    if (win.kind === "missing") {
       await this.deps.tmux.newWindow(thread.tmuxWindow, spec.cwd, spec.env, spec.cmd);
+    } else {
+      // A live pane here is a placeholder (lazy or legacy dormant): replace it; a dead pane is respawned.
+      await this.deps.tmux.respawnPane(win.paneId, spec, { kill: win.kind !== "dead" });
     }
-    this.dormant.delete(thread.id);
+    this.afterStart(thread.id);
   }
 
-  /** true when the window exists, its pane is alive, and it is not a dormant placeholder. */
-  private async isRunning(thread: Thread): Promise<boolean> {
-    if (this.dormant.has(thread.id)) return false;
+  /** After a launch or release: store pane ids, leave dormant/exited, drop the exit code, probe for trust. */
+  private afterStart(threadId: string): void {
+    void this.storePaneRef(threadId, true)
+      .catch((err) => this.deps.log?.(`pane ids of ${threadId} unavailable`, err))
+      .finally(() => this.probeTrust(threadId));
+    const current = this.deps.store.getThread(threadId);
+    if (!current) return;
+    if (current.exitCode !== undefined) {
+      const updated = this.deps.store.updateThread(threadId, { exitCode: null });
+      this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+    }
+    if (current.status === "dormant" || current.status === "exited" || current.status === "failed") {
+      this.setStatus(threadId, "idle");
+    }
+  }
+
+  /** D1 / D4.5: what a (re)start runs. */
+  private async launchMode(thread: Thread): Promise<LaunchMode> {
+    const exists = this.deps.sessionExists;
+    const pending = thread.pendingSessionId;
+    if (pending && (!exists || !(await exists(pending).catch(() => false)))) {
+      const own = this.deps.store.getSession(pending);
+      const parent = thread.parentThreadId ? this.deps.store.getThread(thread.parentThreadId) : undefined;
+      const source = own?.parentSessionId ?? parent?.activeSessionId;
+      if (source && source !== pending) return { kind: "fork", sessionId: source, newSessionId: pending };
+    }
+    if (thread.activeSessionId) return { kind: "resume", sessionId: thread.activeSessionId };
+    return { kind: "new" };
+  }
+
+  private async window(thread: Thread): Promise<WindowState> {
     const win = (await this.deps.tmux.listWindows()).find((w) => w.name === thread.tmuxWindow);
-    return win !== undefined && !win.paneDead && win.currentCommand !== DORMANT_PROCESS;
+    if (!win?.paneId) return { kind: "missing" };
+    const base = {
+      paneId: win.paneId,
+      ...(win.windowId ? { windowId: win.windowId } : {}),
+      ...(win.paneDeadStatus !== undefined ? { exitCode: win.paneDeadStatus } : {}),
+    };
+    if (win.paneDead) return { kind: "dead", ...base };
+    if ((win as TmuxWindowInfo & { lazy?: boolean }).lazy) return { kind: "lazy", ...base };
+    // Windows recreated by the legacy (pre-D29) recovery run an inert `sleep`.
+    if (win.currentCommand === DORMANT_PROCESS) return { kind: "legacy", ...base };
+    return { kind: "running", ...base };
+  }
+
+  /** D27: remember `#{window_id}` / `#{pane_id}`; publishes thread.updated when `publish` and they changed. */
+  private async storePaneRef(threadId: string, publish: boolean): Promise<Thread> {
+    const thread = this.requireThread(threadId);
+    const ref = await this.deps.tmux.paneRef(thread.tmuxWindow);
+    if (!ref || (ref.windowId === thread.tmuxWindowId && ref.paneId === thread.tmuxPaneId)) return thread;
+    const updated = this.deps.store.updateThread(threadId, { tmuxWindowId: ref.windowId, tmuxPaneId: ref.paneId });
+    if (publish) this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+    return updated;
+  }
+
+  /**
+   * D30: after a launch, look at the screen a few times; the folder-trust dialog sets awaitingTrust so the
+   * app can offer the one-click human answer (Q12). Stops at the first recognised screen.
+   */
+  private probeTrust(threadId: string): void {
+    const cfg = this.deps.trustProbe ?? { attempts: 20, intervalMs: 500 };
+    if (cfg === false || this.disposed) return;
+    this.probes.get(threadId)?.abort();
+    const ctl = new AbortController();
+    this.probes.set(threadId, ctl);
+    const run = async () => {
+      for (let i = 0; i < cfg.attempts && !ctl.signal.aborted; i++) {
+        await Bun.sleep(cfg.intervalMs);
+        if (ctl.signal.aborted) return;
+        const thread = this.deps.store.getThread(threadId);
+        if (!thread?.tmuxPaneId) return;
+        const state = await this.screen.inspect(thread.tmuxPaneId).catch(() => undefined);
+        if (state === undefined) return; // pane gone
+        if (state === "trust") {
+          if (!thread.awaitingTrust) {
+            const updated = this.deps.store.updateThread(threadId, { awaitingTrust: true });
+            this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+          }
+          return;
+        }
+        if (state !== "unknown") return;
+      }
+    };
+    void run()
+      .catch((err) => this.deps.log?.(`trust probe of ${threadId} failed`, err))
+      .finally(() => {
+        if (this.probes.get(threadId) === ctl) this.probes.delete(threadId);
+      });
   }
 
   async deleteThread(threadId: string, opts: { force: boolean }): Promise<DeleteThreadResponse> {
@@ -298,8 +532,11 @@ export class DaemonThreadService implements ThreadService {
       const thread = this.requireThread(threadId);
       const project = this.requireProject(thread.projectId);
       const others = this.deps.store.listThreads({ projectId: project.id }).filter((t) => t.id !== threadId);
+      // An unmanaged thread only records where an outside session ran: never remove that directory.
       const ownsWorktree =
-        thread.worktreePath !== project.repoPath && !others.some((t) => t.worktreePath === thread.worktreePath);
+        !thread.unmanaged &&
+        thread.worktreePath !== project.repoPath &&
+        !others.some((t) => t.worktreePath === thread.worktreePath);
       const ownsBranch = ownsWorktree && !others.some((t) => t.branch === thread.branch);
       const wm = this.deps.worktrees;
 
@@ -315,7 +552,7 @@ export class DaemonThreadService implements ThreadService {
         }
       }
 
-      const windowKilled = await this.deps.tmux.killWindow(thread.tmuxWindow);
+      const windowKilled = thread.tmuxWindow ? await this.deps.tmux.killWindow(thread.tmuxWindow) : false;
       let worktreeRemoved = false;
       let branchDeleted = false;
       if (ownsWorktree) {
@@ -332,7 +569,7 @@ export class DaemonThreadService implements ThreadService {
 
       const children = this.deps.store.listThreads({ parentThreadId: threadId });
       this.deps.store.deleteThread(threadId);
-      this.dormant.delete(threadId);
+      this.probes.get(threadId)?.abort();
       this.deps.bus.publish("thread.deleted", { threadId }, threadId);
       for (const child of children) {
         const orphan = this.deps.store.getThread(child.id);
@@ -379,16 +616,33 @@ export class DaemonThreadService implements ThreadService {
   }
 
   updateThread(threadId: string, req: UpdateThreadRequest): Thread {
+    const before = this.requireThread(threadId);
     const patch: ThreadPatch = {};
     if (req.title !== undefined) {
       const title = singleLine(req.title);
       if (!title) throw new CcxError("bad_request", "title must not be empty");
-      patch.title = title;
+      patch.title = title.slice(0, 200);
     }
     if (req.statusNote !== undefined)
-      patch.statusNote = req.statusNote === null ? null : singleLine(req.statusNote) || null;
-    if (Object.keys(patch).length === 0) throw new CcxError("bad_request", "nothing to update");
+      patch.statusNote = req.statusNote === null ? null : singleLine(req.statusNote).slice(0, 500) || null;
+    if (req.pinned !== undefined) patch.pinned = req.pinned;
+    if (req.done === true && before.status !== "done") patch.status = "done";
+    // Q8: `done` is user-set; clearing it falls back to idle (or exited after a recorded exit). The pane
+    // monitor corrects dormant/exited from tmux within seconds.
+    if (req.done === false && before.status === "done")
+      patch.status = before.exitCode !== undefined ? "exited" : "idle";
+    if (Object.keys(patch).length === 0) {
+      if (req.done !== undefined) return before;
+      throw new CcxError("bad_request", "nothing to update");
+    }
     const thread = this.deps.store.updateThread(threadId, patch);
+    if (patch.status !== undefined) {
+      this.deps.bus.publish(
+        "thread.status",
+        { threadId, status: thread.status, previousStatus: before.status },
+        threadId,
+      );
+    }
     this.deps.bus.publish("thread.updated", { thread }, thread.id);
     return thread;
   }
@@ -427,25 +681,14 @@ export class DaemonThreadService implements ThreadService {
     return this.deps.store.snapshot(this.deps.bus.lastSeq);
   }
 
-  // -- recovery support -------------------------------------------------------------------------
+  // -- auto-detected forks (transcripts/pipeline ForkThreadSink, Q2/D10) -----------------------
 
-  /** Recreate a missing window as a dormant placeholder (no claude). Used by recovery. */
-  async recreateDormant(thread: Thread): Promise<void> {
-    await this.locks.run(thread.id, async () => {
-      const project = this.deps.store.getProject(thread.projectId);
-      const cwd = [thread.worktreePath, project?.repoPath].find((p) => p && isDir(p)) ?? this.launchCtx().home;
-      const env = this.spec(thread, { kind: "new" }, undefined).env;
-      await this.deps.tmux.newWindow(thread.tmuxWindow, cwd, env, dormantCommand(thread.id));
-      this.dormant.add(thread.id);
-    });
+  forkDetected(info: DetectedFork): Thread | undefined {
+    return this.forkSink.forkDetected(info);
   }
 
-  markDormant(threadId: string): void {
-    this.dormant.add(threadId);
-  }
-
-  isDormant(threadId: string): boolean {
-    return this.dormant.has(threadId);
+  forkPointResolved(threadId: string, point: { uuid: string; index?: number }): void {
+    this.forkSink.forkPointResolved(threadId, point);
   }
 
   // -- helpers ----------------------------------------------------------------------------------
@@ -468,6 +711,15 @@ export class DaemonThreadService implements ThreadService {
     await this.ignoreNotFound(() => this.deps.worktrees.deleteBranch(repo, branch, { force: true }));
   }
 
+  /** Thread with a tmux window: unmanaged sessions run outside ccx (Q6). */
+  private requireManaged(id: string, what: string): Thread {
+    const t = this.requireThread(id);
+    if (t.unmanaged || !t.tmuxWindow) {
+      throw new CcxError("conflict", `thread ${id} is an unmanaged session (started outside ccx): no ${what}`);
+    }
+    return t;
+  }
+
   private requireThread(id: string): Thread {
     const t = this.deps.store.getThread(id);
     if (!t) throw new CcxError("not_found", `thread ${id} not found`);
@@ -484,14 +736,6 @@ export class DaemonThreadService implements ThreadService {
 /** Titles/names: single line, no control characters, at most 200 characters. */
 function label(s: string | undefined): string {
   return s === undefined ? "" : singleLine(s).slice(0, 200).trim();
-}
-
-function isDir(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
 }
 
 function sameDir(a: string, b: string): boolean {

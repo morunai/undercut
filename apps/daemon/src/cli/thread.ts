@@ -1,5 +1,5 @@
-/** `ccx thread new|list|fork|rm|prompt`. */
-import type { CreateThreadRequest, ForkThreadRequest, NewThreadKind, Thread } from "@ccx/protocol";
+/** `ccx thread new|list|fork|rm|prompt|open|rename|trust|pin|done|note`. */
+import type { CreateThreadRequest, ForkThreadRequest, NewThreadKind, PromptRequest, Thread } from "@ccx/protocol";
 import { boolFlag, expectPositionals, parseArgs, stringFlag } from "./args";
 import type { CliContext } from "./context";
 import { CliError, EXIT } from "./errors";
@@ -13,9 +13,16 @@ export const THREAD_USAGE = `usage: ccx thread <command>
   list [project] [--json]           fork tree per project (↳ = fork; ◆ needs input, ● working, ○ idle, ✓ done, ✗ failed)
   fork <thread> [--name <title>] [--prompt <text>] [--worktree] [--branch <b>] [--json]
   rm <thread> [--force]             kill window, remove worktree, delete branch if merged (--force: even if not)
-  prompt <thread> <text> [--no-submit]   paste a prompt into the thread's claude
+  prompt <thread> <text> [--no-submit] [--command]
+                                    send a prompt (gated: only while claude is idle at an empty prompt;
+                                    a dormant/exited thread starts with it). --command: a leading / or !
+                                    runs a slash command / bash line (Q10)
   open <thread>                     start claude in the thread's window (resumes its latest session)
   rename <thread> <title>           change the thread title
+  trust <thread>                    answer "Yes, I trust this folder" on the dialog shown (Q12, never automatic)
+  pin <thread> [--off]              pinned threads start right after a daemon restart
+  done <thread> [--off]             mark the thread done (user-set status)
+  note <thread> <text> | --clear    set or clear the status note
 
 <thread> is a thread id, a unique id prefix, or an exact title.`;
 
@@ -38,6 +45,14 @@ export async function threadCommand(ctx: CliContext, argv: readonly string[]): P
       return threadOpen(ctx, rest);
     case "rename":
       return threadRename(ctx, rest);
+    case "trust":
+      return threadTrust(ctx, rest);
+    case "pin":
+      return threadFlag(ctx, rest, "pin");
+    case "done":
+      return threadFlag(ctx, rest, "done");
+    case "note":
+      return threadNote(ctx, rest);
     case undefined:
     case "help":
     case "--help":
@@ -180,15 +195,62 @@ async function threadRm(ctx: CliContext, argv: readonly string[]): Promise<numbe
 }
 
 async function threadPrompt(ctx: CliContext, argv: readonly string[]): Promise<number> {
-  const args = parseArgs(argv, { "no-submit": "boolean" });
+  const args = parseArgs(argv, { "no-submit": "boolean", command: "boolean" });
   if (boolFlag(args, "help")) return help(ctx);
-  const [ref, text] = expectPositionals(args, 2, 2, "ccx thread prompt <thread> <text> [--no-submit]") as [
+  const [ref, text] = expectPositionals(args, 2, 2, "ccx thread prompt <thread> <text> [--no-submit] [--command]") as [
     string,
     string,
   ];
   const id = await threadId(ctx, ref);
-  await ctx.client().prompt(id, boolFlag(args, "no-submit") ? { text, submit: false } : { text });
-  ctx.io.out(`sent to ${id}`);
+  const req: PromptRequest = { text };
+  if (boolFlag(args, "no-submit")) req.submit = false;
+  if (boolFlag(args, "command")) req.asCommand = true;
+  const res = await ctx.client().prompt(id, req);
+  const how: Record<string, string> = {
+    submitted: "sent to",
+    pending: "pasted (not submitted) into",
+    launched: "started claude with the prompt in",
+  };
+  ctx.io.out(`${how[res.delivery ?? "submitted"] ?? "sent to"} ${id}`);
+  return EXIT.ok;
+}
+
+async function threadTrust(ctx: CliContext, argv: readonly string[]): Promise<number> {
+  const args = parseArgs(argv, {});
+  if (boolFlag(args, "help")) return help(ctx);
+  const [ref] = expectPositionals(args, 1, 1, "ccx thread trust <thread>") as [string];
+  const id = await threadId(ctx, ref);
+  await ctx.client().trust(id);
+  ctx.io.out(`trusted the folder of ${id}`);
+  return EXIT.ok;
+}
+
+async function threadFlag(ctx: CliContext, argv: readonly string[], what: "pin" | "done"): Promise<number> {
+  const args = parseArgs(argv, { off: "boolean" });
+  if (boolFlag(args, "help")) return help(ctx);
+  const [ref] = expectPositionals(args, 1, 1, `ccx thread ${what} <thread> [--off]`) as [string];
+  const id = await threadId(ctx, ref);
+  const on = !boolFlag(args, "off");
+  const { thread } = await ctx.client().updateThread(id, what === "pin" ? { pinned: on } : { done: on });
+  ctx.io.out(
+    what === "pin" ? `${thread.id} ${thread.pinned ? "pinned" : "unpinned"}` : `${thread.id} is ${thread.status}`,
+  );
+  return EXIT.ok;
+}
+
+async function threadNote(ctx: CliContext, argv: readonly string[]): Promise<number> {
+  const args = parseArgs(argv, { clear: "boolean" });
+  if (boolFlag(args, "help")) return help(ctx);
+  const clear = boolFlag(args, "clear");
+  const [ref, text] = expectPositionals(
+    args,
+    clear ? 1 : 2,
+    clear ? 1 : 2,
+    "ccx thread note <thread> <text> | ccx thread note <thread> --clear",
+  ) as [string, string | undefined];
+  const id = await threadId(ctx, ref);
+  const { thread } = await ctx.client().updateThread(id, { statusNote: clear ? null : (text as string) });
+  ctx.io.out(thread.statusNote ? `${thread.id}: ${thread.statusNote}` : `${thread.id}: note cleared`);
   return EXIT.ok;
 }
 

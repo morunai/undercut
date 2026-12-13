@@ -5,8 +5,23 @@
   "$defs": {
     "ErrorCode": {
       "title": "ErrorCode",
+      "description": "HTTP status: bad_request 400, unauthorized 401, forbidden 403, not_found 404, conflict 409, branch_unmerged 409, gone 410, payload_too_large 413, misdirected 421, rate_limited 429, internal 500, not_implemented 501, unavailable 503 (ADR 0002 §9).",
       "type": "string",
-      "enum": ["bad_request", "unauthorized", "not_found", "conflict", "branch_unmerged", "not_implemented", "internal"]
+      "enum": [
+        "bad_request",
+        "unauthorized",
+        "forbidden",
+        "not_found",
+        "conflict",
+        "branch_unmerged",
+        "gone",
+        "payload_too_large",
+        "misdirected",
+        "rate_limited",
+        "not_implemented",
+        "unavailable",
+        "internal"
+      ]
     },
     "ErrorBody": {
       "title": "ErrorBody",
@@ -166,7 +181,7 @@
     },
     "UpdateThreadRequest": {
       "title": "UpdateThreadRequest",
-      "description": "PATCH /v1/threads/:id (MCP rename_thread / set_status_note). Absent keys are unchanged; statusNote null clears the note. Both are single-line.",
+      "description": "PATCH /v1/threads/:id (MCP rename_thread / set_status_note, app pin and done). Absent keys are unchanged; statusNote null clears the note. title and statusNote are single-line.",
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
@@ -181,6 +196,14 @@
           "type": ["string", "null"],
           "maxLength": 200,
           "pattern": "^[^\\r\\n]*$"
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Pinned threads are resumed eagerly on recovery (SPEC §4.6)."
+        },
+        "done": {
+          "type": "boolean",
+          "description": "true marks the thread `done` (user-set only, Q8); false reopens it (status recomputed: idle, exited or dormant)."
         }
       }
     },
@@ -197,7 +220,7 @@
     },
     "PromptRequest": {
       "title": "PromptRequest",
-      "description": "POST /v1/threads/:id/prompt. Delivered to the TUI with tmux paste + Enter.",
+      "description": "POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while the thread is busy or a dialog is on screen; delivered as a bracketed paste, then Enter after a second screen check. A dormant/exited thread is started with the prompt as claude's argument.",
       "type": "object",
       "additionalProperties": false,
       "required": ["text"],
@@ -208,6 +231,10 @@
         "submit": {
           "type": "boolean",
           "description": "Press Enter after pasting (default true)."
+        },
+        "asCommand": {
+          "type": "boolean",
+          "description": "Send text starting with `/` or `!` as a TUI command (Q10). Default false: a leading `/` is prefixed with a space so it reaches the model as a prompt."
         }
       }
     },
@@ -276,16 +303,25 @@
     },
     "PermissionDecisionRequest": {
       "title": "PermissionDecisionRequest",
-      "description": "POST /v1/permissions/:id",
+      "description": "POST /v1/permissions/:id. Any authenticated client (H2 baseline). threadId and inputDigest must match the record (409), the request must still be pending (409 if decided, 410 if expired or cancelled); one-shot compare-and-swap, audited (ADR 0002 D15).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["decision"],
+      "required": ["decision", "threadId", "inputDigest"],
       "properties": {
         "decision": {
           "$ref": "#/$defs/PermissionDecision"
         },
-        "reason": {
+        "threadId": {
           "type": "string"
+        },
+        "inputDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Deny reason shown to Claude (ignored for allow)."
         }
       }
     },
@@ -302,23 +338,27 @@
     },
     "HookEventName": {
       "title": "HookEventName",
-      "description": "Claude Code hook that produced the payload, plus `Statusline` for the statusline relay. TODO(M0): confirm the permission hook name.",
+      "description": "Hook events the daemon ingests (allowlist shared with packages/hooks, ADR 0002 D14 + S10), plus `Statusline` for the statusline relay.",
       "type": "string",
       "enum": [
         "SessionStart",
+        "SessionEnd",
         "UserPromptSubmit",
         "Notification",
         "Stop",
         "PreToolUse",
         "PostToolUse",
+        "SubagentStart",
         "SubagentStop",
         "PermissionRequest",
+        "PreCompact",
+        "PostCompact",
         "Statusline"
       ]
     },
     "HookIngestRequest": {
       "title": "HookIngestRequest",
-      "description": "POST /v1/hooks. Sent by packages/hooks scripts and the statusline relay.",
+      "description": "POST /v1/hooks. Sent by packages/hooks scripts and the statusline relay. The raw form POST /v1/hooks/:event carries the same data as the body (hook stdin) plus headers (HOOK_HEADERS).",
       "type": "object",
       "additionalProperties": false,
       "required": ["hookEvent", "payload"],
@@ -333,12 +373,20 @@
         "payload": {
           "type": "object",
           "description": "Hook stdin JSON, unmodified."
+        },
+        "tmuxPane": {
+          "type": "string",
+          "description": "TMUX_PANE of the hook process; thread fallback when threadId is absent (ADR 0001 D8)."
+        },
+        "claudePid": {
+          "type": "integer",
+          "description": "PID of the claude process (hook PPID); second fallback, stable across /branch, /clear and /compact (D8)."
         }
       }
     },
     "HookIngestResponse": {
       "title": "HookIngestResponse",
-      "description": "`decision` is only set for PermissionRequest (long-poll until decided or timed out). TODO(M0): payload/decision shape.",
+      "description": "Body for POST /v1/hooks. For PermissionRequest the request is held open (long-poll) until decided, expired (580 s), cancelled or the hook disconnects, and `hookOutput` is set. The raw route POST /v1/hooks/PermissionRequest answers with the PermissionHookOutput itself so the hook can print the body verbatim; other raw hooks get 204.",
       "type": "object",
       "additionalProperties": false,
       "required": ["ok"],
@@ -346,10 +394,160 @@
         "ok": {
           "type": "boolean"
         },
-        "decision": {
+        "permissionId": {
+          "type": "string"
+        },
+        "hookOutput": {
+          "$ref": "#/$defs/PermissionHookOutput"
+        }
+      }
+    },
+    "PromptDelivery": {
+      "title": "PromptDelivery",
+      "description": "`submitted` = pasted and Enter sent (confirmed later by UserPromptSubmit); `pending` = a dialog appeared after pasting, the text waits in the input box without Enter; `launched` = passed as the initial prompt of a newly started claude.",
+      "type": "string",
+      "enum": ["submitted", "pending", "launched"]
+    },
+    "PromptResponse": {
+      "title": "PromptResponse",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok"],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "delivery": {
+          "$ref": "#/$defs/PromptDelivery"
+        }
+      }
+    },
+    "PermissionHookDecision": {
+      "title": "PermissionHookDecision",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["behavior"],
+      "properties": {
+        "behavior": {
           "$ref": "#/$defs/PermissionDecision"
         },
-        "reason": {
+        "message": {
+          "type": "string"
+        },
+        "interrupt": {
+          "type": "boolean"
+        }
+      }
+    },
+    "PermissionHookSpecificOutput": {
+      "title": "PermissionHookSpecificOutput",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hookEventName", "decision"],
+      "properties": {
+        "hookEventName": {
+          "const": "PermissionRequest"
+        },
+        "decision": {
+          "$ref": "#/$defs/PermissionHookDecision"
+        }
+      }
+    },
+    "PermissionHookOutput": {
+      "title": "PermissionHookOutput",
+      "description": "What the PermissionRequest hook prints on stdout, verbatim (ADR 0001 D13). `{}` = no decision: Claude Code keeps its TUI prompt. Never `updatedInput`/`updatedPermissions` (ADR 0002 D15).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hookSpecificOutput": {
+          "$ref": "#/$defs/PermissionHookSpecificOutput"
+        }
+      }
+    },
+    "TranscriptPage": {
+      "title": "TranscriptPage",
+      "description": "GET /v1/threads/:id/transcript[?sessionId][&agentId][&cursor][&limit]. Messages of one session (default: the thread's activeSessionId) or one subagent transcript, along the chain from the newest leaf (ADR 0001 D7; rewound branches are skipped, compact boundaries spliced), oldest first. Without cursor the page ends at the newest message; nextCursor pages further back. Live updates arrive as `transcript.appended` events.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "sessionId", "messages"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "transcript.schema.json"
+          }
+        },
+        "nextCursor": {
+          "type": "string",
+          "description": "Opaque; pass as `cursor` to get the older page. Absent at the start of the chain."
+        }
+      }
+    },
+    "PtyClientMessageType": {
+      "title": "PtyClientMessageType",
+      "type": "string",
+      "enum": ["resize", "select"]
+    },
+    "PtyClientMessage": {
+      "title": "PtyClientMessage",
+      "description": "Text frame from the client on WS /v1/threads/:id/pty. Binary frames are raw terminal input. `resize` needs cols+rows; `select` switches the view session to another thread's window (tab switch, also releases a dormant window).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/PtyClientMessageType"
+        },
+        "cols": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "threadId": {
+          "type": "string"
+        }
+      }
+    },
+    "PtyServerMessageType": {
+      "title": "PtyServerMessageType",
+      "type": "string",
+      "enum": ["ready", "selected", "exit", "error"]
+    },
+    "PtyServerMessage": {
+      "title": "PtyServerMessage",
+      "description": "Text frame from the daemon on WS /v1/threads/:id/pty. Binary frames are raw terminal output. `ready`/`selected` carry threadId and viewSession; `exit` carries code (the attach client ended); `error` carries message.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/PtyServerMessageType"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "viewSession": {
+          "type": "string",
+          "description": "Grouped tmux view session (`ccx-view-<clientId>`, ADR 0001 D32)."
+        },
+        "code": {
+          "type": "integer"
+        },
+        "message": {
           "type": "string"
         }
       }

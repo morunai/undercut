@@ -1,26 +1,36 @@
+import type { Agent } from "@ccx/protocol";
+import { SquareTerminal } from "lucide-react";
 import { useNow } from "@/hooks/use-now";
 import { cn, formatElapsed } from "@/lib/utils";
-import type { Agent } from "@/protocol/types";
 import { AgentStatusIcon } from "./status";
 
-const ORDER: Record<Agent["status"], number> = { running: 0, interrupted: 1, failed: 2, done: 3 };
+const ORDER: Record<Agent["status"], number> = {
+  running: 0,
+  starting: 1,
+  interrupted: 2,
+  stopped: 3,
+  failed: 4,
+  done: 5,
+};
 
-/** Subagents first by status (running → interrupted → failed → done), newest first within a group. */
+/** Subagents by status (running → starting → interrupted → stopped → failed → done), newest first within a group. */
 export function orderAgents(agents: Agent[]): Agent[] {
-  return [...agents].sort((a, b) => ORDER[a.status] - ORDER[b.status] || b.startedAt.localeCompare(a.startedAt));
+  return [...agents].sort((a, b) => ORDER[a.status] - ORDER[b.status] || b.startedAt - a.startedAt);
 }
 
 /**
- * Agent strip (SPEC §5): [● main] + one chip per subagent. Shells live in the background panel.
- * Selecting a subagent opens its read-only transcript beside the terminal.
+ * Agent strip (SPEC §5, patterns §7): [main] + one chip per subagent. Shells live in the background panel.
+ * Selecting a subagent opens its read-only transcript beside the terminal; the terminal never changes.
  */
 export function AgentStrip({
   agents,
   selectedId,
+  live,
   onSelect,
 }: {
   agents: Agent[];
   selectedId: string | null;
+  live: boolean;
   onSelect: (agentId: string | null) => void;
 }) {
   const now = useNow();
@@ -29,25 +39,33 @@ export function AgentStrip({
     <div
       role="tablist"
       aria-label="Agents"
-      className="flex h-(--agent-strip-height) shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-2"
+      className={cn(
+        "flex h-(--ccx-layout-agent-strip-height) shrink-0 items-center gap-1 overflow-x-auto border-b border-border-subtle bg-surface-base px-2",
+        !live && "opacity-(--ccx-opacity-stale)",
+      )}
     >
       <Chip selected={selectedId === null} onClick={() => onSelect(null)}>
-        <span className="size-1.5 rounded-full bg-primary" />
+        <SquareTerminal className="size-3.5 text-text-secondary" />
         main
       </Chip>
-      {subagents.length > 0 && <span className="mx-1 h-3.5 w-px shrink-0 bg-border-strong" />}
+      {subagents.length > 0 && <span className="mx-1 h-3.5 w-px shrink-0 bg-border-default" />}
       {subagents.map((a) => (
         <Chip
           key={a.id}
           selected={selectedId === a.id}
-          dim={a.status === "done"}
+          running={a.status === "running"}
           onClick={() => onSelect(selectedId === a.id ? null : a.id)}
         >
-          <AgentStatusIcon status={a.status} />
-          <span className="max-w-32 truncate">{a.label}</span>
+          <span className="flex size-4 items-center justify-center rounded-xs bg-fill-selected font-mono text-2xs text-text-secondary uppercase">
+            {(a.agentType ?? a.label).slice(0, 1)}
+          </span>
+          <span className="max-w-(--ccx-layout-agent-strip-chip-label-max) truncate">{a.label}</span>
           {a.status === "running" && (
-            <span className="font-mono text-2xs text-subtle-foreground tabular-nums">{formatElapsed(a.startedAt, now)}</span>
+            <span className="font-mono text-2xs text-text-tertiary tabular-nums">
+              {formatElapsed(a.startedAt, live ? now : (a.turnEndedAt ?? now))}
+            </span>
           )}
+          <AgentStatusIcon status={a.status} live={live} />
         </Chip>
       ))}
     </div>
@@ -56,12 +74,12 @@ export function AgentStrip({
 
 function Chip({
   selected,
-  dim,
+  running,
   onClick,
   children,
 }: {
   selected: boolean;
-  dim?: boolean;
+  running?: boolean;
   onClick: () => void;
   children: React.ReactNode;
 }) {
@@ -72,11 +90,11 @@ function Chip({
       aria-selected={selected}
       onClick={onClick}
       className={cn(
-        "flex h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors",
+        "flex h-(--ccx-layout-agent-strip-chip-height) shrink-0 items-center gap-1.5 rounded-sm border px-2 text-sm transition-colors duration-fast",
+        running ? "bg-accent-tint" : "bg-transparent",
         selected
-          ? "border-primary/50 bg-primary-soft text-foreground"
-          : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
-        dim && !selected && "text-subtle-foreground",
+          ? "border-accent-default text-text-primary"
+          : "border-transparent text-text-secondary hover:bg-fill-hover hover:text-text-primary",
       )}
     >
       {children}

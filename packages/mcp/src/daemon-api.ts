@@ -1,13 +1,17 @@
 import { readFile } from "node:fs/promises";
-import type { McpConfig } from "./config.ts";
+import { HOOK_HEADERS, routePath } from "@ccx/protocol";
+import type { McpConfig } from "./config";
 import type {
   CreateThreadRequest,
   ForkThreadRequest,
-  PatchThreadRequest,
   Project,
   StateSnapshot,
   Thread,
-} from "./types.ts";
+  UpdateThreadRequest,
+} from "./types";
+
+/** The part of `GET /v1/state` this package reads. */
+export type StateView = Pick<StateSnapshot, "projects" | "threads">;
 
 export type CcxErrorCode =
   | "no_daemon_url"
@@ -69,7 +73,7 @@ function unwrapThread(body: unknown): Thread | undefined {
 }
 
 /** Accept `{projects, threads}` at the top level or under `state`. */
-function unwrapState(body: unknown): StateSnapshot {
+function unwrapState(body: unknown): StateView {
   const s = isObject(body) && isObject(body.state) ? body.state : body;
   if (!isObject(s) || !Array.isArray(s.projects) || !Array.isArray(s.threads)) {
     throw new CcxError("bad_response", "The ccx daemon returned an unexpected /v1/state response.");
@@ -85,6 +89,8 @@ function causeCode(err: unknown): string | undefined {
 
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
 /**
  * Minimal HTTP client for the ccx daemon API (see API_CONTRACT.md).
  *
@@ -96,30 +102,25 @@ type Method = "GET" | "POST" | "PATCH" | "DELETE";
 export class DaemonApi {
   constructor(private readonly config: McpConfig) {}
 
-  getState(): Promise<StateSnapshot> {
-    return this.request("GET", "/v1/state", undefined, this.config.timeoutMs).then(unwrapState);
+  getState(): Promise<StateView> {
+    return this.request("GET", routePath("state"), undefined, this.config.timeoutMs).then(unwrapState);
   }
 
   createThread(body: CreateThreadRequest): Promise<Thread | undefined> {
-    return this.request("POST", "/v1/threads", body, this.config.spawnTimeoutMs).then(unwrapThread);
+    return this.request("POST", routePath("createThread"), body, this.config.spawnTimeoutMs).then(unwrapThread);
   }
 
   forkThread(threadId: string, body: ForkThreadRequest): Promise<Thread | undefined> {
-    return this.request(
-      "POST",
-      `/v1/threads/${encodeURIComponent(threadId)}/fork`,
-      body,
-      this.config.spawnTimeoutMs,
-    ).then(unwrapThread);
+    return this.request("POST", routePath("fork", { id: threadId }), body, this.config.spawnTimeoutMs).then(
+      unwrapThread,
+    );
   }
 
-  patchThread(threadId: string, body: PatchThreadRequest): Promise<Thread | undefined> {
-    return this.request(
-      "PATCH",
-      `/v1/threads/${encodeURIComponent(threadId)}`,
-      body,
-      this.config.timeoutMs,
-    ).then(unwrapThread);
+  /** `PATCH /v1/threads/:id` (rename_thread, set_status_note). */
+  updateThread(threadId: string, body: UpdateThreadRequest): Promise<Thread | undefined> {
+    return this.request("PATCH", routePath("updateThread", { id: threadId }), body, this.config.timeoutMs).then(
+      unwrapThread,
+    );
   }
 
   private baseUrl(): URL {
@@ -138,8 +139,13 @@ export class DaemonApi {
       // Do not echo the raw value: it could carry userinfo credentials.
       throw new CcxError("bad_daemon_url", "CCX_DAEMON_URL is not a valid URL.");
     }
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      throw new CcxError("bad_daemon_url", `CCX_DAEMON_URL must be http(s), got ${url.protocol}`);
+    // Loopback only, like the hook scripts (ADR 0002 D14): the bearer token must never leave the Mac,
+    // even if CCX_DAEMON_URL comes from a hostile environment (e.g. a repo's `.claude/settings.json`).
+    if (url.protocol !== "http:" || !LOOPBACK_HOSTS.has(url.hostname) || url.username || url.password) {
+      throw new CcxError(
+        "bad_daemon_url",
+        "CCX_DAEMON_URL must be a loopback http URL (http://127.0.0.1:<port>); refusing to send the token elsewhere.",
+      );
     }
     return url;
   }
@@ -181,6 +187,8 @@ export class DaemonApi {
           authorization: `Bearer ${token}`,
           accept: "application/json",
           ...(body === undefined ? {} : { "content-type": "application/json" }),
+          // The calling thread, so the daemon can record `spawnedBy` and apply the MCP caps (ADR 0002 D17).
+          ...(this.config.threadId ? { [HOOK_HEADERS.threadId]: this.config.threadId } : {}),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal,
@@ -210,7 +218,7 @@ export class DaemonApi {
       clearTimeout(timer);
     }
 
-    let json: unknown = undefined;
+    let json: unknown;
     if (text) {
       try {
         json = JSON.parse(text);

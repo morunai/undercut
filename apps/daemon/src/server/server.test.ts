@@ -13,7 +13,7 @@ import {
 import { CcxError } from "../errors";
 import { InMemoryEventBus } from "../events";
 import { FakeHookIngest, FakePermissionBroker, FakeThreadService, fakeThread } from "./fake";
-import { type RunningServer, STATUSLINE_PATH, startServer, THREAD_ID_HEADER } from "./index";
+import { createFetchHandler, type RunningServer, STATUSLINE_PATH, startServer, THREAD_ID_HEADER } from "./index";
 
 const TOKEN = "t".repeat(43);
 const AUTH = { authorization: `Bearer ${TOKEN}` };
@@ -72,7 +72,14 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.prompt.method, routePath("prompt", { id: "thr_a" }), { text: "hi" }],
   [ROUTES.fork.method, routePath("fork", { id: "thr_a" }), {}],
   [ROUTES.deleteThread.method, routePath("deleteThread", { id: "thr_a" })],
-  [ROUTES.decidePermission.method, routePath("decidePermission", { id: "prm_1" }), { decision: "allow" }],
+  [ROUTES.trustThread.method, routePath("trustThread", { id: "thr_a" })],
+  [ROUTES.transcript.method, routePath("transcript", { id: "thr_a" })],
+  [ROUTES.pty.method, routePath("pty", { id: "thr_a" })],
+  [
+    ROUTES.decidePermission.method,
+    routePath("decidePermission", { id: "prm_1" }),
+    { decision: "allow", threadId: "thr_a", inputDigest: "0".repeat(64) },
+  ],
   [ROUTES.hooks.method, ROUTES.hooks.path, { hookEvent: "Stop", threadId: "thr_a", payload: {} }],
   ["POST", "/v1/hooks/Stop", {}],
   ["POST", STATUSLINE_PATH, {}],
@@ -85,7 +92,7 @@ describe("auth", () => {
     const covered = new Set(ALL.map(([m, p]) => `${m} ${p}`));
     for (const name of Object.keys(ROUTES) as Array<keyof typeof ROUTES>) {
       const path = ROUTES[name].path.includes(":")
-        ? routePath(name, { id: name === "decidePermission" ? "prm_1" : "thr_a" })
+        ? routePath(name, { id: name === "decidePermission" ? "prm_1" : "thr_a", event: "Stop" })
         : ROUTES[name].path;
       expect(covered.has(`${ROUTES[name].method} ${path}`), name).toBe(true);
     }
@@ -111,9 +118,37 @@ describe("auth", () => {
     });
   }
 
-  test("token in the query string is not accepted", async () => {
+  test("C11: a token in the query string is refused (400), even next to a valid header", async () => {
     const res = await call("GET", `/v1/state?token=${TOKEN}`, undefined, {});
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(400);
+    expect(await res.text()).not.toContain(TOKEN);
+    expect((await call("GET", "/v1/state?access_token=x")).status).toBe(400);
+    expect((await call("GET", "/v1/state?since=1")).status).toBe(200);
+  });
+
+  test("C6: Host must be loopback (DNS rebinding) → 421", async () => {
+    const res = await fetch(`${base}/v1/state`, { headers: { ...AUTH, host: "evil.example:47800" } });
+    expect(res.status).toBe(421);
+    const ok = await fetch(`${base}/v1/state`, { headers: { ...AUTH, host: `localhost:${srv.port}` } });
+    expect(ok.status).toBe(200);
+  });
+
+  test("C6: a foreign Origin is refused (403), on plain requests and WS upgrades", async () => {
+    const evil = { ...AUTH, origin: "https://evil.example" };
+    expect((await call("GET", "/v1/state", undefined, evil)).status).toBe(403);
+    const ws = await fetch(`${base}${ROUTES.events.path}`, {
+      headers: {
+        ...evil,
+        upgrade: "websocket",
+        connection: "upgrade",
+        "sec-websocket-version": "13",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+      },
+    });
+    expect(ws.status).toBe(403);
+    for (const origin of ["http://localhost:1420", "tauri://localhost", "http://tauri.localhost"]) {
+      expect((await call("GET", "/v1/state", undefined, { ...AUTH, origin })).status, origin).toBe(200);
+    }
   });
 
   test("401 body never echoes the presented token", async () => {
@@ -187,7 +222,7 @@ describe("routes", () => {
   test("POST /v1/threads/:id/prompt", async () => {
     const res = await call("POST", routePath("prompt", { id: "thr_a" }), { text: "hello\nworld", submit: false });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
+    expect(await res.json()).toEqual({ ok: true, delivery: "submitted" });
     expect(threads.calls[0]).toEqual({
       method: "sendPrompt",
       args: ["thr_a", { text: "hello\nworld", submit: false }],
@@ -204,6 +239,18 @@ describe("routes", () => {
     expect((await call("POST", routePath("fork", { id: "thr_a" }), { worktree: true, branch: "b" })).status).toBe(201);
   });
 
+  test("X-Ccx-Thread-Id on create/fork marks an MCP spawn (ADR 0002 D17)", async () => {
+    const mcp = { ...AUTH, [THREAD_ID_HEADER]: "thr_a" };
+    expect((await call("POST", "/v1/threads", { projectId: "prj_1", prompt: "go" }, mcp)).status).toBe(201);
+    expect((await call("POST", routePath("fork", { id: "thr_a" }), { title: "f" }, mcp)).status).toBe(201);
+    expect(threads.calls).toEqual([
+      { method: "createThread", args: [{ projectId: "prj_1", prompt: "go" }, { spawnedBy: "thr_a" }] },
+      { method: "forkThread", args: ["thr_a", { title: "f" }, { spawnedBy: "thr_a" }] },
+    ]);
+    const bad = await call("POST", "/v1/threads", { projectId: "prj_1" }, { ...AUTH, [THREAD_ID_HEADER]: "../x" });
+    expect(bad.status).toBe(400);
+  });
+
   test("PATCH /v1/threads/:id (MCP rename_thread / set_status_note)", async () => {
     const path = routePath("updateThread", { id: "thr_a" });
     const res = await call("PATCH", path, { title: "Fix cart", statusNote: "running e2e" });
@@ -212,7 +259,7 @@ describe("routes", () => {
     expect(thread).toMatchObject({ id: "thr_a", title: "Fix cart", statusNote: "running e2e" });
     const cleared = (await (await call("PATCH", path, { statusNote: null })).json()) as UpdateThreadResponse;
     expect("statusNote" in cleared.thread).toBe(false);
-    for (const bad of [{}, { title: "" }, { title: "a\nb" }, { statusNote: 3 }, { pinned: true }]) {
+    for (const bad of [{}, { title: "" }, { title: "a\nb" }, { statusNote: 3 }, { pinned: "yes" }]) {
       expect((await call("PATCH", path, bad)).status, JSON.stringify(bad)).toBe(400);
     }
     expect((await call("PATCH", routePath("updateThread", { id: "thr_missing" }), { title: "x" })).status).toBe(404);
@@ -259,10 +306,11 @@ describe("routes", () => {
   });
 
   test("POST /v1/permissions/:id", async () => {
-    const res = await call("POST", routePath("decidePermission", { id: "prm_1" }), { decision: "deny", reason: "no" });
+    const deny = { decision: "deny", threadId: "thr_1", inputDigest: "0".repeat(64), message: "no" } as const;
+    const res = await call("POST", routePath("decidePermission", { id: "prm_1" }), deny);
     expect(res.status).toBe(200);
     expect(((await res.json()) as PermissionDecisionResponse).permission.status).toBe("denied");
-    expect(perms.decisions.at(-1)).toEqual({ id: "prm_1", req: { decision: "deny", reason: "no" } });
+    expect(perms.decisions.at(-1)).toEqual({ id: "prm_1", req: deny });
     expect((await call("POST", routePath("decidePermission", { id: "prm_1" }), { decision: "maybe" })).status).toBe(
       400,
     );
@@ -295,7 +343,7 @@ describe("hook ingest", () => {
     expect(hooks.received).toEqual([{ hookEvent: "UserPromptSubmit", threadId: "thr_a", payload: { prompt: "x" } }]);
   });
 
-  test("threadId from the header; header/body mismatch and absence → 400", async () => {
+  test("threadId from the header; mismatch → 400; absent = unmanaged session (accepted)", async () => {
     const ok = await call(
       "POST",
       "/v1/hooks",
@@ -311,23 +359,191 @@ describe("hook ingest", () => {
       { ...AUTH, [THREAD_ID_HEADER]: "thr_a" },
     );
     expect(mismatch.status).toBe(400);
-    expect((await call("POST", "/v1/hooks", { hookEvent: "Stop", payload: {} })).status).toBe(400);
+    expect((await call("POST", "/v1/hooks", { hookEvent: "Stop", payload: {} })).status).toBe(200);
+    expect(hooks.received[1]).toEqual({ hookEvent: "Stop", payload: {} });
     expect((await call("POST", "/v1/hooks", { hookEvent: "Stop", threadId: "a b", payload: {} })).status).toBe(400);
     expect((await call("POST", "/v1/hooks", { hookEvent: "Bogus", threadId: "thr_a", payload: {} })).status).toBe(400);
     expect((await call("POST", "/v1/hooks", { hookEvent: "Stop", threadId: "thr_a", payload: [] })).status).toBe(400);
-    expect(hooks.received).toHaveLength(1);
+    expect(hooks.received).toHaveLength(2);
   });
 
   test("raw shortcuts: /v1/hooks/:event and /v1/statusline", async () => {
-    const h = { ...AUTH, [THREAD_ID_HEADER]: "thr_a" };
-    expect((await call("POST", "/v1/hooks/Notification", { message: "needs you" }, h)).status).toBe(200);
-    expect((await call("POST", STATUSLINE_PATH, { model: { id: "opus" } }, h)).status).toBe(200);
+    const h = { ...AUTH, [THREAD_ID_HEADER]: "thr_a", "x-ccx-tmux-pane": "%3", "x-ccx-claude-pid": "4242" };
+    expect((await call("POST", "/v1/hooks/Notification", { message: "needs you" }, h)).status).toBe(204);
+    expect((await call("POST", STATUSLINE_PATH, { model: { id: "opus" } }, h)).status).toBe(204);
+    const extra = { threadId: "thr_a", tmuxPane: "%3", claudePid: 4242 };
     expect(hooks.received).toEqual([
-      { hookEvent: "Notification", threadId: "thr_a", payload: { message: "needs you" } },
-      { hookEvent: "Statusline", threadId: "thr_a", payload: { model: { id: "opus" } } },
+      { hookEvent: "Notification", ...extra, payload: { message: "needs you" } },
+      { hookEvent: "Statusline", ...extra, payload: { model: { id: "opus" } } },
     ]);
-    expect((await call("POST", "/v1/hooks/Stop", {})).status).toBe(400); // no thread id
+    expect((await call("POST", "/v1/hooks/Stop", {})).status).toBe(204); // no thread id: unmanaged
     expect((await call("POST", "/v1/hooks/Stop", "[1]", h)).status).toBe(400); // payload must be an object
+    expect((await call("POST", "/v1/hooks/Bogus", {}, h)).status).toBe(404); // 0002 D14 allowlist
+    const perm = await call("POST", "/v1/hooks/PermissionRequest", { tool_name: "Bash" }, h);
+    expect(perm.status).toBe(200);
+    expect(await perm.json()).toEqual({}); // no decision: the TUI keeps its prompt
+  });
+});
+
+test("C3: setRemote replaces the remote listener; a failed bind leaves loopback only", async () => {
+  const logs: string[] = [];
+  const s2 = startServer({
+    hostnames: ["127.0.0.1"],
+    port: 0,
+    token: TOKEN,
+    bus: new InMemoryEventBus(),
+    threads: new FakeThreadService(new InMemoryEventBus()),
+    log: (m) => logs.push(m),
+  });
+  try {
+    expect(s2.setRemote(undefined)).toBe(false);
+    // 100.64.0.77 is on no interface here: the bind fails, the daemon keeps serving loopback.
+    expect(s2.setRemote("100.64.0.77")).toBe(true);
+    expect(s2.urls).toEqual([`http://127.0.0.1:${s2.port}`]);
+    expect(logs.some((l) => l.includes("cannot listen on 100.64.0.77"))).toBe(true);
+    // Never anything but loopback / Tailscale.
+    expect(s2.setRemote("0.0.0.0")).toBe(true);
+    expect(s2.urls).toEqual([`http://127.0.0.1:${s2.port}`]);
+    expect((await fetch(`${s2.urls[0]}/v1/health`, { headers: AUTH })).status).toBe(200);
+  } finally {
+    await s2.stop();
+  }
+  expect(s2.setRemote("100.64.0.78")).toBe(false);
+});
+
+describe("listener classes (ADR 0002 D1, D14, D18)", () => {
+  const remote = createFetchHandler({
+    token: TOKEN,
+    listener: "remote",
+    threads: new FakeThreadService(new InMemoryEventBus()),
+    hooks: new FakeHookIngest(),
+    pty: true,
+    health: { version: "x", startedAt: 0 },
+  });
+  const server = { upgrade: () => true, timeout: () => {} } as unknown as Parameters<typeof remote>[1];
+  const hit = (method: string, path: string, headers: Record<string, string> = AUTH, body?: string) =>
+    remote(new Request(`http://100.64.0.5:47800${path}`, { method, headers, body }), server);
+
+  test("hooks, statusline and the PTY bridge do not exist on the Tailscale listener (404, not 401)", async () => {
+    for (const [method, path] of [
+      ["POST", "/v1/hooks/Stop"],
+      ["POST", "/v1/hooks"],
+      ["POST", STATUSLINE_PATH],
+      ["GET", routePath("pty", { id: "thr_a" })],
+    ] as const) {
+      const res = await hit(
+        method,
+        path,
+        { ...AUTH, "content-type": "application/json" },
+        method === "POST" ? "{}" : undefined,
+      );
+      expect(res?.status).toBe(404);
+    }
+    expect((await hit("GET", ROUTES.state.path))?.status).toBe(200);
+  });
+
+  test("C6: the Tailscale listener answers only Tailscale / MagicDNS hosts", async () => {
+    const at = (host: string) =>
+      remote(new Request(`http://${host}:47800${ROUTES.state.path}`, { headers: AUTH }), server);
+    expect((await at("100.64.0.5"))?.status).toBe(200);
+    expect((await at("mac.tail1234.ts.net"))?.status).toBe(200);
+    expect((await at("mac"))?.status).toBe(200);
+    expect((await at("evil.example"))?.status).toBe(421);
+    expect((await at("127.0.0.1"))?.status).toBe(421);
+  });
+
+  test("C15: the remote listener checks the Tailscale peer before auth (403 / 503, fail closed)", async () => {
+    const verdicts: Record<string, "allow" | "forbidden" | "unavailable"> = {
+      "100.64.0.20": "allow",
+      "100.64.0.21": "forbidden",
+      "100.64.0.22": "unavailable",
+    };
+    const gated = createFetchHandler({
+      token: TOKEN,
+      listener: "remote",
+      threads: new FakeThreadService(new InMemoryEventBus()),
+      health: { version: "x", startedAt: 0 },
+      peerCheck: async (ip) => verdicts[ip] ?? "forbidden",
+    });
+    const from = (address: string) =>
+      ({ ...server, requestIP: () => ({ address, family: "IPv4", port: 1 }) }) as unknown as typeof server;
+    const get = (address: string) =>
+      gated(new Request(`http://100.64.0.5:47800${ROUTES.state.path}`, { headers: AUTH }), from(address));
+    expect((await get("100.64.0.20"))?.status).toBe(200);
+    expect((await get("100.64.0.21"))?.status).toBe(403);
+    expect((await get("100.64.0.22"))?.status).toBe(503);
+  });
+
+  test("C14: 11th failed authentication from one remote address → 429; loopback is never limited", async () => {
+    const limited = createFetchHandler({
+      token: TOKEN,
+      listener: "remote",
+      threads: new FakeThreadService(new InMemoryEventBus()),
+      health: { version: "x", startedAt: 0 },
+    });
+    const from = (address: string) =>
+      ({ ...server, requestIP: () => ({ address, family: "IPv4", port: 1 }) }) as unknown as typeof server;
+    const get = (address: string, headers: Record<string, string>) =>
+      limited(new Request(`http://100.64.0.5:47800${ROUTES.state.path}`, { headers }), from(address));
+    for (let i = 0; i < 10; i++) expect((await get("100.64.0.9", { authorization: "Bearer nope" }))?.status).toBe(401);
+    expect((await get("100.64.0.9", { authorization: "Bearer nope" }))?.status).toBe(429);
+    expect((await get("100.64.0.9", AUTH))?.status).toBe(429);
+    expect((await get("100.64.0.10", AUTH))?.status).toBe(200);
+    for (let i = 0; i < 100; i++) {
+      const res = await call("GET", "/v1/state", undefined, { authorization: "Bearer nope" });
+      expect(res.status).toBe(401);
+    }
+  });
+
+  test("the WS bearer subprotocol is a loopback-only fallback", async () => {
+    const ws = { upgrade: "websocket", connection: "upgrade", "sec-websocket-protocol": `ccx.v1, ccx.bearer.${TOKEN}` };
+    expect((await hit("GET", ROUTES.events.path, ws))?.status).toBe(401);
+  });
+
+  test("startup gate: 503 on everything but /v1/health until recovery finished", async () => {
+    let ready = false;
+    const gated = createFetchHandler({
+      token: TOKEN,
+      threads: new FakeThreadService(new InMemoryEventBus()),
+      ready: () => ready,
+      health: { version: "x", startedAt: 0 },
+    });
+    const get = (path: string) => gated(new Request(`http://127.0.0.1:1${path}`, { headers: AUTH }), server);
+    expect((await get(ROUTES.health.path))?.status).toBe(200);
+    const res = await get(ROUTES.state.path);
+    expect(res?.status).toBe(503);
+    expect(((await (res as Response).json()) as ErrorResponse).error.code).toBe("unavailable");
+    expect((await gated(new Request(`http://127.0.0.1:1${ROUTES.state.path}`), server))?.status).toBe(401);
+    ready = true;
+    expect((await get(ROUTES.state.path))?.status).toBe(200);
+  });
+
+  test("transcript pages delegate to the tailer", async () => {
+    const queries: unknown[] = [];
+    const handler = createFetchHandler({
+      token: TOKEN,
+      threads,
+      transcripts: {
+        async page(q) {
+          queries.push(q);
+          return { threadId: q.threadId, sessionId: "s1", messages: [] };
+        },
+      },
+      health: { version: "x", startedAt: 0 },
+    });
+    const res = await handler(
+      new Request(`http://127.0.0.1:1${routePath("transcript", { id: "thr_a" })}?limit=5&cursor=abc`, {
+        headers: AUTH,
+      }),
+      server,
+    );
+    expect(res?.status).toBe(200);
+    expect(queries).toEqual([{ threadId: "thr_a", limit: 5, cursor: "abc" }]);
+    const bad = await handler(
+      new Request(`http://127.0.0.1:1${routePath("transcript", { id: "thr_a" })}?limit=x`, { headers: AUTH }),
+      server,
+    );
+    expect(bad?.status).toBe(400);
   });
 });
 
@@ -345,7 +561,7 @@ describe("optional collaborators", () => {
       const perm = await fetch(`${url}/v1/permissions/prm_1`, {
         method: "POST",
         headers: { ...AUTH, "content-type": "application/json" },
-        body: JSON.stringify({ decision: "allow" }),
+        body: JSON.stringify({ decision: "allow", threadId: "thr_a", inputDigest: "0".repeat(64) }),
       });
       expect(perm.status).toBe(501);
     } finally {

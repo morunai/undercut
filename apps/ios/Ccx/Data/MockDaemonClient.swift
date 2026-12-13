@@ -2,7 +2,8 @@ import Foundation
 
 /// In-memory daemon used until the real daemon (apps/daemon) is reachable.
 /// Simulates status changes, subagents, background shells, statusline ticks,
-/// a pending permission request, and replies to prompts.
+/// a pending permission request, and replies to prompts. Emits the same event
+/// kinds as the protocol (`Event` union), through the shared `DaemonState` reducer.
 actor MockDaemonClient: DaemonClient {
     struct Options: Sendable {
         /// `.demo` plays a scripted sequence of events; `.none` keeps state frozen (screenshots, tests).
@@ -45,15 +46,17 @@ actor MockDaemonClient: DaemonClient {
         return stream
     }
 
-    func fetchTranscript(threadId: String, agentId: String?) async throws -> [ChatMessage] {
+    func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] {
         state.transcripts[TranscriptKey(threadId: threadId, agentId: agentId)] ?? []
     }
 
-    func sendPrompt(threadId: String, text: String) async throws {
+    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
         guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        if thread.isUnmanaged { throw MockError.readOnly(threadId) }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        emit(.message(message(thread, .user, trimmed)))
+        guard !trimmed.isEmpty else { return PromptResponse(delivery: nil, ok: true) }
+        let launched = thread.status == .exited || thread.status == .dormant
+        emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [message(thread, .user, trimmed)]))
         emit(.threadStatus(threadId: threadId, status: .working))
 
         let delay = options.replyDelay
@@ -61,15 +64,25 @@ actor MockDaemonClient: DaemonClient {
             try? await Task.sleep(for: delay)
             await self?.finishReply(threadId: threadId, prompt: trimmed)
         }
+        return PromptResponse(delivery: launched ? .launched : .submitted, ok: true)
     }
 
-    func resolvePermission(id: String, decision: PermissionDecision) async throws {
-        guard let request = state.permissions.first(where: { $0.id == id }),
-              let thread = state.thread(request.threadId) else { throw MockError.unknownPermission(id) }
-        emit(.permissionResolved(id: id))
+    func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {
+        guard let current = state.permissions.first(where: { $0.id == request.id }),
+              let thread = state.thread(current.threadID) else { throw MockError.unknownPermission(request.id) }
+        // Same binding as the daemon: id + threadId + inputDigest (ADR 0002 D15).
+        guard current.threadID == request.threadID, current.inputDigest == request.inputDigest else {
+            throw MockError.digestMismatch(request.id)
+        }
+        let settled = current.patched([
+            "status": .string(decision == .allow ? PermissionStatus.allowed.rawValue : PermissionStatus.denied.rawValue),
+            "decidedBy": .string(PermissionDecidedBy.remote.rawValue),
+            "resolvedAt": .number(Double(Date.now.epochMs)),
+        ])
+        emit(.permission(settled))
 
-        let toolUseId = state.transcripts[TranscriptKey(threadId: thread.id, agentId: request.agentId)]?
-            .last(where: { $0.kind == .toolUse && $0.toolName == request.toolName })?.toolUseId
+        let toolUseId = state.transcripts[TranscriptKey(threadId: thread.id, agentId: nil)]?
+            .last(where: { $0.kind == .toolUse && $0.name == current.toolName })?.toolUseID
         switch decision {
         case .allow:
             emit(.threadStatus(threadId: thread.id, status: .working))
@@ -79,12 +92,27 @@ actor MockDaemonClient: DaemonClient {
                 await self?.finishApprovedTool(threadId: thread.id, toolUseId: toolUseId)
             }
         case .deny:
-            var result = message(thread, .toolResult, "The user doesn't want to proceed with this tool use. The tool use was rejected.")
-            result.toolUseId = toolUseId
-            result.isError = true
-            emit(.message(result))
+            emit(.transcriptAppended(threadId: thread.id, agentId: nil, messages: [
+                toolResult(thread, "The user doesn't want to proceed with this tool use. The tool use was rejected.",
+                           toolUseId: toolUseId, isError: true),
+            ]))
             emit(.threadStatus(threadId: thread.id, status: .idle))
         }
+    }
+
+    func openThread(threadId: String) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        if thread.isUnmanaged { throw MockError.readOnly(threadId) }
+        guard thread.status == .exited || thread.status == .dormant else { return }
+        emit(.threadUpserted(thread.patched(["status": .string(ThreadStatus.idle.rawValue), "exitCode": nil,
+                                             "updatedAt": .number(Double(Date.now.epochMs))])))
+    }
+
+    func trustThread(threadId: String) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        guard thread.awaitingTrust == true else { throw MockError.noTrustDialog(threadId) }
+        emit(.threadUpserted(thread.patched(["awaitingTrust": nil, "status": .string(ThreadStatus.idle.rawValue),
+                                             "updatedAt": .number(Double(Date.now.epochMs))])))
     }
 
     // MARK: Internals
@@ -99,6 +127,8 @@ actor MockDaemonClient: DaemonClient {
     }
 
     private func emit(_ event: DaemonEvent) {
+        seq += 1
+        state.seq = seq
         state.apply(event)
         for c in subscribers.values { c.yield(event) }
     }
@@ -128,47 +158,61 @@ actor MockDaemonClient: DaemonClient {
 
     private func tickStatuslines() {
         for (_, line) in state.statuslines {
-            guard state.thread(line.threadId)?.status == .working else { continue }
-            var next = line
-            next.contextPct = min(99, line.contextPct + 1)
-            next.contextTokens = Int(next.contextPct * 2000)
-            next.costUsd += 0.03
-            emit(.statusline(next))
+            guard state.thread(line.threadID)?.status == .working else { continue }
+            let ctx = min(99, (line.contextPct ?? 0) + 1)
+            emit(.statusline(line.patched([
+                "contextPct": .number(ctx), "contextTokens": .number((ctx * 2000).rounded()),
+                "costUsd": .number((line.costUsd ?? 0) + 0.03), "updatedAt": .number(Double(Date.now.epochMs)),
+            ])))
         }
     }
 
     private func finishReply(threadId: String, prompt: String) {
         guard let thread = state.thread(threadId) else { return }
-        emit(.message(message(thread, .thinking, "The user sent a prompt from the phone. Acknowledge it and continue the current plan.")))
-        emit(.message(message(thread, .assistantText, "On it — \"\(prompt.prefix(80))\". I'll report back here when it's done.")))
-        if var line = state.statuslines[threadId] {
-            line.contextPct = min(99, line.contextPct + 2)
-            line.costUsd += 0.12
-            emit(.statusline(line))
+        emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [
+            message(thread, .thinking, "The user sent a prompt from the phone. Acknowledge it and continue the current plan."),
+            message(thread, .assistantText, "On it — \"\(prompt.prefix(80))\". I'll report back here when it's done."),
+        ]))
+        if let line = state.statuslines[threadId] {
+            emit(.statusline(line.patched([
+                "contextPct": .number(min(99, (line.contextPct ?? 0) + 2)),
+                "costUsd": .number((line.costUsd ?? 0) + 0.12),
+            ])))
         }
         emit(.threadStatus(threadId: threadId, status: .idle))
     }
 
     private func finishApprovedTool(threadId: String, toolUseId: String?) {
         guard let thread = state.thread(threadId) else { return }
-        var result = message(thread, .toolResult, "Loaded dev.ccx.daemon (pid 48213)")
-        result.toolUseId = toolUseId
-        emit(.message(result))
-        emit(.message(message(thread, .assistantText, "The launch agent is loaded and `KeepAlive` is on. Killing the daemon now restarts it within a second.")))
+        emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [
+            toolResult(thread, "Loaded dev.ccx.daemon (pid 48213)", toolUseId: toolUseId, isError: false),
+            message(thread, .assistantText, "The launch agent is loaded and `KeepAlive` is on. Killing the daemon now restarts it within a second."),
+        ]))
         emit(.threadStatus(threadId: threadId, status: .idle))
     }
 
-    private func message(_ thread: CcxThread, _ kind: MessageKind, _ text: String, agentId: String? = nil) -> ChatMessage {
+    private func nextUuid(_ thread: CcxThread) -> String {
         seq += 1
-        return ChatMessage(uuid: "mock_\(thread.id)_\(seq)_\(UUID().uuidString.prefix(6))", threadId: thread.id,
-                           sessionId: thread.activeSessionId, agentId: agentId, kind: kind, text: text,
-                           toolName: nil, toolUseId: nil, input: nil, isError: nil, ts: .now)
+        return "mock_\(thread.id)_\(seq)_\(UUID().uuidString.prefix(6))"
+    }
+
+    private func message(_ thread: CcxThread, _ kind: TranscriptMessageKind, _ text: String) -> TranscriptMessage {
+        Make.message(kind, uuid: nextUuid(thread), session: thread.activeSessionID ?? "ses_\(thread.id)", agentId: nil,
+                     ts: Date.now.epochMs, text: text)
+    }
+
+    private func toolResult(_ thread: CcxThread, _ content: String, toolUseId: String?, isError: Bool) -> TranscriptMessage {
+        Make.message(.toolResult, uuid: nextUuid(thread), session: thread.activeSessionID ?? "ses_\(thread.id)",
+                     agentId: nil, ts: Date.now.epochMs, toolUseId: toolUseId, content: content, isError: isError)
     }
 }
 
 enum MockError: Error, Equatable {
     case unknownThread(String)
     case unknownPermission(String)
+    case digestMismatch(String)
+    case readOnly(String)
+    case noTrustDialog(String)
 }
 
 /// A timed sequence of events the mock plays after the first subscriber connects.
@@ -186,34 +230,33 @@ struct MockScript: Sendable {
 
     static var demo: MockScript {
         typealias I = MockFixture.IDs
-        @Sendable func agentUpdate(_ id: String, _ s: DaemonState, _ change: (inout Agent) -> Void) -> [DaemonEvent] {
-            guard var a = s.agents.first(where: { $0.id == id }) else { return [] }
-            change(&a)
-            return [.agentUpserted(a)]
+        @Sendable func agentUpdate(_ id: String, _ s: DaemonState, _ status: AgentStatus, ended: Bool) -> [DaemonEvent] {
+            guard let a = s.agents.first(where: { $0.id == id }) else { return [] }
+            return [.agentUpserted(a.with(status: status, endedAt: ended ? Date.now.epochMs : nil))]
         }
         return MockScript(steps: [
             Step(after: .seconds(3)) { _ in [.threadStatus(threadId: I.iosShell, status: .idle)] },
             Step(after: .seconds(2)) { s in
-                agentUpdate(I.explore, s) { $0.status = .done; $0.endedAt = .now } + [
-                    .message(ChatMessage(uuid: "demo_explore_done", threadId: I.recovery, sessionId: "s_\(I.recovery)",
-                                         agentId: I.explore, kind: .assistantText,
-                                         text: "Done. `prompt.ts` and `fork.ts` need a lazy-attach guard; `pty.ts` already retries.",
-                                         toolName: nil, toolUseId: nil, input: nil, isError: nil, ts: .now)),
+                agentUpdate(I.explore, s, .done, ended: true) + [
+                    .transcriptAppended(threadId: I.recovery, agentId: I.exploreAgent, messages: [
+                        Make.message(.assistantText, uuid: "demo_explore_done", session: "ses_\(I.recovery)",
+                                     agentId: I.exploreAgent, ts: Date.now.epochMs,
+                                     text: "Done. `prompt.ts` and `fork.ts` need a lazy-attach guard; `pty.ts` already retries."),
+                    ]),
                 ]
             },
             Step(after: .seconds(2)) { _ in
-                [.agentUpserted(Agent(id: "toolu_demo_lint", threadId: I.recovery, sessionId: "s_\(I.recovery)", kind: .shell,
-                                      label: "bun run lint --watch", status: .running, startedAt: .now, endedAt: nil, transcriptPath: nil))]
+                [.agentUpserted(Make.agent(id: "toolu_demo_lint", thread: I.recovery, kind: .shell,
+                                           label: "bun run lint --watch", status: .running, startedAt: Date.now.epochMs))]
             },
             Step(after: .seconds(3)) { _ in [.threadStatus(threadId: I.passkeys, status: .needsInput)] },
-            Step(after: .seconds(4)) { s in
-                agentUpdate(I.e2e, s) { $0.status = .failed; $0.endedAt = .now }
-            },
+            Step(after: .seconds(4)) { s in agentUpdate(I.e2e, s, .failed, ended: true) },
             Step(after: .seconds(3)) { _ in
                 [
-                    .permissionRequested(PermissionRequest(
-                        id: "perm_demo_rm", threadId: I.iosShell, sessionId: "s_\(I.iosShell)", agentId: nil,
-                        toolName: "Bash", input: .object(["command": .string("rm -rf apps/ios/DerivedData")]), createdAt: .now)),
+                    .permission(Make.permission(
+                        id: "prm_demo_rm", thread: I.iosShell, tool: "Bash",
+                        input: ["command": .string("rm -rf apps/ios/DerivedData")],
+                        summary: "rm -rf apps/ios/DerivedData", createdAt: Date.now.epochMs)),
                     .threadStatus(threadId: I.iosShell, status: .needsInput),
                 ]
             },

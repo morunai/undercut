@@ -1,0 +1,111 @@
+/**
+ * Pane monitor (ADR 0001 D28, D29): keeps Thread.status in step with what tmux shows, by polling
+ * `#{pane_dead}` / `#{pane_dead_status}` / `@ccx_lazy` of the ccx session's windows.
+ *
+ * - dead pane → `exited` with `exitCode` (claude quit, crashed, or was killed); D21 then interrupts its open
+ *   agents through the transcript pipeline's sweep.
+ * - lazy placeholder → `dormant`; a window that runs claude again after `dormant`/`exited` → `idle`.
+ * - window gone after it was seen (killed by hand) → `exited` (recovery or the next open recreates it).
+ * - window / pane ids are refreshed (D27).
+ * `done` (user-set, Q8) and unmanaged threads are never touched. Never kills or respawns anything.
+ *
+ * Why polling instead of tmux's `pane-died` hook: the hook would need a token-less way into the daemon
+ * (0002 D9). One `list-windows` every 2 s is cheap and also catches windows killed by hand. SessionEnd
+ * (hooks) still marks `exited` at once when claude exits cleanly.
+ */
+import type { Thread, ThreadStatus } from "@ccx/protocol";
+import type { EventBus, Store, ThreadService, TmuxAdapter, TmuxWindowInfo } from "../interfaces";
+import { DORMANT_PROCESS } from "./launch";
+
+export interface PaneMonitorDeps {
+  store: Pick<Store, "listThreads" | "getThread" | "updateThread">;
+  tmux: Pick<TmuxAdapter, "listWindows" | "serverRunning">;
+  threads: Pick<ThreadService, "setStatus">;
+  bus: Pick<EventBus, "publish">;
+  /** Default 2000 ms; 0 disables the timer (call check() yourself). */
+  intervalMs?: number;
+  log?: (message: string, err?: unknown) => void;
+}
+
+const isLazy = (w: TmuxWindowInfo): boolean =>
+  (w as TmuxWindowInfo & { lazy?: boolean }).lazy === true || w.currentCommand === DORMANT_PROCESS;
+
+type Seen = "missing" | "dead" | "lazy" | "running";
+
+export class PaneMonitor {
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private running: Promise<void> | undefined;
+  /** What the previous pass saw per thread: `running` after `dead`/`lazy`/`missing` means claude (re)started. */
+  private readonly seen = new Map<string, Seen>();
+
+  constructor(private readonly deps: PaneMonitorDeps) {}
+
+  start(): void {
+    const every = this.deps.intervalMs ?? 2000;
+    if (every <= 0 || this.timer) return;
+    this.timer = setInterval(() => {
+      if (!this.running) this.running = this.check().finally(() => (this.running = undefined));
+    }, every);
+    this.timer.unref?.();
+  }
+
+  async stop(): Promise<void> {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+    await this.running?.catch(() => undefined);
+  }
+
+  /** One pass. Errors are logged, never thrown (tmux may be restarting). */
+  async check(): Promise<void> {
+    try {
+      const threads = this.deps.store.listThreads().filter((t) => !t.unmanaged && t.tmuxWindow);
+      if (threads.length === 0) return;
+      // No server at all (e.g. `tmux kill-server`): leave it to recovery / the next open, do not flap.
+      if (!(await this.deps.tmux.serverRunning())) return;
+      const windows = new Map((await this.deps.tmux.listWindows()).map((w) => [w.name, w]));
+      for (const t of threads) {
+        const current = this.deps.store.getThread(t.id);
+        if (current) this.apply(current, windows.get(current.tmuxWindow));
+      }
+      const live = new Set(threads.map((t) => t.id));
+      for (const id of this.seen.keys()) if (!live.has(id)) this.seen.delete(id);
+    } catch (err) {
+      this.deps.log?.("pane monitor pass failed", err);
+    }
+  }
+
+  private apply(thread: Thread, win: TmuxWindowInfo | undefined): void {
+    if (win) this.refreshIds(thread, win);
+    const now: Seen = !win ? "missing" : win.paneDead ? "dead" : isLazy(win) ? "lazy" : "running";
+    const before = this.seen.get(thread.id);
+    this.seen.set(thread.id, now);
+    if (thread.status === "done") return;
+    let next: ThreadStatus | undefined;
+    // A window that disappeared (killed by hand). Never on first sight: the row is written before its window.
+    if (now === "missing") next = before !== undefined && before !== "missing" ? "exited" : undefined;
+    else if (now === "dead") next = "exited";
+    else if (now === "lazy") next = "dormant";
+    // Only a pane seen not running before counts as a restart (SessionEnd may mark `exited` a moment before
+    // the pane dies; that must not flap back to idle).
+    else if (
+      before !== undefined &&
+      before !== "running" &&
+      (thread.status === "dormant" || thread.status === "exited")
+    )
+      next = "idle";
+    if (next === "exited" && win?.paneDeadStatus !== undefined && thread.exitCode !== win.paneDeadStatus) {
+      const updated = this.deps.store.updateThread(thread.id, { exitCode: win.paneDeadStatus });
+      this.deps.bus.publish("thread.updated", { thread: updated }, thread.id);
+    }
+    if (next && next !== thread.status) this.deps.threads.setStatus(thread.id, next);
+  }
+
+  private refreshIds(thread: Thread, win: TmuxWindowInfo): void {
+    const patch: { tmuxWindowId?: string; tmuxPaneId?: string } = {};
+    if (win.windowId && win.windowId !== thread.tmuxWindowId) patch.tmuxWindowId = win.windowId;
+    if (win.paneId && win.paneId !== thread.tmuxPaneId) patch.tmuxPaneId = win.paneId;
+    if (Object.keys(patch).length === 0) return;
+    const updated = this.deps.store.updateThread(thread.id, patch);
+    this.deps.bus.publish("thread.updated", { thread: updated }, thread.id);
+  }
+}

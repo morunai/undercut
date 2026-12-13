@@ -1,10 +1,53 @@
 import { describe, expect, test } from "bun:test";
-import { buildLaunch, dormantCommand, launchArgs, MAX_LAUNCH_PROMPT_BYTES } from "./launch";
+import { LAUNCH_HOOKS_ENV } from "@ccx/protocol";
+import {
+  buildLaunch,
+  dormantCommand,
+  FORBIDDEN_CLAUDE_FLAGS,
+  launchArgs,
+  MAX_LAUNCH_PROMPT_BYTES,
+  wrapLaunchCommand,
+} from "./launch";
 
-const ctx = { claudeBin: "/fake/claude", daemonUrl: "http://127.0.0.1:47800", home: "/tmp/ccx" };
+const ctx = {
+  claudeBin: "/fake/claude",
+  daemonUrl: "http://127.0.0.1:47800",
+  home: "/tmp/ccx",
+  scrubEnv: { CLAUDE_CODE_ENTRYPOINT: "cli", ORCA_SOCKET: "/x", CLAUDE_CONFIG_DIR: "/keep", PATH: "/bin" },
+};
 const thread = { id: "thr_01abc", worktreePath: "/tmp/wt/thr_01abc" };
 
 describe("launch", () => {
+  test("hooks for managed threads: --settings + the stand-down marker for a global install", () => {
+    const spec = buildLaunch(
+      { ...ctx, settingsPath: "/tmp/ccx/launch-settings.json", mcpConfig: "/tmp/ccx/mcp.json" },
+      thread,
+      {
+        kind: "resume",
+        sessionId: "s1",
+      },
+    );
+    expect(spec.env).toEqual({
+      CCX_THREAD_ID: thread.id,
+      CCX_DAEMON_URL: ctx.daemonUrl,
+      CCX_HOME: ctx.home,
+      [LAUNCH_HOOKS_ENV]: "1",
+    });
+    const at = spec.cmd.indexOf("/fake/claude");
+    expect(spec.cmd.slice(at)).toEqual([
+      "/fake/claude",
+      "--mcp-config",
+      "/tmp/ccx/mcp.json",
+      "--settings",
+      "/tmp/ccx/launch-settings.json",
+      "--resume",
+      "s1",
+    ]);
+    expect(spec.cmd).toContain(`${LAUNCH_HOOKS_ENV}=1`);
+    // Without the file there is no marker: a global install keeps reporting.
+    expect(buildLaunch(ctx, thread, { kind: "new" }).env[LAUNCH_HOOKS_ENV]).toBeUndefined();
+  });
+
   test("argv per mode", () => {
     expect(launchArgs("claude", { kind: "new" })).toEqual(["claude"]);
     expect(launchArgs("claude", { kind: "resume", sessionId: "s1" })).toEqual(["claude", "--resume", "s1"]);
@@ -14,6 +57,31 @@ describe("launch", () => {
       "s1",
       "--fork-session",
     ]);
+  });
+
+  test("D4: an app/MCP fork preassigns its session id", () => {
+    expect(launchArgs("claude", { kind: "fork", sessionId: "s1", newSessionId: "x-1" })).toEqual([
+      "claude",
+      "--resume",
+      "s1",
+      "--fork-session",
+      "--session-id",
+      "x-1",
+    ]);
+    expect(() => launchArgs("claude", { kind: "resume", sessionId: "--evil" })).toThrow(/invalid session id/);
+    expect(() => launchArgs("claude", { kind: "fork", sessionId: "s", newSessionId: "a b" })).toThrow(/invalid/);
+  });
+
+  test("D33: --mcp-config comes from the launch context", () => {
+    expect(launchArgs("claude", { kind: "resume", sessionId: "s1" }, undefined, { mcpConfig: "/m.json" })).toEqual([
+      "claude",
+      "--mcp-config",
+      "/m.json",
+      "--resume",
+      "s1",
+    ]);
+    const spec = buildLaunch({ ...ctx, mcpConfig: '{"mcpServers":{}}' }, thread, { kind: "new" });
+    expect(spec.cmd.slice(-3)).toEqual(["/fake/claude", "--mcp-config", '{"mcpServers":{}}']);
   });
 
   test("initial prompt is claude's positional argument, guarded against option parsing", () => {
@@ -30,9 +98,17 @@ describe("launch", () => {
     expect(() => launchArgs("claude", { kind: "new" }, "x".repeat(MAX_LAUNCH_PROMPT_BYTES + 1))).toThrow(/exceeds/);
   });
 
-  test("initial prompt drops control characters (NUL cannot pass argv, ESC is never useful)", () => {
+  test("Q10: leading / gets a space, leading ! needs asCommand", () => {
+    expect(launchArgs("claude", { kind: "new" }, "/compact")).toEqual(["claude", " /compact"]);
+    expect(launchArgs("claude", { kind: "new" }, "/compact", { asCommand: true })).toEqual(["claude", "/compact"]);
+    expect(() => launchArgs("claude", { kind: "new" }, "!rm -rf x")).toThrow(/asCommand/);
+    expect(launchArgs("claude", { kind: "new" }, "!ls", { asCommand: true })).toEqual(["claude", "!ls"]);
+  });
+
+  test("initial prompt drops control and bidi characters (C22)", () => {
     expect(launchArgs("claude", { kind: "new" }, "a\x00b\x1b[2J\nc")).toEqual(["claude", "ab[2J\nc"]);
     expect(launchArgs("claude", { kind: "new" }, "\x00\x1b")).toEqual(["claude"]);
+    expect(launchArgs("claude", { kind: "new" }, "ok‮gnp.exe")).toEqual(["claude", "okgnp.exe"]);
   });
 
   test("dormant command never splices the thread id into the script", () => {
@@ -42,15 +118,38 @@ describe("launch", () => {
     expect(cmd.at(-1)).toBe("thr_x");
   });
 
-  test("buildLaunch runs in the worktree with the ccx env and no token", () => {
+  test("D27: the pane command is `env -u <scrubbed> CCX_*=… claude`, in the worktree, never the token", () => {
     const spec = buildLaunch(ctx, thread, { kind: "new" });
     expect(spec.cwd).toBe(thread.worktreePath);
-    expect(spec.cmd).toEqual(["/fake/claude"]);
     expect(spec.env).toEqual({
       CCX_THREAD_ID: "thr_01abc",
       CCX_DAEMON_URL: "http://127.0.0.1:47800",
       CCX_HOME: "/tmp/ccx",
     });
-    expect(JSON.stringify(spec.env)).not.toMatch(/TOKEN/i);
+    expect(spec.cmd).toEqual([
+      "/usr/bin/env",
+      ...["-u", "CLAUDECODE", "-u", "CLAUDE_CODE_ENTRYPOINT", "-u", "ORCA_SOCKET"],
+      "CCX_THREAD_ID=thr_01abc",
+      "CCX_DAEMON_URL=http://127.0.0.1:47800",
+      "CCX_HOME=/tmp/ccx",
+      "/fake/claude",
+    ]);
+    expect(JSON.stringify(spec)).not.toMatch(/TOKEN/i);
+    expect(spec.cmd).not.toContain("CLAUDE_CONFIG_DIR"); // the user's own config is kept
+  });
+
+  test("C28: never bypass or mode flags, whatever the mode", () => {
+    for (const mode of [
+      { kind: "new" } as const,
+      { kind: "resume", sessionId: "s" } as const,
+      { kind: "fork", sessionId: "s", newSessionId: "n" } as const,
+    ]) {
+      const cmd = buildLaunch(ctx, thread, mode, "go").cmd;
+      for (const flag of FORBIDDEN_CLAUDE_FLAGS) expect(cmd).not.toContain(flag);
+    }
+  });
+
+  test("a claude path containing '=' is refused (env would read it as an assignment)", () => {
+    expect(() => wrapLaunchCommand(ctx, {}, ["/opt/a=b/claude"])).toThrow(/=/);
   });
 });

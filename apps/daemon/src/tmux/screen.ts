@@ -1,0 +1,81 @@
+/**
+ * ScreenInspector (D25.2, D30): what the claude TUI shows right now, from `capture-pane -e`.
+ *
+ * Markers observed on 2.1.346 (tmux-io §3.4, resume-fork §3.3):
+ * - trust dialog: `Yes, I trust this folder`, `Quick safety check`, `trust this folder`
+ * - permission / other dialogs: `Do you want to proceed?`, `tab to amend`, `esc to cancel`,
+ *   `Send or clear your message to answer` (type-ahead over a dialog), `Enter to confirm`
+ * - busy: `esc to interrupt` in the footer (a paste would be queued mid-turn): reported as `unknown`
+ * - idle: the last line starting with `❯` is the input box; it is empty when ready. An empty box may show a
+ *   dimmed suggestion, which Enter does not submit: dim (SGR 2) text is ignored. Anything else after `❯`
+ *   is user type-ahead (`input_pending`).
+ * Anything not recognised is `unknown`; callers treat every state except `ready` as "do not paste".
+ */
+import type { CaptureOptions, ScreenInspector, ScreenState } from "../interfaces";
+
+const TRUST = /trust this folder|Quick safety check/i;
+const DIALOG =
+  /Do you want to proceed\?|tab to amend|esc to cancel|Send or clear your message to answer|Enter to confirm/i;
+const BUSY = /esc to interrupt/i;
+const PROMPT = "❯";
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences are the input.
+const CSI = /\x1b\[([0-9;:?]*)([@-~])/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences are the input.
+const OTHER_ESC = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+
+/** Plain text of a capture (all escape sequences removed). */
+export function stripAnsi(text: string): string {
+  return text.replace(OTHER_ESC, "").replace(CSI, "");
+}
+
+/** Visible, non-dim text of one captured line (SGR 2 = dim/faint; 22 or 0 end it). */
+export function nonDimText(line: string): string {
+  let out = "";
+  let dim = false;
+  let last = 0;
+  const cleaned = line.replace(OTHER_ESC, "");
+  for (const m of cleaned.matchAll(CSI)) {
+    if (!dim) out += cleaned.slice(last, m.index);
+    last = (m.index ?? 0) + m[0].length;
+    if (m[2] !== "m") continue;
+    const params = (m[1] ?? "").split(/[;:]/);
+    for (let i = 0; i < params.length; i++) {
+      const p = params[i] === "" ? 0 : Number(params[i]);
+      if (p === 0 || p === 22) dim = false;
+      else if (p === 2) dim = true;
+      else if (p === 38 || p === 48 || p === 58) i += params[i + 1] === "5" ? 2 : params[i + 1] === "2" ? 4 : 0;
+    }
+  }
+  if (!dim) out += cleaned.slice(last);
+  return out;
+}
+
+/** Classify one capture (with or without ANSI escapes). */
+export function classifyScreen(capture: string): ScreenState {
+  const plain = stripAnsi(capture);
+  if (TRUST.test(plain)) return "trust";
+  if (DIALOG.test(plain)) return "dialog";
+  if (BUSY.test(plain)) return "unknown";
+  const lines = capture.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const raw = lines[i] ?? "";
+    const text = stripAnsi(raw).replace(/^[\s│┃|]+/, "");
+    if (!text.startsWith(PROMPT)) continue;
+    const visible = nonDimText(raw);
+    const at = visible.indexOf(PROMPT);
+    const rest = (at < 0 ? "" : visible.slice(at + PROMPT.length)).replace(/[│┃|]\s*$/, "");
+    return rest.replace(/[\s ]+/g, "") === "" ? "ready" : "input_pending";
+  }
+  return "unknown";
+}
+
+/** ScreenInspector over capture-pane by pane id (TmuxServerControl.capturePane). */
+export function createScreenInspector(tmux: {
+  capturePane(paneId: string, opts?: CaptureOptions): Promise<string>;
+}): ScreenInspector {
+  return {
+    async inspect(paneId: string): Promise<ScreenState> {
+      return classifyScreen(await tmux.capturePane(paneId, { ansi: true }));
+    },
+  };
+}

@@ -1,4 +1,4 @@
-import type { Project, Thread } from "@/protocol/types";
+import type { Project, Thread } from "@ccx/protocol";
 
 export interface ThreadNode {
   thread: Thread;
@@ -22,7 +22,8 @@ export interface FlatThreadRow {
 
 function compareNodes(a: ThreadNode, b: ThreadNode): number {
   if (a.needsInput !== b.needsInput) return a.needsInput ? -1 : 1;
-  const byCreated = a.thread.createdAt.localeCompare(b.thread.createdAt);
+  if (a.thread.pinned !== b.thread.pinned) return a.thread.pinned ? -1 : 1;
+  const byCreated = a.thread.createdAt - b.thread.createdAt;
   return byCreated !== 0 ? byCreated : a.thread.id.localeCompare(b.thread.id);
 }
 
@@ -32,7 +33,7 @@ function compareNodes(a: ThreadNode, b: ThreadNode): number {
  * - Forks nest under their parent thread, at any depth.
  * - Threads needing input float to the top of their sibling group. A subtree that contains a
  *   needs-input fork floats as a whole, so forks never get separated from their parent.
- * - Otherwise siblings keep creation order, so the tree does not jump around while working.
+ * - Then pinned threads (patterns §4), then creation order, so the tree does not jump around while working.
  * - A fork whose parent is missing (deleted, or in another project) becomes a top-level row.
  */
 export function buildProjectTree(projects: Project[], threads: Thread[]): ProjectGroup[] {

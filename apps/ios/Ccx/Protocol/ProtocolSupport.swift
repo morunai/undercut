@@ -1,0 +1,182 @@
+// App-side helpers around the generated protocol types (packages/protocol/swift/Protocol.swift, compiled into
+// this target from project.yml). The generated file is never edited; everything the app needs on top of it
+// (Identifiable, Sendable, dates, JSON values, copy-with) lives here.
+
+import Foundation
+
+/// `Thread` is the generated protocol struct; the alias avoids ambiguity with `Foundation.Thread` in tests.
+typealias CcxThread = Thread
+
+// MARK: - Conformances
+// (Retroactive conformances must be `@unchecked` outside the declaring file; String-backed enums are
+// trivially Sendable.)
+
+// The generated structs are immutable value types (`let` properties). `JSONAny` wraps decoded JSON
+// (Bool/Int64/Double/String/[Any]/[String: Any]/JSONNull), which is never mutated after decoding, so the
+// `@unchecked` conformances are sound.
+extension Project: Identifiable, @unchecked Sendable {}
+extension Thread: Identifiable, @unchecked Sendable {}
+extension Session: Identifiable, @unchecked Sendable {}
+extension Agent: Identifiable, @unchecked Sendable {}
+extension Statusline: @unchecked Sendable {}
+extension PermissionRequest: Identifiable, @unchecked Sendable {}
+extension StateSnapshot: @unchecked Sendable {}
+extension TranscriptMessage: Identifiable, @unchecked Sendable {
+    public var id: String { uuid }
+}
+extension TranscriptPage: @unchecked Sendable {}
+extension PromptResponse: @unchecked Sendable {}
+extension PromptDelivery: @unchecked Sendable {}
+extension Event: @unchecked Sendable {}
+extension EventPayload: @unchecked Sendable {}
+extension JSONAny: @unchecked Sendable {}
+
+extension ThreadStatus: @unchecked Sendable, CaseIterable {
+    public static let allCases: [ThreadStatus] = [.working, .needsInput, .idle, .exited, .dormant, .done, .failed]
+}
+extension ThreadKind: @unchecked Sendable {}
+extension AgentStatus: @unchecked Sendable {}
+extension AgentKind: @unchecked Sendable {}
+extension PermissionStatus: @unchecked Sendable {}
+extension PermissionDecision: @unchecked Sendable {}
+extension PermissionDecidedBy: @unchecked Sendable {}
+extension TranscriptMessageKind: @unchecked Sendable {}
+extension SessionSource: @unchecked Sendable {}
+extension EventType: @unchecked Sendable {}
+
+// MARK: - Dates (the protocol uses Unix epoch milliseconds)
+
+extension Date {
+    init(epochMs: Int) { self.init(timeIntervalSince1970: TimeInterval(epochMs) / 1000) }
+    var epochMs: Int { Int((timeIntervalSince1970 * 1000).rounded()) }
+}
+
+extension Thread {
+    var updatedDate: Date { Date(epochMs: updatedAt) }
+    /// Started outside ccx: read-only in the app, no prompts, no permission cards (Q6).
+    var isUnmanaged: Bool { unmanaged == true }
+}
+
+extension Agent {
+    var startedDate: Date { Date(epochMs: startedAt) }
+    var endedDate: Date? { endedAt.map(Date.init(epochMs:)) }
+    /// `starting` or `running`.
+    var isLive: Bool { status == .running || status == .starting }
+}
+
+extension PermissionRequest {
+    var createdDate: Date { Date(epochMs: createdAt) }
+    var expiresDate: Date { Date(epochMs: expiresAt) }
+    var input: JSONValue { .object(toolInput.mapValues(\.jsonValue)) }
+}
+
+extension TranscriptMessage {
+    var date: Date { Date(epochMs: ts) }
+    var inputValue: JSONValue? { input.map { .object($0.mapValues(\.jsonValue)) } }
+}
+
+// MARK: - Copy with changes
+
+/// Generated structs have `let` properties; mocks and the reducer derive changed copies through JSON.
+protocol JSONPatchable: Codable {}
+
+extension JSONPatchable {
+    /// A copy with the given top-level JSON keys replaced (`nil` removes the key).
+    func patched(_ changes: [String: JSONValue?]) -> Self {
+        guard case .object(var fields) = (try? JSONValue(encoding: self)) ?? .null else { return self }
+        for (key, value) in changes { fields[key] = value }
+        return (try? JSONValue.object(fields).decode(Self.self)) ?? self
+    }
+}
+
+extension Thread: JSONPatchable {
+    func with(status: ThreadStatus, at ms: Int) -> Thread {
+        patched(["status": .string(status.rawValue), "updatedAt": .number(Double(ms))])
+    }
+}
+extension Agent: JSONPatchable {
+    func with(status: AgentStatus, endedAt: Int? = nil) -> Agent {
+        patched(["status": .string(status.rawValue), "endedAt": endedAt.map { .number(Double($0)) }])
+    }
+}
+extension Statusline: JSONPatchable {}
+extension PermissionRequest: JSONPatchable {}
+extension TranscriptMessage: JSONPatchable {}
+
+// MARK: - JSON value
+
+/// Arbitrary JSON (tool inputs, statusline `raw`), as a Sendable value type the views can switch over.
+enum JSONValue: Codable, Sendable, Hashable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case object([String: JSONValue])
+    case array([JSONValue])
+    case null
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+        else if let n = try? c.decode(Double.self) { self = .number(n) }
+        else if let s = try? c.decode(String.self) { self = .string(s) }
+        else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
+        else { self = .object(try c.decode([String: JSONValue].self)) }
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .string(let s): try c.encode(s)
+        case .number(let n):
+            // Keep integers integral on the wire (epoch ms, counts).
+            if n.rounded() == n, abs(n) < 9e15 { try c.encode(Int64(n)) } else { try c.encode(n) }
+        case .bool(let b): try c.encode(b)
+        case .object(let o): try c.encode(o)
+        case .array(let a): try c.encode(a)
+        case .null: try c.encodeNil()
+        }
+    }
+
+    init<T: Encodable>(encoding value: T) throws {
+        self = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(value))
+    }
+
+    subscript(key: String) -> JSONValue? {
+        if case .object(let o) = self { return o[key] }
+        return nil
+    }
+
+    var stringValue: String? {
+        switch self {
+        case .string(let s): return s
+        case .number(let n): return n.rounded() == n ? String(Int(n)) : String(n)
+        case .bool(let b): return b ? "true" : "false"
+        default: return nil
+        }
+    }
+
+    /// Pretty-printed JSON for expanded tool rows.
+    var prettyPrinted: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(self), let s = String(data: data, encoding: .utf8) else { return "" }
+        return s
+    }
+
+    /// Decode into a concrete type (round-trips through JSON).
+    func decode<T: Decodable>(_ type: T.Type) throws -> T {
+        try JSONDecoder().decode(T.self, from: JSONEncoder().encode(self))
+    }
+
+    /// As the generated `JSONAny` (for building protocol values such as `PermissionRequest.toolInput`).
+    var jsonAny: JSONAny { (try? decode(JSONAny.self)) ?? (try! JSONValue.null.decode(JSONAny.self)) }
+}
+
+extension JSONAny {
+    var jsonValue: JSONValue { (try? JSONValue(encoding: self)) ?? .null }
+}
+
+extension Dictionary where Key == String, Value == JSONValue {
+    var jsonAny: [String: JSONAny] { mapValues(\.jsonAny) }
+}

@@ -17,7 +17,7 @@ struct ProjectsView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Theme.Palette.background)
+        .background(Color.ccxSurfaceBase)
         .overlay {
             if store.isOffline && store.state.projects.isEmpty {
                 OfflineView()
@@ -38,8 +38,8 @@ struct ProjectsView: View {
         NavigationLink(value: Route.project(project.id)) {
             ProjectRow(project: project)
         }
-        .listRowBackground(Theme.Palette.surface)
-        .listRowSeparatorTint(Theme.Palette.border)
+        .listRowBackground(Color.ccxSurfacePanel)
+        .listRowSeparatorTint(Color.ccxBorderSubtle)
     }
 }
 
@@ -52,45 +52,47 @@ private struct ProjectRow: View {
         let needsInput = store.needsInputCount(projectId: project.id)
         let working = store.workingCount(projectId: project.id)
 
-        HStack(spacing: Theme.Spacing.md) {
+        HStack(spacing: CCXSpace.s12) {
             Image(systemName: project.pinned ? "pin.fill" : "folder")
-                .font(.system(size: Theme.Size.glyphLarge, weight: .medium))
-                .foregroundStyle(project.pinned ? Theme.Palette.accent : Theme.Palette.textSecondary)
-                .frame(width: Theme.Size.projectIconColumn)
+                .font(.system(size: Metrics.glyphLarge, weight: .medium))
+                .foregroundStyle(Color.ccxTextSecondary)
+                .frame(width: Metrics.projectIconColumn)
 
-            VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
+            VStack(alignment: .leading, spacing: CCXSpace.s2) {
                 Text(project.name)
-                    .font(Theme.Typography.rowTitle)
-                    .foregroundStyle(Theme.Palette.textPrimary)
+                    .font(CCXFont.bodyStrong)
+                    .foregroundStyle(Color.ccxTextPrimary)
                 Text(Format.shortPath(project.repoPath))
-                    .font(Theme.Typography.monoSmall)
-                    .foregroundStyle(Theme.Palette.textTertiary)
+                    .font(CCXFont.monoId)
+                    .foregroundStyle(Color.ccxTextTertiary)
                     .lineLimit(1)
-                HStack(spacing: Theme.Spacing.sm) {
+                HStack(spacing: CCXSpace.s8) {
                     Text("\(threads.count) threads")
                     if working > 0 {
                         Label("\(working) working", systemImage: "circle.fill")
-                            .labelStyle(DotLabelStyle(color: Theme.Palette.textPrimary))
+                            .labelStyle(DotLabelStyle(color: CCXStatus.working.dot))
                     }
                 }
-                .font(Theme.Typography.caption)
-                .foregroundStyle(Theme.Palette.textSecondary)
-                .padding(.top, Theme.Spacing.xxs)
+                .font(CCXFont.meta)
+                .foregroundStyle(Color.ccxTextSecondary)
+                .padding(.top, CCXSpace.s2)
             }
 
-            Spacer(minLength: Theme.Spacing.sm)
+            Spacer(minLength: CCXSpace.s8)
 
             if needsInput > 0 {
-                Text("\(needsInput)")
-                    .font(Theme.Typography.captionStrong.monospacedDigit())
-                    .foregroundStyle(Theme.Palette.background)
-                    .padding(.horizontal, Theme.Spacing.sm)
-                    .padding(.vertical, Theme.Spacing.xxs + 1)
-                    .background(Theme.Palette.accent, in: .capsule)
+                // Status chip recipe: tint fill, border, fg text (patterns §1.1).
+                Label("\(needsInput)", systemImage: CCXStatus.needsInput.symbolName)
+                    .font(CCXFont.label.monospacedDigit())
+                    .foregroundStyle(CCXStatus.needsInput.fg)
+                    .padding(.horizontal, CCXSpace.s8)
+                    .padding(.vertical, CCXSpace.s2 + 1)
+                    .background(CCXStatus.needsInput.tint, in: .capsule)
+                    .overlay(Capsule().stroke(CCXStatus.needsInput.border))
                     .accessibilityLabel("\(needsInput) need input")
             }
         }
-        .padding(.vertical, Theme.Spacing.xs)
+        .padding(.vertical, CCXSpace.s4)
     }
 }
 
@@ -98,8 +100,8 @@ struct DotLabelStyle: LabelStyle {
     var color: Color
 
     func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: Theme.Spacing.xs) {
-            Circle().fill(color).frame(width: Theme.Size.countDot, height: Theme.Size.countDot)
+        HStack(spacing: CCXSpace.s4) {
+            Circle().fill(color).frame(width: Metrics.countDot, height: Metrics.countDot)
             configuration.title
         }
     }

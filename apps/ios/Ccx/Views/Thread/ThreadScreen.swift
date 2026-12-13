@@ -33,7 +33,7 @@ struct ThreadScreen: View {
                 ProgressView()
             }
         }
-        .background(Theme.Palette.background)
+        .background(Color.ccxSurfaceBase)
         .onAppear(perform: consumeDeepLink)
     }
 
@@ -84,16 +84,16 @@ private struct BackgroundToolbarButton: View {
     var body: some View {
         let running = store.runningAgents(threadId: threadId).count
         Button(action: action) {
-            HStack(spacing: Theme.Spacing.xs) {
+            HStack(spacing: CCXSpace.s4) {
                 Image(systemName: "square.stack.3d.up")
                 Text("\(running)")
-                    .font(Theme.Typography.captionStrong.monospacedDigit())
+                    .font(CCXFont.label.monospacedDigit())
                     .contentTransition(.numericText())
             }
-            .padding(.horizontal, Theme.Spacing.xs)
+            .padding(.horizontal, CCXSpace.s4)
         }
         .accessibilityLabel("Background, \(running) running")
-        .animation(Theme.Motion.snappy, value: running)
+        .animation(Animation.snappy, value: running)
     }
 }
 
@@ -110,12 +110,13 @@ private struct ChatTab: View {
             ChatTranscriptView(threadId: thread.id, agentId: nil)
                 .tag(AgentSelection.main)
             ForEach(agents) { agent in
-                ChatTranscriptView(threadId: thread.id, agentId: agent.id)
+                // Transcripts are keyed by the Claude agent id; a `starting` agent has none yet.
+                ChatTranscriptView(threadId: thread.id, agentId: agent.agentID, pendingAgent: agent.agentID == nil)
                     .tag(AgentSelection.agent(agent.id))
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
-        .background(Theme.Palette.background)
+        .background(Color.ccxSurfaceBase)
         .safeAreaInset(edge: .top, spacing: 0) {
             ThreadHeader(thread: thread, statusline: store.state.statuslines[thread.id],
                          agents: agents, selection: $selection)
@@ -140,64 +141,74 @@ private struct ThreadHeader: View {
     @Binding var selection: AgentSelection
 
     var body: some View {
-        GlassEffectContainer(spacing: Theme.Spacing.sm) {
-            VStack(spacing: Theme.Spacing.sm) {
-                HStack(spacing: Theme.Spacing.md) {
-                    StatusIndicator(status: thread.status, size: Theme.Size.headerStatusIcon)
+        GlassEffectContainer(spacing: CCXSpace.s8) {
+            VStack(spacing: CCXSpace.s8) {
+                HStack(spacing: CCXSpace.s12) {
+                    StatusIndicator(status: thread.status, size: Metrics.headerStatusIcon)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(thread.title)
                             .font(.headline)
-                            .foregroundStyle(Theme.Palette.textPrimary)
+                            .foregroundStyle(Color.ccxTextPrimary)
                             .lineLimit(1)
-                        if let parent = thread.parentThreadId.flatMap(store.state.thread) {
-                            Text("↳ branched from \(parent.title)")
-                                .font(Theme.Typography.caption)
-                                .foregroundStyle(Theme.Palette.textTertiary)
+                        if let parent = thread.parentThreadID.flatMap(store.state.thread) {
+                            Text("↳ from \(parent.title)\(thread.forkPointMessageIndex.map { " · #\($0)" } ?? "")")
+                                .font(CCXFont.meta)
+                                .foregroundStyle(Color.ccxTextTertiary)
                                 .lineLimit(1)
                         }
                         if let statusline {
-                            StatuslineText(statusline: statusline)
+                            StatuslineText(statusline: statusline, stale: store.isOffline)
                         } else {
                             Text(thread.branch)
-                                .font(Theme.Typography.monoSmall)
-                                .foregroundStyle(Theme.Palette.textTertiary)
+                                .font(CCXFont.monoId)
+                                .foregroundStyle(Color.ccxTextTertiary)
                         }
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, Theme.Spacing.lg)
-                .padding(.vertical, Theme.Spacing.md - 2)
-                .glassEffect(.regular, in: .rect(cornerRadius: Theme.Radius.xl))
+                .padding(.horizontal, CCXSpace.s16)
+                .padding(.vertical, CCXSpace.s12 - 2)
+                .glassEffect(.regular, in: .rect(cornerRadius: CCXRadius.xl))
 
                 AgentStrip(threadStatus: thread.status, agents: agents, selection: $selection)
             }
         }
-        .padding(.horizontal, Theme.Spacing.md)
-        .padding(.bottom, Theme.Spacing.sm)
+        .padding(.horizontal, CCXSpace.s12)
+        .padding(.bottom, CCXSpace.s8)
     }
 }
 
-/// "Opus 4.5 · ctx 42% · 5h 31% · 7d 12% · $3.84", with hot values in the accent.
+/// "Opus 4.5 · ctx 42% · 5h 31% · 7d 12% · $3.84". Missing fields are left out; a value turns amber/red only
+/// at `meter.threshold.warn` / `.critical` (patterns §20). Dims when the daemon is offline.
 struct StatuslineText: View {
     let statusline: Statusline
+    var stale = false
 
     var body: some View {
         let s = statusline
-        let sep = Text(" · ").foregroundStyle(Theme.Palette.textTertiary)
-        let model = Text(s.model).foregroundStyle(Theme.Palette.textSecondary)
-        let cost = Text(Format.usd(s.costUsd)).foregroundStyle(Theme.Palette.textSecondary)
-        Text("\(model)\(sep)\(metric("ctx", s.contextPct))\(sep)\(metric("5h", s.limit5hPct))\(sep)\(metric("7d", s.limit7dPct))\(sep)\(cost)")
-            .font(Theme.Typography.monoSmall)
+        let sep = Text(" · ").foregroundStyle(Color.ccxTextTertiary)
+        var parts: [Text] = []
+        if let model = s.model { parts.append(Text(model).foregroundStyle(Color.ccxTextSecondary)) }
+        if let v = s.contextPct { parts.append(metric("ctx", v)) }
+        if let v = s.limit5HPct { parts.append(metric("5h", v)) }
+        if let v = s.limit7DPct { parts.append(metric("7d", v)) }
+        if let cost = s.costUsd { parts.append(Text(Format.usd(cost)).foregroundStyle(Color.ccxTextSecondary)) }
+        let line = parts.dropFirst().reduce(parts.first ?? Text("")) { Text("\($0)\(sep)\($1)") }
+        return line
+            .font(CCXFont.monoId)
+            .monospacedDigit()
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .contentTransition(.numericText())
-            .animation(Theme.Motion.snappy, value: s)
+            .opacity(stale ? CCXOpacity.stale : 1)
+            .animation(.snappy, value: Format.statusline(s))
             .accessibilityLabel(Format.statusline(s))
     }
 
     private func metric(_ name: String, _ v: Double) -> Text {
-        let value = Text(Format.pct(v)).foregroundStyle(v >= 80 ? Theme.Palette.accent : Theme.Palette.textSecondary)
-        return Text("\(Text(name).foregroundStyle(Theme.Palette.textTertiary)) \(value)")
+        let color: Color = v >= CCXMeter.critical ? .ccxMeterCritical : v >= CCXMeter.warn ? .ccxMeterWarn : .ccxTextSecondary
+        let value = Text(Format.pct(v)).foregroundStyle(color)
+        return Text("\(Text(name).foregroundStyle(Color.ccxTextTertiary)) \(value)")
     }
 }
 
@@ -214,16 +225,16 @@ private struct AgentStrip: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Theme.Spacing.xxs) {
+                HStack(spacing: CCXSpace.s2) {
                     segment(.main, label: "main", dot: AgentStatusDot(threadStatus: threadStatus))
                     ForEach(agents) { a in
                         segment(.agent(a.id), label: a.label, dot: AgentStatusDot(status: a.status))
                     }
                 }
-                .padding(Theme.Spacing.xs)
+                .padding(CCXSpace.s4)
             }
             .onChange(of: selection) { _, new in
-                withAnimation(Theme.Motion.snappy) { proxy.scrollTo(new, anchor: .center) }
+                withAnimation(Animation.snappy) { proxy.scrollTo(new, anchor: .center) }
             }
         }
         .glassEffect(.regular, in: .capsule)
@@ -232,21 +243,23 @@ private struct AgentStrip: View {
     private func segment(_ value: AgentSelection, label: String, dot: AgentStatusDot) -> some View {
         let selected = selection == value
         return Button {
-            withAnimation(Theme.Motion.snappy) { selection = value }
+            withAnimation(Animation.snappy) { selection = value }
         } label: {
-            HStack(spacing: Theme.Spacing.xs + 2) {
+            HStack(spacing: CCXSpace.s4 + 2) {
                 dot
                 Text(label)
                     .font(.footnote.weight(selected ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(selected ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
-            .padding(.horizontal, Theme.Spacing.md)
-            .padding(.vertical, Theme.Spacing.sm - 1)
+            .foregroundStyle(selected ? Color.ccxTextPrimary : Color.ccxTextSecondary)
+            .padding(.horizontal, CCXSpace.s12)
+            .padding(.vertical, CCXSpace.s8 - 1)
             .background {
                 if selected {
+                    // Selection is the one accent (patterns §0.3, §22).
                     Capsule()
-                        .fill(Theme.Palette.selectionFill)
+                        .fill(Color.ccxAccentTint)
+                        .stroke(Color.ccxAccentDefault, lineWidth: Metrics.hairline)
                         .matchedGeometryEffect(id: "selected", in: pill)
                 }
             }

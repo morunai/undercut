@@ -1,0 +1,195 @@
+import { describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tempDir } from "../testing";
+import {
+  type CcxInstallOptions,
+  compareVersions,
+  type DoctorCheck,
+  type DoctorDeps,
+  defaultHookBins,
+  type ExecLike,
+  LAUNCHD_LABEL,
+  runDoctor,
+  SettingsInstaller,
+  TESTED_CLAUDE_VERSION,
+} from ".";
+
+const UID = process.getuid?.() ?? 501;
+const TOKEN = "tok_0123456789abcdef0123456789abcdef";
+
+interface World {
+  deps: DoctorDeps;
+  calls: string[][];
+  install: CcxInstallOptions;
+  ccxHome: string;
+  home: string;
+}
+
+/** A fully healthy machine, all fakes; override pieces per test. */
+async function world(
+  over: { exec?: Record<string, { code: number; stdout: string } | "missing"> } = {},
+): Promise<World> {
+  const home = tempDir("doctor-");
+  const ccxHome = join(home, ".ccx");
+  mkdirSync(ccxHome, { recursive: true, mode: 0o700 });
+  chmodSync(ccxHome, 0o700);
+  writeFileSync(join(ccxHome, "token"), `${TOKEN}\n`, { mode: 0o600 });
+  mkdirSync(join(home, "Library", "LaunchAgents"), { recursive: true });
+  writeFileSync(join(home, "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`), "<plist/>");
+  const install: CcxInstallOptions = {
+    home,
+    ccxHome,
+    settingsPath: join(home, ".claude", "settings.json"),
+    claudeMdPath: join(home, ".claude", "CLAUDE.md"),
+    ...defaultHookBins(),
+  };
+  await new SettingsInstaller().install(install);
+
+  const table: Record<string, { code: number; stdout: string } | "missing"> = {
+    "claude --version": { code: 0, stdout: `${TESTED_CLAUDE_VERSION} (Claude Code)\n` },
+    "tmux -V": { code: 0, stdout: "tmux 3.6a\n" },
+    [`launchctl print gui/${UID}/${LAUNCHD_LABEL}`]: { code: 0, stdout: "state = running\n\tpid = 4242\n" },
+    ...over.exec,
+  };
+  const calls: string[][] = [];
+  const exec: ExecLike = async (argv) => {
+    calls.push(argv);
+    const hit = table[argv.join(" ")];
+    if (hit === undefined) throw new Error(`unexpected command: ${argv.join(" ")}`);
+    if (hit === "missing") throw new Error("ENOENT");
+    return { code: hit.code, stdout: hit.stdout, stderr: "" };
+  };
+  const deps: DoctorDeps = {
+    env: { HOME: home, CCX_HOME: ccxHome, CCX_CLAUDE_BIN: "claude", CCX_DAEMON_URL: "http://127.0.0.1:47999" },
+    exec,
+    fetch: async (url, init) => {
+      expect(url).toBe("http://127.0.0.1:47999/v1/health");
+      expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
+      return Response.json({ ok: true, pid: 77, startedAt: 1, version: "0.0.0" });
+    },
+    uid: UID,
+    platform: "darwin",
+    tailscale: async () => "100.64.0.5",
+    install,
+  };
+  return { deps, calls, install, ccxHome, home };
+}
+
+const byName = (checks: DoctorCheck[]) => Object.fromEntries(checks.map((c) => [c.name, c]));
+
+describe("ccx doctor", () => {
+  test("a healthy machine: every check ok, only read-only commands run", async () => {
+    const w = await world();
+    const checks = await runDoctor(w.deps);
+    expect(checks.map((c) => c.name)).toEqual([
+      "claude",
+      "tmux",
+      "hooks",
+      "statusline",
+      "mcp config",
+      "CLAUDE.md",
+      "daemon",
+      "token",
+      "tailscale",
+      "launchd",
+    ]);
+    expect(checks.filter((c) => c.level !== "ok")).toEqual([]);
+    const c = byName(checks);
+    expect(c.claude?.detail).toBe("2.1.346 (tested)");
+    expect(c.tmux?.detail).toBe("3.6a (tested)");
+    expect(c.daemon?.detail).toContain("pid 77");
+    expect(c.tailscale?.detail).toBe("100.64.0.5");
+    expect(c.launchd?.detail).toContain("pid 4242");
+    expect(w.calls.map((a) => a.join(" ")).sort()).toEqual(
+      ["claude --version", "tmux -V", `launchctl print gui/${UID}/${LAUNCHD_LABEL}`].sort(),
+    );
+  });
+
+  test("version drift: newer/older claude warns, old tmux fails, missing binaries fail", async () => {
+    const newer = await world({ exec: { "claude --version": { code: 0, stdout: "2.2.0 (Claude Code)" } } });
+    expect(byName(await runDoctor(newer.deps)).claude).toMatchObject({ level: "warn" });
+    const older = await world({ exec: { "claude --version": { code: 0, stdout: "2.1.300 (Claude Code)" } } });
+    expect(byName(await runDoctor(older.deps)).claude?.detail).toContain("older");
+    const gone = await world({ exec: { "claude --version": "missing", "tmux -V": "missing" } });
+    const c = byName(await runDoctor(gone.deps));
+    expect(c.claude?.level).toBe("fail");
+    expect(c.tmux?.level).toBe("fail");
+    const oldTmux = await world({ exec: { "tmux -V": { code: 0, stdout: "tmux 3.1c" } } });
+    expect(byName(await runDoctor(oldTmux.deps)).tmux?.level).toBe("fail");
+    const nextTmux = await world({ exec: { "tmux -V": { code: 0, stdout: "tmux next-3.7" } } });
+    expect(byName(await runDoctor(nextTmux.deps)).tmux?.level).toBe("ok");
+  });
+
+  test("hooks not installed / outdated", async () => {
+    const w = await world();
+    await new SettingsInstaller().uninstall(w.install);
+    const c = byName(await runDoctor(w.deps));
+    expect(c.hooks).toMatchObject({ level: "fail", fix: "ccx install --apply" });
+    expect(c.hooks?.detail).toContain("PermissionRequest");
+    expect(c["mcp config"]?.level).toBe("warn");
+    expect(c.statusline?.level).toBe("warn");
+
+    const moved = await world();
+    const checks = await runDoctor({ ...moved.deps, install: { ...moved.install, shell: "/bin/zsh" } });
+    expect(byName(checks).hooks?.level).toBe("warn");
+  });
+
+  test("daemon down or token rejected", async () => {
+    const w = await world();
+    const down = await runDoctor({
+      ...w.deps,
+      fetch: async () => {
+        throw new Error("Connection refused");
+      },
+    });
+    expect(byName(down).daemon).toMatchObject({ level: "fail" });
+    const rejected = await runDoctor({ ...w.deps, fetch: async () => new Response("", { status: 401 }) });
+    expect(byName(rejected).daemon?.detail).toContain("rejected the token");
+  });
+
+  test("token permissions: loose modes fail with the chmod fix; missing token warns", async () => {
+    const w = await world();
+    chmodSync(join(w.ccxHome, "token"), 0o644);
+    chmodSync(w.ccxHome, 0o755);
+    const c = byName(await runDoctor(w.deps)).token;
+    expect(c?.level).toBe("fail");
+    expect(c?.detail).toContain("mode 644");
+    expect(c?.detail).toContain("mode 755");
+    expect(c?.fix).toContain("chmod 600");
+
+    const other = await world();
+    const foreign = byName(await runDoctor({ ...other.deps, uid: UID + 1 })).token;
+    expect(foreign?.detail).toContain("owned by uid");
+  });
+
+  test("tailscale missing warns; CCX_TAILSCALE=off is info", async () => {
+    const w = await world();
+    expect(byName(await runDoctor({ ...w.deps, tailscale: async () => undefined })).tailscale?.level).toBe("warn");
+    const off = await runDoctor({ ...w.deps, env: { ...w.deps.env, CCX_TAILSCALE: "off" } });
+    expect(byName(off).tailscale?.level).toBe("info");
+  });
+
+  test("launchd: plist missing, not loaded, not macOS", async () => {
+    const notLoaded = await world({
+      exec: { [`launchctl print gui/${UID}/${LAUNCHD_LABEL}`]: { code: 113, stdout: "" } },
+    });
+    expect(byName(await runDoctor(notLoaded.deps)).launchd).toMatchObject({ level: "warn" });
+    const linux = await world();
+    const checks = await runDoctor({ ...linux.deps, platform: "linux" });
+    expect(byName(checks).launchd?.level).toBe("info");
+    expect(linux.calls.some((a) => a[0] === "launchctl")).toBe(false);
+    const noPlist = await world();
+    const env = { ...noPlist.deps.env, HOME: tempDir("empty-home-") };
+    expect(byName(await runDoctor({ ...noPlist.deps, env })).launchd?.fix).toContain("install-launchd");
+  });
+});
+
+test("compareVersions", () => {
+  expect(compareVersions("2.1.346", "2.1.346")).toBe(0);
+  expect(compareVersions("2.1.40", "2.1.346")).toBe(-1);
+  expect(compareVersions("2.10.0", "2.9.9")).toBe(1);
+  expect(compareVersions("3.6a", "3.6")).toBe(1);
+  expect(compareVersions("3.2", "3.6a")).toBe(-1);
+  expect(compareVersions("3.6a", "3.6b")).toBe(-1);
+});

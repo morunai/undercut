@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { loadConfig } from "../src/config.ts";
-import { renderThreadTree, resolveProject } from "../src/format.ts";
-import { makeThread, seedState } from "./fake-daemon.ts";
+import { loadConfig } from "../src/config";
+import { renderThreadTree, resolveProject } from "../src/format";
+import { makeThread, must, seedState } from "./fake-daemon";
 
 describe("loadConfig", () => {
   test("defaults token path to ~/.ccx/token and uses default timeouts", () => {
@@ -38,7 +38,7 @@ describe("loadConfig", () => {
 describe("resolveProject", () => {
   const { projects } = seedState();
   test("ambiguous names ask for an id", () => {
-    const dup = [...projects, { ...projects[0]!, id: "p9" }];
+    const dup = [...projects, { ...must(projects[0]), id: "p9" }];
     expect(() => resolveProject(dup, "my-app")).toThrow(/ambiguous.*Pass the id/);
   });
 });

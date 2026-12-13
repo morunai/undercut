@@ -6,14 +6,16 @@ struct ChatTranscriptView: View {
     @Environment(AppStore.self) private var store
     let threadId: String
     let agentId: String?
+    /// A subagent row exists but its transcript does not yet (patterns §8 "pending").
+    var pendingAgent = false
 
     var body: some View {
         let messages = store.transcript(threadId: threadId, agentId: agentId)
         let items = ChatItem.items(from: messages)
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: Theme.Spacing.md) {
-                    if agentId != nil {
+                LazyVStack(alignment: .leading, spacing: CCXSpace.s12) {
+                    if agentId != nil || pendingAgent {
                         ReadOnlyBanner()
                     }
                     ForEach(items) { item in
@@ -22,22 +24,29 @@ struct ChatTranscriptView: View {
                     }
                     Color.clear.frame(height: 1).id(BottomAnchor.id)
                 }
-                .padding(.horizontal, Theme.Spacing.lg)
-                .padding(.vertical, Theme.Spacing.md)
+                .padding(.horizontal, CCXSpace.s16)
+                .padding(.vertical, CCXSpace.s12)
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
             .onChange(of: items.last?.id) { _, _ in
-                withAnimation(Theme.Motion.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
+                withAnimation(Animation.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
             }
         }
         .overlay {
-            if items.isEmpty {
+            if pendingAgent {
+                ContentUnavailableView {
+                    Label("Waiting for transcript…", systemImage: "hourglass")
+                } description: {
+                    Text("The subagent is starting.")
+                }
+            } else if items.isEmpty {
                 ContentUnavailableView("No messages yet", systemImage: "text.bubble",
                                        description: Text(agentId == nil ? "Send a prompt to start." : "This subagent has not written anything yet."))
             }
         }
         .task(id: TranscriptKey(threadId: threadId, agentId: agentId)) {
+            guard !pendingAgent else { return }
             await store.loadTranscript(threadId: threadId, agentId: agentId)
         }
     }
@@ -45,13 +54,25 @@ struct ChatTranscriptView: View {
     private enum BottomAnchor { static let id = "chat-bottom" }
 }
 
+private struct BoundaryDivider: View {
+    let label: String
+
+    var body: some View {
+        HStack(spacing: CCXSpace.s8) {
+            Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline)
+            Text(label).font(CCXFont.meta).foregroundStyle(Color.ccxTextTertiary).fixedSize()
+            Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline)
+        }
+    }
+}
+
 private struct ReadOnlyBanner: View {
     var body: some View {
         Label("Read-only subagent transcript", systemImage: "eye")
-            .font(Theme.Typography.caption)
-            .foregroundStyle(Theme.Palette.textTertiary)
+            .font(CCXFont.meta)
+            .foregroundStyle(Color.ccxTextTertiary)
             .frame(maxWidth: .infinity)
-            .padding(.bottom, Theme.Spacing.xs)
+            .padding(.bottom, CCXSpace.s4)
     }
 }
 
@@ -64,7 +85,12 @@ private struct ChatItemView: View {
         case .assistant(let m): AssistantText(message: m)
         case .thinking(let m): ThinkingRow(message: m)
         case .tool(let use, let result): ToolRow(use: use, result: result)
-        case .orphanResult(let m): ToolResultBody(text: m.text, isError: m.isError == true)
+        case .orphanResult(let m): ToolResultBody(text: m.content ?? "", isError: m.isError == true)
+        case .boundary: BoundaryDivider(label: "Context compacted")
+        case .note(let m):
+            Text(m.noteText)
+                .font(CCXFont.monoId)
+                .foregroundStyle(Color.ccxTextTertiary)
         }
     }
 }
@@ -72,65 +98,68 @@ private struct ChatItemView: View {
 // MARK: - Rows
 
 private struct UserBubble: View {
-    let message: ChatMessage
+    let message: TranscriptMessage
 
     var body: some View {
-        HStack {
-            Spacer(minLength: Theme.Spacing.xxl * 2)
-            Text(message.text)
-                .font(Theme.Typography.body)
-                .foregroundStyle(Theme.Palette.textPrimary)
-                .padding(.horizontal, Theme.Spacing.md + 2)
-                .padding(.vertical, Theme.Spacing.sm + 2)
-                .background(Theme.Palette.surfaceRaised, in: .rect(cornerRadius: Theme.Radius.lg))
-                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg).stroke(Theme.Palette.border))
+        // Full-width block with a soft fill, not a right-aligned bubble (patterns §21).
+        VStack(alignment: .leading, spacing: CCXSpace.s2) {
+            Text(message.agentID == nil ? "You" : "Prompt from main")
+                .font(CCXFont.eyebrow)
+                .foregroundStyle(Color.ccxTextTertiary)
+            Text(message.text ?? "")
+                .font(CCXFont.body)
+                .foregroundStyle(Color.ccxTextPrimary)
                 .textSelection(.enabled)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, CCXSpace.s12)
+        .padding(.vertical, CCXSpace.s10)
+        .background(Color.ccxFillSelected, in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
     }
 }
 
 private struct AssistantText: View {
-    let message: ChatMessage
+    let message: TranscriptMessage
 
     var body: some View {
-        Text(Markdown.attributed(message.text))
-            .font(Theme.Typography.body)
-            .foregroundStyle(Theme.Palette.textPrimary)
-            .tint(Theme.Palette.accent)
+        Text(Markdown.attributed(message.text ?? ""))
+            .font(CCXFont.body)
+            .foregroundStyle(Color.ccxTextPrimary)
+            .tint(Color.ccxAccentDefault)
             .frame(maxWidth: .infinity, alignment: .leading)
             .textSelection(.enabled)
     }
 }
 
 private struct ThinkingRow: View {
-    let message: ChatMessage
+    let message: TranscriptMessage
     @State private var expanded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+        VStack(alignment: .leading, spacing: CCXSpace.s4) {
             Button {
-                withAnimation(Theme.Motion.snappy) { expanded.toggle() }
+                withAnimation(Animation.snappy) { expanded.toggle() }
             } label: {
-                HStack(spacing: Theme.Spacing.xs) {
+                HStack(spacing: CCXSpace.s4) {
                     Image(systemName: "brain")
                     Text("Thinking")
                     Image(systemName: "chevron.right")
-                        .font(.system(size: Theme.Size.glyphTiny, weight: .bold))
+                        .font(.system(size: Metrics.glyphTiny, weight: .bold))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-                .font(Theme.Typography.captionStrong)
-                .foregroundStyle(Theme.Palette.textTertiary)
+                .font(CCXFont.label)
+                .foregroundStyle(Color.ccxTextTertiary)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
 
-            Text(message.text)
-                .font(Theme.Typography.caption.italic())
-                .foregroundStyle(Theme.Palette.textTertiary)
+            Text(message.text ?? "")
+                .font(CCXFont.meta.italic())
+                .foregroundStyle(Color.ccxTextTertiary)
                 .lineLimit(expanded ? nil : 2)
-                .padding(.leading, Theme.Spacing.sm)
+                .padding(.leading, CCXSpace.s8)
                 .overlay(alignment: .leading) {
-                    Rectangle().fill(Theme.Palette.borderStrong).frame(width: Theme.Size.hairline)
+                    Rectangle().fill(Color.ccxBorderStrong).frame(width: Metrics.hairline)
                 }
         }
     }
@@ -138,72 +167,72 @@ private struct ThinkingRow: View {
 
 /// Collapsed by default: icon · tool name · one-line input summary · result state.
 private struct ToolRow: View {
-    let use: ChatMessage
-    let result: ChatMessage?
+    let use: TranscriptMessage
+    let result: TranscriptMessage?
     @State private var expanded = false
 
     var body: some View {
-        let name = use.toolName ?? "Tool"
+        let name = use.name ?? "Tool"
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(Theme.Motion.snappy) { expanded.toggle() }
+                withAnimation(Animation.snappy) { expanded.toggle() }
             } label: {
-                HStack(spacing: Theme.Spacing.sm) {
+                HStack(spacing: CCXSpace.s8) {
                     Image(systemName: ToolSummary.symbol(for: name))
-                        .font(.system(size: Theme.Size.glyphMedium, weight: .semibold))
-                        .foregroundStyle(Theme.Palette.textSecondary)
-                        .frame(width: Theme.Size.toolIconColumn)
+                        .font(.system(size: Metrics.glyphMedium, weight: .semibold))
+                        .foregroundStyle(Color.ccxTextSecondary)
+                        .frame(width: Metrics.toolIconColumn)
                     Text(name)
-                        .font(Theme.Typography.monoStrong)
-                        .foregroundStyle(Theme.Palette.textPrimary)
-                    Text(ToolSummary.summary(toolName: name, input: use.input))
-                        .font(Theme.Typography.mono)
-                        .foregroundStyle(Theme.Palette.textSecondary)
+                        .font(CCXFont.monoCode.weight(.semibold))
+                        .foregroundStyle(Color.ccxTextPrimary)
+                    Text(ToolSummary.summary(toolName: name, input: use.inputValue))
+                        .font(CCXFont.monoCode)
+                        .foregroundStyle(Color.ccxTextSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Spacer(minLength: Theme.Spacing.xs)
+                    Spacer(minLength: CCXSpace.s4)
                     resultBadge
                     Image(systemName: "chevron.right")
-                        .font(.system(size: Theme.Size.glyphTiny, weight: .bold))
-                        .foregroundStyle(Theme.Palette.textTertiary)
+                        .font(.system(size: Metrics.glyphTiny, weight: .bold))
+                        .foregroundStyle(Color.ccxTextTertiary)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-                .padding(.horizontal, Theme.Spacing.md)
-                .padding(.vertical, Theme.Spacing.sm + 1)
+                .padding(.horizontal, CCXSpace.s12)
+                .padding(.vertical, CCXSpace.s8 + 1)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(name), \(ToolSummary.summary(toolName: name, input: use.input))")
+            .accessibilityLabel("\(name), \(ToolSummary.summary(toolName: name, input: use.inputValue))")
             .accessibilityHint(expanded ? "Collapse" : "Expand")
 
             if expanded {
-                Divider().overlay(Theme.Palette.border)
-                VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
-                    if let input = use.input {
+                Divider().overlay(Color.ccxBorderSubtle)
+                VStack(alignment: .leading, spacing: CCXSpace.s8) {
+                    if let input = use.inputValue {
                         Text(input.prettyPrinted)
-                            .font(Theme.Typography.monoSmall)
-                            .foregroundStyle(Theme.Palette.textSecondary)
-                            .lineLimit(Theme.Size.toolRowMaxLines)
+                            .font(CCXFont.monoId)
+                            .foregroundStyle(Color.ccxTextSecondary)
+                            .lineLimit(Metrics.toolRowMaxLines)
                             .textSelection(.enabled)
                     }
                     if let result {
-                        ToolResultBody(text: result.text, isError: result.isError == true)
+                        ToolResultBody(text: result.content ?? "", isError: result.isError == true)
                     }
                 }
-                .padding(Theme.Spacing.md)
+                .padding(CCXSpace.s12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .transition(.opacity)
             }
         }
-        .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.md))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md).stroke(Theme.Palette.border))
+        .background(Color.ccxSurfacePanel, in: .rect(cornerRadius: CCXRadius.lg))
+        .overlay(RoundedRectangle(cornerRadius: CCXRadius.lg).stroke(Color.ccxBorderSubtle))
     }
 
     @ViewBuilder private var resultBadge: some View {
         if let result {
             Image(systemName: result.isError == true ? "xmark" : "checkmark")
-                .font(.system(size: Theme.Size.glyphSmall, weight: .bold))
-                .foregroundStyle(result.isError == true ? Theme.Palette.danger : Theme.Palette.success)
+                .font(.system(size: Metrics.glyphSmall, weight: .bold))
+                .foregroundStyle(result.isError == true ? CCXStatus.failed.fg : CCXStatus.done.dot)
         } else {
             ProgressView().controlSize(.mini)
         }
@@ -216,12 +245,12 @@ private struct ToolResultBody: View {
 
     var body: some View {
         Text(text)
-            .font(Theme.Typography.monoSmall)
-            .foregroundStyle(isError ? Theme.Palette.danger : Theme.Palette.textSecondary)
-            .lineLimit(Theme.Size.toolRowMaxLines)
-            .padding(Theme.Spacing.sm)
+            .font(CCXFont.monoId)
+            .foregroundStyle(isError ? CCXStatus.failed.fg : Color.ccxTextSecondary)
+            .lineLimit(Metrics.toolRowMaxLines)
+            .padding(CCXSpace.s8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.Palette.surfaceSunken, in: .rect(cornerRadius: Theme.Radius.sm))
+            .background(Color.ccxSurfaceSunken, in: .rect(cornerRadius: CCXRadius.md))
             .textSelection(.enabled)
     }
 }
@@ -232,8 +261,8 @@ enum Markdown {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         var s = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
         for run in s.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            s[run.range].font = Theme.Typography.mono
-            s[run.range].foregroundColor = Theme.Palette.textSecondary
+            s[run.range].font = CCXFont.monoCode
+            s[run.range].foregroundColor = Color.ccxTextSecondary
         }
         return s
     }

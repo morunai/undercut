@@ -1,0 +1,88 @@
+/*
+ * App stylesheet. Every colour, size and duration comes from the generated design tokens
+ * (src/styles/tokens.css ← packages/design/tokens.json, `bun run gen`). Nothing here defines a raw value
+ * that has a token; Tailwind's default palette is removed by the generated @theme block.
+ */
+@import "tailwindcss";
+@import "../styles/tokens.css";
+
+@theme inline {
+  /* Status motion (patterns §1.1, §28): working breathes, needs-input pings, spinners spin. */
+  --animate-breathe: ccx-breathe var(--ccx-motion-duration-pulse) ease-in-out infinite;
+  --animate-halo: ccx-halo var(--ccx-motion-duration-pulse) ease-out infinite;
+  --animate-spin-status: spin var(--ccx-motion-duration-spin) linear infinite;
+
+  @keyframes ccx-breathe {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
+  @keyframes ccx-halo {
+    0% {
+      box-shadow: 0 0 0 0 var(--ccx-color-status-needs-input-border);
+    }
+    70%,
+    100% {
+      box-shadow: 0 0 0 4px transparent;
+    }
+  }
+}
+
+@layer base {
+  * {
+    border-color: var(--ccx-color-border-subtle);
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--ccx-color-surface-base);
+    color: var(--ccx-color-text-primary);
+    font-family: var(--ccx-font-family-sans);
+    font-size: var(--ccx-text-style-row-font-size);
+    line-height: var(--ccx-text-style-row-line-height);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+    user-select: none;
+  }
+  ::selection {
+    background: var(--ccx-color-terminal-selection);
+  }
+  /* Focus: 2px accent ring with a 2px offset (size.focus-ring.*), visible next to the terminal. */
+  :focus-visible {
+    outline: var(--ccx-size-focus-ring-width) solid var(--ccx-color-border-focus);
+    outline-offset: var(--ccx-size-focus-ring-offset);
+  }
+  /* The xterm textarea gets focus; the well itself shows the pane focus. */
+  .xterm :focus-visible {
+    outline: none;
+  }
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--ccx-color-border-strong);
+    border-radius: var(--ccx-radius-xs);
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+/* Reduced motion: indicators keep their shapes, drawn static (patterns §28). */
+@media (prefers-reduced-motion: reduce) {
+  .animate-breathe,
+  .animate-halo,
+  .animate-spin-status,
+  .animate-spin {
+    animation: none !important;
+  }
+}

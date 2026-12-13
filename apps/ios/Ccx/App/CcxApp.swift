@@ -24,7 +24,7 @@ struct CcxApp: App {
                 .environment(store)
                 .environment(router)
                 .preferredColorScheme(.dark)
-                .tint(Theme.Palette.accent)
+                .tint(Color.ccxAccentDefault)
                 .task { await store.run() }
         }
     }

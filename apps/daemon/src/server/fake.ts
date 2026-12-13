@@ -20,7 +20,15 @@ import type {
   UpdateThreadRequest,
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
-import type { EventBus, HookIngest, PermissionBroker, ThreadService } from "../interfaces";
+import type {
+  EventBus,
+  HookIngest,
+  PermissionBroker,
+  PermissionOutcome,
+  PermissionRequestInput,
+  SpawnOrigin,
+  ThreadService,
+} from "../interfaces";
 
 export const fakeProject: Project = {
   id: "prj_01test",
@@ -83,16 +91,16 @@ export class FakeThreadService implements ThreadService {
     return { project, created: true };
   }
 
-  async createThread(req: CreateThreadRequest): Promise<CreateThreadResponse> {
-    this.record("createThread", req);
+  async createThread(req: CreateThreadRequest, origin?: SpawnOrigin): Promise<CreateThreadResponse> {
+    this.record("createThread", req, ...(origin?.spawnedBy ? [origin] : []));
     const thread = fakeThread(`thr_${++this.n}`, { title: req.title ?? "untitled", kind: req.kind ?? "task" });
     this.threads.set(thread.id, thread);
     this.bus.publish("thread.created", { thread }, thread.id);
     return { project: fakeProject, thread };
   }
 
-  async forkThread(threadId: string, req: ForkThreadRequest): Promise<ForkThreadResponse> {
-    this.record("forkThread", threadId, req);
+  async forkThread(threadId: string, req: ForkThreadRequest, origin?: SpawnOrigin): Promise<ForkThreadResponse> {
+    this.record("forkThread", threadId, req, ...(origin?.spawnedBy ? [origin] : []));
     const parent = this.get(threadId);
     const thread = fakeThread(`thr_${++this.n}`, {
       kind: "fork",
@@ -186,20 +194,39 @@ export class FakeHookIngest implements HookIngest {
   }
 }
 
+/** Records decisions; the hook-side lifecycle methods are inert stubs (permissions track owns the real one). */
 export class FakePermissionBroker implements PermissionBroker {
   readonly decisions: Array<{ id: string; req: PermissionDecisionRequest }> = [];
-  async request(): Promise<"allow" | "deny" | "expired"> {
-    return "expired";
+  private record(id: string, threadId = "thr_1"): PermissionRequest {
+    return {
+      id,
+      threadId,
+      toolName: "Bash",
+      toolInput: {},
+      inputDigest: "0".repeat(64),
+      createdAt: 1_700_000_000_000,
+      expiresAt: 1_700_000_580_000,
+      status: "pending",
+    };
+  }
+  create(input: PermissionRequestInput): PermissionRequest {
+    return this.record("prm_fake", input.threadId);
+  }
+  async awaitOutcome(permissionId: string): Promise<PermissionOutcome> {
+    return { permission: { ...this.record(permissionId), status: "expired", decidedBy: "daemon" }, output: {} };
   }
   decide(permissionId: string, req: PermissionDecisionRequest): PermissionRequest {
     this.decisions.push({ id: permissionId, req });
-    return {
-      id: permissionId,
-      threadId: "thr_1",
-      toolName: "Bash",
-      toolInput: {},
-      createdAt: 1_700_000_000_000,
-      status: req.decision === "allow" ? "allowed" : "denied",
-    };
+    return { ...this.record(permissionId), status: req.decision === "allow" ? "allowed" : "denied" };
   }
+  cancel(): PermissionRequest | undefined {
+    return undefined;
+  }
+  cancelForSession(): PermissionRequest[] {
+    return [];
+  }
+  expireDue(): PermissionRequest[] {
+    return [];
+  }
+  notePreToolUse(): void {}
 }

@@ -1,12 +1,20 @@
 /**
- * End-to-end (SPEC §9 M2): a real daemon on an ephemeral 127.0.0.1 port with a temp CCX_HOME, the
- * private tmux socket and the fake claude, driven through the `ccx` CLI and raw HTTP hooks.
+ * End-to-end (SPEC §9 M2, plus the integrated M2 tracks): a real daemon on an ephemeral 127.0.0.1 port with a
+ * temp CCX_HOME, a temp Claude projects dir, the private tmux socket and the fake claude, driven through the
+ * `ccx` CLI and the raw hook routes the hook scripts use.
  */
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Project, Thread } from "@ccx/protocol";
+import type {
+  PermissionHookOutput,
+  PermissionRequest,
+  Project,
+  StateSnapshot,
+  Thread,
+  TranscriptPage,
+} from "@ccx/protocol";
 import { runCli } from "../src/cli/run";
 import { type Daemon, startDaemon } from "../src/daemon";
 import type { BusEvent } from "../src/events";
@@ -19,7 +27,16 @@ const socket = testTmuxSocket();
 const tmux = createTmux({ socket, sessionName: "ccx" });
 const root = realpathSync(tempDir("e2e-"));
 const ccxHome = join(root, "ccx-home");
-const daemonEnv = { ...process.env, CCX_HOME: ccxHome, CCX_PORT: "", CCX_CLAUDE_BIN: fakeClaudeBin() };
+const projectsDir = join(root, "claude-projects");
+mkdirSync(projectsDir);
+const daemonEnv = {
+  ...process.env,
+  CCX_HOME: ccxHome,
+  CCX_PORT: "",
+  CCX_CLAUDE_BIN: fakeClaudeBin(),
+  CCX_CLAUDE_PROJECTS_DIR: projectsDir,
+};
+const daemonOpts = { env: daemonEnv, port: 0, bind: { tailscale: false }, log: () => {}, paneMonitorMs: 100 } as const;
 let daemon: Daemon | undefined;
 
 afterAll(async () => {
@@ -57,13 +74,26 @@ async function ccxJson<T>(...argv: string[]): Promise<T> {
   return JSON.parse(r.out.at(-1) as string) as T;
 }
 
-async function hook(hookEvent: string, threadId: string, payload: Record<string, unknown> = {}): Promise<void> {
-  const res = await fetch(`${daemon?.url}/v1/hooks`, {
+/** What ccx-hook does: raw stdin to /v1/hooks/<event> with the thread header. */
+async function hook(event: string, threadId: string, payload: Record<string, unknown>): Promise<Response> {
+  return fetch(`${daemon?.url}/v1/hooks/${event}`, {
     method: "POST",
-    headers: { authorization: `Bearer ${daemon?.config.token}`, "content-type": "application/json" },
-    body: JSON.stringify({ hookEvent, threadId, payload }),
+    headers: {
+      authorization: `Bearer ${daemon?.config.token}`,
+      "content-type": "application/json",
+      "x-ccx-thread-id": threadId,
+    },
+    body: JSON.stringify(payload),
   });
-  expect(res.status).toBe(200);
+}
+
+async function api<T>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }> {
+  const res = await fetch(`${daemon?.url}${path}`, {
+    method,
+    headers: { authorization: `Bearer ${daemon?.config.token}`, "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return { status: res.status, body: (await res.json()) as T };
 }
 
 const screen = async (id: string) => (await tmux.capture(id, { scrollback: 50 })).replace(/\n/g, "");
@@ -77,7 +107,7 @@ async function until(cond: () => Promise<boolean> | boolean, ms = 5000): Promise
 }
 
 test("M2: create/list/fork/delete via the CLI, status in `ccx watch` < 1s, recovery after tmux kill-server", async () => {
-  daemon = await startDaemon({ env: daemonEnv, port: 0, bind: { tailscale: false }, log: () => {} });
+  daemon = await startDaemon(daemonOpts);
   expect(daemon.server.urls).toEqual([daemon.url]);
   const repoA = newRepo("alpha");
   const repoB = newRepo("beta");
@@ -87,17 +117,27 @@ test("M2: create/list/fork/delete via the CLI, status in `ccx watch` < 1s, recov
   const pb = await ccxJson<Project>("project", "add", repoB, "--name", "Beta");
   expect([pa.name, pb.name]).toEqual(["alpha", "Beta"]);
 
-  // 3 threads (one with an initial prompt)
+  // 3 threads (one with an initial prompt). claude gets ccx's hooks through --settings (marker env set).
   const t1 = (await ccxJson<{ thread: Thread }>("thread", "new", "alpha", "Auth flow", "--prompt", "add login")).thread;
   const t2 = (await ccxJson<{ thread: Thread }>("thread", "new", pa.id, "Cart fix")).thread;
   const t3 = (await ccxJson<{ thread: Thread }>("thread", "new", "Beta", "Docs")).thread;
-  await until(async () => (await screen(t1.id)).includes("fake-claude args: add login"));
+  await until(async () => (await screen(t1.id)).includes("add login"));
+  const launchSettings = join(ccxHome, "launch-settings.json");
+  expect(existsSync(launchSettings)).toBe(true);
+  expect(await screen(t1.id)).toContain(`--settings ${launchSettings}`);
+  expect(await screen(t1.id)).toContain("hooks: 1");
+  expect(t1.tmuxPaneId).toMatch(/^%\d+$/);
 
-  // 1 fork (needs the parent's session, registered by the SessionStart hook)
-  await hook("SessionStart", t1.id, { session_id: "sess-t1", source: "startup", cwd: t1.worktreePath });
+  // 1 fork (needs the parent's session, registered by the SessionStart hook); D4 preassigned session id.
+  expect(
+    (await hook("SessionStart", t1.id, { session_id: "sess-t1", source: "startup", cwd: t1.worktreePath })).status,
+  ).toBe(204);
   const fork = (await ccxJson<{ thread: Thread }>("thread", "fork", t1.id, "--name", "try redis")).thread;
   expect(fork).toMatchObject({ kind: "fork", parentThreadId: t1.id });
-  await until(async () => (await screen(fork.id)).includes("--resume sess-t1 --fork-session"));
+  expect(fork.pendingSessionId).toBeDefined();
+  await until(async () =>
+    (await screen(fork.id)).includes(`--resume sess-t1 --fork-session --session-id ${fork.pendingSessionId}`),
+  );
 
   const list = await ccx("thread", "list");
   expect(list.code).toBe(0);
@@ -112,8 +152,9 @@ test("M2: create/list/fork/delete via the CLI, status in `ccx watch` < 1s, recov
     { env: { CCX_HOME: ccxHome, CCX_DAEMON_URL: daemon.url }, signal: stopWatch.signal },
   );
   await until(() => watchOut.some((l) => (JSON.parse(l) as { type: string }).type === "snapshot"));
+  await hook("SessionStart", t2.id, { session_id: "sess-t2", source: "startup", cwd: t2.worktreePath });
   const sent = performance.now();
-  await hook("UserPromptSubmit", t2.id);
+  await hook("UserPromptSubmit", t2.id, { session_id: "sess-t2", prompt: "fix the cart" });
   await until(() =>
     watchOut.some((l) => {
       const e = JSON.parse(l) as BusEvent;
@@ -121,7 +162,7 @@ test("M2: create/list/fork/delete via the CLI, status in `ccx watch` < 1s, recov
     }),
   );
   expect(performance.now() - sent).toBeLessThan(1000);
-  await hook("Notification", t2.id);
+  await hook("Notification", t2.id, { session_id: "sess-t2", notification_type: "permission_prompt" });
   await until(() => watchOut.some((l) => l.includes('"status":"needs_input"')));
   stopWatch.abort();
   expect(await watching).toBe(0);
@@ -134,24 +175,121 @@ test("M2: create/list/fork/delete via the CLI, status in `ccx watch` < 1s, recov
   // Crash: tmux server dies, daemon restarts.
   spawnSync("tmux", ["-L", socket, "kill-server"], { stdio: "ignore" });
   await daemon.stop();
-  daemon = await startDaemon({ env: daemonEnv, port: 0, bind: { tailscale: false }, log: () => {} });
+  daemon = await startDaemon(daemonOpts);
   expect(daemon.recovery.windowsRecreated.sort()).toEqual([t1.id, t2.id, fork.id].sort());
 
   const threads = await ccxJson<Thread[]>("thread", "list");
   expect(threads.map((t) => t.id).sort()).toEqual([t1.id, t2.id, fork.id].sort());
   expect(threads.find((t) => t.id === fork.id)?.parentThreadId).toBe(t1.id);
   expect(threads.find((t) => t.id === t1.id)?.activeSessionId).toBe("sess-t1");
-  expect(threads.find((t) => t.id === t2.id)?.status).toBe("idle"); // was needs_input; claude died
+  expect(threads.find((t) => t.id === t2.id)?.status).toBe("dormant"); // was needs_input; claude died
 
   const windows = (await tmux.listWindows()).map((w) => w.name).sort();
   expect(windows).toEqual([t1.id, t2.id, fork.id].sort());
   for (const id of windows) {
-    await until(async () => (await screen(id)).includes("is dormant"));
-    expect(await screen(id)).not.toContain("fake-claude"); // claude was NOT launched
+    await until(async () => (await screen(id)).includes("waiting for tab to open"));
+    expect(await screen(id)).not.toContain("fake-claude"); // claude was NOT launched (D29 lazy placeholder)
   }
 
-  // Opening a thread resumes its latest session automatically.
+  // Opening a thread releases its placeholder once: claude resumes the latest session.
   expect((await ccx("thread", "open", t1.id)).code).toBe(0);
-  await until(async () => (await screen(t1.id)).includes("fake-claude args: --resume sess-t1"));
+  await until(async () => (await screen(t1.id)).includes("fake-claude args:"));
+  expect(await screen(t1.id)).toContain("--resume sess-t1");
   expect(await screen(t2.id)).not.toContain("fake-claude");
+  await until(async () => (await ccxJson<Thread[]>("thread", "list")).find((t) => t.id === t1.id)?.status === "idle");
+});
+
+test("permission long-poll: hook waits, any authenticated client decides once, the hook prints the decision", async () => {
+  if (!daemon) throw new Error("daemon not started");
+  const t1 = (await ccxJson<Thread[]>("thread", "list")).find((t) => t.title === "Auth flow") as Thread;
+  await hook("SessionStart", t1.id, { session_id: "sess-t1", source: "resume", cwd: t1.worktreePath });
+  const waiting = hook("PermissionRequest", t1.id, {
+    session_id: "sess-t1",
+    tool_name: "Bash",
+    tool_input: { command: "rm -rf build" },
+    permission_mode: "default",
+  });
+  let pending: PermissionRequest | undefined;
+  await until(async () => {
+    pending = (await api<StateSnapshot>("GET", "/v1/state")).body.permissions[0];
+    return pending !== undefined;
+  });
+  const card = pending as PermissionRequest;
+  expect(card).toMatchObject({ threadId: t1.id, toolName: "Bash", status: "pending" });
+  expect(card.id).toMatch(/^prm_/);
+
+  const wrong = await api("POST", `/v1/permissions/${card.id}`, {
+    decision: "allow",
+    threadId: t1.id,
+    inputDigest: "0".repeat(64),
+  });
+  expect(wrong.status).toBe(409); // bound to the digest the phone displayed
+  const ok = await api("POST", `/v1/permissions/${card.id}`, {
+    decision: "allow",
+    threadId: t1.id,
+    inputDigest: card.inputDigest,
+  });
+  expect(ok.status).toBe(200);
+  const res = await waiting;
+  expect(res.status).toBe(200);
+  expect((await res.json()) as PermissionHookOutput).toEqual({
+    hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } },
+  });
+  const again = await api("POST", `/v1/permissions/${card.id}`, {
+    decision: "deny",
+    threadId: t1.id,
+    inputDigest: card.inputDigest,
+  });
+  expect(again.status).toBe(409); // one-shot
+
+  // Q6: a session without CCX_THREAD_ID outside every project gets no card and an immediate `{}`.
+  const unmanaged = await fetch(`${daemon.url}/v1/hooks/PermissionRequest`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${daemon.config.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ session_id: "sess-outside", cwd: "/", tool_name: "Bash", tool_input: { command: "ls" } }),
+  });
+  expect(await unmanaged.json()).toEqual({});
+});
+
+test("transcript route pages the session's jsonl (D2 locate, D7 chain)", async () => {
+  const t1 = (await ccxJson<Thread[]>("thread", "list")).find((t) => t.title === "Auth flow") as Thread;
+  const dir = join(projectsDir, "-tmp-alpha");
+  mkdirSync(dir, { recursive: true });
+  const ts = new Date().toISOString();
+  writeFileSync(
+    join(dir, "sess-t1.jsonl"),
+    `${[
+      {
+        type: "user",
+        uuid: "u1",
+        parentUuid: null,
+        sessionId: "sess-t1",
+        timestamp: ts,
+        message: { role: "user", content: "add login" },
+      },
+      {
+        type: "assistant",
+        uuid: "a1",
+        parentUuid: "u1",
+        sessionId: "sess-t1",
+        timestamp: ts,
+        message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+      },
+    ]
+      .map((l) => JSON.stringify(l))
+      .join("\n")}\n`,
+  );
+  const page = await api<TranscriptPage>("GET", `/v1/threads/${t1.id}/transcript`);
+  expect(page.status).toBe(200);
+  expect(page.body.sessionId).toBe("sess-t1");
+  expect(page.body.messages.length).toBeGreaterThanOrEqual(2);
+});
+
+test("stopping the daemon never touches tmux: windows and claude survive, a restart adopts them", async () => {
+  const before = (await tmux.listWindows()).map((w) => `${w.name}:${w.panePid}`).sort();
+  await daemon?.stop();
+  expect((await tmux.listWindows()).map((w) => `${w.name}:${w.panePid}`).sort()).toEqual(before);
+  daemon = await startDaemon(daemonOpts);
+  expect(daemon.recovery.windowsRecreated).toEqual([]);
+  expect((await tmux.listWindows()).map((w) => `${w.name}:${w.panePid}`).sort()).toEqual(before);
 });

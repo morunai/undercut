@@ -1,18 +1,18 @@
+import type { Project, Thread, ThreadStatus } from "@ccx/protocol";
 import { describe, expect, it } from "vitest";
-import type { Project, Thread, ThreadStatus } from "@/protocol/types";
 import { buildProjectTree, flattenTree, forkBreadcrumb, forkOrigin } from "./tree";
 
 const project = (id: string, pinned = false): Project => ({
   id,
   name: id,
   repoPath: `~/code/${id}`,
-  createdAt: "2026-01-01T00:00:00.000Z",
+  createdAt: Date.UTC(2026, 0, 1),
   pinned,
 });
 
 let seq = 0;
 function thread(id: string, projectId: string, status: ThreadStatus, extra: Partial<Thread> = {}): Thread {
-  const createdAt = new Date(Date.UTC(2026, 0, 1, 0, seq++)).toISOString();
+  const createdAt = Date.UTC(2026, 0, 1, 0, seq++);
   return {
     id,
     projectId,
@@ -20,7 +20,8 @@ function thread(id: string, projectId: string, status: ThreadStatus, extra: Part
     kind: extra.parentThreadId ? "fork" : "issue",
     worktreePath: `/wt/${id}`,
     branch: id,
-    tmuxWindow: `ccx:${id}`,
+    tmuxWindow: id,
+    pinned: false,
     status,
     sessionIds: [`s_${id}`],
     activeSessionId: `s_${id}`,
@@ -44,6 +45,15 @@ describe("buildProjectTree", () => {
   it("floats needs_input threads to the top of their project", () => {
     const threads = [thread("a", "p", "idle"), thread("b", "p", "working"), thread("c", "p", "needs_input")];
     expect(rows([project("p")], threads, "p")).toEqual(["c", "a", "b"]);
+  });
+
+  it("puts pinned threads after needs_input ones and before the rest", () => {
+    const threads = [
+      thread("a", "p", "idle"),
+      thread("b", "p", "dormant", { pinned: true }),
+      thread("c", "p", "needs_input"),
+    ];
+    expect(rows([project("p")], threads, "p")).toEqual(["c", "b", "a"]);
   });
 
   it("only reorders within a project, never across projects", () => {
@@ -92,7 +102,11 @@ describe("buildProjectTree", () => {
   });
 
   it("counts needs_input threads and lists pinned projects first", () => {
-    const threads = [thread("a", "p1", "needs_input"), thread("b", "p2", "needs_input"), thread("c", "p2", "needs_input")];
+    const threads = [
+      thread("a", "p1", "needs_input"),
+      thread("b", "p2", "needs_input"),
+      thread("c", "p2", "needs_input"),
+    ];
     const groups = buildProjectTree([project("p1"), project("p2", true)], threads);
     expect(groups.map((g) => [g.project.id, g.needsInputCount])).toEqual([
       ["p2", 2],

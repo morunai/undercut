@@ -1,7 +1,7 @@
 import Foundation
 
 /// One visible row of a project's thread tree.
-struct ThreadTreeRow: Identifiable, Hashable, Sendable {
+struct ThreadTreeRow: Identifiable, Sendable {
     var thread: CcxThread
     /// 0 for top-level threads; +1 per fork level.
     var depth: Int
@@ -28,7 +28,7 @@ enum ThreadTree {
         var children: [String: [CcxThread]] = [:]
         var roots: [CcxThread] = []
         for t in threads {
-            if let parent = t.parentThreadId, parent != t.id, ids.contains(parent) {
+            if let parent = t.parentThreadID, parent != t.id, ids.contains(parent) {
                 children[parent, default: []].append(t)
             } else {
                 roots.append(t)
