@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  ccx daemon LaunchAgent. Rendered by scripts/install-launchd.ts (dry-run by default; --apply writes it).
+  Placeholders: {{LABEL}} {{BUN}} {{ENTRY}} {{WORKDIR}} {{HOME}} {{CCX_HOME}} {{LOG_DIR}} {{PATH}}
+  AbandonProcessGroup: when launchd stops or restarts the daemon, it must not kill the tmux server or the
+  claude processes it hosts (SPEC §0: claude processes live in tmux and survive daemon restarts).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{{LABEL}}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{BUN}}</string>
+    <string>{{ENTRY}}</string>
+    <string>daemon</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>{{WORKDIR}}</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>AbandonProcessGroup</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>StandardOutPath</key>
+  <string>{{LOG_DIR}}/daemon.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{LOG_DIR}}/daemon.err.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{{PATH}}</string>
+    <key>HOME</key>
+    <string>{{HOME}}</string>
+    <key>CCX_HOME</key>
+    <string>{{CCX_HOME}}</string>
+  </dict>
+</dict>
+</plist>

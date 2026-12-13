@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Thread",
+  "description": "Unit of work (SPEC §3). One tmux window per thread, named by thread id. Timestamps are Unix epoch milliseconds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "projectId",
+    "title",
+    "kind",
+    "worktreePath",
+    "branch",
+    "tmuxWindow",
+    "status",
+    "sessionIds",
+    "pinned",
+    "createdAt",
+    "updatedAt"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Daemon-assigned id, e.g. thr_01j...; also the tmux window name."
+    },
+    "projectId": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/ThreadKind"
+    },
+    "parentThreadId": {
+      "type": "string",
+      "description": "Set for forks."
+    },
+    "forkPointMessageUuid": {
+      "type": "string",
+      "description": "First diverging message uuid (forks only)."
+    },
+    "worktreePath": {
+      "type": "string",
+      "description": "Absolute path the claude process runs in. Forks without their own worktree share the parent's."
+    },
+    "branch": {
+      "type": "string"
+    },
+    "tmuxWindow": {
+      "type": "string",
+      "description": "tmux window name inside the ccx session (equals id)."
+    },
+    "status": {
+      "$ref": "#/$defs/ThreadStatus"
+    },
+    "statusNote": {
+      "type": "string",
+      "description": "Short note set via MCP set_status_note, shown under the tab title."
+    },
+    "sessionIds": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Claude session ids in start order. Derived by the store from Session rows."
+    },
+    "activeSessionId": {
+      "type": "string",
+      "description": "Latest session (tracked via SessionStart); absent until the first session starts."
+    },
+    "pinned": {
+      "type": "boolean",
+      "description": "Pinned threads are resumed eagerly on recovery (SPEC §4.6)."
+    },
+    "createdAt": {
+      "type": "integer"
+    },
+    "updatedAt": {
+      "type": "integer"
+    }
+  },
+  "$defs": {
+    "ThreadKind": {
+      "title": "ThreadKind",
+      "type": "string",
+      "enum": ["issue", "fork", "task"]
+    },
+    "ThreadStatus": {
+      "title": "ThreadStatus",
+      "type": "string",
+      "enum": ["working", "needs_input", "idle", "done", "failed"]
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@ccx/daemon",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "ccx": "./src/cli/main.ts"
+  },
+  "scripts": {
+    "start": "bun src/cli/main.ts daemon",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@ccx/protocol": "workspace:*",
+    "ajv": "8.20.0"
+  }
+}

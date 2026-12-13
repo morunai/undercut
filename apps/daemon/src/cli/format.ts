@@ -1,0 +1,138 @@
+/** Human-readable rendering for `ccx` output: project/thread trees and one-line events. */
+import type { Event, Project, StateSnapshot, Thread, ThreadStatus } from "@ccx/protocol";
+
+export const STATUS_GLYPH: Readonly<Record<ThreadStatus, string>> = {
+  working: "●",
+  needs_input: "◆",
+  idle: "○",
+  done: "✓",
+  failed: "✗",
+};
+
+/** needs_input first (it is waiting on the user), then working, idle, failed, done. */
+const STATUS_RANK: Readonly<Record<ThreadStatus, number>> = {
+  needs_input: 0,
+  working: 1,
+  idle: 2,
+  failed: 3,
+  done: 4,
+};
+
+function byAttention(a: Thread, b: Thread): number {
+  return STATUS_RANK[a.status] - STATUS_RANK[b.status] || a.createdAt - b.createdAt || a.id.localeCompare(b.id);
+}
+
+function byCreation(a: Thread, b: Thread): number {
+  return a.createdAt - b.createdAt || a.id.localeCompare(b.id);
+}
+
+function threadLine(t: Thread, depth: number): string {
+  const indent = depth === 0 ? "  " : `  ${"  ".repeat(depth - 1)}↳ `;
+  const note = t.statusNote ? `  — ${t.statusNote}` : "";
+  return `${indent}${STATUS_GLYPH[t.status]} ${t.id}  ${t.status.padEnd(11)} ${t.title}${note}`;
+}
+
+/**
+ * Fork tree of one project's threads. Roots (and threads whose parent is gone) are sorted by
+ * attention; forks nest under their parent with `↳`, oldest first. Cycles are cut defensively.
+ */
+export function renderThreadTree(threads: readonly Thread[]): string[] {
+  const ids = new Set(threads.map((t) => t.id));
+  const children = new Map<string, Thread[]>();
+  const roots: Thread[] = [];
+  for (const t of threads) {
+    if (t.parentThreadId && t.parentThreadId !== t.id && ids.has(t.parentThreadId)) {
+      const list = children.get(t.parentThreadId) ?? [];
+      list.push(t);
+      children.set(t.parentThreadId, list);
+    } else {
+      roots.push(t);
+    }
+  }
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  const walk = (t: Thread, depth: number) => {
+    if (seen.has(t.id)) return;
+    seen.add(t.id);
+    lines.push(threadLine(t, depth));
+    for (const c of (children.get(t.id) ?? []).sort(byCreation)) walk(c, depth + 1);
+  };
+  for (const r of roots.sort(byAttention)) walk(r, 0);
+  // Threads only reachable through a parent cycle: show them flat rather than dropping them.
+  for (const t of [...threads].sort(byCreation)) walk(t, 0);
+  return lines;
+}
+
+export function projectHeader(p: Project, threadCount: number): string {
+  const n = `${threadCount} thread${threadCount === 1 ? "" : "s"}`;
+  return `${p.name}  ${p.id}  ${p.repoPath}  (${n})`;
+}
+
+/** `ccx thread list`: every project (or the given ones) with its thread tree. */
+export function renderState(state: StateSnapshot, projects: readonly Project[] = state.projects): string[] {
+  const lines: string[] = [];
+  for (const p of projects) {
+    const threads = state.threads.filter((t) => t.projectId === p.id);
+    lines.push(projectHeader(p, threads.length));
+    lines.push(...(threads.length ? renderThreadTree(threads) : ["  (no threads)"]));
+  }
+  if (!projects.length) lines.push("no projects — add one with `ccx project add <path>`");
+  return lines;
+}
+
+function clock(ts: number): string {
+  const d = new Date(ts);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+}
+
+function eventDetail(e: Event): string {
+  switch (e.type) {
+    case "project.created":
+    case "project.updated":
+      return `${e.payload.project.name} ${e.payload.project.id} ${e.payload.project.repoPath}`;
+    case "thread.created":
+    case "thread.updated": {
+      const t = e.payload.thread;
+      const parent = t.parentThreadId ? ` fork of ${t.parentThreadId}` : "";
+      return `"${t.title}" ${t.kind}${parent} [${t.status}]`;
+    }
+    case "thread.deleted":
+      return "deleted";
+    case "thread.status": {
+      const p = e.payload;
+      return `${p.previousStatus ?? "?"} → ${p.status} ${STATUS_GLYPH[p.status] ?? ""}`.trimEnd();
+    }
+    case "session.started":
+      return `session ${e.payload.session.id} (${e.payload.session.source})`;
+    case "agent.started":
+    case "agent.ended":
+      return `${e.payload.agent.kind} "${e.payload.agent.label}" ${e.payload.agent.status}`;
+    case "statusline": {
+      const s = e.payload.statusline;
+      const parts = [s.model, s.costUsd === undefined ? undefined : `$${s.costUsd.toFixed(2)}`];
+      if (s.contextPct !== undefined) parts.push(`ctx ${Math.round(s.contextPct)}%`);
+      return parts.filter(Boolean).join(" ") || "update";
+    }
+    case "permission.requested":
+    case "permission.resolved":
+      return `${e.payload.permission.id} ${e.payload.permission.toolName} ${e.payload.permission.status}`;
+    case "snapshot": {
+      const s = e.payload.state;
+      return `seq ${s.seq}: ${s.projects.length} projects, ${s.threads.length} threads`;
+    }
+    default:
+      return JSON.stringify((e as { payload?: unknown }).payload ?? {});
+  }
+}
+
+function eventThreadId(e: Event): string | undefined {
+  if (e.threadId) return e.threadId;
+  if (e.type === "thread.created" || e.type === "thread.updated") return e.payload.thread.id;
+  if (e.type === "thread.deleted" || e.type === "thread.status") return e.payload.threadId;
+  return undefined;
+}
+
+/** `ccx watch` line: `HH:MM:SS  type  thread  detail`. Unknown event types still print. */
+export function formatEvent(e: Event): string {
+  return `${clock(e.ts)}  ${String(e.type).padEnd(20)} ${(eventThreadId(e) ?? "-").padEnd(30)} ${eventDetail(e)}`;
+}

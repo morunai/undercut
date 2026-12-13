@@ -1,0 +1,149 @@
+import type { Event, SnapshotEvent } from "@ccx/protocol";
+import type { ServerWebSocket, WebSocketHandler } from "bun";
+import type { BusEvent, Clock, EventBus, ThreadService, Unsubscribe } from "../interfaces";
+
+/**
+ * Subprotocol the server selects when a client offers it. Browser-style clients authenticate with
+ * `new WebSocket(url, ["ccx.v1", "ccx.bearer.<token>"])`: offering `ccx.v1` lets the server answer
+ * with it instead of echoing the bearer protocol (and thus the token) back in the response header.
+ */
+export const WS_APP_PROTOCOL = "ccx.v1";
+
+/** Close codes. 1008 policy (never sent today: auth happens before upgrade), 1011 server error. */
+export const WS_CLOSE = {
+  /** Client fell too far behind; reconnect with ?since=<last seq> (or take a fresh snapshot). */
+  lagging: 1013,
+  serverError: 1011,
+  shutdown: 1001,
+} as const;
+
+/** Per-connection data attached at upgrade time. */
+export interface WsData {
+  /** Replay events after this seq instead of sending a snapshot (if the bus still has them). */
+  since?: number;
+  unsubscribe?: Unsubscribe;
+}
+
+export interface EventStreamOptions {
+  bus: EventBus;
+  threads: Pick<ThreadService, "snapshot">;
+  clock: Clock;
+  /** Control-frame ping interval (ms). Default 15 000. 0 disables. */
+  heartbeatMs?: number;
+  /** Bytes buffered per socket before it is closed as lagging. Default 4 MiB. */
+  backpressureLimit?: number;
+  onError?: (err: unknown) => void;
+}
+
+/**
+ * WS /v1/events fan-out. On open: replay `since` (if still buffered) or send a `snapshot` event
+ * first, then every bus event in seq order. The snapshot and the subscription happen in the same
+ * synchronous tick, and the bus delivers synchronously, so no event can fall between them.
+ */
+export class EventStream {
+  private readonly sockets = new Set<ServerWebSocket<WsData>>();
+  private heartbeat: ReturnType<typeof setInterval> | undefined;
+  readonly handler: WebSocketHandler<WsData>;
+
+  constructor(private readonly opts: EventStreamOptions) {
+    const backpressureLimit = opts.backpressureLimit ?? 4 * 1024 * 1024;
+    this.handler = {
+      backpressureLimit,
+      closeOnBackpressureLimit: true,
+      // Bun closes sockets that stay silent this long; our pings keep healthy clients alive.
+      idleTimeout: 60,
+      sendPings: true,
+      open: (ws) => this.open(ws),
+      message: () => {
+        // The stream is server → client only; client messages are ignored.
+      },
+      close: (ws) => this.close(ws),
+    };
+    const every = opts.heartbeatMs ?? 15_000;
+    if (every > 0) {
+      this.heartbeat = setInterval(() => this.ping(), every);
+      this.heartbeat.unref?.();
+    }
+  }
+
+  get connections(): number {
+    return this.sockets.size;
+  }
+
+  /** Close every client (daemon shutdown) and stop the heartbeat. */
+  closeAll(code: number = WS_CLOSE.shutdown, reason = "daemon shutting down"): void {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = undefined;
+    for (const ws of [...this.sockets]) {
+      this.close(ws);
+      ws.close(code, reason);
+    }
+  }
+
+  private open(ws: ServerWebSocket<WsData>): void {
+    const { bus } = this.opts;
+    try {
+      const replay = ws.data.since === undefined ? undefined : bus.since(ws.data.since);
+      if (replay) {
+        for (const event of replay) if (!this.send(ws, event)) return;
+      } else {
+        const snapshot: SnapshotEvent = {
+          type: "snapshot",
+          seq: bus.lastSeq,
+          ts: this.opts.clock.now(),
+          payload: { state: this.opts.threads.snapshot() },
+        };
+        if (!this.send(ws, snapshot)) return;
+      }
+      this.sockets.add(ws);
+      ws.data.unsubscribe = bus.subscribe((event: BusEvent) => {
+        this.send(ws, event);
+      });
+    } catch (err) {
+      this.opts.onError?.(err);
+      ws.close(WS_CLOSE.serverError, "snapshot failed");
+    }
+  }
+
+  private close(ws: ServerWebSocket<WsData>): void {
+    ws.data.unsubscribe?.();
+    ws.data.unsubscribe = undefined;
+    this.sockets.delete(ws);
+  }
+
+  /** false when the socket dropped the message; it is then closed so the client re-syncs. */
+  private send(ws: ServerWebSocket<WsData>, event: Event): boolean {
+    const status = ws.send(JSON.stringify(event));
+    if (status === 0) {
+      this.close(ws);
+      ws.close(WS_CLOSE.lagging, "lagging; reconnect with since");
+      return false;
+    }
+    return true;
+  }
+
+  private ping(): void {
+    for (const ws of this.sockets) ws.ping();
+  }
+}
+
+/** Parse `?since=<seq>`: a non-negative safe integer, else undefined (→ snapshot). */
+export function parseSince(raw: string | null): number | undefined {
+  if (raw === null || !/^\d{1,15}$/.test(raw)) return undefined;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
+/**
+ * Response `Sec-WebSocket-Protocol`: `ccx.v1` if offered; otherwise, when the client offered only
+ * protocols (e.g. just the bearer one), echo the first offer so handshake-strict clients accept it.
+ */
+export function selectSubprotocol(offered: string | null): string | undefined {
+  if (!offered) return undefined;
+  const list = offered
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (list.includes(WS_APP_PROTOCOL)) return WS_APP_PROTOCOL;
+  return list[0];
+}

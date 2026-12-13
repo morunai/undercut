@@ -1,0 +1,166 @@
+/** HTTP client the CLI uses to talk to a running daemon (bearer token from $CCX_HOME/token). */
+import { readFileSync } from "node:fs";
+import {
+  type CreateProjectRequest,
+  type CreateProjectResponse,
+  type CreateThreadRequest,
+  type CreateThreadResponse,
+  DELETE_FORCE_PARAM,
+  type DeleteThreadResponse,
+  type ErrorResponse,
+  type ForkThreadRequest,
+  type ForkThreadResponse,
+  type HealthResponse,
+  type OkResponse,
+  type PromptRequest,
+  ROUTES,
+  routePath,
+  type StateSnapshot,
+  type UpdateThreadRequest,
+  type UpdateThreadResponse,
+  WS_SINCE_PARAM,
+} from "@ccx/protocol";
+import { type EnvSource, parsePort, resolvePaths } from "../config";
+import { CliError, EXIT } from "./errors";
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+/** Daemon base URL: CCX_DAEMON_URL if set (claude windows have it), else http://127.0.0.1:$CCX_PORT. */
+export function daemonUrl(env: EnvSource): string {
+  const raw = env.CCX_DAEMON_URL || `http://127.0.0.1:${parsePort(env.CCX_PORT)}`;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new CliError(`CCX_DAEMON_URL is not a valid URL: "${raw}"`, EXIT.usage);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new CliError(`CCX_DAEMON_URL must be http(s), got "${url.protocol}"`, EXIT.usage);
+  }
+  return url.origin;
+}
+
+/** Read (never create) the bearer token. Creating it is the daemon's job (0600, config/token.ts). */
+export function readToken(tokenPath: string): string {
+  let token: string;
+  try {
+    token = readFileSync(tokenPath, "utf8").trim();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new CliError(`no token at ${tokenPath}; start the daemon once (\`ccx daemon\`)`, EXIT.unavailable);
+    }
+    throw new CliError(`cannot read token at ${tokenPath}: ${(err as Error).message}`);
+  }
+  if (!token) throw new CliError(`token file ${tokenPath} is empty`);
+  return token;
+}
+
+export class DaemonClient {
+  constructor(
+    readonly baseUrl: string,
+    private readonly token: string,
+    private readonly tokenPath: string,
+    private readonly fetchImpl: FetchLike = fetch,
+  ) {}
+
+  static fromEnv(env: EnvSource, fetchImpl?: FetchLike): DaemonClient {
+    const { tokenPath } = resolvePaths(env);
+    return new DaemonClient(daemonUrl(env), readToken(tokenPath), tokenPath, fetchImpl);
+  }
+
+  /** ws:// URL for WS /v1/events (token goes in the Authorization header, never the URL). */
+  eventsUrl(since?: number): string {
+    const url = new URL(ROUTES.events.path, this.baseUrl);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    if (since !== undefined) url.searchParams.set(WS_SINCE_PARAM, String(since));
+    return url.toString();
+  }
+
+  authHeaders(): Record<string, string> {
+    return { authorization: `Bearer ${this.token}` };
+  }
+
+  health(): Promise<HealthResponse> {
+    return this.request("GET", routePath("health"));
+  }
+
+  state(): Promise<StateSnapshot> {
+    return this.request("GET", routePath("state"));
+  }
+
+  createProject(req: CreateProjectRequest): Promise<CreateProjectResponse> {
+    return this.request("POST", routePath("createProject"), req);
+  }
+
+  createThread(req: CreateThreadRequest): Promise<CreateThreadResponse> {
+    return this.request("POST", routePath("createThread"), req);
+  }
+
+  fork(id: string, req: ForkThreadRequest): Promise<ForkThreadResponse> {
+    return this.request("POST", routePath("fork", { id }), req);
+  }
+
+  updateThread(id: string, req: UpdateThreadRequest): Promise<UpdateThreadResponse> {
+    return this.request("PATCH", routePath("updateThread", { id }), req);
+  }
+
+  open(id: string): Promise<OkResponse> {
+    return this.request("POST", routePath("openThread", { id }));
+  }
+
+  prompt(id: string, req: PromptRequest): Promise<OkResponse> {
+    return this.request("POST", routePath("prompt", { id }), req);
+  }
+
+  deleteThread(id: string, force: boolean): Promise<DeleteThreadResponse> {
+    const query = force ? `?${DELETE_FORCE_PARAM}=true` : "";
+    return this.request("DELETE", `${routePath("deleteThread", { id })}${query}`);
+  }
+
+  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = { ...this.authHeaders(), accept: "application/json" };
+    if (body !== undefined) headers["content-type"] = "application/json";
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (err) {
+      throw new CliError(
+        `daemon not reachable at ${this.baseUrl} (${(err as Error).message}); is \`ccx daemon\` running?`,
+        EXIT.unavailable,
+      );
+    }
+    const text = await res.text();
+    if (!res.ok) throw this.apiError(res.status, text);
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new CliError(`${method} ${path}: daemon sent invalid JSON (HTTP ${res.status})`);
+    }
+  }
+
+  private apiError(status: number, text: string): CliError {
+    let code: string | undefined;
+    let message = `HTTP ${status}`;
+    try {
+      const err = (JSON.parse(text) as Partial<ErrorResponse>).error;
+      if (err && typeof err.code === "string") {
+        code = err.code;
+        message = typeof err.message === "string" && err.message ? err.message : err.code;
+      }
+    } catch {
+      // Non-JSON error body: keep the status line only.
+    }
+    if (status === 401) {
+      return new CliError(
+        `unauthorized: the daemon rejected the token in ${this.tokenPath} (was it regenerated?)`,
+        EXIT.error,
+        code ?? "unauthorized",
+      );
+    }
+    return new CliError(message, EXIT.error, code);
+  }
+}
