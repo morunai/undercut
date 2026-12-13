@@ -1,0 +1,10 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/tmp/ccx-poc/home/.claude/projects/-tmp-ccx-poc-repo/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/tmp/ccx-poc/repo",
+  "scratchpad_dir": "/tmp/ccx-poc/scratchpad",
+  "prompt_id": "00000000-0000-4000-8000-0000000000a1",
+  "hook_event_name": "Notification",
+  "message": "Claude needs your permission",
+  "notification_type": "permission_prompt"
+}

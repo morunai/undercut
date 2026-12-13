@@ -1,0 +1,1 @@
+{ "name": "ccx-pty-poc", "private": true, "dependencies": { "bun-pty": "0.6.3", "node-pty": "1.1.0" } }

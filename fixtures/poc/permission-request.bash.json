@@ -1,0 +1,18 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/tmp/ccx-poc/home/.claude/projects/-tmp-ccx-poc-repo/00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "/tmp/ccx-poc/repo",
+  "scratchpad_dir": "/tmp/ccx-poc/scratchpad",
+  "prompt_id": "00000000-0000-4000-8000-0000000000a1",
+  "permission_mode": "default",
+  "effort": { "level": "medium" },
+  "model": "claude-haiku-5-5",
+  "context_window": { "context_window_size": 1000000 },
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "Bash",
+  "tool_input": { "command": "touch x.txt", "description": "Create empty file x.txt" },
+  "permission_suggestions": [
+    { "type": "addDirectories", "directories": ["/tmp/ccx-poc/repo"], "destination": "session" },
+    { "type": "setMode", "mode": "acceptEdits", "destination": "session" }
+  ]
+}
