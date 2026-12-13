@@ -1,0 +1,14 @@
+#!/bin/sh
+# ccx-install install|uninstall|status [--settings <path>] [--apply] ...
+# Thin launcher for src/cli.ts (needs bun). Resolves symlinks so it works when
+# linked into ~/.bun/bin or similar.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+dir=$(cd "$(dirname "$self")/.." && pwd -P) || exit 1
+exec bun "$dir/src/cli.ts" "$@"

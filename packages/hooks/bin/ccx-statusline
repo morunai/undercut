@@ -1,0 +1,81 @@
+#!/bin/sh
+# ccx-statusline — Claude Code statusLine wrapper for ccx (SPEC §4.4).
+#
+# 1. Reads stdin (the statusline JSON) exactly once, byte for byte.
+# 2. Fire-and-forget POSTs it to ${CCX_DAEMON_URL:-http://127.0.0.1:47800}/v1/statusline
+#    in the background (same auth / timeouts / header rules as ccx-hook). The
+#    relay never delays or changes the visible output.
+# 3. exec's the user's ORIGINAL statusline command (stashed by `ccx-install` in
+#    $CCX_HOME/statusline.original.cmd) with the identical stdin bytes, so its
+#    stdout, stderr and exit status pass through untouched.
+#    No original command => prints nothing, exits 0.
+#
+# The token is passed to curl via a here-document (never argv) and never printed.
+# Process spawns are kept to a minimum (builtins where possible): this runs on
+# every statusline refresh.
+
+ccx_home=${CCX_HOME:-${HOME:-}/.ccx}
+
+# Original command (raw text, may span lines), read with builtins only.
+# Guard against the wrapper wrapping itself.
+orig=
+if [ -z "${CCX_STATUSLINE_WRAPPED-}" ] && [ -r "$ccx_home/statusline.original.cmd" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    orig="$orig$line
+"
+  done <"$ccx_home/statusline.original.cmd" 2>/dev/null
+fi
+CCX_STATUSLINE_WRAPPED=1
+export CCX_STATUSLINE_WRAPPED
+
+run_orig() {
+  [ -n "$orig" ] && exec /bin/sh -c "$orig"
+  cat >/dev/null 2>&1
+  exit 0
+}
+
+token=
+if [ -r "$ccx_home/token" ]; then
+  { IFS= read -r token || :; } <"$ccx_home/token" 2>/dev/null
+fi
+token=${token%[[:space:]]}
+case $token in
+  '' | *[!A-Za-z0-9._~+/=-]*)
+    # No usable token: nothing to relay; hand stdin straight to the original.
+    run_orig
+    ;;
+esac
+
+# Buffer stdin into an unlinked temp file opened twice (fd 3 for the relay,
+# fd 4 for the original command) so both see the identical bytes, including
+# trailing newlines / NULs, and nothing is left on disk.
+tmp=$(mktemp "${TMPDIR:-/tmp}/ccx-statusline.XXXXXX" 2>/dev/null) || tmp=
+[ -n "$tmp" ] || run_orig # cannot buffer: skip the relay, never break the statusline
+cat >"$tmp" 2>/dev/null
+exec 3<"$tmp" 4<"$tmp"
+rm -f "$tmp" >/dev/null 2>&1 &
+
+headers="Authorization: Bearer $token"
+thread_id=${CCX_THREAD_ID-}
+case $thread_id in
+  '' | *[!A-Za-z0-9._:-]*) ;;
+  *) headers="$headers
+X-Ccx-Thread-Id: $thread_id" ;;
+esac
+base=${CCX_DAEMON_URL:-http://127.0.0.1:47800}
+base=${base%/}
+# Background job: stdin from fd 3, all output discarded, fd 4 closed so it
+# holds nothing the caller waits on.
+curl -q -s --noproxy '*' \
+  --connect-timeout 0.3 --max-time 0.5 \
+  -o /dev/null \
+  -H 'Content-Type: application/json' \
+  -H @/dev/fd/5 \
+  --data-binary @- \
+  "$base/v1/statusline" <&3 >/dev/null 2>&1 4<&- 5<<HDR &
+$headers
+HDR
+exec 3<&-
+
+exec <&4 4<&-
+run_orig
