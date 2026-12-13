@@ -26,10 +26,14 @@ export const terminalTheme: ITheme = {
   brightWhite: "#f2f2f5",
 };
 
-/** `text-style.terminal`. xterm's lineHeight is a multiplier of the font size. */
+/**
+ * `text-style.terminal` for xterm.js. lineHeight is pinned to 1: a TUI needs cells exactly one glyph tall or
+ * block/box characters (the Claude logo, borders, meters) break into stripes. The token's line height is for
+ * prose (transcript panels), not for the terminal grid.
+ */
 export const terminalFont = {
   fontFamily: "\"SF Mono\", ui-monospace, Menlo, \"JetBrains Mono\", monospace",
   fontSize: 13,
-  lineHeight: 1.3846,
+  lineHeight: 1,
   fontWeight: 400,
 } as const;
