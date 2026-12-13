@@ -13,10 +13,15 @@ import { AGENT_STATUS_LABEL, AgentStatusIcon } from "./status";
 export function TranscriptPanel({
   agent,
   messages,
+  error,
+  onRetry,
   onClose,
 }: {
   agent: Agent;
   messages: NormalizedMessage[] | undefined;
+  /** Set when the transcript could not be loaded. */
+  error?: string | undefined;
+  onRetry: () => void;
   onClose: () => void;
 }) {
   const now = useNow();
@@ -57,7 +62,16 @@ export function TranscriptPanel({
         }}
         className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3 select-text"
       >
-        {messages === undefined && <p className="text-xs text-subtle-foreground">Loading transcript…</p>}
+        {messages === undefined && !error && <p className="text-xs text-subtle-foreground">Loading transcript…</p>}
+        {messages === undefined && error && (
+          <div role="alert" className="space-y-2 text-xs">
+            <p className="text-muted-foreground">Couldn't load this transcript.</p>
+            <p className="font-mono text-2xs break-all text-subtle-foreground">{error}</p>
+            <Button size="sm" variant="secondary" onClick={onRetry}>
+              Retry
+            </Button>
+          </div>
+        )}
         {messages?.length === 0 && <p className="text-xs text-subtle-foreground">No messages yet.</p>}
         {messages?.map((m) =>
           m.type === "tool_result" ? null : <Message key={m.uuid} message={m} result={m.type === "tool_use" ? results.get(m.toolUseId) : undefined} />,

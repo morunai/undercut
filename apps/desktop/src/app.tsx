@@ -1,5 +1,5 @@
-import { FolderPlus, Loader2, TerminalSquare } from "lucide-react";
-import { useEffect } from "react";
+import { FolderPlus, Loader2, TerminalSquare, Unplug, X } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { BackgroundPanel } from "@/components/background-panel";
 import { CommandPalette } from "@/components/command-palette";
 import { ConnectionBanner } from "@/components/connection-banner";
@@ -44,7 +44,22 @@ export function App() {
           <TabBar inTauri={inTauri} />
           <ConnectionBanner connection={connection} onRetry={() => store.reconnect()} />
           <div className={cn("flex min-h-0 flex-1 transition-opacity", offline && loaded && "opacity-60")}>
-            {!loaded ? (
+            {!loaded && connection.status === "down" ? (
+              // Never reached the daemon this session: nothing to show yet, say why instead of spinning.
+              <Centered>
+                <Unplug className="size-6 text-status-failed" />
+                <div className="space-y-1">
+                  <h2 className="text-base font-medium">Can't reach the daemon</h2>
+                  <p className="max-w-sm text-sm text-muted-foreground">
+                    It runs as a launchd agent and normally restarts on its own; threads appear as soon as it
+                    answers. Claude sessions already running in tmux are unaffected.
+                  </p>
+                </div>
+                <Button variant="secondary" size="md" onClick={() => store.reconnect()}>
+                  Retry now
+                </Button>
+              </Centered>
+            ) : !loaded ? (
               <Centered>
                 <Loader2 className="size-4 animate-spin text-subtle-foreground" />
                 <span className="text-sm text-muted-foreground">Loading threads…</span>
@@ -67,7 +82,36 @@ export function App() {
         {ui.backgroundOpen && <BackgroundPanel />}
       </div>
       <CommandPalette />
+      {state.commandError && (
+        <CommandErrorToast
+          key={state.commandError.at}
+          message={state.commandError.message}
+          onDismiss={() => store.dismissCommandError()}
+        />
+      )}
     </TooltipProvider>
+  );
+}
+
+/** A failed command (new thread, fork, permission decision). Dismisses itself after a while. */
+function CommandErrorToast({ message, onDismiss }: { message: string; onDismiss: () => void }) {
+  // Ref, so frequent store re-renders (new onDismiss identity) do not restart the timer.
+  const dismiss = useRef(onDismiss);
+  dismiss.current = onDismiss;
+  useEffect(() => {
+    const t = setTimeout(() => dismiss.current(), 8_000);
+    return () => clearTimeout(t);
+  }, []);
+  return (
+    <div
+      role="alert"
+      className="fixed bottom-4 left-1/2 z-50 flex max-w-lg -translate-x-1/2 items-center gap-2 rounded-md border border-status-failed/30 bg-surface-overlay py-1.5 pr-1.5 pl-3 text-xs shadow-lg"
+    >
+      <span className="min-w-0 truncate text-foreground">{message}</span>
+      <Button size="icon-sm" aria-label="Dismiss" onClick={onDismiss}>
+        <X />
+      </Button>
+    </div>
   );
 }
 

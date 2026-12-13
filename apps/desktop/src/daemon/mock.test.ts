@@ -154,4 +154,14 @@ describe("MockDaemonClient", () => {
     const empty = await settle(new MockDaemonClient({ now, seed: "empty" }).getState());
     expect(empty.projects).toHaveLength(0);
   });
+  it("rejects commands while the daemon is unreachable but still serves the last snapshot", async () => {
+    const client = new MockDaemonClient({ now, startDown: true });
+    // Attach the rejection handlers before advancing the simulated latency.
+    const fork = expect(client.fork(SEED_IDS.featAuth)).rejects.toThrow(/ECONNREFUSED/);
+    const perm = expect(client.resolvePermission("perm_1", "allow")).rejects.toThrow(/ECONNREFUSED/);
+    await vi.advanceTimersByTimeAsync(100);
+    await fork;
+    await perm;
+    expect((await settle(client.getState())).threads).toHaveLength(5);
+  });
 });

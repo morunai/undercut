@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Project, Thread, ThreadStatus } from "@/protocol/types";
-import { buildProjectTree, flattenTree, forkBreadcrumb } from "./tree";
+import { buildProjectTree, flattenTree, forkBreadcrumb, forkOrigin } from "./tree";
 
 const project = (id: string, pinned = false): Project => ({
   id,
@@ -106,6 +106,8 @@ describe("forkBreadcrumb", () => {
     const parent = thread("feat", "p", "idle", { title: "feat-auth" });
     const fork = thread("f", "p", "idle", { parentThreadId: "feat", forkPointMessageIndex: 14 });
     expect(forkBreadcrumb(fork, [parent, fork])).toBe("branched from feat-auth · msg #14");
+    // Split for rendering, so a narrow tab truncates the parent title but keeps "msg #N".
+    expect(forkOrigin(fork, [parent, fork])).toEqual({ from: "branched from feat-auth", at: "msg #14" });
   });
 
   it("handles a deleted parent and a missing index", () => {

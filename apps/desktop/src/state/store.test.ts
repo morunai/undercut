@@ -61,4 +61,37 @@ describe("AppStore", () => {
     store.reconnect();
     expect(store.getState().connection.status).toBe("open");
   });
+  it("reports failed commands instead of rejecting, and clears the error on dismiss", async () => {
+    const { client, store } = await started();
+    client.simulateOutage();
+    const p = store.forkActive();
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(p).resolves.toBeUndefined();
+    expect(store.getState().commandError?.message).toMatch(/Couldn't fork the thread: ECONNREFUSED/);
+    store.dismissCommandError();
+    expect(store.getState().commandError).toBeNull();
+    client.stop();
+  });
+
+  it("surfaces a transcript load failure and retries it after reconnecting", async () => {
+    const { client, store } = await started();
+    client.simulateOutage();
+    store.selectAgent(SEED_IDS.featAuth, "toolu_e2e");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(store.getState().transcriptErrors.toolu_e2e).toMatch(/ECONNREFUSED/);
+    expect(store.getState().transcripts.toolu_e2e).toBeUndefined();
+    client.reconnect();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(store.getState().transcriptErrors.toolu_e2e).toBeUndefined();
+    expect(store.getState().transcripts.toolu_e2e?.length).toBeGreaterThan(0);
+    client.stop();
+  });
+
+  it("stays unloaded and marks the daemon down when the first snapshot fails", async () => {
+    const client = new MockDaemonClient();
+    vi.spyOn(client, "getState").mockRejectedValue(new Error("ECONNREFUSED 127.0.0.1:7777"));
+    const store = new AppStore(client);
+    await store.start();
+    expect(store.getState()).toMatchObject({ loaded: false, connection: { status: "down" } });
+  });
 });

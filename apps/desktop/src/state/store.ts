@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { ConnectionState, DaemonClient } from "@/daemon/client";
 import { applyEvent, emptyState } from "@/daemon/reduce";
 import { buildProjectTree, flattenTree } from "@/lib/tree";
-import type { DaemonEvent, DaemonState, NormalizedMessage } from "@/protocol/types";
+import type { DaemonEvent, DaemonState, NormalizedMessage, PermissionDecision } from "@/protocol/types";
 
 export type PaneIndex = 0 | 1;
 export type BackgroundScope = "thread" | "all";
@@ -32,6 +32,10 @@ export interface AppState {
   connection: ConnectionState;
   /** Loaded subagent transcripts, keyed by agent id. */
   transcripts: Record<string, NormalizedMessage[]>;
+  /** Transcript fetches that failed, keyed by agent id (the panel offers a retry). */
+  transcriptErrors: Record<string, string>;
+  /** Last failed command (new thread, fork, permission decision), shown until dismissed. */
+  commandError: { message: string; at: number } | null;
   ui: UiState;
 }
 
@@ -58,6 +62,8 @@ export class AppStore {
       loaded: false,
       connection: client.connection(),
       transcripts: {},
+      transcriptErrors: {},
+      commandError: null,
       ui: initialUi(),
     };
   }
@@ -106,10 +112,12 @@ export class AppStore {
       this.set((s) => ({ ...s, daemon, loaded: true }));
       if (first) this.openDefaultTabs();
       else this.dropMissingTabs();
+      // Transcripts that failed while offline: try again now that the daemon answers.
+      for (const agentId of Object.keys(this.state.transcriptErrors)) void this.loadTranscript(agentId);
     } catch (err) {
       this.set((s) => ({
         ...s,
-        connection: { ...s.connection, status: "down", error: err instanceof Error ? err.message : String(err) },
+        connection: { ...s.connection, status: "down", error: errorMessage(err) },
       }));
     }
   }
@@ -217,7 +225,8 @@ export class AppStore {
     if (agentId) void this.loadTranscript(agentId);
   }
 
-  private async loadTranscript(agentId: string): Promise<void> {
+  async loadTranscript(agentId: string): Promise<void> {
+    this.set((s) => ({ ...s, transcriptErrors: omit(s.transcriptErrors, agentId) }));
     try {
       const messages = await this.client.getAgentTranscript(agentId);
       this.set((s) => {
@@ -226,8 +235,10 @@ export class AppStore {
         const seen = new Set(messages.map((m) => m.uuid));
         return { ...s, transcripts: { ...s.transcripts, [agentId]: [...messages, ...streamed.filter((m) => !seen.has(m.uuid))] } };
       });
-    } catch {
-      // Transcript panel shows its own empty/error state.
+    } catch (err) {
+      // Only surface the error if nothing is loaded yet; a stale-but-present transcript is still useful.
+      if (this.state.transcripts[agentId]) return;
+      this.set((s) => ({ ...s, transcriptErrors: { ...s.transcriptErrors, [agentId]: errorMessage(err) } }));
     }
   }
 
@@ -255,24 +266,57 @@ export class AppStore {
 
   // ── Commands (go to the daemon) ─────────────────────────────────────────────
 
+  // Every command reports failure through `commandError` and never rejects, so UI handlers can
+  // fire-and-forget them without unhandled rejections.
+
   async createThread(projectId?: string): Promise<void> {
     const active = this.state.daemon.threads.find((t) => t.id === this.activeThreadId());
     const pid = projectId ?? active?.projectId ?? this.state.daemon.projects[0]?.id;
     if (!pid) return;
-    const thread = await this.client.createThread({ projectId: pid });
-    this.openThread(thread.id);
+    await this.command("Couldn't create a thread", async () => {
+      const thread = await this.client.createThread({ projectId: pid });
+      this.openThread(thread.id);
+    });
   }
 
   async forkActive(): Promise<void> {
     const id = this.activeThreadId();
     if (!id) return;
-    const thread = await this.client.fork(id);
-    this.openThread(thread.id);
+    await this.command("Couldn't fork the thread", async () => {
+      const thread = await this.client.fork(id);
+      this.openThread(thread.id);
+    });
+  }
+
+  async resolvePermission(permissionId: string, decision: PermissionDecision): Promise<void> {
+    await this.command(`Couldn't send "${decision}"`, () => this.client.resolvePermission(permissionId, decision));
+  }
+
+  dismissCommandError(): void {
+    this.set((s) => ({ ...s, commandError: null }));
+  }
+
+  private async command(what: string, run: () => Promise<void>): Promise<void> {
+    try {
+      await run();
+    } catch (err) {
+      this.set((s) => ({ ...s, commandError: { message: `${what}: ${errorMessage(err)}`, at: Date.now() } }));
+    }
   }
 
   reconnect(): void {
     this.client.reconnect();
   }
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function omit<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const { [key]: _, ...rest } = record;
+  return rest;
 }
 
 export function useAppState(store: AppStore): AppState {

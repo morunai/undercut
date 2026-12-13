@@ -53,7 +53,7 @@ export function ThreadPane({ threadId, pane }: { threadId: string; pane: PaneInd
       )}
       <StatusHeader thread={thread} statusline={statuslines.find((s) => s.threadId === threadId)} />
       <AgentStrip agents={threadAgents} selectedId={selected ? selected.id : null} onSelect={(id) => store.selectAgent(threadId, id)} />
-      {permission && <PermissionBar permission={permission} onDecide={(d) => void store.client.resolvePermission(permission.id, d)} />}
+      {permission && <PermissionBar permission={permission} onDecide={(d) => void store.resolvePermission(permission.id, d)} />}
       <div className="flex min-h-0 flex-1">
         <TerminalView threadId={threadId} focused={focused} />
         {selected && (
@@ -61,6 +61,8 @@ export function ThreadPane({ threadId, pane }: { threadId: string; pane: PaneInd
             key={selected.id}
             agent={selected}
             messages={state.transcripts[selected.id]}
+            error={state.transcriptErrors[selected.id]}
+            onRetry={() => void store.loadTranscript(selected.id)}
             onClose={() => store.selectAgent(threadId, null)}
           />
         )}

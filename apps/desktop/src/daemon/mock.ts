@@ -85,6 +85,7 @@ export class MockDaemonClient implements DaemonClient {
 
   async createThread(req: CreateThreadRequest): Promise<Thread> {
     await delay(LATENCY_MS);
+    this.assertOnline();
     this.assertProject(req.projectId);
     const t = this.newThread({
       projectId: req.projectId,
@@ -99,6 +100,7 @@ export class MockDaemonClient implements DaemonClient {
 
   async fork(threadId: string, req: ForkThreadRequest = {}): Promise<Thread> {
     await delay(LATENCY_MS);
+    this.assertOnline();
     const parent = this.thread(threadId);
     const index = 8 + (this.idSeq % 17);
     const t = this.newThread({
@@ -118,12 +120,14 @@ export class MockDaemonClient implements DaemonClient {
 
   async prompt(threadId: string, text: string): Promise<void> {
     await delay(LATENCY_MS);
+    this.assertOnline();
     if (!text.trim()) return;
     this.setStatus(threadId, "working");
   }
 
   async deleteThread(threadId: string): Promise<void> {
     await delay(LATENCY_MS);
+    this.assertOnline();
     // Forks of a deleted thread are re-parented to its parent, never silently deleted.
     const deleted = this.thread(threadId);
     for (const child of this.state.threads.filter((t) => t.parentThreadId === threadId)) {
@@ -137,6 +141,7 @@ export class MockDaemonClient implements DaemonClient {
 
   async resolvePermission(permissionId: string, decision: PermissionDecision): Promise<void> {
     await delay(LATENCY_MS);
+    this.assertOnline();
     const p = this.state.permissions.find((x) => x.id === permissionId);
     if (!p) throw new Error(`unknown permission ${permissionId}`);
     this.emit({ type: "permission.resolved", threadId: p.threadId, payload: { permissionId }, ts: this.iso() });
@@ -145,6 +150,7 @@ export class MockDaemonClient implements DaemonClient {
 
   async getAgentTranscript(agentId: string): Promise<NormalizedMessage[]> {
     await delay(LATENCY_MS);
+    this.assertOnline();
     const t = this.transcripts.get(agentId);
     return t ? t.script.slice(0, t.emitted) : [];
   }
@@ -325,6 +331,14 @@ export class MockDaemonClient implements DaemonClient {
     const t = this.state.threads.find((x) => x.id === id);
     if (!t) throw new Error(`unknown thread ${id}`);
     return t;
+  }
+
+  /**
+   * Commands fail while the daemon is unreachable, exactly like the real client's fetches would.
+   * `getState` stays available so the `down` scenario can show the last known state.
+   */
+  private assertOnline(): void {
+    if (this.conn.status !== "open") throw new Error(this.conn.error ?? "daemon unreachable");
   }
 
   private assertProject(id: string): void {

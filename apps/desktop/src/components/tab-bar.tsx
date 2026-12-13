@@ -1,7 +1,7 @@
 import { Columns2, PanelRight, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/tooltip";
-import { forkBreadcrumb } from "@/lib/tree";
+import { forkBreadcrumb, forkOrigin } from "@/lib/tree";
 import { cn, isMac } from "@/lib/utils";
 import { useApp } from "@/state/context";
 import { StatusDot } from "./status";
@@ -14,7 +14,7 @@ const mod = isMac ? "⌘" : "Ctrl+";
  */
 export function TabBar({ inTauri }: { inTauri: boolean }) {
   const [state, store] = useApp();
-  const { threads } = state.daemon;
+  const { threads, projects } = state.daemon;
   const { openTabs, panes, split, focusedPane, backgroundOpen } = state.ui;
   const active = panes[focusedPane];
 
@@ -28,6 +28,7 @@ export function TabBar({ inTauri }: { inTauri: boolean }) {
           const thread = threads.find((t) => t.id === id);
           if (!thread) return null;
           const crumb = forkBreadcrumb(thread, threads);
+          const origin = forkOrigin(thread, threads);
           const isActive = id === active;
           const inOtherPane = split && !isActive && panes.includes(id);
           return (
@@ -57,8 +58,14 @@ export function TabBar({ inTauri }: { inTauri: boolean }) {
                   {thread.kind === "fork" && <span className="mr-1 text-subtle-foreground">↳</span>}
                   {thread.title}
                 </span>
-                {(crumb ?? thread.statusNote) && (
-                  <span className="mt-0.5 truncate text-2xs text-subtle-foreground">{crumb ?? thread.statusNote}</span>
+                {origin ? (
+                  // The parent title truncates; "msg #N" always stays visible.
+                  <span className="mt-0.5 flex min-w-0 text-2xs text-subtle-foreground">
+                    <span className="truncate">{origin.from}</span>
+                    {origin.at && <span className="shrink-0 whitespace-pre"> · {origin.at}</span>}
+                  </span>
+                ) : (
+                  thread.statusNote && <span className="mt-0.5 truncate text-2xs text-subtle-foreground">{thread.statusNote}</span>
                 )}
               </span>
               <button
@@ -76,7 +83,13 @@ export function TabBar({ inTauri }: { inTauri: boolean }) {
           );
         })}
         <Hint label="New thread">
-          <Button size="icon" aria-label="New thread" className="m-1 self-center" onClick={() => void store.createThread()}>
+          <Button
+            size="icon"
+            aria-label="New thread"
+            className="m-1 self-center"
+            disabled={projects.length === 0}
+            onClick={() => void store.createThread()}
+          >
             <Plus />
           </Button>
         </Hint>

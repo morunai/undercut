@@ -89,12 +89,23 @@ export function flattenTree(roots: ThreadNode[], depth = 0, out: FlatThreadRow[]
   return out;
 }
 
-/** Breadcrumb for fork tabs: "branched from <parent> · msg #N". */
-export function forkBreadcrumb(thread: Thread, threads: Thread[]): string | undefined {
+export interface ForkOrigin {
+  /** "branched from <parent>" */
+  from: string;
+  /** "msg #N", when the fork point is known. */
+  at?: string;
+}
+
+/** Parts of the fork breadcrumb, so a narrow tab can truncate the parent title but keep "msg #N". */
+export function forkOrigin(thread: Thread, threads: Thread[]): ForkOrigin | undefined {
   if (thread.kind !== "fork" && !thread.parentThreadId) return undefined;
   const parent = threads.find((t) => t.id === thread.parentThreadId);
-  const from = parent ? parent.title : "deleted thread";
-  return thread.forkPointMessageIndex !== undefined
-    ? `branched from ${from} · msg #${thread.forkPointMessageIndex}`
-    : `branched from ${from}`;
+  const from = `branched from ${parent ? parent.title : "deleted thread"}`;
+  return thread.forkPointMessageIndex !== undefined ? { from, at: `msg #${thread.forkPointMessageIndex}` } : { from };
+}
+
+/** Breadcrumb for fork tabs: "branched from <parent> · msg #N". */
+export function forkBreadcrumb(thread: Thread, threads: Thread[]): string | undefined {
+  const o = forkOrigin(thread, threads);
+  return o && (o.at ? `${o.from} · ${o.at}` : o.from);
 }

@@ -72,3 +72,17 @@ test("empty state", async ({ page }) => {
   await expect(page.getByText("No projects yet")).toBeVisible();
   await page.screenshot({ path: shot("empty-state") });
 });
+
+test("live simulation runs without page errors and keeps fork breadcrumbs readable", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  await ready(page, "live");
+  // Narrow fork tabs truncate the parent title, never the "msg #N" part.
+  await expect(page.getByRole("tablist", { name: "Thread tabs" }).getByText(/^ · msg #14$/)).toBeVisible();
+  // Three simulation ticks: statusline updates, a status change and a subagent spawn.
+  await page.waitForTimeout(8_000);
+  expect(errors).toEqual([]);
+});

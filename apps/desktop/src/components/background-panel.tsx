@@ -94,7 +94,9 @@ function SectionLabel({ children, className }: { children: React.ReactNode; clas
 }
 
 function AgentRow({ agent: a, thread, now, onOpen }: { agent: Agent; thread: Thread | undefined; now: number; onOpen: () => void }) {
-  const elapsed = formatElapsed(a.startedAt, a.endedAt ? Date.parse(a.endedAt) : now);
+  // Only running tasks keep counting; a finished/interrupted task without endedAt shows no duration.
+  const end = a.endedAt ? Date.parse(a.endedAt) : a.status === "running" ? now : undefined;
+  const elapsed = end === undefined ? "" : formatElapsed(a.startedAt, end);
   return (
     <li className="group flex h-8 items-center gap-1 rounded-md pr-1 hover:bg-accent/60">
       <button type="button" onClick={onOpen} className="flex h-full min-w-0 flex-1 items-center gap-2 pl-2 text-left">
