@@ -1,0 +1,62 @@
+# XcodeGen spec for the ccx iOS app (SPEC §6).
+# Regenerate the project with:  xcodegen generate   (run inside apps/ios)
+# The generated Ccx.xcodeproj is committed so the app opens without XcodeGen,
+# but project.yml is the source of truth — edit this file, then regenerate.
+name: Ccx
+options:
+  bundleIdPrefix: dev.ccx
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_APPROACHABLE_CONCURRENCY: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+    CODE_SIGN_STYLE: Automatic
+targets:
+  Ccx:
+    type: application
+    platform: iOS
+    sources:
+      - path: Ccx
+    settings:
+      base:
+        PRODUCT_NAME: Ccx
+        PRODUCT_BUNDLE_IDENTIFIER: dev.ccx.ios
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: ccx
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "ccx connects to your ccx daemon over Tailscale."
+  CcxTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: CcxTests
+    dependencies:
+      - target: Ccx
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.ccx.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Ccx:
+    build:
+      targets:
+        Ccx: all
+        CcxTests: [test]
+    test:
+      targets:
+        - CcxTests
+      gatherCoverageData: false
+    run:
+      config: Debug

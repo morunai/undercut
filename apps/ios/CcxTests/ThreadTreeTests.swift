@@ -1,0 +1,129 @@
+import Foundation
+import Testing
+@testable import Ccx
+
+@Suite("ThreadTree ordering")
+struct ThreadTreeTests {
+    private let base = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func thread(_ id: String, _ status: ThreadStatus = .idle, parent: String? = nil, updated: TimeInterval = 0,
+                        project: String = "p") -> CcxThread {
+        CcxThread(id: id, projectId: project, title: id, kind: parent == nil ? .issue : .fork,
+                  parentThreadId: parent, forkPointMessageUuid: nil, worktreePath: "/tmp/\(id)", branch: id,
+                  tmuxWindow: "ccx:\(id)", status: status, sessionIds: ["s_\(id)"], activeSessionId: "s_\(id)",
+                  createdAt: base, updatedAt: base.addingTimeInterval(updated))
+    }
+
+    @Test func mostRecentlyUpdatedFirst() {
+        let rows = ThreadTree.rows(for: [thread("old", updated: 10), thread("new", updated: 50), thread("mid", updated: 30)])
+        #expect(rows.map(\.id) == ["new", "mid", "old"])
+        #expect(rows.allSatisfy { $0.depth == 0 })
+    }
+
+    @Test func needsInputFloatsToTop() {
+        let rows = ThreadTree.rows(for: [
+            thread("working", .working, updated: 100),
+            thread("waiting", .needsInput, updated: 1),
+            thread("done", .done, updated: 50),
+        ])
+        #expect(rows.map(\.id) == ["waiting", "working", "done"])
+    }
+
+    @Test func forksNestUnderParentWithDepth() {
+        let rows = ThreadTree.rows(for: [
+            thread("fork-a", parent: "root", updated: 20),
+            thread("root", updated: 0),
+            thread("fork-a-1", parent: "fork-a", updated: 5),
+            thread("other", updated: 10),
+        ])
+        #expect(rows.map(\.id) == ["other", "root", "fork-a", "fork-a-1"])
+        #expect(rows.map(\.depth) == [0, 0, 1, 2])
+        #expect(rows.map(\.isFork) == [false, false, true, true])
+    }
+
+    @Test func forkNeedingInputLiftsItsAncestorButStaysNested() {
+        let rows = ThreadTree.rows(for: [
+            thread("busy", .working, updated: 100),
+            thread("root", .idle, updated: 0),
+            thread("fork-idle", .idle, parent: "root", updated: 50),
+            thread("fork-waiting", .needsInput, parent: "root", updated: 1),
+        ])
+        #expect(rows.map(\.id) == ["root", "fork-waiting", "fork-idle", "busy"])
+        #expect(rows.first?.subtreeNeedsInput == true)
+        #expect(rows.first { $0.id == "fork-waiting" }?.depth == 1)
+        #expect(rows.first { $0.id == "busy" }?.subtreeNeedsInput == false)
+    }
+
+    @Test func orphanForkBecomesRoot() {
+        let rows = ThreadTree.rows(for: [thread("fork", parent: "deleted")])
+        #expect(rows.map(\.id) == ["fork"])
+        #expect(rows[0].depth == 0)
+    }
+
+    @Test func parentCycleDoesNotHangOrDropThreads() {
+        let rows = ThreadTree.rows(for: [thread("a", parent: "b"), thread("b", parent: "a"), thread("c")])
+        #expect(Set(rows.map(\.id)) == ["a", "b", "c"])
+        #expect(rows.count == 3)
+    }
+
+    @Test func mockFixtureProjectTree() {
+        let state = MockFixture.standard(now: base).state
+        let rows = ThreadTree.rows(for: state.threads(inProject: MockFixture.IDs.undercut))
+        typealias I = MockFixture.IDs
+        // The recovery thread has a fork that needs input, so it leads, with that fork first beneath it.
+        #expect(rows.prefix(3).map(\.id) == [I.recovery, I.lazyResumeFork, I.launchdFork])
+        #expect(rows.prefix(3).map(\.depth) == [0, 1, 1])
+    }
+}
+
+@Suite("ChatItem pairing")
+struct ChatItemTests {
+    private func msg(_ uuid: String, _ kind: MessageKind, toolUse: String? = nil) -> ChatMessage {
+        ChatMessage(uuid: uuid, threadId: "t", sessionId: "s", agentId: nil, kind: kind, text: uuid,
+                    toolName: kind == .toolUse ? "Bash" : nil, toolUseId: toolUse, input: nil, isError: nil,
+                    ts: .now)
+    }
+
+    @Test func toolUseCollapsesWithItsResult() {
+        let items = ChatItem.items(from: [
+            msg("u1", .user),
+            msg("tu", .toolUse, toolUse: "x"),
+            msg("think", .thinking),
+            msg("tr", .toolResult, toolUse: "x"),
+            msg("orphan", .toolResult, toolUse: "missing"),
+            msg("a1", .assistantText),
+        ])
+        #expect(items.map(\.id) == ["u1", "tu", "think", "orphan", "a1"])
+        guard case .tool(_, let result) = items[1] else { Issue.record("expected tool row"); return }
+        #expect(result?.uuid == "tr")
+        guard case .orphanResult = items[3] else { Issue.record("expected orphan result"); return }
+    }
+
+    @Test func pendingToolHasNoResult() {
+        let items = ChatItem.items(from: [msg("tu", .toolUse, toolUse: "x")])
+        guard case .tool(_, let result) = items[0] else { Issue.record("expected tool row"); return }
+        #expect(result == nil)
+    }
+
+    @Test func toolSummaries() {
+        #expect(ToolSummary.summary(toolName: "Bash", input: .object(["command": .string("ls -la")])) == "ls -la")
+        #expect(ToolSummary.summary(toolName: "Read", input: .object(["file_path": .string("/a/b/c/d.swift")])) == "…/c/d.swift")
+        #expect(ToolSummary.summary(toolName: "Grep", input: .object(["pattern": .string("foo")])) == "\"foo\"")
+    }
+}
+
+@Suite("Formatting")
+struct FormatTests {
+    @Test func statuslineOrderMatchesSpec() {
+        let s = Statusline(threadId: "t", model: "Opus 4.5", costUsd: 3.84, contextPct: 42, contextTokens: 84000,
+                           limit5hPct: 31, limit7dPct: 12.4, raw: nil)
+        #expect(Format.statusline(s) == "Opus 4.5 · ctx 42% · 5h 31% · 7d 12% · $3.84")
+    }
+
+    @Test func durations() {
+        #expect(Format.duration(12) == "12s")
+        #expect(Format.duration(240) == "4m")
+        #expect(Format.duration(7500) == "2h 5m")
+        #expect(Format.duration(3 * 86400) == "3d")
+    }
+}

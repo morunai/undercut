@@ -1,0 +1,120 @@
+import Foundation
+import Observation
+
+enum ConnectionState: Equatable, Sendable {
+    case connecting
+    case connected(label: String)
+    case offline(reason: String)
+}
+
+/// UI-side projection of daemon state. Holds nothing that matters (SPEC §4.6):
+/// it is rebuilt from `fetchState()` + `events()` on every launch.
+@MainActor
+@Observable
+final class AppStore {
+    private(set) var state = DaemonState()
+    private(set) var connection: ConnectionState = .connecting
+    private(set) var hasLoaded = false
+    var lastError: String?
+
+    @ObservationIgnored let client: any DaemonClient
+    @ObservationIgnored private var loadedTranscripts: Set<TranscriptKey> = []
+    @ObservationIgnored private var started = false
+
+    init(client: any DaemonClient) {
+        self.client = client
+    }
+
+    /// Subscribe first, then snapshot, then drain events until the stream ends.
+    func run() async {
+        guard !started else { return }
+        started = true
+        let stream = await client.events()
+        do {
+            state.load(try await client.fetchState())
+            connection = .connected(label: client.label)
+        } catch {
+            connection = .offline(reason: error.localizedDescription)
+        }
+        hasLoaded = true
+        for await event in stream {
+            state.apply(event)
+        }
+        connection = .offline(reason: "Event stream closed")
+        started = false
+    }
+
+    func loadTranscript(threadId: String, agentId: String?) async {
+        let key = TranscriptKey(threadId: threadId, agentId: agentId)
+        guard !loadedTranscripts.contains(key) else { return }
+        loadedTranscripts.insert(key)
+        do {
+            let messages = try await client.fetchTranscript(threadId: threadId, agentId: agentId)
+            state.mergeTranscript(messages, for: key)
+        } catch {
+            loadedTranscripts.remove(key)
+            lastError = error.localizedDescription
+        }
+    }
+
+    func sendPrompt(_ text: String, to threadId: String) async {
+        do { try await client.sendPrompt(threadId: threadId, text: text) }
+        catch { lastError = error.localizedDescription }
+    }
+
+    func resolve(_ permissionId: String, _ decision: PermissionDecision) async {
+        do { try await client.resolvePermission(id: permissionId, decision: decision) }
+        catch { lastError = error.localizedDescription }
+    }
+
+    // MARK: Derived
+
+    func transcript(threadId: String, agentId: String?) -> [ChatMessage] {
+        state.transcripts[TranscriptKey(threadId: threadId, agentId: agentId)] ?? []
+    }
+
+    func treeRows(projectId: String) -> [ThreadTreeRow] {
+        ThreadTree.rows(for: state.threads(inProject: projectId))
+    }
+
+    /// Projects: pinned first, then those needing input, then by name.
+    var sortedProjects: [Project] {
+        state.projects.sorted { a, b in
+            if a.pinned != b.pinned { return a.pinned }
+            let na = needsInputCount(projectId: a.id), nb = needsInputCount(projectId: b.id)
+            if (na > 0) != (nb > 0) { return na > 0 }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+    }
+
+    func needsInputCount(projectId: String) -> Int {
+        state.threads(inProject: projectId).filter { $0.status == .needsInput }.count
+    }
+
+    func workingCount(projectId: String) -> Int {
+        state.threads(inProject: projectId).filter { $0.status == .working }.count
+    }
+
+    /// Subagents for the agent strip (main is implicit): running ones, plus
+    /// those that ended within the last hour. Running first, then newest.
+    func stripAgents(threadId: String, now: Date = .now) -> [Agent] {
+        state.agents(forThread: threadId)
+            .filter { a in
+                a.kind == .subagent
+                    && (a.status == .running || a.endedAt.map { now.timeIntervalSince($0) < 3600 } == true)
+            }
+            .sorted { a, b in
+                if (a.status == .running) != (b.status == .running) { return a.status == .running }
+                return a.startedAt > b.startedAt
+            }
+    }
+
+    func runningAgents(threadId: String) -> [Agent] {
+        state.agents(forThread: threadId).filter { $0.status == .running }.sorted { $0.startedAt < $1.startedAt }
+    }
+
+    func agentCounts(threadId: String) -> (finished: Int, failed: Int, interrupted: Int) {
+        let all = state.agents(forThread: threadId)
+        return (all.count { $0.status == .done }, all.count { $0.status == .failed }, all.count { $0.status == .interrupted })
+    }
+}

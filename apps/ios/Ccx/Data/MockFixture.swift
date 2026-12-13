@@ -1,0 +1,196 @@
+import Foundation
+
+/// Seed data for `MockDaemonClient`. Invented content only — never real transcripts (SPEC §10).
+struct MockFixture: Sendable {
+    var state: DaemonState
+
+    enum IDs {
+        static let undercut = "p_undercut"
+        static let storefront = "p_storefront"
+        static let dotfiles = "p_dotfiles"
+
+        /// Main demo thread: working, with subagents and background shells.
+        static let recovery = "t_recovery"
+        static let launchdFork = "t_recovery_launchd"
+        /// Fork that needs input, with a pending permission.
+        static let lazyResumeFork = "t_recovery_lazy"
+        static let iosShell = "t_ios_shell"
+        static let hookLatency = "t_hook_latency"
+        static let statuslineFix = "t_statusline"
+
+        static let cartRounding = "t_cart_rounding"
+        static let passkeys = "t_passkeys"
+        static let redisFork = "t_passkeys_redis"
+        static let next16 = "t_next16"
+        static let zshProfiling = "t_zsh"
+
+        static let explore = "toolu_explore_01"
+        static let e2e = "toolu_e2e_02"
+        static let reviewer = "toolu_review_03"
+        static let bunTest = "toolu_shell_bun"
+        static let tailLog = "toolu_shell_tail"
+
+        static let lazyPermission = "perm_launchctl_01"
+    }
+
+    static func standard(now: Date = .now) -> MockFixture {
+        func ago(_ s: TimeInterval) -> Date { now.addingTimeInterval(-s) }
+        typealias I = IDs
+
+        let projects = [
+            Project(id: I.undercut, name: "undercut", repoPath: "/Users/me/code/undercut", createdAt: ago(86400 * 30), pinned: true),
+            Project(id: I.storefront, name: "storefront", repoPath: "/Users/me/code/storefront", createdAt: ago(86400 * 90), pinned: false),
+            Project(id: I.dotfiles, name: "dotfiles", repoPath: "/Users/me/dotfiles", createdAt: ago(86400 * 400), pinned: false),
+        ]
+
+        func thread(
+            _ id: String, _ project: String, _ title: String, _ kind: ThreadKind, _ status: ThreadStatus,
+            updated: TimeInterval, parent: String? = nil, branch: String
+        ) -> CcxThread {
+            CcxThread(
+                id: id, projectId: project, title: title, kind: kind,
+                parentThreadId: parent, forkPointMessageUuid: parent.map { _ in "m_\(id)_fork" },
+                worktreePath: "/Users/me/.ccx/worktrees/\(branch)", branch: branch, tmuxWindow: "ccx:\(id)",
+                status: status, sessionIds: ["s_\(id)"], activeSessionId: "s_\(id)",
+                createdAt: ago(updated + 3600), updatedAt: ago(updated)
+            )
+        }
+
+        let threads = [
+            thread(I.recovery, I.undercut, "Daemon: tmux recovery", .issue, .working, updated: 40, branch: "feat/tmux-recovery"),
+            thread(I.launchdFork, I.undercut, "try launchd KeepAlive", .fork, .idle, updated: 900, parent: I.recovery, branch: "feat/tmux-recovery-launchd"),
+            thread(I.lazyResumeFork, I.undercut, "lazy resume on tab open", .fork, .needsInput, updated: 120, parent: I.recovery, branch: "feat/tmux-recovery-lazy"),
+            thread(I.iosShell, I.undercut, "iOS Liquid Glass shell", .task, .working, updated: 15, branch: "feat/ios-shell"),
+            thread(I.hookLatency, I.undercut, "Hook ingestion latency", .issue, .done, updated: 7200, branch: "perf/hooks"),
+            thread(I.statuslineFix, I.undercut, "Fix statusline relay passthrough", .issue, .failed, updated: 5400, branch: "fix/statusline"),
+
+            thread(I.cartRounding, I.storefront, "fix-cart totals rounding", .issue, .needsInput, updated: 600, branch: "fix/cart-rounding"),
+            thread(I.passkeys, I.storefront, "feat-auth passkeys", .issue, .working, updated: 200, branch: "feat/auth-passkeys"),
+            thread(I.redisFork, I.storefront, "try Redis sessions", .fork, .idle, updated: 3000, parent: I.passkeys, branch: "feat/auth-redis"),
+            thread(I.next16, I.storefront, "Upgrade to Next 16", .task, .done, updated: 86400 * 2, branch: "chore/next16"),
+
+            thread(I.zshProfiling, I.dotfiles, "zsh startup profiling", .task, .idle, updated: 86400 * 3, branch: "perf/zsh"),
+        ]
+
+        func agent(_ id: String, _ kind: AgentKind, _ label: String, _ status: AgentStatus, started: TimeInterval, ended: TimeInterval? = nil, thread: String = I.recovery) -> Agent {
+            Agent(id: id, threadId: thread, sessionId: "s_\(thread)", kind: kind, label: label, status: status,
+                  startedAt: ago(started), endedAt: ended.map(ago), transcriptPath: kind == .subagent ? "~/.claude/projects/undercut/\(id).jsonl" : nil)
+        }
+        var agents = [
+            agent(I.explore, .subagent, "Explore: reconcile", .running, started: 134),
+            agent(I.e2e, .subagent, "e2e reruns", .running, started: 61),
+            agent(I.reviewer, .subagent, "code-reviewer", .done, started: 1500, ended: 1300),
+            agent(I.bunTest, .shell, "bun test --watch", .running, started: 1900),
+            agent(I.tailLog, .shell, "tail -f ~/.ccx/daemon.log", .running, started: 640),
+            agent("toolu_shell_build_fail", .shell, "bun run build:hooks", .failed, started: 2400, ended: 2390),
+            agent("toolu_sub_interrupted", .subagent, "Explore: launchd plist", .interrupted, started: 9000, ended: 8900),
+            agent("toolu_passkeys_sub", .subagent, "WebAuthn spec reader", .running, started: 300, thread: I.passkeys),
+        ]
+        for n in 0..<29 {
+            agents.append(agent("toolu_done_\(n)", n.isMultiple(of: 3) ? .shell : .subagent,
+                                n.isMultiple(of: 3) ? "git status" : "Explore #\(n)", .done,
+                                started: Double(5000 + n * 60), ended: Double(4950 + n * 60)))
+        }
+
+        func line(_ thread: String, ctx: Double, h5: Double, d7: Double, cost: Double) -> Statusline {
+            Statusline(threadId: thread, model: "Opus 4.5", costUsd: cost, contextPct: ctx,
+                       contextTokens: Int(ctx * 2000), limit5hPct: h5, limit7dPct: d7, raw: nil)
+        }
+        let statuslines = [
+            line(I.recovery, ctx: 42, h5: 31, d7: 12, cost: 3.84),
+            line(I.lazyResumeFork, ctx: 57, h5: 31, d7: 12, cost: 1.22),
+            line(I.launchdFork, ctx: 38, h5: 31, d7: 12, cost: 0.61),
+            line(I.iosShell, ctx: 23, h5: 31, d7: 12, cost: 0.97),
+            line(I.cartRounding, ctx: 64, h5: 31, d7: 12, cost: 2.10),
+            line(I.passkeys, ctx: 81, h5: 31, d7: 12, cost: 5.47),
+        ]
+
+        let permissions = [
+            PermissionRequest(
+                id: I.lazyPermission, threadId: I.lazyResumeFork, sessionId: "s_\(I.lazyResumeFork)", agentId: nil,
+                toolName: "Bash",
+                input: .object([
+                    "command": .string("launchctl bootstrap gui/501 ~/Library/LaunchAgents/dev.ccx.daemon.plist"),
+                    "description": .string("Load the ccx daemon launch agent"),
+                ]),
+                createdAt: ago(95)
+            ),
+        ]
+
+        var state = DaemonState(snapshot: StateSnapshot(
+            projects: projects, threads: threads, agents: agents, statuslines: statuslines, permissions: permissions))
+
+        // Transcripts
+        var clock = ago(600)
+        var counter = 0
+        func msg(_ thread: String, _ kind: MessageKind, _ text: String, agent: String? = nil, tool: String? = nil,
+                 toolUse: String? = nil, input: JSONValue? = nil, error: Bool? = nil) -> ChatMessage {
+            clock = clock.addingTimeInterval(9)
+            counter += 1
+            return ChatMessage(uuid: "m_\(thread)_\(agent ?? "main")_\(counter)", threadId: thread, sessionId: "s_\(thread)",
+                               agentId: agent, kind: kind, text: text, toolName: tool, toolUseId: toolUse,
+                               input: input, isError: error, ts: clock)
+        }
+
+        state.transcripts[TranscriptKey(threadId: I.recovery, agentId: nil)] = [
+            msg(I.recovery, .user, "When the tmux server dies, the daemon should rebuild one window per open thread on restart — but lazily. Can you plan and implement the reconcile step?"),
+            msg(I.recovery, .thinking, "I need to see how windows are named today and where the SQLite threads table lives before I touch reconcile. Then decide what \"lazy\" means: create the window, but only run claude --resume when the tab is opened."),
+            msg(I.recovery, .toolUse, "", tool: "Grep", toolUse: "tu_grep_1",
+                input: .object(["pattern": .string("new-window"), "path": .string("/Users/me/code/undercut/apps/daemon/src")])),
+            msg(I.recovery, .toolResult, "apps/daemon/src/tmux.ts:41:  await tmux(\"new-window\", \"-d\", \"-t\", SESSION, \"-n\", thread.id)\napps/daemon/src/tmux.ts:88:  // TODO: reconcile", toolUse: "tu_grep_1"),
+            msg(I.recovery, .toolUse, "", tool: "Read", toolUse: "tu_read_1",
+                input: .object(["file_path": .string("/Users/me/code/undercut/apps/daemon/src/tmux.ts")])),
+            msg(I.recovery, .toolResult, "  1  import { $ } from \"bun\"\n  2  \n  3  export const SESSION = \"ccx\"\n  …  (142 lines)", toolUse: "tu_read_1"),
+            msg(I.recovery, .assistantText, "Window naming is already `ccx:<threadId>`, so reconcile can be a set difference:\n\n1. `tmux list-windows -t ccx -F '#W'` → live ids\n2. open threads in SQLite → expected ids\n3. create **missing** windows *without* starting `claude`; mark them `lazy`\n\nI'll spin up an explorer for edge cases and rerun the e2e suite in the background."),
+            msg(I.recovery, .toolUse, "", tool: "Task", toolUse: I.explore,
+                input: .object(["description": .string("Explore: reconcile"), "subagent_type": .string("Explore"),
+                                "prompt": .string("Find every place the daemon assumes a tmux window exists.")])),
+            msg(I.recovery, .toolUse, "", tool: "Task", toolUse: I.e2e,
+                input: .object(["description": .string("e2e reruns"), "subagent_type": .string("general-purpose")])),
+            msg(I.recovery, .toolUse, "", tool: "Bash", toolUse: "tu_bash_tail",
+                input: .object(["command": .string("tail -f ~/.ccx/daemon.log"), "run_in_background": .bool(true)])),
+            msg(I.recovery, .toolResult, "Command running in background with ID: bash_2", toolUse: "tu_bash_tail"),
+            msg(I.recovery, .toolUse, "", tool: "Edit", toolUse: "tu_edit_1",
+                input: .object(["file_path": .string("/Users/me/code/undercut/apps/daemon/src/reconcile.ts"),
+                                "old_string": .string("// TODO: reconcile"),
+                                "new_string": .string("const missing = expected.filter((id) => !live.has(id))")])),
+            msg(I.recovery, .toolResult, "The file reconcile.ts has been updated.", toolUse: "tu_edit_1"),
+            msg(I.recovery, .assistantText, "First pass of `reconcile()` is in. Waiting on the explorer before wiring `--resume` on first attach."),
+        ]
+
+        state.transcripts[TranscriptKey(threadId: I.recovery, agentId: I.explore)] = [
+            msg(I.recovery, .user, "Find every place the daemon assumes a tmux window exists.", agent: I.explore),
+            msg(I.recovery, .toolUse, "", agent: I.explore, tool: "Glob", toolUse: "tu_x_glob",
+                input: .object(["pattern": .string("apps/daemon/src/**/*.ts")])),
+            msg(I.recovery, .toolResult, "14 files", agent: I.explore, toolUse: "tu_x_glob"),
+            msg(I.recovery, .toolUse, "", agent: I.explore, tool: "Grep", toolUse: "tu_x_grep",
+                input: .object(["pattern": .string("send-keys|select-window"), "path": .string("/Users/me/code/undercut/apps/daemon")])),
+            msg(I.recovery, .toolResult, "src/prompt.ts:12\nsrc/pty.ts:30\nsrc/fork.ts:57", agent: I.explore, toolUse: "tu_x_grep"),
+            msg(I.recovery, .assistantText, "Three call sites assume the window is live: `prompt.ts` (send-keys), `pty.ts` (attach) and `fork.ts`. Checking whether they handle a missing window…", agent: I.explore),
+        ]
+        state.transcripts[TranscriptKey(threadId: I.recovery, agentId: I.e2e)] = [
+            msg(I.recovery, .user, "Rerun the recovery e2e suite until it is green 3× in a row.", agent: I.e2e),
+            msg(I.recovery, .toolUse, "", agent: I.e2e, tool: "Bash", toolUse: "tu_e_run1",
+                input: .object(["command": .string("bun test e2e/recovery.test.ts")])),
+            msg(I.recovery, .toolResult, "✓ 5 threads reappear after kill-server\n✗ fork tree preserved (expected parent t_3, got null)", agent: I.e2e, toolUse: "tu_e_run1", error: true),
+            msg(I.recovery, .assistantText, "Run 1 failed on fork parent linkage. Retrying with a fresh tmux server.", agent: I.e2e),
+        ]
+        state.transcripts[TranscriptKey(threadId: I.recovery, agentId: I.reviewer)] = [
+            msg(I.recovery, .assistantText, "Reviewed `tmux.ts`: no blockers. One `should`: quote window names when they contain dots.", agent: I.reviewer),
+        ]
+
+        state.transcripts[TranscriptKey(threadId: I.lazyResumeFork, agentId: nil)] = [
+            msg(I.lazyResumeFork, .user, "Make the daemon start on login and keep it alive."),
+            msg(I.lazyResumeFork, .assistantText, "I wrote `~/Library/LaunchAgents/dev.ccx.daemon.plist` with `KeepAlive` and `RunAtLoad`. Next I need to load it with `launchctl`."),
+            msg(I.lazyResumeFork, .toolUse, "", tool: "Bash", toolUse: "tu_launchctl",
+                input: permissions[0].input),
+        ]
+
+        state.transcripts[TranscriptKey(threadId: I.iosShell, agentId: nil)] = [
+            msg(I.iosShell, .user, "Build the iOS shell against a mock daemon."),
+            msg(I.iosShell, .assistantText, "Starting with the protocol mirror and a `DaemonClient` protocol."),
+        ]
+
+        return MockFixture(state: state)
+    }
+}
