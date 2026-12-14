@@ -36,12 +36,34 @@ protocol DaemonClient: Sendable {
     /// `POST /v1/threads/:id/adopt[?force=true]`: "Move into ccx" — resume an outside session in a ccx window.
     func adoptThread(threadId: String, force: Bool) async throws
 
+    /// `PATCH /v1/threads/:id {title}`.
+    func renameThread(threadId: String, title: String) async throws
+
+    /// `DELETE /v1/threads/:id[?force=true]`: kills the window and removes a clean, merged worktree. Without
+    /// `force` an unmerged branch is a 409 (`branch_unmerged`) and nothing is deleted.
+    func deleteThread(threadId: String, force: Bool) async throws
+
+    /// `PATCH /v1/projects/:id {name}`: display name only, never the folder.
+    func renameProject(projectId: String, name: String) async throws
+
+    /// `DELETE /v1/projects/:id[?force=true]`: without `force` a project that still has threads is a 409.
+    /// The project folder is never touched.
+    func deleteProject(projectId: String, force: Bool) async throws
+
     /// `POST /v1/lanes/:id/shell`: make sure the lane's shell window exists (ADR 0003).
     func openLaneShell(laneId: String) async throws
 
     /// Upgrade request for `WS /v1/threads/:id/pty` or `WS /v1/lanes/:id/pty` (bearer header set), or nil when this
     /// client has no terminal (the mock).
     func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest?
+}
+
+/// Defaults for the management calls, so test doubles and other clients only implement what they use.
+extension DaemonClient {
+    func renameThread(threadId: String, title: String) async throws { throw DaemonClientError.unsupported }
+    func deleteThread(threadId: String, force: Bool) async throws { throw DaemonClientError.unsupported }
+    func renameProject(projectId: String, name: String) async throws { throw DaemonClientError.unsupported }
+    func deleteProject(projectId: String, force: Bool) async throws { throw DaemonClientError.unsupported }
 }
 
 enum PtyTarget: Hashable, Sendable {
@@ -77,15 +99,21 @@ enum DaemonClientError: Error, Equatable, LocalizedError {
         case .http(let status, _, _): status
         }
     }
+
+    static let unsupported = DaemonClientError.http(status: 501, code: "unsupported",
+                                                    message: "This daemon does not support that yet.")
 }
 
 /// Typed view of the generated `Event` (whose payload is a merged struct of optional fields).
 enum DaemonEvent: Sendable {
     case snapshot(StateSnapshot)
     case projectUpserted(Project)
+    case projectRemoved(id: String)
     case threadUpserted(CcxThread)
     case threadRemoved(id: String)
     case threadStatus(threadId: String, status: ThreadStatus)
+    /// The TUI's working / done indicator line (`nil` = cleared).
+    case threadActivity(threadId: String, activity: ThreadActivity?)
     case sessionUpserted(Session)
     case agentUpserted(Agent)
     case statusline(Statusline)
@@ -108,6 +136,12 @@ extension DaemonEvent {
         case .projectCreated, .projectUpdated:
             guard let project = p.project else { return nil }
             self = .projectUpserted(project)
+        case .projectDeleted:
+            guard let id = p.projectID ?? p.project?.id else { return nil }
+            self = .projectRemoved(id: id)
+        case .threadActivity:
+            guard let id = p.threadID ?? e.threadID ?? p.activity?.threadID else { return nil }
+            self = .threadActivity(threadId: id, activity: p.activity)
         case .threadCreated, .threadUpdated:
             guard let thread = p.thread else { return nil }
             self = .threadUpserted(thread)
@@ -158,6 +192,8 @@ struct DaemonState: Sendable {
     var sessions: [Session] = []
     var agents: [Agent] = []
     var statuslines: [String: Statusline] = [:]
+    /// Thread id → the TUI's working / done line (daemons from 2026-12).
+    var activities: [String: ThreadActivity] = [:]
     /// Pending requests only (like `StateSnapshot.permissions`).
     var permissions: [PermissionRequest] = []
     /// Observed worktrees of workspace projects (ADR 0003).
@@ -179,6 +215,7 @@ struct DaemonState: Sendable {
         sessions = s.sessions
         agents = s.agents
         statuslines = Dictionary(s.statuslines.map { ($0.threadID, $0) }, uniquingKeysWith: { _, b in b })
+        activities = Dictionary((s.activities ?? []).map { ($0.threadID, $0) }, uniquingKeysWith: { _, b in b })
         permissions = s.permissions.filter { $0.status == .pending }
         lanes = s.lanes ?? []
         let laneIds = Set(lanes.map(\.id))
@@ -188,6 +225,7 @@ struct DaemonState: Sendable {
 
     var snapshot: StateSnapshot {
         StateSnapshot(
+            activities: activities.isEmpty ? nil : activities.values.sorted { $0.threadID < $1.threadID },
             agents: agents,
             lanes: lanes,
             permissions: permissions,
@@ -205,9 +243,14 @@ struct DaemonState: Sendable {
             load(s)
         case .projectUpserted(let p):
             Self.upsert(&projects, p)
+        case .projectRemoved(let id):
+            projects.removeAll { $0.id == id }
+            for t in threads where t.projectID == id { apply(.threadRemoved(id: t.id), now: now) }
+            lanes.removeAll { $0.projectID == id }
         case .threadUpserted(let t):
             Self.upsert(&threads, t)
         case .threadRemoved(let id):
+            activities[id] = nil
             threads.removeAll { $0.id == id }
             sessions.removeAll { $0.threadID == id }
             agents.removeAll { $0.threadID == id }
@@ -218,6 +261,8 @@ struct DaemonState: Sendable {
             if let i = threads.firstIndex(where: { $0.id == tid }) {
                 threads[i] = threads[i].with(status: status, at: now.epochMs)
             }
+        case .threadActivity(let tid, let activity):
+            activities[tid] = activity
         case .sessionUpserted(let s):
             Self.upsert(&sessions, s)
         case .agentUpserted(let a):

@@ -6,6 +6,7 @@ struct ComposerArea: View {
     @Environment(AppStore.self) private var store
     let thread: CcxThread
     let selection: AgentSelection
+    var showTerminal: () -> Void = {}
     @Namespace private var glass
 
     var body: some View {
@@ -29,12 +30,21 @@ struct ComposerArea: View {
                         .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 }
-                Composer(thread: thread, readOnlyReason: readOnlyReason(permission: permission))
-                    .glassEffectID("composer", in: glass)
+                Composer(thread: thread, readOnlyReason: readOnlyReason(permission: permission),
+                         showTerminal: showTerminal)
             }
         }
         .padding(.horizontal, CCXSpace.s12)
         .padding(.bottom, CCXSpace.s8)
+        // The transcript fades out under the composer instead of showing through around it.
+        .background(alignment: .bottom) {
+            LinearGradient(stops: [.init(color: Color.ccxSurfaceBase.opacity(0), location: 0),
+                                   .init(color: Color.ccxSurfaceBase, location: 0.35)],
+                           startPoint: .top, endPoint: .bottom)
+                .padding(.top, -CCXSpace.s24)
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+        }
         .animation(.smooth, value: permission?.id)
         .animation(.smooth, value: thread.awaitingTrust)
     }
@@ -51,10 +61,14 @@ struct ComposerArea: View {
 
 // MARK: - Composer
 
+/// The Claude app's composer: a dark capsule with "+" on the left, the field, and a round send button that
+/// lights up when there is something to send.
 private struct Composer: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.openChatSheet) private var openSheet
     let thread: CcxThread
     let readOnlyReason: String?
+    let showTerminal: () -> Void
 
     @State private var text = ""
     @State private var sending = false
@@ -65,52 +79,77 @@ private struct Composer: View {
     var body: some View {
         let readOnly = readOnlyReason != nil
         let canSend = !readOnly && !sending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        VStack(alignment: .leading, spacing: CCXSpace.s4) {
+        VStack(alignment: .leading, spacing: CCXSpace.s6) {
             if let refusal {
                 Label(refusal, systemImage: "hand.raised")
                     .font(CCXFont.meta)
                     .foregroundStyle(CCXStatus.needsInput.fg)
                     .padding(.horizontal, CCXSpace.s16)
-                    .padding(.top, CCXSpace.s8)
                     .transition(.opacity)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("composer.refusal")
             }
-            field(readOnly: readOnly, canSend: canSend)
+            HStack(alignment: .bottom, spacing: CCXSpace.s10) {
+                plusMenu
+                TextField(readOnlyReason ?? "Type / for commands", text: $text, axis: .vertical)
+                    .lineLimit(1...6)
+                    .font(ChatStyle.body)
+                    .foregroundStyle(Color.ccxTextPrimary)
+                    .tint(Color.ccxTextPrimary)
+                    .focused($focused)
+                    .disabled(readOnly)
+                    .padding(.vertical, 9)
+                    .accessibilityIdentifier("composer.field")
+                sendButton(canSend: canSend)
+            }
+            .padding(CCXSpace.s8)
+            .background(Color.ccxChatComposer, in: .rect(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous)
+                .stroke(Color.ccxBorderDefault, lineWidth: Metrics.hairline))
         }
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
         .animation(.snappy, value: refusal)
+        .animation(.snappy(duration: 0.18), value: canSend)
         .onChange(of: text) { _, _ in refusal = nil }
     }
 
-    private func field(readOnly: Bool, canSend: Bool) -> some View {
-        HStack(alignment: .bottom, spacing: CCXSpace.s8) {
-            TextField(readOnlyReason ?? "Message \(thread.title)", text: $text, axis: .vertical)
-                .lineLimit(1...6)
-                .font(CCXFont.body)
-                .foregroundStyle(Color.ccxTextPrimary)
-                .focused($focused)
-                .disabled(readOnly)
-                .padding(.vertical, CCXSpace.s4 + 1)
-                .accessibilityIdentifier("composer.field")
-
-            Button {
-                send()
-            } label: {
-                Image(systemName: sending ? "ellipsis" : "arrow.up")
-                    .font(.system(size: Metrics.glyphLarge, weight: .bold))
-                    .frame(width: Metrics.sendButton - CCXSpace.s8, height: Metrics.sendButton - CCXSpace.s8)
-                    .symbolEffect(.variableColor.iterative, isActive: sending)
+    private var plusMenu: some View {
+        Menu {
+            Button("Slash command", systemImage: "slash.circle") {
+                if !text.hasPrefix("/") { text = "/" + text }
+                focused = true
             }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.circle)
-            .disabled(!canSend)
-            .accessibilityLabel("Send")
-            .accessibilityIdentifier("composer.send")
+            .disabled(readOnlyReason != nil)
+            Button("Terminal", systemImage: "apple.terminal") { showTerminal() }
+                .accessibilityIdentifier("composer.terminal")
+            Button("Background tasks", systemImage: "square.stack.3d.up") {
+                openSheet(.background(threadId: thread.id))
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 19, weight: .regular))
+                .foregroundStyle(Color.ccxTextPrimary)
+                .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
+                .background(Color.ccxChatControl, in: .circle)
         }
-        .padding(.leading, CCXSpace.s16)
-        .padding(.trailing, CCXSpace.s6)
-        .padding(.vertical, CCXSpace.s6)
+        .accessibilityLabel("More")
+        .accessibilityIdentifier("composer.plus")
+    }
+
+    private func sendButton(canSend: Bool) -> some View {
+        Button {
+            send()
+        } label: {
+            Image(systemName: sending ? "ellipsis" : "arrow.up")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(canSend ? Color.ccxActionPrimaryFg : Color.ccxTextTertiary)
+                .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
+                .background(canSend ? Color.ccxActionPrimaryBg : Color.ccxChatControl, in: .circle)
+                .symbolEffect(.variableColor.iterative, isActive: sending)
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSend)
+        .accessibilityLabel("Send")
+        .accessibilityIdentifier("composer.send")
     }
 
     private func send() {

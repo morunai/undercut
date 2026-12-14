@@ -126,6 +126,39 @@ actor MockDaemonClient: DaemonClient {
                                              "updatedAt": .number(Double(Date.now.epochMs))])))
     }
 
+    func renameThread(threadId: String, title: String) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        emit(.threadUpserted(thread.patched(["title": .string(title), "updatedAt": .number(Double(Date.now.epochMs))])))
+    }
+
+    /// Like the daemon, an unmerged branch is refused without `force` (the mock treats open fork branches as
+    /// unmerged).
+    func deleteThread(threadId: String, force: Bool) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        if !force, thread.status != .done, let branch = thread.branch, branch != "main", thread.worktreePath != nil,
+           thread.kind == .fork {
+            throw DaemonClientError.http(status: 409, code: "branch_unmerged",
+                                         message: "Branch \(branch) is not merged. Delete anyway to discard it.")
+        }
+        emit(.threadRemoved(id: threadId))
+    }
+
+    func renameProject(projectId: String, name: String) async throws {
+        guard let project = state.project(projectId) else { throw MockError.unknownProject(projectId) }
+        emit(.projectUpserted(Project(createdAt: project.createdAt, id: project.id, kind: project.kind, name: name,
+                                      pinned: project.pinned, repoPath: project.repoPath)))
+    }
+
+    func deleteProject(projectId: String, force: Bool) async throws {
+        guard state.project(projectId) != nil else { throw MockError.unknownProject(projectId) }
+        let count = state.threads(inProject: projectId).count
+        if !force, count > 0 {
+            throw DaemonClientError.http(status: 409, code: "conflict",
+                                         message: "The project has \(count) thread\(count == 1 ? "" : "s").")
+        }
+        emit(.projectRemoved(id: projectId))
+    }
+
     func openLaneShell(laneId: String) async throws {
         guard state.lanes.contains(where: { $0.id == laneId }) else { throw MockError.unknownLane(laneId) }
     }
@@ -232,6 +265,7 @@ enum MockError: Error, Equatable {
     case readOnly(String)
     case noTrustDialog(String)
     case unknownLane(String)
+    case unknownProject(String)
 }
 
 /// A timed sequence of events the mock plays after the first subscriber connects.

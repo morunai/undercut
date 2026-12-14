@@ -8,6 +8,8 @@ import Foundation
 ///     -ccxThread <threadId>     (defaults per screen)
 ///     -ccxAgent <agentId>       (preselect a subagent in the agent strip)
 ///     -ccxResetConfig YES       forget the saved daemon (Keychain) before starting
+///     -ccxSheet tool|steps|agent  open a chat sheet of the thread (first tool / first step list / first agent)
+///     -ccxChatTop YES           open the chat scrolled to the top (screenshots)
 ///
 /// Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN` pre-fill the connect screen (UI tests pass the sandbox
 /// daemon this way; nothing is saved until Connect succeeds). Without `-ccxMockScript` the app talks to the
@@ -24,6 +26,8 @@ struct LaunchOptions: Sendable {
     /// nil = live daemon.
     var mockScript: String?
     var resetConfig = false
+    var sheet: String?
+    var chatTop = false
     var prefillURL: String?
     var prefillToken: String?
 
@@ -38,13 +42,16 @@ struct LaunchOptions: Sendable {
         o.agentId = defaults.string(forKey: "ccxAgent")
         o.mockScript = defaults.string(forKey: "ccxMockScript")
         o.resetConfig = defaults.bool(forKey: "ccxResetConfig")
+        o.sheet = defaults.string(forKey: "ccxSheet")
+        o.chatTop = defaults.bool(forKey: "ccxChatTop")
         o.prefillURL = environment["CCX_CONNECT_URL"].flatMap { $0.isEmpty ? nil : $0 }
         o.prefillToken = environment["CCX_CONNECT_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
         return o
     }
 
     func makeMockClient() -> MockDaemonClient {
-        MockDaemonClient(options: .init(script: mockScript == "none" ? .none : .demo))
+        MockDaemonClient(fixture: .standard(longTranscript: threadId == MockFixture.CI.longThread),
+                         options: .init(script: mockScript == "none" ? .none : .demo))
     }
 
     /// Initial navigation path for the requested screen (mock ids by default).

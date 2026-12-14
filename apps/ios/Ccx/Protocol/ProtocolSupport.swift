@@ -21,6 +21,8 @@ extension Agent: Identifiable, @unchecked Sendable {}
 extension Statusline: @unchecked Sendable {}
 extension PermissionRequest: Identifiable, @unchecked Sendable {}
 extension Lane: Identifiable, @unchecked Sendable {}
+extension ThreadActivity: @unchecked Sendable {}
+extension ThreadActivityState: @unchecked Sendable {}
 extension PtyServerMessage: @unchecked Sendable {}
 extension PtyClientMessage: @unchecked Sendable {}
 extension StateSnapshot: @unchecked Sendable {}

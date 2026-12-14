@@ -15,6 +15,15 @@ enum PromptOutcome: Equatable, Sendable {
     case failed(String)
 }
 
+/// Outcome of a delete that the daemon may refuse until the user confirms a second time (unmerged branch, a
+/// project that still has threads).
+enum DeleteOutcome: Equatable, Sendable {
+    case deleted
+    /// 409: `message` says why; retry with `force: true` after the user agrees.
+    case needsForce(String)
+    case failed(String)
+}
+
 /// UI-side projection of daemon state. Holds nothing that matters (SPEC §4.6):
 /// it is rebuilt from `fetchState()` + `events()` on every launch and every reconnect.
 @MainActor
@@ -30,6 +39,9 @@ final class AppStore {
     @ObservationIgnored let client: any DaemonClient
     @ObservationIgnored private let autoReconnect: Bool
     @ObservationIgnored private var loadedTranscripts: Set<TranscriptKey> = []
+    /// Transcripts live outside `state` so a streamed message re-renders only the chat that shows it, and a
+    /// statusline tick never re-groups a long transcript.
+    @ObservationIgnored private var feeds: [TranscriptKey: TranscriptFeed] = [:]
     @ObservationIgnored private let mediaCache = NSCache<NSString, NSData>()
     @ObservationIgnored private var started = false
     @ObservationIgnored private var stopped = false
@@ -65,7 +77,7 @@ final class AppStore {
             }
             hasLoaded = true
             for await event in stream {
-                state.apply(event)
+                apply(event)
             }
             // Keep the snapshot error if that is what failed first.
             if !isOffline { connection = .offline(reason: "Event stream closed") }
@@ -78,6 +90,32 @@ final class AppStore {
             backoff = nil
             if !stopped { connection = .connecting }
         }
+    }
+
+    /// Reduce one event. Transcript events go to their feed only.
+    func apply(_ event: DaemonEvent) {
+        switch event {
+        case .transcriptAppended(let threadId, let agentId, let messages):
+            feed(threadId: threadId, agentId: agentId).append(messages)
+        case .threadRemoved(let id):
+            feeds = feeds.filter { $0.key.threadId != id }
+            state.apply(event)
+        case .projectRemoved(let id):
+            let gone = Set(state.threads(inProject: id).map(\.id))
+            feeds = feeds.filter { !gone.contains($0.key.threadId) }
+            state.apply(event)
+        default:
+            state.apply(event)
+        }
+    }
+
+    /// The chat model of one transcript (created empty on first use; `loadTranscript` fills it).
+    func feed(threadId: String, agentId: String?) -> TranscriptFeed {
+        let key = TranscriptKey(threadId: threadId, agentId: agentId)
+        if let f = feeds[key] { return f }
+        let f = TranscriptFeed()
+        feeds[key] = f
+        return f
     }
 
     /// Stop reconnecting (disconnect / switching daemons).
@@ -124,7 +162,7 @@ final class AppStore {
         loadedTranscripts.insert(key)
         do {
             let messages = try await client.fetchTranscript(threadId: threadId, agentId: agentId)
-            state.mergeTranscript(messages, for: key)
+            feed(threadId: threadId, agentId: agentId).merge(fetched: messages)
         } catch {
             loadedTranscripts.remove(key)
             lastError = "Couldn't load transcript: \(error.localizedDescription)"
@@ -191,6 +229,57 @@ final class AppStore {
         }
     }
 
+    @discardableResult
+    func renameThread(_ threadId: String, to title: String) async -> Bool {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return false }
+        do {
+            try await client.renameThread(threadId: threadId, title: title)
+            return true
+        } catch {
+            lastError = "Couldn't rename the thread: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func deleteThread(_ threadId: String, force: Bool = false) async -> DeleteOutcome {
+        do {
+            try await client.deleteThread(threadId: threadId, force: force)
+            // The daemon also sends `thread.deleted`; drop it now so the list does not wait for the event.
+            apply(.threadRemoved(id: threadId))
+            return .deleted
+        } catch let error as DaemonClientError where error.status == 409 && !force {
+            return .needsForce(error.localizedDescription)
+        } catch {
+            return .failed("Couldn't delete the thread: \(error.localizedDescription)")
+        }
+    }
+
+    @discardableResult
+    func renameProject(_ projectId: String, to name: String) async -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return false }
+        do {
+            try await client.renameProject(projectId: projectId, name: name)
+            return true
+        } catch {
+            lastError = "Couldn't rename the project: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func deleteProject(_ projectId: String, force: Bool = false) async -> DeleteOutcome {
+        do {
+            try await client.deleteProject(projectId: projectId, force: force)
+            apply(.projectRemoved(id: projectId))
+            return .deleted
+        } catch let error as DaemonClientError where error.status == 409 && !force {
+            return .needsForce(error.localizedDescription)
+        } catch {
+            return .failed("Couldn't remove the project: \(error.localizedDescription)")
+        }
+    }
+
     /// One-click human answer to the folder-trust dialog (Q12: never automatic).
     @discardableResult
     func trust(_ threadId: String) async -> Bool {
@@ -206,8 +295,11 @@ final class AppStore {
     // MARK: Derived
 
     func transcript(threadId: String, agentId: String?) -> [TranscriptMessage] {
-        state.transcripts[TranscriptKey(threadId: threadId, agentId: agentId)] ?? []
+        feed(threadId: threadId, agentId: agentId).messages
     }
+
+    /// The TUI's working / done line for a thread, if the daemon reported one.
+    func activity(threadId: String) -> ThreadActivity? { state.activities[threadId] }
 
     func treeRows(projectId: String) -> [ThreadTreeRow] {
         ThreadTree.rows(for: state.threads(inProject: projectId))
