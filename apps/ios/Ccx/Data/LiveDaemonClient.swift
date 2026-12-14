@@ -124,7 +124,7 @@ final class LiveDaemonClient: DaemonClient {
     }
 
     func renameThread(threadId: String, title: String) async throws {
-        let body = UpdateThreadRequest(done: nil, pinned: nil, statusNote: nil, title: title)
+        let body = UpdateThreadRequest(done: nil, parentThreadID: nil, pinned: nil, statusNote: nil, title: title)
         _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH", body: body))
     }
 
