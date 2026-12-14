@@ -76,6 +76,10 @@
 //   let ptyClientMessage = try? JSONDecoder().decode(PtyClientMessage.self, from: jsonData)
 //   let ptyServerMessageType = try? JSONDecoder().decode(PtyServerMessageType.self, from: jsonData)
 //   let ptyServerMessage = try? JSONDecoder().decode(PtyServerMessage.self, from: jsonData)
+//   let ptyRole = try? JSONDecoder().decode(PtyRole.self, from: jsonData)
+//   let terminalClient = try? JSONDecoder().decode(TerminalClient.self, from: jsonData)
+//   let sizeControlResponse = try? JSONDecoder().decode(SizeControlResponse.self, from: jsonData)
+//   let sizeControlRequest = try? JSONDecoder().decode(SizeControlRequest.self, from: jsonData)
 
 import Foundation
 
@@ -2733,39 +2737,125 @@ public enum PtyClientMessageType: String, Codable {
 }
 
 /// Text frame from the daemon on WS /v1/threads/:id/pty. Binary frames are raw terminal
-/// output. `ready`/`selected` carry threadId and viewSession; `exit` carries code (the
-/// attach client ended); `error` carries message.
+/// output. `ready`/`selected` carry threadId, viewSession, clientId and role; `role` (sent
+/// when size control moves) carries role and clientId; `exit` carries code (the attach
+/// client ended); `error` carries message.
 // MARK: - PtyServerMessage
 public struct PtyServerMessage: Codable {
+    /// This terminal connection's id (`pty-…`): what POST /v1/threads/:id/size-control takes.
+    public let clientID: String?
     public let code: Int?
     public let message: String?
+    public let role: PtyRole?
     public let threadID: String?
     public let type: PtyServerMessageType
     /// Grouped tmux view session (`ccx-view-<clientId>`, ADR 0001 D32).
     public let viewSession: String?
 
     public enum CodingKeys: String, CodingKey {
+        case clientID = "clientId"
         case code = "code"
         case message = "message"
+        case role = "role"
         case threadID = "threadId"
         case type = "type"
         case viewSession = "viewSession"
     }
 
-    public init(code: Int?, message: String?, threadID: String?, type: PtyServerMessageType, viewSession: String?) {
+    public init(clientID: String?, code: Int?, message: String?, role: PtyRole?, threadID: String?, type: PtyServerMessageType, viewSession: String?) {
+        self.clientID = clientID
         self.code = code
         self.message = message
+        self.role = role
         self.threadID = threadID
         self.type = type
         self.viewSession = viewSession
     }
 }
 
+/// `primary`: this terminal's size sets the window size (tmux resizes the pane to it).
+/// `viewer`: it never resizes the window (tmux `ignore-size`); it shows the primary's size,
+/// so pan or scale. Query `?role=` on the PTY; default `primary` on loopback with the Mac's
+/// token, `viewer` on the Tailscale listener or with a device token.
+public enum PtyRole: String, Codable {
+    case primary = "primary"
+    case viewer = "viewer"
+}
+
 public enum PtyServerMessageType: String, Codable {
     case error = "error"
     case exit = "exit"
     case ready = "ready"
+    case role = "role"
     case selected = "selected"
+}
+
+/// GET/POST /v1/threads/:id/size-control: the terminals showing this thread now and who sets
+/// its size (`controller`: the primary one; absent when only viewers are attached, the size
+/// then stays as it was).
+// MARK: - SizeControlResponse
+public struct SizeControlResponse: Codable {
+    public let clients: [TerminalClient]
+    public let controller: TerminalClient?
+    public let threadID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case clients = "clients"
+        case controller = "controller"
+        case threadID = "threadId"
+    }
+
+    public init(clients: [TerminalClient], controller: TerminalClient?, threadID: String) {
+        self.clients = clients
+        self.controller = controller
+        self.threadID = threadID
+    }
+}
+
+// MARK: - TerminalClient
+public struct TerminalClient: Codable {
+    public let clientID: String
+    public let cols: Int
+    /// Paired device of the connection, when it used a device token.
+    public let deviceID: String?
+    /// Connected over Tailscale (a phone), else this Mac.
+    public let remote: Bool
+    public let role: PtyRole
+    public let rows: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case clientID = "clientId"
+        case cols = "cols"
+        case deviceID = "deviceId"
+        case remote = "remote"
+        case role = "role"
+        case rows = "rows"
+    }
+
+    public init(clientID: String, cols: Int, deviceID: String?, remote: Bool, role: PtyRole, rows: Int) {
+        self.clientID = clientID
+        self.cols = cols
+        self.deviceID = deviceID
+        self.remote = remote
+        self.role = role
+        self.rows = rows
+    }
+}
+
+/// POST /v1/threads/:id/size-control: make `clientId` (a terminal showing this thread) the
+/// one that sets its size; every other primary terminal showing it becomes a viewer. Each
+/// changed connection gets a `role` text frame.
+// MARK: - SizeControlRequest
+public struct SizeControlRequest: Codable {
+    public let clientID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case clientID = "clientId"
+    }
+
+    public init(clientID: String) {
+        self.clientID = clientID
+    }
 }
 
 // MARK: - Encode/decode helpers

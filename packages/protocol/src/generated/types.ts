@@ -2537,12 +2537,18 @@ export type PtyClientMessageType = "resize" | "select";
 
 /**
  * Text frame from the daemon on WS /v1/threads/:id/pty. Binary frames are raw terminal
- * output. `ready`/`selected` carry threadId and viewSession; `exit` carries code (the
- * attach client ended); `error` carries message.
+ * output. `ready`/`selected` carry threadId, viewSession, clientId and role; `role` (sent
+ * when size control moves) carries role and clientId; `exit` carries code (the attach
+ * client ended); `error` carries message.
  */
 export type PtyServerMessage = {
+    /**
+     * This terminal connection's id (`pty-…`): what POST /v1/threads/:id/size-control takes.
+     */
+    clientId?: string;
     code?:     number;
     message?:  string;
+    role?:     PtyRole;
     threadId?: string;
     type:      PtyServerMessageType;
     /**
@@ -2551,7 +2557,50 @@ export type PtyServerMessage = {
     viewSession?: string;
 }
 
-export type PtyServerMessageType = "ready" | "selected" | "exit" | "error";
+/**
+ * `primary`: this terminal's size sets the window size (tmux resizes the pane to it).
+ * `viewer`: it never resizes the window (tmux `ignore-size`); it shows the primary's size,
+ * so pan or scale. Query `?role=` on the PTY; default `primary` on loopback with the Mac's
+ * token, `viewer` on the Tailscale listener or with a device token.
+ */
+export type PtyRole = "primary" | "viewer";
+
+export type PtyServerMessageType = "ready" | "selected" | "exit" | "error" | "role";
+
+/**
+ * GET/POST /v1/threads/:id/size-control: the terminals showing this thread now and who sets
+ * its size (`controller`: the primary one; absent when only viewers are attached, the size
+ * then stays as it was).
+ */
+export type SizeControlResponse = {
+    clients:     TerminalClient[];
+    controller?: TerminalClient;
+    threadId:    string;
+}
+
+export type TerminalClient = {
+    clientId: string;
+    cols:     number;
+    /**
+     * Paired device of the connection, when it used a device token.
+     */
+    deviceId?: string;
+    /**
+     * Connected over Tailscale (a phone), else this Mac.
+     */
+    remote: boolean;
+    role:   PtyRole;
+    rows:   number;
+}
+
+/**
+ * POST /v1/threads/:id/size-control: make `clientId` (a terminal showing this thread) the
+ * one that sets its size; every other primary terminal showing it becomes a viewer. Each
+ * changed connection gets a `role` text frame.
+ */
+export type SizeControlRequest = {
+    clientId: string;
+}
 
 /** Discriminated union of every transcript.schema.json `oneOf` variant, keyed by `kind`. */
 export type TranscriptMessage =

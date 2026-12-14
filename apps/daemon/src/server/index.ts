@@ -138,6 +138,7 @@ export function startServer(opts: ServerOptions): RunningServer {
       permissions: opts.permissions,
       transcripts: opts.transcripts,
       pty: opts.pty !== undefined,
+      ...(opts.pty ? { sizeControl: opts.pty } : {}),
       ...(opts.lanes ? { lanes: opts.lanes } : {}),
       ...(opts.takeover ? { takeover: opts.takeover } : {}),
       ...(opts.folderAccess ? { folderAccess: opts.folderAccess } : {}),

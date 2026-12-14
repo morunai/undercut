@@ -8,14 +8,20 @@
  *   release a lazy placeholder exactly once (D29.5). Tab switches are select-window on the view.
  * - `destroy-unattached on` is set only after tmux lists the client (set earlier, tmux kills the view at once).
  * - close() kills the attach client and the view; claude and its window keep running (SPEC §4.6).
+ * - Roles (QA P1 #4): a `viewer` attaches with tmux's `ignore-size` client flag, so a phone watching never shrinks the
+ *   Mac's terminal; a `primary` client's size sets the window size (tmux `window-size latest` among primaries).
+ *   setRole() flips the flag live (`refresh-client -f [!]ignore-size`): size control handed over.
  */
 import { randomBytes } from "node:crypto";
 import { CcxError } from "../errors";
-import type { PtyBridge, PtySession, PtySize, TmuxViewSessions } from "../interfaces";
+import type { PtyBridge, PtyRole, PtySession, PtySize, TmuxViewSessions } from "../interfaces";
 
 /** What the bridge needs from the tmux track (CliTmuxServer provides all of it). */
 export interface PtyTmux
-  extends Pick<TmuxViewSessions, "createView" | "markAttached" | "selectWindow" | "killView" | "attachArgv"> {
+  extends Pick<
+    TmuxViewSessions,
+    "createView" | "markAttached" | "selectWindow" | "killView" | "attachArgv" | "setIgnoreSize"
+  > {
   /** Clients attached to a view (to know when destroy-unattached is safe). Without it: a fixed delay. */
   viewClients?(view: string): Promise<number>;
   /** Env for the attach client; default process.env minus TMUX/TMUX_PANE, TERM=xterm-256color. */
@@ -89,16 +95,27 @@ export class TmuxPtyBridge implements PtyBridge {
     return this.sessions.size;
   }
 
-  async open(threadId: string, rawSize: PtySize, onData: (chunk: Uint8Array) => void): Promise<PtySession> {
+  /** Open sessions (size control, diagnostics). */
+  list(): PtySession[] {
+    return [...this.sessions];
+  }
+
+  async open(
+    threadId: string,
+    rawSize: PtySize,
+    onData: (chunk: Uint8Array) => void,
+    opts: { role?: PtyRole } = {},
+  ): Promise<PtySession> {
     const { tmux } = this.deps;
     const size = clampSize(rawSize);
+    const role: PtyRole = opts.role ?? "primary";
     const window = this.deps.resolveWindow(threadId);
     await this.notifyOpen(threadId);
     const clientId = `pty-${randomBytes(6).toString("hex")}`;
     const view = await tmux.createView(clientId, window);
     let proc: PtyProcess;
     try {
-      proc = (this.deps.spawn ?? bunSpawn)(tmux.attachArgv(view), {
+      proc = (this.deps.spawn ?? bunSpawn)(tmux.attachArgv(view, { ignoreSize: role === "viewer" }), {
         env: tmux.attachEnv?.() ?? defaultAttachEnv(),
         size,
         onData,
@@ -107,7 +124,7 @@ export class TmuxPtyBridge implements PtyBridge {
       await tmux.killView(view).catch(() => false);
       throw new CcxError("internal", `could not start tmux attach: ${(err as Error).message}`, { cause: err });
     }
-    const session = new TmuxPtySession(clientId, view, threadId, proc, this);
+    const session = new TmuxPtySession(clientId, view, threadId, proc, this, role, size);
     this.sessions.add(session);
     try {
       await this.awaitAttached(view, proc);
@@ -170,6 +187,8 @@ export class TmuxPtyBridge implements PtyBridge {
 
 class TmuxPtySession implements PtySession {
   private _threadId: string;
+  private _role: PtyRole;
+  private _size: PtySize;
   private closing: Promise<void> | undefined;
   readonly exited: Promise<number | null>;
 
@@ -179,8 +198,12 @@ class TmuxPtySession implements PtySession {
     threadId: string,
     private readonly proc: PtyProcess,
     private readonly bridge: TmuxPtyBridge,
+    role: PtyRole,
+    size: PtySize,
   ) {
     this._threadId = threadId;
+    this._role = role;
+    this._size = size;
     this.exited = proc.exited.then(
       (code) => code,
       () => null,
@@ -193,6 +216,22 @@ class TmuxPtySession implements PtySession {
     return this._threadId;
   }
 
+  get role(): PtyRole {
+    return this._role;
+  }
+
+  get size(): PtySize {
+    return this._size;
+  }
+
+  async setRole(role: PtyRole): Promise<void> {
+    if (this.closing) throw new CcxError("conflict", "terminal session is closed");
+    if (role === this._role) return;
+    if (!this.bridge.tmux.setIgnoreSize) throw new CcxError("not_implemented", "size control");
+    await this.bridge.tmux.setIgnoreSize(this.viewSession, role === "viewer");
+    this._role = role;
+  }
+
   write(data: Uint8Array | string): void {
     if (this.closing) return;
     this.proc.terminal?.write(data);
@@ -201,6 +240,7 @@ class TmuxPtySession implements PtySession {
   resize(size: PtySize): void {
     if (this.closing) return;
     const { cols, rows } = clampSize(size);
+    this._size = { cols, rows };
     this.proc.terminal?.resize(cols, rows);
   }
 

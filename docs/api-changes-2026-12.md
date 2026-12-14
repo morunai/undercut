@@ -562,6 +562,7 @@ From the product QA review of Dec 15 (`ccx-QA-2026-12-15/REVIEW.md`). New capabi
 | `pairing` | §Q1: `POST /v1/pairing`, claim/poll, approve/deny, `GET/DELETE /v1/devices`, `HealthResponse.fingerprint` |
 | `adopt.check` | §Q2: `GET /v1/threads/:id/adopt`, `AdoptRequest.confirm`, single-writer checks |
 | `settings.outsideSessions` | §Q2b: `GET/PUT /v1/settings/outside-sessions` |
+| `pty.roles` | §Q3: `?role=` on the PTY, `role` frames, `GET/POST /v1/threads/:id/size-control` |
 
 ### Q1. Pairing without commands (P0 #1)
 
@@ -724,6 +725,42 @@ terminal show up in ccx and report the session each pid writes. With it, a `clau
 it and answers the same shape with the changes made and `backupPath` (copy of the settings file before the first
 write). Additive and reversible: the user's own hooks and settings stay; turning it off removes only ccx's entries.
 Never changed implicitly.
+
+### Q3. A phone never shrinks the Mac's terminal (P1 #4)
+
+Every terminal connection (`WS /v1/threads/:id/pty`, `WS /v1/lanes/:id/pty`) has a **role** (`PtyRole`):
+
+| Role | tmux | Default for |
+|---|---|---|
+| `primary` | normal client: the window follows its size | loopback with the Mac's token (desktop) |
+| `viewer` | attached with `-f ignore-size`: it never resizes the window, also not when it types or resizes | the Tailscale listener or a device token (phone) |
+
+Ask explicitly with `?role=primary|viewer` on the upgrade (400 for anything else). A viewer gets the window at the
+primary's size: render it at that size and let the user pan or zoom (the `ready` frame's role tells which). When only
+viewers are attached nothing resizes the window. Several primaries: the one used last wins (tmux `window-size latest`).
+
+`PtyServerMessage` (changed): `ready` and `selected` now carry `clientId` (`pty-…`, this connection) and `role`; a new
+text frame `{"type": "role", "role": "primary"|"viewer", "clientId": "pty-…", "threadId": "thr_…"}` arrives when
+size control moves.
+
+#### `GET /v1/threads/:id/size-control` (new) → `SizeControlResponse`
+
+```json
+{"threadId": "thr_01…",
+ "controller": {"clientId": "pty-3f2a9c01b2c4", "role": "primary", "cols": 119, "rows": 35, "remote": false},
+ "clients": [{"clientId": "pty-3f2a9c01b2c4", "role": "primary", "cols": 119, "rows": 35, "remote": false},
+             {"clientId": "pty-77ab01c2d3e4", "role": "viewer", "cols": 45, "rows": 20, "remote": true,
+              "deviceId": "dev_01…"}]}
+```
+The terminals showing this thread right now (`remote`: over Tailscale; `deviceId` when it used a device token) and
+who sets the size (`controller`, absent when only viewers watch). Show "Size: this Mac" / "Size: Alex's iPhone".
+
+#### `POST /v1/threads/:id/size-control` (new) — `SizeControlRequest` `{"clientId": "pty-…"}` → `SizeControlResponse`
+
+Hands size control to that terminal (it must be showing this thread, else 404): it becomes `primary`, every other
+primary terminal showing the thread becomes a `viewer` (each changed connection gets a `role` frame), and the window
+takes the new controller's size at once. Take it back the same way from the Mac (its own `clientId` from `ready`).
+Roles belong to the connection: a terminal that switches tabs (`select`) keeps its role.
 
 ---
 

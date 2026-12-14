@@ -32,6 +32,8 @@ import type {
   PermissionHookOutput,
   PromptRequest,
   PromptResponse,
+  SizeControlRequest,
+  SizeControlResponse,
   StateSnapshot,
   TakeoverRequest,
   TakeoverResponse,
@@ -98,9 +100,10 @@ export const TRANSCRIPT_PAGE_MAX = 1000;
  * loopback AND the Tailscale listener (DECISIONS-2026-12-13 "PTY over Tailscale": token + Tailscale whois +
  * Host/Origin guards; the bearer subprotocol stays loopback-only, so remote clients send the header).
  * Binary frames carry raw terminal bytes; text frames carry `PtyClientMessage` / `PtyServerMessage` JSON. On a
- * lane PTY the `threadId` fields of those messages carry the lane id.
+ * lane PTY the `threadId` fields of those messages carry the lane id. `role` (`PtyRole`): `primary` sets the window
+ * size, `viewer` never resizes it (default: primary on loopback with the Mac's token, viewer otherwise).
  */
-export const PTY_PARAMS = { cols: "cols", rows: "rows" } as const;
+export const PTY_PARAMS = { cols: "cols", rows: "rows", role: "role" } as const;
 
 /** GET /v1/lanes query parameters (both optional, combined with AND). */
 export const LANE_PARAMS = { threadId: "threadId", projectId: "projectId" } as const;
@@ -237,6 +240,10 @@ export const ROUTES = {
   media: { method: "GET", path: "/v1/threads/:id/media" },
   /** WS PTY bridge to the thread's tmux window through a grouped view session (loopback + Tailscale). */
   pty: { method: "GET", path: "/v1/threads/:id/pty" },
+  /** Terminals showing the thread and which one sets its size. */
+  sizeControl: { method: "GET", path: "/v1/threads/:id/size-control" },
+  /** Hand size control to one terminal (SizeControlRequest); the other primaries become viewers. */
+  giveSizeControl: { method: "POST", path: "/v1/threads/:id/size-control" },
   /** Observed lanes of workspace projects (ADR 0003). Query: LANE_PARAMS. */
   lanes: { method: "GET", path: "/v1/lanes" },
   /** Ensure a shell window (not claude) in the lane's worktree, in tmux session `ccx`. */
@@ -296,6 +303,8 @@ export interface RouteBodies {
   transcript: { request: undefined; response: TranscriptPage };
   media: { request: undefined; response: undefined };
   pty: { request: undefined; response: undefined };
+  sizeControl: { request: undefined; response: SizeControlResponse };
+  giveSizeControl: { request: SizeControlRequest; response: SizeControlResponse };
   lanes: { request: undefined; response: ListLanesResponse };
   laneShell: { request: undefined; response: LaneShellResponse };
   lanePty: { request: undefined; response: undefined };

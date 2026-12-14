@@ -1194,11 +1194,11 @@
     "PtyServerMessageType": {
       "title": "PtyServerMessageType",
       "type": "string",
-      "enum": ["ready", "selected", "exit", "error"]
+      "enum": ["ready", "selected", "exit", "error", "role"]
     },
     "PtyServerMessage": {
       "title": "PtyServerMessage",
-      "description": "Text frame from the daemon on WS /v1/threads/:id/pty. Binary frames are raw terminal output. `ready`/`selected` carry threadId and viewSession; `exit` carries code (the attach client ended); `error` carries message.",
+      "description": "Text frame from the daemon on WS /v1/threads/:id/pty. Binary frames are raw terminal output. `ready`/`selected` carry threadId, viewSession, clientId and role; `role` (sent when size control moves) carries role and clientId; `exit` carries code (the attach client ended); `error` carries message.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type"],
@@ -1218,6 +1218,82 @@
         },
         "message": {
           "type": "string"
+        },
+        "clientId": {
+          "type": "string",
+          "description": "This terminal connection's id (`pty-…`): what POST /v1/threads/:id/size-control takes."
+        },
+        "role": {
+          "$ref": "#/$defs/PtyRole"
+        }
+      }
+    },
+    "PtyRole": {
+      "title": "PtyRole",
+      "type": "string",
+      "enum": ["primary", "viewer"],
+      "description": "`primary`: this terminal's size sets the window size (tmux resizes the pane to it). `viewer`: it never resizes the window (tmux `ignore-size`); it shows the primary's size, so pan or scale. Query `?role=` on the PTY; default `primary` on loopback with the Mac's token, `viewer` on the Tailscale listener or with a device token."
+    },
+    "TerminalClient": {
+      "title": "TerminalClient",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clientId", "role", "cols", "rows", "remote"],
+      "properties": {
+        "clientId": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/PtyRole"
+        },
+        "cols": {
+          "type": "integer"
+        },
+        "rows": {
+          "type": "integer"
+        },
+        "remote": {
+          "type": "boolean",
+          "description": "Connected over Tailscale (a phone), else this Mac."
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "Paired device of the connection, when it used a device token."
+        }
+      }
+    },
+    "SizeControlResponse": {
+      "title": "SizeControlResponse",
+      "description": "GET/POST /v1/threads/:id/size-control: the terminals showing this thread now and who sets its size (`controller`: the primary one; absent when only viewers are attached, the size then stays as it was).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "clients"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "controller": {
+          "$ref": "#/$defs/TerminalClient"
+        },
+        "clients": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TerminalClient"
+          }
+        }
+      }
+    },
+    "SizeControlRequest": {
+      "title": "SizeControlRequest",
+      "description": "POST /v1/threads/:id/size-control: make `clientId` (a terminal showing this thread) the one that sets its size; every other primary terminal showing it becomes a viewer. Each changed connection gets a `role` text frame.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clientId"],
+      "properties": {
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       }
     }

@@ -27,7 +27,7 @@ import { createHookRoutes, HOOK_MAX_BODY_BYTES } from "../hooks/routes";
 import type { Clock, HookIngest, PermissionBroker, SpawnOrigin, ThreadService, TranscriptTailer } from "../interfaces";
 import { LANE_ID_RE } from "../lanes/scan";
 import type { PairingService } from "../pairing/service";
-import { type PtyWsData, ptyUpgradeData } from "../pty/ws";
+import { type PtyWsData, type PtyWsHandler, ptyUpgradeData } from "../pty/ws";
 import { handleMediaRequest, handleTranscriptRequest } from "../transcripts/route";
 import { bearerFromHeader, bearerFromWsProtocol, constantTimeEqual } from "./auth";
 import { AuthFailureLimiter, hasSecretQuery, hostAllowed, originAllowed } from "./guards";
@@ -84,6 +84,8 @@ export interface HttpDeps {
    * token authenticates.
    */
   pairing?: PairingRoutes;
+  /** GET/POST /v1/threads/:id/size-control (PtyWsHandler). Absent → 501. */
+  sizeControl?: Pick<PtyWsHandler, "sizeControl" | "giveSizeControl">;
   /** GET/PUT /v1/settings/outside-sessions (install/outside.ts). Absent → 501. */
   outsideSessions?: {
     get(): Promise<OutsideSessionsSettings>;
@@ -329,6 +331,15 @@ export function createFetchHandler(deps: HttpDeps) {
       const force = parseForce(url);
       return json(await deps.threads.deleteThread(id as string, { force }));
     })
+    .add("GET", ROUTES.sizeControl.path, (_ctx, { id }) => {
+      if (!deps.sizeControl) throw notImplemented("terminal bridge");
+      return json(deps.sizeControl.sizeControl(id as string));
+    })
+    .add("POST", ROUTES.giveSizeControl.path, async ({ req }, { id }) => {
+      if (!deps.sizeControl) throw notImplemented("terminal bridge");
+      const input = await body(req, "SizeControlRequest");
+      return json(await deps.sizeControl.giveSizeControl(id as string, input.clientId));
+    })
     .add("GET", ROUTES.media.path, async ({ url }, { id }) => {
       if (!deps.transcripts) throw notImplemented("transcripts");
       return handleMediaRequest(deps.transcripts, id as string, new URLSearchParams(url.search));
@@ -372,8 +383,11 @@ export function createFetchHandler(deps: HttpDeps) {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       throw new CcxError("bad_request", "websocket upgrade required");
     }
+    // A phone (Tailscale listener or a device token) watches by default: it never shrinks the Mac's terminal.
+    const phone = !local || cred.kind === "device";
     const data: PtyWsData = {
-      ...ptyUpgradeData(target, url),
+      ...ptyUpgradeData(target, url, phone ? "viewer" : "primary"),
+      ...(local ? {} : { remote: true }),
       ...(cred.kind === "device" ? { deviceId: cred.deviceId } : {}),
     };
     // The subprotocol is a credential carrier only on loopback (0002 D10); remote clients send the header.

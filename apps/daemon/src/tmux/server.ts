@@ -365,9 +365,20 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     return r.stdout.split("\n").filter((s) => s.startsWith(TMUX_VIEW_SESSION_PREFIX));
   }
 
-  attachArgv(view: string): readonly string[] {
+  attachArgv(view: string, opts: { ignoreSize?: boolean } = {}): readonly string[] {
     checkView(view);
-    return [...this.base, "attach-session", "-t", `=${view}`];
+    return [...this.base, "attach-session", ...(opts.ignoreSize ? ["-f", "ignore-size"] : []), "-t", `=${view}`];
+  }
+
+  /** `refresh-client -f [!]ignore-size` for every client of `view` (one per view in practice). */
+  async setIgnoreSize(view: string, ignore: boolean): Promise<void> {
+    checkView(view);
+    const r = await this.run(["list-clients", "-t", `=${view}`, "-F", "#{client_name}"]);
+    if (r.code !== 0) throw viewError("list-clients", r, view);
+    for (const name of r.stdout.split("\n").filter(Boolean)) {
+      const f = await this.run(["refresh-client", "-t", name, "-f", ignore ? "ignore-size" : "!ignore-size"]);
+      if (f.code !== 0) throw viewError("refresh-client", f, view);
+    }
   }
 
   /** Environment for an attach client (D31): no TMUX (not nested), xterm-256color. */

@@ -22,4 +22,5 @@ export const DAEMON_CAPABILITIES = [
   "pairing",
   "adopt.check",
   "settings.outsideSessions",
+  "pty.roles",
 ] as const;

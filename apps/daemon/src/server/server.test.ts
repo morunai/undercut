@@ -85,6 +85,8 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.setOutsideSessions.method, ROUTES.setOutsideSessions.path, { enabled: true }],
   [ROUTES.takeoverThread.method, routePath("takeoverThread", { id: "thr_a" })],
   [ROUTES.pty.method, routePath("pty", { id: "thr_a" })],
+  [ROUTES.sizeControl.method, routePath("sizeControl", { id: "thr_a" })],
+  [ROUTES.giveSizeControl.method, routePath("giveSizeControl", { id: "thr_a" }), { clientId: "pty-1" }],
   [ROUTES.lanes.method, ROUTES.lanes.path],
   [ROUTES.laneShell.method, routePath("laneShell", { id: LANE })],
   [ROUTES.lanePty.method, routePath("lanePty", { id: LANE })],
@@ -582,9 +584,10 @@ describe("listener classes (ADR 0002 D1, D14, D18)", () => {
 
     expect(await at(threadPty, { ...AUTH, ...ws })).toBeUndefined();
     expect(await at(lanePty, { ...AUTH, ...ws })).toBeUndefined();
+    // A phone watches by default: it never resizes the Mac's terminal (`?role=primary` asks for size control).
     expect(upgrades).toEqual([
-      { kind: "pty", threadId: "thr_a", size: { cols: 100, rows: 30 } },
-      { kind: "pty", threadId: LANE, size: { cols: 80, rows: 24 } },
+      { kind: "pty", threadId: "thr_a", size: { cols: 100, rows: 30 }, role: "viewer", remote: true },
+      { kind: "pty", threadId: LANE, size: { cols: 80, rows: 24 }, role: "viewer", remote: true },
     ]);
     // Token required; the bearer subprotocol is a loopback-only carrier (0002 D10).
     expect((await at(threadPty, ws))?.status).toBe(401);

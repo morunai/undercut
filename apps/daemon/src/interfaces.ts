@@ -486,8 +486,13 @@ export interface TmuxViewSessions {
   selectWindow(view: string, threadName: string): Promise<void>;
   killView(view: string): Promise<boolean>;
   listViews(): Promise<string[]>;
-  /** argv that attaches a client to `view`: `[tmux, -L, <socket>, attach-session, -t, <view>]`. */
-  attachArgv(view: string): readonly string[];
+  /**
+   * argv that attaches a client to `view`: `[tmux, -L, <socket>, attach-session, -t, <view>]`. `ignoreSize`: the client
+   * never changes the size of the windows it shows (`-f ignore-size`; a phone watching a Mac's terminal).
+   */
+  attachArgv(view: string, opts?: { ignoreSize?: boolean }): readonly string[];
+  /** Switch the `ignore-size` flag of the client(s) attached to `view` (size control handed over). */
+  setIgnoreSize?(view: string, ignore: boolean): Promise<void>;
 }
 
 /** Everything the tmux track implements on the dedicated server. */
@@ -519,12 +524,24 @@ export interface PtySize {
   rows: number;
 }
 
+/**
+ * `primary`: the client's size sets the window size (desktop). `viewer`: it never resizes the window (tmux
+ * `ignore-size`); it sees the primary's size and pans/scales (phone).
+ */
+export type PtyRole = "primary" | "viewer";
+
 /** One attached terminal pane (one WS connection). */
 export interface PtySession {
   readonly id: string;
   /** `ccx-view-<id>`. */
   readonly viewSession: string;
   readonly threadId: string;
+  /** Whether this client sets the window size. */
+  readonly role: PtyRole;
+  /** Last size the client reported. */
+  readonly size: PtySize;
+  /** Hand size control to (primary) or take it from (viewer) this client. */
+  setRole(role: PtyRole): Promise<void>;
   /** Raw input bytes from the client. */
   write(data: Uint8Array | string): void;
   /** proc.terminal.resize. */
@@ -543,7 +560,12 @@ export interface PtySession {
  * Tailscale listener (DECISIONS-2026-12-13 "PTY over Tailscale"). A lane id (ADR 0003) targets a lane shell.
  */
 export interface PtyBridge {
-  open(threadId: string, size: PtySize, onData: (chunk: Uint8Array) => void): Promise<PtySession>;
+  open(
+    threadId: string,
+    size: PtySize,
+    onData: (chunk: Uint8Array) => void,
+    opts?: { role?: PtyRole },
+  ): Promise<PtySession>;
   /** Daemon shutdown: close every session (tmux and claude keep running). */
   closeAll(): Promise<void>;
 }

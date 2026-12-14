@@ -9,6 +9,7 @@ import type {
   PairingPollRequest,
   PermissionDecisionRequest,
   PromptRequest,
+  SizeControlRequest,
   TakeoverRequest,
   UpdateProjectRequest,
   UpdateThreadRequest,
@@ -36,6 +37,7 @@ export interface RequestBodies {
   PairingPollRequest: PairingPollRequest;
   AdoptRequest: AdoptRequest;
   OutsideSessionsRequest: OutsideSessionsRequest;
+  SizeControlRequest: SizeControlRequest;
 }
 export type RequestBodyName = keyof RequestBodies;
 
@@ -97,6 +99,7 @@ export function warmValidators(): void {
     "PairingPollRequest",
     "AdoptRequest",
     "OutsideSessionsRequest",
+    "SizeControlRequest",
   ] as const) {
     validator(name);
   }

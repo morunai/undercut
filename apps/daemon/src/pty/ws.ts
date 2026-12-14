@@ -8,16 +8,26 @@
  * client and PtyServerMessage (`ready`, `selected`, `exit`, `error`) from the daemon. Closing the socket closes
  * the view session; tmux and claude keep running.
  */
-import { PTY_PARAMS, type PtyClientMessage, type PtyServerMessage } from "@ccx/protocol";
+import {
+  PTY_PARAMS,
+  type PtyClientMessage,
+  type PtyServerMessage,
+  type SizeControlResponse,
+  type TerminalClient,
+} from "@ccx/protocol";
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 import { CcxError, toCcxError } from "../errors";
-import type { PtyBridge, PtySession, PtySize } from "../interfaces";
+import type { PtyBridge, PtyRole, PtySession, PtySize } from "../interfaces";
 
 /** Per-connection data the server attaches at upgrade time (`kind` lets it share one websocket handler). */
 export interface PtyWsData {
   kind: "pty";
   threadId: string;
   size: PtySize;
+  /** Size role asked for at attach (`?role=`, else the listener's default). */
+  role: PtyRole;
+  /** Connected over the Tailscale listener. */
+  remote?: boolean;
   /** Set when the client authenticated with a paired device's token (revocation closes it). */
   deviceId?: string;
   /** @internal */
@@ -52,9 +62,20 @@ export function parsePtySize(url: URL): PtySize {
   return { cols: read(PTY_PARAMS.cols, 80), rows: read(PTY_PARAMS.rows, 24) };
 }
 
-/** Upgrade data for the server: `server.upgrade(req, { data: ptyUpgradeData(threadId, url) })`. */
-export function ptyUpgradeData(threadId: string, url: URL): PtyWsData {
-  return { kind: "pty", threadId, size: parsePtySize(url) };
+/** `?role=primary|viewer` (PTY_PARAMS.role); absent → `fallback`. */
+export function parsePtyRole(url: URL, fallback: PtyRole): PtyRole {
+  const raw = url.searchParams.get(PTY_PARAMS.role);
+  if (raw === null || raw === "") return fallback;
+  if (raw !== "primary" && raw !== "viewer") throw new CcxError("bad_request", "role must be primary or viewer");
+  return raw;
+}
+
+/**
+ * Upgrade data for the server: `server.upgrade(req, { data: ptyUpgradeData(threadId, url, defaultRole) })`.
+ * `defaultRole`: what a client that does not say gets (desktop on loopback: primary; phone: viewer).
+ */
+export function ptyUpgradeData(threadId: string, url: URL, defaultRole: PtyRole = "primary"): PtyWsData {
+  return { kind: "pty", threadId, size: parsePtySize(url), role: parsePtyRole(url, defaultRole) };
 }
 
 /** Validates a text frame; undefined when it is not a well-formed PtyClientMessage. */
@@ -119,9 +140,14 @@ export class PtyWsHandler {
     this.sockets.add(ws);
     const data = ws.data;
     void this.bridge
-      .open(data.threadId, data.size, (chunk) => {
-        if (!data.closed) ws.sendBinary(chunk);
-      })
+      .open(
+        data.threadId,
+        data.size,
+        (chunk) => {
+          if (!data.closed) ws.sendBinary(chunk);
+        },
+        { role: data.role },
+      )
       .then(
         (session) => {
           if (data.closed) {
@@ -129,7 +155,13 @@ export class PtyWsHandler {
             return;
           }
           data.session = session;
-          send(ws, { type: "ready", threadId: session.threadId, viewSession: session.viewSession });
+          send(ws, {
+            type: "ready",
+            threadId: session.threadId,
+            viewSession: session.viewSession,
+            clientId: session.id,
+            role: session.role,
+          });
           for (const input of data.pending ?? []) session.write(input);
           data.pending = undefined;
           void session.exited.then((code) => {
@@ -172,7 +204,14 @@ export class PtyWsHandler {
     }
     const target = parsed.threadId as string;
     session.select(target).then(
-      () => send(ws, { type: "selected", threadId: target, viewSession: session.viewSession }),
+      () =>
+        send(ws, {
+          type: "selected",
+          threadId: target,
+          viewSession: session.viewSession,
+          clientId: session.id,
+          role: session.role,
+        }),
       (err: unknown) => send(ws, { type: "error", message: toCcxError(err).message }),
     );
   }
@@ -194,6 +233,50 @@ export class PtyWsHandler {
       this.close(ws);
       ws.close(code, reason);
     }
+  }
+
+  /** Terminals showing `threadId` now, and the one whose size the window follows (the first primary). */
+  sizeControl(threadId: string): SizeControlResponse {
+    const clients: TerminalClient[] = [];
+    for (const ws of this.sockets) {
+      const session = ws.data.session;
+      if (!session || session.threadId !== threadId) continue;
+      clients.push({
+        clientId: session.id,
+        role: session.role,
+        cols: session.size.cols,
+        rows: session.size.rows,
+        remote: ws.data.remote === true,
+        ...(ws.data.deviceId ? { deviceId: ws.data.deviceId } : {}),
+      });
+    }
+    const controller = clients.find((c) => c.role === "primary");
+    return { threadId, ...(controller ? { controller } : {}), clients };
+  }
+
+  /**
+   * POST /v1/threads/:id/size-control: `clientId` (showing `threadId`) becomes primary; every other primary showing
+   * the thread becomes a viewer. Changed connections get a `role` frame. 404 when no such terminal shows the thread.
+   */
+  async giveSizeControl(threadId: string, clientId: string): Promise<SizeControlResponse> {
+    const showing = [...this.sockets].filter((ws) => ws.data.session?.threadId === threadId);
+    const target = showing.find((ws) => ws.data.session?.id === clientId);
+    if (!target?.data.session) {
+      throw new CcxError("not_found", `no terminal ${clientId} is showing thread ${threadId}`);
+    }
+    // Take it away from the others first, so two clients never fight over the size.
+    for (const ws of showing) {
+      const s = ws.data.session as PtySession;
+      if (ws === target || s.role !== "primary") continue;
+      await s.setRole("viewer");
+      send(ws, { type: "role", role: "viewer", clientId: s.id, threadId });
+    }
+    const t = target.data.session;
+    if (t.role !== "primary") {
+      await t.setRole("primary");
+      send(target, { type: "role", role: "primary", clientId: t.id, threadId });
+    }
+    return this.sizeControl(threadId);
   }
 
   /** A paired device was revoked: close its terminals with `code`. */

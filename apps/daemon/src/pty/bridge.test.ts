@@ -141,7 +141,11 @@ describe("PTY WS protocol", () => {
       kind: "pty",
       threadId: "thr_x",
       size: { cols: 10, rows: 24 },
+      role: "primary",
     });
+    expect(ptyUpgradeData("thr_x", new URL("http://x/"), "viewer").role).toBe("viewer");
+    expect(ptyUpgradeData("thr_x", new URL("http://x/?role=primary"), "viewer").role).toBe("primary");
+    expect(() => ptyUpgradeData("thr_x", new URL("http://x/?role=boss"))).toThrow(CcxError);
     expect(parsePtyClientMessage('{"type":"resize","cols":10,"rows":5}')).toEqual({
       type: "resize",
       cols: 10,
@@ -218,6 +222,65 @@ describe("PTY WS protocol", () => {
       };
       await waitUntil(() => closed);
       expect(msgs[0]).toMatchObject({ type: "error" });
+    } finally {
+      await ws.closeAll();
+      server.stop(true);
+    }
+  });
+
+  test("a viewer (phone) never shrinks the primary's (Mac's) window; size control can be handed over and back", async () => {
+    const b = bridge();
+    const ws = new PtyWsHandler(b);
+    const server = Bun.serve<PtyWsData>({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req, srv) {
+        const url = new URL(req.url);
+        const threadId = url.pathname.split("/")[3] as string;
+        if (srv.upgrade(req, { data: ptyUpgradeData(threadId, url) })) return undefined;
+        return new Response("upgrade failed", { status: 400 });
+      },
+      websocket: ws.handler,
+    });
+    const windowSize = () =>
+      tmuxRaw(socket, "display-message", "-p", "-t", "=ccx:=thr_p2", "#{window_width}x#{window_height}");
+    const connect = async (query: string) => {
+      const c = new WebSocket(`ws://127.0.0.1:${server.port}/v1/threads/thr_p2/pty?${query}`);
+      const control: PtyServerMessage[] = [];
+      c.onmessage = (e) => {
+        if (typeof e.data === "string") control.push(JSON.parse(e.data));
+      };
+      await waitUntil(() => control.find((m) => m.type === "ready"));
+      return { c, control, ready: control.find((m) => m.type === "ready") as PtyServerMessage };
+    };
+    try {
+      const mac = await connect("cols=119&rows=35");
+      expect(mac.ready.role).toBe("primary");
+      await waitUntil(() => windowSize() === "119x35");
+      const phone = await connect("cols=45&rows=20&role=viewer");
+      expect(phone.ready.role).toBe("viewer");
+      phone.c.send(new TextEncoder().encode("x"));
+      phone.c.send(JSON.stringify({ type: "resize", cols: 44, rows: 19 }));
+      await Bun.sleep(300);
+      expect(windowSize()).toBe("119x35");
+      const state = ws.sizeControl("thr_p2");
+      expect(state.controller?.clientId).toBe(mac.ready.clientId as string);
+      expect(state.clients.map((c) => [c.role, c.cols, c.rows])).toEqual([
+        ["primary", 119, 35],
+        ["viewer", 44, 19],
+      ]);
+
+      const handed = await ws.giveSizeControl("thr_p2", phone.ready.clientId as string);
+      expect(handed.controller?.clientId).toBe(phone.ready.clientId as string);
+      await waitUntil(() => windowSize() === "44x19");
+      await waitUntil(() => mac.control.find((m) => m.type === "role" && m.role === "viewer"));
+      await waitUntil(() => phone.control.find((m) => m.type === "role" && m.role === "primary"));
+
+      await ws.giveSizeControl("thr_p2", mac.ready.clientId as string);
+      await waitUntil(() => windowSize() === "119x35");
+      await expect(ws.giveSizeControl("thr_p2", "pty-nope")).rejects.toMatchObject({ code: "not_found" });
+      mac.c.close();
+      phone.c.close();
     } finally {
       await ws.closeAll();
       server.stop(true);
