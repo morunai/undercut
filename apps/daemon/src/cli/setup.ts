@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { parsePort, resolvePaths } from "../config";
 import { defaultExec } from "../install/doctor";
+import { checkPrerequisites } from "../install/prereqs";
 import {
   currentSource,
   PERSISTED_SETTINGS,
@@ -99,7 +100,18 @@ export async function setupCommand(ctx: CliContext, argv: readonly string[]): Pr
       ...where,
       settings: Object.fromEntries(PERSISTED_SETTINGS.map((k) => [k, ctx.env[k]])),
     },
-    { exec },
+    {
+      exec,
+      prerequisites: (path) =>
+        checkPrerequisites({
+          path,
+          claudeBin: ctx.env.CCX_CLAUDE_BIN || "claude",
+          home,
+          env: ctx.env,
+          exec,
+          now: () => Date.now(),
+        }),
+    },
   );
   printSetup(ctx, res, json);
   return res.ok ? EXIT.ok : EXIT.error;
@@ -116,6 +128,16 @@ function printSetup(ctx: CliContext, r: SetupReport, json: boolean): void {
   ctx.io.out(`  ccx command   ${r.cli.path ?? "-"} [${r.cli.status}]`);
   ctx.io.out(`  LaunchAgent   ${r.launchAgent.path} [${r.launchAgent.status}, ${r.launchAgent.action}]`);
   if (r.globalHooks) ctx.io.out(`  global hooks  [${r.globalHooks.status}]`);
+  if (r.prerequisites) {
+    for (const p of [r.prerequisites.tmux, r.prerequisites.claude, r.prerequisites.git]) {
+      const what = p.ok
+        ? `${p.version ?? "ok"}${p.signedIn === false ? " (not signed in)" : ""}`
+        : `MISSING: ${p.problem ?? ""}`;
+      ctx.io.out(`  ${p.name.padEnd(13)} ${what}${p.fix && !p.ok ? ` (${p.fix})` : ""}`);
+    }
+  }
+  if (r.ready)
+    ctx.io.out(`  ready         service ${r.ready.service ? "yes" : "no"}, Claude ${r.ready.claude ? "yes" : "no"}`);
   if (r.daemon) {
     ctx.io.out(
       `  daemon        ${r.daemon.url} ${r.daemon.healthy ? `ok (pid ${r.daemon.pid}, ${r.daemon.version})` : "NOT healthy"}`,

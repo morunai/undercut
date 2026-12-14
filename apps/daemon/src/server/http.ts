@@ -15,6 +15,8 @@ import {
   type ListLanesResponse,
   type OkResponse,
   type OutsideSessionsSettings,
+  type Prerequisites,
+  type PrerequisitesResponse,
   type ProcessIdentity,
   type PromptResponse,
   ROUTES,
@@ -26,6 +28,7 @@ import type { Server } from "bun";
 import type { PeerVerdict } from "../config/whois";
 import { CcxError, notImplemented, toCcxError } from "../errors";
 import { createHookRoutes, HOOK_MAX_BODY_BYTES } from "../hooks/routes";
+import { type PrerequisiteCache, readiness } from "../install/prereqs";
 import type { Clock, HookIngest, PermissionBroker, SpawnOrigin, ThreadService, TranscriptTailer } from "../interfaces";
 import { LANE_ID_RE } from "../lanes/scan";
 import type { PairingService } from "../pairing/service";
@@ -89,6 +92,8 @@ export interface HttpDeps {
   pairing?: PairingRoutes;
   /** GET /v1/threads/:id/history, GET/POST /v1/threads/:id/scroll (threads/history.ts). Absent → 501. */
   history?: Pick<HistoryService, "search" | "position" | "scroll">;
+  /** HealthResponse.prerequisites / ready, POST /v1/prerequisites (install/prereqs.ts). */
+  prerequisites?: Pick<PrerequisiteCache, "get" | "refresh">;
   /** GET/POST /v1/threads/:id/size-control (PtyWsHandler). Absent → 501. */
   sizeControl?: Pick<PtyWsHandler, "sizeControl" | "giveSizeControl">;
   /** GET/PUT /v1/settings/outside-sessions (install/outside.ts). Absent → 501. */
@@ -162,6 +167,11 @@ function parseForce(url: URL): boolean {
   if (raw === null || raw === "false" || raw === "0") return false;
   if (raw === "true" || raw === "1" || raw === "") return true;
   throw new CcxError("bad_request", `${DELETE_FORCE_PARAM} must be true or false`);
+}
+
+/** Health fields for the tool check: absent until it ran once. */
+function prerequisiteFields(p: Prerequisites | undefined): Pick<HealthResponse, "prerequisites" | "ready"> {
+  return p ? { prerequisites: p, ready: readiness(p) } : { ready: readiness(undefined) };
 }
 
 /** GET /v1/threads/:id/history query (HISTORY_PARAMS). */
@@ -250,7 +260,14 @@ export function createFetchHandler(deps: HttpDeps) {
         ...(deps.health.capabilities ? { capabilities: deps.health.capabilities } : {}),
         ...(deps.folderAccess ? { folderAccess: deps.folderAccess.list() } : {}),
         ...(deps.pairing ? { fingerprint: deps.pairing.fingerprint() } : {}),
+        ...(deps.prerequisites ? prerequisiteFields(deps.prerequisites.get()) : {}),
       };
+      return json(res);
+    })
+    .add("POST", ROUTES.prerequisites.path, async () => {
+      if (!deps.prerequisites) throw notImplemented("prerequisite checks");
+      const prerequisites = await deps.prerequisites.refresh();
+      const res: PrerequisitesResponse = { prerequisites, ready: readiness(prerequisites) };
       return json(res);
     })
     .add("POST", ROUTES.folderAccess.path, async () => {

@@ -82,6 +82,8 @@ export interface ServerOptions {
   folderAccess?: HttpDeps["folderAccess"];
   /** Pairing routes and device tokens (pairing/service.ts). */
   pairing?: HttpDeps["pairing"];
+  /** Tool checks for health (install/prereqs.ts). */
+  prerequisites?: HttpDeps["prerequisites"];
   /** Terminal history search and scrolling. */
   history?: HttpDeps["history"];
   /** GET/PUT /v1/settings/outside-sessions. */
@@ -147,6 +149,7 @@ export function startServer(opts: ServerOptions): RunningServer {
       ...(opts.pairing ? { pairing: opts.pairing } : {}),
       ...(opts.outsideSessions ? { outsideSessions: opts.outsideSessions } : {}),
       ...(opts.history ? { history: opts.history } : {}),
+      ...(opts.prerequisites ? { prerequisites: opts.prerequisites } : {}),
       ...(opts.ready ? { ready: opts.ready } : {}),
       ...(opts.peerCheck && hostname !== LOOPBACK_V4 ? { peerCheck: opts.peerCheck } : {}),
       clock,

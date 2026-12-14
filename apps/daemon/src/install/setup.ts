@@ -39,7 +39,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { ensureHookScripts, HOOK_SCRIPTS, isCompiledBinary } from "@ccx/hooks";
-import type { HealthResponse } from "@ccx/protocol";
+import type { HealthResponse, Prerequisites } from "@ccx/protocol";
 import { ensureCcxHome, HOME_MARKER } from "../config";
 import { isShimFile } from "../threads/terminal";
 import { type ExecLike, LAUNCHD_LABEL } from "./doctor";
@@ -50,6 +50,7 @@ import {
   type InstallResult,
   SettingsInstaller,
 } from "./installer";
+import { readiness } from "./prereqs";
 
 /** What runs the daemon: the self-contained binary, or bun + the CLI entry (from source). */
 export type DaemonSource = { kind: "binary"; path: string } | { kind: "source"; bun: string; entry: string };
@@ -164,6 +165,11 @@ export interface SetupDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Global hooks installer (tests inject one that writes into a temp dir). */
   installer?: Pick<SettingsInstaller, "install" | "uninstall">;
+  /**
+   * tmux / claude / git as the daemon will find them (install/prereqs.ts), reported separately from the service.
+   * Called with the PATH the LaunchAgent gets. Absent → not reported.
+   */
+  prerequisites?: (path: string) => Promise<Prerequisites>;
   log?: (line: string) => void;
 }
 
@@ -179,6 +185,10 @@ export interface SetupReport {
   launchAgent: { path: string; status: StepStatus; action: "bootstrap" | "reload" | "kickstart" | "none" | "skipped" };
   daemon?: { url: string; healthy: boolean; version?: string; build?: string; pid?: number };
   globalHooks?: { status: StepStatus; changes: number };
+  /** The tools the daemon needs, as it will find them; `ready.claude` false: show their problems. */
+  prerequisites?: Prerequisites;
+  /** `service`: the daemon answers (setup ok); `claude`: new Claude threads can start (tmux, claude, signed in). */
+  ready?: { service: boolean; claude: boolean };
   notes: string[];
 }
 
@@ -516,6 +526,17 @@ async function serviceState(
 }
 
 export async function runSetup(o: SetupOptions, deps: SetupDeps): Promise<SetupReport> {
+  const report = await runSetupSteps(o, deps);
+  if (report.prerequisites) {
+    report.ready = {
+      service: report.daemon?.healthy === true,
+      claude: readiness(report.prerequisites).claude,
+    };
+  }
+  return report;
+}
+
+async function runSetupSteps(o: SetupOptions, deps: SetupDeps): Promise<SetupReport> {
   const notes: string[] = [];
   const url = `http://127.0.0.1:${o.port}`;
   const health = deps.health ?? defaultHealth;
@@ -587,6 +608,14 @@ export async function runSetup(o: SetupOptions, deps: SetupDeps): Promise<SetupR
     launchAgent: { path: plistPath, status: plistStatus, action: "skipped" },
     notes,
   };
+
+  if (deps.prerequisites) {
+    try {
+      report.prerequisites = await deps.prerequisites(daemonPath(o.home, o.path));
+    } catch (err) {
+      notes.push(`could not check tmux / claude: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
   if (o.globalHooks) {
     const installer = deps.installer ?? new SettingsInstaller();

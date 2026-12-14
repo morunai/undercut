@@ -106,6 +106,108 @@
         "fingerprint": {
           "type": "string",
           "description": "Identity of this daemon (`xxxx-xxxx-xxxx-xxxx`, derived from its token): the same value is in the pairing QR code and in the claim answers, so a phone can check it reached the Mac it scanned. Changes with `ccx token rotate`."
+        },
+        "prerequisites": {
+          "$ref": "#/$defs/Prerequisites",
+          "description": "The tools the daemon needs, as the daemon itself finds them (its PATH). Refreshed every minute; POST /v1/prerequisites rechecks now. Absent until the first check finished (a second after start)."
+        },
+        "ready": {
+          "$ref": "#/$defs/Readiness",
+          "description": "\"Service running\" (this answer) vs \"Ready to start Claude\" (`ready.claude`)."
+        }
+      }
+    },
+    "Prerequisite": {
+      "title": "Prerequisite",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "ok"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": ["tmux", "claude", "git"]
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "Found, runs, and new enough."
+        },
+        "path": {
+          "type": "string",
+          "description": "Absolute path found on the daemon's PATH."
+        },
+        "version": {
+          "type": "string"
+        },
+        "minVersion": {
+          "type": "string",
+          "description": "Oldest version ccx works with, when there is one."
+        },
+        "signedIn": {
+          "type": "boolean",
+          "description": "claude only: an account or API key is configured (Claude Code's `~/.claude.json` has a claude.ai account or an API key, or the environment selects an API key / Bedrock / Vertex). false: run `claude` once and sign in. Absent: cannot tell."
+        },
+        "signInMethod": {
+          "type": "string",
+          "enum": ["claude.ai", "api_key", "bedrock", "vertex"]
+        },
+        "problem": {
+          "type": "string",
+          "description": "What is wrong, as a sentence for people."
+        },
+        "fix": {
+          "type": "string",
+          "description": "What to do (a command or where to get it)."
+        }
+      }
+    },
+    "Prerequisites": {
+      "title": "Prerequisites",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tmux", "claude", "git", "checkedAt"],
+      "properties": {
+        "tmux": {
+          "$ref": "#/$defs/Prerequisite"
+        },
+        "claude": {
+          "$ref": "#/$defs/Prerequisite"
+        },
+        "git": {
+          "$ref": "#/$defs/Prerequisite"
+        },
+        "checkedAt": {
+          "type": "integer"
+        }
+      }
+    },
+    "Readiness": {
+      "title": "Readiness",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["service", "claude"],
+      "properties": {
+        "service": {
+          "type": "boolean",
+          "description": "The daemon runs (always true in an answer from it)."
+        },
+        "claude": {
+          "type": "boolean",
+          "description": "tmux and claude are usable and claude is signed in (or that cannot be told): new Claude threads will start. false: show the prerequisite problems."
+        }
+      }
+    },
+    "PrerequisitesResponse": {
+      "title": "PrerequisitesResponse",
+      "description": "POST /v1/prerequisites: check the tools again now (the onboarding's Recheck button).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prerequisites", "ready"],
+      "properties": {
+        "prerequisites": {
+          "$ref": "#/$defs/Prerequisites"
+        },
+        "ready": {
+          "$ref": "#/$defs/Readiness"
         }
       }
     },

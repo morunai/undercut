@@ -193,6 +193,30 @@ describe("ccx setup", () => {
     expect(verbs(w.calls)).toEqual([]);
   });
 
+  test("prerequisites are reported apart from the service: running is not ready to start Claude", async () => {
+    const w = world();
+    const paths: string[] = [];
+    const r = await runSetup(w.opts, {
+      ...w.deps,
+      prerequisites: async (path) => {
+        paths.push(path);
+        return {
+          tmux: { name: "tmux", ok: true, version: "3.6a" },
+          claude: { name: "claude", ok: false, problem: "Claude Code is not installed" },
+          git: { name: "git", ok: true },
+          checkedAt: 1,
+        };
+      },
+    });
+    expect(r.ok).toBe(true);
+    expect(r.ready).toEqual({ service: true, claude: false });
+    expect(r.prerequisites?.claude.problem).toContain("not installed");
+    // Checked with the PATH the LaunchAgent gives the daemon.
+    expect(paths[0]).toContain("/usr/bin");
+    // Without the check (tests, --no-start callers that skip it) nothing is reported.
+    expect((await runSetup(w.opts, w.deps)).ready).toBeUndefined();
+  });
+
   test("a new binary or a stale running daemon → kickstart; a changed plist → bootout + bootstrap", async () => {
     const w = world();
     await runSetup(w.opts, w.deps);

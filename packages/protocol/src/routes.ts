@@ -31,6 +31,7 @@ import type {
   PermissionDecisionRequest,
   PermissionDecisionResponse,
   PermissionHookOutput,
+  PrerequisitesResponse,
   ProjectDeletePreview,
   PromptRequest,
   PromptResponse,
@@ -222,6 +223,8 @@ export const ROUTES = {
   health: { method: "GET", path: "/v1/health" },
   /** macOS privacy folders: probe again (makes the "access files in your Desktop folder" prompt appear). */
   folderAccess: { method: "POST", path: "/v1/folder-access" },
+  /** Check tmux / claude / git again now (HealthResponse.prerequisites is refreshed every minute). */
+  prerequisites: { method: "POST", path: "/v1/prerequisites" },
   state: { method: "GET", path: "/v1/state" },
   /** WS stream of `Event`. */
   events: { method: "GET", path: "/v1/events" },
@@ -307,6 +310,7 @@ export type RouteName = keyof typeof ROUTES;
 export interface RouteBodies {
   health: { request: undefined; response: HealthResponse };
   folderAccess: { request: undefined; response: FolderAccessResponse };
+  prerequisites: { request: undefined; response: PrerequisitesResponse };
   state: { request: undefined; response: StateSnapshot };
   events: { request: undefined; response: undefined };
   createProject: { request: CreateProjectRequest; response: CreateProjectResponse };

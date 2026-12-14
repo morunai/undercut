@@ -1939,6 +1939,16 @@ export type HealthResponse = {
     ok:            boolean;
     pid:           number;
     /**
+     * The tools the daemon needs, as the daemon itself finds them (its PATH). Refreshed every
+     * minute; POST /v1/prerequisites rechecks now. Absent until the first check finished (a
+     * second after start).
+     */
+    prerequisites?: Prerequisites;
+    /**
+     * "Service running" (this answer) vs "Ready to start Claude" (`ready.claude`).
+     */
+    ready?: Readiness;
+    /**
      * Unix epoch milliseconds.
      */
     startedAt: number;
@@ -1977,6 +1987,77 @@ export type FolderAccessKind = "desktop" | "documents" | "downloads" | "icloud" 
  * `pending`: not answered yet (the macOS prompt may be on screen) or not probed yet.
  */
 export type FolderAccessStatus = "ok" | "denied" | "pending";
+
+/**
+ * The tools the daemon needs, as the daemon itself finds them (its PATH). Refreshed every
+ * minute; POST /v1/prerequisites rechecks now. Absent until the first check finished (a
+ * second after start).
+ */
+export type Prerequisites = {
+    checkedAt: number;
+    claude:    Prerequisite;
+    git:       Prerequisite;
+    tmux:      Prerequisite;
+}
+
+export type Prerequisite = {
+    /**
+     * What to do (a command or where to get it).
+     */
+    fix?: string;
+    /**
+     * Oldest version ccx works with, when there is one.
+     */
+    minVersion?: string;
+    name:        Name;
+    /**
+     * Found, runs, and new enough.
+     */
+    ok: boolean;
+    /**
+     * Absolute path found on the daemon's PATH.
+     */
+    path?: string;
+    /**
+     * What is wrong, as a sentence for people.
+     */
+    problem?: string;
+    /**
+     * claude only: an account or API key is configured (Claude Code's `~/.claude.json` has a
+     * claude.ai account or an API key, or the environment selects an API key / Bedrock /
+     * Vertex). false: run `claude` once and sign in. Absent: cannot tell.
+     */
+    signedIn?:     boolean;
+    signInMethod?: SignInMethod;
+    version?:      string;
+}
+
+export type Name = "tmux" | "claude" | "git";
+
+export type SignInMethod = "claude.ai" | "api_key" | "bedrock" | "vertex";
+
+/**
+ * "Service running" (this answer) vs "Ready to start Claude" (`ready.claude`).
+ */
+export type Readiness = {
+    /**
+     * tmux and claude are usable and claude is signed in (or that cannot be told): new Claude
+     * threads will start. false: show the prerequisite problems.
+     */
+    claude: boolean;
+    /**
+     * The daemon runs (always true in an answer from it).
+     */
+    service: boolean;
+}
+
+/**
+ * POST /v1/prerequisites: check the tools again now (the onboarding's Recheck button).
+ */
+export type PrerequisitesResponse = {
+    prerequisites: Prerequisites;
+    ready:         Readiness;
+}
 
 /**
  * POST /v1/folder-access (no body): probes the protected folders again, waiting up to ~1.5

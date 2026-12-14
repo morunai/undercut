@@ -567,6 +567,7 @@ From the product QA review of Dec 15 (`ccx-QA-2026-12-15/REVIEW.md`). New capabi
 | `history` | §Q5: `GET /v1/threads/:id/history`, `GET/POST /v1/threads/:id/scroll` |
 | `thread.exitState` | §Q6: `Thread.lastExit`, `Thread.resumable`, `Thread.canFork`, `Session.hasMessages` |
 | `titles.auto` | §Q8: `Thread.titleSource`, automatic titles |
+| `prerequisites` | §Q9: `HealthResponse.prerequisites` / `ready`, `POST /v1/prerequisites`, `ccx setup --json` fields |
 | `recovery.live` | §Q7: `recovery` event, `StateSnapshot.recovery`, tmux watchdog, start-up discovery of outside sessions |
 
 ### Q1. Pairing without commands (P0 #1)
@@ -929,6 +930,46 @@ Without a conversation the answer is **409** with a sentence to show as is (no i
 Automatic titles are unique within a project (a ` 2`, ` 3`… suffix); a user's title is never touched. Existing threads
 (store migration v12): the placeholders above become `default`, every other title is the user's. Clients: send no
 title (or keep sending "Terminal") for new tabs; titles arrive with `thread.updated`.
+
+### Q9. Prerequisites: "Service running" vs "Ready to start Claude" (P1 #9)
+
+tmux, claude and git are checked the way the daemon runs them (its PATH), with versions and whether claude is
+signed in (from Claude Code's `~/.claude.json`, `$CLAUDE_CONFIG_DIR/.claude.json`, or `ANTHROPIC_API_KEY` /
+`CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`; credentials in the Keychain are never read).
+
+#### `GET /v1/health` (changed: new optional fields)
+
+```json
+{"ok": true, "version": "0.2.0", "…": "…",
+ "ready": {"service": true, "claude": false},
+ "prerequisites": {
+   "tmux":   {"name": "tmux", "ok": true, "path": "/opt/homebrew/bin/tmux", "version": "3.6a", "minVersion": "3.2"},
+   "claude": {"name": "claude", "ok": true, "path": "/Users/me/.local/bin/claude", "version": "2.1.346",
+              "signedIn": false, "problem": "Claude Code is not signed in.",
+              "fix": "Run `claude` once in a terminal and sign in."},
+   "git":    {"name": "git", "ok": true, "path": "/usr/bin/git", "version": "2.50.1"},
+   "checkedAt": 1797269717015}}
+```
+- `ready.service`: the daemon answers (always true here). `ready.claude`: tmux and claude are usable and claude is not
+  known to be signed out: new Claude threads will start. Show "Service running" and "Ready to start Claude" as two
+  separate checks; when `ready.claude` is false list each `prerequisites.*` with `ok: false` (or `signedIn: false`)
+  with its `problem` and `fix` (`brew install tmux`, `brew upgrade tmux`, the Claude Code installer, `xcode-select
+  --install`, "run `claude` once and sign in").
+- `Prerequisite`: `{name, ok, path?, version?, minVersion?, signedIn?, signInMethod? ("claude.ai" | "api_key" |
+  "bedrock" | "vertex"), problem?, fix?}`. `signedIn` absent: cannot tell.
+- Checked a moment after start and every minute; `prerequisites` is absent until the first check finished (then
+  `ready.claude` is false).
+
+#### `POST /v1/prerequisites` (new, no body) → `PrerequisitesResponse` `{prerequisites, ready}`
+
+Checks again now: the **Recheck** button after the user installed something or signed in.
+
+#### `ccx setup --json` (changed: new fields)
+
+`prerequisites` (same shape, checked with the PATH the LaunchAgent gives the daemon) and `ready: {service, claude}`
+(`service`: the daemon answered with this build). `ok` still means "the service is installed and running"; a missing
+tool does not make setup fail, it makes `ready.claude` false. The text output lists tmux / claude / git and the two
+readiness lines.
 
 ---
 

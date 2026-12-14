@@ -65,6 +65,7 @@ const call = (method: string, path: string, body?: unknown, headers: Record<stri
 const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.health.method, ROUTES.health.path],
   [ROUTES.folderAccess.method, ROUTES.folderAccess.path],
+  [ROUTES.prerequisites.method, ROUTES.prerequisites.path],
   [ROUTES.state.method, ROUTES.state.path],
   [ROUTES.events.method, ROUTES.events.path],
   [ROUTES.createProject.method, ROUTES.createProject.path, { repoPath: "/tmp/repo" }],
@@ -197,6 +198,37 @@ describe("auth", () => {
 });
 
 describe("routes", () => {
+  test("health says service running vs ready to start Claude; POST /v1/prerequisites rechecks", async () => {
+    let n = 0;
+    const p = {
+      tmux: { name: "tmux" as const, ok: true },
+      claude: { name: "claude" as const, ok: true, signedIn: false },
+      git: { name: "git" as const, ok: true },
+      checkedAt: 1,
+    };
+    const handler = createFetchHandler({
+      token: TOKEN,
+      threads: new FakeThreadService(new InMemoryEventBus()),
+      health: { version: "x", startedAt: 0 },
+      prerequisites: {
+        get: () => (n > 0 ? p : undefined),
+        refresh: async () => {
+          n++;
+          return p;
+        },
+      },
+    });
+    const srv = { upgrade: () => true, timeout: () => {} } as unknown as Parameters<typeof handler>[1];
+    const at = (method: string, path: string) =>
+      handler(new Request(`http://127.0.0.1:1${path}`, { method, headers: AUTH }), srv);
+    expect(await (await at("GET", ROUTES.health.path))?.json()).toMatchObject({
+      ready: { service: true, claude: false },
+    });
+    const res = await at("POST", ROUTES.prerequisites.path);
+    expect(await res?.json()).toEqual({ prerequisites: p, ready: { service: true, claude: false } });
+    expect(await (await at("GET", ROUTES.health.path))?.json()).toMatchObject({ prerequisites: p });
+  });
+
   test("history: query parameters are parsed and checked", async () => {
     const seen: unknown[] = [];
     const handler = createFetchHandler({

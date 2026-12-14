@@ -19,6 +19,10 @@
 //   let errorResponse = try? JSONDecoder().decode(ErrorResponse.self, from: jsonData)
 //   let okResponse = try? JSONDecoder().decode(OkResponse.self, from: jsonData)
 //   let healthResponse = try? JSONDecoder().decode(HealthResponse.self, from: jsonData)
+//   let prerequisite = try? JSONDecoder().decode(Prerequisite.self, from: jsonData)
+//   let prerequisites = try? JSONDecoder().decode(Prerequisites.self, from: jsonData)
+//   let readiness = try? JSONDecoder().decode(Readiness.self, from: jsonData)
+//   let prerequisitesResponse = try? JSONDecoder().decode(PrerequisitesResponse.self, from: jsonData)
 //   let folderAccessStatus = try? JSONDecoder().decode(FolderAccessStatus.self, from: jsonData)
 //   let folderAccess = try? JSONDecoder().decode(FolderAccess.self, from: jsonData)
 //   let folderAccessResponse = try? JSONDecoder().decode(FolderAccessResponse.self, from: jsonData)
@@ -1661,6 +1665,12 @@ public struct HealthResponse: Codable {
     public let folderAccess: [FolderAccess]?
     public let ok: Bool
     public let pid: Int
+    /// The tools the daemon needs, as the daemon itself finds them (its PATH). Refreshed every
+    /// minute; POST /v1/prerequisites rechecks now. Absent until the first check finished (a
+    /// second after start).
+    public let prerequisites: Prerequisites?
+    /// "Service running" (this answer) vs "Ready to start Claude" (`ready.claude`).
+    public let ready: Readiness?
     /// Unix epoch milliseconds.
     public let startedAt: Int
     /// Daemon version (apps/daemon/package.json).
@@ -1674,11 +1684,13 @@ public struct HealthResponse: Codable {
         case folderAccess = "folderAccess"
         case ok = "ok"
         case pid = "pid"
+        case prerequisites = "prerequisites"
+        case ready = "ready"
         case startedAt = "startedAt"
         case version = "version"
     }
 
-    public init(build: String?, capabilities: [String]?, executable: String?, fingerprint: String?, folderAccess: [FolderAccess]?, ok: Bool, pid: Int, startedAt: Int, version: String) {
+    public init(build: String?, capabilities: [String]?, executable: String?, fingerprint: String?, folderAccess: [FolderAccess]?, ok: Bool, pid: Int, prerequisites: Prerequisites?, ready: Readiness?, startedAt: Int, version: String) {
         self.build = build
         self.capabilities = capabilities
         self.executable = executable
@@ -1686,6 +1698,8 @@ public struct HealthResponse: Codable {
         self.folderAccess = folderAccess
         self.ok = ok
         self.pid = pid
+        self.prerequisites = prerequisites
+        self.ready = ready
         self.startedAt = startedAt
         self.version = version
     }
@@ -1736,6 +1750,126 @@ public enum FolderAccessStatus: String, Codable {
     case denied = "denied"
     case ok = "ok"
     case pending = "pending"
+}
+
+/// The tools the daemon needs, as the daemon itself finds them (its PATH). Refreshed every
+/// minute; POST /v1/prerequisites rechecks now. Absent until the first check finished (a
+/// second after start).
+// MARK: - Prerequisites
+public struct Prerequisites: Codable {
+    public let checkedAt: Int
+    public let claude: Prerequisite
+    public let git: Prerequisite
+    public let tmux: Prerequisite
+
+    public enum CodingKeys: String, CodingKey {
+        case checkedAt = "checkedAt"
+        case claude = "claude"
+        case git = "git"
+        case tmux = "tmux"
+    }
+
+    public init(checkedAt: Int, claude: Prerequisite, git: Prerequisite, tmux: Prerequisite) {
+        self.checkedAt = checkedAt
+        self.claude = claude
+        self.git = git
+        self.tmux = tmux
+    }
+}
+
+// MARK: - Prerequisite
+public struct Prerequisite: Codable {
+    /// What to do (a command or where to get it).
+    public let fix: String?
+    /// Oldest version ccx works with, when there is one.
+    public let minVersion: String?
+    public let name: Name
+    /// Found, runs, and new enough.
+    public let ok: Bool
+    /// Absolute path found on the daemon's PATH.
+    public let path: String?
+    /// What is wrong, as a sentence for people.
+    public let problem: String?
+    /// claude only: an account or API key is configured (Claude Code's `~/.claude.json` has a
+    /// claude.ai account or an API key, or the environment selects an API key / Bedrock /
+    /// Vertex). false: run `claude` once and sign in. Absent: cannot tell.
+    public let signedIn: Bool?
+    public let signInMethod: SignInMethod?
+    public let version: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case fix = "fix"
+        case minVersion = "minVersion"
+        case name = "name"
+        case ok = "ok"
+        case path = "path"
+        case problem = "problem"
+        case signedIn = "signedIn"
+        case signInMethod = "signInMethod"
+        case version = "version"
+    }
+
+    public init(fix: String?, minVersion: String?, name: Name, ok: Bool, path: String?, problem: String?, signedIn: Bool?, signInMethod: SignInMethod?, version: String?) {
+        self.fix = fix
+        self.minVersion = minVersion
+        self.name = name
+        self.ok = ok
+        self.path = path
+        self.problem = problem
+        self.signedIn = signedIn
+        self.signInMethod = signInMethod
+        self.version = version
+    }
+}
+
+public enum Name: String, Codable {
+    case claude = "claude"
+    case git = "git"
+    case tmux = "tmux"
+}
+
+public enum SignInMethod: String, Codable {
+    case apiKey = "api_key"
+    case bedrock = "bedrock"
+    case claudeAI = "claude.ai"
+    case vertex = "vertex"
+}
+
+/// "Service running" (this answer) vs "Ready to start Claude" (`ready.claude`).
+// MARK: - Readiness
+public struct Readiness: Codable {
+    /// tmux and claude are usable and claude is signed in (or that cannot be told): new Claude
+    /// threads will start. false: show the prerequisite problems.
+    public let claude: Bool
+    /// The daemon runs (always true in an answer from it).
+    public let service: Bool
+
+    public enum CodingKeys: String, CodingKey {
+        case claude = "claude"
+        case service = "service"
+    }
+
+    public init(claude: Bool, service: Bool) {
+        self.claude = claude
+        self.service = service
+    }
+}
+
+/// POST /v1/prerequisites: check the tools again now (the onboarding's Recheck button).
+// MARK: - PrerequisitesResponse
+public struct PrerequisitesResponse: Codable {
+    public let prerequisites: Prerequisites
+    public let ready: Readiness
+
+    public enum CodingKeys: String, CodingKey {
+        case prerequisites = "prerequisites"
+        case ready = "ready"
+    }
+
+    public init(prerequisites: Prerequisites, ready: Readiness) {
+        self.prerequisites = prerequisites
+        self.ready = ready
+    }
 }
 
 /// POST /v1/folder-access (no body): probes the protected folders again, waiting up to ~1.5

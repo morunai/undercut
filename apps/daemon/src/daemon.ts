@@ -30,7 +30,9 @@ import { createWorktreeManager } from "./git";
 import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
 import { ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
+import { defaultExec } from "./install/doctor";
 import { OutsideSessions } from "./install/outside";
+import { checkPrerequisites, PrerequisiteCache } from "./install/prereqs";
 import type { Clock, RecoveryReport } from "./interfaces";
 import { LANE_ID_RE, LaneTracker } from "./lanes";
 import { checkReachability, PairingService } from "./pairing";
@@ -68,6 +70,8 @@ export interface DaemonOptions {
   elsewhereMs?: number;
   /** Pane monitor period (default 2000 ms; 0 = off). */
   paneMonitorMs?: number;
+  /** Check tmux / claude / git for health (default true; tests that must never run a tool pass false). */
+  prerequisites?: boolean;
   /** Terminal tab title refresh period (default 3000 ms; 0 = off). */
   titleMs?: number;
   /** tmux server watchdog period (default 1000 ms; 0 = off): a lost server is rebuilt while the daemon runs. */
@@ -377,6 +381,23 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       audit,
     });
     cleanups.push(() => pairing.dispose());
+    // tmux / claude / git as this daemon finds them (health: "Service running" vs "Ready to start Claude").
+    const prerequisites = new PrerequisiteCache(
+      () =>
+        checkPrerequisites({
+          path: env.PATH ?? "",
+          claudeBin: config.claudeBin,
+          home: env.HOME || homedir(),
+          env,
+          exec: defaultExec,
+          now: () => clock.now(),
+        }),
+      log,
+    );
+    if (opts.prerequisites !== false) {
+      prerequisites.start();
+      cleanups.push(() => prerequisites.stop());
+    }
     server = startServer({
       hostnames: config.bindAddresses,
       port: opts.port ?? config.port,
@@ -400,6 +421,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       pairing,
       outsideSessions: new OutsideSessions({ home: env.HOME || homedir(), ccxHome: config.home, env }),
       history: new HistoryService({ store, tmux }),
+      prerequisites,
       log,
     });
     serverRef = server;
