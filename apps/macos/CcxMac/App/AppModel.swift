@@ -42,7 +42,7 @@ final class AppModel {
     @ObservationIgnored let terminals: TerminalPool
 
     private(set) var tabs: TabsModel {
-        didSet { persistTabs() }
+        didSet { if tabs != oldValue { persistTabs() } }
     }
     var paletteOpen = false
     var sheet: SheetRequest?
@@ -54,6 +54,8 @@ final class AppModel {
 
     @ObservationIgnored private var started = false
     @ObservationIgnored private let defaults: UserDefaults
+    /// How often store observation reacted (reconnect / prune); tests check that ordinary events do not.
+    @ObservationIgnored private(set) var storeReactions = 0
 
     init(config: DaemonConfig, api: any DaemonAPI, daemon: DaemonManager? = nil, defaults: UserDefaults = .standard) {
         self.config = config
@@ -86,17 +88,35 @@ final class AppModel {
             await daemon.start()
             await store.run()
         }
-        // Daemon reconnects: reattach terminals that lost their socket.
+        observeStore()
+    }
+
+    /// Daemon reconnects reattach terminals that lost their socket; thread/lane membership changes prune tabs.
+    /// Nothing else in the store (transcripts, activity, statuslines) triggers either.
+    func observeStore() {
         observeEpoch()
+        observeMembership()
     }
 
     private func observeEpoch() {
-        withObservationTracking { _ = store.connectionEpoch; _ = store.state.threads.count; _ = store.state.lanes.count } onChange: {
+        withObservationTracking { _ = store.connectionEpoch } onChange: {
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.storeReactions += 1
                 self.terminals.reconnectAll()
                 self.pruneTabs()
                 self.observeEpoch()
+            }
+        }
+    }
+
+    private func observeMembership() {
+        withObservationTracking { _ = store.membership } onChange: {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.storeReactions += 1
+                self.pruneTabs()
+                self.observeMembership()
             }
         }
     }

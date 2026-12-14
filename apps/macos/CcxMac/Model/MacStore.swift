@@ -34,6 +34,14 @@ final class MacStore {
     private(set) var hasLoaded = false
     /// Bumped on every successful (re)connect (terminals reconnect, transcripts reload).
     private(set) var connectionEpoch = 0
+    /// Which threads and lanes exist. Its own property (only assigned when it changes) so tab pruning can observe
+    /// it: observing `state` would fire on every transcript, activity or statusline event.
+    private(set) var membership = Membership()
+
+    struct Membership: Equatable {
+        var threads: Set<String> = []
+        var lanes: Set<String> = []
+    }
     var toast: Toast?
 
     @ObservationIgnored let api: any DaemonAPI
@@ -100,6 +108,12 @@ final class MacStore {
         state.load(snapshot)
         activity.seed(threads: state.threads)
         loadedTranscripts.removeAll()
+        updateMembership()
+    }
+
+    private func updateMembership() {
+        let m = Membership(threads: Set(state.threads.map(\.id)), lanes: Set(state.lanes.map(\.id)))
+        if m != membership { membership = m }
     }
 
     func apply(_ event: DaemonEvent, now: Date = .now) {
@@ -115,6 +129,12 @@ final class MacStore {
         }
         state.apply(event, now: now)
         if case .snapshot = event { activity.seed(threads: state.threads) }
+        switch event {
+        case .snapshot, .projectRemoved, .threadUpserted, .threadRemoved, .laneUpserted, .laneRemoved, .laneConflict:
+            updateMembership()
+        default:
+            break
+        }
     }
 
     // MARK: Queries

@@ -161,6 +161,56 @@ final class AppModelTests: XCTestCase {
     }
 }
 
+@MainActor
+final class StoreObservationTests: XCTestCase {
+    func model() -> AppModel {
+        let defaults = scratchDefaults()
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47997"])
+        let api = FakeAPI()
+        return AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, bundled: nil, defaults: defaults),
+                        defaults: defaults)
+    }
+
+    func settle() async {
+        for _ in 0..<10 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(30))
+    }
+
+    /// Status / activity / statusline events change `state` but not which threads exist: no reconnect, no prune,
+    /// no tab persistence.
+    func testOrdinaryEventsDoNotReconnectOrPrune() async {
+        let m = model()
+        m.store.load(FakeAPI().snapshot)
+        m.observeStore()
+        for i in 0..<20 {
+            m.store.apply(.threadStatus(threadId: "thr_1", status: i.isMultiple(of: 2) ? .working : .idle))
+            m.store.apply(.threadActivity(threadId: "thr_1", activity: Fixtures.activity(updatedAt: 20_000 + i)))
+        }
+        await settle()
+        XCTAssertEqual(m.storeReactions, 0)
+        m.store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(id: "thr_2"))))
+        await settle()
+        XCTAssertEqual(m.storeReactions, 1, "a new thread re-checks the tabs once")
+        m.store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(id: "thr_2", title: "Renamed"))))
+        await settle()
+        XCTAssertEqual(m.storeReactions, 1, "an update of an existing thread is not a membership change")
+    }
+
+    func testTabsPersistOnlyWhenTheyChange() {
+        let defaults = scratchDefaults()
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47996"])
+        let api = FakeAPI()
+        let m = AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, bundled: nil, defaults: defaults),
+                         defaults: defaults)
+        m.open(.thread("a"))
+        defaults.removeObject(forKey: "ccx.tabs.47996")
+        m.open(.thread("a"))  // already open and selected: no change
+        XCTAssertNil(defaults.data(forKey: "ccx.tabs.47996"))
+        m.open(.thread("b"))
+        XCTAssertNotNil(defaults.data(forKey: "ccx.tabs.47996"))
+    }
+}
+
 final class ThreadPaneContentTests: XCTestCase {
     let elsewhere: [String: Any] = ["pid": 5, "pids": [5], "sessionId": "s", "duplicate": false, "since": 1]
 
