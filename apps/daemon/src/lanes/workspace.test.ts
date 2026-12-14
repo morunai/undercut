@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Lane } from "@ccx/protocol";
 import { ManualClock } from "../clock";
@@ -295,5 +295,22 @@ describe("lanes (observed)", () => {
     await svc.deleteThread(thread.id, { force: true });
     expect(await tmux.hasWindow(id)).toBe(true);
     tmuxRaw(socket, "kill-window", "-t", `=${SESSION}:=${id}`);
+  });
+
+  test("project delete drops its lanes (lane.removed) and closes their shells; worktrees stay", async () => {
+    lanes.start();
+    const { project } = await svc.createProject({ repoPath: acme });
+    await svc.createThread({ projectId: project.id, title: "t" });
+    const lanePath = join(acme, ".worktrees", "api-gone");
+    git(join(acme, "api"), "worktree", "add", "-q", "-b", "feat/gone", lanePath);
+    const id = laneId(lanePath);
+    await lanes.openShell(id);
+    expect(await tmux.hasWindow(id)).toBe(true);
+    await svc.deleteProject(project.id, { force: true });
+    await waitUntil(async () => !(await tmux.hasWindow(id)));
+    expect(lanes.list({ projectId: project.id })).toEqual([]);
+    expect(laneEvents("lane.removed").map((e) => e.payload)).toContainEqual({ laneId: id, projectId: project.id });
+    expect(existsSync(lanePath)).toBe(true);
+    await lanes.stop();
   });
 });

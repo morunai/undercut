@@ -34,7 +34,8 @@ export interface LaneTrackerDeps {
   bus: Pick<EventBus, "publish" | "subscribe">;
   clock: Clock;
   /** Lane shell windows (openShell). Absent → openShell throws. */
-  tmux?: Pick<TmuxAdapter, "ensureSession" | "newWindow" | "listWindows" | "respawn">;
+  tmux?: Pick<TmuxAdapter, "ensureSession" | "newWindow" | "listWindows" | "respawn"> &
+    Partial<Pick<TmuxAdapter, "killWindow">>;
   /** Shell for lane windows; default $SHELL, else /bin/zsh, else /bin/sh. */
   shell?: string;
   /** Periodic scan; default 30000 ms; 0 disables the timer. */
@@ -84,6 +85,7 @@ export class LaneTracker {
     this.stopped = false;
     this.unsubscribe ??= this.deps.bus.subscribe((e) => {
       if (e.type === "thread.deleted") this.threadDeleted(e.payload.threadId);
+      else if (e.type === "project.deleted") void this.projectDeleted(e.payload.projectId);
     });
     const every = this.deps.intervalMs ?? 30_000;
     if (every > 0 && !this.timer) {
@@ -300,6 +302,31 @@ export class LaneTracker {
       const updated: Lane = { ...rest, updatedAt: this.deps.clock.now() };
       this.lanes.set(lane.id, updated);
       this.deps.bus.publish("lane.updated", { lane: updated });
+    }
+  }
+
+  /**
+   * The project is gone: forget its lanes (`lane.removed` each) and close their shell windows. The worktrees
+   * themselves are never touched (ADR 0003).
+   */
+  private async projectDeleted(projectId: string): Promise<void> {
+    const gone = [...this.lanes.values()].filter((l) => l.projectId === projectId);
+    this.triggers.delete(projectId);
+    for (const lane of gone) {
+      this.lanes.delete(lane.id);
+      this.touches.delete(lane.id);
+      this.deps.store.deleteLaneOwner(lane.worktreePath);
+      this.deps.bus.publish("lane.removed", { laneId: lane.id, projectId });
+    }
+    const tmux = this.deps.tmux;
+    if (!tmux?.killWindow || gone.length === 0) return;
+    try {
+      const shells = new Set(
+        (await tmux.listWindows()).filter((w) => w.ccxKind === "lane" && w.managed !== false).map((w) => w.name),
+      );
+      for (const lane of gone) if (shells.has(lane.id)) await tmux.killWindow(lane.id);
+    } catch (err) {
+      this.deps.log?.("lanes: closing shells of a deleted project failed", err);
     }
   }
 

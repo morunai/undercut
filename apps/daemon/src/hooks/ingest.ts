@@ -105,6 +105,8 @@ export interface HookIngestServiceDeps {
   rateLimit?: RateLimitOptions | false;
   /** ADR 0003: lane observation (LaneTracker.observeHook): hook cwd + Bash `worktree` commands. */
   lanes?: { observeHook(input: LaneHookInput): void };
+  /** Every hook that names its claude pid (X-Ccx-Claude-Pid) and session: open-elsewhere detection. */
+  onClaudePid?: (pid: number, sessionId: string) => void;
   /** Pending permission cards per thread beyond which PermissionRequest answers `{}`. Default 16. */
   maxPendingPerThread?: number;
   fileExists?: (path: string) => boolean;
@@ -185,7 +187,10 @@ export class DaemonHookIngest implements HookIngest {
       thread = this.adopt(event, sid, p, now);
       if (!thread) return { ok: true };
     }
-    if (req.claudePid !== undefined) this.rememberPid(req.claudePid, thread.id);
+    if (req.claudePid !== undefined) {
+      this.rememberPid(req.claudePid, thread.id);
+      if (sid) this.deps.onClaudePid?.(req.claudePid, sid);
+    }
     if (sid && event !== "SessionStart") {
       // S9: an unmanaged guess yields to the CCX_THREAD_ID binding (SessionStart moves in onSessionStart).
       const bound = this.deps.store.getSession(sid);
@@ -406,6 +411,7 @@ export class DaemonHookIngest implements HookIngest {
     if (updated.pendingSessionId === sid) patch.pendingSessionId = null; // D4 confirmed
     if (updated.awaitingTrust) patch.awaitingTrust = false; // D30: nothing runs before trust
     if (updated.exitCode !== undefined) patch.exitCode = null;
+    if (updated.kind === "terminal" && !updated.claudeRunning) patch.claudeRunning = true;
     if (Object.keys(patch).length > 0) {
       updated = store.updateThread(thread.id, patch);
       bus.publish("thread.updated", { thread: updated }, thread.id);
@@ -509,7 +515,16 @@ export class DaemonHookIngest implements HookIngest {
     // /clear and /branch end the session but not the claude process.
     if (reason === "clear" || reason === "resume") return;
     const current = store.getThread(thread.id);
-    if (current && (!current.activeSessionId || current.activeSessionId === sid)) this.setStatus(thread.id, "exited");
+    if (current && (!current.activeSessionId || current.activeSessionId === sid)) {
+      if (current.kind === "terminal") {
+        // A terminal tab: claude ended but the shell is still there.
+        if (current.claudeRunning) {
+          const updated = store.updateThread(thread.id, { claudeRunning: false });
+          bus.publish("thread.updated", { thread: updated }, thread.id);
+        }
+        this.setStatus(thread.id, "idle");
+      } else this.setStatus(thread.id, "exited");
+    }
     if (pid !== undefined) this.pidThreads.delete(pid);
   }
 

@@ -1,0 +1,240 @@
+/**
+ * `ccx setup` against temp homes, a recording fake `launchctl` and a fake health probe. Never the real
+ * ~/Library/LaunchAgents, ~/.claude or launchctl.
+ */
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { HealthResponse } from "@ccx/protocol";
+import { tempDir } from "../testing";
+import type { ExecLike } from "./doctor";
+import type { InstallResult } from "./installer";
+import {
+  installedExecutable,
+  launchAgentPath,
+  renderLaunchAgent,
+  runSetup,
+  runUninstall,
+  type SetupDeps,
+  type SetupOptions,
+} from "./setup";
+
+const EXPECT = { version: "0.2.0", build: "abc123" };
+
+function world() {
+  const root = realpathSync(tempDir("setup-"));
+  const home = join(root, "home");
+  const ccxHome = join(home, ".ccx");
+  const binDir = join(root, "usr-local-bin");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(binDir);
+  const binary = join(root, "ccxd");
+  writeFileSync(binary, "#!/bin/sh\necho v1\n", { mode: 0o755 });
+  const calls: string[][] = [];
+  let loaded = false;
+  let running: HealthResponse | undefined;
+  const exec: ExecLike = async (argv) => {
+    calls.push([...argv]);
+    const sub = argv[1];
+    if (sub === "print") return { code: loaded ? 0 : 113, stdout: "", stderr: "" };
+    if (sub === "bootstrap") {
+      loaded = true;
+      running = { ok: true, version: EXPECT.version, build: EXPECT.build, pid: 4242, startedAt: 1 };
+    }
+    if (sub === "bootout") {
+      loaded = false;
+      running = undefined;
+    }
+    if (sub === "kickstart")
+      running = { ok: true, version: EXPECT.version, build: EXPECT.build, pid: 4343, startedAt: 2 };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const installs: string[] = [];
+  const installer: SetupDeps["installer"] = {
+    async install(opts) {
+      installs.push(`install ${opts.hookBin}`);
+      return {
+        changes: [{ path: opts.settingsPath ?? "", action: "add", description: "hook" }],
+        diff: "",
+        notes: [],
+      } as InstallResult;
+    },
+    async uninstall() {
+      installs.push("uninstall");
+      return { changes: [], diff: "", notes: [] } as InstallResult;
+    },
+  };
+  const deps: SetupDeps = {
+    exec,
+    health: async () => running,
+    waitMs: 200,
+    sleep: async () => {},
+    installer,
+  };
+  const opts: SetupOptions = {
+    home,
+    ccxHome,
+    port: 47800,
+    uid: 501,
+    platform: "darwin",
+    source: { kind: "binary", path: binary },
+    expect: EXPECT,
+    binDir,
+    path: `${binDir}:/usr/bin:/bin`,
+  };
+  return {
+    home,
+    ccxHome,
+    binDir,
+    binary,
+    calls,
+    installs,
+    deps,
+    opts,
+    setRunning: (h: HealthResponse | undefined) => {
+      running = h;
+    },
+    setLoaded: (v: boolean) => {
+      loaded = v;
+    },
+  };
+}
+
+const verbs = (calls: string[][]) => calls.map((c) => c.slice(1, 2).join(" ")).filter((v) => v !== "print");
+
+describe("ccx setup", () => {
+  test("first run installs everything and bootstraps the LaunchAgent; a second run changes nothing", async () => {
+    const w = world();
+    const r = await runSetup(w.opts, w.deps);
+    expect(r.ok).toBe(true);
+    const exe = installedExecutable(w.ccxHome);
+    expect(r.executable).toEqual({ path: exe, status: "created" });
+    expect(readFileSync(exe, "utf8")).toBe(readFileSync(w.binary, "utf8"));
+    for (const s of ["ccx-hook", "ccx-permission-hook", "ccx-statusline"]) {
+      expect(lstatSync(join(r.hooksDir, s)).mode & 0o777).toBe(0o755);
+    }
+    expect(r.cli).toMatchObject({ path: join(w.binDir, "ccx"), status: "created", onPath: true });
+    expect(readlinkSync(join(w.binDir, "ccx"))).toBe(exe);
+    const plist = readFileSync(launchAgentPath(w.home), "utf8");
+    expect(plist).toContain(`<string>${exe}</string>`);
+    expect(plist).toContain(`<string>${w.ccxHome}</string>`);
+    expect(plist).toContain("<key>AbandonProcessGroup</key>");
+    expect(r.launchAgent).toMatchObject({ status: "created", action: "bootstrap" });
+    expect(w.calls).toContainEqual(["launchctl", "bootstrap", "gui/501", launchAgentPath(w.home)]);
+    expect(r.daemon).toEqual({
+      url: "http://127.0.0.1:47800",
+      healthy: true,
+      version: "0.2.0",
+      build: "abc123",
+      pid: 4242,
+    });
+    expect(r.globalHooks).toBeUndefined();
+    expect(w.installs).toEqual([]);
+
+    w.calls.length = 0;
+    const again = await runSetup(w.opts, w.deps);
+    expect(again.ok).toBe(true);
+    expect(again.executable.status).toBe("unchanged");
+    expect(again.cli.status).toBe("unchanged");
+    expect(again.launchAgent).toMatchObject({ status: "unchanged", action: "none" });
+    expect(verbs(w.calls)).toEqual([]);
+  });
+
+  test("a new binary or a stale running daemon → kickstart; a changed plist → bootout + bootstrap", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    writeFileSync(w.binary, "#!/bin/sh\necho v2\n");
+    w.calls.length = 0;
+    const up = await runSetup(w.opts, w.deps);
+    expect(up.executable.status).toBe("updated");
+    expect(up.launchAgent.action).toBe("kickstart");
+    expect(w.calls).toContainEqual(["launchctl", "kickstart", "-k", "gui/501/dev.ccx.daemon"]);
+    expect(up.daemon?.pid).toBe(4343);
+
+    w.setRunning({ ok: true, version: "0.1.0", pid: 1, startedAt: 1 });
+    w.calls.length = 0;
+    expect((await runSetup(w.opts, w.deps)).launchAgent.action).toBe("kickstart");
+
+    w.calls.length = 0;
+    const moved = await runSetup({ ...w.opts, port: 47999 }, w.deps);
+    expect(moved.launchAgent).toMatchObject({ status: "updated", action: "reload" });
+    expect(verbs(w.calls)).toEqual(["bootout", "bootstrap"]);
+    expect(readFileSync(launchAgentPath(w.home), "utf8")).toContain("<key>CCX_PORT</key>");
+  });
+
+  test("a daemon not run by launchd holds the port: reported, nothing bootstrapped", async () => {
+    const w = world();
+    w.setRunning({ ok: true, version: "0.2.0", build: "abc123", pid: 777, startedAt: 1 });
+    const r = await runSetup(w.opts, w.deps);
+    expect(r.ok).toBe(false);
+    expect(r.notes.join(" ")).toContain("not started by launchd");
+    expect(verbs(w.calls)).toEqual([]);
+  });
+
+  test("an unhealthy daemon after start is reported with the log path", async () => {
+    const w = world();
+    const deps = { ...w.deps, health: async () => undefined };
+    const r = await runSetup(w.opts, deps);
+    expect(r.ok).toBe(false);
+    expect(r.daemon?.healthy).toBe(false);
+    expect(r.notes.join(" ")).toContain("daemon.err.log");
+  });
+
+  test("never replaces a `ccx` that is not ours; --no-start writes files only; global hooks are opt-in", async () => {
+    const w = world();
+    writeFileSync(join(w.binDir, "ccx"), "someone else's ccx", { mode: 0o755 });
+    const r = await runSetup({ ...w.opts, start: false, globalHooks: true }, w.deps);
+    expect(r.cli.status).toBe("conflict");
+    expect(readFileSync(join(w.binDir, "ccx"), "utf8")).toBe("someone else's ccx");
+    expect(r.launchAgent.action).toBe("skipped");
+    expect(w.calls).toEqual([]);
+    expect(r.globalHooks).toEqual({ status: "updated", changes: 1 });
+    expect(w.installs).toEqual([`install ${join(w.ccxHome, "hooks", "ccx-hook")}`]);
+  });
+
+  test("from source: a wrapper script that execs bun on the CLI entry", async () => {
+    const w = world();
+    const r = await runSetup(
+      { ...w.opts, start: false, source: { kind: "source", bun: "/opt/bun", entry: "/r/main.ts" } },
+      w.deps,
+    );
+    expect(r.executable.status).toBe("created");
+    const script = readFileSync(installedExecutable(w.ccxHome), "utf8");
+    expect(script).toContain("exec '/opt/bun' '/r/main.ts' \"$@\"");
+    expect(spawnSync("/bin/sh", ["-n", installedExecutable(w.ccxHome)]).status).toBe(0);
+  });
+
+  test("uninstall removes what setup added and keeps the data", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    writeFileSync(join(w.ccxHome, "token"), "secret");
+    writeFileSync(join(w.ccxHome, "ccx.db"), "");
+    w.calls.length = 0;
+    const r = await runUninstall({ ...w.opts }, w.deps);
+    expect(r).toMatchObject({
+      ok: true,
+      launchAgent: "removed",
+      executable: "removed",
+      cli: "removed",
+      hooksDir: "removed",
+    });
+    expect(verbs(w.calls)).toEqual(["bootout"]);
+    expect(existsSync(launchAgentPath(w.home))).toBe(false);
+    expect(existsSync(join(w.binDir, "ccx"))).toBe(false);
+    expect(existsSync(installedExecutable(w.ccxHome))).toBe(false);
+    expect(readFileSync(join(w.ccxHome, "token"), "utf8")).toBe("secret");
+    expect(existsSync(join(w.ccxHome, "ccx.db"))).toBe(true);
+    expect(w.installs).toEqual(["uninstall"]);
+  });
+
+  test("the plist is valid (plutil) and escapes paths", () => {
+    const plist = renderLaunchAgent({ executable: "/a & b/ccx", home: "/h", ccxHome: "/h/.ccx", path: "/usr/bin" });
+    expect(plist).toContain("/a &amp; b/ccx");
+    if (process.platform !== "darwin") return;
+    const dir = tempDir("plist-");
+    const file = join(dir, "x.plist");
+    writeFileSync(file, plist);
+    expect(spawnSync("plutil", ["-lint", file]).status).toBe(0);
+  });
+});

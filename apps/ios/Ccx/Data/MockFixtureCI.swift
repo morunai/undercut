@@ -1,0 +1,151 @@
+import Foundation
+
+/// A mock thread shaped like the reference recording of the official Claude app (CI triage that hands the fix to a
+/// subagent): prose, a link in your message, tool runs with descriptions, an agent row, a bullet list and one
+/// background task. Invented content only (SPEC §10). Also the source of the long transcript used to check
+/// scrolling (`-ccxThread thr_long`).
+extension MockFixture {
+    enum CI {
+        static let thread = "thr_ci_triage"
+        static let agent = "toolu_ci_fix_agent"
+        static let agentId = "agt_ci_fix"
+        static let longThread = "thr_long"
+    }
+
+    static func addCITriage(to state: inout DaemonState, project: String, now: Date) {
+        let nowMs = now.epochMs
+        func ago(_ s: TimeInterval) -> Int { nowMs - Int(s * 1000) }
+        let session = "ses_\(CI.thread)"
+        var n = 0
+        func m(_ kind: TranscriptMessageKind, _ at: TimeInterval, text: String? = nil, tool: String? = nil,
+               id: String? = nil, input: [String: JSONValue]? = nil, content: String? = nil, error: Bool? = nil,
+               agent: String? = nil) -> TranscriptMessage {
+            n += 1
+            return Make.message(kind, uuid: "ci_\(agent ?? "main")_\(n)", session: session, agentId: agent, ts: ago(at),
+                                text: text, name: tool, toolUseId: id, input: input, content: content, isError: error)
+        }
+        func bash(_ at: TimeInterval, _ id: String, _ description: String, _ command: String, _ output: String,
+                  agent: String? = nil) -> [TranscriptMessage] {
+            [m(.toolUse, at, tool: "Bash", id: id,
+               input: ["command": .string(command), "description": .string(description)], agent: agent),
+             m(.toolResult, at - 2, id: id, content: output, error: false, agent: agent)]
+        }
+
+        state.threads.append(Make.thread(
+            id: CI.thread, project: project, title: "Spawn a subagent to review the CI failures", kind: .issue,
+            status: .idle, createdAt: ago(3 * 3600), updatedAt: ago(30), branch: "main", cwd: "/Users/me/code/undercut"))
+        state.statuslines[CI.thread] = Make.statusline(CI.thread, model: "Opus 4.5", ctx: 52, h5: 31, d7: 12,
+                                                        cost: 4.12, updatedAt: ago(5))
+        state.agents.append(Make.agent(id: CI.agent, thread: CI.thread, kind: .subagent,
+                                       label: "Fix emulation tests on Brave/arm64", status: .running,
+                                       startedAt: ago(64), endedAt: nil, agentId: CI.agentId,
+                                       agentType: "general-purpose", exitCode: nil))
+
+        let agentPrompt = """
+        Repo /Users/me/code/webext (Chrome MV3 extension + local broker + MCP server). PR #72 (device emulation \
+        lifted while the human has control) was merged to main (d4557dd). The full-matrix CI on main then failed: \
+        run https://github.com/example/webext/actions/runs/49310139455. Reproduce the three failures on the arm64 \
+        VM, fix the code (not the tests), run the full test matrix and open a PR. Do not merge.
+        """
+
+        var main: [TranscriptMessage] = [
+            m(.user, 5400, text: "Clean up the old worktrees once the PRs are merged."),
+            m(.assistantText, 5300, text: "Merged and pushed. The old worktrees (`emulation-handoff`, `action-results`, `oopif-intercept-focus`, `results-click-flake`) can be removed now. Want me to clean them up?"),
+            m(.user, 900, text: "check this https://github.com/example/webext/actions/runs/49310139455/job/151725239173"),
+        ]
+        main += bash(880, "ci_b1", "Inspected the failing run and job",
+                     "gh run view 49310139455 --json jobs --jq '.jobs[] | \"\\(.name) \\(.conclusion)\"'",
+                     "e2e (brave, linux-arm64)  failure\ne2e (chrome, macos)  cancelled\ne2e (chrome, linux-x64)  success")
+        main.append(m(.assistantText, 860, text: "The full matrix on `main` fails after #72 in all three jobs, and it is the first time code ran on Brave and Linux arm64, because the PR only ran the Linux x86_64 and macOS tiers. Reading each job's log."))
+        main += bash(840, "ci_b2", "Got failures from Brave macOS and arm64 Wayland jobs",
+                     "for j in 151725239079 151725239096; do echo \"=== $j\";\ngh run view 49310139455 --job $j --log-failed 2>/dev/null | sed 's/^.*Z //' | grep -E \"^✖|AssertionError|Error:|actual:|expected:|^\\s+[+-] \" | head -30; done",
+                     "=== 151725239079\n✖ a viewport screenshot at 80% browser zoom is in CSS pixels (2147.858708ms)\n✖ failing tests:\n✖ a viewport screenshot at 80% browser zoom is in CSS pixels (2147.858708ms)\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:\n  + actual - expected\n  +   904,\n  -   903,")
+        main.append(m(.assistantText, 820, text: "Three tests fail on #72: the 80% zoom screenshot is 1px off, phone → desktop wheel scroll fails on Linux, and the page keeps the iPhone size after Stop on Brave Linux, which is the bug you saw. The macOS Chrome job was cancelled; checking why first."))
+        main += bash(800, "ci_b3", "Checked cancelled macOS job and located failing tests",
+                     "gh api repos/example/webext/actions/jobs/151725157483 --jq '\"\\(.started_at) \\(.completed_at)\"'; grep -n \"Stop while a screenshot\\|80% browser zoom\\|drops touch and the phone user agent\" tests/e2e/*.ts",
+                     "2026-12-14T14:32:38Z 2026-12-14T14:47:39Z\n2026-12-14T14:32:38Z 2026-12-14T14:47:40Z")
+        main.append(m(.assistantText, 780, text: "Both macOS Chrome jobs found no runner within 15 minutes and were cancelled (same as last time), not a test failure. Reading the three tests now."))
+        main += bash(760, "ci_b4", "Read the zoom screenshot test", "sed -n '1,80p' tests/e2e/zoom.test.ts", "  1  import { test } from \"node:test\"\n  …  (80 lines)")
+        main += bash(740, "ci_b5", "Read the wheel scroll test", "sed -n '1,60p' tests/e2e/wheel.test.ts", "  1  import { test } from \"node:test\"\n  …  (60 lines)")
+        main.append(m(.assistantText, 720, text: "The three #72 failures are Brave and Linux arm64 only, and they are real bugs in the code. The macOS Chrome jobs were cancelled for lack of a runner, unrelated to the code; `main` is red, so I'm handing a subagent the job of reproducing on the VM and fixing it on a new branch."))
+        main.append(m(.toolUse, 700, tool: "Task", id: CI.agent,
+                      input: ["description": .string("Fix emulation tests on Brave/arm64"),
+                              "subagent_type": .string("general-purpose"), "prompt": .string(agentPrompt)]))
+        main.append(m(.assistantText, 690, text: """
+        A subagent is working on this on its own branch `fix/emulation-brave`. Its job:
+
+        - Reproduce the three failures on the arm64 VM (Brave, Wayland).
+        - Fix the code. The Stop bug on Brave is real, so it gets fixed in the extension, not in the test.
+        - Run the full test matrix.
+        - Open a PR, no merge.
+
+        I'll report back when there is a result. If CI is green I'll merge, as you asked.
+        """))
+        state.transcripts[TranscriptKey(threadId: CI.thread, agentId: nil)] = main
+
+        let steps: [(String, String)] = [
+            ("Created worktree and branch off origin/main", "git worktree add ../overtake-fix -b fix/emulation-brave origin/main"),
+            ("Viewed failing Brave Linux job log", "gh run view 49310139455 --job 151725239079 --log-failed | tail -80"),
+            ("Read emulation test file start", "sed -n '1,120p' tests/e2e/emulation.test.ts"),
+            ("Viewed other failing job logs", "gh run view 49310139455 --job 151725239096 --log-failed | tail -80"),
+            ("Read rest of emulation test", "sed -n '120,260p' tests/e2e/emulation.test.ts"),
+            ("Explored extension layout and PR #72 files", "git show --stat d4557dd && ls extension/src"),
+            ("Diff stat of emulation PR changes", "git diff --stat d4557dd~1 d4557dd"),
+            ("Found emulation/capture code in background", "grep -rn \"setDeviceMetricsOverride\\|captureScreenshot\" extension/src"),
+            ("Read debugger manager and lift/stop code", "sed -n '1,200p' extension/src/debugger.ts"),
+            ("Read CDP send and screenshotted handlers", "sed -n '200,320p' extension/src/debugger.ts"),
+            ("Found screenshot implementation in engine", "grep -rn \"screenshot\" broker/src/engine"),
+            ("Read engine screenshot function", "sed -n '40,140p' broker/src/engine/screenshot.ts"),
+            ("Inspected CI workflows for Brave and tiers", "cat .github/workflows/e2e.yml"),
+            ("Read plan job and e2e steps and harness boot", "sed -n '1,90p' tests/e2e/harness.ts"),
+            ("Checked Lima VM state and tools", "limactl list && limactl shell arm64 -- which brave-browser"),
+            ("Checked VM browsers and running processes", "limactl shell arm64 -- ps aux | grep -i brave | head"),
+        ]
+        var sub: [TranscriptMessage] = [m(.user, 690, text: agentPrompt, agent: CI.agentId)]
+        for (i, step) in steps.enumerated() {
+            sub += bash(Double(680 - i * 4), "ci_s\(i)", step.0, step.1, "ok", agent: CI.agentId)
+        }
+        sub.append(m(.toolUse, 600, tool: "Bash", id: "ci_s_live",
+                     input: ["command": .string("limactl shell arm64 -- bun test tests/e2e/emulation.test.ts"),
+                             "description": .string("Running the emulation tests on the arm64 VM")], agent: CI.agentId))
+        state.transcripts[TranscriptKey(threadId: CI.thread, agentId: CI.agentId)] = sub
+    }
+
+    /// 2,000 messages (prose, tool runs, your prompts) for scrolling checks.
+    static func addLongThread(to state: inout DaemonState, project: String, now: Date, count: Int = 2000) {
+        let nowMs = now.epochMs
+        let session = "ses_\(CI.longThread)"
+        state.threads.append(Make.thread(
+            id: CI.longThread, project: project, title: "Long transcript (2k messages)", kind: .task, status: .idle,
+            createdAt: nowMs - 86_400_000, updatedAt: nowMs - 60_000, branch: "main", cwd: "/Users/me/code/undercut"))
+        var list: [TranscriptMessage] = []
+        list.reserveCapacity(count)
+        let paragraphs = [
+            "Window naming is already `ccx:<threadId>`, so reconcile can be a set difference between live windows and open threads.",
+            "The hook posts within **40 ms** on a warm daemon; the slow path is the first `bun` start after login.\n\n- cache the token\n- reuse the socket\n- skip the health check when the pid file is fresh",
+            "Done. The fork tree survives `tmux kill-server`, and opening each tab resumes its latest session.",
+        ]
+        var i = 0
+        while list.count < count {
+            let ts = nowMs - (count - list.count) * 20_000
+            let k = i % 6
+            if k == 0 {
+                list.append(Make.message(.user, uuid: "long_\(list.count)", session: session, agentId: nil, ts: ts,
+                                         text: "Step \(i / 6 + 1): keep going with the next part of the plan."))
+            } else if k == 1 || k == 2 {
+                let id = "long_tool_\(list.count)"
+                list.append(Make.message(.toolUse, uuid: "long_\(list.count)", session: session, agentId: nil, ts: ts,
+                                         name: "Bash", toolUseId: id,
+                                         input: ["command": .string("bun test apps/daemon --filter step\(i)"),
+                                                 "description": .string("Ran the daemon tests for step \(i / 6 + 1)")]))
+                list.append(Make.message(.toolResult, uuid: "long_\(list.count)", session: session, agentId: nil,
+                                         ts: ts + 1000, toolUseId: id, content: "42 pass\n0 fail", isError: false))
+            } else {
+                list.append(Make.message(.assistantText, uuid: "long_\(list.count)", session: session, agentId: nil,
+                                         ts: ts, text: paragraphs[i % paragraphs.count]))
+            }
+            i += 1
+        }
+        state.transcripts[TranscriptKey(threadId: CI.longThread, agentId: nil)] = list
+    }
+}

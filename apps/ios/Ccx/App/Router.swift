@@ -19,12 +19,17 @@ final class Router {
     var pendingBackgroundSheet: Bool
     var pendingAgentId: String?
     var pendingTab: ThreadTab?
+    /// `-ccxSheet`: open a chat sheet once the transcript is loaded.
+    var pendingSheet: String?
+    let chatStartsAtTop: Bool
 
     init(options: LaunchOptions) {
         path = options.initialPath
         pendingBackgroundSheet = options.screen == .background
         pendingAgentId = options.agentId
         pendingTab = options.screen == .terminal ? .terminal : nil
+        pendingSheet = options.sheet
+        chatStartsAtTop = options.chatTop
     }
 
     func openThread(_ threadId: String, projectId: String) {

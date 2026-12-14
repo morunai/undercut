@@ -68,6 +68,8 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.events.method, ROUTES.events.path],
   [ROUTES.createProject.method, ROUTES.createProject.path, { repoPath: "/tmp/repo" }],
   [ROUTES.createThread.method, ROUTES.createThread.path, { projectId: "prj_1" }],
+  [ROUTES.updateProject.method, routePath("updateProject", { id: "prj_01test" }), { name: "n" }],
+  [ROUTES.deleteProject.method, routePath("deleteProject", { id: "prj_01test" })],
   [ROUTES.updateThread.method, routePath("updateThread", { id: "thr_a" }), { title: "t" }],
   [ROUTES.openThread.method, routePath("openThread", { id: "thr_a" })],
   [ROUTES.prompt.method, routePath("prompt", { id: "thr_a" }), { text: "hi" }],
@@ -77,6 +79,7 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.transcript.method, routePath("transcript", { id: "thr_a" })],
   [ROUTES.media.method, routePath("media", { id: "thr_a" })],
   [ROUTES.adoptThread.method, routePath("adoptThread", { id: "thr_a" })],
+  [ROUTES.takeoverThread.method, routePath("takeoverThread", { id: "thr_a" })],
   [ROUTES.pty.method, routePath("pty", { id: "thr_a" })],
   [ROUTES.lanes.method, ROUTES.lanes.path],
   [ROUTES.laneShell.method, routePath("laneShell", { id: LANE })],
@@ -99,7 +102,14 @@ describe("auth", () => {
     for (const name of Object.keys(ROUTES) as Array<keyof typeof ROUTES>) {
       const path = ROUTES[name].path.includes(":")
         ? routePath(name, {
-            id: name === "decidePermission" ? "prm_1" : name.startsWith("lane") ? LANE : "thr_a",
+            id:
+              name === "decidePermission"
+                ? "prm_1"
+                : name.startsWith("lane")
+                  ? LANE
+                  : name.endsWith("Project")
+                    ? "prj_01test"
+                    : "thr_a",
             event: "Stop",
           })
         : ROUTES[name].path;
@@ -170,7 +180,13 @@ describe("routes", () => {
   test("GET /v1/health", async () => {
     const res = await call("GET", "/v1/health");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, version: "9.9.9", pid: process.pid, startedAt: expect.any(Number) });
+    expect(await res.json()).toEqual({
+      ok: true,
+      version: "9.9.9",
+      pid: process.pid,
+      startedAt: expect.any(Number),
+      executable: process.execPath,
+    });
   });
 
   test("GET /v1/state returns the ThreadService snapshot", async () => {
@@ -272,6 +288,23 @@ describe("routes", () => {
       expect((await call("PATCH", path, bad)).status, JSON.stringify(bad)).toBe(400);
     }
     expect((await call("PATCH", routePath("updateThread", { id: "thr_missing" }), { title: "x" })).status).toBe(404);
+  });
+
+  test("PATCH and DELETE /v1/projects/:id", async () => {
+    const path = routePath("updateProject", { id: "prj_01test" });
+    const res = await call("PATCH", path, { name: "Shop" });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { project: { name: string } }).project.name).toBe("Shop");
+    for (const bad of [{}, { name: "" }, { name: "a\nb" }, { repoPath: "/x" }]) {
+      expect((await call("PATCH", path, bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect((await call("PATCH", routePath("updateProject", { id: "prj_nope" }), { name: "x" })).status).toBe(404);
+    const del = routePath("deleteProject", { id: "prj_01test" });
+    expect((await call("DELETE", del)).status).toBe(409);
+    const forced = await call("DELETE", `${del}?force=true`);
+    expect(forced.status).toBe(200);
+    expect(await forced.json()).toMatchObject({ projectId: "prj_01test", threads: [{ threadId: "thr_a" }] });
+    expect(threads.calls.at(-1)).toEqual({ method: "deleteThread", args: ["thr_a", { force: false }] });
   });
 
   test("POST /v1/projects: 201 when registered, 200 when it already exists", async () => {
@@ -664,6 +697,33 @@ describe("listener classes (ADR 0002 D1, D14, D18)", () => {
 });
 
 describe("optional collaborators", () => {
+  test("POST /v1/threads/:id/takeover: 501 without a tracker, the tracker's answer with one", async () => {
+    const path = routePath("takeoverThread", { id: "thr_a" });
+    expect((await call("POST", path)).status).toBe(501);
+    const s = startServer({
+      hostnames: ["127.0.0.1"],
+      port: 0,
+      token: TOKEN,
+      bus,
+      threads,
+      takeover: async (id) => {
+        if (id !== "thr_a") throw new CcxError("conflict", "not open elsewhere");
+        return { killedPids: [42], thread: fakeThread("thr_a") };
+      },
+    });
+    try {
+      const ok = await fetch(`${s.urls[0]}${path}`, { method: "POST", headers: AUTH });
+      expect(await ok.json()).toEqual({ ok: true, killedPids: [42], thread: fakeThread("thr_a") });
+      const no = await fetch(`${s.urls[0]}${routePath("takeoverThread", { id: "thr_b" })}`, {
+        method: "POST",
+        headers: AUTH,
+      });
+      expect(no.status).toBe(409);
+    } finally {
+      await s.stop();
+    }
+  });
+
   test("without HookIngest hooks are acknowledged; without a broker permissions are 501", async () => {
     const s = startServer({ hostnames: ["127.0.0.1"], port: 0, token: TOKEN, bus, threads });
     try {

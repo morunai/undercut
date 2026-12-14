@@ -44,6 +44,8 @@ export interface EventStreamOptions {
  */
 export class EventStream {
   private readonly sockets = new Set<ServerWebSocket<WsData>>();
+  /** One bus subscription for every socket: each event is serialised once, not once per client (perf). */
+  private unsubscribeBus: Unsubscribe | undefined;
   private heartbeat: ReturnType<typeof setInterval> | undefined;
   readonly handler: WebSocketHandler<WsData>;
 
@@ -106,9 +108,8 @@ export class EventStream {
         if (!this.send(ws, snapshot)) return;
       }
       this.sockets.add(ws);
-      ws.data.unsubscribe = bus.subscribe((event: BusEvent) => {
-        this.send(ws, event);
-      });
+      ws.data.unsubscribe = () => this.sockets.delete(ws);
+      this.unsubscribeBus ??= bus.subscribe((event: BusEvent) => this.broadcast(event));
     } catch (err) {
       this.opts.onError?.(err);
       ws.close(WS_CLOSE.serverError, "snapshot failed");
@@ -119,11 +120,25 @@ export class EventStream {
     ws.data.unsubscribe?.();
     ws.data.unsubscribe = undefined;
     this.sockets.delete(ws);
+    if (this.sockets.size === 0) {
+      this.unsubscribeBus?.();
+      this.unsubscribeBus = undefined;
+    }
+  }
+
+  private broadcast(event: Event): void {
+    if (this.sockets.size === 0) return;
+    const text = JSON.stringify(event);
+    for (const ws of [...this.sockets]) this.sendText(ws, text);
   }
 
   /** false when the socket dropped the message; it is then closed so the client re-syncs. */
   private send(ws: ServerWebSocket<WsData>, event: Event): boolean {
-    const status = ws.send(JSON.stringify(event));
+    return this.sendText(ws, JSON.stringify(event));
+  }
+
+  private sendText(ws: ServerWebSocket<WsData>, text: string): boolean {
+    const status = ws.send(text);
     if (status === 0) {
       this.close(ws);
       ws.close(WS_CLOSE.lagging, "lagging; reconnect with since");

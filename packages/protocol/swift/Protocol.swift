@@ -20,6 +20,9 @@
 //   let healthResponse = try? JSONDecoder().decode(HealthResponse.self, from: jsonData)
 //   let createProjectRequest = try? JSONDecoder().decode(CreateProjectRequest.self, from: jsonData)
 //   let createProjectResponse = try? JSONDecoder().decode(CreateProjectResponse.self, from: jsonData)
+//   let updateProjectRequest = try? JSONDecoder().decode(UpdateProjectRequest.self, from: jsonData)
+//   let updateProjectResponse = try? JSONDecoder().decode(UpdateProjectResponse.self, from: jsonData)
+//   let deleteProjectResponse = try? JSONDecoder().decode(DeleteProjectResponse.self, from: jsonData)
 //   let newThreadKind = try? JSONDecoder().decode(NewThreadKind.self, from: jsonData)
 //   let createThreadRequest = try? JSONDecoder().decode(CreateThreadRequest.self, from: jsonData)
 //   let createThreadResponse = try? JSONDecoder().decode(CreateThreadResponse.self, from: jsonData)
@@ -29,6 +32,7 @@
 //   let forkThreadRequest = try? JSONDecoder().decode(ForkThreadRequest.self, from: jsonData)
 //   let forkThreadResponse = try? JSONDecoder().decode(ForkThreadResponse.self, from: jsonData)
 //   let deleteThreadResponse = try? JSONDecoder().decode(DeleteThreadResponse.self, from: jsonData)
+//   let takeoverResponse = try? JSONDecoder().decode(TakeoverResponse.self, from: jsonData)
 //   let listLanesResponse = try? JSONDecoder().decode(ListLanesResponse.self, from: jsonData)
 //   let laneShellResponse = try? JSONDecoder().decode(LaneShellResponse.self, from: jsonData)
 //   let permissionDecision = try? JSONDecoder().decode(PermissionDecision.self, from: jsonData)
@@ -56,6 +60,10 @@ import Foundation
 ///
 /// Project fields changed.
 ///
+/// A project was removed (DELETE /v1/projects/:id). Its threads were deleted first, each
+/// with its own `thread.deleted` event; its lanes are dropped (`lane.removed`). Clients drop
+/// the project and anything still keyed by it.
+///
 /// A thread (incl. a fork) was created.
 ///
 /// Any thread field changed (title, activeSessionId, statusNote, ...).
@@ -63,6 +71,9 @@ import Foundation
 /// A thread was deleted.
 ///
 /// Thread status changed (hot path; also reflected by a later thread.updated).
+///
+/// The TUI's working indicator of a thread changed (see ThreadActivity). Sent at most about
+/// once a second per working thread. `activity` absent = nothing to show (cleared).
 ///
 /// A Claude session started in a thread (startup, resume, /clear, compaction, fork).
 ///
@@ -126,10 +137,12 @@ public struct Event: Codable {
 // MARK: - EventPayload
 public struct EventPayload: Codable {
     public let project: Project?
+    public let projectID: String?
     public let thread: Thread?
     public let threadID: String?
     public let previousStatus: ThreadStatus?
     public let status: ThreadStatus?
+    public let activity: ThreadActivity?
     public let session: Session?
     public let agent: Agent?
     public let statusline: Statusline?
@@ -140,17 +153,18 @@ public struct EventPayload: Codable {
     public let permission: PermissionRequest?
     public let lane: Lane?
     public let laneID: String?
-    public let projectID: String?
     /// Live threads that touched the lane, in first-touch order.
     public let threadIDS: [String]?
     public let state: StateSnapshot?
 
     public enum CodingKeys: String, CodingKey {
         case project = "project"
+        case projectID = "projectId"
         case thread = "thread"
         case threadID = "threadId"
         case previousStatus = "previousStatus"
         case status = "status"
+        case activity = "activity"
         case session = "session"
         case agent = "agent"
         case statusline = "statusline"
@@ -160,17 +174,18 @@ public struct EventPayload: Codable {
         case permission = "permission"
         case lane = "lane"
         case laneID = "laneId"
-        case projectID = "projectId"
         case threadIDS = "threadIds"
         case state = "state"
     }
 
-    public init(project: Project?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, projectID: String?, threadIDS: [String]?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, state: StateSnapshot?) {
         self.project = project
+        self.projectID = projectID
         self.thread = thread
         self.threadID = threadID
         self.previousStatus = previousStatus
         self.status = status
+        self.activity = activity
         self.session = session
         self.agent = agent
         self.statusline = statusline
@@ -180,10 +195,75 @@ public struct EventPayload: Codable {
         self.permission = permission
         self.lane = lane
         self.laneID = laneID
-        self.projectID = projectID
         self.threadIDS = threadIDS
         self.state = state
     }
+}
+
+/// What Claude Code's TUI shows about the current turn, scraped from the thread's tmux pane
+/// (capture-pane, about once a second while the thread is `working`). `working`: the spinner
+/// line, e.g. `✶ Ideating… (17s · ↓ 1.5k tokens · esc to interrupt)`. `done`: the line
+/// printed when the turn ended, e.g. `✻ Brewed for 36s`; kept until the next turn starts.
+/// Render it like the official Claude app (spinner + verb + timer). Clients may tick the
+/// timer locally from `startedAt`.
+// MARK: - ThreadActivity
+public struct ThreadActivity: Codable {
+    /// Seconds the turn has run (`working`) or took (`done`), when shown.
+    public let elapsedSEC: Int?
+    /// Spinner glyph as shown (`✶`, `✻`, `·`, ...); cosmetic.
+    public let glyph: String?
+    /// Unix epoch ms the turn started (updatedAt - elapsedSec), when elapsedSec is known.
+    public let startedAt: Int?
+    public let state: ThreadActivityState
+    /// The raw line (ANSI removed), e.g. for a fallback rendering.
+    public let text: String
+    public let threadID: String
+    /// Token count shown in the spinner line (`↓ 1.5k tokens` → 1500), when shown.
+    public let tokens: Int?
+    /// `down` = ↓ (received), `up` = ↑ (sent).
+    public let tokensDirection: TokensDirection?
+    /// Unix epoch ms of the capture.
+    public let updatedAt: Int
+    /// Spinner verb as shown, without the ellipsis (`Ideating`, `Brewing`) or the past-tense
+    /// verb of a done line (`Brewed`).
+    public let verb: String
+
+    public enum CodingKeys: String, CodingKey {
+        case elapsedSEC = "elapsedSec"
+        case glyph = "glyph"
+        case startedAt = "startedAt"
+        case state = "state"
+        case text = "text"
+        case threadID = "threadId"
+        case tokens = "tokens"
+        case tokensDirection = "tokensDirection"
+        case updatedAt = "updatedAt"
+        case verb = "verb"
+    }
+
+    public init(elapsedSEC: Int?, glyph: String?, startedAt: Int?, state: ThreadActivityState, text: String, threadID: String, tokens: Int?, tokensDirection: TokensDirection?, updatedAt: Int, verb: String) {
+        self.elapsedSEC = elapsedSEC
+        self.glyph = glyph
+        self.startedAt = startedAt
+        self.state = state
+        self.text = text
+        self.threadID = threadID
+        self.tokens = tokens
+        self.tokensDirection = tokensDirection
+        self.updatedAt = updatedAt
+        self.verb = verb
+    }
+}
+
+public enum ThreadActivityState: String, Codable {
+    case done = "done"
+    case working = "working"
+}
+
+/// `down` = ↓ (received), `up` = ↑ (sent).
+public enum TokensDirection: String, Codable {
+    case down = "down"
+    case up = "up"
 }
 
 /// A subagent or background shell (SPEC §3, ADR 0001 D19-D21). Timestamps are Unix epoch
@@ -772,6 +852,9 @@ public enum SessionSource: String, Codable {
 /// Full daemon state: body of GET /v1/state and payload of the `snapshot` event.
 // MARK: - StateSnapshot
 public struct StateSnapshot: Codable {
+    /// Current working indicators (ThreadActivity) of threads that have one. Absent from daemons
+    /// before 2026-12.
+    public let activities: [ThreadActivity]?
     public let agents: [Agent]
     /// Observed git worktrees of workspace projects (ADR 0003). Absent from daemons before ADR
     /// 0003.
@@ -786,6 +869,7 @@ public struct StateSnapshot: Codable {
     public let threads: [Thread]
 
     public enum CodingKeys: String, CodingKey {
+        case activities = "activities"
         case agents = "agents"
         case lanes = "lanes"
         case permissions = "permissions"
@@ -796,7 +880,8 @@ public struct StateSnapshot: Codable {
         case threads = "threads"
     }
 
-    public init(agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], seq: Int, sessions: [Session], statuslines: [Statusline], threads: [Thread]) {
+    public init(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], seq: Int, sessions: [Session], statuslines: [Statusline], threads: [Thread]) {
+        self.activities = activities
         self.agents = agents
         self.lanes = lanes
         self.permissions = permissions
@@ -863,6 +948,9 @@ public struct Thread: Codable {
     public let awaitingTrust: Bool?
     /// Branch of worktreePath. Absent for workspace threads (ADR 0003).
     public let branch: String?
+    /// `terminal` threads only: a claude started in this terminal is running (SessionStart seen,
+    /// no SessionEnd yet). Prompts are accepted only while true. Absent = false.
+    public let claudeRunning: Bool?
     public let createdAt: Int
     /// Absolute directory the claude process runs in: the thread's worktree (`repo` projects) or
     /// the workspace root (`workspace` projects, ADR 0003). Always set by daemons since ADR
@@ -880,6 +968,10 @@ public struct Thread: Codable {
     /// Daemon-assigned id, e.g. thr_01j...; also the tmux window name.
     public let id: String
     public let kind: ThreadKind
+    /// The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
+    /// every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
+    /// /v1/threads/:id/takeover). Absent = not open elsewhere.
+    public let openElsewhere: OpenElsewhere?
     /// Set for forks.
     public let parentThreadID: String?
     /// Session id preassigned with `--session-id` for an app/MCP fork (ADR 0001 D4); cleared
@@ -923,6 +1015,7 @@ public struct Thread: Codable {
         case activeSessionID = "activeSessionId"
         case awaitingTrust = "awaitingTrust"
         case branch = "branch"
+        case claudeRunning = "claudeRunning"
         case createdAt = "createdAt"
         case cwd = "cwd"
         case exitCode = "exitCode"
@@ -930,6 +1023,7 @@ public struct Thread: Codable {
         case forkPointMessageUUID = "forkPointMessageUuid"
         case id = "id"
         case kind = "kind"
+        case openElsewhere = "openElsewhere"
         case parentThreadID = "parentThreadId"
         case pendingSessionID = "pendingSessionId"
         case permissionMode = "permissionMode"
@@ -948,10 +1042,11 @@ public struct Thread: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, createdAt: Int, cwd: String?, exitCode: Int?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, openElsewhere: OpenElsewhere?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
+        self.claudeRunning = claudeRunning
         self.createdAt = createdAt
         self.cwd = cwd
         self.exitCode = exitCode
@@ -959,6 +1054,7 @@ public struct Thread: Codable {
         self.forkPointMessageUUID = forkPointMessageUUID
         self.id = id
         self.kind = kind
+        self.openElsewhere = openElsewhere
         self.parentThreadID = parentThreadID
         self.pendingSessionID = pendingSessionID
         self.permissionMode = permissionMode
@@ -978,10 +1074,63 @@ public struct Thread: Codable {
     }
 }
 
+/// `task`/`issue`: a tab running the claude TUI. `fork`: a claude fork of another thread.
+/// `terminal`: a tab running the user's login shell in the project folder; a `claude`
+/// started there gets ccx's hooks (a shim first on PATH) and becomes the thread's session
+/// (see `claudeRunning`); the shell stays when claude exits.
 public enum ThreadKind: String, Codable {
     case fork = "fork"
     case issue = "issue"
     case task = "task"
+    case terminal = "terminal"
+}
+
+/// The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
+/// every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
+/// /v1/threads/:id/takeover). Absent = not open elsewhere.
+///
+/// A claude process outside ccx's tmux that runs one of the thread's sessions, found by
+/// process inspection (`--resume <id>` / `--session-id <id>` in its arguments, or the pid
+/// its hooks reported).
+// MARK: - OpenElsewhere
+public struct OpenElsewhere: Codable {
+    /// Terminal app it runs in, when recognised: `Warp`, `iTerm`, `Terminal`, `VS Code`,
+    /// `Cursor`, `Ghostty`, `kitty`, `Alacritty`, `WezTerm`, `Zed`, `tmux`, `SSH`, or the `.app`
+    /// name.
+    public let app: String?
+    /// The same session is open in two places at once (ccx's window and outside, or two outside
+    /// terminals): both would append to one transcript. Warn the user.
+    public let duplicate: Bool
+    /// The outside claude process (the first one when several).
+    public let pid: Int
+    /// Every outside claude process running one of the thread's sessions.
+    public let pids: [Int]
+    /// Session that process runs.
+    public let sessionID: String
+    /// Unix epoch ms it was first seen.
+    public let since: Int
+    /// Its terminal, e.g. `ttys003`.
+    public let tty: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case app = "app"
+        case duplicate = "duplicate"
+        case pid = "pid"
+        case pids = "pids"
+        case sessionID = "sessionId"
+        case since = "since"
+        case tty = "tty"
+    }
+
+    public init(app: String?, duplicate: Bool, pid: Int, pids: [Int], sessionID: String, since: Int, tty: String?) {
+        self.app = app
+        self.duplicate = duplicate
+        self.pid = pid
+        self.pids = pids
+        self.sessionID = sessionID
+        self.since = since
+        self.tty = tty
+    }
 }
 
 public enum EventType: String, Codable {
@@ -995,11 +1144,13 @@ public enum EventType: String, Codable {
     case permissionResolved = "permission.resolved"
     case permissionUpdated = "permission.updated"
     case projectCreated = "project.created"
+    case projectDeleted = "project.deleted"
     case projectUpdated = "project.updated"
     case sessionStarted = "session.started"
     case sessionUpdated = "session.updated"
     case snapshot = "snapshot"
     case statusline = "statusline"
+    case threadActivity = "thread.activity"
     case threadCreated = "thread.created"
     case threadDeleted = "thread.deleted"
     case threadStatus = "thread.status"
@@ -1069,23 +1220,41 @@ public struct OkResponse: Codable {
     }
 }
 
-/// GET /v1/health
+/// GET /v1/health (served before recovery finishes, so it is also the liveness probe). The
+/// macOS app compares `version`/`build` with its bundled daemon and runs `ccx setup` to
+/// upgrade a stale one.
 // MARK: - HealthResponse
 public struct HealthResponse: Codable {
+    /// Build id of the binary (`git describe` stamped by scripts/build-daemon-binary.sh; `dev`
+    /// when run from source).
+    public let build: String?
+    /// Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
+    /// `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`.
+    public let capabilities: [String]?
+    /// Absolute path of the running daemon executable (the self-contained binary, or bun when
+    /// run from source).
+    public let executable: String?
     public let ok: Bool
     public let pid: Int
     /// Unix epoch milliseconds.
     public let startedAt: Int
+    /// Daemon version (apps/daemon/package.json).
     public let version: String
 
     public enum CodingKeys: String, CodingKey {
+        case build = "build"
+        case capabilities = "capabilities"
+        case executable = "executable"
         case ok = "ok"
         case pid = "pid"
         case startedAt = "startedAt"
         case version = "version"
     }
 
-    public init(ok: Bool, pid: Int, startedAt: Int, version: String) {
+    public init(build: String?, capabilities: [String]?, executable: String?, ok: Bool, pid: Int, startedAt: Int, version: String) {
+        self.build = build
+        self.capabilities = capabilities
+        self.executable = executable
         self.ok = ok
         self.pid = pid
         self.startedAt = startedAt
@@ -1125,6 +1294,91 @@ public struct CreateProjectResponse: Codable {
 
     public init(project: Project) {
         self.project = project
+    }
+}
+
+/// PATCH /v1/projects/:id. Absent keys are unchanged. Renaming changes the display name only
+/// (never the folder).
+// MARK: - UpdateProjectRequest
+public struct UpdateProjectRequest: Codable {
+    public let name: String?
+    public let pinned: Bool?
+
+    public enum CodingKeys: String, CodingKey {
+        case name = "name"
+        case pinned = "pinned"
+    }
+
+    public init(name: String?, pinned: Bool?) {
+        self.name = name
+        self.pinned = pinned
+    }
+}
+
+// MARK: - UpdateProjectResponse
+public struct UpdateProjectResponse: Codable {
+    public let project: Project
+
+    public enum CodingKeys: String, CodingKey {
+        case project = "project"
+    }
+
+    public init(project: Project) {
+        self.project = project
+    }
+}
+
+/// DELETE /v1/projects/:id[?force=true]. Without force a project that still has threads
+/// answers 409 `conflict` and nothing changes. With force every thread is deleted first
+/// (DELETE /v1/threads/:id semantics: windows killed, clean merged ccx worktrees removed). A
+/// ccx worktree with uncommitted or unmerged work is never discarded by a project delete: it
+/// stays on disk with its branch (`keptWorktree`). The project folder itself is never
+/// touched.
+// MARK: - DeleteProjectResponse
+public struct DeleteProjectResponse: Codable {
+    public let projectID: String
+    /// One entry per deleted thread, children before parents.
+    public let threads: [DeleteThreadResponse]
+
+    public enum CodingKeys: String, CodingKey {
+        case projectID = "projectId"
+        case threads = "threads"
+    }
+
+    public init(projectID: String, threads: [DeleteThreadResponse]) {
+        self.projectID = projectID
+        self.threads = threads
+    }
+}
+
+/// DELETE /v1/threads/:id[?force=true]. Without force, an unmerged branch yields 409
+/// `branch_unmerged` and nothing is deleted. Workspace threads only lose their window: lanes
+/// are never touched (ADR 0003).
+// MARK: - DeleteThreadResponse
+public struct DeleteThreadResponse: Codable {
+    public let branchDeleted: Bool
+    /// Project delete only: this ccx worktree had uncommitted or unmerged work, so it (and its
+    /// branch) were left on disk.
+    public let keptWorktree: String?
+    public let threadID: String
+    public let windowKilled: Bool
+    /// false when the worktree is shared with another thread.
+    public let worktreeRemoved: Bool
+
+    public enum CodingKeys: String, CodingKey {
+        case branchDeleted = "branchDeleted"
+        case keptWorktree = "keptWorktree"
+        case threadID = "threadId"
+        case windowKilled = "windowKilled"
+        case worktreeRemoved = "worktreeRemoved"
+    }
+
+    public init(branchDeleted: Bool, keptWorktree: String?, threadID: String, windowKilled: Bool, worktreeRemoved: Bool) {
+        self.branchDeleted = branchDeleted
+        self.keptWorktree = keptWorktree
+        self.threadID = threadID
+        self.windowKilled = windowKilled
+        self.worktreeRemoved = worktreeRemoved
     }
 }
 
@@ -1177,12 +1431,14 @@ public struct CreateThreadRequest: Codable {
     }
 }
 
-/// Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork).
+/// Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork). `terminal`
+/// opens a login shell in the project folder instead of claude (no `prompt`).
 ///
 /// Default `task`.
 public enum NewThreadKind: String, Codable {
     case issue = "issue"
     case task = "task"
+    case terminal = "terminal"
 }
 
 // MARK: - CreateThreadResponse
@@ -1308,29 +1564,26 @@ public struct ForkThreadResponse: Codable {
     }
 }
 
-/// DELETE /v1/threads/:id[?force=true]. Without force, an unmerged branch yields 409
-/// `branch_unmerged` and nothing is deleted. Workspace threads only lose their window: lanes
-/// are never touched (ADR 0003).
-// MARK: - DeleteThreadResponse
-public struct DeleteThreadResponse: Codable {
-    public let branchDeleted: Bool
-    public let threadID: String
-    public let windowKilled: Bool
-    /// false when the worktree is shared with another thread.
-    public let worktreeRemoved: Bool
+/// POST /v1/threads/:id/takeover. Ends the outside claude process(es) running the thread's
+/// session (`openElsewhere.pids` only: SIGTERM, SIGKILL after 3 s), waits for them to exit,
+/// then resumes the session in ccx's tmux window (an unmanaged thread is moved into ccx).
+/// 409 `conflict` when the session is not open elsewhere; nothing else is ever killed.
+// MARK: - TakeoverResponse
+public struct TakeoverResponse: Codable {
+    public let killedPids: [Int]
+    public let ok: Bool
+    public let thread: Thread
 
     public enum CodingKeys: String, CodingKey {
-        case branchDeleted = "branchDeleted"
-        case threadID = "threadId"
-        case windowKilled = "windowKilled"
-        case worktreeRemoved = "worktreeRemoved"
+        case killedPids = "killedPids"
+        case ok = "ok"
+        case thread = "thread"
     }
 
-    public init(branchDeleted: Bool, threadID: String, windowKilled: Bool, worktreeRemoved: Bool) {
-        self.branchDeleted = branchDeleted
-        self.threadID = threadID
-        self.windowKilled = windowKilled
-        self.worktreeRemoved = worktreeRemoved
+    public init(killedPids: [Int], ok: Bool, thread: Thread) {
+        self.killedPids = killedPids
+        self.ok = ok
+        self.thread = thread
     }
 }
 

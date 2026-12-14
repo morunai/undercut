@@ -85,7 +85,7 @@ export function defaultInstallOptions(env: EnvSource): CcxInstallOptions {
     ccxHome,
     settingsPath: join(dir, "settings.json"),
     claudeMdPath: join(dir, "CLAUDE.md"),
-    ...defaultHookBins(),
+    ...defaultHookBins(ccxHome),
   };
 }
 

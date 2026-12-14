@@ -1,0 +1,16 @@
+❯ add a health check to the daemon
+
+● I'll look at the server routes first.
+
+● Read(apps/daemon/src/server/http.ts)
+  ⎿  Read 371 lines
+
+✶ Ideating… (17s · ↓ 1.5k tokens · esc to interrupt)
+  ⎿  Tip: Use /statusline to set up a custom status line
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+───────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● Opus 5.5  demo  ·  $1.20  2h03m
+  context    10%  ━━━━━━━━━━━━━━  95.8k/1.0M tokens
+  ⏵⏵ auto mode on (shift+tab to cycle)

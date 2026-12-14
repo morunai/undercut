@@ -1,0 +1,281 @@
+/**
+ * Open-elsewhere detection (pure, over fake process tables) and take over. The only processes ever signalled are
+ * `sleep`s this test spawns itself; every other pid is fake.
+ */
+import { describe, expect, test } from "bun:test";
+import type { Thread } from "@ccx/protocol";
+import { ManualClock } from "../clock";
+import { CcxError } from "../errors";
+import type { BusEvent } from "../events";
+import { InMemoryEventBus } from "../events";
+import type { TmuxWindowInfo } from "../interfaces";
+import { createStore } from "../store";
+import {
+  appOf,
+  detectElsewhere,
+  ElsewhereTracker,
+  isClaudeCli,
+  type ProcessInfo,
+  parsePs,
+  sessionIdsInArgs,
+  systemKiller,
+} from "./elsewhere";
+
+const S1 = "11111111-1111-4111-8111-111111111111";
+const S2 = "22222222-2222-4222-8222-222222222222";
+
+/** launchd(1) → Warp → zsh → claude, and the ccx tmux server → pane shell → claude. */
+function table(extra: ProcessInfo[] = []): ProcessInfo[] {
+  return [
+    { pid: 1, ppid: 0, comm: "launchd", args: "/sbin/launchd" },
+    { pid: 10, ppid: 1, comm: "stable", args: "/Applications/Warp.app/Contents/MacOS/stable" },
+    { pid: 11, ppid: 10, tty: "ttys003", comm: "zsh", args: "-zsh" },
+    { pid: 20, ppid: 1, comm: "iTerm2", args: "/Applications/iTerm.app/Contents/MacOS/iTerm2" },
+    { pid: 21, ppid: 20, tty: "ttys004", comm: "login", args: "login -fp alex" },
+    { pid: 22, ppid: 21, tty: "ttys004", comm: "zsh", args: "-zsh" },
+    { pid: 50, ppid: 1, comm: "tmux", args: "tmux -L ccx new-session -d -s ccx" },
+    { pid: 100, ppid: 50, tty: "ttys010", comm: "2.1.346", args: `claude --settings /h/s.json --resume ${S1}` },
+    ...extra,
+  ];
+}
+
+const thread = (id: string, extra: Partial<Thread> = {}): Thread => ({
+  id,
+  projectId: "prj_1",
+  title: id,
+  kind: "task",
+  cwd: "/repo",
+  tmuxWindow: id,
+  status: "idle",
+  sessionIds: [],
+  pinned: false,
+  createdAt: 1,
+  updatedAt: 1,
+  ...extra,
+});
+
+describe("process table helpers", () => {
+  test("parsePs joins the args and ucomm listings (both may contain spaces)", () => {
+    const args = `  100     1 ttys003  claude --resume ${S1}\n  200   100 ??       /Applications/Visual Studio Code.app/Contents/MacOS/Electron\n`;
+    const comm = "  100 claude\n  200 Code Helper (Renderer)\n";
+    expect(parsePs(args, comm)).toEqual([
+      { pid: 100, ppid: 1, tty: "ttys003", comm: "claude", args: `claude --resume ${S1}` },
+      {
+        pid: 200,
+        ppid: 100,
+        comm: "Code Helper (Renderer)",
+        args: "/Applications/Visual Studio Code.app/Contents/MacOS/Electron",
+      },
+    ]);
+  });
+
+  test("isClaudeCli", () => {
+    expect(isClaudeCli({ comm: "claude", args: "claude" })).toBe(true);
+    expect(isClaudeCli({ comm: "2.1.346", args: "/Users/x/.local/share/claude/versions/2.1.346 -c" })).toBe(true);
+    expect(isClaudeCli({ comm: "node", args: "node /opt/homebrew/bin/claude --resume x" })).toBe(true);
+    expect(isClaudeCli({ comm: "Claude", args: "/Applications/Claude.app/Contents/MacOS/Claude" })).toBe(false);
+    expect(isClaudeCli({ comm: "claude", args: "claude mcp serve" })).toBe(false);
+    expect(isClaudeCli({ comm: "zsh", args: "-zsh" })).toBe(false);
+    expect(isClaudeCli({ comm: "node", args: "node server.js" })).toBe(false);
+  });
+
+  test("sessionIdsInArgs", () => {
+    expect(sessionIdsInArgs(`claude --resume ${S1} --fork-session --session-id ${S2}`)).toEqual([S1, S2]);
+    expect(sessionIdsInArgs(`claude -r ${S1}`)).toEqual([S1]);
+    expect(sessionIdsInArgs(`claude --resume=${S2}`)).toEqual([S2]);
+    expect(sessionIdsInArgs("claude --resume --verbose")).toEqual([]);
+    expect(sessionIdsInArgs("claude -c")).toEqual([]);
+  });
+
+  test("appOf reads the terminal app off the parent chain", () => {
+    const procs = table([
+      { pid: 200, ppid: 11, tty: "ttys003", comm: "claude", args: "claude" },
+      { pid: 201, ppid: 22, tty: "ttys004", comm: "claude", args: "claude" },
+      { pid: 300, ppid: 1, comm: "sshd", args: "sshd: alex@ttys009" },
+      { pid: 301, ppid: 300, comm: "claude", args: "claude" },
+      { pid: 302, ppid: 1, comm: "claude", args: "claude" },
+    ]);
+    const by = new Map(procs.map((p) => [p.pid, p] as const));
+    expect(appOf(200, by)).toBe("Warp");
+    expect(appOf(201, by)).toBe("iTerm");
+    expect(appOf(301, by)).toBe("SSH");
+    expect(appOf(100, by)).toBe("tmux");
+    expect(appOf(302, by)).toBeUndefined();
+  });
+});
+
+describe("detectElsewhere", () => {
+  const panes = new Map([[100, "thr_a"]]);
+
+  test("same session in ccx's window and in Warp: duplicate; argv and hook pids both match", () => {
+    const threads = [
+      thread("thr_a", { sessionIds: [S1], activeSessionId: S1 }),
+      thread("thr_b", { sessionIds: [S2], activeSessionId: S2, unmanaged: true }),
+    ];
+    const processes = table([
+      { pid: 200, ppid: 11, tty: "ttys003", comm: "claude", args: `claude --resume ${S1}` },
+      { pid: 201, ppid: 22, tty: "ttys004", comm: "claude", args: "claude -c" },
+    ]);
+    const found = detectElsewhere({ threads, processes, panes, hookPids: new Map([[201, S2]]), now: 5 });
+    expect(found.get("thr_a")).toEqual({
+      pid: 200,
+      pids: [200],
+      sessionId: S1,
+      tty: "ttys003",
+      app: "Warp",
+      duplicate: true,
+      since: 5,
+    });
+    expect(found.get("thr_b")).toMatchObject({ pid: 201, app: "iTerm", duplicate: false, sessionId: S2 });
+  });
+
+  test("only inside ccx → nothing; two outside → duplicate; `since` is kept across scans", () => {
+    const threads = [thread("thr_a", { sessionIds: [S1], activeSessionId: S1 })];
+    expect(detectElsewhere({ threads, processes: table(), panes, hookPids: new Map(), now: 1 }).size).toBe(0);
+    // ccx's window is not running claude here (e.g. dormant): only the two outside processes.
+    const two = table([
+      { pid: 200, ppid: 11, tty: "ttys003", comm: "claude", args: `claude --resume ${S1}` },
+      { pid: 201, ppid: 22, tty: "ttys004", comm: "claude", args: `claude -r ${S1}` },
+    ]).filter((p) => p.pid !== 100);
+    const noCcx = new Map<number, string>();
+    const first = detectElsewhere({ threads, processes: two, panes: noCcx, hookPids: new Map(), now: 7 });
+    expect(first.get("thr_a")).toMatchObject({ pids: [200, 201], duplicate: true, since: 7 });
+    const again = detectElsewhere({
+      threads,
+      processes: two,
+      panes: noCcx,
+      hookPids: new Map(),
+      now: 9,
+      previous: first,
+    });
+    expect(again.get("thr_a")?.since).toBe(7);
+  });
+
+  test("a claude in another ccx thread's window or for an unknown session is not this thread's", () => {
+    const threads = [thread("thr_a", { sessionIds: [S1], activeSessionId: S1 }), thread("thr_c")];
+    const processes = table([
+      { pid: 400, ppid: 50, comm: "zsh", args: "-zsh" },
+      { pid: 401, ppid: 400, comm: "claude", args: `claude --resume ${S2}` },
+    ]);
+    const found = detectElsewhere({
+      threads,
+      processes,
+      panes: new Map([...panes, [400, "thr_c"]]),
+      hookPids: new Map(),
+      now: 1,
+    });
+    expect(found.size).toBe(0);
+  });
+});
+
+describe("ElsewhereTracker", () => {
+  function setup(processes: () => ProcessInfo[]) {
+    const clock = new ManualClock(1_000);
+    const store = createStore({ path: ":memory:", clock });
+    const bus = new InMemoryEventBus({ clock });
+    const events: BusEvent[] = [];
+    bus.subscribe((e) => events.push(e));
+    store.insertProject({ id: "prj_1", name: "p", repoPath: "/repo", createdAt: 1, pinned: false });
+    store.insertThread(thread("thr_a"));
+    store.upsertSession({
+      id: S1,
+      threadId: "thr_a",
+      transcriptPath: "",
+      cwd: "/repo",
+      startedAt: 1,
+      source: "startup",
+    });
+    store.updateThread("thr_a", { activeSessionId: S1 });
+    const calls: string[] = [];
+    const windows: TmuxWindowInfo[] = [
+      { name: "thr_a", index: 1, paneDead: false, panePid: 100, managed: true, ccxKind: "thread" },
+    ];
+    const tracker = new ElsewhereTracker({
+      store,
+      bus,
+      clock,
+      tmux: { listWindows: async () => windows, serverRunning: async () => true },
+      processes: { list: async () => processes() },
+      killer: systemKiller,
+      threads: {
+        openThread: async (id) => {
+          calls.push(`open ${id}`);
+        },
+        adoptThread: async (id, opts) => {
+          calls.push(`adopt ${id} ${JSON.stringify(opts)}`);
+          return store.getThread(id) as Thread;
+        },
+      },
+      intervalMs: 0,
+      killGraceMs: 300,
+    });
+    return { store, events, tracker, calls };
+  }
+
+  /** A real process of ours, presented to the tracker as `claude --resume S1` in Warp. */
+  function ourSleep(ignoreTerm = false): { proc: ReturnType<typeof Bun.spawn>; info: ProcessInfo } {
+    const proc = Bun.spawn(
+      ignoreTerm ? ["/bin/sh", "-c", "trap '' TERM; while :; do sleep 1; done"] : ["/bin/sleep", "30"],
+      { stdout: "ignore", stderr: "ignore" },
+    );
+    return { proc, info: { pid: proc.pid, ppid: 11, tty: "ttys003", comm: "claude", args: `claude --resume ${S1}` } };
+  }
+
+  test("scan sets and clears Thread.openElsewhere with thread.updated", async () => {
+    let extra: ProcessInfo[] = [{ pid: 999_001, ppid: 11, tty: "ttys003", comm: "claude", args: `claude -r ${S1}` }];
+    const s = setup(() => table(extra));
+    await s.tracker.scan();
+    expect(s.store.getThread("thr_a")?.openElsewhere).toMatchObject({ pid: 999_001, app: "Warp", duplicate: true });
+    const n = s.events.length;
+    await s.tracker.scan();
+    expect(s.events.length).toBe(n); // unchanged: nothing published
+    extra = [];
+    await s.tracker.scan();
+    expect(s.store.getThread("thr_a")?.openElsewhere).toBeUndefined();
+    expect(s.events.at(-1)?.type).toBe("thread.updated");
+  });
+
+  test("hook-reported pids count (plain `claude -c` in another terminal)", async () => {
+    const s = setup(() => table([{ pid: 999_002, ppid: 22, tty: "ttys004", comm: "claude", args: "claude -c" }]));
+    s.tracker.notePid(999_002, S1);
+    await s.tracker.scan();
+    expect(s.store.getThread("thr_a")?.openElsewhere).toMatchObject({ pid: 999_002, app: "iTerm" });
+  });
+
+  test("takeover: SIGTERM our own process, wait, resume in ccx; nothing to take over → 409", async () => {
+    const { proc, info } = ourSleep();
+    let listed = [info];
+    const s = setup(() => table(listed));
+    const res = await s.tracker.takeover("thr_a");
+    expect(res.killedPids).toEqual([proc.pid]);
+    expect(await proc.exited).not.toBe(0);
+    expect(proc.signalCode).toBe("SIGTERM");
+    expect(s.calls).toEqual(["open thr_a"]);
+    expect(res.thread.openElsewhere).toBeUndefined();
+    listed = [];
+    await expect(s.tracker.takeover("thr_a")).rejects.toBeInstanceOf(CcxError);
+  });
+
+  test("takeover escalates to SIGKILL; an unmanaged thread is adopted without the quiet check", async () => {
+    const { proc, info } = ourSleep(true);
+    await Bun.sleep(100); // let the trap install
+    const s = setup(() => table([info]));
+    s.store.updateThread("thr_a", { unmanaged: true });
+    const res = await s.tracker.takeover("thr_a");
+    expect(res.killedPids).toEqual([proc.pid]);
+    await proc.exited;
+    expect(proc.signalCode).toBe("SIGKILL");
+    expect(s.calls).toEqual([`adopt thr_a ${JSON.stringify({ force: true, skipQuietCheck: true })}`]);
+  });
+
+  test("takeover never signals a pid whose command line changed (pid reuse)", async () => {
+    const { proc, info } = ourSleep();
+    let n = 0;
+    const s = setup(() => (n++ === 0 ? table([info]) : table([{ ...info, args: "something else" }])));
+    const res = await s.tracker.takeover("thr_a");
+    expect(res.killedPids).toEqual([]);
+    expect(proc.killed).toBe(false);
+    proc.kill();
+    await proc.exited;
+  });
+});

@@ -579,3 +579,64 @@ describe("review hardening", () => {
     expect(existsSync(fork.worktreePath as string)).toBe(true);
   });
 });
+
+describe("project rename and delete", () => {
+  test("updateProject renames (single line) and pins; a no-op publishes nothing", async () => {
+    const { project } = await svc.createProject({ repoPath: repo, name: "App" });
+    events.length = 0;
+    const renamed = svc.updateProject(project.id, { name: "  Shop\tfront  " });
+    expect(renamed).toMatchObject({ id: project.id, name: "Shop front", repoPath: repo });
+    expect(store.getProject(project.id)?.name).toBe("Shop front");
+    expect(svc.updateProject(project.id, { name: "Shop front" })).toEqual(renamed);
+    expect(svc.updateProject(project.id, { pinned: true }).pinned).toBe(true);
+    expect(events.map((e) => e.type)).toEqual(["project.updated", "project.updated"]);
+    await expectCode(() => svc.updateProject(project.id, { name: "\u0007 " }), "bad_request");
+    await expectCode(() => svc.updateProject("prj_missing", { name: "x" }), "not_found");
+    expect(existsSync(repo)).toBe(true);
+  });
+
+  test("deleteProject refuses threads without force; with force deletes forks first and keeps unmerged work", async () => {
+    const { project, thread: plain } = await svc.createThread({ repoPath: repo, title: "plain" });
+    const { thread: wt } = await svc.createThread({ projectId: project.id, title: "wt", worktree: true });
+    const worktree = wt.worktreePath as string;
+    // Unmerged work in the ccx worktree: must survive a project delete.
+    writeFileSync(join(worktree, "work.txt"), "precious");
+    git(worktree, "add", ".");
+    git(worktree, "commit", "-q", "-m", "work");
+    store.updateThread(plain.id, { activeSessionId: null });
+    const child = store.insertThread({
+      ...plain,
+      id: "thr_child",
+      tmuxWindow: "thr_child",
+      kind: "fork",
+      parentThreadId: plain.id,
+      sessionIds: [],
+    });
+    await expectCode(svc.deleteProject(project.id, { force: false }), "conflict");
+    expect(store.listThreads({ projectId: project.id })).toHaveLength(3);
+
+    events.length = 0;
+    const res = await svc.deleteProject(project.id, { force: true });
+    expect(res.projectId).toBe(project.id);
+    const order = res.threads.map((t) => t.threadId);
+    expect(order.indexOf(child.id)).toBeLessThan(order.indexOf(plain.id));
+    expect(res.threads.find((t) => t.threadId === wt.id)).toMatchObject({
+      keptWorktree: worktree,
+      worktreeRemoved: false,
+    });
+    expect(existsSync(join(worktree, "work.txt"))).toBe(true);
+    expect(existsSync(join(repo, "README.md"))).toBe(true);
+    expect(store.getProject(project.id)).toBeUndefined();
+    expect(store.listThreads({ projectId: project.id })).toHaveLength(0);
+    const types = events.map((e) => e.type);
+    expect(types.filter((t) => t === "thread.deleted")).toHaveLength(3);
+    expect(types.at(-1)).toBe("project.deleted");
+    expect(svc.snapshot().projects.find((p) => p.id === project.id)).toBeUndefined();
+  });
+
+  test("deleteProject of an empty project needs no force", async () => {
+    const { project } = await svc.createProject({ repoPath: repo });
+    expect(await svc.deleteProject(project.id, { force: false })).toEqual({ projectId: project.id, threads: [] });
+    await expectCode(svc.deleteProject(project.id, { force: true }), "not_found");
+  });
+});

@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ProjectsView: View {
     @Environment(AppStore.self) private var store
+    @State private var renaming: ManagedObject?
+    @State private var deleting: ManagedObject?
 
     var body: some View {
         List {
@@ -28,6 +30,7 @@ struct ProjectsView: View {
                 ProgressView()
             }
         }
+        .manageActions(renaming: $renaming, deleting: $deleting)
         .navigationTitle("Projects")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { ConnectionPill() }
@@ -40,6 +43,19 @@ struct ProjectsView: View {
         }
         .listRowBackground(Color.ccxSurfacePanel)
         .listRowSeparatorTint(Color.ccxBorderSubtle)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("Remove", systemImage: "trash") { deleting = .project(id: project.id, name: project.name) }
+                .tint(Color.ccxActionDestructiveBg)
+                .accessibilityIdentifier("project.swipe.delete")
+            Button("Rename", systemImage: "pencil") { renaming = .project(id: project.id, name: project.name) }
+                .tint(Color.ccxStatusIdleDot)
+        }
+        .contextMenu {
+            Button("Rename…", systemImage: "pencil") { renaming = .project(id: project.id, name: project.name) }
+            Button("Remove from ccx…", systemImage: "trash", role: .destructive) {
+                deleting = .project(id: project.id, name: project.name)
+            }
+        }
     }
 }
 

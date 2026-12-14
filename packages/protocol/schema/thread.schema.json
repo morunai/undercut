@@ -86,6 +86,14 @@
       "type": "boolean",
       "description": "The folder-trust dialog is on screen (ADR 0001 D30). Never auto-accepted; the human answers with POST /v1/threads/:id/trust (Q12). Absent = false."
     },
+    "claudeRunning": {
+      "type": "boolean",
+      "description": "`terminal` threads only: a claude started in this terminal is running (SessionStart seen, no SessionEnd yet). Prompts are accepted only while true. Absent = false."
+    },
+    "openElsewhere": {
+      "$ref": "#/$defs/OpenElsewhere",
+      "description": "The thread's claude session is also open in a terminal outside ccx's tmux (refreshed every ~10 s and on SessionStart/SessionEnd hooks). Offer \"Take over\" (POST /v1/threads/:id/takeover). Absent = not open elsewhere."
+    },
     "sessionIds": {
       "type": "array",
       "items": {
@@ -124,13 +132,109 @@
     "ThreadKind": {
       "title": "ThreadKind",
       "type": "string",
-      "enum": ["issue", "fork", "task"]
+      "enum": ["issue", "fork", "task", "terminal"],
+      "description": "`task`/`issue`: a tab running the claude TUI. `fork`: a claude fork of another thread. `terminal`: a tab running the user's login shell in the project folder; a `claude` started there gets ccx's hooks (a shim first on PATH) and becomes the thread's session (see `claudeRunning`); the shell stays when claude exits."
     },
     "ThreadStatus": {
       "title": "ThreadStatus",
       "description": "`working`/`needs_input`/`idle` are derived from hooks (ADR 0001 §3.4). `exited` = claude ended (SessionEnd, pane-died) and the window shows the dead pane. `dormant` = lazy window after recovery, claude not started until the tab is opened (SPEC §4.6). `done` is only ever set by the user (Q8). `failed` = ccx could not start the thread (worktree/launch error).",
       "type": "string",
       "enum": ["working", "needs_input", "idle", "exited", "dormant", "done", "failed"]
+    },
+    "ThreadActivity": {
+      "title": "ThreadActivity",
+      "description": "What Claude Code's TUI shows about the current turn, scraped from the thread's tmux pane (capture-pane, about once a second while the thread is `working`). `working`: the spinner line, e.g. `✶ Ideating… (17s · ↓ 1.5k tokens · esc to interrupt)`. `done`: the line printed when the turn ended, e.g. `✻ Brewed for 36s`; kept until the next turn starts. Render it like the official Claude app (spinner + verb + timer). Clients may tick the timer locally from `startedAt`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "state", "verb", "text", "updatedAt"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ThreadActivityState"
+        },
+        "verb": {
+          "type": "string",
+          "description": "Spinner verb as shown, without the ellipsis (`Ideating`, `Brewing`) or the past-tense verb of a done line (`Brewed`)."
+        },
+        "glyph": {
+          "type": "string",
+          "description": "Spinner glyph as shown (`✶`, `✻`, `·`, ...); cosmetic."
+        },
+        "elapsedSec": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds the turn has run (`working`) or took (`done`), when shown."
+        },
+        "startedAt": {
+          "type": "integer",
+          "description": "Unix epoch ms the turn started (updatedAt - elapsedSec), when elapsedSec is known."
+        },
+        "tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Token count shown in the spinner line (`↓ 1.5k tokens` → 1500), when shown."
+        },
+        "tokensDirection": {
+          "type": "string",
+          "enum": ["up", "down"],
+          "description": "`down` = ↓ (received), `up` = ↑ (sent)."
+        },
+        "text": {
+          "type": "string",
+          "description": "The raw line (ANSI removed), e.g. for a fallback rendering."
+        },
+        "updatedAt": {
+          "type": "integer",
+          "description": "Unix epoch ms of the capture."
+        }
+      }
+    },
+    "ThreadActivityState": {
+      "title": "ThreadActivityState",
+      "type": "string",
+      "enum": ["working", "done"]
+    },
+    "OpenElsewhere": {
+      "title": "OpenElsewhere",
+      "description": "A claude process outside ccx's tmux that runs one of the thread's sessions, found by process inspection (`--resume <id>` / `--session-id <id>` in its arguments, or the pid its hooks reported).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pid", "sessionId", "duplicate", "pids", "since"],
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "description": "The outside claude process (the first one when several)."
+        },
+        "pids": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Every outside claude process running one of the thread's sessions."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Session that process runs."
+        },
+        "tty": {
+          "type": "string",
+          "description": "Its terminal, e.g. `ttys003`."
+        },
+        "app": {
+          "type": "string",
+          "description": "Terminal app it runs in, when recognised: `Warp`, `iTerm`, `Terminal`, `VS Code`, `Cursor`, `Ghostty`, `kitty`, `Alacritty`, `WezTerm`, `Zed`, `tmux`, `SSH`, or the `.app` name."
+        },
+        "duplicate": {
+          "type": "boolean",
+          "description": "The same session is open in two places at once (ccx's window and outside, or two outside terminals): both would append to one transcript. Warn the user."
+        },
+        "since": {
+          "type": "integer",
+          "description": "Unix epoch ms it was first seen."
+        }
+      }
     }
   }
 }

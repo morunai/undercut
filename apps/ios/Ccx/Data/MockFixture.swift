@@ -10,9 +10,9 @@ enum Make {
     ) -> CcxThread {
         let worktree: String? = unmanaged == true ? "/Users/me/dotfiles" : branch.map { "/Users/me/.ccx/worktrees/\($0)" }
         return CcxThread(
-            activeSessionID: "ses_\(id)", awaitingTrust: awaitingTrust, branch: branch, createdAt: createdAt,
+            activeSessionID: "ses_\(id)", awaitingTrust: awaitingTrust, branch: branch, claudeRunning: nil, createdAt: createdAt,
             cwd: cwd ?? worktree, exitCode: exitCode, forkPointMessageIndex: forkIndex, forkPointMessageUUID: parent.map { _ in "msg_\(id)_fork" },
-            id: id, kind: kind, parentThreadID: parent, pendingSessionID: nil, permissionMode: permissionMode,
+            id: id, kind: kind, openElsewhere: nil, parentThreadID: parent, pendingSessionID: nil, permissionMode: permissionMode,
             pinned: pinned, projectID: project, sessionIDS: ["ses_\(id)"], spawnedBy: nil, status: status,
             statusNote: statusNote, title: title, tmuxPaneID: nil, tmuxWindow: unmanaged == true ? "" : id,
             tmuxWindowID: nil, unmanaged: unmanaged, updatedAt: updatedAt, worktreePath: worktree
@@ -130,7 +130,8 @@ struct MockFixture: Sendable {
         static let lazyPermission = "prm_launchctl_01"
     }
 
-    static func standard(now: Date = .now) -> MockFixture {
+    /// `longTranscript` adds a 2,000-message thread (`thr_long`) for scrolling checks.
+    static func standard(now: Date = .now, longTranscript: Bool = false) -> MockFixture {
         let nowMs = now.epochMs
         func ago(_ s: TimeInterval) -> Int { nowMs - Int(s * 1000) }
         typealias I = IDs
@@ -239,8 +240,15 @@ struct MockFixture: Sendable {
                     threadID: t.id, transcriptPath: "/Users/me/.claude/projects/undercut/\(t.id).jsonl")
         }
 
+        let activities = [
+            ThreadActivity(elapsedSEC: 17, glyph: "✶", startedAt: ago(17), state: .working,
+                           text: "✶ Ideating… (17s · ↓ 1.5k tokens · esc to interrupt)", threadID: I.recovery,
+                           tokens: 1500, tokensDirection: .down, updatedAt: ago(0), verb: "Ideating"),
+            ThreadActivity(elapsedSEC: 36, glyph: "✻", startedAt: ago(400), state: .done, text: "✻ Brewed for 36s",
+                           threadID: I.billing, tokens: nil, tokensDirection: nil, updatedAt: ago(364), verb: "Brewed"),
+        ]
         var state = DaemonState(snapshot: StateSnapshot(
-            agents: agents, lanes: lanes, permissions: permissions, projects: projects, seq: 0, sessions: sessions,
+            activities: activities, agents: agents, lanes: lanes, permissions: permissions, projects: projects, seq: 0, sessions: sessions,
             statuslines: statuslines, threads: threads))
 
         // Transcripts
@@ -319,6 +327,8 @@ struct MockFixture: Sendable {
             msg(I.iosShell, .assistantText, "Starting with the generated protocol types and a `DaemonClient` protocol."),
         ])
 
+        addCITriage(to: &state, project: I.undercut, now: now)
+        if longTranscript { addLongThread(to: &state, project: I.undercut, now: now) }
         return MockFixture(state: state)
     }
 }

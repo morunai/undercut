@@ -1,4 +1,5 @@
 import pkg from "../../package.json" with { type: "json" };
+import { DAEMON_BUILD } from "../version";
 import { ATTACH_USAGE, attachCommand, SSH_ATTACH_USAGE, sshAttachCommand } from "./attach";
 import { DaemonClient } from "./client";
 import type { CliContext, CliDeps, CliIO, WsFactory, WsLike } from "./context";
@@ -7,6 +8,7 @@ import { CliError, EXIT } from "./errors";
 import { INSTALL_USAGE, installCommand } from "./install";
 import { LANES_USAGE, lanesCommand } from "./lanes";
 import { PROJECT_USAGE, projectCommand } from "./project";
+import { mcpCommand, SETUP_USAGE, setupCommand } from "./setup";
 import { THREAD_USAGE, threadCommand } from "./thread";
 import { tokenCommand } from "./token";
 import { watchCommand } from "./watch";
@@ -20,13 +22,17 @@ commands:
   daemon                                  run the daemon in the foreground
   project add <path> [--name <name>]      register a repository or a workspace folder of repositories
   project list                            list projects
+  project rename <project> <name>         rename a project (display name only)
+  project rm <project> [--force]          remove a project (--force: and its threads)
   thread new <project> <title> [--prompt <text>]
+  thread new <project> <title> --terminal a terminal tab (login shell; \`claude\` there is tracked)
   thread list [project]                   fork tree with status (↳ = fork)
   thread fork <thread> [--name <title>]
   thread rm <thread> [--force]
   thread prompt <thread> <text> [--command]
   thread open <thread>                    start claude in a dormant window (resumes its session)
   thread rename <thread> <title>
+  thread takeover <thread>                the session is open in another terminal: end it there, resume in ccx
   thread trust|pin|done|note <thread>     answer the trust dialog, pin, mark done, set a status note
   attach <thread|lane> [--no-open]        attach this terminal to the thread's claude / a lane shell (tmux -L ccx)
   lanes [thread] [--json]                 worktrees observed in workspace projects (ADR 0003)
@@ -37,7 +43,10 @@ commands:
                                           add hooks, statusline wrapper, CLAUDE.md line, MCP config (dry run by default)
   uninstall [--apply]                     remove exactly what install added
   doctor [--json]                         check versions, install state, daemon, token, Tailscale, launchd
-  version | help
+  setup [--json] [--global-hooks]         install/upgrade ccx for this user and start it (LaunchAgent); idempotent
+  setup --uninstall                       remove what setup installed (keeps data and running sessions)
+  mcp                                     the stdio MCP server claude runs (--mcp-config)
+  version [--json] | help
 
 Run \`ccx <command> --help\` for options. The daemon URL is $CCX_DAEMON_URL or http://127.0.0.1:$CCX_PORT
 (default port 47800); the token is read from $CCX_HOME/token (default ~/.ccx).`;
@@ -97,7 +106,8 @@ async function dispatch(ctx: CliContext, cmd: string, rest: string[]): Promise<n
     case "version":
     case "--version":
     case "-v":
-      ctx.io.out(pkg.version);
+      // Plain version for scripts; `--json` adds the build id (what GET /v1/health reports).
+      ctx.io.out(rest.includes("--json") ? JSON.stringify({ version: pkg.version, build: DAEMON_BUILD }) : pkg.version);
       return EXIT.ok;
     case "daemon":
       return daemonCommand(ctx, rest);
@@ -114,6 +124,10 @@ async function dispatch(ctx: CliContext, cmd: string, rest: string[]): Promise<n
       return installCommand(ctx, cmd, rest);
     case "doctor":
       return doctorCommand(ctx, rest);
+    case "setup":
+      return setupCommand(ctx, rest);
+    case "mcp":
+      return mcpCommand();
     case "attach":
       return attachCommand(ctx, rest);
     case "lanes":
@@ -130,6 +144,7 @@ function helpFor(topic: string | undefined): string {
   if (topic === "thread") return THREAD_USAGE;
   if (topic === "install" || topic === "uninstall") return INSTALL_USAGE;
   if (topic === "doctor") return DOCTOR_USAGE;
+  if (topic === "setup") return SETUP_USAGE;
   if (topic === "attach") return ATTACH_USAGE;
   if (topic === "lanes") return LANES_USAGE;
   if (topic === "ssh-attach") return SSH_ATTACH_USAGE;

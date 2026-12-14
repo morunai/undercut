@@ -12,6 +12,8 @@ import {
   type OkResponse,
   type PromptResponse,
   ROUTES,
+  type TakeoverResponse,
+  type Thread,
   WS_SINCE_PARAM,
 } from "@ccx/protocol";
 import type { Server } from "bun";
@@ -61,13 +63,15 @@ export interface HttpDeps {
   pty?: boolean;
   /** ADR 0003 lanes. Absent → GET /v1/lanes answers an empty list and the lane routes 501. */
   lanes?: LaneRoutes;
+  /** POST /v1/threads/:id/takeover. Absent → 501. */
+  takeover?: (threadId: string) => Promise<{ killedPids: number[]; thread: Thread }>;
   /**
    * Startup gate ("reconcile before serving"): until it returns true every route except /v1/health answers
    * 503 `unavailable`. Hook scripts treat that as "no daemon" (fail safe: the TUI keeps its own prompt).
    */
   ready?: () => boolean;
   clock?: Clock;
-  health: { version: string; startedAt: number };
+  health: { version: string; startedAt: number; build?: string; capabilities?: string[] };
   maxBodyBytes?: number;
   /**
    * C15 (remote listener only): Tailscale whois login check of the peer address, before authentication.
@@ -171,6 +175,9 @@ export function createFetchHandler(deps: HttpDeps) {
         version: deps.health.version,
         pid: process.pid,
         startedAt: deps.health.startedAt,
+        executable: process.execPath,
+        ...(deps.health.build ? { build: deps.health.build } : {}),
+        ...(deps.health.capabilities ? { capabilities: deps.health.capabilities } : {}),
       };
       return json(res);
     })
@@ -190,6 +197,15 @@ export function createFetchHandler(deps: HttpDeps) {
       if (!isAbsolute(input.repoPath)) throw new CcxError("bad_request", "repoPath must be absolute");
       const { created, ...res } = await deps.threads.createProject(input);
       return json(res, created ? 201 : 200);
+    })
+    .add("PATCH", ROUTES.updateProject.path, async ({ req }, { id }) => {
+      const input = await body(req, "UpdateProjectRequest");
+      if (!deps.threads.updateProject) throw notImplemented("project updates");
+      return json({ project: deps.threads.updateProject(id as string, input) });
+    })
+    .add("DELETE", ROUTES.deleteProject.path, async ({ url }, { id }) => {
+      if (!deps.threads.deleteProject) throw notImplemented("project deletion");
+      return json(await deps.threads.deleteProject(id as string, { force: parseForce(url) }));
     })
     .add("POST", ROUTES.createThread.path, async ({ req }) => {
       const input = await body(req, "CreateThreadRequest");
@@ -235,6 +251,12 @@ export function createFetchHandler(deps: HttpDeps) {
       if (!deps.threads.adoptThread) throw notImplemented("adopt");
       await deps.threads.adoptThread(id as string, { force: parseForce(url) });
       const res: OkResponse = { ok: true };
+      return json(res);
+    })
+    .add("POST", ROUTES.takeoverThread.path, async (_ctx, { id }) => {
+      if (!deps.takeover) throw notImplemented("take over");
+      const { killedPids, thread } = await deps.takeover(id as string);
+      const res: TakeoverResponse = { ok: true, killedPids, thread };
       return json(res);
     })
     .add("DELETE", ROUTES.deleteThread.path, async ({ url }, { id }) => {

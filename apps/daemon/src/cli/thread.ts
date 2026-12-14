@@ -8,7 +8,8 @@ import { existingDir, FULL_THREAD_ID, findProject, requireProject, requireThread
 
 export const THREAD_USAGE = `usage: ccx thread <command>
 
-  new <project> <title> [--prompt <text>] [--kind issue|task] [--worktree] [--branch <b>] [--base <ref>] [--json]
+  new <project> <title> [--prompt <text>] [--kind issue|task|terminal] [--terminal] [--worktree] [--branch <b>]
+      [--base <ref>] [--json]           --terminal: a normal terminal tab (login shell); \`claude\` typed there is tracked
       <project> is a project id, name or repo path (an unknown repo path registers the project)
   list [project] [--json]           fork tree per project (↳ = fork; ◆ needs input, ● working, ○ idle, ✓ done, ✗ failed)
   fork <thread> [--name <title>] [--prompt <text>] [--worktree] [--branch <b>] [--json]
@@ -22,6 +23,7 @@ export const THREAD_USAGE = `usage: ccx thread <command>
                                     --force: ignore other claude processes in the same folder)
   rename <thread> <title>           change the thread title
   trust <thread>                    answer "Yes, I trust this folder" on the dialog shown (Q12, never automatic)
+  takeover <thread> [--json]        the session is open in another terminal: end that claude, resume it in ccx
   pin <thread> [--off]              pinned threads start right after a daemon restart
   done <thread> [--off]             mark the thread done (user-set status)
   note <thread> <text> | --clear    set or clear the status note
@@ -51,6 +53,9 @@ export async function threadCommand(ctx: CliContext, argv: readonly string[]): P
       return threadRename(ctx, rest);
     case "trust":
       return threadTrust(ctx, rest);
+    case "takeover":
+    case "take-over":
+      return threadTakeover(ctx, rest);
     case "pin":
       return threadFlag(ctx, rest, "pin");
     case "done":
@@ -93,6 +98,7 @@ async function threadNew(ctx: CliContext, argv: readonly string[]): Promise<numb
     base: "string",
     "no-worktree": "boolean",
     worktree: "boolean",
+    terminal: "boolean",
     json: "boolean",
   });
   if (boolFlag(args, "help")) return help(ctx);
@@ -100,9 +106,9 @@ async function threadNew(ctx: CliContext, argv: readonly string[]): Promise<numb
     string,
     string,
   ];
-  const kind = stringFlag(args, "kind");
-  if (kind !== undefined && kind !== "issue" && kind !== "task") {
-    throw new CliError(`--kind must be "issue" or "task" (forks use \`ccx thread fork\`)`, EXIT.usage);
+  const kind = boolFlag(args, "terminal") ? "terminal" : stringFlag(args, "kind");
+  if (kind !== undefined && kind !== "issue" && kind !== "task" && kind !== "terminal") {
+    throw new CliError(`--kind must be "issue", "task" or "terminal" (forks use \`ccx thread fork\`)`, EXIT.usage);
   }
   const client = ctx.client();
   const req: CreateThreadRequest = { title };
@@ -229,6 +235,26 @@ async function threadTrust(ctx: CliContext, argv: readonly string[]): Promise<nu
   const id = await threadId(ctx, ref);
   await ctx.client().trust(id);
   ctx.io.out(`trusted the folder of ${id}`);
+  return EXIT.ok;
+}
+
+async function threadTakeover(ctx: CliContext, argv: readonly string[]): Promise<number> {
+  const args = parseArgs(argv, { json: "boolean" });
+  if (boolFlag(args, "help")) return help(ctx);
+  const [ref] = expectPositionals(args, 1, 1, "ccx thread takeover <thread>") as [string];
+  const id = await threadId(ctx, ref);
+  const state = await ctx.client().state();
+  const away = state.threads.find((t) => t.id === id)?.openElsewhere;
+  if (away && !boolFlag(args, "json") && ctx.confirm) {
+    const where = [away.app, away.tty].filter(Boolean).join(" ") || "another terminal";
+    if (!(await ctx.confirm(`End claude (pid ${away.pids.join(", ")}) in ${where} and resume it in ccx?`))) {
+      return EXIT.error;
+    }
+  }
+  const res = await ctx.client().takeover(id);
+  ctx.io.out(
+    boolFlag(args, "json") ? JSON.stringify(res) : `took over ${id} (ended pid ${res.killedPids.join(", ") || "-"})`,
+  );
   return EXIT.ok;
 }
 

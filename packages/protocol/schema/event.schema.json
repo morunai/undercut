@@ -10,6 +10,9 @@
       "$ref": "#/$defs/ProjectUpdatedEvent"
     },
     {
+      "$ref": "#/$defs/ProjectDeletedEvent"
+    },
+    {
       "$ref": "#/$defs/ThreadCreatedEvent"
     },
     {
@@ -20,6 +23,9 @@
     },
     {
       "$ref": "#/$defs/ThreadStatusEvent"
+    },
+    {
+      "$ref": "#/$defs/ThreadActivityEvent"
     },
     {
       "$ref": "#/$defs/SessionStartedEvent"
@@ -128,6 +134,40 @@
           "properties": {
             "project": {
               "$ref": "project.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "ProjectDeletedEvent": {
+      "title": "ProjectDeletedEvent",
+      "description": "A project was removed (DELETE /v1/projects/:id). Its threads were deleted first, each with its own `thread.deleted` event; its lanes are dropped (`lane.removed`). Clients drop the project and anything still keyed by it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "project.deleted"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId"],
+          "properties": {
+            "projectId": {
+              "type": "string"
             }
           }
         }
@@ -270,6 +310,43 @@
             },
             "previousStatus": {
               "$ref": "thread.schema.json#/$defs/ThreadStatus"
+            }
+          }
+        }
+      }
+    },
+    "ThreadActivityEvent": {
+      "title": "ThreadActivityEvent",
+      "description": "The TUI's working indicator of a thread changed (see ThreadActivity). Sent at most about once a second per working thread. `activity` absent = nothing to show (cleared).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "thread.activity"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["threadId"],
+          "properties": {
+            "threadId": {
+              "type": "string"
+            },
+            "activity": {
+              "$ref": "thread.schema.json#/$defs/ThreadActivity"
             }
           }
         }

@@ -116,6 +116,26 @@ final class LiveDaemonClient: DaemonClient {
         _ = try await send(request("v1/threads/\(escape(threadId))/adopt", method: "POST", query: query))
     }
 
+    func renameThread(threadId: String, title: String) async throws {
+        let body = UpdateThreadRequest(done: nil, pinned: nil, statusNote: nil, title: title)
+        _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH", body: body))
+    }
+
+    func deleteThread(threadId: String, force: Bool) async throws {
+        let query = force ? [URLQueryItem(name: "force", value: "true")] : []
+        _ = try await send(request("v1/threads/\(escape(threadId))", method: "DELETE", query: query))
+    }
+
+    func renameProject(projectId: String, name: String) async throws {
+        let body = UpdateProjectRequest(name: name, pinned: nil)
+        _ = try await send(request("v1/projects/\(escape(projectId))", method: "PATCH", body: body))
+    }
+
+    func deleteProject(projectId: String, force: Bool) async throws {
+        let query = force ? [URLQueryItem(name: "force", value: "true")] : []
+        _ = try await send(request("v1/projects/\(escape(projectId))", method: "DELETE", query: query))
+    }
+
     func openLaneShell(laneId: String) async throws {
         _ = try await send(request("v1/lanes/\(escape(laneId))/shell", method: "POST"))
     }

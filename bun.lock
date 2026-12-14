@@ -18,6 +18,7 @@
       },
       "dependencies": {
         "@ccx/hooks": "workspace:*",
+        "@ccx/mcp": "workspace:*",
         "@ccx/protocol": "workspace:*",
         "ajv": "8.20.0",
       },

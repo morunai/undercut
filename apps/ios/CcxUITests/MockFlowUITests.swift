@@ -25,7 +25,7 @@ final class MockFlowUITests: XCTestCase {
         app.element("composer.send").tap()
         let reply = app.elements("chat.assistant", where: "label CONTAINS %@", "hello from the ui test").firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 10))
-        wait(for: app.element("thread.status"), "value == %@", "idle", timeout: 10)
+        wait(for: app.element("thread.title"), "value == %@", "idle", timeout: 10)
     }
 
     @MainActor
@@ -38,18 +38,84 @@ final class MockFlowUITests: XCTestCase {
     func testWorkspaceThreadListsItsLanes() {
         let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxProject", "prj_work",
                           "-ccxThread", "thr_billing"])
-        let lanes = app.element("thread.lanes")
-        XCTAssertTrue(lanes.waitForExistence(timeout: 10))
-        // Workspace threads have no branch: the header shows the folder.
-        XCTAssertTrue(app.staticTexts["~/work"].exists)
-        lanes.tap()
+        let menu = app.element("thread.menu")
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
         let lane = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "api · fix/webhook-retry")).firstMatch
         XCTAssertTrue(lane.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "web · detached")).firstMatch.exists)
         lane.tap()
         XCTAssertTrue(app.staticTexts["No terminal"].waitForExistence(timeout: 10))
         app.element("lane.close").tap()
-        XCTAssertTrue(lanes.waitForExistence(timeout: 5))
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testToolRowOpensCommandAndOutputSheet() {
+        let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_ci_triage",
+                          "-ccxChatTop", "YES"])
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Inspected the failing run")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["Command"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Output"].exists)
+        app.element("sheet.close").tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testAgentRowOpensPromptAndSteps() {
+        let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_ci_triage"])
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Running agent")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["Prompt"].waitForExistence(timeout: 5))
+        let steps = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Ran 17 commands")).firstMatch
+        XCTAssertTrue(steps.waitForExistence(timeout: 5))
+        steps.tap()
+        let step = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Created worktree")).firstMatch
+        XCTAssertTrue(step.waitForExistence(timeout: 5))
+        step.tap()
+        XCTAssertTrue(app.staticTexts["Command"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testTasksRunningRowOpensBackgroundTasks() {
+        let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_ci_triage"])
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "1 task running")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.element("background.running").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.element("background.task").exists)
+    }
+
+    @MainActor
+    func testSwipeDeletesAThreadAfterConfirming() {
+        let app = launch(["-ccxMockScript", "none", "-ccxScreen", "threads"])
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "iOS Liquid Glass shell")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.swipeLeft()
+        let delete = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        let confirm = app.element("delete.confirm")
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        wait(for: row, "exists == false", timeout: 5)
+    }
+
+    @MainActor
+    func testRenameThreadFromTheMenu() {
+        let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_ios_shell"])
+        let menu = app.element("thread.menu")
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        app.buttons["Rename…"].firstMatch.tap()
+        let field = app.alerts.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.clearAndType("Glass shell v2")
+        app.buttons["Rename"].firstMatch.tap()
+        wait(for: app.element("thread.title"), "label == %@", "Glass shell v2", timeout: 5)
     }
 
     @MainActor

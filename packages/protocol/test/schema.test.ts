@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import Ajv2020 from "ajv/dist/2020";
-import { canonicalJson, EVENT_TYPES, type Event, TRANSCRIPT_MESSAGE_KINDS } from "../src";
+import { canonicalJson, EVENT_TYPES, type Event, SCHEMAS, TRANSCRIPT_MESSAGE_KINDS } from "../src";
 import * as fx from "./fixtures";
 
 const SCHEMA_DIR = join(import.meta.dir, "..", "schema");
@@ -122,6 +122,17 @@ describe("transcript messages", () => {
   });
 });
 
+describe("embedded schemas", () => {
+  test("SCHEMAS lists every file in schema/ with the same content", () => {
+    const dir = join(import.meta.dir, "..", "schema");
+    const files = readdirSync(dir)
+      .filter((f) => f.endsWith(".schema.json"))
+      .sort();
+    expect(Object.keys(SCHEMAS).sort()).toEqual(files);
+    for (const f of files) expect(SCHEMAS[f]).toEqual(JSON.parse(readFileSync(join(dir, f), "utf8")));
+  });
+});
+
 describe("canonicalJson", () => {
   test("sorts keys at every depth and drops undefined members", () => {
     expect(canonicalJson({ b: 1, a: { d: [1, { z: null, y: "x" }], c: undefined } })).toBe(
@@ -134,6 +145,7 @@ describe("canonicalJson", () => {
 describe("events", () => {
   const events: Event[] = [
     { type: "project.created", seq: 1, ts: 1, payload: { project: fx.project } },
+    { type: "project.deleted", seq: 1, ts: 1, payload: { projectId: fx.project.id } },
     { type: "thread.created", seq: 2, ts: 2, threadId: fx.thread.id, payload: { thread: fx.thread } },
     { type: "thread.updated", seq: 3, ts: 3, threadId: fx.thread.id, payload: { thread: fx.thread } },
     { type: "thread.deleted", seq: 4, ts: 4, threadId: fx.thread.id, payload: { threadId: fx.thread.id } },
@@ -144,6 +156,28 @@ describe("events", () => {
       threadId: fx.thread.id,
       payload: { threadId: fx.thread.id, status: "working", previousStatus: "idle" },
     },
+    {
+      type: "thread.activity",
+      seq: 5,
+      ts: 5,
+      threadId: fx.thread.id,
+      payload: {
+        threadId: fx.thread.id,
+        activity: {
+          threadId: fx.thread.id,
+          state: "working",
+          verb: "Ideating",
+          glyph: "✶",
+          elapsedSec: 17,
+          startedAt: 1,
+          tokens: 1500,
+          tokensDirection: "down",
+          text: "✶ Ideating… (17s · ↓ 1.5k tokens · esc to interrupt)",
+          updatedAt: 5,
+        },
+      },
+    },
+    { type: "thread.activity", seq: 5, ts: 5, payload: { threadId: fx.thread.id } },
     { type: "session.started", seq: 6, ts: 6, threadId: fx.thread.id, payload: { session: fx.session } },
     { type: "session.updated", seq: 6, ts: 6, threadId: fx.fork.id, payload: { session: fx.forkSession } },
     { type: "agent.started", seq: 7, ts: 7, threadId: fx.thread.id, payload: { agent: fx.shell } },
@@ -184,6 +218,7 @@ describe("events", () => {
         "permission.resolved",
         "permission.updated",
         "project.created",
+        "project.deleted",
         "project.updated",
         "session.started",
         "session.updated",
@@ -193,6 +228,7 @@ describe("events", () => {
         "thread.created",
         "thread.deleted",
         "thread.status",
+        "thread.activity",
         "thread.updated",
       ].sort(),
     );

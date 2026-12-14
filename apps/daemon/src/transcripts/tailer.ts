@@ -106,8 +106,17 @@ export interface TailerOptions {
   log?: (message: string, err?: unknown) => void;
   /** Recursive fs.watch on the projects root. Default true. */
   watch?: boolean;
-  /** Rescan period (ms) for missed watch events and shell outputs; 0 disables. Default 2000. */
+  /**
+   * Poll period (ms); 0 disables. Each tick re-checks the files of tracked sessions, predicted paths and shell
+   * outputs (cheap). Default 2000.
+   */
   pollIntervalMs?: number;
+  /**
+   * Period (ms) of the full tree rescan (every project dir, every .jsonl), the safety net for missed watch
+   * events. Default 30 000 while the recursive watch runs, else every poll tick (perf: with thousands of old
+   * sessions a 2 s full rescan cost ~1 % CPU at idle, docs/perf/daemon.md).
+   */
+  fullScanIntervalMs?: number;
   /** Per-file debounce after a change (ms). Default 50. */
   debounceMs?: number;
   /** Delay before reporting an unclaimed session (ms), so SessionStart can claim it. Default 1500. */
@@ -154,7 +163,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
   private readonly clock: Clock;
   private readonly log: (message: string, err?: unknown) => void;
   private readonly opts: Required<
-    Pick<TailerOptions, "debounceMs" | "pollIntervalMs" | "newSessionGraceMs" | "activeWindowMs">
+    Pick<TailerOptions, "debounceMs" | "pollIntervalMs" | "fullScanIntervalMs" | "newSessionGraceMs" | "activeWindowMs">
   > & {
     watch: boolean;
   };
@@ -191,6 +200,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       watch: opts.watch ?? true,
       debounceMs: opts.debounceMs ?? 50,
       pollIntervalMs: opts.pollIntervalMs ?? 2000,
+      fullScanIntervalMs: opts.fullScanIntervalMs ?? 30_000,
       newSessionGraceMs: opts.newSessionGraceMs ?? 1500,
       activeWindowMs: opts.activeWindowMs ?? 6 * 3600_000,
     };
@@ -219,7 +229,15 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       }
     }
     if (this.opts.pollIntervalMs > 0) {
-      this.poller = setInterval(() => this.scan(), this.opts.pollIntervalMs);
+      let lastFull = this.clock.now();
+      this.poller = setInterval(() => {
+        const now = this.clock.now();
+        // Without a working watch, every tick is a full rescan (as before).
+        if (!this.watcher || now - lastFull >= this.opts.fullScanIntervalMs) {
+          lastFull = now;
+          this.scan();
+        } else this.quickScan();
+      }, this.opts.pollIntervalMs);
       unref(this.poller);
     }
   }
@@ -413,15 +431,21 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       for (const ent of readDirEntries(slugDir)) {
         if (ent.isFile() && ent.name.endsWith(".jsonl")) {
           const path = join(slugDir, ent.name);
-          this.touch(path);
+          const st = this.touch(path);
           const sessionId = ent.name.slice(0, -".jsonl".length);
-          const st = safeStat(path);
           const active =
             this.trackedSessions.has(sessionId) || (st !== undefined && now - st.mtimeMs < this.opts.activeWindowMs);
           if (active) this.scanSessionDir(slugDir, sessionId);
         }
       }
     }
+    for (const p of this.predicted) if (isFile(p)) this.touch(p);
+    for (const path of this.shells.keys()) this.checkShell(path);
+  }
+
+  /** Between full rescans: only files of tracked sessions, predicted paths and shell outputs. */
+  quickScan(): void {
+    for (const [path, f] of this.files) if (this.trackedSessions.has(f.ref.sessionId)) this.touch(path);
     for (const p of this.predicted) if (isFile(p)) this.touch(p);
     for (const path of this.shells.keys()) this.checkShell(path);
   }
@@ -449,19 +473,21 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
   }
 
   /** A path changed (watch event, scan hit, or track()). */
-  private touch(path: string): void {
+  /** Returns the file's stat when it is a transcript file (scan uses it for the "active" check). */
+  private touch(path: string): Stats | undefined {
     let f = this.files.get(path);
+    let st: Stats | undefined;
     if (f) {
       // Cheap skip for rescans: nothing changed since the last read.
-      const st = safeStat(path);
-      if (!st) return;
-      if (f.tail && !f.dirty && !f.timer && st.size === f.tail.offset && st.ino === f.tail.inode) return;
-      if (f.ref.kind === "meta" && f.metaSig === `${st.size}:${st.mtimeMs}`) return;
+      st = safeStat(path);
+      if (!st) return undefined;
+      if (f.tail && !f.dirty && !f.timer && st.size === f.tail.offset && st.ino === f.tail.inode) return st;
+      if (f.ref.kind === "meta" && f.metaSig === `${st.size}:${st.mtimeMs}`) return st;
     } else {
       const ref = classifyTranscriptPath(this.projectsDir, path);
-      if (!ref) return;
-      const st = safeStat(path);
-      if (!st?.isFile()) return;
+      if (!ref) return undefined;
+      st = safeStat(path);
+      if (!st?.isFile()) return undefined;
       // Existing before start → tail from EOF (history comes from page()); created later → from byte 0.
       const born = st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs;
       const fromStart = this.initialScanDone && born >= this.startedAt - 1000;
@@ -473,9 +499,10 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       }
       this.files.set(path, f);
       if (ref.kind === "main") this.located.set(ref.sessionId, path);
-      if (!fromStart) return;
+      if (!fromStart) return st;
     }
     this.schedule(f);
+    return st;
   }
 
   private schedule(f: Tracked): void {

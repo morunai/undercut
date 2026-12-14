@@ -25,6 +25,7 @@ import type {
   CreateProjectResponse,
   CreateThreadRequest,
   CreateThreadResponse,
+  DeleteProjectResponse,
   DeleteThreadResponse,
   ForkThreadRequest,
   ForkThreadResponse,
@@ -36,7 +37,9 @@ import type {
   Session,
   StateSnapshot,
   Thread,
+  ThreadActivity,
   ThreadStatus,
+  UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
@@ -47,6 +50,7 @@ import type {
   IdProvider,
   LaunchMode,
   LaunchSpec,
+  ProjectPatch,
   ScreenInspector,
   SpawnOrigin,
   Store,
@@ -66,9 +70,10 @@ import { PromptInjector } from "../tmux/inject";
 import { createScreenInspector } from "../tmux/screen";
 import { createStoreForkSink, type DetectedFork, type ForkThreadSink } from "../transcripts/fork-sink";
 import { ADOPT_QUIET_MS, type ClaudeProcessProbe, systemClaudeProbe, transcriptAgeMs } from "./adopt";
-import { buildLaunch, DORMANT_PROCESS, type LaunchContext, threadCwd } from "./launch";
+import { DORMANT_PROCESS, type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
+import { buildThreadLaunch } from "./terminal";
 
 /** What ThreadService needs from tmux: window ops plus pane-level control on the dedicated server. */
 export type ThreadTmux = TmuxAdapter &
@@ -105,6 +110,8 @@ export interface ThreadServiceDeps {
   mcpLimits?: Partial<McpSpawnLimits>;
   /** ADR 0003: observed lanes for snapshots (LaneTracker.list). Absent → snapshots carry no `lanes`. */
   lanes?: () => Lane[];
+  /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
+  activities?: () => ThreadActivity[];
   log?: (message: string, err?: unknown) => void;
   /** "Move into ccx": finds claude processes still running in a folder (default: ps + lsof). */
   claudeProbe?: ClaudeProcessProbe;
@@ -165,6 +172,44 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return { project, created: true };
   }
 
+  updateProject(projectId: string, req: UpdateProjectRequest): Project {
+    const before = this.requireProject(projectId);
+    const patch: ProjectPatch = {};
+    if (req.name !== undefined) {
+      const name = label(req.name);
+      if (!name) throw new CcxError("bad_request", "name must not be empty");
+      if (name !== before.name) patch.name = name;
+    }
+    if (req.pinned !== undefined && req.pinned !== before.pinned) patch.pinned = req.pinned;
+    if (Object.keys(patch).length === 0) return before;
+    const project = this.deps.store.updateProject(projectId, patch);
+    this.deps.bus.publish("project.updated", { project });
+    return project;
+  }
+
+  async deleteProject(projectId: string, opts: { force: boolean }): Promise<DeleteProjectResponse> {
+    this.requireProject(projectId);
+    const threads = this.deps.store.listThreads({ projectId });
+    if (threads.length > 0 && !opts.force) {
+      throw new CcxError(
+        "conflict",
+        `project ${projectId} still has ${threads.length} thread(s); delete them first or pass force`,
+      );
+    }
+    const results: DeleteThreadResponse[] = [];
+    for (const id of deletionOrder(threads)) {
+      if (!this.deps.store.getThread(id)) continue; // removed meanwhile
+      results.push(await this.deleteThread(id, { force: false, keepUnmerged: true }));
+    }
+    // A thread created while we were deleting: refuse rather than leave it without a project.
+    const late = this.deps.store.listThreads({ projectId });
+    if (late.length > 0) throw new CcxError("conflict", `project ${projectId} gained ${late.length} new thread(s)`);
+    this.deps.store.deleteProject(projectId);
+    this.deps.audit?.write({ kind: "project.delete", projectId, threads: results.length });
+    this.deps.bus.publish("project.deleted", { projectId });
+    return { projectId, threads: results };
+  }
+
   /**
    * ADR 0003 detection. Inside a git work tree → `repo`, registered at its canonical top level (a subdirectory
    * registers its repository: otherwise worktrees `<repo>/../.ccx-worktrees` would land inside the checkout).
@@ -216,6 +261,9 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     req: CreateThreadRequest,
     spawnedBy: string | undefined,
   ): Promise<CreateThreadResponse> {
+    if (req.kind === "terminal" && req.prompt !== undefined) {
+      throw new CcxError("bad_request", "terminal threads take no prompt (type `claude` in the terminal)");
+    }
     const { project } = await this.resolveProject(req);
     const id = this.deps.ids.newId("thread");
     const title = label(req.title) || DEFAULT_TITLE;
@@ -417,6 +465,10 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return this.locks.run(threadId, async () => {
       const thread = this.requireManaged(threadId, "prompts");
       const win = await this.window(thread);
+      if (thread.kind === "terminal" && (!thread.claudeRunning || win.kind !== "running")) {
+        // Never type into a bare shell: the text would run as a command.
+        throw new CcxError("conflict", `no claude is running in terminal ${threadId}; start one with \`claude\``);
+      }
       if (win.kind === "running") {
         return this.injector.inject(
           {
@@ -462,7 +514,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     });
   }
 
-  async adoptThread(threadId: string, opts: { force?: boolean } = {}): Promise<Thread> {
+  /** `skipQuietCheck`: take over just ended the outside writer (threads/elsewhere.ts), so a recent write is fine. */
+  async adoptThread(threadId: string, opts: { force?: boolean; skipQuietCheck?: boolean } = {}): Promise<Thread> {
     return this.locks.run(threadId, async () => {
       const thread = this.requireThread(threadId);
       if (!thread.unmanaged) throw new CcxError("conflict", `thread ${threadId} is already managed by ccx`);
@@ -472,7 +525,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       if (!existsSync(cwd)) throw new CcxError("conflict", `folder ${cwd} no longer exists`);
       const session = this.deps.store.getSession(sessionId);
       const age = transcriptAgeMs(session?.transcriptPath, this.deps.clock.now());
-      if (age !== undefined && age < ADOPT_QUIET_MS) {
+      if (!opts.skipQuietCheck && age !== undefined && age < ADOPT_QUIET_MS) {
         throw new CcxError(
           "conflict",
           `the session is still being written (${Math.round(age / 1000)}s ago): quit it first (/exit), then move it`,
@@ -519,7 +572,13 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   /** (Re)start claude in the thread's window: pending fork (D4.5), resume, or a new session. */
   private async start(thread: Thread, win: WindowState, prompt: string | undefined, asCommand: boolean): Promise<void> {
     const mode = await this.launchMode(thread);
-    const spec = buildLaunch(this.launchCtx(), thread, mode, prompt, { asCommand });
+    // A missing or placeholder window means tmux lost it: a terminal whose claude was running resumes it.
+    const recovering = win.kind === "missing" || win.kind === "lazy" || win.kind === "legacy";
+    const spec = buildThreadLaunch(this.launchCtx(), thread, mode, prompt, { asCommand, recovering });
+    if (thread.kind === "terminal" && thread.claudeRunning && !recovering) {
+      const cleared = this.deps.store.updateThread(thread.id, { claudeRunning: false });
+      this.deps.bus.publish("thread.updated", { thread: cleared }, thread.id);
+    }
     if (!existsSync(spec.cwd)) {
       throw new CcxError("conflict", `worktree ${spec.cwd} of thread ${thread.id} no longer exists`);
     }
@@ -600,6 +659,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   private probeTrust(threadId: string): void {
     const cfg = this.deps.trustProbe ?? { attempts: 20, intervalMs: 500 };
     if (cfg === false || this.disposed) return;
+    if (this.deps.store.getThread(threadId)?.kind === "terminal") return; // a shell, not claude
     this.probes.get(threadId)?.abort();
     const ctl = new AbortController();
     this.probes.set(threadId, ctl);
@@ -628,7 +688,14 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       });
   }
 
-  async deleteThread(threadId: string, opts: { force: boolean }): Promise<DeleteThreadResponse> {
+  /**
+   * `keepUnmerged` (project delete): a ccx worktree with uncommitted or unmerged work is left on disk with its
+   * branch (reported as `keptWorktree`) instead of refusing the delete.
+   */
+  async deleteThread(
+    threadId: string,
+    opts: { force: boolean; keepUnmerged?: boolean },
+  ): Promise<DeleteThreadResponse> {
     return this.locks.run(threadId, async () => {
       const thread = this.requireThread(threadId);
       const project = this.requireProject(thread.projectId);
@@ -643,21 +710,27 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const wm = this.deps.worktrees;
 
       // Checks first: without force, nothing changes if work could be lost.
+      let keep = false;
       if (ownsWorktree && worktree && !opts.force) {
-        if (existsSync(worktree) && (await wm.isRepo(worktree))) {
-          if (await wm.isDirty(worktree)) {
-            throw new CcxError("branch_unmerged", `worktree ${worktree} has uncommitted changes`);
+        try {
+          if (existsSync(worktree) && (await wm.isRepo(worktree))) {
+            if (await wm.isDirty(worktree)) {
+              throw new CcxError("branch_unmerged", `worktree ${worktree} has uncommitted changes`);
+            }
           }
-        }
-        if (ownedBranch && !(await this.isMergedOrMissing(project.repoPath, ownedBranch))) {
-          throw new CcxError("branch_unmerged", `branch ${ownedBranch} is not merged`);
+          if (ownedBranch && !(await this.isMergedOrMissing(project.repoPath, ownedBranch))) {
+            throw new CcxError("branch_unmerged", `branch ${ownedBranch} is not merged`);
+          }
+        } catch (err) {
+          if (!opts.keepUnmerged || !(err instanceof CcxError) || err.code !== "branch_unmerged") throw err;
+          keep = true;
         }
       }
 
       const windowKilled = thread.tmuxWindow ? await this.deps.tmux.killWindow(thread.tmuxWindow) : false;
       let worktreeRemoved = false;
       let branchDeleted = false;
-      if (ownsWorktree && worktree) {
+      if (ownsWorktree && worktree && !keep) {
         worktreeRemoved = await this.ignoreNotFound(() => wm.remove(project.repoPath, worktree, { force: opts.force }));
         if (ownedBranch) {
           // Merged-ness was checked above (or force); -D so a merge into a non-HEAD branch counts.
@@ -675,7 +748,13 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         const orphan = this.deps.store.getThread(child.id);
         if (orphan) this.deps.bus.publish("thread.updated", { thread: orphan }, orphan.id);
       }
-      return { threadId, windowKilled, worktreeRemoved, branchDeleted };
+      return {
+        threadId,
+        windowKilled,
+        worktreeRemoved,
+        branchDeleted,
+        ...(keep && worktree ? { keptWorktree: worktree } : {}),
+      };
     });
   }
 
@@ -779,7 +858,11 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
 
   snapshot(): StateSnapshot {
     const state = this.deps.store.snapshot(this.deps.bus.lastSeq);
-    return this.deps.lanes ? { ...state, lanes: this.deps.lanes() } : state;
+    return {
+      ...state,
+      ...(this.deps.lanes ? { lanes: this.deps.lanes() } : {}),
+      ...(this.deps.activities ? { activities: this.deps.activities() } : {}),
+    };
   }
 
   // -- auto-detected forks (transcripts/pipeline ForkThreadSink, Q2/D10) -----------------------
@@ -799,7 +882,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   }
 
   private spec(thread: Thread, mode: LaunchMode, prompt: string | undefined): LaunchSpec {
-    return buildLaunch(this.launchCtx(), thread, mode, prompt);
+    return buildThreadLaunch(this.launchCtx(), thread, mode, prompt);
   }
 
   private async currentBranch(repo: string): Promise<string> {
@@ -832,6 +915,32 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (!p) throw new CcxError("not_found", `project ${id} not found`);
     return p;
   }
+}
+
+/** Thread ids ordered so every fork comes before its parent (post-order over the fork tree). */
+export function deletionOrder(threads: readonly Thread[]): string[] {
+  const ids = new Set(threads.map((t) => t.id));
+  const children = new Map<string, string[]>();
+  const roots: string[] = [];
+  for (const t of threads) {
+    const parent = t.parentThreadId;
+    if (parent && ids.has(parent) && parent !== t.id) {
+      const list = children.get(parent) ?? [];
+      list.push(t.id);
+      children.set(parent, list);
+    } else roots.push(t.id);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const visit = (id: string) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    for (const c of children.get(id) ?? []) visit(c);
+    out.push(id);
+  };
+  for (const r of roots) visit(r);
+  for (const t of threads) visit(t.id); // cycles (never expected): still delete everything
+  return out;
 }
 
 /** Titles/names: single line, no control characters, at most 200 characters. */

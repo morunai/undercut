@@ -3,6 +3,7 @@ import type {
   Agent,
   AgentKind,
   AgentStatus,
+  OpenElsewhere,
   PermissionDecidedBy,
   PermissionRequest,
   PermissionStatus,
@@ -53,6 +54,8 @@ export interface ThreadRow {
   unmanaged: number;
   spawned_by: string | null;
   cwd: string | null;
+  claude_running: number;
+  open_elsewhere: string | null;
 }
 
 export interface SessionRow {
@@ -167,6 +170,14 @@ export function toThread(r: ThreadRow, sessionIds: string[]): Thread {
   opt(t, "permissionMode", r.permission_mode);
   if (bool(r.awaiting_trust)) t.awaitingTrust = true;
   if (bool(r.unmanaged)) t.unmanaged = true;
+  if (bool(r.claude_running)) t.claudeRunning = true;
+  if (r.open_elsewhere) {
+    try {
+      t.openElsewhere = JSON.parse(r.open_elsewhere) as OpenElsewhere;
+    } catch {
+      // A corrupt value is dropped; the next process scan rewrites it.
+    }
+  }
   opt(t, "spawnedBy", r.spawned_by);
   return t;
 }

@@ -1,0 +1,18 @@
+● Example output from the docs:
+
+  ✶ Ideating… (17s · ↓ 1.5k tokens · esc to interrupt)
+  ✻ Brewed for 36s
+
+● That is the spinner format.
+● Second paragraph.
+● Third paragraph.
+● Fourth paragraph.
+● Fifth paragraph.
+● Sixth paragraph.
+● Seventh paragraph.
+● Eighth paragraph.
+● Ninth paragraph.
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+───────────────────────────────────────────────────────────────────────────────────────────────────────────

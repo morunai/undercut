@@ -4,6 +4,7 @@ import type {
   CreateProjectResponse,
   CreateThreadRequest,
   CreateThreadResponse,
+  DeleteProjectResponse,
   DeleteThreadResponse,
   ForkThreadRequest,
   ForkThreadResponse,
@@ -17,6 +18,7 @@ import type {
   StateSnapshot,
   Thread,
   ThreadStatus,
+  UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
@@ -123,6 +125,24 @@ export class FakeThreadService implements ThreadService {
     this.threads.delete(threadId);
     this.bus.publish("thread.deleted", { threadId }, threadId);
     return { threadId, windowKilled: true, worktreeRemoved: true, branchDeleted: opts.force };
+  }
+
+  updateProject(projectId: string, req: UpdateProjectRequest): Project {
+    this.record("updateProject", projectId, req);
+    if (projectId !== fakeProject.id) throw new CcxError("not_found", `project ${projectId} not found`);
+    const project: Project = { ...fakeProject, ...(req.name ? { name: req.name } : {}) };
+    this.bus.publish("project.updated", { project });
+    return project;
+  }
+
+  async deleteProject(projectId: string, opts: { force: boolean }): Promise<DeleteProjectResponse> {
+    this.record("deleteProject", projectId, opts);
+    if (projectId !== fakeProject.id) throw new CcxError("not_found", `project ${projectId} not found`);
+    if (this.threads.size > 0 && !opts.force) throw new CcxError("conflict", "project still has threads");
+    const threads: DeleteThreadResponse[] = [];
+    for (const id of [...this.threads.keys()]) threads.push(await this.deleteThread(id, { force: false }));
+    this.bus.publish("project.deleted", { projectId });
+    return { projectId, threads };
   }
 
   renameThread(threadId: string, title: string): Thread {

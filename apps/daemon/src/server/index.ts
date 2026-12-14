@@ -35,7 +35,7 @@ import type { PeerVerdict } from "../config/whois";
 import { CcxError } from "../errors";
 import type { Clock, EventBus, HookIngest, PermissionBroker, ThreadService, TranscriptTailer } from "../interfaces";
 import { isPtyWsData, type PtyWsData, type PtyWsHandler } from "../pty/ws";
-import { type AnyWsData, createFetchHandler, errorResponse, type LaneRoutes } from "./http";
+import { type AnyWsData, createFetchHandler, errorResponse, type HttpDeps, type LaneRoutes } from "./http";
 import { DEFAULT_MAX_BODY_BYTES, warmValidators } from "./validate";
 import { EventStream, WS_CLOSE, type WsData } from "./ws";
 
@@ -65,12 +65,17 @@ export interface ServerOptions {
   pty?: PtyWsHandler;
   /** ADR 0003: GET /v1/lanes, POST /v1/lanes/:id/shell, WS /v1/lanes/:id/pty. */
   lanes?: LaneRoutes;
+  /** POST /v1/threads/:id/takeover (ElsewhereTracker.takeover). Absent → 501. */
+  takeover?: HttpDeps["takeover"];
   /** C15: Tailscale whois check for the remote listener (see config/whois.ts). */
   peerCheck?: (ip: string) => Promise<PeerVerdict>;
   /** Startup gate: 503 on every route but /v1/health until it returns true. */
   ready?: () => boolean;
   clock?: Clock;
   version?: string;
+  /** HealthResponse.build / capabilities. */
+  build?: string;
+  capabilities?: string[];
   heartbeatMs?: number;
   maxBodyBytes?: number;
   /** Error sink; never receives the token or request headers. Default console.error. */
@@ -124,10 +129,16 @@ export function startServer(opts: ServerOptions): RunningServer {
       transcripts: opts.transcripts,
       pty: opts.pty !== undefined,
       ...(opts.lanes ? { lanes: opts.lanes } : {}),
+      ...(opts.takeover ? { takeover: opts.takeover } : {}),
       ...(opts.ready ? { ready: opts.ready } : {}),
       ...(opts.peerCheck && hostname !== LOOPBACK_V4 ? { peerCheck: opts.peerCheck } : {}),
       clock,
-      health: { version: opts.version ?? "0.0.0", startedAt: clock.now() },
+      health: {
+        version: opts.version ?? "0.0.0",
+        startedAt: clock.now(),
+        ...(opts.build ? { build: opts.build } : {}),
+        ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
+      },
       maxBodyBytes,
       log,
     });

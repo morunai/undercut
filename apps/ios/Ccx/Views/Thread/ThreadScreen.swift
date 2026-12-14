@@ -10,19 +10,20 @@ enum AgentSelection: Hashable, Sendable {
     }
 }
 
-/// Thread screen: compact native nav bar (title + one small status line, context ring, "…" menu),
-/// the main chat with a floating composer; a nav-bar icon flips to the terminal (no bottom tab bar).
-/// Subagents and background shells live behind the "…" menu / background sheet instead of a strip.
+/// Thread screen, like the Claude app's Claude Code view: native nav bar (back, title, context ring, "…"), the chat
+/// with a floating composer; the terminal is one tap away in the "…" and "+" menus. Tool calls, agents and
+/// background tasks open bottom sheets (`ChatSheet`).
 struct ThreadScreen: View {
     @Environment(AppStore.self) private var store
     @Environment(Router.self) private var router
     let threadId: String
 
     @State private var tab: ThreadTab = .chat
-    @State private var showBackground = false
+    @State private var sheet: ChatSheet?
     @State private var showStats = false
-    @State private var openAgent: Agent?
     @State private var laneTerminal: Lane?
+    @State private var renaming: ManagedObject?
+    @State private var deleting: ManagedObject?
 
     var body: some View {
         Group {
@@ -31,12 +32,24 @@ struct ThreadScreen: View {
             } else if store.isOffline {
                 OfflineView()
             } else if store.hasLoaded {
-                ContentUnavailableView("Thread not found", systemImage: "questionmark.bubble")
+                ContentUnavailableView {
+                    Label("Thread not found", systemImage: "questionmark.bubble")
+                } description: {
+                    Text("It was deleted, or the daemon no longer knows it.")
+                } actions: {
+                    Button("Back to threads") { if !router.path.isEmpty { router.path.removeLast() } }
+                        .buttonStyle(.glass)
+                }
             } else {
                 ProgressView()
             }
         }
         .background(Color.ccxSurfaceBase)
+        .environment(\.openChatSheet, { sheet = $0 })
+        .sheet(item: $sheet) { ChatSheetHost(root: $0) }
+        .manageActions(renaming: $renaming, deleting: $deleting) { _ in
+            if router.path.last == .thread(threadId) { router.path.removeLast() }
+        }
         .onAppear(perform: consumeDeepLink)
     }
 
@@ -46,7 +59,7 @@ struct ThreadScreen: View {
         return Group {
             switch tab {
             case .chat:
-                ChatTab(thread: thread)
+                ChatTab(thread: thread, showTerminal: { withAnimation(.snappy) { tab = .terminal } })
             case .terminal:
                 TerminalPane(target: .thread(thread.id),
                              unavailableReason: thread.isUnmanaged ? "Started outside ccx: there is no tmux window to attach to." : nil)
@@ -56,30 +69,19 @@ struct ThreadScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text(thread.title)
-                        .font(.headline)
-                        .foregroundStyle(Color.ccxTextPrimary)
-                        .lineLimit(1)
-                    subtitle(thread, agents: agents)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("thread.title")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                // Chat ⇄ Terminal: one small icon instead of a bottom tab bar.
-                Button {
-                    withAnimation(Animation.snappy) { tab = tab == .chat ? .terminal : .chat }
-                } label: {
-                    Image(systemName: tab == .chat ? "apple.terminal" : "bubble.left.and.text.bubble.right")
-                }
-                .accessibilityLabel(tab == .chat ? "Show terminal" : "Show chat")
-                .accessibilityIdentifier("thread.toggleTerminal")
+                Text(thread.title)
+                    .font(.headline)
+                    .foregroundStyle(Color.ccxTextPrimary)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("thread.title")
+                    .accessibilityValue(thread.status.rawValue)
+                    .onTapGesture { renaming = .thread(id: thread.id, title: thread.title) }
             }
             if let ctx = statusline?.contextPct {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showStats = true } label: { ContextRing(percent: ctx) }
                         .accessibilityLabel("Context \(Format.pct(ctx))")
+                        .accessibilityIdentifier("thread.context")
                         .popover(isPresented: $showStats) {
                             if let statusline {
                                 StatuslineText(statusline: statusline, stale: store.isOffline)
@@ -88,62 +90,55 @@ struct ThreadScreen: View {
                             }
                         }
                 }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("Background tasks", systemImage: "square.stack.3d.up") { showBackground = true }
+                    Button(tab == .chat ? "Terminal" : "Chat",
+                           systemImage: tab == .chat ? "apple.terminal" : "bubble.left.and.text.bubble.right") {
+                        withAnimation(.snappy) { tab = tab == .chat ? .terminal : .chat }
+                    }
+                    .accessibilityIdentifier("thread.toggleTerminal")
+                    Button("Background tasks", systemImage: "square.stack.3d.up") { sheet = .background(threadId: thread.id) }
                     if !agents.isEmpty {
                         Section("Subagents") {
                             ForEach(agents) { agent in
-                                Button(agent.label, systemImage: "diamond") { openAgent = agent }
+                                Button(agent.label, systemImage: "diamond") {
+                                    sheet = .agent(threadId: thread.id, toolUseId: agent.id)
+                                }
                             }
                         }
                     }
                     if showsLanes(thread) {
                         Section("Lanes") {
                             ForEach(store.state.lanes(forThread: thread.id)) { lane in
-                                Button("\(lane.repo) @ \(lane.branch)", systemImage: "arrow.triangle.branch") {
+                                Button("\(lane.repoName) · \(lane.isDetached ? "detached" : lane.branch)",
+                                       systemImage: "arrow.triangle.branch") {
                                     laneTerminal = lane
                                 }
                             }
                         }
                     }
+                    Section {
+                        Button("Rename…", systemImage: "pencil") {
+                            renaming = .thread(id: thread.id, title: thread.title)
+                        }
+                        .accessibilityIdentifier("thread.rename")
+                        Button("Delete thread…", systemImage: "trash", role: .destructive) {
+                            deleting = .thread(id: thread.id, title: thread.title)
+                        }
+                        .accessibilityIdentifier("thread.delete")
+                    }
                 } label: {
                     Image(systemName: "ellipsis")
+                        .foregroundStyle(Color.ccxTextPrimary)
                 }
                 .accessibilityIdentifier("thread.menu")
             }
         }
-        .sheet(isPresented: $showBackground) {
-            BackgroundSheet(threadId: thread.id)
-        }
-        .sheet(item: $openAgent) { agent in
-            NavigationStack {
-                ChatTranscriptView(threadId: thread.id, agentId: agent.agentID, pendingAgent: agent.agentID == nil)
-                    .background(Color.ccxSurfaceBase)
-                    .navigationTitle(agent.label)
-                    .navigationBarTitleDisplayMode(.inline)
-            }
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
-        }
         .fullScreenCover(item: $laneTerminal) { lane in
             LaneTerminalScreen(lane: lane)
         }
-    }
-
-    /// One small line under the title: status, then background work or where claude runs.
-    private func subtitle(_ thread: CcxThread, agents: [Agent]) -> some View {
-        let running = store.runningAgents(threadId: thread.id).count
-        var parts: [String] = [thread.status.label]
-        if running > 0 { parts.append(running == 1 ? "1 background task" : "\(running) background tasks") }
-        else if thread.isUnmanaged { parts.append("outside ccx") }
-        return Text(parts.joined(separator: " · "))
-            .font(CCXFont.meta)
-            .foregroundStyle(thread.status == .needsInput ? Color.ccxStatusNeedsInputFg : Color.ccxTextTertiary)
-            .lineLimit(1)
-            .contentTransition(.numericText())
-            .onTapGesture { if running > 0 { showBackground = true } }
     }
 
     /// Workspace projects (ADR 0003), or any project that has lanes.
@@ -154,11 +149,11 @@ struct ThreadScreen: View {
     private func consumeDeepLink() {
         if router.pendingBackgroundSheet {
             router.pendingBackgroundSheet = false
-            showBackground = true
+            sheet = .background(threadId: threadId)
         }
         if let agentId = router.pendingAgentId {
             router.pendingAgentId = nil
-            openAgent = store.stripAgents(threadId: threadId).first { $0.id == agentId }
+            sheet = .agent(threadId: threadId, toolUseId: agentId)
         }
         if let pendingTab = router.pendingTab {
             router.pendingTab = nil
@@ -192,12 +187,13 @@ private struct ContextRing: View {
 
 private struct ChatTab: View {
     let thread: CcxThread
+    let showTerminal: () -> Void
 
     var body: some View {
         ChatTranscriptView(threadId: thread.id, agentId: nil)
             .background(Color.ccxSurfaceBase)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                ComposerArea(thread: thread, selection: .main)
+                ComposerArea(thread: thread, selection: .main, showTerminal: showTerminal)
             }
     }
 }

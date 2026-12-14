@@ -29,6 +29,14 @@
   --ccx-color-border-control: #74747e;
   --ccx-color-border-focus: var(--ccx-color-accent-default);
 
+  /* color.chat */
+  --ccx-color-chat-user-bubble: #19212c;
+  --ccx-color-chat-well: #1d1d1d;
+  --ccx-color-chat-inline-code: #262626;
+  --ccx-color-chat-control: #313131;
+  --ccx-color-chat-composer: #232323;
+  --ccx-color-chat-spinner: #d97757;
+
   /* color.fill */
   --ccx-color-fill-hover: #ffffff0d;
   --ccx-color-fill-selected: #ffffff14;
@@ -422,6 +430,12 @@
   --color-border-strong: var(--ccx-color-border-strong);
   --color-border-control: var(--ccx-color-border-control);
   --color-border-focus: var(--ccx-color-border-focus);
+  --color-chat-user-bubble: var(--ccx-color-chat-user-bubble);
+  --color-chat-well: var(--ccx-color-chat-well);
+  --color-chat-inline-code: var(--ccx-color-chat-inline-code);
+  --color-chat-control: var(--ccx-color-chat-control);
+  --color-chat-composer: var(--ccx-color-chat-composer);
+  --color-chat-spinner: var(--ccx-color-chat-spinner);
   --color-fill-hover: var(--ccx-color-fill-hover);
   --color-fill-selected: var(--ccx-color-fill-selected);
   --color-fill-pressed: var(--ccx-color-fill-pressed);

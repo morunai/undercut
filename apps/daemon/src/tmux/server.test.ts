@@ -209,6 +209,13 @@ describe("panes by id (D25, D27, D28)", () => {
     await expectCode(tmux.sendKeysToPane(pane, ["Enter; kill-server"]), "bad_request");
     await expectCode(tmux.capturePane("%999999"), "not_found");
     expect(await tmux.paneWindow(pane)).toBe("thr_pane");
+    // Several panes in one tmux call (activity polling); a missing pane fails the whole batch.
+    const lazy = (await tmux.paneRef("thr_other"))?.paneId as string;
+    const both = await tmux.capturePanes([pane, lazy]);
+    expect(both.get(pane)).toBe(await tmux.capturePane(pane));
+    expect(both.get(lazy)).toBe(await tmux.capturePane(lazy));
+    expect((await tmux.capturePanes([])).size).toBe(0);
+    await expect(tmux.capturePanes([pane, "%999999"])).rejects.toThrow();
   });
 });
 

@@ -14,6 +14,7 @@ import { CcxError } from "../errors";
 import type { LaunchMode, LaunchSpec } from "../interfaces";
 import { scrubbedNames } from "../tmux/env";
 import { promptText, sanitizePaste } from "../tmux/text";
+import type { TerminalPaths } from "./terminal";
 
 export interface LaunchContext {
   /** Config.claudeBin (CCX_CLAUDE_BIN). */
@@ -40,6 +41,12 @@ export interface LaunchContext {
   scrubEnv?: Readonly<Record<string, string | undefined>>;
   /** `env` binary used for the wrapper. Default /usr/bin/env. */
   envBin?: string;
+  /** `terminal` threads: the claude shim and shell wrapper files (threads/terminal.ts ensureTerminalFiles). */
+  terminal?: TerminalPaths;
+  /** `terminal` threads: the login shell. Default $SHELL, else /bin/zsh. */
+  shell?: string;
+  /** `terminal` threads: PATH after the shim directory. Default the daemon's PATH. */
+  basePath?: string;
 }
 
 export interface LaunchOptions {

@@ -62,6 +62,18 @@ extension Color {
     static let ccxBorderControl = Color(ccxHex: 0x74747e)
     /// Focus ring colour (2px + 2px offset).
     static let ccxBorderFocus = Color(ccxHex: 0x5b94ff)
+    /// Your messages: a dark navy bubble. text.primary on it: 14.6:1.
+    static let ccxChatUserBubble = Color(ccxHex: 0x19212c)
+    /// Code / command / output wells and cards in the chat and its sheets, with border.subtle.
+    static let ccxChatWell = Color(ccxHex: 0x1d1d1d)
+    /// Background of `inline code` runs in prose.
+    static let ccxChatInlineCode = Color(ccxHex: 0x262626)
+    /// Round buttons inside the composer (+, send when empty).
+    static let ccxChatControl = Color(ccxHex: 0x313131)
+    /// Composer capsule.
+    static let ccxChatComposer = Color(ccxHex: 0x232323)
+    /// Claude Code's working-indicator glyph (✶ Working…).
+    static let ccxChatSpinner = Color(ccxHex: 0xd97757)
     /// 5% white. text.secondary on it: terminal 8.3, base 8.0, sidebar 7.6, panel 7.2, raised 6.7
     static let ccxFillHover = Color(ccxHex: 0xffffff, opacity: 0.051)
     /// 8% white: active tree row, selected palette row, active tab outside the terminal. text.primary on it stays >= 11.9:1.

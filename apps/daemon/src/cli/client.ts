@@ -6,6 +6,7 @@ import {
   type CreateThreadRequest,
   type CreateThreadResponse,
   DELETE_FORCE_PARAM,
+  type DeleteProjectResponse,
   type DeleteThreadResponse,
   type ErrorResponse,
   type ForkThreadRequest,
@@ -20,6 +21,9 @@ import {
   ROUTES,
   routePath,
   type StateSnapshot,
+  type TakeoverResponse,
+  type UpdateProjectRequest,
+  type UpdateProjectResponse,
   type UpdateThreadRequest,
   type UpdateThreadResponse,
   WS_SINCE_PARAM,
@@ -96,6 +100,15 @@ export class DaemonClient {
     return this.request("POST", routePath("createProject"), req);
   }
 
+  updateProject(id: string, req: UpdateProjectRequest): Promise<UpdateProjectResponse> {
+    return this.request("PATCH", routePath("updateProject", { id }), req);
+  }
+
+  deleteProject(id: string, force: boolean): Promise<DeleteProjectResponse> {
+    const query = force ? `?${DELETE_FORCE_PARAM}=true` : "";
+    return this.request("DELETE", `${routePath("deleteProject", { id })}${query}`);
+  }
+
   createThread(req: CreateThreadRequest): Promise<CreateThreadResponse> {
     return this.request("POST", routePath("createThread"), req);
   }
@@ -114,6 +127,10 @@ export class DaemonClient {
 
   adopt(id: string, force = false): Promise<OkResponse> {
     return this.request("POST", `${routePath("adoptThread", { id })}${force ? "?force=true" : ""}`);
+  }
+
+  takeover(id: string): Promise<TakeoverResponse> {
+    return this.request("POST", routePath("takeoverThread", { id }));
   }
 
   prompt(id: string, req: PromptRequest): Promise<PromptResponse> {

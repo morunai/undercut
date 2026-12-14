@@ -13,6 +13,7 @@
  * claude processes live in tmux, never as children of the daemon: stopping the daemon (SIGTERM, launchd
  * restart, crash) kills nothing. stop() closes terminals, the server, watchers and the database only.
  */
+import { dirname } from "node:path";
 import { agentSignalsFromHook } from "./agents";
 import { systemClock } from "./clock";
 import { type Config, type EnvSource, ensureToken, type LoadConfigOptions, loadConfig } from "./config";
@@ -23,7 +24,7 @@ import { InMemoryEventBus } from "./events";
 import { createWorktreeManager } from "./git";
 import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
-import { ensureLaunchSettings, ensureMcpConfig } from "./install";
+import { defaultHookBins, ensureLaunchSettings, ensureMcpConfig } from "./install";
 import type { Clock, RecoveryReport } from "./interfaces";
 import { LANE_ID_RE, LaneTracker } from "./lanes";
 import { auditPath, createFileAuditLog, createPermissionBroker, type DaemonPermissionBroker } from "./permissions";
@@ -32,11 +33,15 @@ import { createRecovery } from "./recovery";
 import { type RunningServer, startServer } from "./server";
 import { createStore, type SqliteStore } from "./store";
 import { DaemonThreadService, type LaunchContext } from "./threads";
+import { ActivityMonitor } from "./threads/activity";
+import { ElsewhereTracker } from "./threads/elsewhere";
 import { PaneMonitor } from "./threads/monitor";
+import { ensureTerminalFiles, type TerminalPaths } from "./threads/terminal";
 import { createTmuxServer } from "./tmux";
 import { createTranscripts, type Transcripts } from "./transcripts";
+import { DAEMON_BUILD, DAEMON_CAPABILITIES, DAEMON_VERSION } from "./version";
 
-export const DAEMON_VERSION = "0.0.0";
+export { DAEMON_BUILD, DAEMON_VERSION } from "./version";
 
 export interface DaemonOptions {
   env?: EnvSource;
@@ -47,6 +52,10 @@ export interface DaemonOptions {
   clock?: Clock;
   /** Tmux paste delay override (tests). */
   submitDelayMs?: number;
+  /** Working-indicator poll period while a thread is working (default 1000 ms; 0 = off). */
+  activityMs?: number;
+  /** Open-elsewhere process scan period (default 10 000 ms; 0 = only on demand / hooks). */
+  elsewhereMs?: number;
   /** Pane monitor period (default 2000 ms; 0 = off). */
   paneMonitorMs?: number;
   /** ADR 0003 lane scan period (default 30 s; 0 = only hook-triggered scans). */
@@ -73,6 +82,9 @@ export interface Daemon {
   readonly hooks: DaemonHookIngest;
   readonly transcripts: Transcripts;
   readonly lanes: LaneTracker;
+  readonly elsewhere: ElsewhereTracker;
+  /** Working indicators; undefined when disabled (activityMs: 0). */
+  readonly activity: ActivityMonitor | undefined;
   readonly recovery: RecoveryReport;
   /** `http://127.0.0.1:<port>` — what claude windows get as CCX_DAEMON_URL. */
   readonly url: string;
@@ -107,7 +119,11 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     });
 
     // What every launched claude gets (D27, D33, hooks for managed threads). Written once per start.
-    const settingsPath = opts.launchHooks === false ? undefined : ensureLaunchSettings(config.home);
+    // Hook scripts on disk: packages/hooks/bin from source; the binary's embedded copies in $CCX_HOME/hooks.
+    const settingsPath =
+      opts.launchHooks === false
+        ? undefined
+        : ensureLaunchSettings(config.home, { binDir: dirname(defaultHookBins(config.home).hookBin) });
     let mcpConfig: string | undefined;
     if (opts.mcp !== false) {
       try {
@@ -116,8 +132,15 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         log("MCP config not written; claude starts without the ccx MCP tools", err);
       }
     }
+    let terminal: TerminalPaths | undefined;
+    try {
+      terminal = ensureTerminalFiles(config.home);
+    } catch (err) {
+      log("terminal shim not written; terminal threads are unavailable", err);
+    }
     let url = config.daemonUrl;
     const launch = (): LaunchContext => ({
+      ...(terminal ? { terminal } : {}),
       claudeBin: config.claudeBin,
       daemonUrl: url,
       home: config.home,
@@ -144,11 +167,13 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     });
     cleanups.push(() => lanes.stop());
 
+    let activity: ActivityMonitor | undefined;
     const threads = new DaemonThreadService({
       store,
       tmux,
       worktrees,
       lanes: () => lanes.list(),
+      activities: () => activity?.list() ?? [],
       bus,
       ids,
       clock,
@@ -180,7 +205,19 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const tx = transcripts;
     cleanups.push(() => tx.stop());
 
+    const elsewhere = new ElsewhereTracker({
+      store,
+      bus,
+      tmux,
+      clock,
+      threads,
+      ...(opts.elsewhereMs !== undefined ? { intervalMs: opts.elsewhereMs } : {}),
+      log,
+    });
+    cleanups.push(() => elsewhere.stop());
+
     const hooks = createHookIngestService({
+      onClaudePid: (pid, sid) => elsewhere.notePid(pid, sid),
       store,
       bus,
       threads,
@@ -256,11 +293,14 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       transcripts: tx.tailer,
       pty,
       lanes,
+      takeover: (threadId) => elsewhere.takeover(threadId),
       ready: () => ready,
       // C15 on any remote listener, including one bound later by the C3 re-detection below.
       ...(env.CCX_TAILSCALE !== "off" ? { peerCheck: (ip: string) => whois.check(ip) } : {}),
       clock,
       version: DAEMON_VERSION,
+      build: DAEMON_BUILD,
+      capabilities: [...DAEMON_CAPABILITIES],
       log,
     });
     url = `http://${LOOPBACK_V4}:${server.port}`;
@@ -302,7 +342,21 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     });
     monitor.start();
     cleanups.push(() => monitor.stop());
+    if (opts.activityMs !== 0) {
+      const act = new ActivityMonitor({
+        store,
+        tmux,
+        bus,
+        clock,
+        ...(opts.activityMs !== undefined ? { intervalMs: opts.activityMs } : {}),
+        log,
+      });
+      activity = act;
+      act.start();
+      cleanups.push(() => act.stop());
+    }
     lanes.start();
+    elsewhere.start();
 
     // C3: Tailscale connected after start-up, changed address, or went away → rebind the remote listener.
     const pollMs = opts.tailscalePollMs ?? 30_000;
@@ -335,6 +389,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       hooks,
       transcripts: tx,
       lanes,
+      elsewhere,
+      activity,
       recovery,
       url,
       reloadToken() {

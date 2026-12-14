@@ -3,6 +3,7 @@ import type {
   CreateProjectResponse,
   CreateThreadRequest,
   CreateThreadResponse,
+  DeleteProjectResponse,
   DeleteThreadResponse,
   ForkThreadRequest,
   ForkThreadResponse,
@@ -19,7 +20,10 @@ import type {
   PromptRequest,
   PromptResponse,
   StateSnapshot,
+  TakeoverResponse,
   TranscriptPage,
+  UpdateProjectRequest,
+  UpdateProjectResponse,
   UpdateThreadRequest,
   UpdateThreadResponse,
 } from "./generated/types";
@@ -40,7 +44,10 @@ export const WS_BEARER_PROTOCOL_PREFIX = "ccx.bearer.";
 /** WS /v1/events query parameter: replay events with seq > since (else a fresh `snapshot` is sent first). */
 export const WS_SINCE_PARAM = "since";
 
-/** DELETE /v1/threads/:id query parameter: delete even if the branch is unmerged. */
+/**
+ * DELETE /v1/threads/:id query parameter: delete even if the branch is unmerged.
+ * DELETE /v1/projects/:id: also delete the project's threads (see `DeleteProjectResponse`).
+ */
 export const DELETE_FORCE_PARAM = "force";
 
 /** GET /v1/threads/:id/transcript query parameters (see `TranscriptPage`). */
@@ -186,6 +193,10 @@ export const ROUTES = {
   /** WS stream of `Event`. */
   events: { method: "GET", path: "/v1/events" },
   createProject: { method: "POST", path: "/v1/projects" },
+  /** {name?, pinned?}: rename / pin a project. */
+  updateProject: { method: "PATCH", path: "/v1/projects/:id" },
+  /** ?force=true deletes the project's threads too; never touches the project folder. */
+  deleteProject: { method: "DELETE", path: "/v1/projects/:id" },
   createThread: { method: "POST", path: "/v1/threads" },
   /** {title?, statusNote?, pinned?, done?} — MCP rename_thread / set_status_note, app pin / done. */
   updateThread: { method: "PATCH", path: "/v1/threads/:id" },
@@ -194,6 +205,8 @@ export const ROUTES = {
   /** Human answer "trust this folder" to the dialog on screen (Q12); 409 when no dialog is shown. */
   trustThread: { method: "POST", path: "/v1/threads/:id/trust" },
   adoptThread: { method: "POST", path: "/v1/threads/:id/adopt" },
+  /** Kill the outside claude running this thread's session (Thread.openElsewhere) and resume it in ccx. */
+  takeoverThread: { method: "POST", path: "/v1/threads/:id/takeover" },
   prompt: { method: "POST", path: "/v1/threads/:id/prompt" },
   fork: { method: "POST", path: "/v1/threads/:id/fork" },
   deleteThread: { method: "DELETE", path: "/v1/threads/:id" },
@@ -228,11 +241,14 @@ export interface RouteBodies {
   state: { request: undefined; response: StateSnapshot };
   events: { request: undefined; response: undefined };
   createProject: { request: CreateProjectRequest; response: CreateProjectResponse };
+  updateProject: { request: UpdateProjectRequest; response: UpdateProjectResponse };
+  deleteProject: { request: undefined; response: DeleteProjectResponse };
   createThread: { request: CreateThreadRequest; response: CreateThreadResponse };
   updateThread: { request: UpdateThreadRequest; response: UpdateThreadResponse };
   openThread: { request: undefined; response: OkResponse };
   trustThread: { request: undefined; response: OkResponse };
   adoptThread: { request: undefined; response: OkResponse };
+  takeoverThread: { request: undefined; response: TakeoverResponse };
   prompt: { request: PromptRequest; response: PromptResponse };
   fork: { request: ForkThreadRequest; response: ForkThreadResponse };
   deleteThread: { request: undefined; response: DeleteThreadResponse };

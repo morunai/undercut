@@ -457,6 +457,32 @@ export type ProjectUpdatedEventPayload = {
 }
 
 /**
+ * A project was removed (DELETE /v1/projects/:id). Its threads were deleted first, each
+ * with its own `thread.deleted` event; its lanes are dropped (`lane.removed`). Clients drop
+ * the project and anything still keyed by it.
+ */
+export type ProjectDeletedEvent = {
+    payload: ProjectDeletedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "project.deleted";
+}
+
+export type ProjectDeletedEventPayload = {
+    projectId: string;
+}
+
+/**
  * A thread (incl. a fork) was created.
  */
 export type ThreadCreatedEvent = {
@@ -497,8 +523,13 @@ export type Thread = {
     /**
      * Branch of worktreePath. Absent for workspace threads (ADR 0003).
      */
-    branch?:   string;
-    createdAt: number;
+    branch?: string;
+    /**
+     * `terminal` threads only: a claude started in this terminal is running (SessionStart seen,
+     * no SessionEnd yet). Prompts are accepted only while true. Absent = false.
+     */
+    claudeRunning?: boolean;
+    createdAt:      number;
     /**
      * Absolute directory the claude process runs in: the thread's worktree (`repo` projects) or
      * the workspace root (`workspace` projects, ADR 0003). Always set by daemons since ADR
@@ -525,6 +556,12 @@ export type Thread = {
      */
     id:   string;
     kind: ThreadKind;
+    /**
+     * The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
+     * every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
+     * /v1/threads/:id/takeover). Absent = not open elsewhere.
+     */
+    openElsewhere?: OpenElsewhere;
     /**
      * Set for forks.
      */
@@ -589,7 +626,56 @@ export type Thread = {
     worktreePath?: string;
 }
 
-export type ThreadKind = "issue" | "fork" | "task";
+/**
+ * `task`/`issue`: a tab running the claude TUI. `fork`: a claude fork of another thread.
+ * `terminal`: a tab running the user's login shell in the project folder; a `claude`
+ * started there gets ccx's hooks (a shim first on PATH) and becomes the thread's session
+ * (see `claudeRunning`); the shell stays when claude exits.
+ */
+export type ThreadKind = "issue" | "fork" | "task" | "terminal";
+
+/**
+ * The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
+ * every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
+ * /v1/threads/:id/takeover). Absent = not open elsewhere.
+ *
+ * A claude process outside ccx's tmux that runs one of the thread's sessions, found by
+ * process inspection (`--resume <id>` / `--session-id <id>` in its arguments, or the pid
+ * its hooks reported).
+ */
+export type OpenElsewhere = {
+    /**
+     * Terminal app it runs in, when recognised: `Warp`, `iTerm`, `Terminal`, `VS Code`,
+     * `Cursor`, `Ghostty`, `kitty`, `Alacritty`, `WezTerm`, `Zed`, `tmux`, `SSH`, or the `.app`
+     * name.
+     */
+    app?: string;
+    /**
+     * The same session is open in two places at once (ccx's window and outside, or two outside
+     * terminals): both would append to one transcript. Warn the user.
+     */
+    duplicate: boolean;
+    /**
+     * The outside claude process (the first one when several).
+     */
+    pid: number;
+    /**
+     * Every outside claude process running one of the thread's sessions.
+     */
+    pids: number[];
+    /**
+     * Session that process runs.
+     */
+    sessionId: string;
+    /**
+     * Unix epoch ms it was first seen.
+     */
+    since: number;
+    /**
+     * Its terminal, e.g. `ttys003`.
+     */
+    tty?: string;
+}
 
 /**
  * `working`/`needs_input`/`idle` are derived from hooks (ADR 0001 §3.4). `exited` = claude
@@ -673,6 +759,85 @@ export type ThreadStatusEventPayload = {
     status:          ThreadStatus;
     threadId:        string;
 }
+
+/**
+ * The TUI's working indicator of a thread changed (see ThreadActivity). Sent at most about
+ * once a second per working thread. `activity` absent = nothing to show (cleared).
+ */
+export type ThreadActivityEvent = {
+    payload: ThreadActivityEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "thread.activity";
+}
+
+export type ThreadActivityEventPayload = {
+    activity?: ThreadActivity;
+    threadId:  string;
+}
+
+/**
+ * What Claude Code's TUI shows about the current turn, scraped from the thread's tmux pane
+ * (capture-pane, about once a second while the thread is `working`). `working`: the spinner
+ * line, e.g. `✶ Ideating… (17s · ↓ 1.5k tokens · esc to interrupt)`. `done`: the line
+ * printed when the turn ended, e.g. `✻ Brewed for 36s`; kept until the next turn starts.
+ * Render it like the official Claude app (spinner + verb + timer). Clients may tick the
+ * timer locally from `startedAt`.
+ */
+export type ThreadActivity = {
+    /**
+     * Seconds the turn has run (`working`) or took (`done`), when shown.
+     */
+    elapsedSec?: number;
+    /**
+     * Spinner glyph as shown (`✶`, `✻`, `·`, ...); cosmetic.
+     */
+    glyph?: string;
+    /**
+     * Unix epoch ms the turn started (updatedAt - elapsedSec), when elapsedSec is known.
+     */
+    startedAt?: number;
+    state:      ThreadActivityState;
+    /**
+     * The raw line (ANSI removed), e.g. for a fallback rendering.
+     */
+    text:     string;
+    threadId: string;
+    /**
+     * Token count shown in the spinner line (`↓ 1.5k tokens` → 1500), when shown.
+     */
+    tokens?: number;
+    /**
+     * `down` = ↓ (received), `up` = ↑ (sent).
+     */
+    tokensDirection?: TokensDirection;
+    /**
+     * Unix epoch ms of the capture.
+     */
+    updatedAt: number;
+    /**
+     * Spinner verb as shown, without the ellipsis (`Ideating`, `Brewing`) or the past-tense
+     * verb of a done line (`Brewed`).
+     */
+    verb: string;
+}
+
+export type ThreadActivityState = "working" | "done";
+
+/**
+ * `down` = ↓ (received), `up` = ↑ (sent).
+ */
+export type TokensDirection = "up" | "down";
 
 /**
  * A Claude session started in a thread (startup, resume, /clear, compaction, fork).
@@ -1323,7 +1488,12 @@ export type SnapshotEventPayload = {
  * Full daemon state: body of GET /v1/state and payload of the `snapshot` event.
  */
 export type StateSnapshot = {
-    agents: Agent[];
+    /**
+     * Current working indicators (ThreadActivity) of threads that have one. Absent from daemons
+     * before 2026-12.
+     */
+    activities?: ThreadActivity[];
+    agents:      Agent[];
     /**
      * Observed git worktrees of workspace projects (ADR 0003). Absent from daemons before ADR
      * 0003.
@@ -1367,16 +1537,36 @@ export type OkResponse = {
 }
 
 /**
- * GET /v1/health
+ * GET /v1/health (served before recovery finishes, so it is also the liveness probe). The
+ * macOS app compares `version`/`build` with its bundled daemon and runs `ccx setup` to
+ * upgrade a stale one.
  */
 export type HealthResponse = {
-    ok:  boolean;
-    pid: number;
+    /**
+     * Build id of the binary (`git describe` stamped by scripts/build-daemon-binary.sh; `dev`
+     * when run from source).
+     */
+    build?: string;
+    /**
+     * Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
+     * `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`.
+     */
+    capabilities?: string[];
+    /**
+     * Absolute path of the running daemon executable (the self-contained binary, or bun when
+     * run from source).
+     */
+    executable?: string;
+    ok:          boolean;
+    pid:         number;
     /**
      * Unix epoch milliseconds.
      */
     startedAt: number;
-    version:   string;
+    /**
+     * Daemon version (apps/daemon/package.json).
+     */
+    version: string;
 }
 
 /**
@@ -1398,6 +1588,55 @@ export type CreateProjectRequest = {
 
 export type CreateProjectResponse = {
     project: Project;
+}
+
+/**
+ * PATCH /v1/projects/:id. Absent keys are unchanged. Renaming changes the display name only
+ * (never the folder).
+ */
+export type UpdateProjectRequest = {
+    name?:   string;
+    pinned?: boolean;
+}
+
+export type UpdateProjectResponse = {
+    project: Project;
+}
+
+/**
+ * DELETE /v1/projects/:id[?force=true]. Without force a project that still has threads
+ * answers 409 `conflict` and nothing changes. With force every thread is deleted first
+ * (DELETE /v1/threads/:id semantics: windows killed, clean merged ccx worktrees removed). A
+ * ccx worktree with uncommitted or unmerged work is never discarded by a project delete: it
+ * stays on disk with its branch (`keptWorktree`). The project folder itself is never
+ * touched.
+ */
+export type DeleteProjectResponse = {
+    projectId: string;
+    /**
+     * One entry per deleted thread, children before parents.
+     */
+    threads: DeleteThreadResponse[];
+}
+
+/**
+ * DELETE /v1/threads/:id[?force=true]. Without force, an unmerged branch yields 409
+ * `branch_unmerged` and nothing is deleted. Workspace threads only lose their window: lanes
+ * are never touched (ADR 0003).
+ */
+export type DeleteThreadResponse = {
+    branchDeleted: boolean;
+    /**
+     * Project delete only: this ccx worktree had uncommitted or unmerged work, so it (and its
+     * branch) were left on disk.
+     */
+    keptWorktree?: string;
+    threadId:      string;
+    windowKilled:  boolean;
+    /**
+     * false when the worktree is shared with another thread.
+     */
+    worktreeRemoved: boolean;
 }
 
 /**
@@ -1443,11 +1682,12 @@ export type CreateThreadRequest = {
 }
 
 /**
- * Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork).
+ * Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork). `terminal`
+ * opens a login shell in the project folder instead of claude (no `prompt`).
  *
  * Default `task`.
  */
-export type NewThreadKind = "issue" | "task";
+export type NewThreadKind = "issue" | "task" | "terminal";
 
 export type CreateThreadResponse = {
     project: Project;
@@ -1521,18 +1761,15 @@ export type ForkThreadResponse = {
 }
 
 /**
- * DELETE /v1/threads/:id[?force=true]. Without force, an unmerged branch yields 409
- * `branch_unmerged` and nothing is deleted. Workspace threads only lose their window: lanes
- * are never touched (ADR 0003).
+ * POST /v1/threads/:id/takeover. Ends the outside claude process(es) running the thread's
+ * session (`openElsewhere.pids` only: SIGTERM, SIGKILL after 3 s), waits for them to exit,
+ * then resumes the session in ccx's tmux window (an unmanaged thread is moved into ccx).
+ * 409 `conflict` when the session is not open elsewhere; nothing else is ever killed.
  */
-export type DeleteThreadResponse = {
-    branchDeleted: boolean;
-    threadId:      string;
-    windowKilled:  boolean;
-    /**
-     * false when the worktree is shared with another thread.
-     */
-    worktreeRemoved: boolean;
+export type TakeoverResponse = {
+    killedPids: number[];
+    ok:         boolean;
+    thread:     Thread;
 }
 
 /**
@@ -1742,10 +1979,12 @@ export const TRANSCRIPT_MESSAGE_KINDS = [
 export type Event =
   | ProjectCreatedEvent
   | ProjectUpdatedEvent
+  | ProjectDeletedEvent
   | ThreadCreatedEvent
   | ThreadUpdatedEvent
   | ThreadDeletedEvent
   | ThreadStatusEvent
+  | ThreadActivityEvent
   | SessionStartedEvent
   | SessionUpdatedEvent
   | AgentStartedEvent
@@ -1770,10 +2009,12 @@ export type EventPayload<T extends EventType> = EventOf<T>["payload"];
 export const EVENT_TYPES = [
   "project.created",
   "project.updated",
+  "project.deleted",
   "thread.created",
   "thread.updated",
   "thread.deleted",
   "thread.status",
+  "thread.activity",
   "session.started",
   "session.updated",
   "agent.started",

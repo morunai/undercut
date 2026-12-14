@@ -103,6 +103,11 @@ export class PaneMonitor {
       this.deps.bus.publish("thread.updated", { thread: updated }, thread.id);
     }
     if (next && next !== thread.status) this.deps.threads.setStatus(thread.id, next);
+    // A terminal whose shell died took its claude with it.
+    if (thread.kind === "terminal" && thread.claudeRunning && (now === "dead" || next === "exited")) {
+      const updated = this.deps.store.updateThread(thread.id, { claudeRunning: false });
+      this.deps.bus.publish("thread.updated", { thread: updated }, thread.id);
+    }
   }
 
   private refreshIds(thread: Thread, win: TmuxWindowInfo): void {

@@ -218,6 +218,31 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     return r.stdout;
   }
 
+  /**
+   * Visible text of several panes in one tmux invocation (perf: one spawn per tick for every working thread). A
+   * marker line separates the outputs. Throws when any pane is missing (tmux stops at the first failing command);
+   * callers fall back to capturePane per pane.
+   */
+  async capturePanes(paneIds: readonly string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    if (paneIds.length === 0) return out;
+    const marker = `__ccx_capture_${process.pid}_${Date.now()}__`;
+    const args: string[] = [];
+    for (const id of paneIds) {
+      checkPaneId(id);
+      if (args.length > 0) args.push(";");
+      args.push("capture-pane", "-p", "-t", id, ";", "display-message", "-p", marker);
+    }
+    const r = await this.run(args);
+    if (r.code !== 0) throw paneError("capture-pane", r, paneIds.join(","));
+    const parts = r.stdout.split(`${marker}\n`);
+    if (parts.length !== paneIds.length + 1) throw paneError("capture-pane", r, paneIds.join(","));
+    paneIds.forEach((id, i) => {
+      out.set(id, parts[i] ?? "");
+    });
+    return out;
+  }
+
   async pasteBracketed(paneId: string, rawText: string): Promise<void> {
     checkPaneId(paneId);
     // Control and bidi characters never reach the TUI: an ESC could end the bracketed paste early

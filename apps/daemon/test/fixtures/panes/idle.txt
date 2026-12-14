@@ -1,0 +1,11 @@
+❯ /rename testing
+  ⎿  Session renamed to: testing
+∷ Plugins: swift-lsp@claude-plugins-official installed and active.
+                                                                 ✘ Auto-update failed · Run claude doctor
+───────────────────────────────────────────────────────────────────────────────────────────────── testing ─
+❯ 
+───────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● Opus 5.5  demo  ·  $0.00  27h33m
+  context     0%  ━━━━━━━━━━━━━━  0/1.0M tokens
+  5h limit   36%  ━━━━━━━━━━━━━━  reset in 2d11h
+  ⏵⏵ auto mode on (shift+tab to cycle)

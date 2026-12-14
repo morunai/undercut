@@ -18,6 +18,10 @@ enum ChatItem: Identifiable, Sendable {
     case activity(id: String, items: [ChatItem])
     /// `SendUserFile`: Claude shared files with the user (rendered as images / file chips, never collapsed).
     case sentFiles(TranscriptMessage)
+    /// "22:52 Today" above a user message that starts a new stretch of conversation.
+    case timestamp(id: String, date: Date)
+    /// Copy / read-aloud under the last assistant message of a turn; `text` is the turn's prose.
+    case turnActions(id: String, text: String)
 
     var id: String {
         switch self {
@@ -25,34 +29,96 @@ enum ChatItem: Identifiable, Sendable {
         case .tool(let use, _): use.uuid
         case .activity(let id, _): "activity-\(id)"
         case .sentFiles(let m): "files-\(m.uuid)"
+        case .timestamp(let id, _): "time-\(id)"
+        case .turnActions(let id, _): "turn-\(id)"
         }
     }
 
-    /// Thinking and tool rows are folded into `.activity` groups; turn-duration notes are dropped.
+    /// Task / Agent calls get their own row ("Running agent …"); every other tool folds into activity groups.
+    static func isAgentCall(_ name: String?) -> Bool { name == "Task" || name == "Agent" }
+
+    /// A new stretch starts when the previous message is older than this.
+    static let timestampGap: TimeInterval = 10 * 60
+
+    /// Thinking and tool rows are folded into `.activity` groups (agent calls stay separate); turn-duration notes
+    /// are dropped. Adds a timestamp above user messages that start a new stretch, and turn actions under the
+    /// last assistant message before the next user message (or at the end).
     static func grouped(from messages: [TranscriptMessage]) -> [ChatItem] {
         var out: [ChatItem] = []
         var run: [ChatItem] = []
+        var turnText: [String] = []
+        var lastAssistant: String?
+        var lastDate: Date?
         func flush() {
             guard let first = run.first else { return }
             out.append(.activity(id: first.id, items: run))
             run = []
+        }
+        func closeTurn() {
+            if let id = lastAssistant, !turnText.isEmpty {
+                // Directly after that assistant message, or after anything that followed it in the same turn.
+                out.append(.turnActions(id: id, text: turnText.joined(separator: "\n\n")))
+            }
+            lastAssistant = nil
+            turnText = []
         }
         for item in items(from: messages) {
             switch item {
             case .tool(let use, _) where use.name == "SendUserFile":
                 flush()
                 out.append(.sentFiles(use))
+            case .tool(let use, _) where isAgentCall(use.name):
+                flush()
+                out.append(item)
             case .thinking, .tool, .orphanResult:
                 run.append(item)
             case .note(let m) where m.kind == .system && m.subtype == "turn_duration":
                 continue
+            case .user(let m):
+                flush()
+                closeTurn()
+                if m.agentID == nil, lastDate.map({ m.date.timeIntervalSince($0) >= timestampGap }) ?? true {
+                    out.append(.timestamp(id: m.uuid, date: m.date))
+                }
+                out.append(item)
+            case .assistant(let m):
+                flush()
+                out.append(item)
+                if let text = m.text, !text.isEmpty { turnText.append(text) }
+                lastAssistant = m.uuid
             default:
                 flush()
                 out.append(item)
             }
+            if case .note = item {} else if let d = item.date { lastDate = d }
         }
         flush()
+        closeTurn()
         return out
+    }
+
+    var date: Date? {
+        switch self {
+        case .user(let m), .assistant(let m), .thinking(let m), .orphanResult(let m), .boundary(let m), .note(let m),
+             .sentFiles(let m): m.date
+        case .tool(let use, let result): (result ?? use).date
+        case .activity(_, let items): items.last?.date
+        case .timestamp(_, let date): date
+        case .turnActions: nil
+        }
+    }
+
+    /// Row title of an activity group: the tool's own description for a single call ("Inspected the failing
+    /// run"), else counts ("Ran 2 commands, read 1 file").
+    static func activityTitle(_ items: [ChatItem]) -> String {
+        let tools = items.compactMap { item -> (TranscriptMessage, TranscriptMessage?)? in
+            if case .tool(let use, let result) = item { return (use, result) }
+            return nil
+        }
+        if tools.count == 1, let (use, _) = tools.first {
+            return ToolSummary.title(toolName: use.name ?? "Tool", input: use.inputValue)
+        }
+        return activitySummary(items)
     }
 
     /// "Ran 5 commands, edited 1 file, read 3 files" for an activity group.
@@ -80,7 +146,7 @@ enum ChatItem: Identifiable, Sendable {
             }
         }
         let parts = counts.map { $0.2 == 1 ? $0.0 : String(format: $0.1, $0.2) }
-        let text = parts.isEmpty ? (thought ? "thought" : "worked") : parts.joined(separator: ", ")
+        let text = parts.isEmpty ? (thought ? "thinking" : "worked") : parts.joined(separator: ", ")
         return text.prefix(1).uppercased() + text.dropFirst()
     }
 
@@ -155,6 +221,34 @@ enum ToolSummary {
         default:
             return compact(input)
         }
+    }
+
+    /// Row / sheet title of one call: Claude's own `description` when it wrote one, else a short sentence.
+    static func title(toolName: String, input: JSONValue?) -> String {
+        func s(_ k: String) -> String? { input?[k]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } }
+        if let d = s("description"), !ChatItem.isAgentCall(toolName) { return d }
+        func file(_ k: String) -> String { s(k).map { ($0 as NSString).lastPathComponent } ?? "a file" }
+        switch toolName {
+        case "Bash": return "Ran " + firstLine(s("command") ?? "a command")
+        case "BashOutput": return "Read shell output"
+        case "KillShell": return "Stopped a shell"
+        case "Read": return "Read " + file("file_path")
+        case "Write": return "Wrote " + file("file_path")
+        case "Edit", "MultiEdit": return "Edited " + file("file_path")
+        case "NotebookEdit": return "Edited " + file("notebook_path")
+        case "Grep": return "Searched for " + (s("pattern").map { "\"\($0)\"" } ?? "text")
+        case "Glob": return "Found files " + (s("pattern") ?? "")
+        case "WebFetch": return "Fetched " + (s("url").flatMap { URL(string: $0)?.host() } ?? "a page")
+        case "WebSearch": return "Searched the web for " + (s("query") ?? "")
+        case "TodoWrite": return "Updated the todo list"
+        case "Task", "Agent": return s("description") ?? s("subagent_type") ?? "Agent"
+        default: return "Used " + toolName
+        }
+    }
+
+    private static func firstLine(_ text: String) -> String {
+        let line = text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? text
+        return line.count > 80 ? String(line.prefix(80)) + "…" : line
     }
 
     static func symbol(for toolName: String) -> String {

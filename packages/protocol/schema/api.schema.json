@@ -62,7 +62,7 @@
     },
     "HealthResponse": {
       "title": "HealthResponse",
-      "description": "GET /v1/health",
+      "description": "GET /v1/health (served before recovery finishes, so it is also the liveness probe). The macOS app compares `version`/`build` with its bundled daemon and runs `ccx setup` to upgrade a stale one.",
       "type": "object",
       "additionalProperties": false,
       "required": ["ok", "version", "pid", "startedAt"],
@@ -71,7 +71,8 @@
           "type": "boolean"
         },
         "version": {
-          "type": "string"
+          "type": "string",
+          "description": "Daemon version (apps/daemon/package.json)."
         },
         "pid": {
           "type": "integer"
@@ -79,6 +80,21 @@
         "startedAt": {
           "type": "integer",
           "description": "Unix epoch milliseconds."
+        },
+        "build": {
+          "type": "string",
+          "description": "Build id of the binary (`git describe` stamped by scripts/build-daemon-binary.sh; `dev` when run from source)."
+        },
+        "executable": {
+          "type": "string",
+          "description": "Absolute path of the running daemon executable (the self-contained binary, or bun when run from source)."
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Features this daemon serves, for feature detection: `projects.update`, `projects.delete`, `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`."
         }
       }
     },
@@ -112,11 +128,59 @@
         }
       }
     },
+    "UpdateProjectRequest": {
+      "title": "UpdateProjectRequest",
+      "description": "PATCH /v1/projects/:id. Absent keys are unchanged. Renaming changes the display name only (never the folder).",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\r\\n]*$"
+        },
+        "pinned": {
+          "type": "boolean"
+        }
+      }
+    },
+    "UpdateProjectResponse": {
+      "title": "UpdateProjectResponse",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project"],
+      "properties": {
+        "project": {
+          "$ref": "project.schema.json"
+        }
+      }
+    },
+    "DeleteProjectResponse": {
+      "title": "DeleteProjectResponse",
+      "description": "DELETE /v1/projects/:id[?force=true]. Without force a project that still has threads answers 409 `conflict` and nothing changes. With force every thread is deleted first (DELETE /v1/threads/:id semantics: windows killed, clean merged ccx worktrees removed). A ccx worktree with uncommitted or unmerged work is never discarded by a project delete: it stays on disk with its branch (`keptWorktree`). The project folder itself is never touched.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectId", "threads"],
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "threads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeleteThreadResponse"
+          },
+          "description": "One entry per deleted thread, children before parents."
+        }
+      }
+    },
     "NewThreadKind": {
       "title": "NewThreadKind",
-      "description": "Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork).",
+      "description": "Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork). `terminal` opens a login shell in the project folder instead of claude (no `prompt`).",
       "type": "string",
-      "enum": ["issue", "task"]
+      "enum": ["issue", "task", "terminal"]
     },
     "CreateThreadRequest": {
       "title": "CreateThreadRequest",
@@ -293,6 +357,31 @@
         },
         "branchDeleted": {
           "type": "boolean"
+        },
+        "keptWorktree": {
+          "type": "string",
+          "description": "Project delete only: this ccx worktree had uncommitted or unmerged work, so it (and its branch) were left on disk."
+        }
+      }
+    },
+    "TakeoverResponse": {
+      "title": "TakeoverResponse",
+      "description": "POST /v1/threads/:id/takeover. Ends the outside claude process(es) running the thread's session (`openElsewhere.pids` only: SIGTERM, SIGKILL after 3 s), waits for them to exit, then resumes the session in ccx's tmux window (an unmanaged thread is moved into ccx). 409 `conflict` when the session is not open elsewhere; nothing else is ever killed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "killedPids", "thread"],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "killedPids": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "thread": {
+          "$ref": "thread.schema.json"
         }
       }
     },

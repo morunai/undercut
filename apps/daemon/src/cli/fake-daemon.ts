@@ -132,6 +132,32 @@ export function startFakeDaemon(home: string): FakeDaemon {
       state.projects.push(project);
       return json({ project }, 201);
     }
+    const pm = /^\/v1\/projects\/([^/]+)$/.exec(url.pathname);
+    if (pm) {
+      const project = state.projects.find((p) => p.id === decodeURIComponent(pm[1] as string));
+      if (!project) return apiError(404, "not_found", "unknown project");
+      if (req.method === "PATCH") {
+        if (body.name !== undefined) project.name = body.name;
+        return json({ project });
+      }
+      if (req.method === "DELETE") {
+        const mine = state.threads.filter((t) => t.projectId === project.id);
+        if (mine.length > 0 && url.searchParams.get("force") !== "true") {
+          return apiError(409, "conflict", "project still has threads");
+        }
+        state.threads = state.threads.filter((t) => t.projectId !== project.id);
+        state.projects = state.projects.filter((p) => p.id !== project.id);
+        return json({
+          projectId: project.id,
+          threads: mine.map((t) => ({
+            threadId: t.id,
+            windowKilled: true,
+            worktreeRemoved: false,
+            branchDeleted: false,
+          })),
+        });
+      }
+    }
     if (route === "POST /v1/threads") {
       let project = state.projects.find((p) => p.id === body.projectId);
       if (!project && body.repoPath) {

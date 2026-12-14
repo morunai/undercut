@@ -82,6 +82,8 @@ const THREAD_PATCH_COLUMNS = {
   awaitingTrust: "awaiting_trust",
   unmanaged: "unmanaged",
   tmuxWindow: "tmux_window",
+  claudeRunning: "claude_running",
+  openElsewhere: "open_elsewhere",
 } as const satisfies Record<keyof ThreadPatch, string>;
 
 const SESSION_PATCH_COLUMNS = {
@@ -151,7 +153,15 @@ function setClause(patch: object, columns: Readonly<Record<string, string>>): { 
     const column = columns[key];
     if (column === undefined) throw new CcxError("bad_request", `field "${key}" cannot be updated`);
     sql.push(`${column} = ?`);
-    params.push(typeof value === "boolean" ? (value ? 1 : 0) : (value as Param));
+    params.push(
+      typeof value === "boolean"
+        ? value
+          ? 1
+          : 0
+        : value !== null && typeof value === "object"
+          ? JSON.stringify(value)
+          : (value as Param),
+    );
   }
   return { sql, params };
 }
@@ -272,8 +282,8 @@ class SqliteStoreImpl implements SqliteStore {
           `INSERT INTO threads (id, project_id, title, kind, parent_thread_id, fork_point_message_uuid,
              worktree_path, branch, tmux_window, status, status_note, active_session_id, pinned, created_at, updated_at,
              pending_session_id, fork_point_message_index, tmux_window_id, tmux_pane_id, exit_code, permission_mode,
-             awaiting_trust, unmanaged, spawned_by, cwd)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             awaiting_trust, unmanaged, spawned_by, cwd, claude_running, open_elsewhere)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           t.id,
@@ -302,6 +312,8 @@ class SqliteStoreImpl implements SqliteStore {
           t.unmanaged ? 1 : 0,
           n(t.spawnedBy),
           t.cwd ?? t.worktreePath ?? null,
+          t.claudeRunning ? 1 : 0,
+          t.openElsewhere ? JSON.stringify(t.openElsewhere) : null,
         );
     } catch (err) {
       mapError(err, `thread ${t.id}`);
