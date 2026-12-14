@@ -55,6 +55,8 @@ export function applyEvent(state: DaemonState, event: Event): DaemonState {
         agents: s.agents.filter((a) => a.threadId !== id),
         statuslines: s.statuslines.filter((x) => x.threadId !== id),
         permissions: s.permissions.filter((p) => p.threadId !== id),
+        // The daemon forgets a deleted thread's activity without a thread.activity event.
+        ...(s.activities ? { activities: s.activities.filter((a) => a.threadId !== id) } : {}),
       };
     }
     case "session.started":

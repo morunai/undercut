@@ -74,6 +74,16 @@ describe("applyEvent: project.deleted, thread.activity, unknown events", () => {
     expect(s.activities).toEqual([]);
   });
 
+  it("a deleted working thread leaves no activity behind (the daemon's order: thread.deleted, then project.deleted)", () => {
+    const activity = { threadId: "thr_1", state: "working" as const, verb: "Brewing", text: "✶ Brewing…", updatedAt: 2 };
+    let s = applyEvent(base() as never, { type: "thread.activity", seq: 6, ts: 6, payload: { threadId: "thr_1", activity } });
+    s = applyEvent(s, { type: "thread.deleted", seq: 7, ts: 7, payload: { threadId: "thr_1" } });
+    expect(s.activities).toEqual([]);
+    s = applyEvent(s, { type: "project.deleted", seq: 8, ts: 8, payload: { projectId: "prj_1" } });
+    expect(s.activities).toEqual([]);
+    expect(s.threads).toEqual([]);
+  });
+
   it("an unknown (future) event keeps the state instead of returning undefined", () => {
     const before = base() as never;
     const s = applyEvent(before, { type: "thread.someday", seq: 9, ts: 9, payload: {} } as unknown as Event);
