@@ -257,7 +257,7 @@ async function threadTakeover(ctx: CliContext, argv: readonly string[]): Promise
   if (boolFlag(args, "help")) return help(ctx);
   const [ref] = expectPositionals(args, 1, 1, "ccx thread takeover <thread> [--yes]") as [string];
   const id = await threadId(ctx, ref);
-  // Fresh state: the daemon ends exactly the processes confirmed here (pid + start time), nothing it finds later.
+  // Fresh state: the daemon ends exactly the processes confirmed here (pid, start time and session), nothing else.
   const state = await ctx.client().state();
   const away = state.threads.find((t) => t.id === id)?.openElsewhere;
   if (!away?.processes?.length) throw new CliError(`the session of ${id} is not open in another terminal`, EXIT.error);

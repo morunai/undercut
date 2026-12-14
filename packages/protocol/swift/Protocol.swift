@@ -1173,21 +1173,28 @@ public struct OpenElsewhere: Codable {
     }
 }
 
-/// One process, identified across pid reuse by its start time.
+/// One process, identified across pid reuse by its start time, and the session it writes.
 // MARK: - ProcessIdentity
 public struct ProcessIdentity: Codable {
     public let pid: Int
+    /// The session this process writes (OpenElsewhere.processes always carries it). Required in
+    /// a TakeoverRequest: take over refuses a confirmation without it (400), and answers 409
+    /// when a confirmed process now writes another session.
+    public let sessionID: String?
     /// Start time as the process table reports it (`ps -o lstart`, e.g. `Tue Dec 15 01:23:45
-    /// 2026`). Opaque: compare, never parse.
+    /// 2026`). Opaque: compare, never parse. Empty when the process table did not report it:
+    /// such a process cannot be taken over.
     public let started: String
 
     public enum CodingKeys: String, CodingKey {
         case pid = "pid"
+        case sessionID = "sessionId"
         case started = "started"
     }
 
-    public init(pid: Int, started: String) {
+    public init(pid: Int, sessionID: String?, started: String) {
         self.pid = pid
+        self.sessionID = sessionID
         self.started = started
     }
 }
@@ -1703,8 +1710,10 @@ public struct ForkThreadResponse: Codable {
 }
 
 /// POST /v1/threads/:id/takeover body: the processes the user confirmed, exactly as listed
-/// in Thread.openElsewhere.processes. 409 `conflict` when the set open elsewhere changed
-/// since (the thread.updated event carries the new set: ask again).
+/// in Thread.openElsewhere.processes (pid, start time and session of each). 400 when an item
+/// lacks `sessionId` or `started`. 409 `conflict` when the set open elsewhere changed since,
+/// including a confirmed process that now writes another session (the thread.updated event
+/// carries the new set: ask again).
 // MARK: - TakeoverRequest
 public struct TakeoverRequest: Codable {
     public let processes: [ProcessIdentity]
@@ -1718,14 +1727,17 @@ public struct TakeoverRequest: Codable {
     }
 }
 
-/// POST /v1/threads/:id/takeover (TakeoverRequest). Ends the confirmed outside claude
-/// process(es) running the thread's session (SIGTERM, SIGKILL after 3 s; each signal only
-/// after re-checking that the pid is still the same process: same start time and command
-/// line), waits for them to exit, then resumes the session in ccx's tmux window (an
-/// unmanaged thread is moved into ccx; a terminal tab gets a fresh shell that resumes it).
-/// 409 `conflict` when the session is not open elsewhere, when the set of processes changed
-/// since the confirmation, or when the destination cannot resume it (a terminal tab busy
-/// with another job); nothing is signalled then.
+/// POST /v1/threads/:id/takeover (TakeoverRequest). One take over per thread at a time. Ends
+/// the confirmed outside claude process(es) running the thread's session (SIGTERM, SIGKILL
+/// after 3 s); right before signalling, every confirmed process must still be the same
+/// process (start time, command line) writing the confirmed session, else 409 and nothing is
+/// signalled. After they exited every writer is detected again: if another claude runs the
+/// session now, nothing is resumed (409). Then the session resumes in ccx's tmux window (an
+/// unmanaged thread is moved into ccx; a terminal tab gets a fresh shell that resumes it and
+/// succeeds once that claude reported SessionStart and is the tab's foreground job). 409
+/// `conflict` also when the session is not open elsewhere or the destination cannot resume
+/// it (a terminal tab busy with another job); 503 `unavailable` when its folder is not
+/// accessible (macOS privacy folders): nothing is signalled then.
 // MARK: - TakeoverResponse
 public struct TakeoverResponse: Codable {
     public let killedPids: [Int]

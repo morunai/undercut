@@ -24,6 +24,7 @@ import type { OpenElsewhere, ProcessIdentity, Thread } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { BusEvent, Clock, EventBus, Store, TmuxAdapter, Unsubscribe } from "../interfaces";
 import { isThreadWindow } from "../tmux/adapter";
+import { KeyedLock } from "./lock";
 
 export interface ProcessInfo {
   pid: number;
@@ -39,6 +40,8 @@ export interface ProcessInfo {
 
 export interface ProcessLister {
   list(): Promise<ProcessInfo[]>;
+  /** Only these pids (a cheap `ps -p`); absent → list() filtered. Missing pids are simply not in the result. */
+  listPids?(pids: readonly number[]): Promise<ProcessInfo[]>;
 }
 
 /** Sends signals; `alive` is `kill(pid, 0)`. Injectable so tests never signal processes they did not start. */
@@ -117,6 +120,16 @@ export const systemProcessLister: ProcessLister = {
     const [args, comm] = await Promise.all([
       run(["ps", "-axo", "pid=,ppid=,tty=,args="]),
       run(["ps", "-axo", "pid=,lstart=,ucomm="]),
+    ]);
+    return parsePs(args, comm);
+  },
+  async listPids(pids) {
+    const ids = pids.filter((p) => Number.isInteger(p) && p > 0);
+    if (ids.length === 0) return [];
+    const list = ids.join(",");
+    const [args, comm] = await Promise.all([
+      run(["ps", "-o", "pid=,ppid=,tty=,args=", "-p", list]),
+      run(["ps", "-o", "pid=,lstart=,ucomm=", "-p", list]),
     ]);
     return parsePs(args, comm);
   },
@@ -294,7 +307,7 @@ export function detectElsewhere(input: DetectInput): Map<string, OpenElsewhere> 
       ...(app ? { app } : {}),
       duplicate: alsoInCcx || list.filter((e) => e.sid === first.sid).length > 1,
       since: prev && prev.sessionId === first.sid ? prev.since : input.now,
-      processes: list.map((e) => ({ pid: e.pid, started: e.p.started ?? "" })),
+      processes: list.map((e) => ({ pid: e.pid, started: e.p.started ?? "", sessionId: e.sid })),
     });
   }
   return out;
@@ -311,8 +324,8 @@ export interface ElsewhereDeps {
   threads: {
     openThread(threadId: string): Promise<void>;
     adoptThread?(threadId: string, opts?: { force?: boolean; skipQuietCheck?: boolean }): Promise<Thread>;
-    /** Throws (conflict) when the thread's window cannot resume the session now; called before any signal. */
-    prepareTakeover?(threadId: string): Promise<void>;
+    /** Throws (conflict/unavailable) when the thread cannot resume `sessionId` now; called before any signal. */
+    prepareTakeover?(threadId: string, sessionId: string): Promise<void>;
     /** Resume `sessionId` in the thread's window once the outside writers are gone. */
     resumeAfterTakeover?(threadId: string, sessionId: string): Promise<void>;
     /** openElsewhere was set (true) or cleared (false): hold or free the window's lazy placeholder. */
@@ -331,6 +344,8 @@ const MAX_HOOK_PIDS = 512;
 
 export class ElsewhereTracker {
   private readonly hookPids = new Map<number, string>();
+  /** One take over per thread at a time. */
+  private readonly takeovers = new KeyedLock();
   private timer: ReturnType<typeof setInterval> | undefined;
   private debounce: ReturnType<typeof setTimeout> | undefined;
   private running: Promise<void> | undefined;
@@ -373,6 +388,13 @@ export class ElsewhereTracker {
       if (oldest === undefined) break;
       this.hookPids.delete(oldest);
     }
+  }
+
+  /** Pids whose hooks last reported `sessionId` (the claude processes running it). */
+  pidsOf(sessionId: string): number[] {
+    const out: number[] = [];
+    for (const [pid, sid] of this.hookPids) if (sid === sessionId) out.push(pid);
+    return out;
   }
 
   /** A scan soon (debounced). */
@@ -440,47 +462,73 @@ export class ElsewhereTracker {
   }
 
   /**
-   * POST /v1/threads/:id/takeover: end the outside claude process(es) the user confirmed (pid + start time), then
-   * resume the session in ccx. CcxError("conflict") when it is not open elsewhere, when the set changed since
-   * the confirmation (openElsewhere is refreshed so clients can ask again), or when the destination cannot resume
-   * it; nothing is signalled then.
+   * POST /v1/threads/:id/takeover: end the outside claude process(es) the user confirmed (pid, start time and the
+   * session each writes), then resume the session in ccx. One take over per thread at a time. CcxError("conflict")
+   * when it is not open elsewhere, when anything about the confirmed set changed (a process appeared, exited, was
+   * replaced, or switched session; openElsewhere is refreshed so clients can ask again), or when the destination
+   * cannot resume it: nothing is signalled then. After the processes are gone every writer is detected again; if
+   * another one runs the session now, nothing is resumed (409).
    */
-  async takeover(
+  takeover(threadId: string, confirmed: readonly ProcessIdentity[]): Promise<{ killedPids: number[]; thread: Thread }> {
+    return this.takeovers.run(threadId, () => this.takeoverLocked(threadId, confirmed));
+  }
+
+  private async takeoverLocked(
     threadId: string,
     confirmed: readonly ProcessIdentity[],
   ): Promise<{ killedPids: number[]; thread: Thread }> {
     const before = this.deps.store.getThread(threadId);
     if (!before) throw new CcxError("not_found", `thread ${threadId} not found`);
+    if (confirmed.some((p) => !p.sessionId || !p.started)) {
+      throw new CcxError(
+        "bad_request",
+        "every confirmed process needs its start time and session (send openElsewhere.processes as shown)",
+      );
+    }
     const { found, processes } = await this.detect();
     const away = found.get(threadId);
     if (!away) {
-      if (before.openElsewhere) {
-        const cleared = this.deps.store.updateThread(threadId, { openElsewhere: null });
-        this.deps.bus.publish("thread.updated", { thread: cleared }, threadId);
-      }
+      if (before.openElsewhere) this.publishElsewhere(threadId, undefined);
       throw new CcxError("conflict", `the session of ${threadId} is not open outside ccx`);
     }
-    if (identities(away.processes) !== identities(confirmed)) {
-      if (!sameElsewhere(before.openElsewhere, away)) {
-        const updated = this.deps.store.updateThread(threadId, { openElsewhere: away });
-        this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
-      }
+    const targets = away.processes ?? [];
+    const unidentified = targets.filter((p) => !p.started || !p.sessionId).map((p) => p.pid);
+    if (unidentified.length > 0) {
+      throw new CcxError(
+        "conflict",
+        `cannot identify claude (pid ${unidentified.join(", ")}) safely (no start time); quit it there instead`,
+      );
+    }
+    if (identities(targets) !== identities(confirmed)) {
+      if (!sameElsewhere(before.openElsewhere, away)) this.publishElsewhere(threadId, away);
       throw new CcxError(
         "conflict",
         `the claude processes running this session changed (now pid ${away.pids.join(", ")}): confirm again`,
       );
     }
     // The destination must be able to resume it before anything is ended.
-    if (!before.unmanaged) await this.deps.threads.prepareTakeover?.(threadId);
+    await this.deps.threads.prepareTakeover?.(threadId, away.sessionId);
 
+    // Right before signalling: every target is still that process, writing the confirmed session (one listing).
     const byPid = new Map(processes.map((p) => [p.pid, p] as const));
+    const now = await this.snapshot(targets.map((t) => t.pid));
+    const changed = targets.filter((t) => {
+      const seen = byPid.get(t.pid);
+      return !seen || !this.sameProcess(seen, now.get(t.pid)) || !this.writes(now.get(t.pid), t.sessionId);
+    });
+    if (changed.length > 0) {
+      void this.scan();
+      throw new CcxError(
+        "conflict",
+        `claude (pid ${changed.map((t) => t.pid).join(", ")}) changed since the confirmation: nothing was ended; confirm again`,
+      );
+    }
     const killer = this.deps.killer ?? systemKiller;
     const killed: ProcessInfo[] = [];
-    for (const target of away.processes ?? []) {
-      const seen = byPid.get(target.pid);
-      if (!seen || !(await this.stillSame(seen))) continue;
+    for (const t of targets) {
+      const seen = byPid.get(t.pid) as ProcessInfo;
       try {
-        killer.signal(target.pid, "SIGTERM");
+        killer.signal(t.pid, "SIGTERM");
         killed.push(seen);
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
@@ -489,9 +537,17 @@ export class ElsewhereTracker {
     await this.waitGone(killed, killer);
     for (const p of killed) this.hookPids.delete(p.pid);
 
+    // Every writer again: a claude that took over the session meanwhile (outside) means no resume here.
+    const after = (await this.detect()).found.get(threadId);
+    if (after) {
+      this.publishElsewhere(threadId, after);
+      throw new CcxError(
+        "conflict",
+        `another claude (pid ${after.pids.join(", ")}) runs this session now; nothing was resumed: confirm again`,
+      );
+    }
     const current = this.deps.store.getThread(threadId) ?? before;
-    const cleared = this.deps.store.updateThread(threadId, { openElsewhere: null });
-    this.deps.bus.publish("thread.updated", { thread: cleared }, threadId);
+    const cleared = this.publishElsewhere(threadId, undefined);
     this.deps.threads.holdChanged?.(threadId, false);
     if (current.unmanaged) {
       if (!this.deps.threads.adoptThread) throw new CcxError("not_implemented", "adopt");
@@ -506,42 +562,81 @@ export class ElsewhereTracker {
     return { killedPids: killed.map((p) => p.pid), thread };
   }
 
-  /** `seen` is still the same claude process: same pid, start time and command line (no pid reuse). */
-  private async stillSame(seen: ProcessInfo): Promise<boolean> {
-    const now = (await (this.deps.processes ?? systemProcessLister).list()).find((p) => p.pid === seen.pid);
+  /** Set or clear Thread.openElsewhere and publish thread.updated. */
+  private publishElsewhere(threadId: string, value: OpenElsewhere | undefined): Thread {
+    const updated = this.deps.store.updateThread(threadId, { openElsewhere: value ?? null });
+    this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+    return updated;
+  }
+
+  /** Only `pids`, in one listing (`ps -p`), never the whole process table. */
+  private async snapshot(pids: readonly number[]): Promise<Map<number, ProcessInfo>> {
+    const lister = this.deps.processes ?? systemProcessLister;
+    const wanted = new Set(pids);
+    const list = lister.listPids ? await lister.listPids(pids) : (await lister.list()).filter((p) => wanted.has(p.pid));
+    return new Map(list.filter((p) => wanted.has(p.pid)).map((p) => [p.pid, p] as const));
+  }
+
+  /** `now` is `seen`: same pid, start time and command line, still claude (no pid reuse, no exec). */
+  private sameProcess(seen: ProcessInfo, now: ProcessInfo | undefined): boolean {
     return (
       now !== undefined && now.args === seen.args && (now.started ?? "") === (seen.started ?? "") && isClaudeCli(now)
     );
   }
 
-  /** Wait for `procs` to exit; SIGKILL what is left after the grace period, each re-verified right before. */
+  /** The process writes `sessionId` now: its hooks' latest report, else its arguments. */
+  private writes(p: ProcessInfo | undefined, sessionId: string | undefined): boolean {
+    if (!p || !sessionId) return false;
+    const hooked = this.hookPids.get(p.pid);
+    return hooked ? hooked === sessionId : writtenSessionsInArgs(p.args).includes(sessionId);
+  }
+
+  /**
+   * Wait for `procs` to exit; SIGKILL what is left after the grace period, each re-verified right before. A pid
+   * that is gone, or now another process (another start time: reused), is done. A process with the same start
+   * time but another command line is the same process changed under us: a conflict (no resume).
+   */
   private async waitGone(procs: ProcessInfo[], killer: ProcessKiller): Promise<void> {
     const grace = this.deps.killGraceMs ?? 3000;
-    // Still there = alive and still that process (a reused pid is someone else's: gone for us).
-    const left = async (list: ProcessInfo[]) => {
+    const left = async (list: ProcessInfo[]): Promise<ProcessInfo[]> => {
+      const live = list.filter((p) => killer.alive(p.pid));
+      if (live.length === 0) return [];
+      const now = await this.snapshot(live.map((p) => p.pid));
       const out: ProcessInfo[] = [];
-      for (const p of list) if (killer.alive(p.pid) && (await this.stillSame(p))) out.push(p);
+      for (const p of live) {
+        const cur = now.get(p.pid);
+        if (!cur || (cur.started ?? "") !== (p.started ?? "")) continue; // exited, or the pid was reused
+        if (!this.sameProcess(p, cur)) {
+          throw new CcxError("conflict", `claude (pid ${p.pid}) changed while ending; nothing was resumed`);
+        }
+        out.push(p);
+      }
       return out;
     };
     const deadline = Date.now() + grace;
     let rest = await left(procs);
-    while (rest.length > 0 && Date.now() < deadline) {
-      await Bun.sleep(50);
+    for (let wait = 50; rest.length > 0 && Date.now() < deadline; wait = Math.min(wait * 2, 250)) {
+      await Bun.sleep(wait);
       rest = await left(rest);
     }
-    for (const p of rest) {
-      if (!(await this.stillSame(p))) continue;
-      try {
-        killer.signal(p.pid, "SIGKILL");
-      } catch {
-        // already gone
+    if (rest.length > 0) {
+      // Re-verified in one listing right before SIGKILL.
+      for (const p of await left(rest)) {
+        try {
+          killer.signal(p.pid, "SIGKILL");
+        } catch {
+          // already gone
+        }
       }
     }
     const hard = Date.now() + 2000;
-    while ((await left(rest)).length > 0 && Date.now() < hard) await Bun.sleep(50);
-    const stuck = await left(rest);
-    if (stuck.length > 0) {
-      throw new CcxError("conflict", `claude (pid ${stuck.map((p) => p.pid).join(", ")}) did not exit`);
+    rest = await left(rest);
+    for (let wait = 50; rest.length > 0 && Date.now() < hard; wait = Math.min(wait * 2, 250)) {
+      await Bun.sleep(wait);
+      rest = await left(rest);
+    }
+    if (rest.length > 0) {
+      throw new CcxError("conflict", `claude (pid ${rest.map((p) => p.pid).join(", ")}) did not exit`);
     }
   }
 }
@@ -560,9 +655,10 @@ function sameElsewhere(a: OpenElsewhere | undefined, b: OpenElsewhere | undefine
   );
 }
 
+/** The confirmed mapping: pid, start time and session of every process (order-free). */
 function identities(list: readonly ProcessIdentity[] | undefined): string {
   return (list ?? [])
-    .map((p) => `${p.pid}@${p.started}`)
+    .map((p) => `${p.pid}@${p.started}#${p.sessionId ?? ""}`)
     .sort()
     .join(",");
 }

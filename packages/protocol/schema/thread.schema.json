@@ -265,7 +265,7 @@
     },
     "ProcessIdentity": {
       "title": "ProcessIdentity",
-      "description": "One process, identified across pid reuse by its start time.",
+      "description": "One process, identified across pid reuse by its start time, and the session it writes.",
       "type": "object",
       "additionalProperties": false,
       "required": ["pid", "started"],
@@ -275,7 +275,11 @@
         },
         "started": {
           "type": "string",
-          "description": "Start time as the process table reports it (`ps -o lstart`, e.g. `Tue Dec 15 01:23:45 2026`). Opaque: compare, never parse."
+          "description": "Start time as the process table reports it (`ps -o lstart`, e.g. `Tue Dec 15 01:23:45 2026`). Opaque: compare, never parse. Empty when the process table did not report it: such a process cannot be taken over."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "The session this process writes (OpenElsewhere.processes always carries it). Required in a TakeoverRequest: take over refuses a confirmation without it (400), and answers 409 when a confirmed process now writes another session."
         }
       }
     }
