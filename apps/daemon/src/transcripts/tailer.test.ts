@@ -180,6 +180,26 @@ describe("page (GET /v1/threads/:id/transcript, D7)", () => {
 });
 
 describe("tailing (D23, D24)", () => {
+  test("between full rescans a poll tick re-reads tracked sessions only (perf)", async () => {
+    const { tailer, root, batches } = setup({ copy: [LSLUG] });
+    await tailer.start();
+    const p = join(root, LSLUG, `${PARENT}.jsonl`);
+    const line = (uuid: string) =>
+      `${JSON.stringify({ type: "user", uuid, parentUuid: "p-a3", timestamp: "2026-12-13T11:00:00Z", cwd: "/w", message: { content: "x" } })}\n`;
+    // (flush() would read every known file; a short sleep lets only scheduled reads run.)
+    appendFileSync(p, line("q-1"));
+    tailer.quickScan();
+    await Bun.sleep(30);
+    expect(batches).toEqual([]); // not tracked: left to the watch / the next full rescan
+    tailer.track(PARENT, { transcriptPath: p });
+    await Bun.sleep(30);
+    batches.length = 0;
+    appendFileSync(p, line("q-2"));
+    tailer.quickScan();
+    await Bun.sleep(30);
+    expect(batches.flatMap((b) => b.messages.map((m) => m.uuid))).toEqual(["q-2"]);
+  });
+
   test("files present at start are tailed from EOF; appended lines arrive as one batch per read", async () => {
     const { tailer, store, root, batches } = setup({ copy: [LSLUG] });
     claim(store, "thr_a", PARENT);
