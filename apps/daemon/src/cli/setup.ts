@@ -9,7 +9,7 @@ import { boolFlag, expectPositionals, parseArgs, stringFlag } from "./args";
 import type { CliContext } from "./context";
 import { EXIT } from "./errors";
 
-export const SETUP_USAGE = `usage: ccx setup [--json] [--no-start] [--global-hooks] [--bin-dir <dir>]
+export const SETUP_USAGE = `usage: ccx setup [--json] [--no-start] [--global-hooks] [--bin-dir <dir>] [--app-bundle-id <id>]
        ccx setup --uninstall [--json] [--bin-dir <dir>]
 
   Installs (or upgrades) ccx for this user, idempotently; the macOS app runs it silently on first launch:
@@ -19,6 +19,9 @@ export const SETUP_USAGE = `usage: ccx setup [--json] [--no-start] [--global-hoo
   --no-start        write the files but do not load/restart the LaunchAgent
   --global-hooks    also add ccx's hooks to Claude Code's user settings (sessions started outside ccx)
   --bin-dir <dir>   where to link the \`ccx\` command (default: ~/.local/bin, /usr/local/bin, /opt/homebrew/bin)
+  --app-bundle-id <id>
+                    the app this daemon belongs to (LaunchAgent AssociatedBundleIdentifiers, so macOS privacy
+                    prompts name the app). Default: $CCX_APP_BUNDLE_ID, else the .app containing this binary
   --uninstall       unload and remove all of the above (keeps $CCX_HOME data, tmux and claude sessions)
   --json            print the report as JSON (exit code 0 when ok)`;
 
@@ -28,6 +31,7 @@ export async function setupCommand(ctx: CliContext, argv: readonly string[]): Pr
     "no-start": "boolean",
     "global-hooks": "boolean",
     "bin-dir": "string",
+    "app-bundle-id": "string",
     uninstall: "boolean",
   });
   if (boolFlag(args, "help")) {
@@ -43,6 +47,7 @@ export async function setupCommand(ctx: CliContext, argv: readonly string[]): Pr
   const platform = ctx.platform ?? process.platform;
   const exec = ctx.exec ?? defaultExec;
   const json = boolFlag(args, "json");
+  const appBundleId = stringFlag(args, "app-bundle-id") || ctx.env.CCX_APP_BUNDLE_ID || undefined;
 
   if (boolFlag(args, "uninstall")) {
     const res = await runUninstall({ home, ccxHome, uid, platform, ...(binDir ? { binDir } : {}) }, { exec });
@@ -62,6 +67,7 @@ export async function setupCommand(ctx: CliContext, argv: readonly string[]): Pr
       globalHooks: boolFlag(args, "global-hooks"),
       ...(binDir ? { binDir } : {}),
       ...(ctx.env.PATH ? { path: ctx.env.PATH } : {}),
+      ...(appBundleId ? { appBundleId } : {}),
     },
     { exec },
   );

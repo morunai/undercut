@@ -15,6 +15,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `threads.terminal` | `kind: "terminal"` threads, `Thread.claudeRunning` |
 | `threads.takeover` | `Thread.openElsewhere`, `POST /v1/threads/:id/takeover` |
 | `setup` | `ccx setup` / `ccx setup --uninstall` |
+| `folderAccess` | `HealthResponse.folderAccess`, `POST /v1/folder-access` (§6) |
 
 ---
 
@@ -276,7 +277,9 @@ Idempotent; each run only changes what is missing or stale:
    reports another version/build,
 5. waits (≤15 s) until `GET /v1/health` answers with this binary's version and build.
 
-Options: `--no-start` (files only), `--global-hooks` (also add ccx's hooks to Claude Code's user settings, so
+Options: `--app-bundle-id <id>` (the app the LaunchAgent belongs to, written as `AssociatedBundleIdentifiers`;
+default `$CCX_APP_BUNDLE_ID`, else the `CFBundleIdentifier` of the `.app` that contains the running `ccxd`, so the
+app's bundled copy needs no flag; see §6), `--no-start` (files only), `--global-hooks` (also add ccx's hooks to Claude Code's user settings, so
 sessions started outside ccx are listed and `claude -c` elsewhere is detected; **off by default**, offer it as a
 setting), `--bin-dir <dir>`, `--json`. Exit code 0 when `ok`.
 
@@ -313,7 +316,8 @@ claude sessions.
 ```json
 {"ok": true, "version": "0.2.0", "pid": 4242, "startedAt": 1797269717015,
  "build": "8740614", "executable": "/Users/me/.ccx/bin/ccx",
- "capabilities": ["projects.update", "projects.delete", "thread.activity", "threads.terminal", "threads.takeover", "setup"]}
+ "capabilities": ["projects.update", "projects.delete", "thread.activity", "threads.terminal", "threads.takeover", "setup", "folderAccess"],
+ "folderAccess": []}
 ```
 Answered before recovery finishes (liveness). Needs the token (`~/.ccx/token`). **Upgrade rule for the app:**
 if health fails, or `version`/`build` differ from `ccxd version --json` of the bundled binary, run
@@ -325,6 +329,109 @@ if health fails, or `version`/`build` differ from `ccxd version --json` of the b
 ccx version --json     # {"version":"0.2.0","build":"8740614"}   (plain `ccx version` unchanged)
 ccx mcp                # the stdio MCP server (what mcp.json runs for the binary)
 ```
+
+---
+
+## 6. Folder access (macOS privacy folders)
+
+Projects often live in `~/Desktop`, `~/Documents` or `~/Downloads` (or iCloud Drive, or an external volume).
+macOS protects those folders (TCC, "Files and Folders"): the first time a process without a grant lists or stats
+something inside, macOS shows **"“X” would like to access files in your Desktop folder"** and the system call
+**blocks until the user answers**. A daemon that did that on its event loop froze completely (and the app with
+it) while the prompt sat unanswered behind other windows.
+
+### What the daemon does now
+
+- **Never blocks on a prompt.** Whether a protected folder is accessible is found out by a *probe*: a child
+  process (`/bin/ls <folder>`) that inherits the daemon's responsibility, so its prompt and its grant are the
+  daemon's, but only the child waits. Start-up waits at most 2 s for the probes, then carries on.
+- **Only registered folders.** A folder is probed only when it holds a registered project root or a thread's
+  folder. Nothing else under a protected folder is touched (no realpath of an unmanaged session's cwd, no media
+  file, no export) until that folder is known to be accessible.
+- **Gated sync work.** Every synchronous fs call or `git` run on a project path checks the folder first
+  (`access/folders.ts`, `folderGate()`): periodic work (lane scans, exports, transcript-dir prediction) silently
+  skips a folder that is not `ok`; user actions (`POST /v1/projects`, `POST /v1/threads`, open, adopt, delete,
+  git worktree operations) wait ≤1.5 s for the probe and otherwise answer **503 `unavailable`** with a message
+  that says what to allow, e.g. `ccx is waiting for access to your Desktop folder: answer the macOS prompt …`.
+- Folders that are not `ok` are probed again every 30 s (a denied probe returns at once and never prompts again),
+  so turning access on in System Settings is picked up without a restart.
+- Not macOS: nothing is protected, `folderAccess` is empty.
+
+### `GET /v1/health` → `folderAccess` (new, optional) — `FolderAccess[]`
+
+```json
+"folderAccess": [
+  {"path": "/Users/me/Desktop", "kind": "desktop", "status": "pending", "projects": 2},
+  {"path": "/Users/me/Documents", "kind": "documents", "status": "ok", "projects": 1, "checkedAt": 1797269717015}
+]
+```
+`kind`: `desktop` | `documents` | `downloads` | `icloud` | `volume`. `status` (`FolderAccessStatus`): `ok`;
+`denied` (the user clicked Don't Allow, or turned it off: only System Settings › Privacy & Security › Files &
+Folders can fix it, macOS will not ask again); `pending` (the prompt is up or the folder was not probed yet).
+Only folders that hold a project are listed; an empty list means there is nothing to ask for.
+
+### `POST /v1/folder-access` (new, no body) → `FolderAccessResponse` `{folderAccess: FolderAccess[]}`
+
+Probes every listed folder that is not `ok` again and waits ≤1.5 s. Use it for the onboarding button: it is what
+makes the macOS prompt appear (if it has not been answered yet); poll `GET /v1/health` (e.g. every 1 s while the
+step is visible) for the answer.
+
+### Which name the prompt shows (TCC attribution)
+
+TCC asks on behalf of the *responsible process* (roughly: the app the user launched; children inherit it), and
+stores the answer for that process's code identity.
+
+| How the daemon runs | Responsible code | Prompt reads | Grant survives an update? |
+|---|---|---|---|
+| LaunchAgent `dev.ccx.daemon` running `~/.ccx/bin/ccx daemon` (what `ccx setup` installs), no association | the agent's own binary (a launchd agent has no parent app) | **"ccx" would like to access…** (the executable name, no usage text) | **No** while `ccxd` is ad-hoc signed (`bun build --compile`): the identity is its cdhash, so every new binary is a new client and the user is asked again |
+| Same, run from source (`bun …/main.ts` via the wrapper) | the `bun` binary | **"bun" would like…** | as long as bun's signature stays the same. Note: from source the daemon *code* is read from the repo, so a repo on the Desktop needs this grant before the daemon can even start |
+| LaunchAgent with `AssociatedBundleIdentifiers = [dev.ccx.mac]` (now written by `ccx setup` when it runs from the app's bundled `ccxd`) | the app `dev.ccx.mac`, **if** the agent binary is signed by the same Team ID as the app | **"ccx" would like… + the app's `NSDesktopFolderUsageDescription`**, listed under the app in System Settings | yes (keyed to the app's designated requirement) |
+| Child process of the running app (the app spawns `ccxd daemon` itself) | the app | the app's name and usage text | yes, but the daemon then depends on the app (no KeepAlive across app quits / reboots) |
+| `SMAppService.agent(plistName:)` with the plist in `ccx.app/Contents/Library/LaunchAgents` and `BundleProgram` pointing at the bundled `ccxd` | the app (SMAppService records the association itself) | the app's name and usage text | yes |
+| `ccx daemon` started from Terminal/Warp/iTerm | that terminal app | "Terminal" / "Warp" … | n/a (dev only) |
+
+claude itself runs inside the ccx tmux server, which the daemon started, so claude inherits the daemon's
+responsibility: one grant to the daemon covers claude working in that folder too. (If the ccx tmux server was
+first started from a terminal app, e.g. `ccx attach` before the daemon ran, the terminal app is responsible.)
+
+Apple's documentation for the launchd key: "If you ship a launchd agent that's not installed using SMAppService,
+make macOS aware of the responsible code by setting the AssociatedBundleIdentifiers property". Apple DTS
+confirms it is generally sufficient but has seen privacy kinds where the prompt still names the agent (local
+network on macOS 15.2–15.3); TCC's tracing is undocumented and changes between releases. **Not yet verified on a
+device for the Desktop/Documents prompt** (that needs a signed build; testing it here would have shown a real
+prompt on the developer's machine).
+
+**Chosen:** daemon side, `ccx setup` writes `AssociatedBundleIdentifiers` (auto-detected from the enclosing
+`.app`), plus the never-block behaviour and `folderAccess` above, which help whatever name the prompt shows. The
+next step, if the device test shows "ccx" without the app's usage text or re-prompts after an update, is
+SMAppService (below).
+
+### macOS app TODO
+
+1. **Sign `ccxd` with the app's Developer ID** (same Team ID, hardened runtime, a stable identifier such as
+   `codesign -s "$IDENTITY" -o runtime -i dev.ccx.daemon --timestamp …/Resources/daemon/ccxd`) in
+   `apps/macos/scripts/bundle-daemon.sh` or a build phase *before* the app is signed. Without it the association
+   is ignored and the grant is lost on every daemon update (ad-hoc cdhash identity). `ccx setup` copies the
+   signed file byte-for-byte to `~/.ccx/bin/ccx`, so the copy keeps the signature.
+2. **Usage strings** in the app's Info.plist (`INFOPLIST_KEY_…` in `project.yml`):
+   `NSDesktopFolderUsageDescription`, `NSDocumentsFolderUsageDescription`, `NSDownloadsFolderUsageDescription`
+   ("ccx runs Claude Code in your projects. Projects in this folder need access to it."), and
+   `NSFileProviderDomainUsageDescription` / `NSRemovableVolumesUsageDescription` /
+   `NSNetworkVolumesUsageDescription` for iCloud Drive and other volumes.
+3. **Onboarding step** "Allow ccx to access your Desktop folder" when health has `capabilities` ∋ `folderAccess`
+   and any `folderAccess[].status != "ok"`:
+   - `pending`: button **Allow access…** → `POST /v1/folder-access` (the macOS prompt appears; tell the user to
+     click Allow), then poll `GET /v1/health` every second until `ok`.
+   - `denied`: explain and open System Settings at Files & Folders:
+     `x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders`; keep polling.
+   - Also show it inline when an action fails with 503 `unavailable` whose project is inside a listed folder.
+4. **Optional, if the device test is not satisfactory:** register the daemon with
+   `SMAppService.agent(plistName: "dev.ccx.daemon.plist")` instead of `ccx setup`'s LaunchAgent. The plist then
+   lives in `ccx.app/Contents/Library/LaunchAgents/`, uses `BundleProgram`
+   (`Contents/Resources/daemon/ccxd`) + `ProgramArguments` `[ccxd, daemon]`, and can only carry static
+   `EnvironmentVariables` (the daemon would need to compute PATH itself; `ccx setup --no-start` can still do the
+   binary/hook/CLI steps). The user approves it once in Login Items. Keep the label `dev.ccx.daemon` so the
+   switch-over boots out the old agent.
 
 ---
 
@@ -340,4 +447,7 @@ ccx mcp                # the stdio MCP server (what mcp.json runs for the binary
 - New request/response types: `UpdateProjectRequest`, `UpdateProjectResponse`, `DeleteProjectResponse`,
   `TakeoverResponse`, `ThreadActivity`, `ThreadActivityState`, `OpenElsewhere`; `HealthResponse` has
   `build`, `executable`, `capabilities`.
-- Routes (`ROUTES` in `packages/protocol/src/routes.ts`): `updateProject`, `deleteProject`, `takeoverThread`.
+- Routes (`ROUTES` in `packages/protocol/src/routes.ts`): `updateProject`, `deleteProject`, `takeoverThread`,
+  `folderAccess`.
+- New types `FolderAccess`, `FolderAccessKind`, `FolderAccessStatus`, `FolderAccessResponse`;
+  `HealthResponse.folderAccess` (§6).

@@ -70,6 +70,13 @@ export interface SetupOptions {
   globalHooks?: boolean;
   /** PATH of the setup process; used to put claude/tmux/git on the daemon's PATH. */
   path?: string;
+  /**
+   * Bundle id of the app that ships this daemon (the macOS app, `dev.ccx.mac`): written as the LaunchAgent's
+   * AssociatedBundleIdentifiers so macOS attributes the agent (Login Items, and TCC privacy prompts such as
+   * "… would like to access files in your Desktop folder") to the app. Default: the enclosing `.app` of the
+   * running binary, if any (see appBundleIdOf). docs/api-changes-2026-12.md "Folder access".
+   */
+  appBundleId?: string;
 }
 
 export interface SetupDeps {
@@ -145,13 +152,47 @@ export function daemonPath(home: string, path: string | undefined): string {
   return [...new Set([...dirs, ...known.filter((d) => existsSync(d)), ...BASE_PATH])].join(":");
 }
 
+/** Reverse-DNS bundle identifier (what CFBundleIdentifier may contain). */
+const BUNDLE_ID_RE = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+
+export function isBundleId(id: string): boolean {
+  return BUNDLE_ID_RE.test(id);
+}
+
+/**
+ * CFBundleIdentifier of the `.app` that contains `executable` (e.g. `/Applications/ccx.app/Contents/Resources/
+ * daemon/ccxd` → `dev.ccx.mac`), else undefined. Reads Contents/Info.plist with plutil (any plist format), falling
+ * back to the XML text.
+ */
+export function appBundleIdOf(executable: string): string | undefined {
+  const m = /^(.*?\.app)\/Contents\//.exec(executable);
+  if (!m) return undefined;
+  const info = join(m[1] as string, "Contents", "Info.plist");
+  if (!existsSync(info)) return undefined;
+  let id: string | undefined;
+  try {
+    const r = Bun.spawnSync(["/usr/bin/plutil", "-extract", "CFBundleIdentifier", "raw", "-o", "-", info], {
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    if (r.exitCode === 0) id = r.stdout.toString().trim();
+  } catch {
+    id = undefined;
+  }
+  if (!id) id = /<key>CFBundleIdentifier<\/key>\s*<string>([^<]+)<\/string>/.exec(readText(info) ?? "")?.[1]?.trim();
+  return id && isBundleId(id) ? id : undefined;
+}
+
 export function renderLaunchAgent(o: {
   executable: string;
   home: string;
   ccxHome: string;
   path: string;
   port?: number;
+  /** AssociatedBundleIdentifiers: the app this agent belongs to (TCC prompts and Login Items name the app). */
+  associatedBundleIds?: string[];
 }): string {
+  const assoc = (o.associatedBundleIds ?? []).filter(isBundleId);
   const env: [string, string][] = [
     ["PATH", o.path],
     ["HOME", o.home],
@@ -186,7 +227,11 @@ export function renderLaunchAgent(o: {
   <string>${xml(join(logs, "daemon.out.log"))}</string>
   <key>StandardErrorPath</key>
   <string>${xml(join(logs, "daemon.err.log"))}</string>
-  <key>EnvironmentVariables</key>
+${
+  assoc.length
+    ? `  <key>AssociatedBundleIdentifiers</key>\n  <array>\n${assoc.map((id) => `    <string>${xml(id)}</string>`).join("\n")}\n  </array>\n`
+    : ""
+}  <key>EnvironmentVariables</key>
   <dict>
 ${env.map(([k, v]) => `    <key>${xml(k)}</key>\n    <string>${xml(v)}</string>`).join("\n")}
   </dict>
@@ -371,6 +416,9 @@ export async function runSetup(o: SetupOptions, deps: SetupDeps): Promise<SetupR
   if (cli.status === "conflict") notes.push(`ccx command not linked: ${cli.note}`);
   else if (!cli.onPath) notes.push(`${dirname(cli.path ?? "")} is not on PATH; add it to use \`ccx\` in a terminal`);
 
+  const bundleId =
+    o.appBundleId !== undefined ? o.appBundleId : o.source.kind === "binary" ? appBundleIdOf(o.source.path) : undefined;
+  if (bundleId !== undefined && !isBundleId(bundleId)) notes.push(`ignored invalid app bundle id "${bundleId}"`);
   const plistPath = launchAgentPath(o.home);
   const plist = renderLaunchAgent({
     executable: executable.path,
@@ -378,6 +426,7 @@ export async function runSetup(o: SetupOptions, deps: SetupDeps): Promise<SetupR
     ccxHome: o.ccxHome,
     path: daemonPath(o.home, o.path),
     ...(o.port !== 47800 ? { port: o.port } : {}),
+    ...(bundleId ? { associatedBundleIds: [bundleId] } : {}),
   });
   const before = readText(plistPath);
   let plistStatus: StepStatus = "unchanged";

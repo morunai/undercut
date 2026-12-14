@@ -8,10 +8,11 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathS
 import { join } from "node:path";
 import type { HealthResponse } from "@ccx/protocol";
 import { tempDir } from "../testing";
+import { ensureTerminalFiles } from "../threads/terminal";
 import type { ExecLike } from "./doctor";
 import type { InstallResult } from "./installer";
-import { ensureTerminalFiles } from "../threads/terminal";
 import {
+  appBundleIdOf,
   daemonPath,
   installedExecutable,
   launchAgentPath,
@@ -239,6 +240,32 @@ describe("ccx setup", () => {
     const path = daemonPath(join(root, "home"), `${shimDir}:${realDir}:/usr/bin`).split(":");
     expect(path).not.toContain(shimDir);
     expect(path[0]).toBe(realDir);
+  });
+
+  test("a binary shipped inside an app: the LaunchAgent names the app (AssociatedBundleIdentifiers)", async () => {
+    const w = world();
+    const app = join(w.home, "Applications", "ccx.app");
+    mkdirSync(join(app, "Contents", "Resources", "daemon"), { recursive: true });
+    writeFileSync(
+      join(app, "Contents", "Info.plist"),
+      `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.ccx.mac</string></dict></plist>\n`,
+    );
+    const bundled = join(app, "Contents", "Resources", "daemon", "ccxd");
+    writeFileSync(bundled, "#!/bin/sh\necho v1\n", { mode: 0o755 });
+    expect(appBundleIdOf(bundled)).toBe("dev.ccx.mac");
+    expect(appBundleIdOf(w.binary)).toBeUndefined();
+
+    await runSetup({ ...w.opts, source: { kind: "binary", path: bundled } }, w.deps);
+    const plist = readFileSync(launchAgentPath(w.home), "utf8");
+    expect(plist).toMatch(/<key>AssociatedBundleIdentifiers<\/key>\s*<array>\s*<string>dev\.ccx\.mac<\/string>/);
+    if (process.platform === "darwin") expect(spawnSync("plutil", ["-lint", launchAgentPath(w.home)]).status).toBe(0);
+
+    // An explicit id wins; an invalid one is never written.
+    await runSetup({ ...w.opts, appBundleId: "com.example.other" }, w.deps);
+    expect(readFileSync(launchAgentPath(w.home), "utf8")).toContain("<string>com.example.other</string>");
+    const bad = await runSetup({ ...w.opts, appBundleId: "x</string><key>" }, w.deps);
+    expect(readFileSync(launchAgentPath(w.home), "utf8")).not.toContain("AssociatedBundleIdentifiers");
+    expect(bad.notes.join(" ")).toContain("invalid app bundle id");
   });
 
   test("the plist is valid (plutil) and escapes paths", () => {
