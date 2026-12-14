@@ -1,0 +1,228 @@
+import Foundation
+
+/// Live `DaemonAPI` over HTTP + WebSocket on loopback. The token is read from `$CCX_HOME/token` and re-read once when
+/// the daemon answers 401 (after `ccx token rotate`), so the app never asks the user for it.
+final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
+    let config: DaemonConfig
+    private let session: URLSession
+    private let lock = NSLock()
+    private var cachedToken: String?
+
+    static let pingInterval: Duration = .seconds(20)
+
+    init(config: DaemonConfig, session: URLSession = MacDaemonClient.makeSession()) {
+        self.config = config
+        self.session = session
+    }
+
+    static func makeSession() -> URLSession {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 15
+        c.waitsForConnectivity = false
+        c.httpCookieStorage = nil
+        c.urlCache = nil
+        return URLSession(configuration: c)
+    }
+
+    var label: String { "127.0.0.1:\(config.port)" }
+
+    // MARK: Token
+
+    var token: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        if cachedToken == nil { cachedToken = config.readToken() }
+        return cachedToken
+    }
+
+    private func reloadToken() {
+        lock.lock()
+        cachedToken = config.readToken()
+        lock.unlock()
+    }
+
+    private var endpoint: DaemonEndpoint {
+        DaemonEndpoint(baseURL: config.baseURL, token: token ?? "")
+    }
+
+    // MARK: DaemonAPI
+
+    func health() async throws -> HealthInfo {
+        try JSONDecoder().decode(HealthInfo.self, from: try await send("GET", "v1/health"))
+    }
+
+    func fetchState() async throws -> MacSnapshot {
+        try WireCompat.decodeSnapshot(try await send("GET", "v1/state"))
+    }
+
+    func events() async -> AsyncStream<MacEvent> {
+        var req = URLRequest(url: endpoint.eventsURL)
+        authorize(&req)
+        let socket = session.webSocketTask(with: req)
+        socket.maximumMessageSize = 64 * 1024 * 1024
+        let (stream, continuation) = AsyncStream.makeStream(of: MacEvent.self)
+        let pump = Task {
+            socket.resume()
+            defer { continuation.finish() }
+            while !Task.isCancelled {
+                let message: URLSessionWebSocketTask.Message
+                do { message = try await socket.receive() } catch { return }
+                let data: Data
+                switch message {
+                case .string(let s): data = Data(s.utf8)
+                case .data(let d): data = d
+                @unknown default: continue
+                }
+                for event in WireCompat.decodeEvent(data) { continuation.yield(event) }
+            }
+        }
+        let pinger = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.pingInterval)
+                if Task.isCancelled { return }
+                let alive = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+                    socket.sendPing { error in c.resume(returning: error == nil) }
+                }
+                if !alive {
+                    socket.cancel(with: .goingAway, reason: nil)
+                    return
+                }
+            }
+        }
+        continuation.onTermination = { _ in
+            pump.cancel()
+            pinger.cancel()
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+        return stream
+    }
+
+    func createProject(path: String, name: String?) async throws -> Project {
+        let body = CreateProjectRequest(name: name, repoPath: path)
+        return try JSONDecoder().decode(CreateProjectResponse.self, from: try await send("POST", "v1/projects", body: body)).project
+    }
+
+    func renameProject(id: String, name: String) async throws {
+        let r = PendingRoutes.updateProject(escape(id))
+        _ = try await send(r.method, r.path, body: ["name": name])
+    }
+
+    func deleteProject(id: String, force: Bool) async throws {
+        let r = PendingRoutes.deleteProject(escape(id))
+        _ = try await send(r.method, r.path, query: force ? [URLQueryItem(name: "force", value: "true")] : [])
+    }
+
+    func createThread(projectId: String, kind: NewThreadChoice, title: String?) async throws -> CcxThread {
+        let body = CreateThreadBody.make(projectId: projectId, choice: kind, title: title)
+        let data = try await send("POST", "v1/threads", body: body)
+        return try Self.decodeThread(from: data)
+    }
+
+    func updateThread(id: String, patch: ThreadPatch) async throws {
+        _ = try await send("PATCH", "v1/threads/\(escape(id))", body: patch)
+    }
+
+    func deleteThread(id: String, force: Bool) async throws -> DeleteThreadResponse {
+        let data = try await send("DELETE", "v1/threads/\(escape(id))",
+                                  query: force ? [URLQueryItem(name: "force", value: "true")] : [])
+        return try JSONDecoder().decode(DeleteThreadResponse.self, from: data)
+    }
+
+    func forkThread(id: String) async throws -> CcxThread {
+        let data = try await send("POST", "v1/threads/\(escape(id))/fork", body: [String: String]())
+        return try Self.decodeThread(from: data)
+    }
+
+    func openThread(id: String) async throws {
+        _ = try await send("POST", "v1/threads/\(escape(id))/open")
+    }
+
+    func trustThread(id: String) async throws {
+        _ = try await send("POST", "v1/threads/\(escape(id))/trust")
+    }
+
+    func adoptThread(id: String, force: Bool) async throws {
+        _ = try await send("POST", "v1/threads/\(escape(id))/adopt",
+                           query: force ? [URLQueryItem(name: "force", value: "true")] : [])
+    }
+
+    func takeoverThread(id: String) async throws {
+        let r = PendingRoutes.takeover(escape(id))
+        _ = try await send(r.method, r.path)
+    }
+
+    func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] {
+        var query: [URLQueryItem] = []
+        if let agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
+        let data = try await send("GET", "v1/threads/\(escape(threadId))/transcript", query: query)
+        return try JSONDecoder().decode(TranscriptPage.self, from: data).messages
+    }
+
+    func openLaneShell(laneId: String) async throws {
+        _ = try await send("POST", "v1/lanes/\(escape(laneId))/shell")
+    }
+
+    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? {
+        let path = switch target {
+        case .thread(let id): "v1/threads/\(escape(id))/pty"
+        case .lane(let id): "v1/lanes/\(escape(id))/pty"
+        }
+        let url = endpoint.webSocketURL(path: path, query: [
+            URLQueryItem(name: "cols", value: String(LiveDaemonClient.clamp(cols))),
+            URLQueryItem(name: "rows", value: String(LiveDaemonClient.clamp(rows))),
+        ])
+        var req = URLRequest(url: url)
+        authorize(&req)
+        return req
+    }
+
+    // MARK: HTTP
+
+    /// Thread from `{thread}` / `{thread, project}` responses, through the wire shim (unknown kinds).
+    static func decodeThread(from data: Data) throws -> CcxThread {
+        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var thread = root["thread"] as? [String: Any] else {
+            throw DaemonClientError.http(status: 200, code: nil, message: "Unexpected answer from the daemon.")
+        }
+        _ = WireCompat.normalizeThread(&thread)
+        root["thread"] = thread
+        return try JSONDecoder().decode(CcxThread.self, from: JSONSerialization.data(withJSONObject: thread))
+    }
+
+    private func escape(_ segment: String) -> String {
+        segment.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) ?? segment
+    }
+
+    private func authorize(_ req: inout URLRequest) {
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+    }
+
+    private func makeRequest(_ method: String, _ path: String, query: [URLQueryItem], body: (any Encodable)?) throws -> URLRequest {
+        var req = URLRequest(url: endpoint.httpURL(path: path, query: query))
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        authorize(&req)
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONEncoder().encode(body)
+        }
+        return req
+    }
+
+    private func send(_ method: String, _ path: String, query: [URLQueryItem] = [], body: (any Encodable)? = nil,
+                      retryOn401: Bool = true) async throws -> Data {
+        let req = try makeRequest(method, path, query: query, body: body)
+        let (data, response) = try await session.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401, retryOn401 {
+            reloadToken()
+            return try await send(method, path, query: query, body: body, retryOn401: false)
+        }
+        guard (200..<300).contains(status) else {
+            // Lenient: an error code newer than the generated `ErrorCode` must not hide the message.
+            let err = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? [String: Any]
+            throw DaemonClientError.http(status: status, code: err?["code"] as? String, message: err?["message"] as? String)
+        }
+        return data
+    }
+}
