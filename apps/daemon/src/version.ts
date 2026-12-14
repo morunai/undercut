@@ -1,0 +1,21 @@
+/**
+ * Daemon version and build id. `CCX_BUILD_ID` is replaced at bundle time by scripts/build-daemon-binary.sh
+ * (`bun build --compile --define CCX_BUILD_ID=...`); from source it is `dev`. GET /v1/health reports both so the
+ * macOS app can tell whether the running daemon is the one it bundles.
+ */
+import pkg from "../package.json";
+
+declare const CCX_BUILD_ID: string | undefined;
+
+export const DAEMON_VERSION: string = pkg.version;
+export const DAEMON_BUILD: string = typeof CCX_BUILD_ID === "string" && CCX_BUILD_ID ? CCX_BUILD_ID : "dev";
+
+/** Feature flags for clients (HealthResponse.capabilities). */
+export const DAEMON_CAPABILITIES = [
+  "projects.update",
+  "projects.delete",
+  "thread.activity",
+  "threads.terminal",
+  "threads.takeover",
+  "setup",
+] as const;

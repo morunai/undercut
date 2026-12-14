@@ -22,10 +22,12 @@ import {
   defaultBinDir,
   defaultMcpSpec,
   defaultShell,
+  ensureHookScripts,
   getStatus,
   HARDEN_STASH,
   HOOK_EVENTS,
   InstallerError,
+  isCompiledBinary,
   launchSettingsPath,
   MCP_CONFIG_FILE,
   type McpServerSpec,
@@ -66,9 +68,17 @@ export interface CcxInstallOptions extends InstallOptions {
   shell?: string | null;
 }
 
-/** Hook scripts shipped in packages/hooks/bin (ccx-hook, ccx-permission-hook, ccx-statusline). */
-export function defaultHookBins(): { hookBin: string; statuslineBin: string } {
-  const dir = defaultBinDir();
+/** Where the hook scripts are extracted to: `$CCX_HOME/hooks` (see hookScriptsDir). */
+export function hookScriptsDir(ccxHome: string): string {
+  return join(ccxHome, "hooks");
+}
+
+/**
+ * Hook scripts (ccx-hook, ccx-permission-hook, ccx-statusline): packages/hooks/bin when run from source; the
+ * self-contained binary writes its embedded copies to `$CCX_HOME/hooks` (pass `ccxHome`) and uses those.
+ */
+export function defaultHookBins(ccxHome?: string): { hookBin: string; statuslineBin: string } {
+  const dir = isCompiledBinary() && ccxHome ? ensureHookScripts(hookScriptsDir(ccxHome)) : defaultBinDir();
   return { hookBin: join(dir, "ccx-hook"), statuslineBin: join(dir, "ccx-statusline") };
 }
 

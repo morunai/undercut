@@ -61,7 +61,7 @@ export function installOptionsFromArgs(ctx: CliContext, flags: Record<string, st
     home,
     ccxHome: resolvePaths(ctx.env).home,
     settingsPath: settings,
-    ...defaultHookBins(),
+    ...defaultHookBins(resolvePaths(ctx.env).home),
     ...(flags["no-claude-md"] === true ? {} : { claudeMdPath: claudeMd }),
     ...(flags["no-statusline"] === true ? { statusline: false } : {}),
     ...(flags["no-mcp"] === true ? { mcp: false as const } : {}),

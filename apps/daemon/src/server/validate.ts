@@ -1,5 +1,3 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import type {
   CreateProjectRequest,
   CreateThreadRequest,
@@ -10,6 +8,7 @@ import type {
   UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
+import { SCHEMAS } from "@ccx/protocol";
 import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020";
 import { CcxError } from "../errors";
 
@@ -33,17 +32,11 @@ export type RequestBodyName = keyof RequestBodies;
 let ajv: Ajv2020 | undefined;
 const compiled = new Map<RequestBodyName, ValidateFunction>();
 
-function schemaDir(): string {
-  return dirname(Bun.resolveSync("@ccx/protocol/schema/api.schema.json", import.meta.dir));
-}
-
 function getAjv(): Ajv2020 {
   if (ajv) return ajv;
   const instance = new Ajv2020({ allErrors: true, strict: true });
-  const dir = schemaDir();
-  for (const file of readdirSync(dir).filter((f) => f.endsWith(".schema.json"))) {
-    instance.addSchema(JSON.parse(readFileSync(join(dir, file), "utf8")), file);
-  }
+  // Embedded (not read from disk): the self-contained binary has no packages/protocol/schema.
+  for (const [file, schema] of Object.entries(SCHEMAS)) instance.addSchema(structuredClone(schema), file);
   ajv = instance;
   return instance;
 }

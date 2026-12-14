@@ -1537,16 +1537,36 @@ export type OkResponse = {
 }
 
 /**
- * GET /v1/health
+ * GET /v1/health (served before recovery finishes, so it is also the liveness probe). The
+ * macOS app compares `version`/`build` with its bundled daemon and runs `ccx setup` to
+ * upgrade a stale one.
  */
 export type HealthResponse = {
-    ok:  boolean;
-    pid: number;
+    /**
+     * Build id of the binary (`git describe` stamped by scripts/build-daemon-binary.sh; `dev`
+     * when run from source).
+     */
+    build?: string;
+    /**
+     * Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
+     * `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`.
+     */
+    capabilities?: string[];
+    /**
+     * Absolute path of the running daemon executable (the self-contained binary, or bun when
+     * run from source).
+     */
+    executable?: string;
+    ok:          boolean;
+    pid:         number;
     /**
      * Unix epoch milliseconds.
      */
     startedAt: number;
-    version:   string;
+    /**
+     * Daemon version (apps/daemon/package.json).
+     */
+    version: string;
 }
 
 /**

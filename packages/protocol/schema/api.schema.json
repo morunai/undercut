@@ -62,7 +62,7 @@
     },
     "HealthResponse": {
       "title": "HealthResponse",
-      "description": "GET /v1/health",
+      "description": "GET /v1/health (served before recovery finishes, so it is also the liveness probe). The macOS app compares `version`/`build` with its bundled daemon and runs `ccx setup` to upgrade a stale one.",
       "type": "object",
       "additionalProperties": false,
       "required": ["ok", "version", "pid", "startedAt"],
@@ -71,7 +71,8 @@
           "type": "boolean"
         },
         "version": {
-          "type": "string"
+          "type": "string",
+          "description": "Daemon version (apps/daemon/package.json)."
         },
         "pid": {
           "type": "integer"
@@ -79,6 +80,21 @@
         "startedAt": {
           "type": "integer",
           "description": "Unix epoch milliseconds."
+        },
+        "build": {
+          "type": "string",
+          "description": "Build id of the binary (`git describe` stamped by scripts/build-daemon-binary.sh; `dev` when run from source)."
+        },
+        "executable": {
+          "type": "string",
+          "description": "Absolute path of the running daemon executable (the self-contained binary, or bun when run from source)."
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Features this daemon serves, for feature detection: `projects.update`, `projects.delete`, `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`."
         }
       }
     },

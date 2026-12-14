@@ -20,6 +20,7 @@ export {
   describePlan,
   ensureLaunchSettings,
   ensureMcpConfig,
+  hookScriptsDir,
   type InstallResult,
   installStatus,
   launchSettingsPath,

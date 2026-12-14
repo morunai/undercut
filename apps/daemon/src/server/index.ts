@@ -73,6 +73,9 @@ export interface ServerOptions {
   ready?: () => boolean;
   clock?: Clock;
   version?: string;
+  /** HealthResponse.build / capabilities. */
+  build?: string;
+  capabilities?: string[];
   heartbeatMs?: number;
   maxBodyBytes?: number;
   /** Error sink; never receives the token or request headers. Default console.error. */
@@ -130,7 +133,12 @@ export function startServer(opts: ServerOptions): RunningServer {
       ...(opts.ready ? { ready: opts.ready } : {}),
       ...(opts.peerCheck && hostname !== LOOPBACK_V4 ? { peerCheck: opts.peerCheck } : {}),
       clock,
-      health: { version: opts.version ?? "0.0.0", startedAt: clock.now() },
+      health: {
+        version: opts.version ?? "0.0.0",
+        startedAt: clock.now(),
+        ...(opts.build ? { build: opts.build } : {}),
+        ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
+      },
       maxBodyBytes,
       log,
     });

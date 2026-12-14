@@ -34,6 +34,7 @@ import {
   LAUNCH_SETTINGS_FILE,
   PERMISSION_HOOK_TIMEOUT_SEC,
 } from "@ccx/protocol";
+import { isCompiledBinary } from "./scripts";
 
 /** Every ccx-owned command string ends with this shell comment. Uninstall keys off it. */
 export const MANAGED_MARKER = "# ccx:managed";
@@ -91,10 +92,12 @@ export class InstallerError extends Error {}
 
 /** How claude starts the ccx MCP server (packages/mcp). */
 export interface McpServerSpec {
-  /** Absolute path of the bun binary. */
+  /** Absolute path of the bun binary (or of the self-contained `ccx` binary when `args` is set). */
   bun: string;
-  /** Absolute path of packages/mcp/src/index.ts. */
+  /** Absolute path of packages/mcp/src/index.ts (run with `bun run`). Ignored when `args` is set. */
   entry: string;
+  /** Run `bun` with exactly these arguments instead (the compiled binary: `["mcp"]`). */
+  args?: string[];
 }
 
 export interface Options {
@@ -136,6 +139,8 @@ export function defaultBinDir(): string {
 
 /** bun running this code + packages/mcp/src/index.ts of the same checkout. */
 export function defaultMcpSpec(): McpServerSpec {
+  // The self-contained binary serves MCP itself (`ccx mcp`).
+  if (isCompiledBinary()) return { bun: process.execPath, entry: "", args: ["mcp"] };
   const entry = resolve(import.meta.dir, "..", "..", "mcp", "src", "index.ts");
   let real = entry;
   try {
@@ -156,7 +161,13 @@ export function resolveOptions(partial: Partial<Options> & { settingsPath?: stri
     shell: partial.shell === undefined ? defaultShell() : partial.shell,
     statusline: partial.statusline ?? true,
     ...(partial.claudeMdPath ? { claudeMdPath: resolve(partial.claudeMdPath) } : {}),
-    ...(partial.mcp ? { mcp: { bun: resolve(partial.mcp.bun), entry: resolve(partial.mcp.entry) } } : {}),
+    ...(partial.mcp
+      ? {
+          mcp: partial.mcp.args
+            ? { bun: resolve(partial.mcp.bun), entry: "", args: [...partial.mcp.args] }
+            : { bun: resolve(partial.mcp.bun), entry: resolve(partial.mcp.entry) },
+        }
+      : {}),
     ...(partial.harden ? { harden: true } : {}),
   };
 }
@@ -225,7 +236,7 @@ export function renderMcpConfig(spec: McpServerSpec): string {
     mcpServers: {
       [MCP_SERVER_NAME]: {
         command: spec.bun,
-        args: [`--cwd=${dirname(dirname(spec.entry))}`, "--no-env-file", "run", spec.entry],
+        args: spec.args ?? [`--cwd=${dirname(dirname(spec.entry))}`, "--no-env-file", "run", spec.entry],
       },
     },
   };
@@ -843,3 +854,5 @@ export function renderPlan(plan: Plan): string {
     })
     .join("");
 }
+
+export { ensureHookScripts, HOOK_SCRIPTS, isCompiledBinary } from "./scripts";

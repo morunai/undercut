@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import Ajv2020 from "ajv/dist/2020";
-import { canonicalJson, EVENT_TYPES, type Event, TRANSCRIPT_MESSAGE_KINDS } from "../src";
+import { canonicalJson, EVENT_TYPES, type Event, SCHEMAS, TRANSCRIPT_MESSAGE_KINDS } from "../src";
 import * as fx from "./fixtures";
 
 const SCHEMA_DIR = join(import.meta.dir, "..", "schema");
@@ -119,6 +119,17 @@ describe("transcript messages", () => {
       validate("transcript.schema.json", { kind: "user", uuid: "u", sessionId: "s", ts: 1, text: "x", toolUseId: "t" }),
     ).toBe(false);
     expect(validate("transcript.schema.json", { kind: "nope", uuid: "u", sessionId: "s", ts: 1 })).toBe(false);
+  });
+});
+
+describe("embedded schemas", () => {
+  test("SCHEMAS lists every file in schema/ with the same content", () => {
+    const dir = join(import.meta.dir, "..", "schema");
+    const files = readdirSync(dir)
+      .filter((f) => f.endsWith(".schema.json"))
+      .sort();
+    expect(Object.keys(SCHEMAS).sort()).toEqual(files);
+    for (const f of files) expect(SCHEMAS[f]).toEqual(JSON.parse(readFileSync(join(dir, f), "utf8")));
   });
 });
 

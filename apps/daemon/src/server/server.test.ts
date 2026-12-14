@@ -180,7 +180,13 @@ describe("routes", () => {
   test("GET /v1/health", async () => {
     const res = await call("GET", "/v1/health");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, version: "9.9.9", pid: process.pid, startedAt: expect.any(Number) });
+    expect(await res.json()).toEqual({
+      ok: true,
+      version: "9.9.9",
+      pid: process.pid,
+      startedAt: expect.any(Number),
+      executable: process.execPath,
+    });
   });
 
   test("GET /v1/state returns the ThreadService snapshot", async () => {

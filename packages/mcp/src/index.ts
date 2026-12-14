@@ -10,7 +10,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { loadConfig } from "./config";
 import { createServer } from "./server";
 
-async function main(): Promise<void> {
+/** Serve MCP on stdio until stdin closes (then exits the process). Also `ccx mcp` in the self-contained binary. */
+export async function runMcpServer(): Promise<void> {
   const config = loadConfig();
   const server = createServer(config);
   const transport = new StdioServerTransport();
@@ -25,7 +26,9 @@ async function main(): Promise<void> {
   await server.connect(transport);
 }
 
-main().catch((err: unknown) => {
-  process.stderr.write(`ccx-mcp: fatal: ${err instanceof Error ? err.message : String(err)}\n`);
-  process.exit(1);
-});
+if (import.meta.main) {
+  runMcpServer().catch((err: unknown) => {
+    process.stderr.write(`ccx-mcp: fatal: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  });
+}

@@ -13,6 +13,7 @@
  * claude processes live in tmux, never as children of the daemon: stopping the daemon (SIGTERM, launchd
  * restart, crash) kills nothing. stop() closes terminals, the server, watchers and the database only.
  */
+import { dirname } from "node:path";
 import { agentSignalsFromHook } from "./agents";
 import { systemClock } from "./clock";
 import { type Config, type EnvSource, ensureToken, type LoadConfigOptions, loadConfig } from "./config";
@@ -23,7 +24,7 @@ import { InMemoryEventBus } from "./events";
 import { createWorktreeManager } from "./git";
 import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
-import { ensureLaunchSettings, ensureMcpConfig } from "./install";
+import { defaultHookBins, ensureLaunchSettings, ensureMcpConfig } from "./install";
 import type { Clock, RecoveryReport } from "./interfaces";
 import { LANE_ID_RE, LaneTracker } from "./lanes";
 import { auditPath, createFileAuditLog, createPermissionBroker, type DaemonPermissionBroker } from "./permissions";
@@ -38,8 +39,9 @@ import { PaneMonitor } from "./threads/monitor";
 import { ensureTerminalFiles, type TerminalPaths } from "./threads/terminal";
 import { createTmuxServer } from "./tmux";
 import { createTranscripts, type Transcripts } from "./transcripts";
+import { DAEMON_BUILD, DAEMON_CAPABILITIES, DAEMON_VERSION } from "./version";
 
-export const DAEMON_VERSION = "0.0.0";
+export { DAEMON_BUILD, DAEMON_VERSION } from "./version";
 
 export interface DaemonOptions {
   env?: EnvSource;
@@ -117,7 +119,11 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     });
 
     // What every launched claude gets (D27, D33, hooks for managed threads). Written once per start.
-    const settingsPath = opts.launchHooks === false ? undefined : ensureLaunchSettings(config.home);
+    // Hook scripts on disk: packages/hooks/bin from source; the binary's embedded copies in $CCX_HOME/hooks.
+    const settingsPath =
+      opts.launchHooks === false
+        ? undefined
+        : ensureLaunchSettings(config.home, { binDir: dirname(defaultHookBins(config.home).hookBin) });
     let mcpConfig: string | undefined;
     if (opts.mcp !== false) {
       try {
@@ -293,6 +299,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       ...(env.CCX_TAILSCALE !== "off" ? { peerCheck: (ip: string) => whois.check(ip) } : {}),
       clock,
       version: DAEMON_VERSION,
+      build: DAEMON_BUILD,
+      capabilities: [...DAEMON_CAPABILITIES],
       log,
     });
     url = `http://${LOOPBACK_V4}:${server.port}`;

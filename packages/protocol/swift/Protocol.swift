@@ -1220,23 +1220,41 @@ public struct OkResponse: Codable {
     }
 }
 
-/// GET /v1/health
+/// GET /v1/health (served before recovery finishes, so it is also the liveness probe). The
+/// macOS app compares `version`/`build` with its bundled daemon and runs `ccx setup` to
+/// upgrade a stale one.
 // MARK: - HealthResponse
 public struct HealthResponse: Codable {
+    /// Build id of the binary (`git describe` stamped by scripts/build-daemon-binary.sh; `dev`
+    /// when run from source).
+    public let build: String?
+    /// Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
+    /// `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`.
+    public let capabilities: [String]?
+    /// Absolute path of the running daemon executable (the self-contained binary, or bun when
+    /// run from source).
+    public let executable: String?
     public let ok: Bool
     public let pid: Int
     /// Unix epoch milliseconds.
     public let startedAt: Int
+    /// Daemon version (apps/daemon/package.json).
     public let version: String
 
     public enum CodingKeys: String, CodingKey {
+        case build = "build"
+        case capabilities = "capabilities"
+        case executable = "executable"
         case ok = "ok"
         case pid = "pid"
         case startedAt = "startedAt"
         case version = "version"
     }
 
-    public init(ok: Bool, pid: Int, startedAt: Int, version: String) {
+    public init(build: String?, capabilities: [String]?, executable: String?, ok: Bool, pid: Int, startedAt: Int, version: String) {
+        self.build = build
+        self.capabilities = capabilities
+        self.executable = executable
         self.ok = ok
         self.pid = pid
         self.startedAt = startedAt

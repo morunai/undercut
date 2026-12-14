@@ -71,7 +71,7 @@ export interface HttpDeps {
    */
   ready?: () => boolean;
   clock?: Clock;
-  health: { version: string; startedAt: number };
+  health: { version: string; startedAt: number; build?: string; capabilities?: string[] };
   maxBodyBytes?: number;
   /**
    * C15 (remote listener only): Tailscale whois login check of the peer address, before authentication.
@@ -175,6 +175,9 @@ export function createFetchHandler(deps: HttpDeps) {
         version: deps.health.version,
         pid: process.pid,
         startedAt: deps.health.startedAt,
+        executable: process.execPath,
+        ...(deps.health.build ? { build: deps.health.build } : {}),
+        ...(deps.health.capabilities ? { capabilities: deps.health.capabilities } : {}),
       };
       return json(res);
     })
