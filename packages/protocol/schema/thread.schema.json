@@ -98,6 +98,18 @@
       "type": "integer",
       "description": "Exit status of the claude process (tmux `pane-died` / `#{pane_dead_status}`) while status is `exited` (ADR 0001 D28)."
     },
+    "lastExit": {
+      "$ref": "#/$defs/LastExit",
+      "description": "What ended last in this thread's terminal, and how: the tab's `shell` (the pane died) or `claude` (the session ended; the shell of a terminal tab stays). Cleared when that thing starts again. Absent: nothing ended since it last started."
+    },
+    "resumable": {
+      "type": "boolean",
+      "description": "There is a conversation with messages to continue (the active session's transcript exists): offer \"Resume conversation\". false: nothing to resume (no session yet, or claude quit or failed before the first message): offer \"Retry Claude\" / \"Restart shell\" instead. Always set by current daemons."
+    },
+    "canFork": {
+      "type": "boolean",
+      "description": "Forking is possible: the thread has a conversation with messages. Hide or disable Fork otherwise (POST …/fork answers 409 with a sentence to show)."
+    },
     "permissionMode": {
       "type": "string",
       "description": "Claude Code permission mode last reported by a hook (`permission_mode`, e.g. `default`, `auto`, `acceptEdits`, `plan`). Shown only; ccx never forces a mode (Q9)."
@@ -280,6 +292,31 @@
         "sessionId": {
           "type": "string",
           "description": "The session this process writes (OpenElsewhere.processes always carries it). Required in a TakeoverRequest: take over refuses a confirmation without it (400), and answers 409 when a confirmed process now writes another session."
+        }
+      }
+    },
+    "LastExit": {
+      "title": "LastExit",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["what", "at"],
+      "properties": {
+        "what": {
+          "type": "string",
+          "enum": ["shell", "claude"],
+          "description": "`claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a terminal tab's shell ended (Ctrl-D, `exit`): \"Restart shell\", not \"Claude exited\"."
+        },
+        "code": {
+          "type": "integer",
+          "description": "Exit status when known (the pane's process); claude inside a shell reports none."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Claude Code's SessionEnd reason when given (`exit`, `logout`, `prompt_input_exit`, …)."
+        },
+        "at": {
+          "type": "integer",
+          "description": "Unix epoch ms."
         }
       }
     }

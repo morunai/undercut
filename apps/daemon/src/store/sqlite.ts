@@ -109,6 +109,7 @@ const THREAD_PATCH_COLUMNS = {
   userDetached: "user_detached",
   ownsWorktree: "owns_worktree",
   ownsBranch: "owns_branch",
+  lastExit: "last_exit",
 } as const satisfies Record<keyof ThreadPatch, string>;
 
 const SESSION_PATCH_COLUMNS = {
@@ -355,11 +356,32 @@ class SqliteStoreImpl implements SqliteStore {
   getThread(id: string): Thread | undefined {
     const row = this.db.query<ThreadRow, [string]>("SELECT * FROM threads WHERE id = ?").get(id);
     if (!row) return undefined;
-    const ids = this.db
-      .query<{ id: string }, [string]>("SELECT id FROM sessions WHERE thread_id = ? ORDER BY started_at, id")
-      .all(id)
-      .map((r) => r.id);
-    return toThread(row, ids);
+    const sessions = this.db
+      .query<{ id: string; has_messages: number }, [string]>(
+        "SELECT id, has_messages FROM sessions WHERE thread_id = ? ORDER BY started_at, id",
+      )
+      .all(id);
+    return toThread(
+      row,
+      sessions.map((r) => r.id),
+      this.activeHasMessages(row, sessions),
+    );
+  }
+
+  /** The thread's active session has messages (its row may belong to this thread, or not exist yet). */
+  private activeHasMessages(row: ThreadRow, own: readonly { id: string; has_messages: number }[]): boolean {
+    const active = row.active_session_id;
+    if (!active) return false;
+    const mine = own.find((s) => s.id === active);
+    if (mine) return mine.has_messages !== 0;
+    const other = this.db
+      .query<{ has_messages: number }, [string]>("SELECT has_messages FROM sessions WHERE id = ?")
+      .get(active);
+    return (other?.has_messages ?? 0) !== 0;
+  }
+
+  markSessionHasMessages(id: string): boolean {
+    return this.db.query("UPDATE sessions SET has_messages = 1 WHERE id = ? AND has_messages = 0").run(id).changes > 0;
   }
 
   listThreads(filter: ThreadFilter = {}): Thread[] {
@@ -422,20 +444,27 @@ class SqliteStoreImpl implements SqliteStore {
   /** One extra query for all sessions of `rows`, grouped in JS (avoids N+1). */
   private attachSessions(rows: ThreadRow[]): Thread[] {
     if (rows.length === 0) return [];
-    const byThread = new Map<string, string[]>(rows.map((r) => [r.id, []]));
+    const byThread = new Map<string, { id: string; has_messages: number }[]>(rows.map((r) => [r.id, []]));
     const ids = [...byThread.keys()];
     // Chunk to stay far below SQLITE_MAX_VARIABLE_NUMBER.
     for (let i = 0; i < ids.length; i += 500) {
       const chunk = ids.slice(i, i + 500);
       const sessions = this.db
-        .query<{ id: string; thread_id: string }, string[]>(
-          `SELECT id, thread_id FROM sessions WHERE thread_id IN (${placeholders(chunk.length)})
+        .query<{ id: string; thread_id: string; has_messages: number }, string[]>(
+          `SELECT id, thread_id, has_messages FROM sessions WHERE thread_id IN (${placeholders(chunk.length)})
            ORDER BY started_at, id`,
         )
         .all(...chunk);
-      for (const s of sessions) byThread.get(s.thread_id)?.push(s.id);
+      for (const s of sessions) byThread.get(s.thread_id)?.push(s);
     }
-    return rows.map((r) => toThread(r, byThread.get(r.id) ?? []));
+    return rows.map((r) => {
+      const own = byThread.get(r.id) ?? [];
+      return toThread(
+        r,
+        own.map((s) => s.id),
+        this.activeHasMessages(r, own),
+      );
+    });
   }
 
   updateThread(id: string, patch: ThreadPatch): Thread {

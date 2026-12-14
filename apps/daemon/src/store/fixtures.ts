@@ -25,6 +25,9 @@ export function makeThread(over: Partial<Thread> = {}): Thread {
     pinned: false,
     createdAt: T0,
     updatedAt: T0,
+    // Derived by the store from the active session (Thread.resumable / canFork).
+    resumable: false,
+    canFork: false,
     ...over,
   };
 }

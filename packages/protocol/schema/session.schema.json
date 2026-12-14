@@ -52,6 +52,10 @@
     "endReason": {
       "type": "string",
       "description": "SessionEnd `reason` as reported (`prompt_input_exit`, `resume` (TUI /branch), `clear`, `other`, ...)."
+    },
+    "hasMessages": {
+      "type": "boolean",
+      "description": "Its transcript has at least one user or assistant message (it can be resumed or forked)."
     }
   },
   "$defs": {

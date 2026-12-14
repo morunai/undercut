@@ -431,8 +431,20 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   ): Promise<ForkThreadResponse> {
     const parent = this.requireThread(threadId);
     const project = this.requireProject(parent.projectId);
+    // Said for people (the app shows it as is): what to do, no ids.
     if (!parent.activeSessionId) {
-      throw new CcxError("conflict", `thread ${threadId} has no claude session yet; nothing to fork`);
+      throw new CcxError(
+        "conflict",
+        parent.kind === "terminal"
+          ? "Nothing to fork yet: start Claude in this terminal (type `claude`) and send a first message."
+          : "Nothing to fork yet: Claude has not started a conversation in this thread.",
+      );
+    }
+    if (!parent.canFork && !(await this.sessionHasTranscript(parent.activeSessionId))) {
+      throw new CcxError(
+        "conflict",
+        "Nothing to fork yet: this conversation has no messages. Send Claude a message first.",
+      );
     }
     const id = this.deps.ids.newId("thread");
     const title = label(req.title) || `${parent.title} (fork)`;
@@ -481,6 +493,12 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       if (ownWorktree && worktreePath && branch) await this.discardWorktree(project.repoPath, worktreePath, branch);
     });
     return { thread: created };
+  }
+
+  /** The session's transcript exists (it has messages); unknown → assume it does (never block on a failed lookup). */
+  private async sessionHasTranscript(sessionId: string): Promise<boolean> {
+    if (!this.deps.sessionExists) return true;
+    return this.deps.sessionExists(sessionId).catch(() => true);
   }
 
   /** Insert the row, open the window, store its ids, publish; on a launch failure undo the row and call `undo`. */
@@ -885,8 +903,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       .finally(() => this.probeTrust(threadId));
     const current = this.deps.store.getThread(threadId);
     if (!current) return;
-    if (current.exitCode !== undefined) {
-      const updated = this.deps.store.updateThread(threadId, { exitCode: null });
+    if (current.exitCode !== undefined || current.lastExit) {
+      const updated = this.deps.store.updateThread(threadId, { exitCode: null, lastExit: null });
       this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
     }
     if (current.status === "dormant" || current.status === "exited" || current.status === "failed") {

@@ -525,6 +525,11 @@ export type Thread = {
      */
     branch?: string;
     /**
+     * Forking is possible: the thread has a conversation with messages. Hide or disable Fork
+     * otherwise (POST …/fork answers 409 with a sentence to show).
+     */
+    canFork?: boolean;
+    /**
      * `terminal` threads only: a claude started in this terminal is running (SessionStart seen,
      * no SessionEnd yet). Prompts are accepted only while true. Absent = false.
      */
@@ -569,6 +574,12 @@ export type Thread = {
     id:   string;
     kind: ThreadKind;
     /**
+     * What ended last in this thread's terminal, and how: the tab's `shell` (the pane died) or
+     * `claude` (the session ended; the shell of a terminal tab stays). Cleared when that thing
+     * starts again. Absent: nothing ended since it last started.
+     */
+    lastExit?: LastExit;
+    /**
      * The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
      * every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
      * /v1/threads/:id/takeover). Absent = not open elsewhere.
@@ -607,6 +618,13 @@ export type Thread = {
      */
     pinned:    boolean;
     projectId: string;
+    /**
+     * There is a conversation with messages to continue (the active session's transcript
+     * exists): offer "Resume conversation". false: nothing to resume (no session yet, or claude
+     * quit or failed before the first message): offer "Retry Claude" / "Restart shell" instead.
+     * Always set by current daemons.
+     */
+    resumable?: boolean;
     /**
      * Claude session ids in start order. Derived by the store from Session rows.
      */
@@ -663,6 +681,37 @@ export type Thread = {
  * (see `claudeRunning`); the shell stays when claude exits.
  */
 export type ThreadKind = "issue" | "fork" | "task" | "terminal";
+
+/**
+ * What ended last in this thread's terminal, and how: the tab's `shell` (the pane died) or
+ * `claude` (the session ended; the shell of a terminal tab stays). Cleared when that thing
+ * starts again. Absent: nothing ended since it last started.
+ */
+export type LastExit = {
+    /**
+     * Unix epoch ms.
+     */
+    at: number;
+    /**
+     * Exit status when known (the pane's process); claude inside a shell reports none.
+     */
+    code?: number;
+    /**
+     * Claude Code's SessionEnd reason when given (`exit`, `logout`, `prompt_input_exit`, …).
+     */
+    reason?: string;
+    /**
+     * `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
+     * terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
+     */
+    what: LastExitWhat;
+}
+
+/**
+ * `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
+ * terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
+ */
+export type LastExitWhat = "shell" | "claude";
 
 /**
  * The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
@@ -942,6 +991,10 @@ export type Session = {
      * Last message uuid shared with parentSessionId (ADR 0001 D6).
      */
     forkPointMessageUuid?: string;
+    /**
+     * Its transcript has at least one user or assistant message (it can be resumed or forked).
+     */
+    hasMessages?: boolean;
     /**
      * Claude session_id.
      */
@@ -2143,14 +2196,14 @@ export type DeleteProcess = {
      * `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
      * `program` running in it.
      */
-    what: What;
+    what: DeleteProcessWhat;
 }
 
 /**
  * `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
  * `program` running in it.
  */
-export type What = "claude" | "shell" | "program";
+export type DeleteProcessWhat = "claude" | "shell" | "program";
 
 /**
  * What happened to the thread's folder (`action: remove` = removed). Absent when it has

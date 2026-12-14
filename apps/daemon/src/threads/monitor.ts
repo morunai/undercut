@@ -14,7 +14,7 @@
  * (0002 D9). One `list-windows` every 2 s is cheap and also catches windows killed by hand. SessionEnd
  * (hooks) still marks `exited` at once when claude exits cleanly.
  */
-import type { Thread, ThreadStatus } from "@ccx/protocol";
+import type { LastExit, Thread, ThreadStatus } from "@ccx/protocol";
 import type { EventBus, Store, ThreadService, TmuxAdapter, TmuxWindowInfo } from "../interfaces";
 import { isThreadWindow } from "../tmux/adapter";
 
@@ -23,6 +23,7 @@ export interface PaneMonitorDeps {
   tmux: Pick<TmuxAdapter, "listWindows" | "serverRunning">;
   threads: Pick<ThreadService, "setStatus">;
   bus: Pick<EventBus, "publish">;
+  clock?: { now(): number };
   /** Default 2000 ms; 0 disables the timer (call check() yourself). */
   intervalMs?: number;
   log?: (message: string, err?: unknown) => void;
@@ -101,6 +102,12 @@ export class PaneMonitor {
       const updated = this.deps.store.updateThread(thread.id, { exitCode: win.paneDeadStatus });
       this.deps.bus.publish("thread.updated", { thread: updated }, thread.id);
     }
+    // The pane died: a terminal tab's shell, or a claude tab's claude. Recorded once per death.
+    if (now === "dead" && before !== "dead") {
+      const lastExit = paneExit(thread, win?.paneDeadStatus, this.deps.clock?.now() ?? Date.now());
+      const updated = this.deps.store.updateThread(thread.id, { lastExit });
+      this.deps.bus.publish("thread.updated", { thread: updated }, thread.id);
+    }
     if (next && next !== thread.status) this.deps.threads.setStatus(thread.id, next);
     // A terminal whose shell died took its claude with it.
     if (thread.kind === "terminal" && thread.claudeRunning && (now === "dead" || next === "exited")) {
@@ -117,4 +124,15 @@ export class PaneMonitor {
     const updated = this.deps.store.updateThread(thread.id, patch);
     this.deps.bus.publish("thread.updated", { thread: updated }, thread.id);
   }
+}
+
+/**
+ * What a dead pane means: a terminal tab's shell ended, or a claude tab's claude did. A claude tab's SessionEnd
+ * reason (set a moment earlier by the hook) is kept.
+ */
+export function paneExit(thread: Thread, code: number | undefined, at: number): LastExit {
+  const what = thread.kind === "terminal" ? "shell" : "claude";
+  const reason =
+    thread.lastExit?.what === what && at - thread.lastExit.at < 10_000 ? thread.lastExit.reason : undefined;
+  return { what, at, ...(code !== undefined ? { code } : {}), ...(reason ? { reason } : {}) };
 }

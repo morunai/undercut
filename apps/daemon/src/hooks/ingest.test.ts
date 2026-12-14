@@ -347,6 +347,18 @@ describe("status (ADR 0001 §3.4, Q4, Q8)", () => {
     expect(store.getSession("s1")).toMatchObject({ endReason: "prompt_input_exit", endedAt: T0 });
   });
 
+  test("what ended: SessionEnd records claude (with its reason); the next SessionStart clears it", async () => {
+    await hook("SessionStart", { source: "startup" });
+    expect(thread()).toMatchObject({ resumable: false, canFork: false });
+    expect(thread().lastExit).toBeUndefined();
+    await hook("SessionEnd", { reason: "prompt_input_exit" });
+    expect(thread().lastExit).toEqual({ what: "claude", at: T0, reason: "prompt_input_exit" });
+    // A resumed conversation has a transcript, so it has messages.
+    await hook("SessionStart", { source: "resume" });
+    expect(thread().lastExit).toBeUndefined();
+    expect(thread()).toMatchObject({ resumable: true, canFork: true });
+  });
+
   test("synthetic prompts (task-notification) only start a turn from idle", async () => {
     await hook("SessionStart", { source: "startup" });
     await hook("UserPromptSubmit", {

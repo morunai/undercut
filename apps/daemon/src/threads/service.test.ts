@@ -178,6 +178,25 @@ describe("createThread", () => {
 });
 
 describe("fork, prompt, status, updates", () => {
+  test("fork without a conversation: 409 with a sentence for people (no ids); canFork says so up front", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo });
+    expect(thread.canFork).toBe(false);
+    const err = await svc.forkThread(thread.id, {}).catch((e: unknown) => e as CcxError);
+    expect(err).toBeInstanceOf(CcxError);
+    expect((err as CcxError).code).toBe("conflict");
+    expect((err as CcxError).message).toStartWith("Nothing to fork yet");
+    expect((err as CcxError).message).not.toContain("thr_");
+    store.insertThread({ ...thread, id: "thr_term1", tmuxWindow: "thr_term1", kind: "terminal" });
+    const termErr = (await svc.forkThread("thr_term1", {}).catch((e: unknown) => e)) as CcxError;
+    expect(termErr.message).toContain("type `claude`");
+    // A session that never got a first message (no transcript) cannot be forked either.
+    const noFile = makeService({ sessionExists: async () => false });
+    svc.sessionStarted({ id: "s0", threadId: thread.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
+    const empty = (await noFile.forkThread(thread.id, {}).catch((e: unknown) => e)) as CcxError;
+    expect(empty.message).toContain("no messages");
+    expect(store.listThreads({ parentThreadId: thread.id })).toEqual([]);
+  });
+
   test("D4 fork: preassigned --session-id, pending until SessionStart(fork) confirms it", async () => {
     const { thread: parent } = await svc.createThread({ worktree: true, repoPath: repo, title: "parent" });
     await expectCode(svc.forkThread(parent.id, {}), "conflict");
@@ -240,6 +259,7 @@ describe("fork, prompt, status, updates", () => {
       startedAt: 2,
       source: "startup",
     });
+    store.markSessionHasMessages("sess-a"); // the source conversation has messages (its transcript was read)
     const { thread: c } = await service.forkThread(a.id, {});
     expect(c.forkedFromSessionId).toBe("sess-a");
     const pending = c.pendingSessionId as string;

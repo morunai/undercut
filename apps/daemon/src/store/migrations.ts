@@ -267,6 +267,15 @@ CREATE TABLE devices (
 ) STRICT;
 `,
   },
+  {
+    version: 11,
+    name: "exit-and-resumable",
+    // Thread.lastExit (JSON: what ended, shell or claude) and Session.hasMessages (Thread.resumable / canFork).
+    sql: `
+ALTER TABLE threads ADD COLUMN last_exit TEXT;
+ALTER TABLE sessions ADD COLUMN has_messages INTEGER NOT NULL DEFAULT 0;
+`,
+  },
 ];
 
 const BOOKKEEPING = `

@@ -412,6 +412,13 @@ export class DaemonHookIngest implements HookIngest {
     if (updated.awaitingTrust) patch.awaitingTrust = false; // D30: nothing runs before trust
     if (updated.exitCode !== undefined) patch.exitCode = null;
     if (updated.kind === "terminal" && !updated.claudeRunning) patch.claudeRunning = true;
+    // claude runs again: what ended before is history (a terminal's shell exit cannot be: the shell runs it).
+    if (updated.lastExit) patch.lastExit = null;
+    // Resumable: a resumed session has a transcript by definition (claude resumes nothing else); otherwise the file
+    // Claude Code reports exists only once the conversation has a message (D2). Later ones: transcripts/pipeline.ts.
+    if (source === "resume" || (session.transcriptPath && this.exists(session.transcriptPath))) {
+      store.markSessionHasMessages(sid);
+    }
     if (Object.keys(patch).length > 0) {
       updated = store.updateThread(thread.id, patch);
       bus.publish("thread.updated", { thread: updated }, thread.id);
@@ -516,6 +523,11 @@ export class DaemonHookIngest implements HookIngest {
     if (reason === "clear" || reason === "resume") return;
     const current = store.getThread(thread.id);
     if (current && (!current.activeSessionId || current.activeSessionId === sid)) {
+      // What ended: claude (a terminal tab's shell stays). The pane monitor adds the exit code if the pane dies.
+      const ended = store.updateThread(thread.id, {
+        lastExit: { what: "claude", at: now, ...(reason ? { reason } : {}) },
+      });
+      bus.publish("thread.updated", { thread: ended }, thread.id);
       if (current.kind === "terminal") {
         // A terminal tab: claude ended but the shell is still there.
         if (current.claudeRunning) {

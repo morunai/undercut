@@ -4,6 +4,7 @@ import type {
   AgentKind,
   AgentStatus,
   Device,
+  LastExit,
   OpenElsewhere,
   PermissionDecidedBy,
   PermissionRequest,
@@ -62,6 +63,7 @@ export interface ThreadRow {
   user_detached: number;
   owns_worktree: number;
   owns_branch: number;
+  last_exit: string | null;
 }
 
 export interface SessionRow {
@@ -77,6 +79,7 @@ export interface SessionRow {
   fork_point_message_uuid: string | null;
   ended_at: number | null;
   end_reason: string | null;
+  has_messages: number;
 }
 
 export interface AgentRow {
@@ -165,7 +168,8 @@ export function toProject(r: ProjectRow): Project {
   };
 }
 
-export function toThread(r: ThreadRow, sessionIds: string[]): Thread {
+/** `activeHasMessages`: the active session's transcript has messages (Thread.resumable / canFork). */
+export function toThread(r: ThreadRow, sessionIds: string[], activeHasMessages = false): Thread {
   const t: Thread = {
     id: r.id,
     projectId: r.project_id,
@@ -208,6 +212,16 @@ export function toThread(r: ThreadRow, sessionIds: string[]): Thread {
     }
   }
   opt(t, "spawnedBy", r.spawned_by);
+  if (r.last_exit) {
+    try {
+      t.lastExit = JSON.parse(r.last_exit) as LastExit;
+    } catch {
+      // A corrupt value is dropped.
+    }
+  }
+  const resumable = r.active_session_id !== null && activeHasMessages;
+  t.resumable = resumable;
+  t.canFork = resumable;
   return t;
 }
 
@@ -226,6 +240,7 @@ export function toSession(r: SessionRow): Session {
   opt(s, "forkPointMessageUuid", r.fork_point_message_uuid);
   opt(s, "endedAt", r.ended_at);
   opt(s, "endReason", r.end_reason);
+  if (r.has_messages) s.hasMessages = true;
   return s;
 }
 

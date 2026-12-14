@@ -1,4 +1,4 @@
-import type { Thread, ThreadStatus } from "@ccx/protocol";
+import type { LastExit, Thread, ThreadStatus } from "@ccx/protocol";
 import { folderGate } from "../access";
 import { CcxError } from "../errors";
 import type {
@@ -15,6 +15,7 @@ import type {
 } from "../interfaces";
 import { type PaneInspector, systemPaneInspector, terminalClaudes } from "../threads/foreground";
 import { forkSourceSession, type LaunchContext, threadCwd } from "../threads/launch";
+import { paneExit } from "../threads/monitor";
 import { buildThreadLaunch } from "../threads/terminal";
 import { isThreadWindow } from "../tmux/adapter";
 import { type Releasable, StaggeredReleaser } from "../tmux/release";
@@ -141,6 +142,9 @@ async function reconcileLazy(
           if (thread.status !== "done") {
             setStatus(deps, thread, "exited", win.paneDeadStatus);
           }
+          if (!thread.lastExit) {
+            updateThread(deps, thread.id, { lastExit: paneExit(thread, win.paneDeadStatus, deps.clock.now()) });
+          }
         } else if (thread.kind === "terminal" && thread.claudeRunning && win.panePid !== undefined) {
           // A terminal's claude that died with the old daemon (or crashed: no SessionEnd) leaves the flag set; the
           // shell prompt must not be mistaken for claude's. Cleared only when no claude is on the pane's terminal at
@@ -260,7 +264,13 @@ function refreshIds(deps: RecoveryDeps, thread: Thread, win: TmuxWindowInfo): vo
 function updateThread(
   deps: RecoveryDeps,
   threadId: string,
-  patch: { tmuxWindowId?: string; tmuxPaneId?: string; exitCode?: number | null; claudeRunning?: boolean },
+  patch: {
+    tmuxWindowId?: string;
+    tmuxPaneId?: string;
+    exitCode?: number | null;
+    claudeRunning?: boolean;
+    lastExit?: LastExit | null;
+  },
 ): void {
   const thread = deps.store.updateThread(threadId, patch);
   deps.bus.publish("thread.updated", { thread }, thread.id);

@@ -29,6 +29,7 @@ import type {
   ForkThreadResponse,
   HookIngestRequest,
   HookIngestResponse,
+  LastExit,
   OpenElsewhere,
   PermissionDecidedBy,
   PermissionDecisionRequest,
@@ -130,6 +131,8 @@ export interface ThreadPatch {
   /** ccx created the thread's worktree / branch (deletion may remove only those); handed over on delete. */
   ownsWorktree?: boolean;
   ownsBranch?: boolean;
+  /** What ended last (shell or claude); null clears it (it started again). */
+  lastExit?: LastExit | null;
 }
 
 export interface ThreadFilter {
@@ -268,6 +271,8 @@ export interface Store {
   getSession(id: string): Session | undefined;
   listSessions(filter?: SessionFilter): Session[];
   updateSession(id: string, patch: SessionPatch): Session;
+  /** The session's transcript has a user/assistant message (Thread.resumable); true when this call set it. */
+  markSessionHasMessages(id: string): boolean;
 
   upsertAgent(agent: Agent): Agent;
   getAgent(id: string): Agent | undefined;

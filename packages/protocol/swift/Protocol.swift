@@ -939,6 +939,8 @@ public struct Session: Codable {
     public let endReason: String?
     /// Last message uuid shared with parentSessionId (ADR 0001 D6).
     public let forkPointMessageUUID: String?
+    /// Its transcript has at least one user or assistant message (it can be resumed or forked).
+    public let hasMessages: Bool?
     /// Claude session_id.
     public let id: String
     /// Set instead of parentSessionId when the D5.2 fallback stays tied (no usable birth time):
@@ -962,6 +964,7 @@ public struct Session: Codable {
         case endedAt = "endedAt"
         case endReason = "endReason"
         case forkPointMessageUUID = "forkPointMessageUuid"
+        case hasMessages = "hasMessages"
         case id = "id"
         case parentCandidates = "parentCandidates"
         case parentSessionID = "parentSessionId"
@@ -972,11 +975,12 @@ public struct Session: Codable {
         case transcriptPath = "transcriptPath"
     }
 
-    public init(cwd: String, endedAt: Int?, endReason: String?, forkPointMessageUUID: String?, id: String, parentCandidates: [String]?, parentSessionID: String?, parentVia: SessionLineageVia?, source: SessionSource, startedAt: Int, threadID: String, transcriptPath: String) {
+    public init(cwd: String, endedAt: Int?, endReason: String?, forkPointMessageUUID: String?, hasMessages: Bool?, id: String, parentCandidates: [String]?, parentSessionID: String?, parentVia: SessionLineageVia?, source: SessionSource, startedAt: Int, threadID: String, transcriptPath: String) {
         self.cwd = cwd
         self.endedAt = endedAt
         self.endReason = endReason
         self.forkPointMessageUUID = forkPointMessageUUID
+        self.hasMessages = hasMessages
         self.id = id
         self.parentCandidates = parentCandidates
         self.parentSessionID = parentSessionID
@@ -1110,6 +1114,9 @@ public struct Thread: Codable {
     public let awaitingTrust: Bool?
     /// Branch of worktreePath. Absent for workspace threads (ADR 0003).
     public let branch: String?
+    /// Forking is possible: the thread has a conversation with messages. Hide or disable Fork
+    /// otherwise (POST …/fork answers 409 with a sentence to show).
+    public let canFork: Bool?
     /// `terminal` threads only: a claude started in this terminal is running (SessionStart seen,
     /// no SessionEnd yet). Prompts are accepted only while true. Absent = false.
     public let claudeRunning: Bool?
@@ -1138,6 +1145,10 @@ public struct Thread: Codable {
     /// Daemon-assigned id, e.g. thr_01j...; also the tmux window name.
     public let id: String
     public let kind: ThreadKind
+    /// What ended last in this thread's terminal, and how: the tab's `shell` (the pane died) or
+    /// `claude` (the session ended; the shell of a terminal tab stays). Cleared when that thing
+    /// starts again. Absent: nothing ended since it last started.
+    public let lastExit: LastExit?
     /// The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
     /// every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
     /// /v1/threads/:id/takeover). Absent = not open elsewhere.
@@ -1163,6 +1174,11 @@ public struct Thread: Codable {
     /// Pinned threads are resumed eagerly on recovery (SPEC §4.6).
     public let pinned: Bool
     public let projectID: String
+    /// There is a conversation with messages to continue (the active session's transcript
+    /// exists): offer "Resume conversation". false: nothing to resume (no session yet, or claude
+    /// quit or failed before the first message): offer "Retry Claude" / "Restart shell" instead.
+    /// Always set by current daemons.
+    public let resumable: Bool?
     /// Claude session ids in start order. Derived by the store from Session rows.
     public let sessionIDS: [String]
     /// Thread whose claude created this thread through the ccx MCP server (ADR 0002 D17); absent
@@ -1197,6 +1213,7 @@ public struct Thread: Codable {
         case activeSessionID = "activeSessionId"
         case awaitingTrust = "awaitingTrust"
         case branch = "branch"
+        case canFork = "canFork"
         case claudeRunning = "claudeRunning"
         case createdAt = "createdAt"
         case cwd = "cwd"
@@ -1207,6 +1224,7 @@ public struct Thread: Codable {
         case forkPointMessageUUID = "forkPointMessageUuid"
         case id = "id"
         case kind = "kind"
+        case lastExit = "lastExit"
         case openElsewhere = "openElsewhere"
         case ownsBranch = "ownsBranch"
         case ownsWorktree = "ownsWorktree"
@@ -1215,6 +1233,7 @@ public struct Thread: Codable {
         case permissionMode = "permissionMode"
         case pinned = "pinned"
         case projectID = "projectId"
+        case resumable = "resumable"
         case sessionIDS = "sessionIds"
         case spawnedBy = "spawnedBy"
         case status = "status"
@@ -1229,10 +1248,11 @@ public struct Thread: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
+        self.canFork = canFork
         self.claudeRunning = claudeRunning
         self.createdAt = createdAt
         self.cwd = cwd
@@ -1243,6 +1263,7 @@ public struct Thread: Codable {
         self.forkPointMessageUUID = forkPointMessageUUID
         self.id = id
         self.kind = kind
+        self.lastExit = lastExit
         self.openElsewhere = openElsewhere
         self.ownsBranch = ownsBranch
         self.ownsWorktree = ownsWorktree
@@ -1251,6 +1272,7 @@ public struct Thread: Codable {
         self.permissionMode = permissionMode
         self.pinned = pinned
         self.projectID = projectID
+        self.resumable = resumable
         self.sessionIDS = sessionIDS
         self.spawnedBy = spawnedBy
         self.status = status
@@ -1275,6 +1297,43 @@ public enum ThreadKind: String, Codable {
     case issue = "issue"
     case task = "task"
     case terminal = "terminal"
+}
+
+/// What ended last in this thread's terminal, and how: the tab's `shell` (the pane died) or
+/// `claude` (the session ended; the shell of a terminal tab stays). Cleared when that thing
+/// starts again. Absent: nothing ended since it last started.
+// MARK: - LastExit
+public struct LastExit: Codable {
+    /// Unix epoch ms.
+    public let at: Int
+    /// Exit status when known (the pane's process); claude inside a shell reports none.
+    public let code: Int?
+    /// Claude Code's SessionEnd reason when given (`exit`, `logout`, `prompt_input_exit`, …).
+    public let reason: String?
+    /// `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
+    /// terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
+    public let what: LastExitWhat
+
+    public enum CodingKeys: String, CodingKey {
+        case at = "at"
+        case code = "code"
+        case reason = "reason"
+        case what = "what"
+    }
+
+    public init(at: Int, code: Int?, reason: String?, what: LastExitWhat) {
+        self.at = at
+        self.code = code
+        self.reason = reason
+        self.what = what
+    }
+}
+
+/// `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
+/// terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
+public enum LastExitWhat: String, Codable {
+    case claude = "claude"
+    case shell = "shell"
 }
 
 /// The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
@@ -2075,7 +2134,7 @@ public struct DeleteProcess: Codable {
     public let pid: Int
     /// `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
     /// `program` running in it.
-    public let what: What
+    public let what: DeleteProcessWhat
 
     public enum CodingKeys: String, CodingKey {
         case command = "command"
@@ -2083,7 +2142,7 @@ public struct DeleteProcess: Codable {
         case what = "what"
     }
 
-    public init(command: String, pid: Int, what: What) {
+    public init(command: String, pid: Int, what: DeleteProcessWhat) {
         self.command = command
         self.pid = pid
         self.what = what
@@ -2092,7 +2151,7 @@ public struct DeleteProcess: Codable {
 
 /// `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
 /// `program` running in it.
-public enum What: String, Codable {
+public enum DeleteProcessWhat: String, Codable {
     case claude = "claude"
     case program = "program"
     case shell = "shell"

@@ -125,6 +125,17 @@ describe("batches → events and agents (D24: hooks missed)", () => {
     expect(store.getAgent("toolu_011EdeJ3EVh9KV1xwzFpW2Vt")?.transcriptPath).toEndWith("agent-af89cd99071b6f6ab.jsonl");
   });
 
+  test("the first message makes the thread resumable and forkable (thread.updated)", async () => {
+    await boot([]);
+    claim("thr_a", SUB);
+    expect(store.getThread("thr_a")).toMatchObject({ resumable: false, canFork: false });
+    await arrive([SUBSLUG, `${SUB}.jsonl`]);
+    expect(store.getThread("thr_a")).toMatchObject({ resumable: true, canFork: true });
+    expect(store.getSession(SUB)?.hasMessages).toBe(true);
+    const updated = events.filter((e) => e.type === "thread.updated");
+    expect(updated.at(-1)).toMatchObject({ payload: { thread: { id: "thr_a", resumable: true } } });
+  });
+
   test("history copied into a fork (older than the session start) is not replayed as agent signals", async () => {
     await boot([]);
     claim("thr_a", AGENTS, {}, Date.parse("2027-01-01T00:00:00Z"));

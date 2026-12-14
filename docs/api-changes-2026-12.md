@@ -564,6 +564,7 @@ From the product QA review of Dec 15 (`ccx-QA-2026-12-15/REVIEW.md`). New capabi
 | `settings.outsideSessions` | §Q2b: `GET/PUT /v1/settings/outside-sessions` |
 | `pty.roles` | §Q3: `?role=` on the PTY, `role` frames, `GET/POST /v1/threads/:id/size-control` |
 | `delete.preview` | §Q4: `GET /v1/threads/:id/delete-preview`, `GET /v1/projects/:id/delete-preview`, richer delete responses |
+| `thread.exitState` | §Q6: `Thread.lastExit`, `Thread.resumable`, `Thread.canFork`, `Session.hasMessages` |
 
 ### Q1. Pairing without commands (P0 #1)
 
@@ -808,6 +809,37 @@ close; their worktrees stay), `mainRepoTouched: false`, `requiresForce` (it has 
   set for kept ccx worktrees (dirty / unmerged / changed).
 - `DeleteProjectResponse` gains `repoPath` (never touched) and `keptPaths`: every thread folder still on disk after the
   delete. Show a receipt ("Kept: ~/src/.ccx-worktrees/shop/fix-cart-ab12cd · Reveal in Finder").
+
+### Q6. Shell vs Claude: what ended and what can be recovered (P1 #8)
+
+#### `Thread` (new optional fields, always set by current daemons except `lastExit`)
+
+| Field | Meaning |
+|---|---|
+| `lastExit` (`LastExit`) | `{what: "shell"|"claude", code?, reason?, at}`: what ended last. `shell`: a terminal tab's shell ended (Ctrl-D, `exit`, its pane died). `claude`: claude ended (SessionEnd: `reason` from Claude Code, e.g. `prompt_input_exit`; or a claude tab's pane died: `code`). Cleared when it starts again (a claude starting in a terminal tab clears a `claude` exit; reopening a tab clears both). Absent: nothing ended since it last started |
+| `resumable` | there is a conversation **with messages** to continue (the active session's transcript exists). `false`: no session yet, or claude quit / failed before the first message |
+| `canFork` | forking is possible (same evidence: a conversation with messages) |
+
+`Session.hasMessages` (new): its transcript has a user or assistant message. Set from the transcript tailer (first
+message), at SessionStart for a resumed session or one whose transcript file already exists, and on daemon start for
+existing rows (store migration v11 adds `threads.last_exit`, `sessions.has_messages`).
+
+Suggested banner logic for an ended tab:
+
+| State | Action |
+|---|---|
+| `lastExit.what == "shell"` | "Shell exited (code 0)" · **Restart Shell** (`POST …/open`) |
+| `lastExit.what == "claude"` and `resumable` | "Claude ended" · **Resume Conversation** (`POST …/open`, or `claude --resume` in a terminal tab) |
+| `lastExit.what == "claude"` and not `resumable` | "Claude stopped before the conversation started" · **Retry Claude** |
+
+Hide Fork unless `canFork`.
+
+#### `POST /v1/threads/:id/fork` (changed errors)
+
+Without a conversation the answer is **409** with a sentence to show as is (no ids):
+- no session: "Nothing to fork yet: Claude has not started a conversation in this thread." (terminal tabs: "…start
+  Claude in this terminal (type `claude`) and send a first message.")
+- a session without messages: "Nothing to fork yet: this conversation has no messages. Send Claude a message first."
 
 ---
 

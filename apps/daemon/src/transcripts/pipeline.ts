@@ -49,7 +49,8 @@ export const COPIED_HISTORY_SLACK_MS = 5_000;
 export type PipelineStore = Pick<
   Store,
   "getSession" | "getThread" | "updateSession" | "getAgent" | "listAgents" | "listSessions"
->;
+> &
+  Partial<Pick<Store, "markSessionHasMessages">>;
 
 export interface TranscriptPipelineDeps {
   tailer: DefaultTranscriptTailer;
@@ -137,6 +138,20 @@ export class TranscriptPipeline {
         if (b.agentId) payload.agentId = b.agentId;
         this.d.bus.publish("transcript.appended", payload, thread.id);
       }
+    }
+
+    // The first user/assistant message makes the session resumable and forkable (Thread.resumable / canFork).
+    if (
+      session &&
+      thread &&
+      !b.agentId &&
+      b.messages.some((m) => m.kind === "user" || m.kind === "assistant_text") &&
+      this.d.store.markSessionHasMessages?.(session.id)
+    ) {
+      const updated = this.d.store.getThread(thread.id);
+      if (updated) this.d.bus.publish("thread.updated", { thread: updated }, thread.id);
+      const s = this.d.store.getSession(session.id);
+      if (s) this.d.bus.publish("session.updated", { session: s }, thread.id);
     }
 
     if (session && thread) {

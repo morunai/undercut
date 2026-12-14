@@ -80,6 +80,22 @@ describe("threads", () => {
     expect(bare && "statusNote" in bare).toBe(false);
   });
 
+  test("resumable / canFork follow the active session's messages; lastExit round-trips", () => {
+    store.insertThread(makeThread({ id: "thr_r", activeSessionId: "ses_r" }));
+    expect(store.getThread("thr_r")).toMatchObject({ resumable: false, canFork: false });
+    store.upsertSession(makeSession({ id: "ses_r", threadId: "thr_r" }));
+    expect(store.markSessionHasMessages("ses_r")).toBe(true);
+    expect(store.markSessionHasMessages("ses_r")).toBe(false);
+    expect(store.getThread("thr_r")).toMatchObject({ resumable: true, canFork: true });
+    expect(store.listThreads().find((t) => t.id === "thr_r")).toMatchObject({ resumable: true });
+    // Re-announcing the session (SessionStart resume) keeps it.
+    store.upsertSession(makeSession({ id: "ses_r", threadId: "thr_r", transcriptPath: "/x.jsonl" }));
+    expect(store.getSession("ses_r")?.hasMessages).toBe(true);
+    const exit = { what: "shell" as const, code: 0, at: 5 };
+    expect(store.updateThread("thr_r", { lastExit: exit }).lastExit).toEqual(exit);
+    expect(store.updateThread("thr_r", { lastExit: null }).lastExit).toBeUndefined();
+  });
+
   test("insert validates project, parent and self-parent", () => {
     expectCcx(() => store.insertThread(makeThread({ projectId: "nope" })), "not_found");
     expectCcx(() => store.insertThread(makeThread({ parentThreadId: "nope" })), "not_found");

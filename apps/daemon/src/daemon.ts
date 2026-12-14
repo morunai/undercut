@@ -13,9 +13,11 @@
  * claude processes live in tmux, never as children of the daemon: stopping the daemon (SIGTERM, launchd
  * restart, crash) kills nothing. stop() closes terminals, the server, watchers and the database only.
  */
+
+import { existsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname } from "node:path";
-import { FolderAccess, type FolderProbe, setFolderGate } from "./access";
+import { FolderAccess, type FolderProbe, folderGate, setFolderGate } from "./access";
 import { agentSignalsFromHook } from "./agents";
 import { systemClock } from "./clock";
 import { type Config, type EnvSource, ensureToken, type LoadConfigOptions, loadConfig } from "./config";
@@ -397,6 +399,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     await folderAccess.start(fa.startupWaitMs ?? 2000);
 
     let recovery: RecoveryReport = { windowsRecreated: [], resumed: [], agentsInterrupted: 0, orphanWindows: [] };
+    // Sessions whose transcript exists have messages (Thread.resumable); rows from before store v11 learn it here.
+    backfillHasMessages(store, log);
     // Outside claude processes first: a session resumed in another terminal while the daemon was down is held,
     // never released (pinned) or started a second time by recovery.
     await elsewhere.scan();
@@ -431,6 +435,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       tmux,
       threads,
       bus,
+      clock,
       ...(opts.paneMonitorMs !== undefined ? { intervalMs: opts.paneMonitorMs } : {}),
       log,
     });
@@ -511,6 +516,18 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     await server?.stop();
     store.close();
     throw err;
+  }
+}
+
+/** Mark sessions whose transcript file exists as having messages (Claude Code writes it on the first message). */
+function backfillHasMessages(store: SqliteStore, log: (message: string, err?: unknown) => void): void {
+  try {
+    for (const s of store.listSessions()) {
+      if (s.hasMessages || !s.transcriptPath || !folderGate().mayTouch(s.transcriptPath)) continue;
+      if (existsSync(s.transcriptPath)) store.markSessionHasMessages(s.id);
+    }
+  } catch (err) {
+    log("resumable sessions backfill failed", err);
   }
 }
 

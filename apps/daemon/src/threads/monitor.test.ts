@@ -111,3 +111,23 @@ test("windows ccx did not create (user shells) and lane shells are never taken f
   expect(store.getThread("thr_a")).toMatchObject({ status: "exited", tmuxWindowId: "@1", tmuxPaneId: "%1" });
   expect(store.getThread("thr_a")?.exitCode).toBeUndefined();
 });
+
+test("lastExit: a terminal tab's dead pane is its shell; a claude tab's is claude (keeping the SessionEnd reason)", async () => {
+  store.insertThread(makeThread({ id: "thr_t", kind: "terminal", status: "idle" }));
+  store.insertThread(makeThread({ id: "thr_c", tmuxWindow: "thr_c", status: "idle" }));
+  windows = [win("thr_t"), win("thr_c", { windowId: "@2", paneId: "%2" })];
+  await monitor.check();
+  expect(store.getThread("thr_t")?.lastExit).toBeUndefined();
+  store.updateThread("thr_c", { lastExit: { what: "claude", at: Date.now(), reason: "prompt_input_exit" } });
+  windows = [
+    win("thr_t", { paneDead: true, paneDeadStatus: 0 }),
+    win("thr_c", { windowId: "@2", paneId: "%2", paneDead: true, paneDeadStatus: 1 }),
+  ];
+  await monitor.check();
+  expect(store.getThread("thr_t")?.lastExit).toMatchObject({ what: "shell", code: 0 });
+  expect(store.getThread("thr_c")?.lastExit).toMatchObject({ what: "claude", code: 1, reason: "prompt_input_exit" });
+  // Recorded once per death.
+  const n = events.filter((e) => e.type === "thread.updated").length;
+  await monitor.check();
+  expect(events.filter((e) => e.type === "thread.updated").length).toBe(n);
+});
