@@ -1,0 +1,261 @@
+import SwiftUI
+
+/// Rename / delete / take-over sheets. Destructive ones say exactly what happens and what does not.
+struct SheetHost: View {
+    @Environment(AppModel.self) private var model
+    var request: SheetRequest
+
+    var body: some View {
+        Group {
+            switch request {
+            case .renameThread(let id):
+                RenameSheet(title: "Rename Thread", initial: model.store.thread(id)?.title ?? "") { name in
+                    await model.store.renameThread(id, to: name)
+                }
+            case .renameProject(let id):
+                RenameSheet(title: "Rename Project", initial: model.store.project(id)?.name ?? "") { name in
+                    await model.store.renameProject(id, to: name)
+                }
+            case .deleteThread(let id):
+                DeleteThreadSheet(threadId: id)
+            case .deleteProject(let id):
+                DeleteProjectSheet(projectId: id)
+            case .takeover(let id):
+                TakeoverSheet(threadId: id)
+            }
+        }
+        .frame(width: 420)
+        .preferredColorScheme(.dark)
+    }
+}
+
+private struct SheetFrame<Content: View, Buttons: View>: View {
+    var symbol: String
+    var tint: Color
+    var title: String
+    @ViewBuilder var content: Content
+    @ViewBuilder var buttons: Buttons
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(tint.opacity(0.14)))
+                Text(title).font(.system(size: 15, weight: .semibold))
+            }
+            content
+            HStack(spacing: 8) {
+                Spacer()
+                buttons
+            }
+            .padding(.top, 4)
+        }
+        .padding(20)
+    }
+}
+
+private struct RenameSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var title: String
+    var initial: String
+    var save: (String) async -> Bool
+    @State private var text = ""
+    @State private var busy = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        SheetFrame(symbol: "pencil", tint: .ccxAccentDefault, title: title) {
+            TextField("Name", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 13))
+                .focused($focused)
+                .onSubmit(commit)
+        } buttons: {
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Rename", action: commit)
+                .keyboardShortcut(.defaultAction)
+                .disabled(busy || text.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .onAppear {
+            text = initial
+            focused = true
+        }
+    }
+
+    private func commit() {
+        busy = true
+        Task {
+            if await save(text) { dismiss() }
+            busy = false
+        }
+    }
+}
+
+private struct DeleteThreadSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    var threadId: String
+    @State private var refusal: String?
+    @State private var busy = false
+
+    var body: some View {
+        let t = model.store.thread(threadId)
+        let isTerminal = t.map { model.store.isTerminalThread($0) } ?? false
+        SheetFrame(symbol: "trash", tint: .ccxActionDestructiveText,
+                   title: "Delete \(isTerminal ? "terminal" : "thread") “\(t?.title ?? "")”?") {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(consequences(t), id: \.self) { line in
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Image(systemName: "circle.fill").font(.system(size: 4)).foregroundStyle(Chrome.textTertiary)
+                        Text(line).font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if let refusal {
+                    Text(refusal)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.ccxStatusNeedsInputFg)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.ccxStatusNeedsInputTint))
+                }
+            }
+        } buttons: {
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            if refusal != nil {
+                Button("Delete Anyway", role: .destructive) { delete(force: true) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(busy)
+            } else {
+                Button("Delete", role: .destructive) { delete(force: false) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(busy || t == nil)
+            }
+        }
+    }
+
+    private func consequences(_ t: CcxThread?) -> [String] {
+        guard let t else { return [] }
+        var out: [String] = []
+        if t.isUnmanaged {
+            out.append("Removes it from ccx. The session in your other terminal keeps running.")
+        } else {
+            out.append("Closes its terminal and quits the claude running in it.")
+        }
+        if let wt = t.worktreePath, t.branch != nil, !t.isUnmanaged {
+            out.append("Removes the worktree \(Format.shortPath(wt)). The branch is kept unless it is merged.")
+        } else {
+            out.append("Files in the project folder are not touched.")
+        }
+        if t.activeSessionID != nil {
+            out.append("The conversation stays on disk: `claude --resume` can still open it.")
+        }
+        return out
+    }
+
+    private func delete(force: Bool) {
+        busy = true
+        Task {
+            if let message = await model.store.deleteThread(threadId, force: force) {
+                refusal = message
+            } else {
+                model.close(.thread(threadId))
+                dismiss()
+            }
+            busy = false
+        }
+    }
+}
+
+private struct DeleteProjectSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    var projectId: String
+    @State private var refusal: String?
+    @State private var busy = false
+
+    var body: some View {
+        let p = model.store.project(projectId)
+        let threads = model.store.state.threads(inProject: projectId)
+        SheetFrame(symbol: "folder.badge.minus", tint: .ccxActionDestructiveText,
+                   title: "Remove project “\(p?.name ?? "")”?") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(threads.isEmpty
+                     ? "ccx forgets this project."
+                     : "ccx forgets this project and closes its \(threads.count) thread\(threads.count == 1 ? "" : "s"), quitting the claude sessions running in them.")
+                    .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("The folder \(p.map { Format.shortPath($0.repoPath) } ?? "") and its files are not touched. You can add it again any time.")
+                    .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let refusal {
+                    Text(refusal)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.ccxStatusNeedsInputFg)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.ccxStatusNeedsInputTint))
+                }
+            }
+        } buttons: {
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button(refusal == nil ? "Remove" : "Remove Anyway", role: .destructive) { remove(force: refusal != nil) }
+                .keyboardShortcut(.defaultAction)
+                .disabled(busy || p == nil)
+        }
+    }
+
+    private func remove(force: Bool) {
+        busy = true
+        let threadIds = model.store.state.threads(inProject: projectId).map(\.id)
+        Task {
+            if let message = await model.store.deleteProject(projectId, force: force) {
+                refusal = message
+            } else {
+                for id in threadIds { model.close(.thread(id)) }
+                dismiss()
+            }
+            busy = false
+        }
+    }
+}
+
+private struct TakeoverSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    var threadId: String
+    @State private var busy = false
+
+    var body: some View {
+        let t = model.store.thread(threadId)
+        let elsewhere = model.store.openElsewhere(threadId)
+        SheetFrame(symbol: "exclamationmark.triangle.fill", tint: .ccxStatusNeedsInputDot,
+                   title: "Open “\(t?.title ?? "")” here?") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("This session is open in \(elsewhere?.description ?? "another terminal"). To continue it in ccx, the claude process there will be closed.")
+                    .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Anything it is doing right now stops. The conversation itself is kept and continues here.")
+                    .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } buttons: {
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Close It There and Open Here") {
+                busy = true
+                Task {
+                    if await model.store.takeover(threadId) {
+                        model.open(.thread(threadId))
+                        dismiss()
+                    }
+                    busy = false
+                }
+            }
+            .keyboardShortcut(.defaultAction)
+            .disabled(busy)
+        }
+    }
+}
