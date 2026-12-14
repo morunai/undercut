@@ -71,7 +71,7 @@ import { PromptInjector } from "../tmux/inject";
 import { createScreenInspector } from "../tmux/screen";
 import { createStoreForkSink, type DetectedFork, type ForkThreadSink } from "../transcripts/fork-sink";
 import { ADOPT_QUIET_MS, type ClaudeProcessProbe, systemClaudeProbe, transcriptAgeMs } from "./adopt";
-import { DORMANT_PROCESS, type LaunchContext, threadCwd } from "./launch";
+import { type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
 import { buildThreadLaunch } from "./terminal";
@@ -642,8 +642,9 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     };
     if (win.paneDead) return { kind: "dead", ...base };
     if ((win as TmuxWindowInfo & { lazy?: boolean }).lazy) return { kind: "lazy", ...base };
-    // Windows recreated by the legacy (pre-D29) recovery run an inert `sleep`.
-    if (win.currentCommand === DORMANT_PROCESS) return { kind: "legacy", ...base };
+    // Windows recreated by the legacy (pre-D29) recovery run an inert placeholder, recognised by its positive
+    // marker only: a terminal tab's foreground `sleep 600` is the user's job, never a placeholder.
+    if (win.legacyDormant && thread.kind !== "terminal") return { kind: "legacy", ...base };
     return { kind: "running", ...base };
   }
 

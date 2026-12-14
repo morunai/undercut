@@ -144,7 +144,7 @@ export function dormantCommand(threadId: string): string[] {
   ];
 }
 
-/** pane_current_command of a legacy dormant window (see dormantCommand). */
+/** pane_current_command of a legacy dormant window. Informational only: placeholders are recognised by the `ccx-dormant` marker (TmuxWindowInfo.legacyDormant), never by this name. */
 export const DORMANT_PROCESS = "sleep";
 
 /** Directory a thread's claude runs in: its cwd (ADR 0003), else its worktree (rows from older daemons). */

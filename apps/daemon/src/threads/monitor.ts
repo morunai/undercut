@@ -17,7 +17,6 @@
 import type { Thread, ThreadStatus } from "@ccx/protocol";
 import type { EventBus, Store, ThreadService, TmuxAdapter, TmuxWindowInfo } from "../interfaces";
 import { isThreadWindow } from "../tmux/adapter";
-import { DORMANT_PROCESS } from "./launch";
 
 export interface PaneMonitorDeps {
   store: Pick<Store, "listThreads" | "getThread" | "updateThread">;
@@ -30,7 +29,7 @@ export interface PaneMonitorDeps {
 }
 
 const isLazy = (w: TmuxWindowInfo): boolean =>
-  (w as TmuxWindowInfo & { lazy?: boolean }).lazy === true || w.currentCommand === DORMANT_PROCESS;
+  (w as TmuxWindowInfo & { lazy?: boolean }).lazy === true || w.legacyDormant === true;
 
 type Seen = "missing" | "dead" | "lazy" | "running";
 

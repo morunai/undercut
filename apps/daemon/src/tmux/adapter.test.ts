@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { CcxError } from "../errors";
 import type { TmuxAdapter } from "../interfaces";
 import { fakeClaudeBin, tempDir, testTmuxSocket } from "../testing";
+import { dormantCommand } from "../threads/launch";
 import { createTmux } from "./server";
 
 const socket = `${testTmuxSocket()}-tmux`;
@@ -220,6 +221,24 @@ describe("TmuxAdapter (real tmux, private socket)", () => {
     await expectCcxError(tmux.capture("thr_missing"), "not_found");
     await expectCcxError(tmux.paste("thr_missing", "x"), "not_found");
     await expectCcxError(tmux.sendKeys("thr_missing", ["Enter"]), "not_found");
+  });
+
+  test("a legacy dormant placeholder is recognised by its marker, a plain `sleep` is not", async () => {
+    await tmux.newWindow("thr_dorm", dir, {}, dormantCommand("thr_dorm"));
+    await tmux.newWindow("thr_usersleep", dir, {}, ["sleep", "600"]);
+    const deadline = Date.now() + 5000;
+    let wins = await tmux.listWindows();
+    const asleep = (name: string) => wins.some((w) => w.name === name && w.currentCommand === "sleep");
+    while (!(asleep("thr_dorm") && asleep("thr_usersleep")) && Date.now() < deadline) {
+      await Bun.sleep(25);
+      wins = await tmux.listWindows();
+    }
+    expect(wins.find((w) => w.name === "thr_dorm")?.legacyDormant).toBe(true);
+    const user = wins.find((w) => w.name === "thr_usersleep");
+    expect(user?.currentCommand).toBe("sleep");
+    expect(user?.legacyDormant).toBeUndefined();
+    await tmux.killWindow("thr_dorm");
+    await tmux.killWindow("thr_usersleep");
   });
 
   test("killWindow removes a window and reports absence; the session survives", async () => {

@@ -11,7 +11,7 @@ import type {
   TmuxServer,
   TmuxWindowInfo,
 } from "../interfaces";
-import { DORMANT_PROCESS, type LaunchContext } from "../threads/launch";
+import type { LaunchContext } from "../threads/launch";
 import { buildThreadLaunch } from "../threads/terminal";
 import { isThreadWindow } from "../tmux/adapter";
 import { type Releasable, StaggeredReleaser } from "../tmux/release";
@@ -143,7 +143,7 @@ async function reconcileLazy(
         ) {
           // D11: the pane is alive but claude is not (e.g. a legacy dormant window, or a shell).
           notRunning.push(thread.id);
-          if (win.currentCommand === DORMANT_PROCESS) deps.threads.markDormant?.(thread.id);
+          if (win.legacyDormant) deps.threads.markDormant?.(thread.id);
         }
         continue;
       }
@@ -281,7 +281,7 @@ async function reconcileLegacy(deps: RecoveryDeps): Promise<RecoveryReport> {
   for (const thread of threads) {
     const win = live.get(thread.tmuxWindow);
     if (win) {
-      if (win.currentCommand === DORMANT_PROCESS) deps.threads.markDormant?.(thread.id);
+      if (win.legacyDormant && thread.kind !== "terminal") deps.threads.markDormant?.(thread.id);
       continue;
     }
     if (!deps.threads.recreateDormant) {

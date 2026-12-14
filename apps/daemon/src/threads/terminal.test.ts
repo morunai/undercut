@@ -346,6 +346,24 @@ describe("terminal threads in tmux", () => {
     expect(existsSync(repo)).toBe(true);
   });
 
+  test("reattaching a terminal whose foreground job is `sleep` never restarts the pane", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "sleeper" });
+    type(thread.tmuxWindow, "echo ready-$((40+2))");
+    await until(thread.tmuxWindow, "ready-42");
+    type(thread.tmuxWindow, "sleep 600");
+    const win = async () => (await tmux.listWindows()).find((w) => w.name === thread.tmuxWindow);
+    const deadline = Date.now() + 5000;
+    while ((await win())?.currentCommand !== "sleep" && Date.now() < deadline) await Bun.sleep(25);
+    const before = await win();
+    expect(before?.currentCommand).toBe("sleep");
+    await svc.openThread(thread.id); // what a PTY attach from another device does
+    await Bun.sleep(200);
+    const after = await win();
+    expect(after?.panePid).toBe(before?.panePid);
+    expect(after?.currentCommand).toBe("sleep");
+    await svc.deleteThread(thread.id, { force: false });
+  });
+
   test("production default `claude` (bare name): the shim runs the real claude, not itself", async () => {
     // The real claude is found on the daemon's PATH by name, like CCX_CLAUDE_BIN's default.
     const realDir = join(home, "bare-bin");

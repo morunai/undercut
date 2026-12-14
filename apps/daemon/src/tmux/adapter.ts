@@ -73,6 +73,8 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * session-window-changed and would release a lazy placeholder (D29.5).
  */
 const HOLD_CMD = ["sleep", "2147483647"];
+/** Argument `$0` of threads/launch.ts dormantCommand: what marks a legacy dormant placeholder. */
+export const DORMANT_MARKER = "ccx-dormant";
 /** Window name last: it is the only free-form field (a user may rename a window). */
 const LIST_FORMAT = [
   "#{window_index}",
@@ -84,6 +86,8 @@ const LIST_FORMAT = [
   "#{pane_dead_status}",
   `#{${LAZY_OPTION}}`,
   `#{${KIND_OPTION}}`,
+  // Positive marker of a legacy dormant placeholder (threads/launch.ts dormantCommand): 1 or 0, never free text.
+  `#{m:*${DORMANT_MARKER}*,#{pane_start_command}}`,
   "#{window_name}",
 ].join("\t");
 
@@ -202,7 +206,7 @@ export class CliTmux implements TmuxAdapter {
     const out: CcxTmuxWindowInfo[] = [];
     for (const line of r.stdout.split("\n")) {
       if (!line) continue;
-      const [index, dead, pid, command, windowId, paneId, deadStatus, lazy, kind, ...rest] = line.split("\t");
+      const [index, dead, pid, command, windowId, paneId, deadStatus, lazy, kind, dormant, ...rest] = line.split("\t");
       const name = rest.join("\t");
       if (name === TMUX_PLACEHOLDER_WINDOW) continue;
       const panePid = Number(pid);
@@ -215,6 +219,7 @@ export class CliTmux implements TmuxAdapter {
         index: Number(index),
         paneDead,
         lazy: Boolean(lazy) && !paneDead,
+        ...(dormant === "1" && !paneDead ? { legacyDormant: true } : {}),
         managed: ccxKind !== undefined,
         ...(ccxKind ? { ccxKind } : {}),
         ...(pid && Number.isInteger(panePid) && panePid > 0 ? { panePid } : {}),
