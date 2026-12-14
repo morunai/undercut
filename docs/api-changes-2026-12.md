@@ -563,6 +563,7 @@ From the product QA review of Dec 15 (`ccx-QA-2026-12-15/REVIEW.md`). New capabi
 | `adopt.check` | §Q2: `GET /v1/threads/:id/adopt`, `AdoptRequest.confirm`, single-writer checks |
 | `settings.outsideSessions` | §Q2b: `GET/PUT /v1/settings/outside-sessions` |
 | `pty.roles` | §Q3: `?role=` on the PTY, `role` frames, `GET/POST /v1/threads/:id/size-control` |
+| `delete.preview` | §Q4: `GET /v1/threads/:id/delete-preview`, `GET /v1/projects/:id/delete-preview`, richer delete responses |
 
 ### Q1. Pairing without commands (P0 #1)
 
@@ -761,6 +762,52 @@ Hands size control to that terminal (it must be showing this thread, else 404): 
 primary terminal showing the thread becomes a `viewer` (each changed connection gets a `role` frame), and the window
 takes the new controller's size at once. Take it back the same way from the Mac (its own `clientId` from `ready`).
 Roles belong to the connection: a terminal that switches tabs (`select`) keeps its role.
+
+### Q4. Honest delete previews (P1 #5)
+
+Ask before you delete, and say exactly what will happen. Both previews run the same planning code as the delete
+itself (git checks included) and change nothing.
+
+#### `GET /v1/threads/:id/delete-preview[?force=true]` (new) → `ThreadDeletePreview`
+
+Exactly what `DELETE /v1/threads/:id` with the same `force` would do now.
+
+```json
+{"threadId": "thr_01…", "title": "Terminal", "kind": "terminal", "closesTab": true,
+ "processes": [{"pid": 4242, "what": "shell", "command": "zsh"}],
+ "worktree": {"path": "/Users/me/src/shop", "action": "keep", "reason": "main_repo"},
+ "branch": {"name": "main", "action": "keep", "reason": "not_owned"},
+ "mainRepoTouched": false, "conversationKept": false, "requiresForce": false, "childrenMovedToTopLevel": []}
+```
+
+| Field | Meaning |
+|---|---|
+| `processes` | what runs in the tab and is stopped: `claude` (an in-progress conversation is interrupted), the tab's `shell`, or another `program` (e.g. `npm run dev`). Empty: nothing runs (a tab not reopened since a restart, an exited claude). Say "Quit Claude" only when a `claude` entry is there |
+| `worktree` | the thread's folder: `remove`, or `keep` with `reason`: `main_repo` (the project folder), `not_owned` (ccx did not create it: an outside session's folder or a user's checkout), `shared` (+ `sharedWith`), `changed` (no longer the checkout ccx made), `dirty`, `unmerged`. Absent: no folder of its own (workspace threads) |
+| `branch` | `delete` or `keep` with `reason`: `not_owned` (e.g. `main`), `shared`, `unmerged`, `worktree_kept` |
+| `mainRepoTouched` | always `false`: the project folder, its files and its branch are never touched |
+| `conversationKept` | it had a Claude conversation; the transcript stays in Claude Code's history |
+| `requiresForce` / `blocked` | without `force` the delete answers 409 and nothing changes; `blocked` says what force would discard ("worktree … has uncommitted changes", "branch … is not merged"). Ask again with `?force=true` to show the forced outcome |
+| `childrenMovedToTopLevel` | forks nested under it: they stay, at the top level |
+| `newWorktreeOwner` | a fork sharing the worktree that takes it over |
+
+Suggested wording: Close Tab (window only) is not a delete; **End Shell** / **Delete Thread** use this preview;
+never make the destructive button the default Return key.
+
+#### `GET /v1/projects/:id/delete-preview` (new) → `ProjectDeletePreview`
+
+Exactly what `DELETE /v1/projects/:id?force=true` would do: `threads` (each a `ThreadDeletePreview`, in deletion
+order, where dirty / unmerged work is **kept** instead of refusing), plus totals `removedPaths`, `keptPaths` (thread
+folders that stay on disk, not counting the project folder), `deletedBranches`, `lanes` (workspace lane shells that
+close; their worktrees stay), `mainRepoTouched: false`, `requiresForce` (it has threads).
+
+#### Delete responses (changed, additive)
+
+- `DeleteThreadResponse` gains `worktree` (`DeleteWorktreePlan`: what happened to the folder, with the reason it was
+  kept), `branch` (`DeleteBranchPlan`) and `stopped` (`DeleteProcess[]`, what was running). `keptWorktree` is still
+  set for kept ccx worktrees (dirty / unmerged / changed).
+- `DeleteProjectResponse` gains `repoPath` (never touched) and `keptPaths`: every thread folder still on disk after the
+  delete. Show a receipt ("Kept: ~/src/.ccx-worktrees/shop/fix-cart-ab12cd · Reveal in Finder").
 
 ---
 

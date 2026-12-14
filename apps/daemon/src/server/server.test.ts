@@ -76,6 +76,8 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.prompt.method, routePath("prompt", { id: "thr_a" }), { text: "hi" }],
   [ROUTES.fork.method, routePath("fork", { id: "thr_a" }), {}],
   [ROUTES.deleteThread.method, routePath("deleteThread", { id: "thr_a" })],
+  [ROUTES.threadDeletePreview.method, routePath("threadDeletePreview", { id: "thr_a" })],
+  [ROUTES.projectDeletePreview.method, routePath("projectDeletePreview", { id: "thr_a" })],
   [ROUTES.trustThread.method, routePath("trustThread", { id: "thr_a" })],
   [ROUTES.transcript.method, routePath("transcript", { id: "thr_a" })],
   [ROUTES.media.method, routePath("media", { id: "thr_a" })],
@@ -192,6 +194,19 @@ describe("auth", () => {
 });
 
 describe("routes", () => {
+  test("delete preview passes ?force and changes nothing", async () => {
+    const res = await call("GET", `${routePath("threadDeletePreview", { id: "thr_a" })}?force=true`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      threadId: "thr_a",
+      mainRepoTouched: false,
+      processes: [{ what: "shell" }],
+    });
+    expect(threads.calls).toEqual([{ method: "previewDeleteThread", args: ["thr_a", { force: true }] }]);
+    expect(threads.threads.has("thr_a")).toBe(true);
+    expect((await call("GET", routePath("projectDeletePreview", { id: "prj_01test" }))).status).toBe(501);
+  });
+
   test("GET /v1/health", async () => {
     const res = await call("GET", "/v1/health");
     expect(res.status).toBe(200);

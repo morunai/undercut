@@ -374,6 +374,28 @@ describe("terminal threads in tmux", () => {
     expect(existsSync(repo)).toBe(true);
   });
 
+  test("delete preview of a plain shell on main: the shell stops, the main repo stays, no claude is mentioned", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "shell" });
+    type(thread.tmuxWindow, "echo ready-$((1+1))");
+    await until(thread.tmuxWindow, "ready-2");
+    const preview = await svc.previewDeleteThread(thread.id, { force: false });
+    expect(preview).toMatchObject({
+      closesTab: true,
+      mainRepoTouched: false,
+      requiresForce: false,
+      conversationKept: false,
+      worktree: { path: repo, action: "keep", reason: "main_repo" },
+      branch: { name: "main", action: "keep", reason: "not_owned" },
+    });
+    expect(preview.processes.length).toBeGreaterThan(0);
+    expect(preview.processes.every((p) => p.what === "shell")).toBe(true);
+    const res = await svc.deleteThread(thread.id, { force: false });
+    expect(res).toMatchObject({ worktreeRemoved: false, branchDeleted: false, worktree: preview.worktree });
+    expect(res.stopped?.every((p) => p.what === "shell")).toBe(true);
+    expect(res.keptWorktree).toBeUndefined();
+    expect(existsSync(join(repo, "f"))).toBe(true);
+  });
+
   test("prompts go to claude only while it is the foreground job; a stale claudeRunning is cleared", async () => {
     const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "fg" });
     type(thread.tmuxWindow, "claude");

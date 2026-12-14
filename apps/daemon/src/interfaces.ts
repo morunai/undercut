@@ -37,6 +37,7 @@ import type {
   PermissionStatus,
   ProcessIdentity,
   Project,
+  ProjectDeletePreview,
   PromptRequest,
   PromptResponse,
   Session,
@@ -44,6 +45,7 @@ import type {
   StateSnapshot,
   Statusline,
   Thread,
+  ThreadDeletePreview,
   ThreadStatus,
   TranscriptMessage,
   TranscriptPage,
@@ -713,6 +715,10 @@ export interface ThreadService {
    * work is kept on disk instead of refusing. Never touches the project folder. Publishes project.deleted last.
    */
   deleteProject?(projectId: string, opts: { force: boolean }): Promise<DeleteProjectResponse>;
+  /** GET /v1/threads/:id/delete-preview: exactly what deleteThread(force) would do now; changes nothing. */
+  previewDeleteThread?(threadId: string, opts: { force: boolean }): Promise<ThreadDeletePreview>;
+  /** GET /v1/projects/:id/delete-preview: exactly what deleteProject(force: true) would do now. */
+  previewDeleteProject?(projectId: string): Promise<ProjectDeletePreview>;
   snapshot(): StateSnapshot;
 }
 

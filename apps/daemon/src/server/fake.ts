@@ -17,6 +17,7 @@ import type {
   Session,
   StateSnapshot,
   Thread,
+  ThreadDeletePreview,
   ThreadStatus,
   UpdateProjectRequest,
   UpdateThreadRequest,
@@ -127,6 +128,22 @@ export class FakeThreadService implements ThreadService {
     return { threadId, windowKilled: true, worktreeRemoved: true, branchDeleted: opts.force };
   }
 
+  async previewDeleteThread(threadId: string, opts: { force: boolean }): Promise<ThreadDeletePreview> {
+    this.record("previewDeleteThread", threadId, opts);
+    const t = this.get(threadId);
+    return {
+      threadId,
+      title: t.title,
+      kind: t.kind,
+      closesTab: true,
+      processes: [{ pid: 1, what: "shell", command: "zsh" }],
+      mainRepoTouched: false,
+      conversationKept: false,
+      requiresForce: false,
+      childrenMovedToTopLevel: [],
+    };
+  }
+
   updateProject(projectId: string, req: UpdateProjectRequest): Project {
     this.record("updateProject", projectId, req);
     if (projectId !== fakeProject.id) throw new CcxError("not_found", `project ${projectId} not found`);
@@ -142,7 +159,7 @@ export class FakeThreadService implements ThreadService {
     const threads: DeleteThreadResponse[] = [];
     for (const id of [...this.threads.keys()]) threads.push(await this.deleteThread(id, { force: false }));
     this.bus.publish("project.deleted", { projectId });
-    return { projectId, threads };
+    return { projectId, repoPath: fakeProject.repoPath, threads, keptPaths: [] };
   }
 
   renameThread(threadId: string, title: string): Thread {

@@ -23,4 +23,5 @@ export const DAEMON_CAPABILITIES = [
   "adopt.check",
   "settings.outsideSessions",
   "pty.roles",
+  "delete.preview",
 ] as const;

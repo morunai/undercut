@@ -529,7 +529,7 @@
       "description": "DELETE /v1/projects/:id[?force=true]. Without force a project that still has threads answers 409 `conflict` and nothing changes. With force every thread is deleted first (DELETE /v1/threads/:id semantics: windows killed, clean merged ccx worktrees removed). A ccx worktree with uncommitted or unmerged work is never discarded by a project delete: it stays on disk with its branch (`keptWorktree`). The project folder itself is never touched.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["projectId", "threads"],
+      "required": ["projectId", "threads", "repoPath", "keptPaths"],
       "properties": {
         "projectId": {
           "type": "string"
@@ -540,6 +540,17 @@
             "$ref": "#/$defs/DeleteThreadResponse"
           },
           "description": "One entry per deleted thread, children before parents."
+        },
+        "repoPath": {
+          "type": "string",
+          "description": "The project folder: never touched."
+        },
+        "keptPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Every thread folder (worktree) that is still on disk after the delete (not the project folder itself): offer \"Reveal in Finder\"."
         }
       }
     },
@@ -731,7 +742,232 @@
         },
         "keptWorktree": {
           "type": "string",
-          "description": "Project delete only: this ccx worktree had uncommitted or unmerged work, so it (and its branch) were left on disk."
+          "description": "A ccx worktree left on disk because it had uncommitted or unmerged work (project delete) or is no longer the checkout ccx made. See `worktree` for every case."
+        },
+        "worktree": {
+          "$ref": "#/$defs/DeleteWorktreePlan",
+          "description": "What happened to the thread's folder (`action: remove` = removed). Absent when it has none."
+        },
+        "branch": {
+          "$ref": "#/$defs/DeleteBranchPlan",
+          "description": "What happened to its branch. Absent when it has none."
+        },
+        "stopped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeleteProcess"
+          },
+          "description": "Processes that ran in the thread's terminal and were stopped with it."
+        }
+      }
+    },
+    "DeleteProcess": {
+      "title": "DeleteProcess",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pid", "what", "command"],
+      "properties": {
+        "pid": {
+          "type": "integer"
+        },
+        "what": {
+          "type": "string",
+          "enum": ["claude", "shell", "program"],
+          "description": "`claude` (a conversation in progress is interrupted), the tab's `shell`, or another `program` running in it."
+        },
+        "command": {
+          "type": "string",
+          "description": "e.g. `claude`, `zsh`, `npm run dev`."
+        }
+      }
+    },
+    "DeleteWorktreePlan": {
+      "title": "DeleteWorktreePlan",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "action"],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": ["remove", "keep"]
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["main_repo", "not_owned", "shared", "changed", "dirty", "unmerged"],
+          "description": "Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create it: an outside session's folder, a user's checkout), `shared` (another thread uses it, see sharedWith), `changed` (no longer the checkout ccx made: branch switched or folder replaced), `dirty` (uncommitted changes), `unmerged` (its branch has commits not merged)."
+        },
+        "sharedWith": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Threads that keep using it."
+        }
+      }
+    },
+    "DeleteBranchPlan": {
+      "title": "DeleteBranchPlan",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "action"],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": ["delete", "keep"]
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["not_owned", "shared", "unmerged", "worktree_kept"],
+          "description": "`not_owned`: ccx did not create it (e.g. `main`); `shared`: another thread is on it; `unmerged`: it has commits not merged; `worktree_kept`: its worktree stays, so does the branch."
+        }
+      }
+    },
+    "ThreadDeletePreview": {
+      "title": "ThreadDeletePreview",
+      "description": "GET /v1/threads/:id/delete-preview[?force=true]: exactly what DELETE /v1/threads/:id with the same `force` would do now. Nothing changes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "threadId",
+        "title",
+        "kind",
+        "closesTab",
+        "processes",
+        "mainRepoTouched",
+        "conversationKept",
+        "requiresForce",
+        "childrenMovedToTopLevel"
+      ],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "thread.schema.json#/$defs/ThreadKind"
+        },
+        "closesTab": {
+          "type": "boolean",
+          "description": "Its tmux window exists and is closed."
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeleteProcess"
+          },
+          "description": "What is running in its terminal and is stopped. Empty: nothing runs (a tab not reopened since a restart, an exited claude)."
+        },
+        "worktree": {
+          "$ref": "#/$defs/DeleteWorktreePlan"
+        },
+        "branch": {
+          "$ref": "#/$defs/DeleteBranchPlan"
+        },
+        "mainRepoTouched": {
+          "type": "boolean",
+          "const": false,
+          "description": "Always false: deleting never touches the project folder, its files or its branch."
+        },
+        "conversationKept": {
+          "type": "boolean",
+          "description": "The thread had a Claude conversation: its transcript stays in Claude Code's history (`claude --resume` can still open it)."
+        },
+        "requiresForce": {
+          "type": "boolean",
+          "description": "Without force the delete is refused (409): the worktree has uncommitted changes or its branch is unmerged (`blocked`)."
+        },
+        "blocked": {
+          "type": "string",
+          "description": "Why the delete is refused without force (what force would discard)."
+        },
+        "childrenMovedToTopLevel": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Forks nested under it: they stay, moved to the top level."
+        },
+        "newWorktreeOwner": {
+          "type": "string",
+          "description": "A fork that shares the worktree and takes it over (it is removed when that fork is deleted)."
+        }
+      }
+    },
+    "ProjectDeletePreview": {
+      "title": "ProjectDeletePreview",
+      "description": "GET /v1/projects/:id/delete-preview: exactly what DELETE /v1/projects/:id?force=true would do now (threads in deletion order, each like a thread preview, except that work is kept instead of refusing). Nothing changes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "projectId",
+        "name",
+        "repoPath",
+        "mainRepoTouched",
+        "requiresForce",
+        "threads",
+        "removedPaths",
+        "keptPaths",
+        "deletedBranches",
+        "lanes"
+      ],
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "repoPath": {
+          "type": "string"
+        },
+        "mainRepoTouched": {
+          "type": "boolean",
+          "const": false
+        },
+        "requiresForce": {
+          "type": "boolean",
+          "description": "It has threads: DELETE needs `force=true`."
+        },
+        "threads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ThreadDeletePreview"
+          }
+        },
+        "removedPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Worktrees that will be removed."
+        },
+        "keptPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Thread folders that stay on disk (besides the project folder), with the reason in `threads`."
+        },
+        "deletedBranches": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "lanes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Workspace lanes (ADR 0003) whose shell tabs close; their worktrees stay."
         }
       }
     },

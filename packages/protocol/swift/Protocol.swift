@@ -50,6 +50,11 @@
 //   let forkThreadRequest = try? JSONDecoder().decode(ForkThreadRequest.self, from: jsonData)
 //   let forkThreadResponse = try? JSONDecoder().decode(ForkThreadResponse.self, from: jsonData)
 //   let deleteThreadResponse = try? JSONDecoder().decode(DeleteThreadResponse.self, from: jsonData)
+//   let deleteProcess = try? JSONDecoder().decode(DeleteProcess.self, from: jsonData)
+//   let deleteWorktreePlan = try? JSONDecoder().decode(DeleteWorktreePlan.self, from: jsonData)
+//   let deleteBranchPlan = try? JSONDecoder().decode(DeleteBranchPlan.self, from: jsonData)
+//   let threadDeletePreview = try? JSONDecoder().decode(ThreadDeletePreview.self, from: jsonData)
+//   let projectDeletePreview = try? JSONDecoder().decode(ProjectDeletePreview.self, from: jsonData)
 //   let takeoverRequest = try? JSONDecoder().decode(TakeoverRequest.self, from: jsonData)
 //   let takeoverResponse = try? JSONDecoder().decode(TakeoverResponse.self, from: jsonData)
 //   let adoptWriter = try? JSONDecoder().decode(AdoptWriter.self, from: jsonData)
@@ -1957,17 +1962,26 @@ public struct UpdateProjectResponse: Codable {
 /// touched.
 // MARK: - DeleteProjectResponse
 public struct DeleteProjectResponse: Codable {
+    /// Every thread folder (worktree) that is still on disk after the delete (not the project
+    /// folder itself): offer "Reveal in Finder".
+    public let keptPaths: [String]
     public let projectID: String
+    /// The project folder: never touched.
+    public let repoPath: String
     /// One entry per deleted thread, children before parents.
     public let threads: [DeleteThreadResponse]
 
     public enum CodingKeys: String, CodingKey {
+        case keptPaths = "keptPaths"
         case projectID = "projectId"
+        case repoPath = "repoPath"
         case threads = "threads"
     }
 
-    public init(projectID: String, threads: [DeleteThreadResponse]) {
+    public init(keptPaths: [String], projectID: String, repoPath: String, threads: [DeleteThreadResponse]) {
+        self.keptPaths = keptPaths
         self.projectID = projectID
+        self.repoPath = repoPath
         self.threads = threads
     }
 }
@@ -1977,30 +1991,158 @@ public struct DeleteProjectResponse: Codable {
 /// are never touched (ADR 0003).
 // MARK: - DeleteThreadResponse
 public struct DeleteThreadResponse: Codable {
+    /// What happened to its branch. Absent when it has none.
+    public let branch: DeleteBranchPlan?
     public let branchDeleted: Bool
-    /// Project delete only: this ccx worktree had uncommitted or unmerged work, so it (and its
-    /// branch) were left on disk.
+    /// A ccx worktree left on disk because it had uncommitted or unmerged work (project delete)
+    /// or is no longer the checkout ccx made. See `worktree` for every case.
     public let keptWorktree: String?
+    /// Processes that ran in the thread's terminal and were stopped with it.
+    public let stopped: [DeleteProcess]?
     public let threadID: String
     public let windowKilled: Bool
+    /// What happened to the thread's folder (`action: remove` = removed). Absent when it has
+    /// none.
+    public let worktree: DeleteWorktreePlan?
     /// false when the worktree is shared with another thread.
     public let worktreeRemoved: Bool
 
     public enum CodingKeys: String, CodingKey {
+        case branch = "branch"
         case branchDeleted = "branchDeleted"
         case keptWorktree = "keptWorktree"
+        case stopped = "stopped"
         case threadID = "threadId"
         case windowKilled = "windowKilled"
+        case worktree = "worktree"
         case worktreeRemoved = "worktreeRemoved"
     }
 
-    public init(branchDeleted: Bool, keptWorktree: String?, threadID: String, windowKilled: Bool, worktreeRemoved: Bool) {
+    public init(branch: DeleteBranchPlan?, branchDeleted: Bool, keptWorktree: String?, stopped: [DeleteProcess]?, threadID: String, windowKilled: Bool, worktree: DeleteWorktreePlan?, worktreeRemoved: Bool) {
+        self.branch = branch
         self.branchDeleted = branchDeleted
         self.keptWorktree = keptWorktree
+        self.stopped = stopped
         self.threadID = threadID
         self.windowKilled = windowKilled
+        self.worktree = worktree
         self.worktreeRemoved = worktreeRemoved
     }
+}
+
+/// What happened to its branch. Absent when it has none.
+// MARK: - DeleteBranchPlan
+public struct DeleteBranchPlan: Codable {
+    public let action: DeleteBranchPlanAction
+    public let name: String
+    /// `not_owned`: ccx did not create it (e.g. `main`); `shared`: another thread is on it;
+    /// `unmerged`: it has commits not merged; `worktree_kept`: its worktree stays, so does the
+    /// branch.
+    public let reason: DeleteBranchPlanReason?
+
+    public enum CodingKeys: String, CodingKey {
+        case action = "action"
+        case name = "name"
+        case reason = "reason"
+    }
+
+    public init(action: DeleteBranchPlanAction, name: String, reason: DeleteBranchPlanReason?) {
+        self.action = action
+        self.name = name
+        self.reason = reason
+    }
+}
+
+public enum DeleteBranchPlanAction: String, Codable {
+    case delete = "delete"
+    case keep = "keep"
+}
+
+/// `not_owned`: ccx did not create it (e.g. `main`); `shared`: another thread is on it;
+/// `unmerged`: it has commits not merged; `worktree_kept`: its worktree stays, so does the
+/// branch.
+public enum DeleteBranchPlanReason: String, Codable {
+    case notOwned = "not_owned"
+    case shared = "shared"
+    case unmerged = "unmerged"
+    case worktreeKept = "worktree_kept"
+}
+
+// MARK: - DeleteProcess
+public struct DeleteProcess: Codable {
+    /// e.g. `claude`, `zsh`, `npm run dev`.
+    public let command: String
+    public let pid: Int
+    /// `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
+    /// `program` running in it.
+    public let what: What
+
+    public enum CodingKeys: String, CodingKey {
+        case command = "command"
+        case pid = "pid"
+        case what = "what"
+    }
+
+    public init(command: String, pid: Int, what: What) {
+        self.command = command
+        self.pid = pid
+        self.what = what
+    }
+}
+
+/// `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
+/// `program` running in it.
+public enum What: String, Codable {
+    case claude = "claude"
+    case program = "program"
+    case shell = "shell"
+}
+
+/// What happened to the thread's folder (`action: remove` = removed). Absent when it has
+/// none.
+// MARK: - DeleteWorktreePlan
+public struct DeleteWorktreePlan: Codable {
+    public let action: DeleteWorktreePlanAction
+    public let path: String
+    /// Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
+    /// it: an outside session's folder, a user's checkout), `shared` (another thread uses it,
+    /// see sharedWith), `changed` (no longer the checkout ccx made: branch switched or folder
+    /// replaced), `dirty` (uncommitted changes), `unmerged` (its branch has commits not merged).
+    public let reason: DeleteWorktreePlanReason?
+    /// Threads that keep using it.
+    public let sharedWith: [String]?
+
+    public enum CodingKeys: String, CodingKey {
+        case action = "action"
+        case path = "path"
+        case reason = "reason"
+        case sharedWith = "sharedWith"
+    }
+
+    public init(action: DeleteWorktreePlanAction, path: String, reason: DeleteWorktreePlanReason?, sharedWith: [String]?) {
+        self.action = action
+        self.path = path
+        self.reason = reason
+        self.sharedWith = sharedWith
+    }
+}
+
+public enum DeleteWorktreePlanAction: String, Codable {
+    case keep = "keep"
+    case remove = "remove"
+}
+
+/// Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
+/// it: an outside session's folder, a user's checkout), `shared` (another thread uses it,
+/// see sharedWith), `changed` (no longer the checkout ccx made: branch switched or folder
+/// replaced), `dirty` (uncommitted changes), `unmerged` (its branch has commits not merged).
+public enum DeleteWorktreePlanReason: String, Codable {
+    case changed = "changed"
+    case dirty = "dirty"
+    case mainRepo = "main_repo"
+    case notOwned = "not_owned"
+    case shared = "shared"
+    case unmerged = "unmerged"
 }
 
 /// POST /v1/threads. Exactly one of projectId / repoPath is required; repoPath registers the
@@ -2190,6 +2332,117 @@ public struct ForkThreadResponse: Codable {
 
     public init(thread: Thread) {
         self.thread = thread
+    }
+}
+
+/// GET /v1/projects/:id/delete-preview: exactly what DELETE /v1/projects/:id?force=true
+/// would do now (threads in deletion order, each like a thread preview, except that work is
+/// kept instead of refusing). Nothing changes.
+// MARK: - ProjectDeletePreview
+public struct ProjectDeletePreview: Codable {
+    public let deletedBranches: [String]
+    /// Thread folders that stay on disk (besides the project folder), with the reason in
+    /// `threads`.
+    public let keptPaths: [String]
+    /// Workspace lanes (ADR 0003) whose shell tabs close; their worktrees stay.
+    public let lanes: [String]
+    public let mainRepoTouched: Bool
+    public let name: String
+    public let projectID: String
+    /// Worktrees that will be removed.
+    public let removedPaths: [String]
+    public let repoPath: String
+    /// It has threads: DELETE needs `force=true`.
+    public let requiresForce: Bool
+    public let threads: [ThreadDeletePreview]
+
+    public enum CodingKeys: String, CodingKey {
+        case deletedBranches = "deletedBranches"
+        case keptPaths = "keptPaths"
+        case lanes = "lanes"
+        case mainRepoTouched = "mainRepoTouched"
+        case name = "name"
+        case projectID = "projectId"
+        case removedPaths = "removedPaths"
+        case repoPath = "repoPath"
+        case requiresForce = "requiresForce"
+        case threads = "threads"
+    }
+
+    public init(deletedBranches: [String], keptPaths: [String], lanes: [String], mainRepoTouched: Bool, name: String, projectID: String, removedPaths: [String], repoPath: String, requiresForce: Bool, threads: [ThreadDeletePreview]) {
+        self.deletedBranches = deletedBranches
+        self.keptPaths = keptPaths
+        self.lanes = lanes
+        self.mainRepoTouched = mainRepoTouched
+        self.name = name
+        self.projectID = projectID
+        self.removedPaths = removedPaths
+        self.repoPath = repoPath
+        self.requiresForce = requiresForce
+        self.threads = threads
+    }
+}
+
+/// GET /v1/threads/:id/delete-preview[?force=true]: exactly what DELETE /v1/threads/:id with
+/// the same `force` would do now. Nothing changes.
+// MARK: - ThreadDeletePreview
+public struct ThreadDeletePreview: Codable {
+    /// Why the delete is refused without force (what force would discard).
+    public let blocked: String?
+    public let branch: DeleteBranchPlan?
+    /// Forks nested under it: they stay, moved to the top level.
+    public let childrenMovedToTopLevel: [String]
+    /// Its tmux window exists and is closed.
+    public let closesTab: Bool
+    /// The thread had a Claude conversation: its transcript stays in Claude Code's history
+    /// (`claude --resume` can still open it).
+    public let conversationKept: Bool
+    public let kind: ThreadKind
+    /// Always false: deleting never touches the project folder, its files or its branch.
+    public let mainRepoTouched: Bool
+    /// A fork that shares the worktree and takes it over (it is removed when that fork is
+    /// deleted).
+    public let newWorktreeOwner: String?
+    /// What is running in its terminal and is stopped. Empty: nothing runs (a tab not reopened
+    /// since a restart, an exited claude).
+    public let processes: [DeleteProcess]
+    /// Without force the delete is refused (409): the worktree has uncommitted changes or its
+    /// branch is unmerged (`blocked`).
+    public let requiresForce: Bool
+    public let threadID: String
+    public let title: String
+    public let worktree: DeleteWorktreePlan?
+
+    public enum CodingKeys: String, CodingKey {
+        case blocked = "blocked"
+        case branch = "branch"
+        case childrenMovedToTopLevel = "childrenMovedToTopLevel"
+        case closesTab = "closesTab"
+        case conversationKept = "conversationKept"
+        case kind = "kind"
+        case mainRepoTouched = "mainRepoTouched"
+        case newWorktreeOwner = "newWorktreeOwner"
+        case processes = "processes"
+        case requiresForce = "requiresForce"
+        case threadID = "threadId"
+        case title = "title"
+        case worktree = "worktree"
+    }
+
+    public init(blocked: String?, branch: DeleteBranchPlan?, childrenMovedToTopLevel: [String], closesTab: Bool, conversationKept: Bool, kind: ThreadKind, mainRepoTouched: Bool, newWorktreeOwner: String?, processes: [DeleteProcess], requiresForce: Bool, threadID: String, title: String, worktree: DeleteWorktreePlan?) {
+        self.blocked = blocked
+        self.branch = branch
+        self.childrenMovedToTopLevel = childrenMovedToTopLevel
+        self.closesTab = closesTab
+        self.conversationKept = conversationKept
+        self.kind = kind
+        self.mainRepoTouched = mainRepoTouched
+        self.newWorktreeOwner = newWorktreeOwner
+        self.processes = processes
+        self.requiresForce = requiresForce
+        self.threadID = threadID
+        self.title = title
+        self.worktree = worktree
     }
 }
 
@@ -2397,7 +2650,7 @@ public struct OutsideSessionsSettings: Codable {
 
 // MARK: - OutsideSessionsChange
 public struct OutsideSessionsChange: Codable {
-    public let action: Action
+    public let action: OutsideSessionsChangeAction
     /// e.g. `hook SessionStart (timeout 5)`, `statusLine wrapped by ccx-statusline`.
     public let description: String
     public let path: String
@@ -2408,14 +2661,14 @@ public struct OutsideSessionsChange: Codable {
         case path = "path"
     }
 
-    public init(action: Action, description: String, path: String) {
+    public init(action: OutsideSessionsChangeAction, description: String, path: String) {
         self.action = action
         self.description = description
         self.path = path
     }
 }
 
-public enum Action: String, Codable {
+public enum OutsideSessionsChangeAction: String, Codable {
     case add = "add"
     case remove = "remove"
     case unchanged = "unchanged"

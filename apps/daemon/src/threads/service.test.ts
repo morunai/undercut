@@ -707,8 +707,28 @@ describe("deleteThread", () => {
     svc.sessionStarted({ id: "s", threadId: thread.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
     const { thread: child } = await svc.forkThread(thread.id, { worktree: true });
     events.length = 0;
+    const preview = await svc.previewDeleteThread(thread.id, { force: false });
     const res = await svc.deleteThread(thread.id, { force: false });
-    expect(res).toEqual({ threadId: thread.id, windowKilled: true, worktreeRemoved: true, branchDeleted: true });
+    expect(res).toMatchObject({
+      threadId: thread.id,
+      windowKilled: true,
+      worktreeRemoved: true,
+      branchDeleted: true,
+      worktree: { path: thread.worktreePath as string, action: "remove" },
+      branch: { name: thread.branch as string, action: "delete" },
+    });
+    expect(res.keptWorktree).toBeUndefined();
+    // The preview said exactly that.
+    expect(preview).toMatchObject({
+      closesTab: true,
+      worktree: res.worktree as object,
+      branch: res.branch as object,
+      mainRepoTouched: false,
+      requiresForce: false,
+      conversationKept: true,
+      childrenMovedToTopLevel: [child.id],
+    });
+    expect(res.stopped?.map((p) => p.what)).toEqual(preview.processes.map((p) => p.what));
     expect(existsSync(thread.worktreePath as string)).toBe(false);
     expect(git(repo, "branch", "--list", thread.branch as string)).toBe("");
     expect(await tmux.hasWindow(thread.id)).toBe(false);
@@ -733,11 +753,64 @@ describe("deleteThread", () => {
     expect(git(repo, "branch", "--list", thread.branch as string)).toBe("");
   });
 
+  test("preview of a dirty ccx worktree: refused without force (and says why), removed with force", async () => {
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
+    writeFileSync(join(thread.worktreePath as string, "wip.txt"), "x");
+    const soft = await svc.previewDeleteThread(thread.id, { force: false });
+    expect(soft).toMatchObject({
+      requiresForce: true,
+      worktree: { path: thread.worktreePath as string, action: "keep", reason: "dirty" },
+      branch: { name: thread.branch as string, action: "keep", reason: "worktree_kept" },
+      mainRepoTouched: false,
+    });
+    expect(soft.blocked).toContain("uncommitted");
+    const hard = await svc.previewDeleteThread(thread.id, { force: true });
+    expect(hard).toMatchObject({
+      requiresForce: false,
+      worktree: { action: "remove" },
+      branch: { action: "delete" },
+    });
+    expect(hard.blocked).toBeUndefined();
+    expect(existsSync(join(thread.worktreePath as string, "wip.txt"))).toBe(true); // previews change nothing
+    expect(await svc.deleteThread(thread.id, { force: true })).toMatchObject({ worktree: hard.worktree });
+  });
+
+  test("project preview matches the project delete: clean worktree removed, dirty one kept, repo untouched", async () => {
+    const { project, thread: clean } = await svc.createThread({ worktree: true, repoPath: repo, title: "clean" });
+    const { thread: dirty } = await svc.createThread({ worktree: true, repoPath: repo, title: "dirty" });
+    const { thread: plain } = await svc.createThread({ repoPath: repo, title: "plain" });
+    writeFileSync(join(dirty.worktreePath as string, "wip.txt"), "x");
+    const preview = await svc.previewDeleteProject(project.id);
+    expect(preview).toMatchObject({
+      repoPath: repo,
+      mainRepoTouched: false,
+      requiresForce: true,
+      removedPaths: [clean.worktreePath as string],
+      keptPaths: [dirty.worktreePath as string],
+      deletedBranches: [clean.branch as string],
+    });
+    const byId = new Map(preview.threads.map((t) => [t.threadId, t] as const));
+    expect(byId.get(dirty.id)?.worktree).toMatchObject({ action: "keep", reason: "dirty" });
+    expect(byId.get(plain.id)?.worktree).toMatchObject({ path: repo, action: "keep", reason: "main_repo" });
+    expect(byId.get(dirty.id)?.requiresForce).toBe(false); // a project delete keeps work instead of refusing
+
+    const res = await svc.deleteProject(project.id, { force: true });
+    expect(res.keptPaths).toEqual(preview.keptPaths);
+    expect(res.repoPath).toBe(repo);
+    expect(existsSync(join(dirty.worktreePath as string, "wip.txt"))).toBe(true);
+    expect(existsSync(clean.worktreePath as string)).toBe(false);
+    expect(existsSync(join(repo, "README.md"))).toBe(true);
+  });
+
   test("a worktree shared with a fork is kept until its last thread goes", async () => {
     const { thread: parent } = await svc.createThread({ worktree: true, repoPath: repo });
     svc.sessionStarted({ id: "s", threadId: parent.id, transcriptPath: "", cwd: "", startedAt: 1, source: "startup" });
     const { thread: fork } = await svc.forkThread(parent.id, {});
     writeFileSync(join(parent.worktreePath as string, "wip.txt"), "x"); // dirty, but not ours to judge yet
+    expect(await svc.previewDeleteThread(parent.id, { force: false })).toMatchObject({
+      worktree: { action: "keep", reason: "shared", sharedWith: [fork.id] },
+      requiresForce: false,
+    });
     expect(await svc.deleteThread(parent.id, { force: false })).toMatchObject({
       worktreeRemoved: false,
       branchDeleted: false,
@@ -1031,7 +1104,12 @@ describe("project rename and delete", () => {
 
   test("deleteProject of an empty project needs no force", async () => {
     const { project } = await svc.createProject({ repoPath: repo });
-    expect(await svc.deleteProject(project.id, { force: false })).toEqual({ projectId: project.id, threads: [] });
+    expect(await svc.deleteProject(project.id, { force: false })).toEqual({
+      projectId: project.id,
+      repoPath: repo,
+      threads: [],
+      keptPaths: [],
+    });
     await expectCode(svc.deleteProject(project.id, { force: true }), "not_found");
   });
 });

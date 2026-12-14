@@ -26,13 +26,17 @@ import type {
   CreateProjectResponse,
   CreateThreadRequest,
   CreateThreadResponse,
+  DeleteBranchPlan,
+  DeleteProcess,
   DeleteProjectResponse,
   DeleteThreadResponse,
+  DeleteWorktreePlan,
   ForkThreadRequest,
   ForkThreadResponse,
   Lane,
   ProcessIdentity,
   Project,
+  ProjectDeletePreview,
   ProjectKind,
   PromptRequest,
   PromptResponse,
@@ -40,6 +44,7 @@ import type {
   StateSnapshot,
   Thread,
   ThreadActivity,
+  ThreadDeletePreview,
   ThreadStatus,
   UpdateProjectRequest,
   UpdateThreadRequest,
@@ -84,6 +89,8 @@ import {
 import {
   boundClaude,
   foregroundClaudes,
+  isClaudeCommand,
+  isShellName,
   type PaneInspector,
   type PaneSnapshot,
   shellIdle,
@@ -236,6 +243,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         `project ${projectId} still has ${threads.length} thread(s); delete them first or pass force`,
       );
     }
+    const project = this.requireProject(projectId);
     const results: DeleteThreadResponse[] = [];
     for (const id of deletionOrder(threads)) {
       if (!this.deps.store.getThread(id)) continue; // removed meanwhile
@@ -247,7 +255,13 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     this.deps.store.deleteProject(projectId);
     this.deps.audit?.write({ kind: "project.delete", projectId, threads: results.length });
     this.deps.bus.publish("project.deleted", { projectId });
-    return { projectId, threads: results };
+    const removed = new Set(results.flatMap((r) => (r.worktreeRemoved && r.worktree ? [r.worktree.path] : [])));
+    const keptPaths = unique(
+      results.flatMap((r) =>
+        r.worktree && !r.worktreeRemoved && r.worktree.path !== project.repoPath ? [r.worktree.path] : [],
+      ),
+    ).filter((p) => !removed.has(p));
+    return { projectId, repoPath: project.repoPath, threads: results, keptPaths };
   }
 
   /**
@@ -978,61 +992,31 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const thread = this.requireThread(threadId);
       const project = this.requireProject(thread.projectId);
       const others = this.deps.store.listThreads({ projectId: project.id }).filter((t) => t.id !== threadId);
-      // An unmanaged thread only records where an outside session ran: never remove that directory.
-      // ADR 0003: a workspace thread owns nothing on disk (no ccx worktree; lanes are observed only).
-      // Only a worktree / branch ccx created for this thread (positive, persisted evidence) is ever removed: never
-      // a folder the thread was adopted into, a user-made linked worktree, or the repository itself.
-      const worktree =
-        project.kind === "workspace" || thread.unmanaged || !thread.ownsWorktree ? undefined : thread.worktreePath;
-      const sharers = worktree === undefined ? [] : others.filter((t) => t.worktreePath === worktree);
-      const ownsWorktree = worktree !== undefined && worktree !== project.repoPath && sharers.length === 0;
-      const branch =
-        ownsWorktree && thread.ownsBranch && thread.branch && !others.some((t) => t.branch === thread.branch);
-      const ownedBranch = branch ? thread.branch : undefined;
+      const plan = await this.planDelete(thread, project, others, opts);
+      // Without force nothing changes if work could be lost.
+      if (plan.blocked) throw plan.blocked;
       // Still used by another thread (a fork sharing it): that thread becomes the owner.
-      const heir = sharers[0];
-      if (heir && !heir.ownsWorktree) {
-        const updated = this.deps.store.updateThread(heir.id, {
+      if (plan.heir) {
+        const updated = this.deps.store.updateThread(plan.heir.id, {
           ownsWorktree: true,
-          ...(thread.ownsBranch && heir.branch === thread.branch ? { ownsBranch: true } : {}),
+          ...(thread.ownsBranch && plan.heir.branch === thread.branch ? { ownsBranch: true } : {}),
         });
         this.deps.bus.publish("thread.updated", { thread: updated }, updated.id);
       }
-      const wm = this.deps.worktrees;
-
-      // Checks first: without force, nothing changes if work could be lost.
-      let keep = false;
-      if (ownsWorktree && worktree) await folderGate().require(worktree);
-      // The checkout must still be the one ccx created: a linked worktree of this repository on the recorded branch.
-      // Anything else there now (another checkout, a switched branch, a plain folder) is kept, even with force.
-      if (ownsWorktree && worktree && !(await this.sameCheckout(project.repoPath, worktree, thread.branch)))
-        keep = true;
-      if (ownsWorktree && worktree && !opts.force && !keep) {
-        try {
-          if (existsSync(worktree) && (await wm.isRepo(worktree))) {
-            if (await wm.isDirty(worktree)) {
-              throw new CcxError("branch_unmerged", `worktree ${worktree} has uncommitted changes`);
-            }
-          }
-          if (ownedBranch && !(await this.isMergedOrMissing(project.repoPath, ownedBranch))) {
-            throw new CcxError("branch_unmerged", `branch ${ownedBranch} is not merged`);
-          }
-        } catch (err) {
-          if (!opts.keepUnmerged || !(err instanceof CcxError) || err.code !== "branch_unmerged") throw err;
-          keep = true;
-        }
-      }
-
+      const stopped = await this.terminalProcesses(thread);
       const windowKilled = thread.tmuxWindow ? await this.deps.tmux.killWindow(thread.tmuxWindow) : false;
+      const wm = this.deps.worktrees;
       let worktreeRemoved = false;
       let branchDeleted = false;
-      if (ownsWorktree && worktree && !keep) {
-        worktreeRemoved = await this.ignoreNotFound(() => wm.remove(project.repoPath, worktree, { force: opts.force }));
-        if (ownedBranch) {
+      const worktree = plan.worktree;
+      if (worktree?.action === "remove") {
+        worktreeRemoved = await this.ignoreNotFound(() =>
+          wm.remove(project.repoPath, worktree.path, { force: opts.force }),
+        );
+        if (plan.branch?.action === "delete") {
           // Merged-ness was checked above (or force); -D so a merge into a non-HEAD branch counts.
-          branchDeleted = await this.ignoreNotFound(() =>
-            wm.deleteBranch(project.repoPath, ownedBranch, { force: true }),
-          );
+          const name = plan.branch.name;
+          branchDeleted = await this.ignoreNotFound(() => wm.deleteBranch(project.repoPath, name, { force: true }));
         }
       }
 
@@ -1044,14 +1028,193 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         const orphan = this.deps.store.getThread(child.id);
         if (orphan) this.deps.bus.publish("thread.updated", { thread: orphan }, orphan.id);
       }
+      const kept =
+        worktree?.action === "keep" &&
+        (worktree.reason === "dirty" || worktree.reason === "unmerged" || worktree.reason === "changed");
       return {
         threadId,
         windowKilled,
         worktreeRemoved,
         branchDeleted,
-        ...(keep && worktree ? { keptWorktree: worktree } : {}),
+        ...(kept && worktree ? { keptWorktree: worktree.path } : {}),
+        // `remove` / `delete`: gone now (removed, or it already was).
+        ...(worktree ? { worktree } : {}),
+        ...(plan.branch ? { branch: plan.branch } : {}),
+        ...(stopped.length > 0 ? { stopped } : {}),
       };
     });
+  }
+
+  /** GET /v1/threads/:id/delete-preview: exactly what deleteThread with the same `force` would do now. */
+  async previewDeleteThread(threadId: string, opts: { force: boolean }): Promise<ThreadDeletePreview> {
+    const thread = this.requireThread(threadId);
+    const project = this.requireProject(thread.projectId);
+    const others = this.deps.store.listThreads({ projectId: project.id }).filter((t) => t.id !== threadId);
+    return this.preview(thread, project, others, opts);
+  }
+
+  /** GET /v1/projects/:id/delete-preview: exactly what deleteProject(force) would do now. */
+  async previewDeleteProject(projectId: string): Promise<ProjectDeletePreview> {
+    const project = this.requireProject(projectId);
+    const all = this.deps.store.listThreads({ projectId });
+    // Simulate the deletion order: each thread sees only the threads still there when its turn comes.
+    const remaining = new Map(all.map((t) => [t.id, t] as const));
+    const threads: ThreadDeletePreview[] = [];
+    for (const id of deletionOrder(all)) {
+      const thread = remaining.get(id) as Thread;
+      remaining.delete(id);
+      const preview = await this.preview(thread, project, [...remaining.values()], {
+        force: false,
+        keepUnmerged: true,
+      });
+      if (preview.newWorktreeOwner) {
+        const heir = remaining.get(preview.newWorktreeOwner);
+        if (heir) remaining.set(heir.id, { ...heir, ownsWorktree: true });
+      }
+      threads.push(preview);
+    }
+    const removedPaths = unique(threads.flatMap((t) => (t.worktree?.action === "remove" ? [t.worktree.path] : [])));
+    const keptPaths = unique(
+      threads.flatMap((t) =>
+        t.worktree?.action === "keep" && t.worktree.path !== project.repoPath ? [t.worktree.path] : [],
+      ),
+    ).filter((p) => !removedPaths.includes(p));
+    return {
+      projectId,
+      name: project.name,
+      repoPath: project.repoPath,
+      mainRepoTouched: false,
+      requiresForce: all.length > 0,
+      threads,
+      removedPaths,
+      keptPaths,
+      deletedBranches: unique(threads.flatMap((t) => (t.branch?.action === "delete" ? [t.branch.name] : []))),
+      lanes: (this.deps.lanes?.() ?? []).filter((l) => l.projectId === projectId).map((l) => l.id),
+    };
+  }
+
+  private async preview(
+    thread: Thread,
+    project: Project,
+    others: readonly Thread[],
+    opts: { force: boolean; keepUnmerged?: boolean },
+  ): Promise<ThreadDeletePreview> {
+    const plan = await this.planDelete(thread, project, others, opts);
+    const windows = thread.tmuxWindow ? await this.deps.tmux.listWindows().catch(() => []) : [];
+    const closesTab = windows.some((w) => w.name === thread.tmuxWindow && isThreadWindow(w));
+    return {
+      threadId: thread.id,
+      title: thread.title,
+      kind: thread.kind,
+      closesTab,
+      processes: await this.terminalProcesses(thread),
+      ...(plan.worktree ? { worktree: plan.worktree } : {}),
+      ...(plan.branch ? { branch: plan.branch } : {}),
+      mainRepoTouched: false,
+      conversationKept: thread.sessionIds.length > 0 || thread.activeSessionId !== undefined,
+      requiresForce: plan.needsForce,
+      ...(plan.blocked ? { blocked: plan.blocked.message } : {}),
+      childrenMovedToTopLevel: others.filter((t) => t.parentThreadId === thread.id).map((t) => t.id),
+      ...(plan.heir ? { newWorktreeOwner: plan.heir.id } : {}),
+    };
+  }
+
+  /**
+   * What deleting `thread` does to its folder and branch, given the threads that remain (`others`). Only a worktree /
+   * branch ccx created for this thread (positive, persisted evidence) is ever removed: never a folder the thread was
+   * adopted into, a user-made linked worktree, or the repository itself. `blocked`: the error a delete without force
+   * answers (nothing changes then). Reads git; changes nothing.
+   */
+  private async planDelete(
+    thread: Thread,
+    project: Project,
+    others: readonly Thread[],
+    opts: { force: boolean; keepUnmerged?: boolean },
+  ): Promise<DeletePlan> {
+    const path = thread.worktreePath || undefined;
+    // ADR 0003: a workspace thread owns nothing on disk (no ccx worktree; lanes are observed only).
+    if (project.kind === "workspace" || !path) return { needsForce: false };
+    const branchName = thread.branch || undefined;
+    const keepBoth = (reason: DeleteWorktreePlan["reason"], branchReason: DeleteBranchPlan["reason"], extra = {}) => ({
+      needsForce: false,
+      worktree: { path, action: "keep" as const, reason, ...extra },
+      ...(branchName ? { branch: { name: branchName, action: "keep" as const, reason: branchReason } } : {}),
+    });
+    if (path === project.repoPath) return keepBoth("main_repo", "not_owned");
+    // An unmanaged thread only records where an outside session ran: never remove that directory.
+    if (thread.unmanaged || !thread.ownsWorktree) return keepBoth("not_owned", "not_owned");
+    const sharers = others.filter((t) => t.worktreePath === path);
+    if (sharers.length > 0) {
+      const heir = sharers[0] && !sharers[0].ownsWorktree ? sharers[0] : undefined;
+      return {
+        ...keepBoth("shared", "shared", { sharedWith: sharers.map((t) => t.id) }),
+        ...(heir ? { heir } : {}),
+      };
+    }
+    const ownedBranch =
+      thread.ownsBranch && branchName && !others.some((t) => t.branch === branchName) ? branchName : undefined;
+    const branchKeep: DeleteBranchPlan | undefined =
+      branchName && !ownedBranch
+        ? {
+            name: branchName,
+            action: "keep",
+            reason: others.some((t) => t.branch === branchName) ? "shared" : "not_owned",
+          }
+        : undefined;
+    await folderGate().require(path);
+    // The checkout must still be the one ccx created: a linked worktree of this repository on the recorded branch.
+    // Anything else there now (another checkout, a switched branch, a plain folder) is kept, even with force.
+    if (!(await this.sameCheckout(project.repoPath, path, branchName))) return keepBoth("changed", "worktree_kept");
+    if (!opts.force) {
+      const wm = this.deps.worktrees;
+      let problem: { reason: "dirty" | "unmerged"; error: CcxError } | undefined;
+      try {
+        if (existsSync(path) && (await wm.isRepo(path)) && (await wm.isDirty(path))) {
+          problem = {
+            reason: "dirty",
+            error: new CcxError("branch_unmerged", `worktree ${path} has uncommitted changes`),
+          };
+        } else if (ownedBranch && !(await this.isMergedOrMissing(project.repoPath, ownedBranch))) {
+          problem = {
+            reason: "unmerged",
+            error: new CcxError("branch_unmerged", `branch ${ownedBranch} is not merged`),
+          };
+        }
+      } catch (err) {
+        if (!(err instanceof CcxError) || err.code !== "branch_unmerged") throw err;
+        problem = { reason: "unmerged", error: err };
+      }
+      if (problem) {
+        const kept = keepBoth(problem.reason, problem.reason === "unmerged" ? "unmerged" : "worktree_kept");
+        // A project delete keeps the work; a thread delete refuses until the user forces it.
+        return opts.keepUnmerged ? kept : { ...kept, needsForce: true, blocked: problem.error };
+      }
+    }
+    return {
+      needsForce: false,
+      worktree: { path, action: "remove" },
+      ...(ownedBranch ? { branch: { name: ownedBranch, action: "delete" } } : branchKeep ? { branch: branchKeep } : {}),
+    };
+  }
+
+  /** What runs in the thread's terminal right now (stopped by a delete); empty when nothing does. */
+  private async terminalProcesses(thread: Thread): Promise<DeleteProcess[]> {
+    if (thread.unmanaged || !thread.tmuxWindow) return [];
+    const win = await this.window(thread).catch((): WindowState => ({ kind: "missing" }));
+    if (win.kind !== "running" || win.panePid === undefined) return [];
+    const snap = await (this.deps.paneInspector ?? systemPaneInspector)(win.panePid).catch(() => undefined);
+    if (!snap) return [];
+    return snap.processes
+      .filter((p) => p.pid === snap.leader.pid || p.pgid === snap.leader.tpgid || isClaudeCommand(p.comm, p.args))
+      .map((p) => {
+        const what: DeleteProcess["what"] = isClaudeCommand(p.comm, p.args)
+          ? "claude"
+          : isShellName(p.comm)
+            ? "shell"
+            : "program";
+        const command = what === "claude" ? "claude" : (p.args || p.comm).replace(/^-/, "").slice(0, 120);
+        return { pid: p.pid, what, command };
+      });
   }
 
   /**
@@ -1253,6 +1416,21 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (!p) throw new CcxError("not_found", `project ${id} not found`);
     return p;
   }
+}
+
+/** How deleting one thread treats its folder and branch (planDelete). */
+interface DeletePlan {
+  worktree?: DeleteWorktreePlan;
+  branch?: DeleteBranchPlan;
+  /** A fork sharing the worktree that takes it over. */
+  heir?: Thread;
+  /** Without force the delete is refused with this error (nothing changes). */
+  blocked?: CcxError;
+  needsForce: boolean;
+}
+
+function unique(list: readonly string[]): string[] {
+  return [...new Set(list)];
 }
 
 /** Thread ids ordered so every fork comes before its parent (post-order over the fork tree). */

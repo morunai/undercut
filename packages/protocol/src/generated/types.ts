@@ -2061,7 +2061,16 @@ export type UpdateProjectResponse = {
  * touched.
  */
 export type DeleteProjectResponse = {
+    /**
+     * Every thread folder (worktree) that is still on disk after the delete (not the project
+     * folder itself): offer "Reveal in Finder".
+     */
+    keptPaths: string[];
     projectId: string;
+    /**
+     * The project folder: never touched.
+     */
+    repoPath: string;
     /**
      * One entry per deleted thread, children before parents.
      */
@@ -2074,19 +2083,104 @@ export type DeleteProjectResponse = {
  * are never touched (ADR 0003).
  */
 export type DeleteThreadResponse = {
+    /**
+     * What happened to its branch. Absent when it has none.
+     */
+    branch?:       DeleteBranchPlan;
     branchDeleted: boolean;
     /**
-     * Project delete only: this ccx worktree had uncommitted or unmerged work, so it (and its
-     * branch) were left on disk.
+     * A ccx worktree left on disk because it had uncommitted or unmerged work (project delete)
+     * or is no longer the checkout ccx made. See `worktree` for every case.
      */
     keptWorktree?: string;
-    threadId:      string;
-    windowKilled:  boolean;
+    /**
+     * Processes that ran in the thread's terminal and were stopped with it.
+     */
+    stopped?:     DeleteProcess[];
+    threadId:     string;
+    windowKilled: boolean;
+    /**
+     * What happened to the thread's folder (`action: remove` = removed). Absent when it has
+     * none.
+     */
+    worktree?: DeleteWorktreePlan;
     /**
      * false when the worktree is shared with another thread.
      */
     worktreeRemoved: boolean;
 }
+
+/**
+ * What happened to its branch. Absent when it has none.
+ */
+export type DeleteBranchPlan = {
+    action: DeleteBranchPlanAction;
+    name:   string;
+    /**
+     * `not_owned`: ccx did not create it (e.g. `main`); `shared`: another thread is on it;
+     * `unmerged`: it has commits not merged; `worktree_kept`: its worktree stays, so does the
+     * branch.
+     */
+    reason?: DeleteBranchPlanReason;
+}
+
+export type DeleteBranchPlanAction = "delete" | "keep";
+
+/**
+ * `not_owned`: ccx did not create it (e.g. `main`); `shared`: another thread is on it;
+ * `unmerged`: it has commits not merged; `worktree_kept`: its worktree stays, so does the
+ * branch.
+ */
+export type DeleteBranchPlanReason = "not_owned" | "shared" | "unmerged" | "worktree_kept";
+
+export type DeleteProcess = {
+    /**
+     * e.g. `claude`, `zsh`, `npm run dev`.
+     */
+    command: string;
+    pid:     number;
+    /**
+     * `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
+     * `program` running in it.
+     */
+    what: What;
+}
+
+/**
+ * `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
+ * `program` running in it.
+ */
+export type What = "claude" | "shell" | "program";
+
+/**
+ * What happened to the thread's folder (`action: remove` = removed). Absent when it has
+ * none.
+ */
+export type DeleteWorktreePlan = {
+    action: DeleteWorktreePlanAction;
+    path:   string;
+    /**
+     * Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
+     * it: an outside session's folder, a user's checkout), `shared` (another thread uses it,
+     * see sharedWith), `changed` (no longer the checkout ccx made: branch switched or folder
+     * replaced), `dirty` (uncommitted changes), `unmerged` (its branch has commits not merged).
+     */
+    reason?: DeleteWorktreePlanReason;
+    /**
+     * Threads that keep using it.
+     */
+    sharedWith?: string[];
+}
+
+export type DeleteWorktreePlanAction = "remove" | "keep";
+
+/**
+ * Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
+ * it: an outside session's folder, a user's checkout), `shared` (another thread uses it,
+ * see sharedWith), `changed` (no longer the checkout ccx made: branch switched or folder
+ * replaced), `dirty` (uncommitted changes), `unmerged` (its branch has commits not merged).
+ */
+export type DeleteWorktreePlanReason = "main_repo" | "not_owned" | "shared" | "changed" | "dirty" | "unmerged";
 
 /**
  * POST /v1/threads. Exactly one of projectId / repoPath is required; repoPath registers the
@@ -2215,6 +2309,85 @@ export type ForkThreadRequest = {
 
 export type ForkThreadResponse = {
     thread: Thread;
+}
+
+/**
+ * GET /v1/projects/:id/delete-preview: exactly what DELETE /v1/projects/:id?force=true
+ * would do now (threads in deletion order, each like a thread preview, except that work is
+ * kept instead of refusing). Nothing changes.
+ */
+export type ProjectDeletePreview = {
+    deletedBranches: string[];
+    /**
+     * Thread folders that stay on disk (besides the project folder), with the reason in
+     * `threads`.
+     */
+    keptPaths: string[];
+    /**
+     * Workspace lanes (ADR 0003) whose shell tabs close; their worktrees stay.
+     */
+    lanes:           string[];
+    mainRepoTouched: boolean;
+    name:            string;
+    projectId:       string;
+    /**
+     * Worktrees that will be removed.
+     */
+    removedPaths: string[];
+    repoPath:     string;
+    /**
+     * It has threads: DELETE needs `force=true`.
+     */
+    requiresForce: boolean;
+    threads:       ThreadDeletePreview[];
+}
+
+/**
+ * GET /v1/threads/:id/delete-preview[?force=true]: exactly what DELETE /v1/threads/:id with
+ * the same `force` would do now. Nothing changes.
+ */
+export type ThreadDeletePreview = {
+    /**
+     * Why the delete is refused without force (what force would discard).
+     */
+    blocked?: string;
+    branch?:  DeleteBranchPlan;
+    /**
+     * Forks nested under it: they stay, moved to the top level.
+     */
+    childrenMovedToTopLevel: string[];
+    /**
+     * Its tmux window exists and is closed.
+     */
+    closesTab: boolean;
+    /**
+     * The thread had a Claude conversation: its transcript stays in Claude Code's history
+     * (`claude --resume` can still open it).
+     */
+    conversationKept: boolean;
+    kind:             ThreadKind;
+    /**
+     * Always false: deleting never touches the project folder, its files or its branch.
+     */
+    mainRepoTouched: boolean;
+    /**
+     * A fork that shares the worktree and takes it over (it is removed when that fork is
+     * deleted).
+     */
+    newWorktreeOwner?: string;
+    /**
+     * What is running in its terminal and is stopped. Empty: nothing runs (a tab not reopened
+     * since a restart, an exited claude).
+     */
+    processes: DeleteProcess[];
+    /**
+     * Without force the delete is refused (409): the worktree has uncommitted changes or its
+     * branch is unmerged (`blocked`).
+     */
+    requiresForce: boolean;
+    threadId:      string;
+    title:         string;
+    worktree?:     DeleteWorktreePlan;
 }
 
 /**
@@ -2366,7 +2539,7 @@ export type OutsideSessionsSettings = {
 }
 
 export type OutsideSessionsChange = {
-    action: Action;
+    action: OutsideSessionsChangeAction;
     /**
      * e.g. `hook SessionStart (timeout 5)`, `statusLine wrapped by ccx-statusline`.
      */
@@ -2374,7 +2547,7 @@ export type OutsideSessionsChange = {
     path:        string;
 }
 
-export type Action = "add" | "update" | "remove" | "unchanged";
+export type OutsideSessionsChangeAction = "add" | "update" | "remove" | "unchanged";
 
 export type OutsideSessionsRequest = {
     enabled: boolean;

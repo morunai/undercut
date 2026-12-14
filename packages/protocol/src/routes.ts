@@ -30,6 +30,7 @@ import type {
   PermissionDecisionRequest,
   PermissionDecisionResponse,
   PermissionHookOutput,
+  ProjectDeletePreview,
   PromptRequest,
   PromptResponse,
   SizeControlRequest,
@@ -37,6 +38,7 @@ import type {
   StateSnapshot,
   TakeoverRequest,
   TakeoverResponse,
+  ThreadDeletePreview,
   TranscriptPage,
   UpdateProjectRequest,
   UpdateProjectResponse,
@@ -216,6 +218,8 @@ export const ROUTES = {
   updateProject: { method: "PATCH", path: "/v1/projects/:id" },
   /** ?force=true deletes the project's threads too; never touches the project folder. */
   deleteProject: { method: "DELETE", path: "/v1/projects/:id" },
+  /** Exactly what DELETE /v1/projects/:id?force=true would do now (processes, folders, branches). */
+  projectDeletePreview: { method: "GET", path: "/v1/projects/:id/delete-preview" },
   createThread: { method: "POST", path: "/v1/threads" },
   /** {title?, statusNote?, pinned?, done?} — MCP rename_thread / set_status_note, app pin / done. */
   updateThread: { method: "PATCH", path: "/v1/threads/:id" },
@@ -235,6 +239,8 @@ export const ROUTES = {
   prompt: { method: "POST", path: "/v1/threads/:id/prompt" },
   fork: { method: "POST", path: "/v1/threads/:id/fork" },
   deleteThread: { method: "DELETE", path: "/v1/threads/:id" },
+  /** Exactly what DELETE /v1/threads/:id (same ?force) would do now. */
+  threadDeletePreview: { method: "GET", path: "/v1/threads/:id/delete-preview" },
   /** Query: TRANSCRIPT_PARAMS. */
   transcript: { method: "GET", path: "/v1/threads/:id/transcript" },
   media: { method: "GET", path: "/v1/threads/:id/media" },
@@ -288,6 +294,7 @@ export interface RouteBodies {
   createProject: { request: CreateProjectRequest; response: CreateProjectResponse };
   updateProject: { request: UpdateProjectRequest; response: UpdateProjectResponse };
   deleteProject: { request: undefined; response: DeleteProjectResponse };
+  projectDeletePreview: { request: undefined; response: ProjectDeletePreview };
   createThread: { request: CreateThreadRequest; response: CreateThreadResponse };
   updateThread: { request: UpdateThreadRequest; response: UpdateThreadResponse };
   openThread: { request: undefined; response: OkResponse };
@@ -300,6 +307,7 @@ export interface RouteBodies {
   prompt: { request: PromptRequest; response: PromptResponse };
   fork: { request: ForkThreadRequest; response: ForkThreadResponse };
   deleteThread: { request: undefined; response: DeleteThreadResponse };
+  threadDeletePreview: { request: undefined; response: ThreadDeletePreview };
   transcript: { request: undefined; response: TranscriptPage };
   media: { request: undefined; response: undefined };
   pty: { request: undefined; response: undefined };

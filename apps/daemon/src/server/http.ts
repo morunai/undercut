@@ -327,6 +327,14 @@ export function createFetchHandler(deps: HttpDeps) {
       const res: TakeoverResponse = { ok: true, killedPids, thread };
       return json(res);
     })
+    .add("GET", ROUTES.threadDeletePreview.path, async ({ url }, { id }) => {
+      if (!deps.threads.previewDeleteThread) throw notImplemented("delete preview");
+      return json(await deps.threads.previewDeleteThread(id as string, { force: parseForce(url) }));
+    })
+    .add("GET", ROUTES.projectDeletePreview.path, async (_ctx, { id }) => {
+      if (!deps.threads.previewDeleteProject) throw notImplemented("delete preview");
+      return json(await deps.threads.previewDeleteProject(id as string));
+    })
     .add("DELETE", ROUTES.deleteThread.path, async ({ url }, { id }) => {
       const force = parseForce(url);
       return json(await deps.threads.deleteThread(id as string, { force }));
