@@ -120,6 +120,10 @@ function eventDetail(e: Event): string {
       return `pairing request from "${e.payload.claim.deviceName}" ${e.payload.claim.status}`;
     case "device.revoked":
       return `device ${e.payload.deviceId} revoked`;
+    case "recovery": {
+      const r = e.payload.recovery;
+      return `recovered (${r.reason}): ${r.windowsRecreated} window(s) rebuilt, ${r.stopped.length} stopped, ${r.resumable.filter((x) => x.resumed).length} resumed`;
+    }
     case "thread.activity":
       return e.payload.activity?.text ?? "(cleared)";
     case "thread.status": {

@@ -62,6 +62,11 @@ export interface RecoveryDeps {
   staggerMs?: number;
   /** Terminal threads: the processes on a pane's terminal (threads/foreground.ts; default ps). */
   paneInspector?: PaneInspector;
+  /**
+   * Threads to start right away besides pinned ones (tmux lost while the daemon runs: the sessions that were working
+   * resume at once, one at a time). Called with the thread as it was before recovery changed it.
+   */
+  eager?: (thread: Thread) => boolean;
 }
 
 function isTmuxServer(tmux: TmuxAdapter): tmux is TmuxServer {
@@ -201,7 +206,8 @@ async function reconcileLazy(
   const releaser = deps.releaser ?? new StaggeredReleaser(tmux, deps.staggerMs ?? 1000);
   for (const thread of threads) {
     // Never start a second writer of a session that runs in another terminal.
-    if (!thread.pinned || !lazy.has(thread.id) || thread.openElsewhere) continue;
+    const wanted = thread.pinned || deps.eager?.(thread) === true;
+    if (!wanted || !lazy.has(thread.id) || thread.openElsewhere) continue;
     try {
       if ((await releaser.release(thread.tmuxWindow)) === false) continue;
       report.resumed.push(thread.id);

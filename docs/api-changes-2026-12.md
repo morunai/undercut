@@ -566,6 +566,7 @@ From the product QA review of Dec 15 (`ccx-QA-2026-12-15/REVIEW.md`). New capabi
 | `delete.preview` | §Q4: `GET /v1/threads/:id/delete-preview`, `GET /v1/projects/:id/delete-preview`, richer delete responses |
 | `history` | §Q5: `GET /v1/threads/:id/history`, `GET/POST /v1/threads/:id/scroll` |
 | `thread.exitState` | §Q6: `Thread.lastExit`, `Thread.resumable`, `Thread.canFork`, `Session.hasMessages` |
+| `recovery.live` | §Q7: `recovery` event, `StateSnapshot.recovery`, tmux watchdog, start-up discovery of outside sessions |
 
 ### Q1. Pairing without commands (P0 #1)
 
@@ -878,6 +879,39 @@ Without a conversation the answer is **409** with a sentence to show as is (no i
 - no session: "Nothing to fork yet: Claude has not started a conversation in this thread." (terminal tabs: "…start
   Claude in this terminal (type `claude`) and send a first message.")
 - a session without messages: "Nothing to fork yet: this conversation has no messages. Send Claude a message first."
+
+### Q7. Recovery while running (P1 #11)
+
+- **Outside sessions on start-up.** A session started in another terminal while the daemon was down (its transcript
+  written in the 30 minutes before the daemon started, not claimed by a thread) is listed right after start-up, not
+  only after its next message.
+- **tmux lost while the daemon runs.** The daemon asks ccx's tmux server for its pid every second. When no server
+  answers, or another one does (something started a fresh server in between), every window was lost: the daemon
+  runs the start-up reconciliation again at once (a lazy window per thread), starts **pinned threads and the ones
+  that were in the middle of a turn** (`working` / `needs_input`) one at a time (never a session that is open in
+  another terminal), marks their in-flight subagents and background shells interrupted, and publishes `recovery`.
+  Detection plus rebuild takes about 1–2 s.
+
+#### Event `recovery` (new) and `StateSnapshot.recovery` (new, optional) — `RecoveryInfo`
+
+```json
+{"type": "recovery", "seq": 1204, "ts": 1797271000000, "payload": {"recovery": {
+  "reason": "tmux_lost", "at": 1797271000000, "windowsRecreated": 5, "agentsInterrupted": 1,
+  "stopped": [{"threadId": "thr_01…a", "title": "fix cart", "processes": ["claude"], "wasWorking": true},
+              {"threadId": "thr_01…b", "title": "zsh — shop", "processes": ["shell", "claude"]},
+              {"threadId": "thr_01…c", "title": "npm run dev", "processes": ["shell"]}],
+  "resumable": [{"threadId": "thr_01…a", "title": "fix cart", "sessionId": "2f1c…", "resumed": true},
+                {"threadId": "thr_01…b", "title": "zsh — shop", "sessionId": "77aa…", "resumed": false}]}}}
+```
+- `reason`: `tmux_lost` (while running) or `startup` (windows were missing when the daemon started: reboot, tmux
+  killed while it was down; only reported when something was rebuilt).
+- `stopped`: what was running in each tab and is gone (`claude`: a conversation process, `wasWorking`: mid-turn;
+  `shell`: the tab's shell and whatever ran in it, e.g. a dev server). Say it plainly: these processes did not
+  survive; "nothing is lost" applies to the conversations and the organisation, not to in-flight shell work.
+- `resumable`: conversations that continue: `resumed: true` already started again; `false` resumes when its tab is
+  opened.
+- `StateSnapshot.recovery` carries the last one of this daemon run, so a client that connects later can still show
+  it once (compare `at` with what it showed).
 
 ---
 

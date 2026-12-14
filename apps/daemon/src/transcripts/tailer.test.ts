@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { appendFileSync, cpSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  cpSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { ManualClock } from "../clock";
 import { CcxError } from "../errors";
@@ -293,6 +302,21 @@ describe("tailing (D23, D24)", () => {
         derivedFrom: [{ id: PARENT, via: "background" }],
       },
     ]);
+  });
+
+  test("at start, a recent unclaimed session (begun while the daemon was down) is reported at once; old or claimed ones are not", async () => {
+    const { tailer, store, root, discovered } = setup({ copy: [LSLUG] });
+    claim(store, "thr_a", PARENT);
+    const old = join(root, LSLUG, "10000000-0000-4000-8000-0000000000bb.jsonl");
+    const recent = join(root, LSLUG, "10000000-0000-4000-8000-0000000000cc.jsonl");
+    cpSync(old, recent);
+    const hoursAgo = new Date(Date.now() - 3 * 3600_000);
+    utimesSync(old, hoursAgo, hoursAgo);
+    await tailer.start();
+    await tailer.flush();
+    // No append needed: reported from the start-up scan (the pipeline reads its cwd and title itself).
+    expect(discovered.map((d) => d.sessionId)).toEqual(["10000000-0000-4000-8000-0000000000cc"]);
+    expect(discovered[0]?.path).toBe(recent);
   });
 
   test("meta.json changes are re-read; workflow agents carry no toolUseId (Q16)", async () => {

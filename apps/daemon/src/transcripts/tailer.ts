@@ -125,6 +125,11 @@ export interface TailerOptions {
   isClaimed?: (sessionId: string) => boolean;
   /** Subagent dirs are rescanned only for sessions whose main file changed this recently. Default 6 h. */
   activeWindowMs?: number;
+  /**
+   * At start, unclaimed main sessions written this recently are reported through onNewSession right away (a session
+   * started in another terminal while the daemon was down), not only after their next append. Default 30 min; 0 off.
+   */
+  recentDiscoveryMs?: number;
 }
 
 interface Tracked {
@@ -152,6 +157,9 @@ interface ShellWatch {
 const SHELL_WATCH_MAX_MS = 24 * 3600_000;
 const TRAILER_RE = /\[(?:exited with code (-?\d+)|(killed))\]\s*$/;
 
+/** Written within `windowMs` before now (a clock a minute behind the file system still counts). */
+const isRecent = (ageMs: number, windowMs: number): boolean => ageMs >= -60_000 && ageMs <= windowMs;
+
 const unref = (t: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>): void => {
   (t as { unref?: () => void }).unref?.();
 };
@@ -163,7 +171,15 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
   private readonly clock: Clock;
   private readonly log: (message: string, err?: unknown) => void;
   private readonly opts: Required<
-    Pick<TailerOptions, "debounceMs" | "pollIntervalMs" | "fullScanIntervalMs" | "newSessionGraceMs" | "activeWindowMs">
+    Pick<
+      TailerOptions,
+      | "debounceMs"
+      | "pollIntervalMs"
+      | "fullScanIntervalMs"
+      | "newSessionGraceMs"
+      | "activeWindowMs"
+      | "recentDiscoveryMs"
+    >
   > & {
     watch: boolean;
   };
@@ -203,6 +219,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       fullScanIntervalMs: opts.fullScanIntervalMs ?? 30_000,
       newSessionGraceMs: opts.newSessionGraceMs ?? 1500,
       activeWindowMs: opts.activeWindowMs ?? 6 * 3600_000,
+      recentDiscoveryMs: opts.recentDiscoveryMs ?? 30 * 60_000,
     };
     this.isClaimed = opts.isClaimed ?? ((id) => this.store.getSession(id) !== undefined);
   }
@@ -499,6 +516,16 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       }
       this.files.set(path, f);
       if (ref.kind === "main") this.located.set(ref.sessionId, path);
+      // Written shortly before the daemon started (a session begun elsewhere while it was down): report it now.
+      if (
+        !fromStart &&
+        !this.initialScanDone &&
+        ref.kind === "main" &&
+        this.opts.recentDiscoveryMs > 0 &&
+        isRecent(this.clock.now() - st.mtimeMs, this.opts.recentDiscoveryMs)
+      ) {
+        this.maybeDiscover(f, { cwd: undefined, meta: [] });
+      }
       if (!fromStart) return st;
     }
     this.schedule(f);
@@ -604,7 +631,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
     f.lastBoundary = folded;
   }
 
-  private maybeDiscover(f: Tracked, batch: TailBatch): void {
+  private maybeDiscover(f: Tracked, batch: Pick<TailBatch, "cwd" | "meta">): void {
     const sessionId = f.ref.sessionId;
     if (this.discovered.has(sessionId) || this.pendingDiscovery.has(sessionId)) return;
     const fire = () => {

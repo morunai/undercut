@@ -11,3 +11,4 @@
  */
 export type { Recovery, RecoveryReport } from "../interfaces";
 export { createRecovery, type LiveClaude, type RecoveryDeps } from "./reconcile";
+export { summarizeRecovery, TmuxWatchdog, type WatchdogDeps } from "./watchdog";

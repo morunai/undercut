@@ -40,6 +40,7 @@ import type {
   ProjectKind,
   PromptRequest,
   PromptResponse,
+  RecoveryInfo,
   Session,
   StateSnapshot,
   Thread,
@@ -139,6 +140,8 @@ export interface ThreadServiceDeps {
   lanes?: () => Lane[];
   /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
   activities?: () => ThreadActivity[];
+  /** The last recovery of this daemon run (StateSnapshot.recovery). */
+  recovery?: () => RecoveryInfo | undefined;
   log?: (message: string, err?: unknown) => void;
   /**
    * "Move into ccx": claude processes running in a folder and the session each writes (default: ps + lsof, session
@@ -1381,6 +1384,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       ...state,
       ...(this.deps.lanes ? { lanes: this.deps.lanes() } : {}),
       ...(this.deps.activities ? { activities: this.deps.activities() } : {}),
+      ...(this.deps.recovery?.() ? { recovery: this.deps.recovery() as RecoveryInfo } : {}),
     };
   }
 

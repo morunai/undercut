@@ -60,6 +60,100 @@
       "items": {
         "$ref": "thread.schema.json#/$defs/ThreadActivity"
       }
+    },
+    "recovery": {
+      "$ref": "#/$defs/RecoveryInfo",
+      "description": "The last recovery of this daemon run (at start-up, or after the tmux server was lost): what stopped and which conversations can be resumed. Absent when nothing needed recovering."
+    }
+  },
+  "$defs": {
+    "RecoveryProcess": {
+      "title": "RecoveryProcess",
+      "type": "string",
+      "enum": ["claude", "shell"]
+    },
+    "RecoveryStopped": {
+      "title": "RecoveryStopped",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "title", "processes"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "processes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecoveryProcess"
+          },
+          "description": "What was running in its tab and stopped (a claude turn in progress, the tab's shell and whatever ran in it)."
+        },
+        "wasWorking": {
+          "type": "boolean",
+          "description": "Claude was in the middle of a turn (working / waiting for a permission)."
+        }
+      }
+    },
+    "RecoveryResumable": {
+      "title": "RecoveryResumable",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "title", "sessionId", "resumed"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "resumed": {
+          "type": "boolean",
+          "description": "Already started again (pinned, or it was working); false: it resumes when its tab is opened."
+        }
+      }
+    },
+    "RecoveryInfo": {
+      "title": "RecoveryInfo",
+      "description": "What a recovery found and did. `tmux_lost`: ccx's tmux server died while the daemon ran (detected within about 2 s); every window was rebuilt. `startup`: the daemon started and windows were missing (reboot, tmux killed while it was down).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason", "at", "stopped", "resumable", "windowsRecreated", "agentsInterrupted"],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": ["startup", "tmux_lost"]
+        },
+        "at": {
+          "type": "integer"
+        },
+        "stopped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecoveryStopped"
+          }
+        },
+        "resumable": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecoveryResumable"
+          }
+        },
+        "windowsRecreated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "agentsInterrupted": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Subagents and background shells marked interrupted."
+        }
+      }
     }
   }
 }

@@ -152,6 +152,10 @@ import Foundation
 /// A paired device was removed (DELETE /v1/devices/:id): its token no longer works and its
 /// sockets were closed (4401).
 ///
+/// ccx recovered from a lost tmux server (or recovered at start-up while clients were
+/// connected): tell the user what stopped and which conversations resume. The same value is
+/// in StateSnapshot.recovery.
+///
 /// Full state; always the first message on a fresh WS /v1/events connection.
 // MARK: - Event
 public struct Event: Codable {
@@ -205,6 +209,7 @@ public struct EventPayload: Codable {
     public let claim: PairingClaim?
     public let device: Device?
     public let deviceID: String?
+    public let recovery: RecoveryInfo?
     public let state: StateSnapshot?
 
     public enum CodingKeys: String, CodingKey {
@@ -228,10 +233,11 @@ public struct EventPayload: Codable {
         case claim = "claim"
         case device = "device"
         case deviceID = "deviceId"
+        case recovery = "recovery"
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, claim: PairingClaim?, device: Device?, deviceID: String?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -252,6 +258,7 @@ public struct EventPayload: Codable {
         self.claim = claim
         self.device = device
         self.deviceID = deviceID
+        self.recovery = recovery
         self.state = state
     }
 }
@@ -929,6 +936,103 @@ public enum ProjectKind: String, Codable {
     case workspace = "workspace"
 }
 
+/// The last recovery of this daemon run (at start-up, or after the tmux server was lost):
+/// what stopped and which conversations can be resumed. Absent when nothing needed
+/// recovering.
+///
+/// What a recovery found and did. `tmux_lost`: ccx's tmux server died while the daemon ran
+/// (detected within about 2 s); every window was rebuilt. `startup`: the daemon started and
+/// windows were missing (reboot, tmux killed while it was down).
+// MARK: - RecoveryInfo
+public struct RecoveryInfo: Codable {
+    /// Subagents and background shells marked interrupted.
+    public let agentsInterrupted: Int
+    public let at: Int
+    public let reason: RecoveryReason
+    public let resumable: [RecoveryResumable]
+    public let stopped: [RecoveryStopped]
+    public let windowsRecreated: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case agentsInterrupted = "agentsInterrupted"
+        case at = "at"
+        case reason = "reason"
+        case resumable = "resumable"
+        case stopped = "stopped"
+        case windowsRecreated = "windowsRecreated"
+    }
+
+    public init(agentsInterrupted: Int, at: Int, reason: RecoveryReason, resumable: [RecoveryResumable], stopped: [RecoveryStopped], windowsRecreated: Int) {
+        self.agentsInterrupted = agentsInterrupted
+        self.at = at
+        self.reason = reason
+        self.resumable = resumable
+        self.stopped = stopped
+        self.windowsRecreated = windowsRecreated
+    }
+}
+
+public enum RecoveryReason: String, Codable {
+    case startup = "startup"
+    case tmuxLost = "tmux_lost"
+}
+
+// MARK: - RecoveryResumable
+public struct RecoveryResumable: Codable {
+    /// Already started again (pinned, or it was working); false: it resumes when its tab is
+    /// opened.
+    public let resumed: Bool
+    public let sessionID: String
+    public let threadID: String
+    public let title: String
+
+    public enum CodingKeys: String, CodingKey {
+        case resumed = "resumed"
+        case sessionID = "sessionId"
+        case threadID = "threadId"
+        case title = "title"
+    }
+
+    public init(resumed: Bool, sessionID: String, threadID: String, title: String) {
+        self.resumed = resumed
+        self.sessionID = sessionID
+        self.threadID = threadID
+        self.title = title
+    }
+}
+
+// MARK: - RecoveryStopped
+public struct RecoveryStopped: Codable {
+    /// What was running in its tab and stopped (a claude turn in progress, the tab's shell and
+    /// whatever ran in it).
+    public let processes: [RecoveryProcess]
+    public let threadID: String
+    public let title: String
+    /// Claude was in the middle of a turn (working / waiting for a permission).
+    public let wasWorking: Bool?
+
+    public enum CodingKeys: String, CodingKey {
+        case processes = "processes"
+        case threadID = "threadId"
+        case title = "title"
+        case wasWorking = "wasWorking"
+    }
+
+    public init(processes: [RecoveryProcess], threadID: String, title: String, wasWorking: Bool?) {
+        self.processes = processes
+        self.threadID = threadID
+        self.title = title
+        self.wasWorking = wasWorking
+    }
+}
+
+/// `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
+/// terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
+public enum RecoveryProcess: String, Codable {
+    case claude = "claude"
+    case shell = "shell"
+}
+
 /// One Claude Code session (one .jsonl transcript) belonging to a thread. A thread spans
 /// several sessions through /clear, compaction and forks. Timestamps are Unix epoch
 /// milliseconds.
@@ -1033,6 +1137,10 @@ public struct StateSnapshot: Codable {
     /// Pending permission requests only.
     public let permissions: [PermissionRequest]
     public let projects: [Project]
+    /// The last recovery of this daemon run (at start-up, or after the tmux server was lost):
+    /// what stopped and which conversations can be resumed. Absent when nothing needed
+    /// recovering.
+    public let recovery: RecoveryInfo?
     /// Sequence number of the last event reflected in this snapshot.
     public let seq: Int
     public let sessions: [Session]
@@ -1045,18 +1153,20 @@ public struct StateSnapshot: Codable {
         case lanes = "lanes"
         case permissions = "permissions"
         case projects = "projects"
+        case recovery = "recovery"
         case seq = "seq"
         case sessions = "sessions"
         case statuslines = "statuslines"
         case threads = "threads"
     }
 
-    public init(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], seq: Int, sessions: [Session], statuslines: [Statusline], threads: [Thread]) {
+    public init(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], threads: [Thread]) {
         self.activities = activities
         self.agents = agents
         self.lanes = lanes
         self.permissions = permissions
         self.projects = projects
+        self.recovery = recovery
         self.seq = seq
         self.sessions = sessions
         self.statuslines = statuslines
@@ -1317,7 +1427,7 @@ public struct LastExit: Codable {
     public let reason: String?
     /// `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
     /// terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
-    public let what: LastExitWhat
+    public let what: RecoveryProcess
 
     public enum CodingKeys: String, CodingKey {
         case at = "at"
@@ -1326,19 +1436,12 @@ public struct LastExit: Codable {
         case what = "what"
     }
 
-    public init(at: Int, code: Int?, reason: String?, what: LastExitWhat) {
+    public init(at: Int, code: Int?, reason: String?, what: RecoveryProcess) {
         self.at = at
         self.code = code
         self.reason = reason
         self.what = what
     }
-}
-
-/// `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
-/// terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
-public enum LastExitWhat: String, Codable {
-    case claude = "claude"
-    case shell = "shell"
 }
 
 /// The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
@@ -1437,6 +1540,7 @@ public enum EventType: String, Codable {
     case projectCreated = "project.created"
     case projectDeleted = "project.deleted"
     case projectUpdated = "project.updated"
+    case recovery = "recovery"
     case sessionStarted = "session.started"
     case sessionUpdated = "session.updated"
     case snapshot = "snapshot"
@@ -2139,7 +2243,7 @@ public struct DeleteProcess: Codable {
     public let pid: Int
     /// `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
     /// `program` running in it.
-    public let what: DeleteProcessWhat
+    public let what: What
 
     public enum CodingKeys: String, CodingKey {
         case command = "command"
@@ -2147,7 +2251,7 @@ public struct DeleteProcess: Codable {
         case what = "what"
     }
 
-    public init(command: String, pid: Int, what: DeleteProcessWhat) {
+    public init(command: String, pid: Int, what: What) {
         self.command = command
         self.pid = pid
         self.what = what
@@ -2156,7 +2260,7 @@ public struct DeleteProcess: Codable {
 
 /// `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
 /// `program` running in it.
-public enum DeleteProcessWhat: String, Codable {
+public enum What: String, Codable {
     case claude = "claude"
     case program = "program"
     case shell = "shell"

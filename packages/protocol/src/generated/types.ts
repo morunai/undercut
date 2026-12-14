@@ -704,14 +704,14 @@ export type LastExit = {
      * `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
      * terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
      */
-    what: LastExitWhat;
+    what: RecoveryProcess;
 }
 
 /**
  * `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
  * terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
  */
-export type LastExitWhat = "shell" | "claude";
+export type RecoveryProcess = "shell" | "claude";
 
 /**
  * The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
@@ -1729,6 +1729,80 @@ export type DeviceRevokedEventPayload = {
 }
 
 /**
+ * ccx recovered from a lost tmux server (or recovered at start-up while clients were
+ * connected): tell the user what stopped and which conversations resume. The same value is
+ * in StateSnapshot.recovery.
+ */
+export type RecoveryEvent = {
+    payload: RecoveryEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "recovery";
+}
+
+export type RecoveryEventPayload = {
+    recovery: RecoveryInfo;
+}
+
+/**
+ * The last recovery of this daemon run (at start-up, or after the tmux server was lost):
+ * what stopped and which conversations can be resumed. Absent when nothing needed
+ * recovering.
+ *
+ * What a recovery found and did. `tmux_lost`: ccx's tmux server died while the daemon ran
+ * (detected within about 2 s); every window was rebuilt. `startup`: the daemon started and
+ * windows were missing (reboot, tmux killed while it was down).
+ */
+export type RecoveryInfo = {
+    /**
+     * Subagents and background shells marked interrupted.
+     */
+    agentsInterrupted: number;
+    at:                number;
+    reason:            RecoveryReason;
+    resumable:         RecoveryResumable[];
+    stopped:           RecoveryStopped[];
+    windowsRecreated:  number;
+}
+
+export type RecoveryReason = "startup" | "tmux_lost";
+
+export type RecoveryResumable = {
+    /**
+     * Already started again (pinned, or it was working); false: it resumes when its tab is
+     * opened.
+     */
+    resumed:   boolean;
+    sessionId: string;
+    threadId:  string;
+    title:     string;
+}
+
+export type RecoveryStopped = {
+    /**
+     * What was running in its tab and stopped (a claude turn in progress, the tab's shell and
+     * whatever ran in it).
+     */
+    processes: RecoveryProcess[];
+    threadId:  string;
+    title:     string;
+    /**
+     * Claude was in the middle of a turn (working / waiting for a permission).
+     */
+    wasWorking?: boolean;
+}
+
+/**
  * Full state; always the first message on a fresh WS /v1/events connection.
  */
 export type SnapshotEvent = {
@@ -1772,6 +1846,12 @@ export type StateSnapshot = {
      */
     permissions: PermissionRequest[];
     projects:    Project[];
+    /**
+     * The last recovery of this daemon run (at start-up, or after the tmux server was lost):
+     * what stopped and which conversations can be resumed. Absent when nothing needed
+     * recovering.
+     */
+    recovery?: RecoveryInfo;
     /**
      * Sequence number of the last event reflected in this snapshot.
      */
@@ -2196,14 +2276,14 @@ export type DeleteProcess = {
      * `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
      * `program` running in it.
      */
-    what: DeleteProcessWhat;
+    what: What;
 }
 
 /**
  * `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
  * `program` running in it.
  */
-export type DeleteProcessWhat = "claude" | "shell" | "program";
+export type What = "claude" | "shell" | "program";
 
 /**
  * What happened to the thread's folder (`action: remove` = removed). Absent when it has
@@ -2971,6 +3051,7 @@ export type Event =
   | PairingRequestedEvent
   | PairingResolvedEvent
   | DeviceRevokedEvent
+  | RecoveryEvent
   | SnapshotEvent;
 
 export type EventType = Event["type"];
@@ -3004,5 +3085,6 @@ export const EVENT_TYPES = [
   "pairing.requested",
   "pairing.resolved",
   "device.revoked",
+  "recovery",
   "snapshot",
 ] as const satisfies readonly EventType[];

@@ -144,6 +144,17 @@ export class CliTmux implements TmuxAdapter {
     return (await this.run(["list-sessions"])).code === 0;
   }
 
+  /**
+   * Pid of the tmux server on the socket, or undefined when none runs. A different pid than before means the server
+   * died and another one started (e.g. a tab was opened in between): every window was lost.
+   */
+  async serverPid(): Promise<number | undefined> {
+    const r = await this.run(["display-message", "-p", "#{pid}"]);
+    if (r.code !== 0) return undefined;
+    const pid = Number(r.stdout.trim());
+    return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+  }
+
   async ensureSession(): Promise<void> {
     if (await this.hasSession()) return;
     const r = await this.run(["new-session", "-d", "-s", this.sessionName, "-n", TMUX_PLACEHOLDER_WINDOW]);

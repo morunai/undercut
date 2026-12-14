@@ -228,6 +228,21 @@ describe("events", () => {
       },
     },
     { type: "device.revoked", seq: 18, ts: 18, payload: { deviceId: "dev_01jx" } },
+    {
+      type: "recovery",
+      seq: 19,
+      ts: 19,
+      payload: {
+        recovery: {
+          reason: "tmux_lost",
+          at: 19,
+          stopped: [{ threadId: fx.thread.id, title: "t", processes: ["shell", "claude"], wasWorking: true }],
+          resumable: [{ threadId: fx.thread.id, title: "t", sessionId: fx.session.id, resumed: true }],
+          windowsRecreated: 1,
+          agentsInterrupted: 0,
+        },
+      },
+    },
     { type: "lane.updated", seq: 13, ts: 13, threadId: fx.workspaceThread.id, payload: { lane: fx.lane } },
     { type: "lane.removed", seq: 14, ts: 14, payload: { laneId: fx.lane.id, projectId: fx.workspace.id } },
     {
@@ -256,6 +271,7 @@ describe("events", () => {
         "project.created",
         "project.deleted",
         "project.updated",
+        "recovery",
         "session.started",
         "session.updated",
         "snapshot",

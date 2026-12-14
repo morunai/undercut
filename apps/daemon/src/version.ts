@@ -26,4 +26,5 @@ export const DAEMON_CAPABILITIES = [
   "delete.preview",
   "history",
   "thread.exitState",
+  "recovery.live",
 ] as const;

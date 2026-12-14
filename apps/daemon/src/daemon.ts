@@ -17,6 +17,7 @@
 import { existsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname } from "node:path";
+import type { RecoveryInfo, Thread } from "@ccx/protocol";
 import { FolderAccess, type FolderProbe, folderGate, setFolderGate } from "./access";
 import { agentSignalsFromHook } from "./agents";
 import { systemClock } from "./clock";
@@ -35,7 +36,7 @@ import { LANE_ID_RE, LaneTracker } from "./lanes";
 import { checkReachability, PairingService } from "./pairing";
 import { auditPath, createFileAuditLog, createPermissionBroker, type DaemonPermissionBroker } from "./permissions";
 import { PtyWsHandler, TmuxPtyBridge } from "./pty";
-import { createRecovery } from "./recovery";
+import { createRecovery, summarizeRecovery, TmuxWatchdog } from "./recovery";
 import { type RunningServer, startServer } from "./server";
 import { createStore, type SqliteStore } from "./store";
 import { DaemonThreadService, type LaunchContext } from "./threads";
@@ -66,6 +67,8 @@ export interface DaemonOptions {
   elsewhereMs?: number;
   /** Pane monitor period (default 2000 ms; 0 = off). */
   paneMonitorMs?: number;
+  /** tmux server watchdog period (default 1000 ms; 0 = off): a lost server is rebuilt while the daemon runs. */
+  tmuxWatchMs?: number;
   /** ADR 0003 lane scan period (default 30 s; 0 = only hook-triggered scans). */
   laneScanMs?: number;
   /** Tailscale re-detection period for the remote listener (ADR 0002 C3; default 30 s; 0 = off). */
@@ -219,6 +222,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     cleanups.push(() => lanes.stop());
 
     let activity: ActivityMonitor | undefined;
+    let lastRecovery: RecoveryInfo | undefined;
     // Created below (it needs `threads`); the thread service asks it about outside claude processes.
     let elsewhereTracker: ElsewhereTracker | undefined;
     const threads = new DaemonThreadService({
@@ -227,6 +231,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       worktrees,
       lanes: () => lanes.list(),
       activities: () => activity?.list() ?? [],
+      recovery: () => lastRecovery,
       bus,
       ids,
       clock,
@@ -403,11 +408,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     let recovery: RecoveryReport = { windowsRecreated: [], resumed: [], agentsInterrupted: 0, orphanWindows: [] };
     // Sessions whose transcript exists have messages (Thread.resumable); rows from before store v11 learn it here.
     backfillHasMessages(store, log);
-    // Outside claude processes first: a session resumed in another terminal while the daemon was down is held,
-    // never released (pinned) or started a second time by recovery.
-    await elsewhere.scan();
-    try {
-      recovery = await createRecovery({
+    // The same reconciliation runs at start-up and when tmux is lost while the daemon runs (TmuxWatchdog).
+    const reconcile = (o: { startup: boolean; eager?: (t: Thread) => boolean }) =>
+      createRecovery({
         store,
         tmux,
         threads,
@@ -419,8 +422,22 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         interruptAgents: (threadIds, at) =>
           threadIds.reduce((n, threadId) => n + tx.agents.interruptOpen({ threadId }, at).length, 0),
         // Hook connections of the previous run died with it: their records can never be answered.
-        expirePermissions: () => permissions.abandonPending().length,
+        ...(o.startup ? { expirePermissions: () => permissions.abandonPending().length } : {}),
+        ...(o.eager ? { eager: o.eager } : {}),
       }).reconcile();
+    const remember = (info: RecoveryInfo) => {
+      lastRecovery = info;
+      bus.publish("recovery", { recovery: info });
+    };
+    // Outside claude processes first: a session resumed in another terminal while the daemon was down is held,
+    // never released (pinned) or started a second time by recovery.
+    await elsewhere.scan();
+    const beforeStartup = store.listThreads().filter((t) => !t.unmanaged && t.tmuxWindow);
+    try {
+      recovery = await reconcile({ startup: true });
+      if (recovery.windowsRecreated.length > 0) {
+        remember(summarizeRecovery("startup", clock.now(), beforeStartup, recovery, (id) => store.getThread(id)));
+      }
     } catch (err) {
       // Keep serving (state is intact in SQLite); opening a thread retries its window.
       log("recovery failed", err);
@@ -458,6 +475,23 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     }
     lanes.start();
     elsewhere.start();
+    // tmux lost while the daemon runs: rebuild within ~2 s, resume what was pinned or working, say what stopped.
+    if (opts.tmuxWatchMs !== 0) {
+      const watchdog = new TmuxWatchdog({
+        tmux,
+        store,
+        clock,
+        recover: async (eager) => {
+          await elsewhere.scan();
+          return reconcile({ startup: false, eager });
+        },
+        onRecovered: remember,
+        ...(opts.tmuxWatchMs !== undefined ? { intervalMs: opts.tmuxWatchMs } : {}),
+        log,
+      });
+      await watchdog.start();
+      cleanups.push(() => watchdog.stop());
+    }
 
     // C3: Tailscale connected after start-up, changed address, or went away → rebind the remote listener.
     const pollMs = opts.tailscalePollMs ?? 30_000;

@@ -76,6 +76,9 @@
       "$ref": "#/$defs/DeviceRevokedEvent"
     },
     {
+      "$ref": "#/$defs/RecoveryEvent"
+    },
+    {
       "$ref": "#/$defs/SnapshotEvent"
     }
   ],
@@ -927,6 +930,40 @@
           "properties": {
             "deviceId": {
               "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "RecoveryEvent": {
+      "title": "RecoveryEvent",
+      "description": "ccx recovered from a lost tmux server (or recovered at start-up while clients were connected): tell the user what stopped and which conversations resume. The same value is in StateSnapshot.recovery.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "recovery"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["recovery"],
+          "properties": {
+            "recovery": {
+              "$ref": "state.schema.json#/$defs/RecoveryInfo"
             }
           }
         }
