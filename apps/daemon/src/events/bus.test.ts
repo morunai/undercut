@@ -95,3 +95,18 @@ test("snapshot events cannot be published (type-level)", () => {
   };
   expect(typeof typeOnly).toBe("function");
 });
+
+describe("nested publication", () => {
+  test("an event published by a listener is delivered after the current one: live order = seq = replay", () => {
+    const bus = new InMemoryEventBus();
+    const live: number[] = [];
+    bus.subscribe((e) => {
+      if (e.type === "project.deleted")
+        bus.publish("lane.removed", { laneId: "lane_0123456789abcdef", projectId: "p" });
+    });
+    bus.subscribe((e) => live.push(e.seq));
+    bus.publish("project.deleted", { projectId: "p" });
+    expect(live).toEqual([1, 2]);
+    expect((bus.since(0) ?? []).map((e) => e.seq)).toEqual([1, 2]);
+  });
+});

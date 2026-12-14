@@ -15,6 +15,9 @@ export class InMemoryEventBus implements EventBus {
   private seq = 0;
   private readonly buffer: BusEvent[] = [];
   private readonly listeners = new Set<(event: BusEvent) => void>();
+  /** Events published while another is being delivered: delivered after it, in seq order. */
+  private readonly queue: BusEvent[] = [];
+  private delivering = false;
   private readonly clock: Clock;
   private readonly bufferSize: number;
   private readonly onListenerError: (err: unknown, event: BusEvent) => void;
@@ -38,6 +41,21 @@ export class InMemoryEventBus implements EventBus {
       : { ...base, threadId, payload }) as unknown as EventOf<T> & BusEvent;
     this.buffer.push(event);
     if (this.buffer.length > this.bufferSize) this.buffer.splice(0, this.buffer.length - this.bufferSize);
+    // A listener that publishes (e.g. lane.removed while handling project.deleted) must not overtake the event
+    // being delivered: live delivery stays in seq order, the same order replay (since) gives.
+    this.queue.push(event);
+    if (this.delivering) return event;
+    this.delivering = true;
+    try {
+      for (let next = this.queue.shift(); next; next = this.queue.shift()) this.deliver(next);
+    } finally {
+      this.delivering = false;
+      this.queue.length = 0;
+    }
+    return event;
+  }
+
+  private deliver(event: BusEvent): void {
     // Snapshot the listener set so (un)subscribing during delivery affects only later events.
     for (const listener of [...this.listeners]) {
       try {
@@ -46,7 +64,6 @@ export class InMemoryEventBus implements EventBus {
         this.onListenerError(err, event);
       }
     }
-    return event;
   }
 
   subscribe(listener: (event: BusEvent) => void): Unsubscribe {
