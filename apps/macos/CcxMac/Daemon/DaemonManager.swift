@@ -33,6 +33,15 @@ final class DaemonManager {
         var pid: Int
         var version: String?
         var url: String
+        /// The kernel's view of that pid when it was found: Switch Over signals only this same process.
+        var identity: KernelProcess?
+
+        init(pid: Int, version: String?, url: String, identity: KernelProcess? = nil) {
+            self.pid = pid
+            self.version = version
+            self.url = url
+            self.identity = identity
+        }
     }
 
     private(set) var phase: Phase = .checking
@@ -55,6 +64,10 @@ final class DaemonManager {
     @ObservationIgnored let installer: DaemonInstaller
     @ObservationIgnored private let api: any DaemonAPI
     @ObservationIgnored private let defaults: UserDefaults
+    /// Kernel lookups (tests replace them).
+    @ObservationIgnored var processLookup: (Int32) -> KernelProcess? = KernelProcess.of
+    @ObservationIgnored var listenerCheck: (Int32, Int) -> Bool = KernelProcess.listens
+    @ObservationIgnored var environmentLookup: (Int32) -> [String: String]? = KernelProcess.environment
 
     init(config: DaemonConfig, api: any DaemonAPI, bundled: BundledDaemon? = BundledDaemon.locate(),
          defaults: UserDefaults = .standard) {
@@ -83,8 +96,9 @@ final class DaemonManager {
         await runSetup(showOnboarding: !onboarded, daemonWasUp: health != nil)
     }
 
-    /// First install, upgrade or repair through `ccxd setup --json`.
-    func runSetup(showOnboarding: Bool, daemonWasUp: Bool = false) async {
+    /// First install, upgrade or repair through `ccxd setup --json`. `inherited`: settings of a daemon being
+    /// replaced (Switch Over).
+    func runSetup(showOnboarding: Bool, daemonWasUp: Bool = false, inherited: [String: String] = [:]) async {
         installError = nil
         installComplete = false
         foreign = nil
@@ -95,12 +109,13 @@ final class DaemonManager {
         prerequisites = prereq
         mark(.install)
         do {
-            let report = try await installer.setup(prerequisites: prereq)
+            let report = try await installer.setup(prerequisites: prereq, inherited: inherited)
             lastReport = report
             mark(.start)
             if let f = report.foreignDaemon {
                 // Usable as is: connect to it, and offer to switch over to the managed copy.
-                foreign = ForeignDaemon(pid: f.pid ?? 0, version: f.version, url: f.url)
+                foreign = ForeignDaemon(pid: f.pid ?? 0, version: f.version, url: f.url,
+                                        identity: f.pid.flatMap { Int32(exactly: $0) }.flatMap(processLookup))
                 runningVersion = f.version
                 for i in steps.indices { steps[i].1 = .done }
                 installComplete = true
@@ -134,19 +149,27 @@ final class DaemonManager {
         // Re-probe now: the notice may have been up for a while, and its pid may since belong to something else.
         let health = try? await api.health()
         let pid: Int32
-        switch ForeignDaemonCheck.verify(expectedPid: f.pid, health: health, process: KernelProcess.of) {
+        let port = config.port
+        switch ForeignDaemonCheck.verify(expectedPid: f.pid, retained: f.identity, health: health, process: processLookup,
+                                         ownsListener: { listenerCheck($0, port) }) {
         case .success(let p): pid = p
         case .failure(let why):
             installError = why.message
-            if let h = health, let hp = h.pid, hp != f.pid { foreign = ForeignDaemon(pid: hp, version: h.version, url: f.url) }
+            // Show what answers now; a second click re-verifies that one from scratch.
+            if let h = health, let hp = h.pid {
+                foreign = ForeignDaemon(pid: hp, version: h.version, url: f.url,
+                                        identity: Int32(exactly: hp).flatMap(processLookup))
+            }
             return
         }
+        // Read before it stops: the managed copy keeps this daemon's settings (network exposure included).
+        let inherited = ForeignDaemonCheck.inheritedSettings(environment: environmentLookup(pid))
         let stopped = await installer.stopForeignDaemon(pid: pid)
         guard stopped else {
             installError = "Couldn't stop the other ccx daemon (pid \(f.pid)). Quit it, then try again."
             return
         }
-        await runSetup(showOnboarding: phase == .onboarding)
+        await runSetup(showOnboarding: phase == .onboarding, inherited: inherited)
     }
 
     func finishOnboarding() {

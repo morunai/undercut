@@ -97,7 +97,8 @@ enum DaemonVersion {
 
 /// The launchd user agent that keeps the daemon running (SPEC §4.6: KeepAlive, restarts on crash, never kills tmux).
 enum LaunchAgentPlist {
-    static func render(config: DaemonConfig, executable: URL, path: [String]) -> [String: Any] {
+    /// `settings`: daemon settings (`DaemonConfig.daemonSettings`; default: the ones the app was started with).
+    static func render(config: DaemonConfig, executable: URL, path: [String], settings: [String: String]? = nil) -> [String: Any] {
         var env: [String: String] = [
             "HOME": config.userHome.path,
             "CCX_HOME": config.home.path,
@@ -105,10 +106,8 @@ enum LaunchAgentPlist {
         ]
         if config.port != DaemonConfig.defaultPort { env["CCX_PORT"] = String(config.port) }
         if let socket = config.tmuxSocket { env["CCX_TMUX_SOCKET"] = socket }
-        // Developer/test overrides the app itself was started with.
-        let own = ProcessInfo.processInfo.environment
-        for key in ["CCX_TAILSCALE", "CCX_WORKTREE_ROOT", "CCX_CLAUDE_BIN", "CCX_CLAUDE_PROJECTS_DIR"] {
-            if let v = own[key], !v.isEmpty { env[key] = v }
+        for (k, v) in settings ?? config.daemonSettings() where DaemonConfig.persistedSettings.contains(k) && !v.isEmpty {
+            env[k] = v
         }
         return [
             "Label": config.label,
@@ -126,8 +125,9 @@ enum LaunchAgentPlist {
         ]
     }
 
-    static func data(config: DaemonConfig, executable: URL, path: [String]) throws -> Data {
-        try PropertyListSerialization.data(fromPropertyList: render(config: config, executable: executable, path: path),
+    static func data(config: DaemonConfig, executable: URL, path: [String], settings: [String: String]? = nil) throws -> Data {
+        try PropertyListSerialization.data(fromPropertyList: render(config: config, executable: executable, path: path,
+                                                                    settings: settings),
                                            format: .xml, options: 0)
     }
 
@@ -269,18 +269,45 @@ struct DaemonInstaller: Sendable {
     var config: DaemonConfig
     var bundled: BundledDaemon?
     var runner = ProcessRunner()
+    /// launchctl itself (tests put a recording fake here).
+    var launchctlTool = "/bin/launchctl"
 
     private var uid: uid_t { getuid() }
     private var domain: String { "gui/\(uid)" }
     private var service: String { "\(domain)/\(config.label)" }
 
     var isPlistInstalled: Bool {
-        FileManager.default.fileExists(atPath: (config.isIsolated ? config.plistURL : config.userHome
-            .appending(path: "Library/LaunchAgents/\(DaemonConfig.defaultLabel).plist")).path)
+        FileManager.default.fileExists(atPath: config.plistURL.path)
     }
 
     func isLoaded() async -> Bool {
-        await runner.run("/bin/launchctl", ["print", service], timeout: 5).ok
+        await launchctl(["print", service], timeout: 5).ok
+    }
+
+    /// Every launchctl call goes through here. An isolated instance may only address its own service and plist
+    /// (`launchctlRefusal`); a refused call does not run and fails like launchctl would.
+    func launchctl(_ args: [String], timeout: TimeInterval) async -> ProcessRunner.Result {
+        if let why = Self.launchctlRefusal(args, config: config, uid: uid) {
+            return ProcessRunner.Result(status: -2, stdout: "", stderr: why)
+        }
+        return await runner.run(launchctlTool, args, timeout: timeout)
+    }
+
+    /// Why `launchctl <args>` must not run for `config` (nil: allowed). The production config manages
+    /// `dev.ccx.daemon` as before; an isolated one only its own label in the forms the installer uses, and nothing
+    /// at all while `isolationProblem` is set.
+    static func launchctlRefusal(_ args: [String], config: DaemonConfig, uid: uid_t = getuid()) -> String? {
+        guard config.isIsolated else { return nil }
+        if let problem = config.isolationProblem { return problem }
+        let domain = "gui/\(uid)", own = "\(domain)/\(config.label)"
+        let allowed: [[String]] = [
+            ["print", own], ["kickstart", own], ["kickstart", "-k", own], ["bootout", own],
+            ["bootstrap", domain, config.plistURL.path],
+        ]
+        guard allowed.contains(args) else {
+            return "Refusing launchctl \(args.joined(separator: " ")): this isolated copy of ccx only manages \(config.label)."
+        }
+        return nil
     }
 
     /// The user's login-shell PATH and where tmux / git / claude / bun live.
@@ -321,8 +348,11 @@ struct DaemonInstaller: Sendable {
 
     // MARK: Setup
 
-    /// Environment for `ccxd setup`: the login-shell PATH (so the LaunchAgent finds claude/tmux/git), the data dir, port.
-    func setupEnvironment(prerequisites: Prerequisites) -> [String: String] {
+    /// Environment for `ccxd setup`: the login-shell PATH (so the LaunchAgent finds claude/tmux/git), the data dir,
+    /// port, and the daemon settings setup persists into the LaunchAgent (network exposure included): the app's own
+    /// and, on Switch Over, those of the daemon being replaced (`inherited`). A setting given to neither is left as
+    /// the installed LaunchAgent has it (setup never drops one that is not passed).
+    func setupEnvironment(prerequisites: Prerequisites, inherited: [String: String] = [:]) -> [String: String] {
         var env: [String: String] = [
             "HOME": config.isIsolated ? config.installDir.path : config.userHome.path,
             "PATH": prerequisites.path.joined(separator: ":"),
@@ -330,6 +360,7 @@ struct DaemonInstaller: Sendable {
             "USER": NSUserName(),
         ]
         if config.port != DaemonConfig.defaultPort { env["CCX_PORT"] = String(config.port) }
+        for (k, v) in config.daemonSettings(inherited: inherited) { env[k] = v }
         if let s = config.tmuxSocket { env["CCX_TMUX_SOCKET"] = s }
         return env
     }
@@ -359,15 +390,16 @@ struct DaemonInstaller: Sendable {
     }
 
     /// Runs `ccxd setup --json` and returns its report. Throws only when setup could not run at all.
-    func setup(prerequisites: Prerequisites) async throws -> SetupReport {
+    func setup(prerequisites: Prerequisites, inherited: [String: String] = [:]) async throws -> SetupReport {
         guard let bundled else { throw InstallError.noBundledDaemon }
+        if let problem = config.isolationProblem { throw InstallError.setupFailed(problem) }
         if config.isIsolated {
             try FileManager.default.createDirectory(at: config.installDir, withIntermediateDirectories: true)
         }
         if let bin = config.binDir { try? FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true) }
         let flags = config.isIsolated ? await setupFlags(bundled.executable) : SetupFlags.none
-        let r = await runner.run(bundled.executable.path, setupArguments(flags: flags), env: setupEnvironment(prerequisites: prerequisites),
-                                 timeout: 60)
+        let r = await runner.run(bundled.executable.path, setupArguments(flags: flags),
+                                 env: setupEnvironment(prerequisites: prerequisites, inherited: inherited), timeout: 60)
         guard let report = Self.parseReport(r.stdout) else {
             throw InstallError.setupFailed(
                 "The background service could not be set up: \((r.stderr.isEmpty ? r.stdout : r.stderr).trimmingCharacters(in: .whitespacesAndNewlines))")
@@ -382,7 +414,7 @@ struct DaemonInstaller: Sendable {
                 launchAgent: .init(path: config.plistURL.path, status: "unchanged", action: "none"),
                 notes: ["a daemon not started by launchd is serving \(config.baseURL.absoluteString) (pid \(running.pid ?? 0))"])
         }
-        try await loadIsolatedAgent(prerequisites: prerequisites)
+        try await loadIsolatedAgent(prerequisites: prerequisites, settings: config.daemonSettings(inherited: inherited))
         return report
     }
 
@@ -395,16 +427,17 @@ struct DaemonInstaller: Sendable {
     }
 
     /// Isolated mode: our own agent (distinct label, plist outside ~/Library) running `$CCX_HOME/bin/ccx daemon`.
-    private func loadIsolatedAgent(prerequisites: Prerequisites) async throws {
+    private func loadIsolatedAgent(prerequisites: Prerequisites, settings: [String: String]) async throws {
         try FileManager.default.createDirectory(at: config.launchAgentsDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: config.logsDir, withIntermediateDirectories: true)
-        let plist = try LaunchAgentPlist.data(config: config, executable: config.installedExecutable, path: prerequisites.path)
+        let plist = try LaunchAgentPlist.data(config: config, executable: config.installedExecutable, path: prerequisites.path,
+                                              settings: settings)
         try plist.write(to: config.plistURL, options: .atomic)
-        _ = await runner.run("/bin/launchctl", ["bootout", service], timeout: 15)
-        var boot = await runner.run("/bin/launchctl", ["bootstrap", domain, config.plistURL.path], timeout: 15)
+        _ = await launchctl(["bootout", service], timeout: 15)
+        var boot = await launchctl(["bootstrap", domain, config.plistURL.path], timeout: 15)
         if !boot.ok {
             try? await Task.sleep(for: .seconds(1))
-            boot = await runner.run("/bin/launchctl", ["bootstrap", domain, config.plistURL.path], timeout: 15)
+            boot = await launchctl(["bootstrap", domain, config.plistURL.path], timeout: 15)
         }
         if !boot.ok, !(await isLoaded()) {
             throw InstallError.launchctl(boot.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -422,17 +455,15 @@ struct DaemonInstaller: Sendable {
     /// Start an installed agent that is not running.
     func start() async {
         if await isLoaded() {
-            _ = await runner.run("/bin/launchctl", ["kickstart", service], timeout: 10)
+            _ = await launchctl(["kickstart", service], timeout: 10)
         } else if isPlistInstalled {
-            let plist = config.isIsolated ? config.plistURL
-                : config.userHome.appending(path: "Library/LaunchAgents/\(DaemonConfig.defaultLabel).plist")
-            _ = await runner.run("/bin/launchctl", ["bootstrap", domain, plist.path], timeout: 15)
+            _ = await launchctl(["bootstrap", domain, config.plistURL.path], timeout: 15)
         }
     }
 
     /// Restart the daemon (Settings → Restart). tmux and claude keep running.
     func restart() async {
-        _ = await runner.run("/bin/launchctl", ["kickstart", "-k", service], timeout: 15)
+        _ = await launchctl(["kickstart", "-k", service], timeout: 15)
     }
 
     /// "Switch over": stop a daemon that launchd did not start, so the app's managed copy can take the port. Only
@@ -469,6 +500,7 @@ struct DaemonInstaller: Sendable {
     }
 
     func uninstallPlan(flags: SetupFlags, removeData: Bool) throws -> UninstallPlan {
+        if let problem = config.isolationProblem { throw InstallError.setupFailed(problem) }
         if removeData, !flags.purge { throw UninstallRefusal.cannotPurge }
         var args = ["setup", "--uninstall", "--json"]
         if let bin = config.binDir { args += ["--bin-dir", bin.path] }
@@ -483,9 +515,15 @@ struct DaemonInstaller: Sendable {
 
     /// Last line of defence: arguments that would make setup touch the production agent from an isolated instance.
     static func isSafe(_ plan: UninstallPlan, for config: DaemonConfig) -> Bool {
-        guard case .setup(let args) = plan, config.isIsolated else { return true }
-        guard let i = args.firstIndex(of: "--label"), i + 1 < args.count else { return false }
-        return args[i + 1] == config.label && config.label != DaemonConfig.defaultLabel
+        guard config.isIsolated else { return true }
+        guard config.isolationProblem == nil else { return false }
+        guard case .setup(let args) = plan else { return true }
+        func flag(_ name: String) -> String? {
+            guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
+            return args[i + 1]
+        }
+        return flag("--label") == config.label && config.label != DaemonConfig.defaultLabel
+            && flag("--plist") == config.plistURL.path
     }
 
     /// `ccxd setup --uninstall --json` (decoded leniently).
@@ -534,11 +572,11 @@ struct DaemonInstaller: Sendable {
         let exe = bundled?.executable ?? config.installedExecutable
         let flags = await setupFlags(exe)
         let plan = try uninstallPlan(flags: flags, removeData: removeData)
+        guard Self.isSafe(plan, for: config) else {
+            throw InstallError.setupFailed(config.isolationProblem ?? "Refusing to uninstall \(config.label): it would remove \(DaemonConfig.defaultLabel).")
+        }
         switch plan {
         case .setup(let args):
-            guard Self.isSafe(plan, for: config) else {
-                throw InstallError.setupFailed("Refusing to run setup --uninstall for \(config.label): it would remove \(DaemonConfig.defaultLabel).")
-            }
             let r = await runner.run(exe.path, args, env: setupEnvironment(prerequisites: prerequisites), timeout: 60)
             let report = UninstallReport.parse(r.stdout)
             guard let report, report.ok else {
@@ -547,7 +585,7 @@ struct DaemonInstaller: Sendable {
             }
             return report
         case .filesOnly:
-            _ = await runner.run("/bin/launchctl", ["bootout", service], timeout: 15)
+            _ = await launchctl(["bootout", service], timeout: 15)
             try? FileManager.default.removeItem(at: config.plistURL)
             removeIsolatedFiles()
             return UninstallReport(ok: true, launchAgent: "removed")
@@ -557,7 +595,7 @@ struct DaemonInstaller: Sendable {
     /// Isolated uninstall without setup: the binary copy, a `ccx` link pointing at it, and the plist setup wrote
     /// under the scratch HOME (never loaded: isolated setup runs with `--no-start`). Only this instance's label.
     func removeIsolatedFiles() {
-        guard config.isIsolated else { return }
+        guard config.isIsolated, config.isolationProblem == nil else { return }
         let fm = FileManager.default
         let exe = config.installedExecutable
         if let bin = config.binDir {
@@ -593,16 +631,82 @@ struct KernelProcess: Equatable, Sendable {
         return KernelProcess(pid: pid, startedAt: TimeInterval(tv.tv_sec) + TimeInterval(tv.tv_usec) / 1_000_000,
                                executable: path)
     }
+
+    /// Same process: pid, kernel start time and executable (a reused pid has another start time).
+    func isSameProcess(as other: KernelProcess) -> Bool {
+        pid == other.pid && abs(startedAt - other.startedAt) < 0.001 && executable == other.executable
+    }
+
+    /// The environment a process was started with (`KERN_PROCARGS2`; only for this user's processes).
+    static func environment(of pid: Int32) -> [String: String]? {
+        guard pid > 0 else { return nil }
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        var buf = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0 else { return nil }
+        return parseEnvironment(procArgs: Array(buf.prefix(size)))
+    }
+
+    /// `KERN_PROCARGS2` layout: argc (int32), the exec path, NUL padding, argc arguments, then `KEY=value` strings
+    /// up to an empty one.
+    static func parseEnvironment(procArgs buf: [UInt8]) -> [String: String]? {
+        guard buf.count > MemoryLayout<Int32>.size else { return nil }
+        let argc = Int(buf.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+        var i = MemoryLayout<Int32>.size
+        while i < buf.count, buf[i] != 0 { i += 1 }
+        while i < buf.count, buf[i] == 0 { i += 1 }
+        var strings: [String] = []
+        while i < buf.count {
+            var j = i
+            while j < buf.count, buf[j] != 0 { j += 1 }
+            if j == i { break }
+            strings.append(String(decoding: buf[i..<j], as: UTF8.self))
+            i = j + 1
+        }
+        guard argc >= 0, strings.count >= argc else { return nil }
+        var env: [String: String] = [:]
+        for s in strings.dropFirst(argc) {
+            guard let eq = s.firstIndex(of: "=") else { continue }
+            env[String(s[..<eq])] = String(s[s.index(after: eq)...])
+        }
+        return env
+    }
+
+    /// Whether `pid` holds a TCP socket listening on `port` (libproc; only for this user's processes).
+    static func listens(_ pid: Int32, port: Int) -> Bool {
+        guard pid > 0 else { return false }
+        let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard bytes > 0 else { return false }
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(bytes) / stride + 16)
+        let got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, Int32(fds.count * stride))
+        guard got > 0 else { return false }
+        for fd in fds.prefix(Int(got) / stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
+            var info = socket_fdinfo()
+            let size = Int32(MemoryLayout<socket_fdinfo>.stride)
+            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &info, size) == size,
+                  info.psi.soi_kind == Int32(SOCKINFO_TCP) else { continue }
+            let tcp = info.psi.soi_proto.pri_tcp
+            guard tcp.tcpsi_state == TSI_S_LISTEN else { continue }
+            if Int(UInt16(bigEndian: UInt16(truncatingIfNeeded: tcp.tcpsi_ini.insi_lport))) == port { return true }
+        }
+        return false
+    }
 }
 
-/// "Switch Over" safety: the pid shown in the notice is signalled only if, right now, the daemon answering on the
-/// port still reports that pid and the kernel's process with that pid is the same daemon (start time and executable
-/// match what the daemon reports). Anything else (the daemon exited and the pid was reused, another daemon took the
-/// port, a bogus pid) aborts.
+/// "Switch Over" safety: the pid shown in the notice is signalled only if, right now,
+/// - the daemon answering on the port still reports that pid,
+/// - the kernel's process with that pid is the very process seen when the notice went up (`retained`: same start
+///   time and executable, so the pid was not reused meanwhile),
+/// - that process itself holds the socket listening on the port (a health answer cannot vouch for another pid),
+/// - and, when the daemon reports them, its start time and executable match.
+/// Anything else (the daemon exited and the pid was reused, another daemon took the port, a bogus pid) aborts.
 enum ForeignDaemonCheck {
     struct Refusal: Error, Equatable { var message: String }
 
-    static func verify(expectedPid: Int, health: HealthInfo?, process: (Int32) -> KernelProcess?) -> Result<Int32, Refusal> {
+    static func verify(expectedPid: Int, retained: KernelProcess?, health: HealthInfo?,
+                       process: (Int32) -> KernelProcess?, ownsListener: (Int32) -> Bool) -> Result<Int32, Refusal> {
         guard let pid = Int32(exactly: expectedPid), pid > 1 else {
             return .failure(Refusal(message: "The other ccx daemon reported an invalid pid (\(expectedPid))."))
         }
@@ -611,6 +715,12 @@ enum ForeignDaemonCheck {
             return .failure(Refusal(message: "Another daemon now answers (pid \(health.pid.map(String.init) ?? "unknown")); nothing was stopped. Try again."))
         }
         guard let proc = process(pid) else { return .failure(Refusal(message: "Process \(pid) is gone; nothing was stopped.")) }
+        guard let retained, retained.isSameProcess(as: proc) else {
+            return .failure(Refusal(message: "Process \(pid) is not the daemon ccx found earlier; nothing was stopped. Try again."))
+        }
+        guard ownsListener(pid) else {
+            return .failure(Refusal(message: "Process \(pid) is not the one listening on the daemon's port; nothing was stopped."))
+        }
         if let started = health.startedAt {
             // Daemon clock (ms) vs kernel start time: the daemon stamps `startedAt` a moment after exec.
             let delta = Double(started) / 1000 - proc.startedAt
@@ -622,13 +732,20 @@ enum ForeignDaemonCheck {
            URL(fileURLWithPath: exe).resolvingSymlinksInPath().path != URL(fileURLWithPath: actual).resolvingSymlinksInPath().path {
             return .failure(Refusal(message: "Process \(pid) runs \(actual), not the daemon \(exe); nothing was stopped."))
         }
-        if health.startedAt == nil && health.executable == nil {
-            // Old daemon without identity fields: at least require a daemon-looking executable.
+        if health.startedAt == nil || health.executable == nil {
+            // A daemon that does not report its identity: at least require a daemon-looking executable.
             let name = proc.executable.map { ($0 as NSString).lastPathComponent } ?? ""
             guard ["ccx", "ccxd", "bun"].contains(name) else {
                 return .failure(Refusal(message: "Process \(pid) (\(name.isEmpty ? "unknown" : name)) does not look like a ccx daemon; nothing was stopped."))
             }
         }
         return .success(pid)
+    }
+
+    /// Daemon settings of the process being replaced, for the managed copy that takes over (exposure included).
+    /// Unreadable: Tailscale stays off, so switching over never opens the daemon to more than before.
+    static func inheritedSettings(environment: [String: String]?) -> [String: String] {
+        guard let environment else { return ["CCX_TAILSCALE": "off"] }
+        return environment.filter { DaemonConfig.persistedSettings.contains($0.key) && !$0.value.isEmpty }
     }
 }

@@ -32,6 +32,103 @@ final class InstallerTests: XCTestCase {
         XCTAssertTrue(c.isIsolated)
         XCTAssertEqual(c.baseURL.absoluteString, "http://127.0.0.1:47901")
         XCTAssertEqual(DaemonConfig.fromEnvironment(["CCX_PORT": "99999"]).port, 47800)
+        XCTAssertNil(c.isolationProblem)
+        XCTAssertNil(d.isolationProblem)
+    }
+
+    /// B3: a port alone (or a home alone) is isolated, and isolation always means its own label, plist, data
+    /// folder and setup HOME, derived when not given; leftovers that collide with production are a refusal.
+    func testIsolationDerivesItsOwnLabelPlistAndDataFolder() {
+        let me = URL(fileURLWithPath: "/Users/me")
+        let p = DaemonConfig.fromEnvironment(["CCX_PORT": "47911"], userHome: me)
+        let state = "/Users/me/Library/Application Support/ccx/isolated/dev.ccx.daemon.isolated-47911"
+        XCTAssertTrue(p.isIsolated)
+        XCTAssertEqual(p.label, "dev.ccx.daemon.isolated-47911")
+        XCTAssertEqual(p.home.path, state + "/home")
+        XCTAssertEqual(p.plistURL.path, state + "/LaunchAgents/dev.ccx.daemon.isolated-47911.plist")
+        XCTAssertEqual(p.installDir.path, state + "/install")
+        XCTAssertNil(p.isolationProblem)
+        // Only a label: own data folder too.
+        let l = DaemonConfig.fromEnvironment(["CCX_LAUNCHD_LABEL": "dev.ccx.daemon.preview", "CCX_PORT": "47912"], userHome: me)
+        XCTAssertEqual(l.home.path, "/Users/me/Library/Application Support/ccx/isolated/dev.ccx.daemon.preview/home")
+        XCTAssertNil(l.isolationProblem)
+        // Collisions with production: refused, never silently "fixed".
+        XCTAssertNotNil(DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/x"], userHome: me).isolationProblem, "port 47800")
+        XCTAssertNotNil(DaemonConfig.fromEnvironment(["CCX_PORT": "47911", "CCX_LAUNCHD_LABEL": "dev.ccx.daemon"], userHome: me)
+            .isolationProblem)
+        XCTAssertNotNil(DaemonConfig.fromEnvironment(["CCX_PORT": "47911", "CCX_HOME": "/Users/me/.ccx"], userHome: me)
+            .isolationProblem)
+        XCTAssertNotNil(DaemonConfig.fromEnvironment(["CCX_PORT": "47911", "CCX_INSTALL_DIR": "/Users/me"], userHome: me)
+            .isolationProblem, "setup with the real HOME writes ~/Library/LaunchAgents/dev.ccx.daemon.plist")
+        // The production config (explicit defaults included) is not isolated.
+        let explicit = DaemonConfig.fromEnvironment(["CCX_PORT": "47800", "CCX_LAUNCHD_LABEL": "dev.ccx.daemon",
+                                                     "CCX_HOME": "/Users/me/.ccx"], userHome: me)
+        XCTAssertFalse(explicit.isIsolated)
+        XCTAssertNil(explicit.isolationProblem)
+    }
+
+    func testLaunchctlGuard() {
+        let uid: uid_t = 501
+        let real = DaemonConfig.fromEnvironment([:], userHome: URL(fileURLWithPath: "/Users/me"))
+        XCTAssertNil(DaemonInstaller.launchctlRefusal(["bootout", "gui/501/dev.ccx.daemon"], config: real, uid: uid))
+        let c = config()
+        for ok in [["print", "gui/501/dev.ccx.daemon.unittest"], ["kickstart", "-k", "gui/501/dev.ccx.daemon.unittest"],
+                   ["bootout", "gui/501/dev.ccx.daemon.unittest"], ["bootstrap", "gui/501", c.plistURL.path]] {
+            XCTAssertNil(DaemonInstaller.launchctlRefusal(ok, config: c, uid: uid), "\(ok)")
+        }
+        for bad in [["bootout", "gui/501/dev.ccx.daemon"], ["print", "gui/501/dev.ccx.daemon"],
+                    ["bootstrap", "gui/501", "/Users/me/Library/LaunchAgents/dev.ccx.daemon.plist"],
+                    ["bootstrap", "gui/501", dir.appending(path: "Library/LaunchAgents/dev.ccx.daemon.plist").path],
+                    ["remove", "dev.ccx.daemon.unittest"]] {
+            XCTAssertNotNil(DaemonInstaller.launchctlRefusal(bad, config: c, uid: uid), "\(bad)")
+        }
+        // Not isolated enough: nothing at all, not even its "own" label.
+        let leaky = config(["CCX_LAUNCHD_LABEL": "dev.ccx.daemon"])
+        XCTAssertNotNil(leaky.isolationProblem)
+        XCTAssertNotNil(DaemonInstaller.launchctlRefusal(["print", "gui/501/dev.ccx.daemon"], config: leaky, uid: uid))
+    }
+
+    /// A fake launchctl that logs its arguments.
+    func fakeLaunchctl() throws -> (String, URL) {
+        let exe = dir.appending(path: "fake-launchctl")
+        let log = dir.appending(path: "launchctl.log")
+        try "#!/bin/sh\necho \"$*\" >> '\(log.path)'\nexit 0\n".write(to: exe, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+        return (exe.path, log)
+    }
+
+    func testEveryLaunchctlPathOfALeakyIsolatedConfigIsRefused() async throws {
+        let leaky = config(["CCX_LAUNCHD_LABEL": "dev.ccx.daemon"])
+        let (bundled, ccxdLog) = try fakeDaemon(modern: false)
+        let (tool, log) = try fakeLaunchctl()
+        var installer = DaemonInstaller(config: leaky, bundled: bundled)
+        installer.launchctlTool = tool
+        await installer.start()
+        await installer.restart()
+        _ = await installer.isLoaded()
+        do {
+            try await installer.uninstall(removeData: false, prerequisites: Prerequisites(path: []))
+            XCTFail("expected a refusal")
+        } catch {}
+        do {
+            _ = try await installer.setup(prerequisites: Prerequisites(path: []))
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("not isolated"), error.localizedDescription)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: log.path), "launchctl never ran")
+        XCTAssertFalse((try? String(contentsOf: ccxdLog, encoding: .utf8))?.contains("--uninstall") ?? false)
+    }
+
+    func testFilesOnlyFallbackBootsOutOnlyItsOwnLabel() async throws {
+        let c = config()
+        let (bundled, _) = try fakeDaemon(modern: false)
+        let (tool, log) = try fakeLaunchctl()
+        var installer = DaemonInstaller(config: c, bundled: bundled)
+        installer.launchctlTool = tool
+        try await installer.uninstall(removeData: false, prerequisites: Prerequisites(path: []))
+        let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(calls, ["bootout gui/\(getuid())/dev.ccx.daemon.unittest"])
     }
 
     func testPlistKeepsTmuxAliveAndPassesEnv() throws {
@@ -92,6 +189,50 @@ final class InstallerTests: XCTestCase {
         XCTAssertNil(DaemonInstaller.parseReport("not json"))
     }
 
+    /// H3: the settings setup persists (network exposure first) reach it from the app's own environment and, on
+    /// Switch Over, from the daemon being replaced; Tailscale off stays off.
+    func testSetupForwardsPersistedDaemonSettings() throws {
+        let c = config(["CCX_TAILSCALE": "off", "CCX_TAILSCALE_LOGINS": "me@example.com", "CCX_TAILSCALE_BIN": "/x/tailscale",
+                        "CCX_WORKTREE_ROOT": "/w", "CCX_TOKEN": "secret"])
+        let installer = DaemonInstaller(config: c, bundled: nil)
+        let env = installer.setupEnvironment(prerequisites: Prerequisites(path: []))
+        XCTAssertEqual(env["CCX_TAILSCALE"], "off")
+        XCTAssertEqual(env["CCX_TAILSCALE_LOGINS"], "me@example.com")
+        XCTAssertEqual(env["CCX_TAILSCALE_BIN"], "/x/tailscale")
+        XCTAssertEqual(env["CCX_WORKTREE_ROOT"], "/w")
+        XCTAssertNil(env["CCX_TOKEN"], "only the non-secret settings")
+        // Switch Over: the replaced daemon's settings win, but never re-enable Tailscale.
+        let inherited = ForeignDaemonCheck.inheritedSettings(environment: [
+            "CCX_TAILSCALE": "on", "CCX_TAILSCALE_LOGINS": "other@example.com", "HOME": "/Users/x", "CCX_CLAUDE_BIN": "/c"])
+        XCTAssertEqual(Set(inherited.keys), ["CCX_TAILSCALE", "CCX_TAILSCALE_LOGINS", "CCX_CLAUDE_BIN"])
+        let switched = installer.setupEnvironment(prerequisites: Prerequisites(path: []), inherited: inherited)
+        XCTAssertEqual(switched["CCX_TAILSCALE"], "off")
+        XCTAssertEqual(switched["CCX_TAILSCALE_LOGINS"], "other@example.com")
+        XCTAssertEqual(switched["CCX_CLAUDE_BIN"], "/c")
+        let plain = DaemonInstaller(config: config(), bundled: nil)
+        let fromLoopbackOnly = plain.setupEnvironment(prerequisites: Prerequisites(path: []),
+                                                      inherited: ForeignDaemonCheck.inheritedSettings(environment: ["CCX_TAILSCALE": "off"]))
+        XCTAssertEqual(fromLoopbackOnly["CCX_TAILSCALE"], "off", "a loopback-only daemon is replaced by a loopback-only one")
+        XCTAssertEqual(ForeignDaemonCheck.inheritedSettings(environment: nil), ["CCX_TAILSCALE": "off"], "unknown: fail closed")
+        // The isolated LaunchAgent the app writes itself carries them too.
+        let p = LaunchAgentPlist.render(config: c, executable: URL(fileURLWithPath: "/x/ccx"), path: [], settings: c.daemonSettings())
+        let penv = try XCTUnwrap(p["EnvironmentVariables"] as? [String: String])
+        XCTAssertEqual(penv["CCX_TAILSCALE_LOGINS"], "me@example.com")
+        XCTAssertEqual(penv["CCX_TAILSCALE_BIN"], "/x/tailscale")
+    }
+
+    func testProcArgsEnvironmentParsing() throws {
+        var buf = [UInt8]()
+        withUnsafeBytes(of: Int32(2)) { buf += $0 }
+        buf += Array("/x/ccx".utf8) + [0, 0, 0]
+        for s in ["/x/ccx", "daemon", "CCX_TAILSCALE=off", "A=b=c"] { buf += Array(s.utf8) + [0] }
+        buf += [0, 0]
+        XCTAssertEqual(KernelProcess.parseEnvironment(procArgs: buf), ["CCX_TAILSCALE": "off", "A": "b=c"])
+        XCTAssertNil(KernelProcess.parseEnvironment(procArgs: [1, 0]))
+        let mine = try XCTUnwrap(KernelProcess.environment(of: getpid()))
+        XCTAssertFalse(mine.isEmpty)
+    }
+
     func testSetupInvocationNeverTouchesTheRealAgentWhenIsolated() {
         let iso = DaemonInstaller(config: config(), bundled: nil)
         XCTAssertEqual(iso.setupArguments(), ["setup", "--json", "--no-start", "--bin-dir", dir.appending(path: "bin").path])
@@ -130,9 +271,14 @@ final class InstallerTests: XCTestCase {
         XCTAssertTrue(DaemonInstaller.isSafe(.setup(args), for: c))
         XCTAssertFalse(DaemonInstaller.isSafe(.setup(["setup", "--uninstall", "--json"]), for: c))
         XCTAssertFalse(DaemonInstaller.isSafe(.setup(["setup", "--uninstall", "--label", DaemonConfig.defaultLabel]), for: c))
-        // An isolated port alone (default label) never gets a setup run either.
-        let portOnly = DaemonInstaller(config: DaemonConfig.fromEnvironment(["CCX_PORT": "47903"], userHome: dir), bundled: nil)
-        XCTAssertEqual(try portOnly.uninstallPlan(flags: .all, removeData: false), .filesOnly)
+        // An isolated port alone gets its own derived label and plist, never the production ones.
+        let portOnlyConfig = DaemonConfig.fromEnvironment(["CCX_PORT": "47903"], userHome: dir)
+        let portOnly = DaemonInstaller(config: portOnlyConfig, bundled: nil)
+        XCTAssertEqual(try portOnly.uninstallPlan(flags: .all, removeData: false),
+                       .setup(["setup", "--uninstall", "--json", "--label", "dev.ccx.daemon.isolated-47903",
+                               "--plist", portOnlyConfig.plistURL.path]))
+        XCTAssertEqual(try portOnly.uninstallPlan(flags: .none, removeData: false), .filesOnly)
+        XCTAssertFalse(DaemonInstaller.isSafe(.setup(Array(args.dropLast(2)) + ["--plist", "/elsewhere.plist"]), for: c))
         // The real app keeps using setup as before.
         let real = DaemonInstaller(config: DaemonConfig.fromEnvironment([:], userHome: URL(fileURLWithPath: "/Users/me")), bundled: nil)
         XCTAssertEqual(try real.uninstallPlan(flags: .none, removeData: false), .setup(["setup", "--uninstall", "--json"]))
@@ -230,27 +376,62 @@ final class ForeignDaemonCheckTests: XCTestCase {
         return h
     }
 
+    func verify(_ pid: Int, retained: KernelProcess?, _ h: HealthInfo?, lookup: (Int32) -> KernelProcess?,
+                listening: Bool = true) -> Int32? {
+        try? ForeignDaemonCheck.verify(expectedPid: pid, retained: retained, health: h, process: lookup,
+                                       ownsListener: { _ in listening }).get()
+    }
+
     func testOnlyTheSameLiveDaemonIsSignalled() {
         let proc = KernelProcess(pid: 4242, startedAt: 1_000, executable: "/opt/homebrew/bin/bun")
         let lookup: (Int32) -> KernelProcess? = { $0 == 4242 ? proc : nil }
-        XCTAssertEqual(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242, startedAt: 1_000_400,
-                                                                                         exe: "/opt/homebrew/bin/bun"),
-                                                      process: lookup).get(), 4242)
+        let full = health(pid: 4242, startedAt: 1_000_400, exe: "/opt/homebrew/bin/bun")
+        XCTAssertEqual(verify(4242, retained: proc, full, lookup: lookup), 4242)
         // Gone, replaced, reused pid, wrong binary, out-of-range pid: never signalled.
-        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: nil, process: lookup).get())
-        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 5000), process: lookup).get())
-        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242, startedAt: 9_000_000),
-                                                    process: lookup).get(), "pid reused by a newer process")
-        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242, exe: "/usr/bin/other"),
-                                                    process: lookup).get())
-        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242), process: { _ in nil }).get())
-        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: Int(Int32.max) + 1, health: health(pid: Int(Int32.max) + 1),
-                                                    process: lookup).get(), "no trap on an out-of-range pid")
-        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 1, health: health(pid: 1), process: lookup).get())
+        XCTAssertNil(verify(4242, retained: proc, nil, lookup: lookup))
+        XCTAssertNil(verify(4242, retained: proc, health(pid: 5000), lookup: lookup))
+        XCTAssertNil(verify(4242, retained: proc, health(pid: 4242, startedAt: 9_000_000), lookup: lookup), "pid reused by a newer process")
+        XCTAssertNil(verify(4242, retained: proc, health(pid: 4242, exe: "/usr/bin/other"), lookup: lookup))
+        XCTAssertNil(verify(4242, retained: proc, health(pid: 4242), lookup: { _ in nil }))
+        XCTAssertNil(verify(Int(Int32.max) + 1, retained: proc, health(pid: Int(Int32.max) + 1), lookup: lookup),
+                     "no trap on an out-of-range pid")
+        XCTAssertNil(verify(1, retained: proc, health(pid: 1), lookup: lookup))
         // An old daemon without identity fields: only a daemon-looking executable.
-        XCTAssertNotNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242), process: lookup).get())
+        XCTAssertNotNil(verify(4242, retained: proc, health(pid: 4242), lookup: lookup))
         let shell = KernelProcess(pid: 4242, startedAt: 1_000, executable: "/bin/zsh")
-        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242), process: { _ in shell }).get())
+        XCTAssertNil(verify(4242, retained: shell, health(pid: 4242), lookup: { _ in shell }))
+        XCTAssertNil(verify(4242, retained: shell, health(pid: 4242, startedAt: 1_000_400), lookup: { _ in shell }),
+                     "one identity field is not enough to skip the executable check")
+    }
+
+    /// #14: whatever health claims, the pid must be the process found earlier and must hold the listening socket.
+    func testTheListenerAndTheRetainedIdentityDecide() {
+        let proc = KernelProcess(pid: 4242, startedAt: 1_000, executable: "/opt/homebrew/bin/bun")
+        let full = health(pid: 4242, startedAt: 1_000_400, exe: "/opt/homebrew/bin/bun")
+        XCTAssertNil(verify(4242, retained: proc, full, lookup: { _ in proc }, listening: false),
+                     "a health answer naming another process's pid")
+        XCTAssertNil(verify(4242, retained: nil, full, lookup: { _ in proc }), "no identity retained")
+        let reused = KernelProcess(pid: 4242, startedAt: 1_000.5, executable: "/opt/homebrew/bin/bun")
+        XCTAssertNil(verify(4242, retained: proc, full, lookup: { _ in reused }), "the pid now belongs to another process")
+    }
+
+    func testListenerOwnership() throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        addr.sin_port = 0
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, len) == 0 && Darwin.listen(fd, 1) == 0 && getsockname(fd, $0, &len) == 0 }
+        }
+        XCTAssertTrue(bound)
+        let port = Int(UInt16(bigEndian: addr.sin_port))
+        XCTAssertTrue(KernelProcess.listens(getpid(), port: port))
+        XCTAssertFalse(KernelProcess.listens(getpid(), port: port == 65535 ? 65534 : port + 1))
+        XCTAssertFalse(KernelProcess.listens(-1, port: port))
     }
 
     func testKernelProcessOfSelf() throws {
@@ -259,6 +440,7 @@ final class ForeignDaemonCheckTests: XCTestCase {
         XCTAssertGreaterThan(me.startedAt, Date().timeIntervalSince1970 - 3600)
         XCTAssertNotNil(me.executable)
         XCTAssertNil(KernelProcess.of(-1))
+        XCTAssertTrue(me.isSameProcess(as: try XCTUnwrap(KernelProcess.of(getpid()))))
     }
 }
 
