@@ -27,6 +27,11 @@
     "title": {
       "type": "string"
     },
+    "titleSource": {
+      "type": "string",
+      "enum": ["default", "prompt", "job", "user"],
+      "description": "Where `title` comes from. `default`: a placeholder (\"New thread\", \"Terminal\", numbered when the project already has one). `prompt`: the first prompt sent to Claude (one short line). `job`: a terminal tab's foreground job or shell and folder (\"npm run dev\", \"zsh — shop\"), kept current. `user`: renamed by the user (or by Claude's rename_thread): never changed automatically again. Absent from older daemons (treat as `user`)."
+    },
     "kind": {
       "$ref": "#/$defs/ThreadKind"
     },

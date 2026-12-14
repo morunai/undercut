@@ -177,6 +177,21 @@ describe("createThread", () => {
   });
 });
 
+describe("titles", () => {
+  test("placeholders are numbered, a first prompt names the thread, an explicit name is the user's", async () => {
+    const { project, thread: a } = await svc.createThread({ repoPath: repo });
+    const { thread: b } = await svc.createThread({ projectId: project.id, title: "New thread" });
+    const { thread: c } = await svc.createThread({ projectId: project.id, prompt: "Fix the cart total\nmore" });
+    const { thread: d } = await svc.createThread({ projectId: project.id, title: "Cart" });
+    expect([a, b, c, d].map((t) => [t.title, t.titleSource])).toEqual([
+      ["New thread", "default"],
+      ["New thread 2", "default"],
+      ["Fix the cart total", "prompt"],
+      ["Cart", "user"],
+    ]);
+  });
+});
+
 describe("fork, prompt, status, updates", () => {
   test("fork without a conversation: 409 with a sentence for people (no ids); canFork says so up front", async () => {
     const { thread } = await svc.createThread({ repoPath: repo });

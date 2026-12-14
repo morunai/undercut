@@ -641,6 +641,14 @@ export type Thread = {
     statusNote?: string;
     title:       string;
     /**
+     * Where `title` comes from. `default`: a placeholder ("New thread", "Terminal", numbered
+     * when the project already has one). `prompt`: the first prompt sent to Claude (one short
+     * line). `job`: a terminal tab's foreground job or shell and folder ("npm run dev", "zsh —
+     * shop"), kept current. `user`: renamed by the user (or by Claude's rename_thread): never
+     * changed automatically again. Absent from older daemons (treat as `user`).
+     */
+    titleSource?: TitleSource;
+    /**
      * tmux `#{pane_id}` (e.g. `%7`); also maps hooks to threads through `TMUX_PANE` when
      * CCX_THREAD_ID is missing (ADR 0001 D8).
      */
@@ -789,6 +797,15 @@ export type ProcessIdentity = {
  * error).
  */
 export type ThreadStatus = "working" | "needs_input" | "idle" | "exited" | "dormant" | "done" | "failed";
+
+/**
+ * Where `title` comes from. `default`: a placeholder ("New thread", "Terminal", numbered
+ * when the project already has one). `prompt`: the first prompt sent to Claude (one short
+ * line). `job`: a terminal tab's foreground job or shell and folder ("npm run dev", "zsh —
+ * shop"), kept current. `user`: renamed by the user (or by Claude's rename_thread): never
+ * changed automatically again. Absent from older daemons (treat as `user`).
+ */
+export type TitleSource = "default" | "prompt" | "job" | "user";
 
 /**
  * Any thread field changed (title, activeSessionId, statusNote, ...).

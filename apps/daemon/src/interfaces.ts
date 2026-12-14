@@ -48,6 +48,7 @@ import type {
   Thread,
   ThreadDeletePreview,
   ThreadStatus,
+  TitleSource,
   TranscriptMessage,
   TranscriptPage,
   UpdateProjectRequest,
@@ -133,6 +134,8 @@ export interface ThreadPatch {
   ownsBranch?: boolean;
   /** What ended last (shell or claude); null clears it (it started again). */
   lastExit?: LastExit | null;
+  /** Where the title comes from (automatic titles never replace a `user` one). */
+  titleSource?: TitleSource;
 }
 
 export interface ThreadFilter {
@@ -720,6 +723,8 @@ export interface ThreadService {
    * work is kept on disk instead of refusing. Never touches the project folder. Publishes project.deleted last.
    */
   deleteProject?(projectId: string, opts: { force: boolean }): Promise<DeleteProjectResponse>;
+  /** UserPromptSubmit with a real prompt: the first one titles a thread that still has its placeholder. */
+  promptSubmitted?(threadId: string, prompt: string): void;
   /** GET /v1/threads/:id/delete-preview: exactly what deleteThread(force) would do now; changes nothing. */
   previewDeleteThread?(threadId: string, opts: { force: boolean }): Promise<ThreadDeletePreview>;
   /** GET /v1/projects/:id/delete-preview: exactly what deleteProject(force: true) would do now. */

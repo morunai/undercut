@@ -46,6 +46,7 @@ import { ElsewhereTracker } from "./threads/elsewhere";
 import { HistoryService } from "./threads/history";
 import { PaneMonitor } from "./threads/monitor";
 import { ensureTerminalFiles, type TerminalPaths } from "./threads/terminal";
+import { TitleMonitor } from "./threads/titles";
 import { createTmuxServer } from "./tmux";
 import { createTranscripts, type Transcripts } from "./transcripts";
 import { DAEMON_BUILD, DAEMON_CAPABILITIES, DAEMON_VERSION } from "./version";
@@ -67,6 +68,8 @@ export interface DaemonOptions {
   elsewhereMs?: number;
   /** Pane monitor period (default 2000 ms; 0 = off). */
   paneMonitorMs?: number;
+  /** Terminal tab title refresh period (default 3000 ms; 0 = off). */
+  titleMs?: number;
   /** tmux server watchdog period (default 1000 ms; 0 = off): a lost server is rebuilt while the daemon runs. */
   tmuxWatchMs?: number;
   /** ADR 0003 lane scan period (default 30 s; 0 = only hook-triggered scans). */
@@ -475,6 +478,19 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     }
     lanes.start();
     elsewhere.start();
+    // Terminal tabs titled after what runs in them until the user renames them.
+    if (opts.titleMs !== 0) {
+      const titles = new TitleMonitor({
+        store,
+        tmux,
+        autoTitle: (id, title, source) => threads.autoTitle(id, title, source),
+        ...(env.HOME ? { home: env.HOME } : {}),
+        ...(opts.titleMs !== undefined ? { intervalMs: opts.titleMs } : {}),
+        log,
+      });
+      titles.start();
+      cleanups.push(() => titles.stop());
+    }
     // tmux lost while the daemon runs: rebuild within ~2 s, resume what was pinned or working, say what stopped.
     if (opts.tmuxWatchMs !== 0) {
       const watchdog = new TmuxWatchdog({

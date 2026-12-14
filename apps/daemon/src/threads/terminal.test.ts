@@ -374,6 +374,15 @@ describe("terminal threads in tmux", () => {
     expect(existsSync(repo)).toBe(true);
   });
 
+  test("terminal tabs are numbered, not all called Terminal", async () => {
+    const { thread: a } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "Terminal" });
+    const { thread: b } = await svc.createThread({ repoPath: repo, kind: "terminal" });
+    expect([a.title, b.title]).toEqual(["Terminal", "Terminal 2"]);
+    expect([a.titleSource, b.titleSource]).toEqual(["default", "default"]);
+    await svc.deleteThread(a.id, { force: false });
+    await svc.deleteThread(b.id, { force: false });
+  });
+
   test("delete preview of a plain shell on main: the shell stops, the main repo stays, no claude is mentioned", async () => {
     const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "shell" });
     type(thread.tmuxWindow, "echo ready-$((1+1))");

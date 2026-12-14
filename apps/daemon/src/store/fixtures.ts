@@ -15,6 +15,7 @@ export function makeThread(over: Partial<Thread> = {}): Thread {
     id,
     projectId: "prj_a",
     title: `title ${id}`,
+    titleSource: "user",
     kind: "issue",
     cwd: worktreePath,
     worktreePath,

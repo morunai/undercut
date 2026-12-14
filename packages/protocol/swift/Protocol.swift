@@ -1303,6 +1303,12 @@ public struct Thread: Codable {
     /// Short note set via MCP set_status_note, shown under the tab title.
     public let statusNote: String?
     public let title: String
+    /// Where `title` comes from. `default`: a placeholder ("New thread", "Terminal", numbered
+    /// when the project already has one). `prompt`: the first prompt sent to Claude (one short
+    /// line). `job`: a terminal tab's foreground job or shell and folder ("npm run dev", "zsh —
+    /// shop"), kept current. `user`: renamed by the user (or by Claude's rename_thread): never
+    /// changed automatically again. Absent from older daemons (treat as `user`).
+    public let titleSource: TitleSource?
     /// tmux `#{pane_id}` (e.g. `%7`); also maps hooks to threads through `TMUX_PANE` when
     /// CCX_THREAD_ID is missing (ADR 0001 D8).
     public let tmuxPaneID: String?
@@ -1354,6 +1360,7 @@ public struct Thread: Codable {
         case status = "status"
         case statusNote = "statusNote"
         case title = "title"
+        case titleSource = "titleSource"
         case tmuxPaneID = "tmuxPaneId"
         case tmuxWindow = "tmuxWindow"
         case tmuxWindowID = "tmuxWindowId"
@@ -1363,7 +1370,7 @@ public struct Thread: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
@@ -1393,6 +1400,7 @@ public struct Thread: Codable {
         self.status = status
         self.statusNote = statusNote
         self.title = title
+        self.titleSource = titleSource
         self.tmuxPaneID = tmuxPaneID
         self.tmuxWindow = tmuxWindow
         self.tmuxWindowID = tmuxWindowID
@@ -1522,6 +1530,18 @@ public struct ProcessIdentity: Codable {
         self.sessionID = sessionID
         self.started = started
     }
+}
+
+/// Where `title` comes from. `default`: a placeholder ("New thread", "Terminal", numbered
+/// when the project already has one). `prompt`: the first prompt sent to Claude (one short
+/// line). `job`: a terminal tab's foreground job or shell and folder ("npm run dev", "zsh —
+/// shop"), kept current. `user`: renamed by the user (or by Claude's rename_thread): never
+/// changed automatically again. Absent from older daemons (treat as `user`).
+public enum TitleSource: String, Codable {
+    case job = "job"
+    case prompt = "prompt"
+    case titleSourceDefault = "default"
+    case user = "user"
 }
 
 public enum EventType: String, Codable {

@@ -276,6 +276,18 @@ ALTER TABLE threads ADD COLUMN last_exit TEXT;
 ALTER TABLE sessions ADD COLUMN has_messages INTEGER NOT NULL DEFAULT 0;
 `,
   },
+  {
+    version: 12,
+    name: "title-source",
+    // Thread.titleSource: placeholders and automatic titles may be replaced by readable ones; a user's never is.
+    // Existing rows: the known placeholders count as placeholders, everything else as the user's.
+    sql: `
+ALTER TABLE threads ADD COLUMN title_source TEXT NOT NULL DEFAULT 'user';
+UPDATE threads SET title_source = 'default'
+  WHERE unmanaged = 0 AND (title IN ('New thread', 'Terminal', 'New terminal', 'New Claude thread')
+    OR title GLOB 'Terminal session*' OR title GLOB 'Terminal [0-9]*' OR title GLOB 'New thread [0-9]*');
+`,
+  },
 ];
 
 const BOOKKEEPING = `

@@ -18,6 +18,7 @@ import type {
   Thread,
   ThreadKind,
   ThreadStatus,
+  TitleSource,
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
 
@@ -64,6 +65,7 @@ export interface ThreadRow {
   owns_worktree: number;
   owns_branch: number;
   last_exit: string | null;
+  title_source: string;
 }
 
 export interface SessionRow {
@@ -174,6 +176,7 @@ export function toThread(r: ThreadRow, sessionIds: string[], activeHasMessages =
     id: r.id,
     projectId: r.project_id,
     title: r.title,
+    titleSource: (r.title_source || "user") as TitleSource,
     kind: r.kind as ThreadKind,
     cwd: r.cwd || r.worktree_path,
     tmuxWindow: r.tmux_window,

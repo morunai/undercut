@@ -47,6 +47,7 @@ import type {
   ThreadActivity,
   ThreadDeletePreview,
   ThreadStatus,
+  TitleSource,
   UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
@@ -102,6 +103,7 @@ import { forkSourceSession, type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
 import { buildTerminalLaunch, buildThreadLaunch } from "./terminal";
+import { isPlaceholderTitle, projectTitles, promptTitle, uniqueTitle } from "./titles";
 
 /** What ThreadService needs from tmux: window ops plus pane-level control on the dedicated server. */
 export type ThreadTmux = TmuxAdapter &
@@ -162,6 +164,7 @@ export interface ThreadServiceDeps {
 }
 
 const DEFAULT_TITLE = "New thread";
+const TERMINAL_TITLE = "Terminal";
 
 /** What the thread's window runs right now (D28: never judged by pane_current_command, except legacy). */
 type WindowState =
@@ -324,8 +327,9 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     }
     const { project } = await this.resolveProject(req);
     const id = this.deps.ids.newId("thread");
-    const title = label(req.title) || DEFAULT_TITLE;
-    if (project.kind === "workspace") return this.createWorkspaceThread(project, id, title, req, spawnedBy);
+    const named = this.initialTitle(project.id, req.kind === "terminal", req.title, req.prompt);
+    const title = named.title;
+    if (project.kind === "workspace") return this.createWorkspaceThread(project, id, named, req, spawnedBy);
     // Default: run in the project folder like a new terminal tab (user decision 2026-12-13); worktree is opt-in.
     const useWorktree = req.worktree ?? (req.branch !== undefined || req.baseRef !== undefined);
     let worktreePath = project.repoPath;
@@ -352,6 +356,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       id,
       projectId: project.id,
       title,
+      titleSource: named.titleSource,
       kind: req.kind ?? "task",
       cwd: worktreePath,
       worktreePath,
@@ -379,7 +384,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   private async createWorkspaceThread(
     project: Project,
     id: string,
-    title: string,
+    named: { title: string; titleSource: TitleSource },
     req: CreateThreadRequest,
     spawnedBy: string | undefined,
   ): Promise<CreateThreadResponse> {
@@ -390,7 +395,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const thread: Thread = {
       id,
       projectId: project.id,
-      title,
+      title: named.title,
+      titleSource: named.titleSource,
       kind: req.kind ?? "task",
       cwd: project.repoPath,
       tmuxWindow: id,
@@ -450,7 +456,11 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       );
     }
     const id = this.deps.ids.newId("thread");
-    const title = label(req.title) || `${parent.title} (fork)`;
+    const explicit = label(req.title);
+    const fromPrompt = explicit || req.prompt === undefined ? undefined : promptTitle(req.prompt);
+    const titleSource: TitleSource = explicit ? "user" : fromPrompt ? "prompt" : "default";
+    const title =
+      explicit || uniqueTitle(fromPrompt ?? `${parent.title} (fork)`, projectTitles(this.deps.store, parent.projectId));
     let worktreePath = parent.worktreePath;
     let branch = parent.branch;
     const ownWorktree = req.worktree === true;
@@ -475,6 +485,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       id,
       projectId: parent.projectId,
       title,
+      titleSource,
       kind: "fork",
       parentThreadId: parent.id,
       forkedFromSessionId: parent.activeSessionId,
@@ -1296,6 +1307,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const title = singleLine(req.title);
       if (!title) throw new CcxError("bad_request", "title must not be empty");
       patch.title = title.slice(0, 200);
+      // Named by a person (or by Claude's rename_thread): never retitled automatically again.
+      if (before.titleSource !== "user") patch.titleSource = "user";
     }
     if (req.statusNote !== undefined)
       patch.statusNote = req.statusNote === null ? null : singleLine(req.statusNote).slice(0, 500) || null;
@@ -1376,6 +1389,52 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       this.deps.bus.publish("thread.updated", { thread }, thread.id);
     }
     return thread;
+  }
+
+  /**
+   * Title of a new thread: the caller's (unless it is a placeholder such as "Terminal" or "New thread"), else one
+   * from its first prompt, else the placeholder; automatic ones are unique within the project ("Terminal 2").
+   */
+  private initialTitle(
+    projectId: string,
+    terminal: boolean,
+    requested: string | undefined,
+    prompt: string | undefined,
+  ): { title: string; titleSource: TitleSource } {
+    const asked = label(requested);
+    if (asked && !isPlaceholderTitle(asked)) return { title: asked, titleSource: "user" };
+    const taken = projectTitles(this.deps.store, projectId);
+    const fromPrompt = !terminal && prompt !== undefined ? promptTitle(prompt) : undefined;
+    if (fromPrompt) return { title: uniqueTitle(fromPrompt, taken), titleSource: "prompt" };
+    return { title: uniqueTitle(terminal ? TERMINAL_TITLE : DEFAULT_TITLE, taken), titleSource: "default" };
+  }
+
+  /**
+   * An automatic title (never over a `user` one; unique within the project). `prompt`: the first prompt of a Claude
+   * thread (only while it still has its placeholder) or of a claude in a terminal tab (over its job title). `job`: a
+   * terminal tab's foreground job (titles/TitleMonitor). Publishes thread.updated when it changed.
+   */
+  autoTitle(threadId: string, raw: string, source: "prompt" | "job"): void {
+    const thread = this.deps.store.getThread(threadId);
+    if (!thread || thread.unmanaged || thread.titleSource === "user" || thread.titleSource === undefined) return;
+    if (
+      source === "prompt" &&
+      !(thread.titleSource === "default" || (thread.kind === "terminal" && thread.titleSource === "job"))
+    ) {
+      return;
+    }
+    const wanted = label(raw);
+    if (!wanted) return;
+    const title = uniqueTitle(wanted, projectTitles(this.deps.store, thread.projectId, threadId));
+    if (title === thread.title && thread.titleSource === source) return;
+    const updated = this.deps.store.updateThread(threadId, { title, titleSource: source });
+    this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+  }
+
+  /** UserPromptSubmit (a real prompt): the first one titles a thread that still has its placeholder. */
+  promptSubmitted(threadId: string, prompt: string): void {
+    const title = promptTitle(prompt);
+    if (title) this.autoTitle(threadId, title, "prompt");
   }
 
   snapshot(): StateSnapshot {

@@ -73,7 +73,7 @@ import { createUnmanagedSessions, unmanagedTitle } from "./unmanaged";
 export interface HookIngestServiceDeps {
   store: Store;
   bus: EventBus;
-  threads: Pick<ThreadService, "setStatus" | "sessionStarted">;
+  threads: Pick<ThreadService, "setStatus" | "sessionStarted" | "promptSubmitted">;
   clock: Clock;
   ids: IdProvider;
   /** `$CCX_HOME/exports` (Config.exportsDir): Stop export fallback (0002 D21). */
@@ -551,6 +551,8 @@ export class DaemonHookIngest implements HookIngest {
       // D16: a real prompt means any open card of the main agent was answered in the terminal.
       this.deps.permissions?.cancelForSession(sid, "answered_in_terminal", { agentId: null });
       this.setStatus(thread.id, "working");
+      // The first prompt titles a thread that still has its placeholder ("New thread", "Terminal").
+      if (prompt && !thread.unmanaged && !p.agent_id) this.deps.threads.promptSubmitted?.(thread.id, prompt);
     }
     this.applyAgents("UserPromptSubmit", thread, sid, p, now);
   }

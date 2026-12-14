@@ -168,8 +168,8 @@ worktree”.
 
 ### `POST /v1/threads` changes
 
-- `kind` accepts `"terminal"` (`NewThreadKind`). Title defaults to "New thread" like the others; rename it
-  as usual.
+- `kind` accepts `"terminal"` (`NewThreadKind`). Title defaults to "Terminal" (numbered, and replaced by the tab's
+  job title, see §Q8); rename it as usual.
 - `prompt` with `kind: "terminal"` → **400** (`terminal threads take no prompt`).
 - Response: the usual `{project, thread}` with `thread.kind = "terminal"`, `status: "idle"`.
 
@@ -566,6 +566,7 @@ From the product QA review of Dec 15 (`ccx-QA-2026-12-15/REVIEW.md`). New capabi
 | `delete.preview` | §Q4: `GET /v1/threads/:id/delete-preview`, `GET /v1/projects/:id/delete-preview`, richer delete responses |
 | `history` | §Q5: `GET /v1/threads/:id/history`, `GET/POST /v1/threads/:id/scroll` |
 | `thread.exitState` | §Q6: `Thread.lastExit`, `Thread.resumable`, `Thread.canFork`, `Session.hasMessages` |
+| `titles.auto` | §Q8: `Thread.titleSource`, automatic titles |
 | `recovery.live` | §Q7: `recovery` event, `StateSnapshot.recovery`, tmux watchdog, start-up discovery of outside sessions |
 
 ### Q1. Pairing without commands (P0 #1)
@@ -912,6 +913,22 @@ Without a conversation the answer is **409** with a sentence to show as is (no i
   opened.
 - `StateSnapshot.recovery` carries the last one of this daemon run, so a client that connects later can still show
   it once (compare `at` with what it showed).
+
+### Q8. Readable titles (P2)
+
+`Thread.titleSource` (new, optional): `default` | `prompt` | `job` | `user` (absent from older daemons: treat as
+`user`). Until the user renames a thread, the daemon titles it:
+
+| Thread | Title |
+|---|---|
+| new, no title, or a placeholder title (`New thread`, `Terminal`, `New terminal`, `New Claude thread`, `Terminal session …`, numbered forms) | the placeholder, numbered when the project already has it (`Terminal`, `Terminal 2`, …), `default` |
+| Claude thread, first real prompt (UserPromptSubmit, or `prompt` on create) | one short line from it (markdown dropped, cut at ~48 characters with `…`; slash commands ignored), `prompt`, set once |
+| terminal tab | what runs in it, refreshed every ~3 s: the foreground job (`npm run dev`, `vim notes.md`) or at the prompt the shell and folder (`zsh — shop`, `~` for home), `job`; while claude runs in it, its first prompt's title (`prompt`) stays |
+| any `PATCH {title}` (the user, or Claude's `rename_thread`) | `user`: never changed automatically again |
+
+Automatic titles are unique within a project (a ` 2`, ` 3`… suffix); a user's title is never touched. Existing threads
+(store migration v12): the placeholders above become `default`, every other title is the user's. Clients: send no
+title (or keep sending "Terminal") for new tabs; titles arrive with `thread.updated`.
 
 ---
 

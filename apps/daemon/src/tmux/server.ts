@@ -266,6 +266,25 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     };
   }
 
+  /** `#{pane_current_path}` of every pane of the session (terminal tab titles). */
+  async panePaths(): Promise<Map<string, string>> {
+    const r = await this.run([
+      "list-panes",
+      "-s",
+      "-t",
+      `=${this.sessionName}`,
+      "-F",
+      "#{pane_id}\t#{pane_current_path}",
+    ]);
+    const out = new Map<string, string>();
+    if (r.code !== 0) return out;
+    for (const line of r.stdout.split("\n")) {
+      const tab = line.indexOf("\t");
+      if (tab > 0 && PANE_ID.test(line.slice(0, tab))) out.set(line.slice(0, tab), line.slice(tab + 1));
+    }
+    return out;
+  }
+
   /** Scroll state of a pane (copy mode). */
   async panePosition(paneId: string): Promise<PanePosition> {
     checkPaneId(paneId);

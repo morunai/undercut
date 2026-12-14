@@ -359,6 +359,15 @@ describe("status (ADR 0001 §3.4, Q4, Q8)", () => {
     expect(thread()).toMatchObject({ resumable: true, canFork: true });
   });
 
+  test("the first real prompt titles a placeholder thread; synthetic prompts never do", async () => {
+    store.updateThread("thr_a", { title: "New thread", titleSource: "default" });
+    await hook("SessionStart", { source: "startup" });
+    await hook("UserPromptSubmit", { prompt: "<task-notification>\n<task-id>b1</task-id>\n</task-notification>" });
+    expect(thread().title).toBe("New thread");
+    await hook("UserPromptSubmit", { prompt: "Make the build green again" });
+    expect(thread()).toMatchObject({ title: "Make the build green again", titleSource: "prompt" });
+  });
+
   test("synthetic prompts (task-notification) only start a turn from idle", async () => {
     await hook("SessionStart", { source: "startup" });
     await hook("UserPromptSubmit", {

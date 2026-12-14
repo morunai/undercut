@@ -110,6 +110,7 @@ const THREAD_PATCH_COLUMNS = {
   ownsWorktree: "owns_worktree",
   ownsBranch: "owns_branch",
   lastExit: "last_exit",
+  titleSource: "title_source",
 } as const satisfies Record<keyof ThreadPatch, string>;
 
 const SESSION_PATCH_COLUMNS = {
@@ -309,8 +310,8 @@ class SqliteStoreImpl implements SqliteStore {
              worktree_path, branch, tmux_window, status, status_note, active_session_id, pinned, created_at, updated_at,
              pending_session_id, fork_point_message_index, tmux_window_id, tmux_pane_id, exit_code, permission_mode,
              awaiting_trust, unmanaged, spawned_by, cwd, claude_running, open_elsewhere, forked_from_thread_id,
-             user_detached, owns_worktree, owns_branch, forked_from_session_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             user_detached, owns_worktree, owns_branch, forked_from_session_id, title_source, last_exit)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           t.id,
@@ -347,6 +348,8 @@ class SqliteStoreImpl implements SqliteStore {
           t.ownsWorktree ? 1 : 0,
           t.ownsBranch ? 1 : 0,
           n(t.forkedFromSessionId),
+          t.titleSource ?? "user",
+          t.lastExit ? JSON.stringify(t.lastExit) : null,
         );
     } catch (err) {
       mapError(err, `thread ${t.id}`);
