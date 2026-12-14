@@ -160,3 +160,32 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(restored.selectedTab, .thread("a"))
     }
 }
+
+final class ThreadPaneContentTests: XCTestCase {
+    let elsewhere: [String: Any] = ["pid": 5, "pids": [5], "sessionId": "s", "duplicate": false, "since": 1]
+
+    /// A managed thread open in another terminal never mounts the live terminal (attaching would resume it).
+    func testOpenElsewhereIsReadOnlyUntilTakeover() {
+        let t = Fixtures.thread(Fixtures.threadJSON(extra: ["openElsewhere": elsewhere]))
+        guard case .openElsewhere = ThreadPaneContent.of(t) else { return XCTFail("must not attach") }
+        guard case .terminal = ThreadPaneContent.of(Fixtures.thread()) else { return XCTFail() }
+        var dup = elsewhere
+        dup["duplicate"] = true
+        guard case .terminal = ThreadPaneContent.of(Fixtures.thread(Fixtures.threadJSON(extra: ["openElsewhere": dup]))) else {
+            return XCTFail("ccx's own window already runs it")
+        }
+        let shell = Fixtures.thread(Fixtures.threadJSON(kind: "terminal", extra: ["openElsewhere": elsewhere]))
+        guard case .terminal = ThreadPaneContent.of(shell) else { return XCTFail("a shell pane never starts claude") }
+        let unmanaged = Fixtures.thread(Fixtures.threadJSON(extra: ["openElsewhere": elsewhere, "unmanaged": true]))
+        guard case .unmanaged = ThreadPaneContent.of(unmanaged) else { return XCTFail() }
+    }
+
+    /// Forced adoption closes nothing: never offered for the session's own outside process.
+    func testUnmanagedForceOnlyForAnotherSession() throws {
+        let refusal = "claude is still running in /tmp/x (pid 5): quit it first (/exit). If that is a different session, move with force."
+        let open = Fixtures.thread(Fixtures.threadJSON(extra: ["openElsewhere": elsewhere, "unmanaged": true])).openElsewhere
+        XCTAssertFalse(UnmanagedMove.offersForce(refusal: refusal, openElsewhere: open))
+        XCTAssertTrue(UnmanagedMove.offersForce(refusal: refusal, openElsewhere: nil))
+        XCTAssertFalse(UnmanagedMove.offersForce(refusal: "the session is still being written (3s ago)", openElsewhere: nil))
+    }
+}

@@ -50,7 +50,8 @@ struct ThreadPane: View {
         VStack(spacing: 0) {
             ThreadHeader(thread: thread)
             VStack(spacing: 6) {
-                if let elsewhere = store.openElsewhere(thread.id), !thread.isUnmanaged {
+                // Only while the terminal is attached; otherwise OpenElsewhereNotice says it in the pane itself.
+                if let elsewhere = store.openElsewhere(thread.id), case .terminal = ThreadPaneContent.of(thread) {
                     Banner(symbol: "rectangle.on.rectangle", tint: .ccxStatusNeedsInputDot,
                            title: elsewhere.duplicate
                                ? "This session is open in two places — ccx and \(elsewhere.place)"
@@ -91,16 +92,20 @@ struct ThreadPane: View {
             .padding(.horizontal, 10)
             .padding(.top, hasBanner ? 8 : 0)
 
-            if thread.isUnmanaged {
+            switch ThreadPaneContent.of(thread) {
+            case .unmanaged:
                 UnmanagedNotice(thread: thread)
-            } else {
+            case .openElsewhere(let elsewhere):
+                OpenElsewhereNotice(thread: thread, elsewhere: elsewhere)
+            case .terminal:
                 TerminalWell(target: .thread(thread.id))
             }
         }
     }
 
     private var hasBanner: Bool {
-        model.store.openElsewhere(thread.id) != nil || thread.awaitingTrust == true
+        (model.store.openElsewhere(thread.id) != nil && { if case .terminal = ThreadPaneContent.of(thread) { true } else { false } }())
+            || thread.awaitingTrust == true
             || model.store.state.pendingPermission(forThread: thread.id) != nil || thread.status == .exited
     }
 }
@@ -284,6 +289,43 @@ private struct TerminalOverlay: View {
     }
 }
 
+/// What the pane body shows instead of (or as) the live terminal.
+enum ThreadPaneContent {
+    case unmanaged
+    /// The session runs in another terminal and ccx's own window does not: attaching would resume it (the PTY attach
+    /// opens the thread) and make a second writer. Read-only until Take Over succeeds or the other claude exits.
+    case openElsewhere(OpenElsewhere)
+    case terminal
+
+    static func of(_ t: CcxThread) -> ThreadPaneContent {
+        if t.isUnmanaged { return .unmanaged }
+        // `duplicate`: ccx's window already runs it too, so attaching starts nothing new. A terminal thread's pane
+        // is a shell, and attaching never starts claude in it.
+        if let e = t.openElsewhere, !e.duplicate, t.kind != .terminal { return .openElsewhere(e) }
+        return .terminal
+    }
+}
+
+/// Managed thread whose session is open in another terminal: no terminal is attached (that would resume it here).
+private struct OpenElsewhereNotice: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+    var elsewhere: OpenElsewhere
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "rectangle.on.rectangle").font(.system(size: 22)).foregroundStyle(Chrome.textTertiary)
+            Text("Open in \(elsewhere.place)").font(.system(size: 15, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
+            Text("This conversation is running in another terminal, so ccx does not start it here. Take it over to continue in this tab, or quit it there (/exit) and this tab picks it up.")
+                .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                .multilineTextAlignment(.center).frame(maxWidth: 440)
+            Button("Take Over…") { model.sheet = .takeover(thread.id) }.buttonStyle(PrimaryButtonStyle())
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("thread.openElsewhere")
+    }
+}
+
 /// Sessions started outside ccx (Q6): read-only until moved in.
 private struct UnmanagedNotice: View {
     @Environment(AppModel.self) private var model
@@ -302,9 +344,17 @@ private struct UnmanagedNotice: View {
                 Text(Format.shortPath(cwd)).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Chrome.textTertiary)
             }
             HStack {
-                Button("Move into ccx") { move(force: false) }.buttonStyle(PrimaryButtonStyle()).disabled(busy)
-                if let refusal, refusal.contains("still running") {
-                    Button("Close It There and Move") { move(force: true) }.buttonStyle(SecondaryButtonStyle()).disabled(busy)
+                if thread.openElsewhere != nil {
+                    // The session's own claude is still running there: take over closes exactly that process
+                    // (after showing its pid) and resumes it here.
+                    Button("Take Over…") { model.sheet = .takeover(thread.id) }.buttonStyle(PrimaryButtonStyle())
+                } else {
+                    Button("Move into ccx") { move(force: false) }.buttonStyle(PrimaryButtonStyle()).disabled(busy)
+                    if let refusal, UnmanagedMove.offersForce(refusal: refusal, openElsewhere: thread.openElsewhere) {
+                        // A claude runs in the folder but it is not this session: moving does not close it.
+                        Button("It's Another Session — Move Anyway") { move(force: true) }
+                            .buttonStyle(SecondaryButtonStyle()).disabled(busy)
+                    }
                 }
             }
             if let refusal {
@@ -321,5 +371,13 @@ private struct UnmanagedNotice: View {
             refusal = await model.store.adopt(thread.id, force: force)
             busy = false
         }
+    }
+}
+
+enum UnmanagedMove {
+    /// Forced adoption skips the "claude is running in this folder" check and closes nothing, so it is offered only
+    /// when the daemon saw a claude in the folder and does not attribute this session to it (no `openElsewhere`).
+    static func offersForce(refusal: String, openElsewhere: OpenElsewhere?) -> Bool {
+        openElsewhere == nil && refusal.contains("still running in")
     }
 }
