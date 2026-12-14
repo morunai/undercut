@@ -12,6 +12,16 @@ extension XCUIApplication {
     }
 }
 
+extension XCUIElement {
+    /// Select all and replace (alert text fields start with the current name).
+    func clearAndType(_ text: String) {
+        if let value = value as? String, !value.isEmpty {
+            typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count))
+        }
+        typeText(text)
+    }
+}
+
 extension XCTestCase {
     /// Waits until `predicate` holds for `element` (e.g. `value == "idle"`). Fails with the last value seen.
     @MainActor

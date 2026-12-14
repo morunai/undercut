@@ -4,7 +4,10 @@ import SwiftUI
 /// subtree needs input float to the top (see `ThreadTree`).
 struct ThreadListView: View {
     @Environment(AppStore.self) private var store
+    @Environment(Router.self) private var router
     var projectId: String
+    @State private var renaming: ManagedObject?
+    @State private var deleting: ManagedObject?
 
     var body: some View {
         let rows = store.treeRows(projectId: projectId)
@@ -17,8 +20,26 @@ struct ThreadListView: View {
                 .listRowSeparatorTint(Color.ccxBorderSubtle)
                 .listRowInsets(EdgeInsets(top: 0, leading: CCXSpace.s16 + CGFloat(row.depth) * Metrics.treeIndent,
                                           bottom: 0, trailing: CCXSpace.s16))
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button("Delete", systemImage: "trash") {
+                        deleting = .thread(id: row.id, title: row.thread.title)
+                    }
+                    .tint(Color.ccxActionDestructiveBg)
+                    .accessibilityIdentifier("thread.swipe.delete")
+                    Button("Rename", systemImage: "pencil") {
+                        renaming = .thread(id: row.id, title: row.thread.title)
+                    }
+                    .tint(Color.ccxStatusIdleDot)
+                }
+                .contextMenu {
+                    Button("Rename…", systemImage: "pencil") { renaming = .thread(id: row.id, title: row.thread.title) }
+                    Button("Delete…", systemImage: "trash", role: .destructive) {
+                        deleting = .thread(id: row.id, title: row.thread.title)
+                    }
+                }
             }
         }
+        .manageActions(renaming: $renaming, deleting: $deleting)
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(Color.ccxSurfaceBase)
@@ -28,6 +49,17 @@ struct ThreadListView: View {
                 OfflineView()
             } else if rows.isEmpty && store.hasLoaded {
                 ContentUnavailableView("No threads", systemImage: "point.3.connected.trianglepath.dotted")
+            }
+        }
+        .overlay {
+            if store.hasLoaded && !store.isOffline && store.state.project(projectId) == nil {
+                ContentUnavailableView {
+                    Label("Project removed", systemImage: "folder.badge.minus")
+                } actions: {
+                    Button("Back to projects") { router.path = [] }
+                        .buttonStyle(.glass)
+                }
+                .background(Color.ccxSurfaceBase)
             }
         }
         .navigationTitle(store.state.project(projectId)?.name ?? "Threads")
