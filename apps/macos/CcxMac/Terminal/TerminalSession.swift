@@ -24,7 +24,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     private(set) var bytesReceived = 0
 
     @ObservationIgnored let view: CcxTerminalView
-    @ObservationIgnored private var pty: PtyConnection?
+    @ObservationIgnored private(set) var pty: PtyConnection?
     @ObservationIgnored private let api: any DaemonAPI
     @ObservationIgnored private let settings: TerminalSettings
     /// Recent unexpected disconnects (for the automatic re-attach backoff).
@@ -62,7 +62,10 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     }
 
     func connect() {
-        pty?.close()
+        // Detach first: the old connection's final `.closed` must not schedule a re-attach of the new one.
+        let old = pty
+        pty = nil
+        old?.close()
         let term = view.getTerminal()
         guard let request = api.ptyRequest(target, cols: term.cols, rows: term.rows) else {
             phase = .failed("This daemon has no terminal bridge.")
@@ -72,13 +75,14 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         term.resetToInitialState()
         view.apply(settings)
         let conn = PtyConnection(request: request)
-        conn.onOutput = { [weak self] bytes in
-            guard let self else { return }
+        // Both callbacks hold the connection weakly (it owns them) and ignore it once it is no longer current.
+        conn.onOutput = { [weak self, weak conn] bytes in
+            guard let self, let conn, conn === self.pty else { return }
             self.bytesReceived += bytes.count
             self.view.feed(byteArray: bytes)
         }
-        conn.onState = { [weak self] state in
-            guard let self else { return }
+        conn.onState = { [weak self, weak conn] state in
+            guard let self, let conn, conn === self.pty else { return }
             switch state {
             case .connecting: self.phase = .connecting
             case .ready:

@@ -91,7 +91,9 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     func takeoverThread(id: String) async throws -> CcxThread? { try record("takeover \(id)"); return takeoverResult }
     func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { try record("transcript"); return [] }
     func openLaneShell(laneId: String) async throws { try record("laneShell \(laneId)") }
-    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? { nil }
+    /// Set to hand out PTY requests (e.g. to a closed port, for connection lifecycle tests).
+    var ptyURL: URL?
+    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? { ptyURL.map { URLRequest(url: $0) } }
 }
 
 import XCTest

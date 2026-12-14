@@ -70,12 +70,16 @@ final class PtyConnection {
         sendControl(PtyClientMessage(cols: size.0, rows: size.1, threadID: nil, type: .resize))
     }
 
+    /// Closes the socket, reports `.closed` one last time, then drops both callbacks so nothing they capture (the
+    /// owner, or this connection itself) is kept alive by a dead connection.
     func close() {
         receiver?.cancel()
         receiver = nil
         socket?.cancel(with: .normalClosure, reason: nil)
         socket = nil
         if case .closed = state {} else { state = .closed("Closed") }
+        onOutput = { _ in }
+        onState = { _ in }
     }
 
     // MARK: Internals
