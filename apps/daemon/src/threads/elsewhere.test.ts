@@ -19,6 +19,7 @@ import {
   parsePs,
   sessionIdsInArgs,
   systemKiller,
+  writtenSessionsInArgs,
 } from "./elsewhere";
 
 const S1 = "11111111-1111-4111-8111-111111111111";
@@ -55,6 +56,20 @@ const thread = (id: string, extra: Partial<Thread> = {}): Thread => ({
 });
 
 describe("process table helpers", () => {
+  test("parsePs reads start times (lstart) when listed", () => {
+    const ps = parsePs("  42     1 ttys001 claude --resume x\n", "  42 Tue Dec 15 01:23:45 2026     2.1.346\n");
+    expect(ps).toEqual([
+      {
+        pid: 42,
+        ppid: 1,
+        tty: "ttys001",
+        comm: "2.1.346",
+        args: "claude --resume x",
+        started: "Tue Dec 15 01:23:45 2026",
+      },
+    ]);
+  });
+
   test("parsePs joins the args and ucomm listings (both may contain spaces)", () => {
     const args = `  100     1 ttys003  claude --resume ${S1}\n  200   100 ??       /Applications/Visual Studio Code.app/Contents/MacOS/Electron\n`;
     const comm = "  100 claude\n  200 Code Helper (Renderer)\n";
@@ -125,6 +140,7 @@ describe("detectElsewhere", () => {
       app: "Warp",
       duplicate: true,
       since: 5,
+      processes: [{ pid: 200, started: "" }],
     });
     expect(found.get("thr_b")).toMatchObject({ pid: 201, app: "iTerm", duplicate: false, sessionId: S2 });
   });
@@ -149,6 +165,31 @@ describe("detectElsewhere", () => {
       previous: first,
     });
     expect(again.get("thr_a")?.since).toBe(7);
+  });
+
+  test("a fork (`--resume A --fork-session`) writes its own session, not A; hooks win over argv", () => {
+    const threads = [thread("thr_a", { sessionIds: [S1], activeSessionId: S1 })];
+    const noCcx = new Map<number, string>();
+    const forked = table([
+      {
+        pid: 300,
+        ppid: 11,
+        tty: "ttys003",
+        comm: "claude",
+        args: `claude --resume ${S1} --fork-session --session-id ${S2}`,
+      },
+      { pid: 301, ppid: 22, tty: "ttys004", comm: "claude", args: `claude --resume ${S1} --fork-session` },
+    ]).filter((p) => p.pid !== 100);
+    expect(detectElsewhere({ threads, processes: forked, panes: noCcx, hookPids: new Map(), now: 1 }).size).toBe(0);
+    // A plain resume of S1 whose hooks say it now writes S2 (e.g. /branch) is not S1's writer either.
+    const resumed = table([
+      { pid: 302, ppid: 11, tty: "ttys003", comm: "claude", args: `claude --resume ${S1}` },
+    ]).filter((p) => p.pid !== 100);
+    expect(
+      detectElsewhere({ threads, processes: resumed, panes: noCcx, hookPids: new Map([[302, S2]]), now: 1 }).size,
+    ).toBe(0);
+    expect(writtenSessionsInArgs(`claude --resume ${S1} --fork-session --session-id=${S2}`)).toEqual([S2]);
+    expect(writtenSessionsInArgs(`claude -r ${S1}`)).toEqual([S1]);
   });
 
   test("a claude in another ccx thread's window or for an unknown session is not this thread's", () => {
@@ -246,14 +287,14 @@ describe("ElsewhereTracker", () => {
     const { proc, info } = ourSleep();
     let listed = [info];
     const s = setup(() => table(listed));
-    const res = await s.tracker.takeover("thr_a");
+    const res = await s.tracker.takeover("thr_a", [{ pid: proc.pid, started: "" }]);
     expect(res.killedPids).toEqual([proc.pid]);
     expect(await proc.exited).not.toBe(0);
     expect(proc.signalCode).toBe("SIGTERM");
     expect(s.calls).toEqual(["open thr_a"]);
     expect(res.thread.openElsewhere).toBeUndefined();
     listed = [];
-    await expect(s.tracker.takeover("thr_a")).rejects.toBeInstanceOf(CcxError);
+    await expect(s.tracker.takeover("thr_a", [{ pid: proc.pid, started: "" }])).rejects.toBeInstanceOf(CcxError);
   });
 
   test("takeover escalates to SIGKILL; an unmanaged thread is adopted without the quiet check", async () => {
@@ -261,18 +302,79 @@ describe("ElsewhereTracker", () => {
     await Bun.sleep(100); // let the trap install
     const s = setup(() => table([info]));
     s.store.updateThread("thr_a", { unmanaged: true });
-    const res = await s.tracker.takeover("thr_a");
+    const res = await s.tracker.takeover("thr_a", [{ pid: proc.pid, started: "" }]);
     expect(res.killedPids).toEqual([proc.pid]);
     await proc.exited;
     expect(proc.signalCode).toBe("SIGKILL");
     expect(s.calls).toEqual([`adopt thr_a ${JSON.stringify({ force: true, skipQuietCheck: true })}`]);
   });
 
+  test("takeover ends only the confirmed processes: a changed set is 409 and nothing is signalled", async () => {
+    const { proc, info } = ourSleep();
+    const other = { pid: 999_005, ppid: 22, tty: "ttys004", comm: "claude", args: `claude --resume ${S1}` };
+    const s = setup(() => table([info, other]));
+    await s.tracker.scan();
+    expect(s.store.getThread("thr_a")?.openElsewhere?.processes).toHaveLength(2);
+    // The user confirmed only the first one (the second appeared later).
+    const err = await s.tracker.takeover("thr_a", [{ pid: proc.pid, started: "" }]).catch((e: unknown) => e);
+    expect((err as CcxError).code).toBe("conflict");
+    expect((err as CcxError).message).toContain("confirm again");
+    expect(proc.killed).toBe(false);
+    expect(s.calls).toEqual([]);
+    proc.kill();
+    await proc.exited;
+  });
+
+  test("takeover: the destination is checked before any signal; a terminal resumes the taken session", async () => {
+    const { proc, info } = ourSleep();
+    const s = setup(() => table([info]));
+    const busy = new ElsewhereTracker({
+      ...(s.tracker as unknown as { deps: ConstructorParameters<typeof ElsewhereTracker>[0] }).deps,
+      threads: {
+        openThread: async () => {},
+        prepareTakeover: async () => {
+          throw new CcxError("conflict", "terminal busy");
+        },
+      },
+    });
+    await expect(busy.takeover("thr_a", [{ pid: proc.pid, started: "" }])).rejects.toThrow("terminal busy");
+    expect(proc.killed).toBe(false);
+    const resumed: string[] = [];
+    const ok = new ElsewhereTracker({
+      ...(s.tracker as unknown as { deps: ConstructorParameters<typeof ElsewhereTracker>[0] }).deps,
+      threads: {
+        openThread: async () => {},
+        prepareTakeover: async () => {},
+        resumeAfterTakeover: async (id, sid) => {
+          resumed.push(`${id} ${sid}`);
+        },
+      },
+    });
+    expect((await ok.takeover("thr_a", [{ pid: proc.pid, started: "" }])).killedPids).toEqual([proc.pid]);
+    await proc.exited;
+    expect(resumed).toEqual([`thr_a ${S1}`]);
+  });
+
+  test("takeover never signals a pid whose start time changed (pid reuse), not even the SIGKILL", async () => {
+    const { proc, info } = ourSleep(true);
+    await Bun.sleep(100);
+    const first = { ...info, started: "Tue Dec 15 01:00:00 2026" };
+    let n = 0;
+    // Scan + identity check before SIGTERM see the original; afterwards the pid "belongs to another process".
+    const s = setup(() => (n++ < 2 ? table([first]) : table([{ ...first, started: "Tue Dec 15 01:00:09 2026" }])));
+    const res = await s.tracker.takeover("thr_a", [{ pid: proc.pid, started: first.started }]);
+    expect(res.killedPids).toEqual([proc.pid]); // SIGTERM went to the confirmed process
+    await Bun.sleep(400);
+    expect(proc.signalCode).toBeNull(); // no SIGKILL: the pid no longer matched (it ignores TERM)
+    proc.kill("SIGKILL");
+    await proc.exited;
+  });
+
   test("takeover never signals a pid whose command line changed (pid reuse)", async () => {
     const { proc, info } = ourSleep();
     let n = 0;
     const s = setup(() => (n++ === 0 ? table([info]) : table([{ ...info, args: "something else" }])));
-    const res = await s.tracker.takeover("thr_a");
+    const res = await s.tracker.takeover("thr_a", [{ pid: proc.pid, started: "" }]);
     expect(res.killedPids).toEqual([]);
     expect(proc.killed).toBe(false);
     proc.kill();

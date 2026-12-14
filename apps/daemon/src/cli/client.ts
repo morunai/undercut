@@ -21,6 +21,7 @@ import {
   ROUTES,
   routePath,
   type StateSnapshot,
+  type TakeoverRequest,
   type TakeoverResponse,
   type UpdateProjectRequest,
   type UpdateProjectResponse,
@@ -129,8 +130,8 @@ export class DaemonClient {
     return this.request("POST", `${routePath("adoptThread", { id })}${force ? "?force=true" : ""}`);
   }
 
-  takeover(id: string): Promise<TakeoverResponse> {
-    return this.request("POST", routePath("takeoverThread", { id }));
+  takeover(id: string, req: TakeoverRequest): Promise<TakeoverResponse> {
+    return this.request("POST", routePath("takeoverThread", { id }), req);
   }
 
   prompt(id: string, req: PromptRequest): Promise<PromptResponse> {

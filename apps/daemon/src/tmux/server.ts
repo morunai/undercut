@@ -30,6 +30,7 @@ import {
   commandArgv,
   cwdArg,
   envFlags,
+  HOLD_OPTION,
   LAZY_OPTION,
   tmuxError,
   windowOptions,
@@ -55,7 +56,8 @@ const HISTORY_LIMIT = "50000";
 function guardedRelease(extra = ""): string {
   const lazy = `#{${LAZY_OPTION}}`;
   const body = `wait-for -S ${TMUX_OPEN_CHANNEL_PREFIX}${lazy} ; set-option -w -t #{window_id} -u ${LAZY_OPTION}${extra}`;
-  return `#{?#{&&:${lazy},#{!:#{pane_dead}}},${body},}`;
+  // Never while held (HOLD_OPTION: the session is open in another terminal; take over first).
+  return `#{?#{&&:#{&&:${lazy},#{!:#{pane_dead}}},#{!:#{${HOLD_OPTION}}}},${body},}`;
 }
 
 /** Hook command (D29.5): tmux formats are expanded by run-shell -C, never by a shell. */
@@ -172,6 +174,18 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     const ref = await this.paneRef(name);
     if (!ref) throw new CcxError("internal", `tmux window "${name}" vanished after creation`);
     return ref;
+  }
+
+  /** Hold (or free) window `name`'s placeholder: a held placeholder is never released (HOLD_OPTION). */
+  async setHold(name: string, held: boolean): Promise<void> {
+    checkWindowName(name);
+    if (!(await this.hasWindow(name))) return;
+    const r = await this.run(
+      held
+        ? ["set-option", "-w", "-t", this.target(name), HOLD_OPTION, "1"]
+        : ["set-option", "-w", "-t", this.target(name), "-u", HOLD_OPTION],
+    );
+    if (r.code !== 0 && (await this.hasWindow(name))) throw tmuxError("set-option", r, name);
   }
 
   /** D29.4: signal the placeholder of `name` once; a no-op when it is not (or no longer) lazy. */

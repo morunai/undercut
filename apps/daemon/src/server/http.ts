@@ -12,6 +12,7 @@ import {
   type LaneShellResponse,
   type ListLanesResponse,
   type OkResponse,
+  type ProcessIdentity,
   type PromptResponse,
   ROUTES,
   type TakeoverResponse,
@@ -66,7 +67,7 @@ export interface HttpDeps {
   /** ADR 0003 lanes. Absent → GET /v1/lanes answers an empty list and the lane routes 501. */
   lanes?: LaneRoutes;
   /** POST /v1/threads/:id/takeover. Absent → 501. */
-  takeover?: (threadId: string) => Promise<{ killedPids: number[]; thread: Thread }>;
+  takeover?: (threadId: string, confirmed: ProcessIdentity[]) => Promise<{ killedPids: number[]; thread: Thread }>;
   /**
    * Startup gate ("reconcile before serving"): until it returns true every route except /v1/health answers
    * 503 `unavailable`. Hook scripts treat that as "no daemon" (fail safe: the TUI keeps its own prompt).
@@ -268,9 +269,11 @@ export function createFetchHandler(deps: HttpDeps) {
       const res: OkResponse = { ok: true };
       return json(res);
     })
-    .add("POST", ROUTES.takeoverThread.path, async (_ctx, { id }) => {
+    .add("POST", ROUTES.takeoverThread.path, async ({ req }, { id }) => {
       if (!deps.takeover) throw notImplemented("take over");
-      const { killedPids, thread } = await deps.takeover(id as string);
+      // Only the processes the user confirmed (pid + start time) may be ended.
+      const input = await body(req, "TakeoverRequest");
+      const { killedPids, thread } = await deps.takeover(id as string, input.processes);
       const res: TakeoverResponse = { ok: true, killedPids, thread };
       return json(res);
     })

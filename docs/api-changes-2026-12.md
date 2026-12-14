@@ -202,8 +202,10 @@ ccx thread new <project> <title> --terminal      # or --kind terminal
 The daemon notices when a thread's claude session is also running in a terminal outside ccx's tmux (Warp,
 iTerm, Terminal, VS Code, …): someone ran `claude --resume <id>` there, or the session started there
 (unmanaged threads). It inspects the process table every ~10 s and right after SessionStart/SessionEnd hooks.
-A process belongs to a thread when its arguments name one of the thread's sessions (`--resume`, `-r`,
-`--session-id`) or when its hooks reported that pid (`ccx setup --global-hooks`, needed for a bare `claude -c`).
+A process belongs to a thread when it **writes** one of the thread's sessions: the session its hooks reported for
+that pid wins (`ccx setup --global-hooks`, needed for a bare `claude -c`); otherwise its arguments (`--resume`,
+`-r`, `--session-id`). `claude --resume A --fork-session [--session-id B]` writes B (or a new session), never A,
+so taking over A never ends an independent fork.
 
 ### `Thread.openElsewhere` (new, optional) — `OpenElsewhere`
 
@@ -216,6 +218,7 @@ A process belongs to a thread when its arguments name one of the thread's sessio
 | `app` | string? | `Warp`, `iTerm`, `Terminal`, `VS Code`, `Cursor`, `Ghostty`, `kitty`, `Alacritty`, `WezTerm`, `Zed`, `tmux`, `SSH`, or the `.app` name |
 | `duplicate` | bool | the same session is open in two places at once (ccx's window **and** outside, or two outside terminals): both append to one transcript — warn |
 | `since` | int | epoch ms first seen |
+| `processes` | [`ProcessIdentity`] | `{pid, started}` for every pid; `started` is the process start time as `ps -o lstart` prints it (opaque). **Send these back to take over.** |
 
 It arrives with ordinary `thread.updated` events (and in snapshots); absent = not open elsewhere.
 
@@ -227,11 +230,26 @@ It arrives with ordinary `thread.updated` events (and in snapshots); absent = no
 UI suggestion: a banner "Open in Warp (ttys008) · Take over"; when `duplicate` is true: "This session is open
 in two places — Take over".
 
-### `POST /v1/threads/:id/takeover` (new)
+While `openElsewhere` is set, ccx never starts a second writer of that session: `POST …/open`, a prompt to a
+dormant/exited thread and pinned-thread recovery answer **409** / skip it, and the window's lazy placeholder is
+*held* (tmux option `@ccx_hold`), so attaching a terminal view or switching tabs does not release it either. The
+view shows the placeholder until the user takes over (or the outside claude exits: the next scan clears
+`openElsewhere` and frees the hold).
 
-Ends only the processes in `openElsewhere.pids` that are still the same claude command line (no pid reuse):
-SIGTERM, SIGKILL after 3 s, waits until they are gone, then resumes the session in ccx's tmux window (an
-unmanaged thread is moved into ccx, like `adopt`). Nothing else is ever signalled.
+### `POST /v1/threads/:id/takeover` (new) — body `TakeoverRequest` (required)
+
+```json
+{"processes": [{"pid": 84423, "started": "Tue Dec 15 01:23:45 2026"}]}
+```
+Exactly `openElsewhere.processes` as shown to the user. The daemon re-detects and answers **409** if that set
+changed (a process appeared, exited or a pid was reused; the refreshed `openElsewhere` arrives in a
+`thread.updated` event: show it and ask again). It also checks first that the destination can resume the
+session (a **terminal tab** must be idle at its shell prompt, or have no live shell; a program running in its
+foreground → 409, nothing is signalled). Then: SIGTERM, SIGKILL after 3 s, each signal only after re-checking
+that the pid is still the same process (same start time and command line); waits until they are gone; resumes
+the session: a claude thread's window opens as usual, a terminal tab gets a fresh login shell that runs
+`claude --resume <session>` (verified: claude must become its foreground job), an unmanaged thread is moved into
+ccx like `adopt`. Nothing else is ever signalled. A request without a body is 400.
 
 ```json
 {"ok": true, "killedPids": [84423],
@@ -244,7 +262,7 @@ so confirm first.
 ### CLI
 
 ```
-ccx thread takeover <thread> [--json]     # asks on a TTY, showing pid/app/tty
+ccx thread takeover <thread> [--yes] [--json]   # asks on a TTY, showing pid/app/tty; --yes when not at a TTY
 ```
 
 ---
@@ -481,6 +499,7 @@ ccx thread move <thread> --under <parent>
   `build`, `executable`, `capabilities`.
 - Routes (`ROUTES` in `packages/protocol/src/routes.ts`): `updateProject`, `deleteProject`, `takeoverThread`,
   `folderAccess`.
+- Take over: `TakeoverRequest` (required body), `ProcessIdentity`, `OpenElsewhere.processes` (§4).
 - `UpdateThreadRequest.parentThreadId`: the generated Swift struct has `String?`, whose synthesized encoder
   omits nil, so "top level" needs a hand-written body `{"parentThreadId": null}` (same as `statusNote: null`);
   `Thread.forkedFromThreadId`, `Thread.userDetached` (§7).

@@ -71,17 +71,17 @@ import { PromptInjector } from "../tmux/inject";
 import { createScreenInspector } from "../tmux/screen";
 import { createStoreForkSink, type DetectedFork, type ForkThreadSink } from "../transcripts/fork-sink";
 import { ADOPT_QUIET_MS, type ClaudeProcessProbe, systemClaudeProbe, transcriptAgeMs } from "./adopt";
-import { type ForegroundProbe, systemForegroundProbe } from "./foreground";
+import { type ForegroundProbe, systemForegroundProbe, systemShellIdleProbe } from "./foreground";
 import { type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
-import { buildThreadLaunch } from "./terminal";
+import { buildTerminalLaunch, buildThreadLaunch } from "./terminal";
 
 /** What ThreadService needs from tmux: window ops plus pane-level control on the dedicated server. */
 export type ThreadTmux = TmuxAdapter &
   Pick<
     TmuxServerControl,
-    "paneRef" | "release" | "respawnPane" | "capturePane" | "pasteBracketed" | "sendKeysToPane"
+    "paneRef" | "release" | "setHold" | "respawnPane" | "capturePane" | "pasteBracketed" | "sendKeysToPane"
   > & {
     /** CliTmuxServer: true when this call released a placeholder (preferred over release). */
     tryRelease?(name: string): Promise<boolean>;
@@ -119,6 +119,10 @@ export interface ThreadServiceDeps {
   claudeProbe?: ClaudeProcessProbe;
   /** Terminal threads: is claude the pane's foreground job (threads/foreground.ts)? Default: ps. */
   foregroundProbe?: ForegroundProbe;
+  /** Terminal threads: is the shell itself the foreground job (nothing running)? Default: ps. */
+  shellIdleProbe?: ForegroundProbe;
+  /** How long take over waits for claude to show in a terminal tab. Default 15 s. */
+  takeoverVerifyMs?: number;
 }
 
 const DEFAULT_TITLE = "New thread";
@@ -503,6 +507,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       if (req.submit === false) {
         throw new CcxError("conflict", `thread ${threadId} is not running; open it before pasting without submit`);
       }
+      this.refuseIfOpenElsewhere(thread);
       // Dormant, exited or missing: start claude with the prompt as its first message (nothing is typed
       // into a TUI that may still show the trust dialog).
       await this.start(thread, win, req.text, req.asCommand === true);
@@ -515,6 +520,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const thread = this.requireManaged(threadId, "open");
       const win = await this.window(thread);
       if (win.kind === "running") return;
+      // Never a second writer: a session running in another terminal is resumed here only by take over.
+      this.refuseIfOpenElsewhere(thread);
       if (win.kind === "lazy") {
         // D29.4: one guarded release; the placeholder execs its launch command in the same pane.
         let released = true;
@@ -532,6 +539,93 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       }
       await this.start(thread, win, undefined, false);
     });
+  }
+
+  private refuseIfOpenElsewhere(thread: Thread): void {
+    const away = thread.openElsewhere;
+    if (!away) return;
+    const where = [away.app, away.tty].filter(Boolean).join(" ") || "another terminal";
+    throw new CcxError(
+      "conflict",
+      `the session of ${thread.id} is open in ${where} (pid ${away.pids.join(", ")}): take it over first`,
+    );
+  }
+
+  // -- take over (threads/elsewhere.ts) ----------------------------------------------------------
+
+  /**
+   * Before take over signals anything: can this thread's window resume the session? A terminal tab can when its
+   * window is gone, a placeholder or dead, or its shell sits idle in the foreground; not while a program (an
+   * editor, a build, another claude) runs there.
+   */
+  async prepareTakeover(threadId: string): Promise<void> {
+    const thread = this.requireManaged(threadId, "take over");
+    if (thread.kind !== "terminal") return;
+    const win = await this.window(thread);
+    if (win.kind !== "running") return;
+    const idle = this.deps.shellIdleProbe ?? systemShellIdleProbe;
+    if (win.panePid === undefined || !(await idle(win.panePid))) {
+      throw new CcxError(
+        "conflict",
+        `terminal ${threadId} is busy (a program runs in its foreground): quit it there, then take over`,
+      );
+    }
+  }
+
+  /**
+   * After take over ended the outside writers: resume `sessionId` here. Claude threads open as usual; a terminal
+   * tab gets a fresh login shell that resumes the session (its idle shell is replaced), and must then show claude
+   * in the foreground.
+   */
+  async resumeAfterTakeover(threadId: string, sessionId: string): Promise<void> {
+    const thread = this.requireManaged(threadId, "take over");
+    if (thread.kind !== "terminal") {
+      await this.openThread(threadId);
+      return;
+    }
+    const paneId = await this.locks.run(threadId, async () => {
+      const current = this.requireManaged(threadId, "take over");
+      const win = await this.window(current);
+      if (win.kind === "running") {
+        const idle = this.deps.shellIdleProbe ?? systemShellIdleProbe;
+        if (win.panePid === undefined || !(await idle(win.panePid))) {
+          throw new CcxError(
+            "conflict",
+            `terminal ${threadId} became busy; resume with \`claude --resume ${sessionId}\``,
+          );
+        }
+      }
+      const spec = buildTerminalLaunch(this.launchCtx(), current, { resumeSessionId: sessionId });
+      await folderGate().require(spec.cwd);
+      await this.deps.tmux.ensureSession();
+      if (win.kind === "missing") await this.deps.tmux.newWindow(current.tmuxWindow, spec.cwd, spec.env, spec.cmd);
+      else await this.deps.tmux.respawnPane(win.paneId, spec, { kill: win.kind !== "dead" });
+      this.afterStart(threadId);
+      return (await this.window(current)).kind === "missing" ? undefined : current.tmuxWindow;
+    });
+    if (!paneId) throw new CcxError("internal", `terminal ${threadId} has no window after take over`);
+    // Verify: claude must become the foreground job of the new shell.
+    const probe = this.deps.foregroundProbe ?? systemForegroundProbe;
+    const deadline = Date.now() + (this.deps.takeoverVerifyMs ?? 15_000);
+    for (;;) {
+      const t = this.requireThread(threadId);
+      const win = await this.window(t);
+      if (win.kind === "running" && win.panePid !== undefined && (await probe(win.panePid))) return;
+      if (Date.now() > deadline) {
+        throw new CcxError(
+          "internal",
+          `claude did not start in terminal ${threadId}; run \`claude --resume ${sessionId}\``,
+        );
+      }
+      await Bun.sleep(100);
+    }
+  }
+
+  /** openElsewhere set/cleared: hold or free the window's lazy placeholder (it must not start a second writer). */
+  holdChanged(threadId: string, held: boolean): void {
+    const thread = this.deps.store.getThread(threadId);
+    if (!thread || thread.unmanaged || !thread.tmuxWindow || !this.deps.tmux.setHold) return;
+    this.deps.tmux.setHold(thread.tmuxWindow, held).catch((err) => this.deps.log?.(`hold ${threadId} failed`, err));
   }
 
   /** A terminal's claude is gone without a SessionEnd (crash, kill): drop the stale flag. */

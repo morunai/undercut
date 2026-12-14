@@ -169,7 +169,7 @@ export function startFakeDaemon(home: string): FakeDaemon {
       state.threads.push(thread);
       return json({ project, thread });
     }
-    const m = /^\/v1\/threads\/([^/]+)(\/fork|\/prompt|\/open|\/trust)?$/.exec(url.pathname);
+    const m = /^\/v1\/threads\/([^/]+)(\/fork|\/prompt|\/open|\/trust|\/takeover)?$/.exec(url.pathname);
     const thread = m ? state.threads.find((t) => t.id === decodeURIComponent(m[1] as string)) : undefined;
     if (m && !thread) return apiError(404, "not_found", "unknown thread");
     if (thread && req.method === "POST" && m?.[2] === "/fork") {
@@ -184,6 +184,11 @@ export function startFakeDaemon(home: string): FakeDaemon {
       return json({ thread: fork });
     }
     if (thread && req.method === "POST" && m?.[2] === "/prompt") return json({ ok: true, delivery: "submitted" });
+    if (thread && req.method === "POST" && m?.[2] === "/takeover") {
+      const killedPids = (body.processes ?? []).map((p: { pid: number }) => p.pid);
+      delete thread.openElsewhere;
+      return json({ ok: true, killedPids, thread });
+    }
     if (thread && req.method === "POST" && (m?.[2] === "/open" || m?.[2] === "/trust")) return json({ ok: true });
     if (thread && req.method === "PATCH" && !m?.[2]) {
       if (body.title !== undefined) thread.title = body.title;

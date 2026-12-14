@@ -451,6 +451,8 @@ export interface TmuxServerControl {
    * release the next placeholder for that name). Never `select-window` a lazy window as a side effect.
    */
   release(name: string): Promise<void>;
+  /** Hold (true) or free a window's lazy placeholder: a held one is never released (Thread.openElsewhere). */
+  setHold?(name: string, held: boolean): Promise<void>;
   /** D28: respawn a pane by id (`respawn-pane`, `-k` when kill is true for a live pane). */
   respawnPane(paneId: string, launch: LaunchSpec, opts?: { kill?: boolean }): Promise<void>;
   /** capture-pane by pane id (D25.2 / D30 screen gates). */

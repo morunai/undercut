@@ -245,6 +245,39 @@ describe("thread fork / rm / prompt", () => {
     expect(out.at(-1)).toContain('"Fix cart"');
   });
 
+  test("takeover sends the confirmed processes; asks first, --yes when not at a terminal", async () => {
+    expect(await cli(["thread", "takeover", t.id, "--yes"])).toBe(EXIT.error); // not open elsewhere: nothing sent
+    expect(daemon.requests.some((r) => r.method === "POST")).toBe(false);
+    t.openElsewhere = {
+      pid: 210,
+      pids: [210],
+      sessionId: "s1",
+      app: "Warp",
+      duplicate: false,
+      since: 1,
+      processes: [{ pid: 210, started: "Tue Dec 15 01:00:00 2026" }],
+    };
+    expect(await cli(["thread", "takeover", t.id])).toBe(EXIT.usage); // non-interactive, no --yes
+    expect(err.at(-1)).toContain("--yes");
+    const asked: string[] = [];
+    expect(
+      await cli(["thread", "takeover", t.id], {
+        confirm: async (q) => {
+          asked.push(q);
+          return false;
+        },
+      }),
+    ).toBe(EXIT.error);
+    expect(asked[0]).toContain("pid 210");
+    expect(daemon.requests.some((r) => r.method === "POST")).toBe(false);
+    expect(await cli(["thread", "takeover", t.id, "--yes"])).toBe(0);
+    expect(daemon.requests.at(-1)).toMatchObject({
+      method: "POST",
+      path: `/v1/threads/${t.id}/takeover`,
+      body: { processes: [{ pid: 210, started: "Tue Dec 15 01:00:00 2026" }] },
+    });
+  });
+
   test("move: --top-level un-nests, --under nests; exactly one of them", async () => {
     expect(await cli(["thread", "move", t.id, "--top-level"])).toBe(0);
     expect(daemon.requests[0]).toMatchObject({ method: "PATCH", body: { parentThreadId: null } });

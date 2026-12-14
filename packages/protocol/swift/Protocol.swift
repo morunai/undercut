@@ -35,6 +35,7 @@
 //   let forkThreadRequest = try? JSONDecoder().decode(ForkThreadRequest.self, from: jsonData)
 //   let forkThreadResponse = try? JSONDecoder().decode(ForkThreadResponse.self, from: jsonData)
 //   let deleteThreadResponse = try? JSONDecoder().decode(DeleteThreadResponse.self, from: jsonData)
+//   let takeoverRequest = try? JSONDecoder().decode(TakeoverRequest.self, from: jsonData)
 //   let takeoverResponse = try? JSONDecoder().decode(TakeoverResponse.self, from: jsonData)
 //   let listLanesResponse = try? JSONDecoder().decode(ListLanesResponse.self, from: jsonData)
 //   let laneShellResponse = try? JSONDecoder().decode(LaneShellResponse.self, from: jsonData)
@@ -1105,9 +1106,10 @@ public enum ThreadKind: String, Codable {
 /// every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
 /// /v1/threads/:id/takeover). Absent = not open elsewhere.
 ///
-/// A claude process outside ccx's tmux that runs one of the thread's sessions, found by
-/// process inspection (`--resume <id>` / `--session-id <id>` in its arguments, or the pid
-/// its hooks reported).
+/// A claude process outside ccx's tmux that writes one of the thread's sessions: the session
+/// its hooks reported for that pid, else the one its arguments name (`--resume <id>` /
+/// `--session-id <id>`; with `--fork-session` only the new `--session-id`, never the session
+/// it was forked from).
 // MARK: - OpenElsewhere
 public struct OpenElsewhere: Codable {
     /// Terminal app it runs in, when recognised: `Warp`, `iTerm`, `Terminal`, `VS Code`,
@@ -1121,6 +1123,9 @@ public struct OpenElsewhere: Codable {
     public let pid: Int
     /// Every outside claude process running one of the thread's sessions.
     public let pids: [Int]
+    /// Identity of every pid in `pids` (pid + start time). Show these to the user and send
+    /// exactly these back in TakeoverRequest: take over ends only processes the user confirmed.
+    public let processes: [ProcessIdentity]?
     /// Session that process runs.
     public let sessionID: String
     /// Unix epoch ms it was first seen.
@@ -1133,19 +1138,40 @@ public struct OpenElsewhere: Codable {
         case duplicate = "duplicate"
         case pid = "pid"
         case pids = "pids"
+        case processes = "processes"
         case sessionID = "sessionId"
         case since = "since"
         case tty = "tty"
     }
 
-    public init(app: String?, duplicate: Bool, pid: Int, pids: [Int], sessionID: String, since: Int, tty: String?) {
+    public init(app: String?, duplicate: Bool, pid: Int, pids: [Int], processes: [ProcessIdentity]?, sessionID: String, since: Int, tty: String?) {
         self.app = app
         self.duplicate = duplicate
         self.pid = pid
         self.pids = pids
+        self.processes = processes
         self.sessionID = sessionID
         self.since = since
         self.tty = tty
+    }
+}
+
+/// One process, identified across pid reuse by its start time.
+// MARK: - ProcessIdentity
+public struct ProcessIdentity: Codable {
+    public let pid: Int
+    /// Start time as the process table reports it (`ps -o lstart`, e.g. `Tue Dec 15 01:23:45
+    /// 2026`). Opaque: compare, never parse.
+    public let started: String
+
+    public enum CodingKeys: String, CodingKey {
+        case pid = "pid"
+        case started = "started"
+    }
+
+    public init(pid: Int, started: String) {
+        self.pid = pid
+        self.started = started
     }
 }
 
@@ -1658,10 +1684,30 @@ public struct ForkThreadResponse: Codable {
     }
 }
 
-/// POST /v1/threads/:id/takeover. Ends the outside claude process(es) running the thread's
-/// session (`openElsewhere.pids` only: SIGTERM, SIGKILL after 3 s), waits for them to exit,
-/// then resumes the session in ccx's tmux window (an unmanaged thread is moved into ccx).
-/// 409 `conflict` when the session is not open elsewhere; nothing else is ever killed.
+/// POST /v1/threads/:id/takeover body: the processes the user confirmed, exactly as listed
+/// in Thread.openElsewhere.processes. 409 `conflict` when the set open elsewhere changed
+/// since (the thread.updated event carries the new set: ask again).
+// MARK: - TakeoverRequest
+public struct TakeoverRequest: Codable {
+    public let processes: [ProcessIdentity]
+
+    public enum CodingKeys: String, CodingKey {
+        case processes = "processes"
+    }
+
+    public init(processes: [ProcessIdentity]) {
+        self.processes = processes
+    }
+}
+
+/// POST /v1/threads/:id/takeover (TakeoverRequest). Ends the confirmed outside claude
+/// process(es) running the thread's session (SIGTERM, SIGKILL after 3 s; each signal only
+/// after re-checking that the pid is still the same process: same start time and command
+/// line), waits for them to exit, then resumes the session in ccx's tmux window (an
+/// unmanaged thread is moved into ccx; a terminal tab gets a fresh shell that resumes it).
+/// 409 `conflict` when the session is not open elsewhere, when the set of processes changed
+/// since the confirmation, or when the destination cannot resume it (a terminal tab busy
+/// with another job); nothing is signalled then.
 // MARK: - TakeoverResponse
 public struct TakeoverResponse: Codable {
     public let killedPids: [Int]

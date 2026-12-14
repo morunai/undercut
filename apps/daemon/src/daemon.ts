@@ -335,7 +335,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       transcripts: tx.tailer,
       pty,
       lanes,
-      takeover: (threadId) => elsewhere.takeover(threadId),
+      takeover: (threadId, confirmed) => elsewhere.takeover(threadId, confirmed),
       ready: () => ready,
       // C15 on any remote listener, including one bound later by the C3 re-detection below.
       ...(env.CCX_TAILSCALE !== "off" ? { peerCheck: (ip: string) => whois.check(ip) } : {}),

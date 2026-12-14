@@ -50,3 +50,10 @@ export const systemForegroundProbe: ForegroundProbe = async (panePid) => {
   }
   return false;
 };
+
+/** true when the shell (the pane's own process) is the foreground job: nothing runs in it right now. */
+export const systemShellIdleProbe: ForegroundProbe = async (panePid) => {
+  if (!Number.isInteger(panePid) || panePid <= 0) return false;
+  const m = /^\s*(-?\d+)\s+(\d+)\s*$/.exec((await run(["ps", "-o", "tpgid=,pgid=", "-p", String(panePid)])) ?? "");
+  return m !== null && Number(m[1]) > 0 && Number(m[1]) === Number(m[2]);
+};

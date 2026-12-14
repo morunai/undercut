@@ -21,6 +21,7 @@ import type {
   PromptRequest,
   PromptResponse,
   StateSnapshot,
+  TakeoverRequest,
   TakeoverResponse,
   TranscriptPage,
   UpdateProjectRequest,
@@ -252,7 +253,7 @@ export interface RouteBodies {
   openThread: { request: undefined; response: OkResponse };
   trustThread: { request: undefined; response: OkResponse };
   adoptThread: { request: undefined; response: OkResponse };
-  takeoverThread: { request: undefined; response: TakeoverResponse };
+  takeoverThread: { request: TakeoverRequest; response: TakeoverResponse };
   prompt: { request: PromptRequest; response: PromptResponse };
   fork: { request: ForkThreadRequest; response: ForkThreadResponse };
   deleteThread: { request: undefined; response: DeleteThreadResponse };

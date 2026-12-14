@@ -652,9 +652,10 @@ export type ThreadKind = "issue" | "fork" | "task" | "terminal";
  * every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
  * /v1/threads/:id/takeover). Absent = not open elsewhere.
  *
- * A claude process outside ccx's tmux that runs one of the thread's sessions, found by
- * process inspection (`--resume <id>` / `--session-id <id>` in its arguments, or the pid
- * its hooks reported).
+ * A claude process outside ccx's tmux that writes one of the thread's sessions: the session
+ * its hooks reported for that pid, else the one its arguments name (`--resume <id>` /
+ * `--session-id <id>`; with `--fork-session` only the new `--session-id`, never the session
+ * it was forked from).
  */
 export type OpenElsewhere = {
     /**
@@ -677,6 +678,11 @@ export type OpenElsewhere = {
      */
     pids: number[];
     /**
+     * Identity of every pid in `pids` (pid + start time). Show these to the user and send
+     * exactly these back in TakeoverRequest: take over ends only processes the user confirmed.
+     */
+    processes?: ProcessIdentity[];
+    /**
      * Session that process runs.
      */
     sessionId: string;
@@ -688,6 +694,18 @@ export type OpenElsewhere = {
      * Its terminal, e.g. `ttys003`.
      */
     tty?: string;
+}
+
+/**
+ * One process, identified across pid reuse by its start time.
+ */
+export type ProcessIdentity = {
+    pid: number;
+    /**
+     * Start time as the process table reports it (`ps -o lstart`, e.g. `Tue Dec 15 01:23:45
+     * 2026`). Opaque: compare, never parse.
+     */
+    started: string;
 }
 
 /**
@@ -1828,10 +1846,23 @@ export type ForkThreadResponse = {
 }
 
 /**
- * POST /v1/threads/:id/takeover. Ends the outside claude process(es) running the thread's
- * session (`openElsewhere.pids` only: SIGTERM, SIGKILL after 3 s), waits for them to exit,
- * then resumes the session in ccx's tmux window (an unmanaged thread is moved into ccx).
- * 409 `conflict` when the session is not open elsewhere; nothing else is ever killed.
+ * POST /v1/threads/:id/takeover body: the processes the user confirmed, exactly as listed
+ * in Thread.openElsewhere.processes. 409 `conflict` when the set open elsewhere changed
+ * since (the thread.updated event carries the new set: ask again).
+ */
+export type TakeoverRequest = {
+    processes: [ProcessIdentity, ...ProcessIdentity[]];
+}
+
+/**
+ * POST /v1/threads/:id/takeover (TakeoverRequest). Ends the confirmed outside claude
+ * process(es) running the thread's session (SIGTERM, SIGKILL after 3 s; each signal only
+ * after re-checking that the pid is still the same process: same start time and command
+ * line), waits for them to exit, then resumes the session in ccx's tmux window (an
+ * unmanaged thread is moved into ccx; a terminal tab gets a fresh shell that resumes it).
+ * 409 `conflict` when the session is not open elsewhere, when the set of processes changed
+ * since the confirmation, or when the destination cannot resume it (a terminal tab busy
+ * with another job); nothing is signalled then.
  */
 export type TakeoverResponse = {
     killedPids: number[];

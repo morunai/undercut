@@ -372,6 +372,30 @@ describe("terminal threads in tmux", () => {
     await svc.deleteThread(thread.id, { force: false });
   });
 
+  test("take over into a terminal tab: refused while it is busy; an idle shell is replaced by one that resumes", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "dest" });
+    type(thread.tmuxWindow, "echo ready-$((40+3))");
+    await until(thread.tmuxWindow, "ready-43");
+    // Busy: a program in the foreground.
+    type(thread.tmuxWindow, "sleep 600");
+    const deadline = Date.now() + 5000;
+    while ((await tmux.listWindows()).find((w) => w.name === thread.tmuxWindow)?.currentCommand !== "sleep") {
+      if (Date.now() > deadline) throw new Error("sleep did not start");
+      await Bun.sleep(25);
+    }
+    await expect(svc.prepareTakeover(thread.id)).rejects.toThrow(/busy/);
+    tmuxRaw(socket, "send-keys", "-t", `=${SESSION}:=${thread.tmuxWindow}`, "C-c");
+    const idle = Date.now() + 5000;
+    while ((await tmux.listWindows()).find((w) => w.name === thread.tmuxWindow)?.currentCommand !== "zsh") {
+      if (Date.now() > idle) throw new Error("shell did not come back");
+      await Bun.sleep(25);
+    }
+    await svc.prepareTakeover(thread.id);
+    await svc.resumeAfterTakeover(thread.id, "sess-taken");
+    await until(thread.tmuxWindow, "--resume sess-taken");
+    await svc.deleteThread(thread.id, { force: false });
+  });
+
   test("reattaching a terminal whose foreground job is `sleep` never restarts the pane", async () => {
     const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "sleeper" });
     type(thread.tmuxWindow, "echo ready-$((40+2))");

@@ -425,9 +425,26 @@
         }
       }
     },
+    "TakeoverRequest": {
+      "title": "TakeoverRequest",
+      "description": "POST /v1/threads/:id/takeover body: the processes the user confirmed, exactly as listed in Thread.openElsewhere.processes. 409 `conflict` when the set open elsewhere changed since (the thread.updated event carries the new set: ask again).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["processes"],
+      "properties": {
+        "processes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "thread.schema.json#/$defs/ProcessIdentity"
+          }
+        }
+      }
+    },
     "TakeoverResponse": {
       "title": "TakeoverResponse",
-      "description": "POST /v1/threads/:id/takeover. Ends the outside claude process(es) running the thread's session (`openElsewhere.pids` only: SIGTERM, SIGKILL after 3 s), waits for them to exit, then resumes the session in ccx's tmux window (an unmanaged thread is moved into ccx). 409 `conflict` when the session is not open elsewhere; nothing else is ever killed.",
+      "description": "POST /v1/threads/:id/takeover (TakeoverRequest). Ends the confirmed outside claude process(es) running the thread's session (SIGTERM, SIGKILL after 3 s; each signal only after re-checking that the pid is still the same process: same start time and command line), waits for them to exit, then resumes the session in ccx's tmux window (an unmanaged thread is moved into ccx; a terminal tab gets a fresh shell that resumes it). 409 `conflict` when the session is not open elsewhere, when the set of processes changed since the confirmation, or when the destination cannot resume it (a terminal tab busy with another job); nothing is signalled then.",
       "type": "object",
       "additionalProperties": false,
       "required": ["ok", "killedPids", "thread"],

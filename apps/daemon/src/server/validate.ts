@@ -5,6 +5,7 @@ import type {
   HookIngestRequest,
   PermissionDecisionRequest,
   PromptRequest,
+  TakeoverRequest,
   UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
@@ -26,6 +27,7 @@ export interface RequestBodies {
   ForkThreadRequest: ForkThreadRequest;
   PermissionDecisionRequest: PermissionDecisionRequest;
   HookIngestRequest: HookIngestRequest;
+  TakeoverRequest: TakeoverRequest;
 }
 export type RequestBodyName = keyof RequestBodies;
 
@@ -82,6 +84,7 @@ export function warmValidators(): void {
     "ForkThreadRequest",
     "PermissionDecisionRequest",
     "HookIngestRequest",
+    "TakeoverRequest",
   ] as const) {
     validator(name);
   }

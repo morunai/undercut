@@ -129,6 +129,7 @@ async function reconcileLazy(
       if (win) {
         refreshIds(deps, thread, win);
         if (isLazy(win)) {
+          if (thread.openElsewhere) await tmux.setHold?.(thread.tmuxWindow, true);
           lazy.add(thread.id);
           notRunning.push(thread.id);
           deps.threads.markDormant?.(thread.id);
@@ -158,6 +159,8 @@ async function reconcileLazy(
       const mode = await launchMode(deps, thread, report);
       const spec = buildThreadLaunch(ctx(), thread, mode, undefined, { recovering: true });
       const ref = await tmux.newLazyWindow({ name: thread.tmuxWindow, cwd: spec.cwd, launch: spec });
+      // Open in another terminal (last known): hold the placeholder until take over or the next scan frees it.
+      if (thread.openElsewhere) await tmux.setHold?.(thread.tmuxWindow, true);
       report.windowsRecreated.push(thread.id);
       lazy.add(thread.id);
       notRunning.push(thread.id);
@@ -174,7 +177,8 @@ async function reconcileLazy(
 
   const releaser = deps.releaser ?? new StaggeredReleaser(tmux, deps.staggerMs ?? 1000);
   for (const thread of threads) {
-    if (!thread.pinned || !lazy.has(thread.id)) continue;
+    // Never start a second writer of a session that runs in another terminal.
+    if (!thread.pinned || !lazy.has(thread.id) || thread.openElsewhere) continue;
     try {
       if ((await releaser.release(thread.tmuxWindow)) === false) continue;
       report.resumed.push(thread.id);

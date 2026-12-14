@@ -171,6 +171,20 @@ describe("lazy windows (D29)", () => {
     expect(await tmux.killView(view)).toBe(false);
   });
 
+  test("a held placeholder (session open in another terminal) is released by nothing until freed", async () => {
+    await tmux.newLazyWindow({ name: "thr_held", cwd, launch: launch("thr_held") });
+    await tmux.setHold("thr_held", true);
+    expect(await tmux.tryRelease("thr_held")).toBe(false);
+    const view = await tmux.createView("heldview", "thr_held"); // attach + select fire the release hooks
+    await Bun.sleep(300);
+    expect(launches("thr_held")).toEqual([]);
+    expect(await tmux.isLazy("thr_held")).toBe(true);
+    await tmux.setHold("thr_held", false);
+    expect(await tmux.tryRelease("thr_held")).toBe(true);
+    await waitUntil(() => launches("thr_held").length === 1);
+    await tmux.killView(view);
+  });
+
   test("respawn of a lazy window clears its mark (no signal to a channel nobody waits on)", async () => {
     await tmux.newLazyWindow({ name: "thr_resp", cwd, launch: launch("thr_resp") });
     const ref = await tmux.paneRef("thr_resp");

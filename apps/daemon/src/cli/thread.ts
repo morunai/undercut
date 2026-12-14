@@ -1,5 +1,12 @@
 /** `ccx thread new|list|fork|rm|prompt|open|rename|move|trust|pin|done|note`. */
-import type { CreateThreadRequest, ForkThreadRequest, NewThreadKind, PromptRequest, Thread } from "@ccx/protocol";
+import type {
+  CreateThreadRequest,
+  ForkThreadRequest,
+  NewThreadKind,
+  ProcessIdentity,
+  PromptRequest,
+  Thread,
+} from "@ccx/protocol";
 import { boolFlag, expectPositionals, parseArgs, stringFlag } from "./args";
 import type { CliContext } from "./context";
 import { CliError, EXIT } from "./errors";
@@ -26,7 +33,9 @@ export const THREAD_USAGE = `usage: ccx thread <command>
                                     un-nest a fork (it stays top level: auto-detection never re-nests it), or
                                     nest a thread under another thread of the same project
   trust <thread>                    answer "Yes, I trust this folder" on the dialog shown (Q12, never automatic)
-  takeover <thread> [--json]        the session is open in another terminal: end that claude, resume it in ccx
+  takeover <thread> [--yes] [--json]
+                                    the session is open in another terminal: end that claude, resume it in ccx
+                                    (asks first; --yes when not at a terminal)
   pin <thread> [--off]              pinned threads start right after a daemon restart
   done <thread> [--off]             mark the thread done (user-set status)
   note <thread> <text> | --clear    set or clear the status note
@@ -244,19 +253,22 @@ async function threadTrust(ctx: CliContext, argv: readonly string[]): Promise<nu
 }
 
 async function threadTakeover(ctx: CliContext, argv: readonly string[]): Promise<number> {
-  const args = parseArgs(argv, { json: "boolean" });
+  const args = parseArgs(argv, { json: "boolean", yes: "boolean" });
   if (boolFlag(args, "help")) return help(ctx);
-  const [ref] = expectPositionals(args, 1, 1, "ccx thread takeover <thread>") as [string];
+  const [ref] = expectPositionals(args, 1, 1, "ccx thread takeover <thread> [--yes]") as [string];
   const id = await threadId(ctx, ref);
+  // Fresh state: the daemon ends exactly the processes confirmed here (pid + start time), nothing it finds later.
   const state = await ctx.client().state();
   const away = state.threads.find((t) => t.id === id)?.openElsewhere;
-  if (away && !boolFlag(args, "json") && ctx.confirm) {
-    const where = [away.app, away.tty].filter(Boolean).join(" ") || "another terminal";
-    if (!(await ctx.confirm(`End claude (pid ${away.pids.join(", ")}) in ${where} and resume it in ccx?`))) {
-      return EXIT.error;
-    }
+  if (!away?.processes?.length) throw new CliError(`the session of ${id} is not open in another terminal`, EXIT.error);
+  const where = [away.app, away.tty].filter(Boolean).join(" ") || "another terminal";
+  const question = `End claude (pid ${away.pids.join(", ")}) in ${where} and resume it in ccx?`;
+  if (!boolFlag(args, "yes")) {
+    if (!ctx.confirm) throw new CliError(`${question} Run again with --yes to confirm.`, EXIT.usage);
+    if (!(await ctx.confirm(question))) return EXIT.error;
   }
-  const res = await ctx.client().takeover(id);
+  const [first, ...more] = away.processes;
+  const res = await ctx.client().takeover(id, { processes: [first as ProcessIdentity, ...more] });
   ctx.io.out(
     boolFlag(args, "json") ? JSON.stringify(res) : `took over ${id} (ended pid ${res.killedPids.join(", ") || "-"})`,
   );

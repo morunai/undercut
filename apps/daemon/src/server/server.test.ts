@@ -707,19 +707,25 @@ describe("optional collaborators", () => {
       token: TOKEN,
       bus,
       threads,
-      takeover: async (id) => {
+      takeover: async (id, confirmed) => {
         if (id !== "thr_a") throw new CcxError("conflict", "not open elsewhere");
-        return { killedPids: [42], thread: fakeThread("thr_a") };
+        return { killedPids: confirmed.map((p) => p.pid), thread: fakeThread("thr_a") };
       },
     });
-    try {
-      const ok = await fetch(`${s.urls[0]}${path}`, { method: "POST", headers: AUTH });
-      expect(await ok.json()).toEqual({ ok: true, killedPids: [42], thread: fakeThread("thr_a") });
-      const no = await fetch(`${s.urls[0]}${routePath("takeoverThread", { id: "thr_b" })}`, {
+    const body = JSON.stringify({ processes: [{ pid: 42, started: "Tue Dec 15 01:00:00 2026" }] });
+    const post = (p: string, b?: string) =>
+      fetch(`${s.urls[0]}${p}`, {
         method: "POST",
-        headers: AUTH,
+        headers: { ...AUTH, "content-type": "application/json" },
+        ...(b ? { body: b } : {}),
       });
-      expect(no.status).toBe(409);
+    try {
+      const ok = await post(path, body);
+      expect(await ok.json()).toEqual({ ok: true, killedPids: [42], thread: fakeThread("thr_a") });
+      expect((await post(routePath("takeoverThread", { id: "thr_b" }), body)).status).toBe(409);
+      // The confirmed processes are required.
+      expect((await post(path)).status).toBe(400);
+      expect((await post(path, JSON.stringify({ processes: [] }))).status).toBe(400);
     } finally {
       await s.stop();
     }

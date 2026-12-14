@@ -37,6 +37,11 @@ export interface CreateTmuxOptions extends TmuxOptions {
 
 /** Window user option marking a lazy placeholder that still waits for its release (D29); value = channel suffix. */
 export const LAZY_OPTION = "@ccx_lazy";
+/**
+ * Window option set while the thread's session is open in a terminal outside ccx (Thread.openElsewhere): its lazy
+ * placeholder is not released (by tab switches, attaches or opens) until the user takes over.
+ */
+export const HOLD_OPTION = "@ccx_hold";
 
 /**
  * Window user option marking a window ccx created: `thread` (claude) or `lane` (ADR 0003 shell). Windows without

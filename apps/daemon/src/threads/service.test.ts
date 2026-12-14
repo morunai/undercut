@@ -409,6 +409,28 @@ describe("moving threads in the tree (un-nest / re-nest)", () => {
   });
 });
 
+describe("open elsewhere (no second writer)", () => {
+  test("a session open in another terminal is not started or released here; take over first", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, title: "away" });
+    await until(thread.tmuxWindow, "fake-claude args:");
+    await tmux.killWindow(thread.tmuxWindow);
+    store.updateThread(thread.id, {
+      openElsewhere: { pid: 4242, pids: [4242], sessionId: "s1", duplicate: false, since: 1, app: "Warp" },
+    });
+    await recovery().reconcile(); // lazy placeholder, held
+    expect(await tmux.isLazy(thread.tmuxWindow)).toBe(true);
+    await expectCode(svc.openThread(thread.id), "conflict");
+    await expectCode(svc.sendPrompt(thread.id, { text: "hi" }), "conflict");
+    expect(await tmux.tryRelease(thread.tmuxWindow)).toBe(false); // the tmux hooks cannot release it either
+    // The outside writer is gone (scan clears openElsewhere and frees the hold): opening works again.
+    store.updateThread(thread.id, { openElsewhere: null });
+    svc.holdChanged(thread.id, false);
+    await Bun.sleep(100);
+    await svc.openThread(thread.id);
+    expect(await tmux.isLazy(thread.tmuxWindow)).toBe(false);
+  });
+});
+
 describe("adoptThread (Move into ccx)", () => {
   test("refuses while claude still runs in the folder; force adopts into a resuming window without a worktree", async () => {
     const { project } = await svc.createProject({ repoPath: repo });
