@@ -145,3 +145,38 @@ struct FormatTests {
         #expect(Format.countdown(581) == "9:41")
     }
 }
+
+@Suite("Nesting candidates")
+struct NestingCandidateTests {
+    private func thread(_ id: String, parent: String? = nil, updated: TimeInterval = 0, project: String = "p") -> CcxThread {
+        Make.thread(id: id, project: project, title: id, kind: parent == nil ? .issue : .fork, status: .idle,
+                    createdAt: 0, updatedAt: Int(updated) * 1000, parent: parent, branch: id)
+    }
+
+    /// S4: the Nest Under… candidates are the threads `canNest` allows, computed in one pass (thousands of threads).
+    @Test func nestingCandidatesMatchCanNestAndScale() {
+        var threads: [CcxThread] = []
+        for i in 0..<300 {
+            let parent = i < 10 ? nil : "t\((i * 7919) % i)"
+            threads.append(thread("t\(i)", parent: parent, updated: TimeInterval(i), project: i % 3 == 0 ? "q" : "p"))
+        }
+        threads.append(thread("loop-a", parent: "loop-b"))
+        threads.append(thread("loop-b", parent: "loop-a"))
+        for moved in threads.prefix(40) + threads.suffix(2) {
+            let fast = ThreadNesting.candidates(for: moved, in: threads).map(\.id)
+            let slow = ThreadTree.rows(for: threads.filter { $0.projectID == moved.projectID }).map(\.thread)
+                .filter { ThreadNesting.canNest(moved, under: $0, in: threads) && $0.id != moved.parentThreadID }.map(\.id)
+            #expect(fast == slow, "\(moved.id)")
+        }
+        // 5,000 threads, 1,000 in the project: one evaluation is linear (it was ~5M dictionary entries).
+        var many: [CcxThread] = []
+        for i in 0..<5000 {
+            let parent: String? = i % 5 == 0 || i < 5 ? nil : "m\(i - 5)"
+            let project = i % 5 == 0 ? "p" : "z\(i % 7)"
+            many.append(thread("m\(i)", parent: parent, updated: TimeInterval(i), project: project))
+        }
+        let clock = ContinuousClock()
+        let took = clock.measure { _ = ThreadNesting.candidates(for: many[0], in: many) }
+        #expect(took < .seconds(1), "\(took)")
+    }
+}

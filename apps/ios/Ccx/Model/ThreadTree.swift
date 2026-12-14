@@ -75,10 +75,28 @@ enum ThreadTree {
 /// Moving threads in the tree (`PATCH /v1/threads/:id {parentThreadId}`), with the daemon's rules: same project,
 /// not itself, not under one of its own descendants.
 enum ThreadNesting {
-    /// Threads `thread` can be nested under, in tree order (its current parent excluded).
+    /// Threads `thread` can be nested under, in tree order (its current parent excluded). Linear in the number of
+    /// threads (one index of children, one walk of `thread`'s subtree), not one ancestor walk per candidate.
     static func candidates(for thread: CcxThread, in threads: [CcxThread]) -> [CcxThread] {
-        ThreadTree.rows(for: threads.filter { $0.projectID == thread.projectID }).map(\.thread)
-            .filter { canNest(thread, under: $0, in: threads) && $0.id != thread.parentThreadID }
+        var blocked = descendants(of: thread.id, in: threads)
+        blocked.insert(thread.id)
+        if let parent = thread.parentThreadID { blocked.insert(parent) }
+        return ThreadTree.rows(for: threads.filter { $0.projectID == thread.projectID }).map(\.thread)
+            .filter { !blocked.contains($0.id) }
+    }
+
+    /// Every thread whose parent chain reaches `id` (its forks, their forks, …). Cycle-safe.
+    static func descendants(of id: String, in threads: [CcxThread]) -> Set<String> {
+        var children: [String: [String]] = [:]
+        for t in threads {
+            if let p = t.parentThreadID { children[p, default: []].append(t.id) }
+        }
+        var out: Set<String> = []
+        var stack = [id]
+        while let cur = stack.popLast() {
+            for c in children[cur] ?? [] where out.insert(c).inserted { stack.append(c) }
+        }
+        return out
     }
 
     static func canNest(_ thread: CcxThread, under parent: CcxThread, in threads: [CcxThread]) -> Bool {
