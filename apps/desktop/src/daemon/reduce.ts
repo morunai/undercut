@@ -84,6 +84,30 @@ export function applyEvent(state: DaemonState, event: Event): DaemonState {
       return { ...s, lanes: upsertBy(s.lanes ?? [], event.payload.lane, byId) };
     case "lane.removed":
       return { ...s, lanes: (s.lanes ?? []).filter((l) => l.id !== event.payload.laneId) };
+    case "project.deleted": {
+      // The daemon deletes the project's threads first (thread.deleted each); drop anything left over too.
+      const projectId = event.payload.projectId;
+      const gone = new Set(s.threads.filter((t) => t.projectId === projectId).map((t) => t.id));
+      return {
+        ...s,
+        projects: s.projects.filter((p) => p.id !== projectId),
+        threads: s.threads.filter((t) => !gone.has(t.id)),
+        sessions: s.sessions.filter((x) => !gone.has(x.threadId)),
+        agents: s.agents.filter((a) => !gone.has(a.threadId)),
+        statuslines: s.statuslines.filter((x) => !gone.has(x.threadId)),
+        permissions: s.permissions.filter((p) => !gone.has(p.threadId)),
+        ...(s.lanes ? { lanes: s.lanes.filter((l) => l.projectId !== projectId) } : {}),
+        ...(s.activities ? { activities: s.activities.filter((a) => !gone.has(a.threadId)) } : {}),
+      };
+    }
+    case "thread.activity": {
+      const { threadId, activity } = event.payload;
+      const rest = (s.activities ?? []).filter((a) => a.threadId !== threadId);
+      return { ...s, activities: activity ? [...rest, activity] : rest };
+    }
+    default:
+      // An event type this client does not know (a newer daemon): keep the state.
+      return s;
   }
 }
 

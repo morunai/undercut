@@ -36,3 +36,49 @@ describe("applyEvent lanes (ADR 0003)", () => {
     expect(applyEvent(s0, e).lanes?.[0]?.threadId).toBeUndefined();
   });
 });
+
+describe("applyEvent: project.deleted, thread.activity, unknown events", () => {
+  const base = () => ({
+    ...emptyState(),
+    projects: [{ id: "prj_1", name: "p", repoPath: "/r", createdAt: 1, pinned: false }],
+    threads: [
+      {
+        id: "thr_1",
+        projectId: "prj_1",
+        title: "t",
+        kind: "task" as const,
+        cwd: "/r",
+        tmuxWindow: "thr_1",
+        status: "idle" as const,
+        sessionIds: [],
+        pinned: false,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ],
+    lanes: [lane],
+  });
+
+  it("project.deleted removes the project and anything still attached to it", () => {
+    const s = applyEvent(base() as never, { type: "project.deleted", seq: 5, ts: 5, payload: { projectId: "prj_1" } });
+    expect(s.projects).toEqual([]);
+    expect(s.threads).toEqual([]);
+    expect(s.seq).toBe(5);
+  });
+
+  it("thread.activity sets and clears the thread's working indicator", () => {
+    const activity = { threadId: "thr_1", state: "working" as const, verb: "Brewing", text: "✶ Brewing…", updatedAt: 2 };
+    let s = applyEvent(base() as never, { type: "thread.activity", seq: 6, ts: 6, payload: { threadId: "thr_1", activity } });
+    expect(s.activities).toEqual([activity]);
+    s = applyEvent(s, { type: "thread.activity", seq: 7, ts: 7, payload: { threadId: "thr_1" } });
+    expect(s.activities).toEqual([]);
+  });
+
+  it("an unknown (future) event keeps the state instead of returning undefined", () => {
+    const before = base() as never;
+    const s = applyEvent(before, { type: "thread.someday", seq: 9, ts: 9, payload: {} } as unknown as Event);
+    expect(s).toBeDefined();
+    expect(s.threads).toHaveLength(1);
+    expect(s.seq).toBe(9);
+  });
+});
