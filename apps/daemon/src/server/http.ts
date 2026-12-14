@@ -125,8 +125,11 @@ export type PairingRoutes = Pick<
   "offer" | "cancel" | "pending" | "approve" | "deny" | "devices" | "revoke" | "claim" | "poll" | "authenticate"
 > & { fingerprint(): string };
 
-/** Who a request authenticated as: the Mac's own token (`$CCX_HOME/token`), or a paired device's token. */
-export type Credential = { kind: "main" } | { kind: "device"; deviceId: string };
+/**
+ * Who a request authenticated as: the Mac's own token (`$CCX_HOME/token`), a paired device's token, or nobody (only
+ * the two pairing claim routes run without a credential).
+ */
+export type Credential = { kind: "main" } | { kind: "device"; deviceId: string } | { kind: "none" };
 
 /** What the lane routes need (LaneTracker). */
 export interface LaneRoutes {
@@ -589,7 +592,7 @@ export function createFetchHandler(deps: HttpDeps) {
       if (deps.ready && !deps.ready()) {
         return errorResponse(new CcxError("unavailable", "daemon is starting"), { "retry-after": "1" });
       }
-      return run(openRoute.match, { req, url, server, cred: { kind: "main" }, addr });
+      return run(openRoute.match, { req, url, server, cred: { kind: "none" }, addr });
     }
     // Auth gate for every other path (incl. unknown ones, the WS upgrades and hook ingest).
     if (authFailures?.blocked(addr)) {
