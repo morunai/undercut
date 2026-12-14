@@ -68,6 +68,16 @@ final class TerminalColorTests: XCTestCase {
         }
     }
 
+    /// 256-colour indices 16…255 are the xterm cube / grey ramp under every theme (no theme-derived remapping).
+    func testExtendedPaletteIsTheXtermCube() throws {
+        for theme in TerminalTheme.all {
+            let rep = try render("\u{1b}[48;5;173m    \u{1b}[48;5;244m    \u{1b}[0m", theme: theme)
+            let cell = cellSize()
+            assertColor(pixel(rep, col: 1, row: 0, cell: cell), (0xd7, 0x87, 0x5f), "38;5;173 on \(theme.id)")
+            assertColor(pixel(rep, col: 5, row: 0, cell: cell), (128, 128, 128), "38;5;244 on \(theme.id)")
+        }
+    }
+
     /// Default colours (SGR 39/49) are the theme's, as sRGB, untouched.
     func testDefaultColorsAreTheThemeColors() {
         for theme in TerminalTheme.all {

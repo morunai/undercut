@@ -35,6 +35,9 @@ final class CcxTerminalView: TerminalView {
         bellStyle = .none
         linkReporting = .implicit
         caretViewTracksFocus = true
+        // Colours 16–255 are the standard xterm cube and grey ramp (what Claude Code and every TUI assume), not
+        // SwiftTerm's default of re-deriving them from the theme in LAB space (38;5;173 would not be #d7875f).
+        getTerminal().ansi256PaletteStrategy = .xterm
     }
 
     /// tmux owns the history (the attached view is an alternate screen), so SwiftTerm's own scroller would only
