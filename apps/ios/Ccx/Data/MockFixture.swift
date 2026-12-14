@@ -6,16 +6,18 @@ enum Make {
         id: String, project: String, title: String, kind: ThreadKind, status: ThreadStatus,
         createdAt: Int, updatedAt: Int, parent: String? = nil, forkIndex: Int? = nil, branch: String?,
         statusNote: String? = nil, exitCode: Int? = nil, awaitingTrust: Bool? = nil, unmanaged: Bool? = nil,
-        pinned: Bool = false, permissionMode: String? = nil, cwd: String? = nil, openElsewhere: OpenElsewhere? = nil
+        pinned: Bool = false, permissionMode: String? = nil, cwd: String? = nil, openElsewhere: OpenElsewhere? = nil,
+        forkedFrom: String? = nil, userDetached: Bool? = nil
     ) -> CcxThread {
         let worktree: String? = unmanaged == true ? "/Users/me/dotfiles" : branch.map { "/Users/me/.ccx/worktrees/\($0)" }
         return CcxThread(
             activeSessionID: "ses_\(id)", awaitingTrust: awaitingTrust, branch: branch, claudeRunning: nil, createdAt: createdAt,
-            cwd: cwd ?? worktree, exitCode: exitCode, forkPointMessageIndex: forkIndex, forkPointMessageUUID: parent.map { _ in "msg_\(id)_fork" },
-            id: id, kind: kind, openElsewhere: openElsewhere, parentThreadID: parent, pendingSessionID: nil, permissionMode: permissionMode,
+            cwd: cwd ?? worktree, exitCode: exitCode, forkedFromThreadID: forkedFrom ?? (kind == .fork ? parent : nil),
+            forkPointMessageIndex: forkIndex, forkPointMessageUUID: parent.map { _ in "msg_\(id)_fork" },
+            id: id, kind: kind, openElsewhere: openElsewhere, ownsBranch: nil, ownsWorktree: nil, parentThreadID: parent, pendingSessionID: nil, permissionMode: permissionMode,
             pinned: pinned, projectID: project, sessionIDS: ["ses_\(id)"], spawnedBy: nil, status: status,
             statusNote: statusNote, title: title, tmuxPaneID: nil, tmuxWindow: unmanaged == true ? "" : id,
-            tmuxWindowID: nil, unmanaged: unmanaged, updatedAt: updatedAt, worktreePath: worktree
+            tmuxWindowID: nil, unmanaged: unmanaged, updatedAt: updatedAt, userDetached: userDetached, worktreePath: worktree
         )
     }
 
