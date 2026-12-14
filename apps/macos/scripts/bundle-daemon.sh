@@ -11,6 +11,10 @@
 # non-ignored files of apps/daemon and packages — TypeScript, hook shell scripts, JSON schemas, package.json —
 # plus the root package/lock/tsconfig files and the build script), the build id (`git describe --always
 # --dirty`) and the bun version. Release builds (CONFIGURATION=Release) always rebuild.
+#
+# The copy is signed with a stable identifier, dev.ccx.daemon (`bun build --compile` leaves an ad-hoc signature
+# named `a.out`). Identity: $CCX_DAEMON_SIGN_IDENTITY (a Developer ID with the app's Team ID, signed with the hardened
+# runtime and a timestamp: what keeps the macOS folder-access grant across updates), else ad-hoc ("-").
 set -eu
 
 OUT="${1:?usage: bundle-daemon.sh <out-dir>}"
@@ -46,6 +50,13 @@ fi
 mkdir -p "$OUT"
 rm -f "$OUT/ccxd"
 cp -c "$bin" "$OUT/ccxd" 2>/dev/null || cp "$bin" "$OUT/ccxd"
+identity="${CCX_DAEMON_SIGN_IDENTITY:--}"
+if [ "$identity" = "-" ]; then
+  codesign --force -s - -i dev.ccx.daemon "$OUT/ccxd"
+else
+  codesign --force -s "$identity" -o runtime --timestamp -i dev.ccx.daemon "$OUT/ccxd"
+fi
+codesign --verify --strict "$OUT/ccxd"
 "$OUT/ccxd" version --json > "$OUT/ccxd.version.json"
 rm -rf "$OUT/bin" "$OUT/VERSION" "$OUT/KIND" "$OUT/SOURCE"
 echo "bundle-daemon: $(cat "$OUT/ccxd.version.json") -> $OUT" >&2

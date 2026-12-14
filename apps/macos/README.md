@@ -14,9 +14,16 @@ open build/DerivedData/Build/Products/Release/ccx.app
 ```
 
 The "Bundle daemon" build phase (`scripts/bundle-daemon.sh`) copies `<repo>/dist/ccxd` into the app, rebuilding it
-with `scripts/build-daemon-binary.sh` when the daemon sources are newer (`CCX_DAEMON_BINARY` overrides the path).
+with `scripts/build-daemon-binary.sh` when its inputs changed and always for Release (`CCX_DAEMON_BINARY` overrides the path).
 Shared code comes from `apps/ios/Ccx` (protocol helpers, the event reducer, PTY socket, models, design tokens) and
 `packages/protocol/swift/Protocol.swift`.
+
+**Signing the daemon.** The phase re-signs the bundled `ccxd` with the stable identifier `dev.ccx.daemon`. By default
+that signature is ad-hoc, so macOS keys a Files & Folders grant (Desktop, Documents, …) to that exact binary and asks
+again after every daemon update. With a Developer ID of the app's Team ID, set `CCX_DAEMON_SIGN_IDENTITY="Developer ID
+Application: …"` (and sign the app with the same team): the daemon is then signed with the hardened runtime and a
+timestamp, and the LaunchAgent's `AssociatedBundleIdentifiers` lets the grant belong to the app across updates.
+The app's privacy usage texts are in `Config/Info.plist`.
 
 Tests: `xcodebuild … -scheme Ccx test` (the test host never touches a daemon or launchd).
 
