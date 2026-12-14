@@ -346,6 +346,32 @@ describe("terminal threads in tmux", () => {
     expect(existsSync(repo)).toBe(true);
   });
 
+  test("prompts go to claude only while it is the foreground job; a stale claudeRunning is cleared", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "fg" });
+    type(thread.tmuxWindow, "claude");
+    await until(thread.tmuxWindow, "fake-claude args:");
+    store.updateThread(thread.id, { claudeRunning: true });
+    expect(await svc.sendPrompt(thread.id, { text: "hello there" })).toMatchObject({ delivery: "submitted" });
+    await until(thread.tmuxWindow, "hello there");
+
+    // claude dies without a SessionEnd (crash): the flag stays set, the shell is in the foreground again.
+    tmuxRaw(socket, "send-keys", "-t", `=${SESSION}:=${thread.tmuxWindow}`, "C-d");
+    const deadline = Date.now() + 5000;
+    const fgIsShell = async () =>
+      (await tmux.listWindows()).find((w) => w.name === thread.tmuxWindow)?.currentCommand === "zsh";
+    while (!(await fgIsShell()) && Date.now() < deadline) await Bun.sleep(25);
+    expect(store.getThread(thread.id)?.claudeRunning).toBe(true);
+    await expect(svc.sendPrompt(thread.id, { text: "echo PWNED" })).rejects.toThrow(/no claude is running/);
+    expect(store.getThread(thread.id)?.claudeRunning).toBeUndefined();
+    expect(await screen(thread.tmuxWindow)).not.toContain("PWNED");
+
+    // After a daemon restart, recovery clears a stale flag the same way.
+    store.updateThread(thread.id, { claudeRunning: true });
+    await createRecovery({ store, tmux, threads: svc, bus, clock: systemClock, launch: ctx, staggerMs: 1 }).reconcile();
+    expect(store.getThread(thread.id)?.claudeRunning).toBeUndefined();
+    await svc.deleteThread(thread.id, { force: false });
+  });
+
   test("reattaching a terminal whose foreground job is `sleep` never restarts the pane", async () => {
     const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "sleeper" });
     type(thread.tmuxWindow, "echo ready-$((40+2))");

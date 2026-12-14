@@ -11,6 +11,7 @@ import type {
   TmuxServer,
   TmuxWindowInfo,
 } from "../interfaces";
+import { type ForegroundProbe, systemForegroundProbe } from "../threads/foreground";
 import type { LaunchContext } from "../threads/launch";
 import { buildThreadLaunch } from "../threads/terminal";
 import { isThreadWindow } from "../tmux/adapter";
@@ -56,6 +57,8 @@ export interface RecoveryDeps {
   releaser?: Releasable;
   /** Default 1000 ms between pinned claude starts. */
   staggerMs?: number;
+  /** Terminal threads: is claude the pane's foreground job? (threads/foreground.ts; default ps). */
+  foregroundProbe?: ForegroundProbe;
 }
 
 function isTmuxServer(tmux: TmuxAdapter): tmux is TmuxServer {
@@ -135,6 +138,11 @@ async function reconcileLazy(
           if (thread.status !== "done") {
             setStatus(deps, thread, "exited", win.paneDeadStatus);
           }
+        } else if (thread.kind === "terminal" && thread.claudeRunning && win.panePid !== undefined) {
+          // A terminal's claude that died with the old daemon (or crashed: no SessionEnd) leaves the flag set; the
+          // shell prompt must not be mistaken for claude's. Clear it unless claude is the pane's foreground job.
+          const probe = deps.foregroundProbe ?? systemForegroundProbe;
+          if (!(await probe(win.panePid).catch(() => false))) updateThread(deps, thread.id, { claudeRunning: false });
         } else if (
           thread.kind !== "terminal" &&
           claudePids &&
@@ -233,7 +241,7 @@ function refreshIds(deps: RecoveryDeps, thread: Thread, win: TmuxWindowInfo): vo
 function updateThread(
   deps: RecoveryDeps,
   threadId: string,
-  patch: { tmuxWindowId?: string; tmuxPaneId?: string; exitCode?: number | null },
+  patch: { tmuxWindowId?: string; tmuxPaneId?: string; exitCode?: number | null; claudeRunning?: boolean },
 ): void {
   const thread = deps.store.updateThread(threadId, patch);
   deps.bus.publish("thread.updated", { thread }, thread.id);

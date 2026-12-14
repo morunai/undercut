@@ -32,6 +32,11 @@ export interface PromptTarget {
   status: ThreadStatus;
   /** true when a PermissionRequest of this thread is `pending` (D25.1). */
   permissionPending?: boolean;
+  /**
+   * Terminal threads: true while claude (not the user's shell) is the pane's foreground job. Checked before the
+   * paste and again before Enter; false refuses (the text would otherwise run as a shell command).
+   */
+  claudeOwnsPane?: () => Promise<boolean>;
 }
 
 /** Thread statuses in which claude sits at its input prompt. */
@@ -59,6 +64,12 @@ export class PromptInjector {
     }
     const before = await this.screen.inspect(target.paneId);
     if (before !== "ready") throw new CcxError("conflict", screenRefusal(target.threadId, before));
+    if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) {
+      throw new CcxError(
+        "conflict",
+        `claude is not the foreground job in thread ${target.threadId}; nothing was typed`,
+      );
+    }
 
     await this.deps.tmux.pasteBracketed(target.paneId, text);
     if (req.submit === false) return { ok: true, delivery: "pending" };
@@ -66,6 +77,12 @@ export class PromptInjector {
     if (this.settleMs > 0) await Bun.sleep(this.settleMs);
     const after = await this.screen.inspect(target.paneId);
     if (!SUBMIT_STATES.has(after)) return { ok: true, delivery: "pending" };
+    if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) {
+      throw new CcxError(
+        "conflict",
+        `claude left the foreground in thread ${target.threadId}; the text was pasted but not submitted`,
+      );
+    }
     await this.deps.tmux.sendKeysToPane(target.paneId, ["Enter"]);
     return { ok: true, delivery: "submitted" };
   }

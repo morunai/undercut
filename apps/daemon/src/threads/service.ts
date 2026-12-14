@@ -71,6 +71,7 @@ import { PromptInjector } from "../tmux/inject";
 import { createScreenInspector } from "../tmux/screen";
 import { createStoreForkSink, type DetectedFork, type ForkThreadSink } from "../transcripts/fork-sink";
 import { ADOPT_QUIET_MS, type ClaudeProcessProbe, systemClaudeProbe, transcriptAgeMs } from "./adopt";
+import { type ForegroundProbe, systemForegroundProbe } from "./foreground";
 import { type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
@@ -116,6 +117,8 @@ export interface ThreadServiceDeps {
   log?: (message: string, err?: unknown) => void;
   /** "Move into ccx": finds claude processes still running in a folder (default: ps + lsof). */
   claudeProbe?: ClaudeProcessProbe;
+  /** Terminal threads: is claude the pane's foreground job (threads/foreground.ts)? Default: ps. */
+  foregroundProbe?: ForegroundProbe;
 }
 
 const DEFAULT_TITLE = "New thread";
@@ -123,7 +126,13 @@ const DEFAULT_TITLE = "New thread";
 /** What the thread's window runs right now (D28: never judged by pane_current_command, except legacy). */
 type WindowState =
   | { kind: "missing" }
-  | { kind: "running" | "lazy" | "dead" | "legacy"; paneId: string; windowId?: string; exitCode?: number };
+  | {
+      kind: "running" | "lazy" | "dead" | "legacy";
+      paneId: string;
+      windowId?: string;
+      exitCode?: number;
+      panePid?: number;
+    };
 
 export class DaemonThreadService implements ThreadService, ForkThreadSink {
   private readonly locks = new KeyedLock();
@@ -467,9 +476,17 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return this.locks.run(threadId, async () => {
       const thread = this.requireManaged(threadId, "prompts");
       const win = await this.window(thread);
-      if (thread.kind === "terminal" && (!thread.claudeRunning || win.kind !== "running")) {
-        // Never type into a bare shell: the text would run as a command.
-        throw new CcxError("conflict", `no claude is running in terminal ${threadId}; start one with \`claude\``);
+      let claudeOwnsPane: (() => Promise<boolean>) | undefined;
+      if (thread.kind === "terminal") {
+        // Never type into a bare shell: the text would run as a command. The flag alone is not proof (a crashed
+        // claude sends no SessionEnd), so the pane's foreground job must be claude, now and again before Enter.
+        const probe = this.deps.foregroundProbe ?? systemForegroundProbe;
+        const pid = win.kind === "running" ? win.panePid : undefined;
+        claudeOwnsPane = async () => pid !== undefined && (await probe(pid));
+        if (!thread.claudeRunning || win.kind !== "running" || !(await claudeOwnsPane())) {
+          if (thread.claudeRunning && win.kind === "running") this.clearClaudeRunning(threadId);
+          throw new CcxError("conflict", `no claude is running in terminal ${threadId}; start one with \`claude\``);
+        }
       }
       if (win.kind === "running") {
         return this.injector.inject(
@@ -478,6 +495,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
             paneId: win.paneId,
             status: thread.status,
             permissionPending: (this.deps.pendingPermissions?.(threadId) ?? 0) > 0,
+            ...(claudeOwnsPane ? { claudeOwnsPane } : {}),
           },
           req,
         );
@@ -514,6 +532,12 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       }
       await this.start(thread, win, undefined, false);
     });
+  }
+
+  /** A terminal's claude is gone without a SessionEnd (crash, kill): drop the stale flag. */
+  private clearClaudeRunning(threadId: string): void {
+    const updated = this.deps.store.updateThread(threadId, { claudeRunning: false });
+    this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
   }
 
   /** `skipQuietCheck`: take over just ended the outside writer (threads/elsewhere.ts), so a recent write is fine. */
@@ -637,6 +661,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (!win?.paneId) return { kind: "missing" };
     const base = {
       paneId: win.paneId,
+      ...(win.panePid !== undefined ? { panePid: win.panePid } : {}),
       ...(win.windowId ? { windowId: win.windowId } : {}),
       ...(win.paneDeadStatus !== undefined ? { exitCode: win.paneDeadStatus } : {}),
     };

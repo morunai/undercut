@@ -118,6 +118,39 @@ describe("PromptInjector (D25)", () => {
     expect(tmux.calls.some((c) => c.startsWith("keys"))).toBe(false);
   });
 
+  test("terminal threads: nothing is typed unless claude owns the pane, before the paste and before Enter", async () => {
+    // A shell prompt that looks like claude's (`❯ `) while claude is not the foreground job.
+    const shell = fakeTmux([IDLE, TYPED]);
+    const owns = (answers: boolean[]) => async () => answers.shift() ?? false;
+    expect(
+      await code(
+        new PromptInjector({ tmux: shell, settleMs: 0 }).inject(
+          { ...target(), claudeOwnsPane: owns([false]) },
+          { text: "rm -rf ~" },
+        ),
+      ),
+    ).toBe("conflict");
+    expect(shell.calls.some((c) => c.startsWith("paste") || c.startsWith("keys"))).toBe(false);
+    // claude exits between paste and Enter: no Enter.
+    const racing = fakeTmux([IDLE, TYPED]);
+    expect(
+      await code(
+        new PromptInjector({ tmux: racing, settleMs: 0 }).inject(
+          { ...target(), claudeOwnsPane: owns([true, false]) },
+          { text: "ls" },
+        ),
+      ),
+    ).toBe("conflict");
+    expect(racing.calls.some((c) => c.startsWith("keys"))).toBe(false);
+    const ok = fakeTmux([IDLE, TYPED]);
+    expect(
+      await new PromptInjector({ tmux: ok, settleMs: 0 }).inject(
+        { ...target(), claudeOwnsPane: owns([true, true]) },
+        { text: "hi" },
+      ),
+    ).toEqual({ ok: true, delivery: "submitted" });
+  });
+
   test("submit:false pastes only", async () => {
     const tmux = fakeTmux([IDLE]);
     expect(await new PromptInjector({ tmux, settleMs: 0 }).inject(target(), { text: "x", submit: false })).toEqual({
