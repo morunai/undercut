@@ -42,6 +42,7 @@ import type {
   UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
+import { folderGate } from "../access";
 import { CcxError } from "../errors";
 import { defaultWorktreePath, slugify } from "../git/worktrees";
 import type {
@@ -217,6 +218,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
    */
   private async classify(path: string): Promise<{ path: string; kind: ProjectKind }> {
     if (!isAbsolute(path)) throw new CcxError("bad_request", `repoPath must be absolute: ${path}`);
+    await folderGate().require(path);
     if (!existsSync(path)) throw new CcxError("not_found", `repository ${path} not found`);
     const real = realpathSync(path);
     const top = await this.deps.worktrees.topLevel(real);
@@ -522,6 +524,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const sessionId = thread.activeSessionId;
       const cwd = thread.cwd;
       if (!sessionId || !cwd) throw new CcxError("conflict", `thread ${threadId} has no session/folder to resume`);
+      await folderGate().require(cwd);
       if (!existsSync(cwd)) throw new CcxError("conflict", `folder ${cwd} no longer exists`);
       const session = this.deps.store.getSession(sessionId);
       const age = transcriptAgeMs(session?.transcriptPath, this.deps.clock.now());
@@ -579,6 +582,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const cleared = this.deps.store.updateThread(thread.id, { claudeRunning: false });
       this.deps.bus.publish("thread.updated", { thread: cleared }, thread.id);
     }
+    await folderGate().require(spec.cwd);
     if (!existsSync(spec.cwd)) {
       throw new CcxError("conflict", `worktree ${spec.cwd} of thread ${thread.id} no longer exists`);
     }
@@ -711,6 +715,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
 
       // Checks first: without force, nothing changes if work could be lost.
       let keep = false;
+      if (ownsWorktree && worktree) await folderGate().require(worktree);
       if (ownsWorktree && worktree && !opts.force) {
         try {
           if (existsSync(worktree) && (await wm.isRepo(worktree))) {
@@ -950,6 +955,7 @@ function label(s: string | undefined): string {
 
 function sameDir(a: string, b: string): boolean {
   if (a === b) return true;
+  if (!folderGate().mayTouch(a) || !folderGate().mayTouch(b)) return false;
   try {
     return realpathSync(a) === realpathSync(b);
   } catch {

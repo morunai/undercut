@@ -64,6 +64,7 @@ const call = (method: string, path: string, body?: unknown, headers: Record<stri
 /** Every route the server exposes, with a valid body so only auth can fail. */
 const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.health.method, ROUTES.health.path],
+  [ROUTES.folderAccess.method, ROUTES.folderAccess.path],
   [ROUTES.state.method, ROUTES.state.path],
   [ROUTES.events.method, ROUTES.events.path],
   [ROUTES.createProject.method, ROUTES.createProject.path, { repoPath: "/tmp/repo" }],

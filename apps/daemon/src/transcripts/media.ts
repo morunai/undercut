@@ -12,6 +12,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { extname } from "node:path";
 import { type ImageRef, MEDIA_MAX_BYTES, MEDIA_PARAMS } from "@ccx/protocol";
+import { folderGate } from "../access";
 import { CcxError } from "../errors";
 import type { TranscriptQuery } from "../interfaces";
 
@@ -133,6 +134,9 @@ export async function readMedia(path: string, q: MediaQuery): Promise<{ body: Ui
   }
   const file = files[q.index];
   if (!file) throw new CcxError("not_found", `no SendUserFile path ${q.index} in line ${q.uuid}`);
+  // Never block the event loop on a TCC prompt for a file in a privacy folder ccx may not access yet, and never
+  // ask for a folder only because a transcript mentions a file there.
+  if (!folderGate().mayTouch(file)) throw new CcxError("unavailable", "the file is in a folder ccx may not access");
   let real: string;
   try {
     real = realpathSync(file);

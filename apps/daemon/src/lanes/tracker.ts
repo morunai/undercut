@@ -14,6 +14,7 @@
  */
 import { realpathSync } from "node:fs";
 import type { Lane, Project, ThreadStatus } from "@ccx/protocol";
+import { folderGate } from "../access";
 import { CcxError } from "../errors";
 import type { Clock, EventBus, Store, TmuxAdapter, Unsubscribe, WorktreeManager } from "../interfaces";
 import { isInside, LANE_ID_RE, type ScannedLane, scanWorkspace } from "./scan";
@@ -213,6 +214,11 @@ export class LaneTracker {
     const owners = new Map(this.deps.store.listLaneOwners().map((o) => [o.worktreePath, o.threadId]));
     const seen = new Set<string>();
     for (const project of projects) {
+      // Not accessible yet (macOS privacy folder, prompt unanswered or denied): keep the lanes we know, scan later.
+      if (!folderGate().mayTouch(project.repoPath)) {
+        for (const lane of this.lanes.values()) if (lane.projectId === project.id) seen.add(lane.id);
+        continue;
+      }
       const scanned = await scanWorkspace(project.id, project.repoPath, this.deps.git, {
         withDirty: this.deps.withDirty,
         ...(this.deps.log ? { log: this.deps.log } : {}),
@@ -350,6 +356,7 @@ function sameLane(a: Lane, b: Lane): boolean {
 }
 
 function canonical(path: string): string {
+  if (!folderGate().mayTouch(path)) return path;
   try {
     return realpathSync(path);
   } catch {

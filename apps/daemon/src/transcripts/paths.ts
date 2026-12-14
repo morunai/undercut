@@ -13,6 +13,7 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { folderGate } from "../access";
 
 /** Env var that overrides the projects root (tests point it into a temp dir). */
 export const CLAUDE_PROJECTS_DIR_ENV = "CCX_CLAUDE_PROJECTS_DIR";
@@ -50,10 +51,13 @@ export function encodeProjectDir(cwdRealpath: string): string {
 /** Predicted project dir for a cwd (resolves symlinks when the path exists). */
 export function predictProjectDir(projectsDir: string, cwd: string): string {
   let real = resolve(cwd);
-  try {
-    real = realpathSync(real);
-  } catch {
-    // Not created yet: keep the resolved path.
+  // A macOS privacy folder not known to be accessible: no realpath (it would block on the TCC prompt).
+  if (folderGate().mayTouch(real)) {
+    try {
+      real = realpathSync(real);
+    } catch {
+      // Not created yet: keep the resolved path.
+    }
   }
   return join(projectsDir, encodeProjectDir(real));
 }

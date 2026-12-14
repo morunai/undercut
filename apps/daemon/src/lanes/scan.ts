@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import type { Lane } from "@ccx/protocol";
+import { folderGate } from "../access";
 import type { WorktreeManager } from "../interfaces";
 
 /** Lane id: `lane_` + 16 hex chars of sha256(worktreePath). Stable across restarts; a valid tmux window name. */
@@ -21,6 +22,8 @@ export const LANE_ID_RE = /^lane_[0-9a-f]{16}$/;
  * `.git` is a file is a linked worktree or a submodule, i.e. possibly a lane, never a child repo. Sorted.
  */
 export function listChildRepos(root: string): string[] {
+  // A macOS privacy folder not known to be accessible: never readdir it on the event loop (TCC prompt).
+  if (!folderGate().mayTouch(root)) return [];
   let names: string[];
   try {
     names = readdirSync(root);
@@ -69,6 +72,7 @@ export async function scanWorkspace(
     }
     const main = worktrees[0];
     for (const wt of worktrees.slice(1)) {
+      if (!folderGate().mayTouch(wt.path)) continue; // in a privacy folder not (yet) accessible: skip this scan
       if (!existsSync(wt.path)) continue; // prunable: the directory was deleted by hand
       const lane: ScannedLane = {
         id: laneId(wt.path),

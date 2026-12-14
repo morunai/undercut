@@ -1,0 +1,16 @@
+export {
+  accessMessage,
+  FolderAccess,
+  type FolderAccessInfo,
+  type FolderAccessOptions,
+  type FolderAccessStatus,
+  type FolderGate,
+  type FolderProbe,
+  folderGate,
+  homeProtectedFolders,
+  lsProbe,
+  type ProbeResult,
+  type ProtectedFolder,
+  protectedFolderOf,
+  setFolderGate,
+} from "./folders";

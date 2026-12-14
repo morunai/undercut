@@ -1549,7 +1549,7 @@ export type HealthResponse = {
     build?: string;
     /**
      * Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
-     * `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`.
+     * `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`.
      */
     capabilities?: string[];
     /**
@@ -1557,8 +1557,15 @@ export type HealthResponse = {
      * run from source).
      */
     executable?: string;
-    ok:          boolean;
-    pid:         number;
+    /**
+     * macOS only: the privacy-protected folders (Desktop, Documents, Downloads, iCloud Drive,
+     * other volumes) that hold a registered project or thread folder, and whether the daemon
+     * may access them. Empty or absent: nothing to ask for. See docs/api-changes-2026-12.md
+     * "Folder access".
+     */
+    folderAccess?: FolderAccess[];
+    ok:            boolean;
+    pid:           number;
     /**
      * Unix epoch milliseconds.
      */
@@ -1567,6 +1574,45 @@ export type HealthResponse = {
      * Daemon version (apps/daemon/package.json).
      */
     version: string;
+}
+
+/**
+ * One privacy-protected folder the daemon needs (HealthResponse.folderAccess,
+ * FolderAccessResponse).
+ */
+export type FolderAccess = {
+    /**
+     * Unix epoch milliseconds of the last answered probe.
+     */
+    checkedAt?: number;
+    kind:       FolderAccessKind;
+    /**
+     * Absolute path of the protected folder, e.g. /Users/me/Desktop.
+     */
+    path: string;
+    /**
+     * How many registered project / thread folders are inside it.
+     */
+    projects: number;
+    status:   FolderAccessStatus;
+}
+
+export type FolderAccessKind = "desktop" | "documents" | "downloads" | "icloud" | "volume";
+
+/**
+ * `ok`: the daemon can read the folder. `denied`: macOS refused (the user answered Don't
+ * Allow, or turned it off in System Settings › Privacy & Security › Files & Folders).
+ * `pending`: not answered yet (the macOS prompt may be on screen) or not probed yet.
+ */
+export type FolderAccessStatus = "ok" | "denied" | "pending";
+
+/**
+ * POST /v1/folder-access (no body): probes the protected folders again, waiting up to ~1.5
+ * s. On a Mac where the daemon has not been asked yet this is what makes the macOS prompt
+ * appear; the answer arrives later in GET /v1/health. Off macOS the list is empty.
+ */
+export type FolderAccessResponse = {
+    folderAccess: FolderAccess[];
 }
 
 /**

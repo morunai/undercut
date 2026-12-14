@@ -5,6 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { folderGate } from "../access";
 import { CcxError } from "../errors";
 import {
   type CaptureOptions,
@@ -305,7 +306,9 @@ export function windowOptions(target: string, kind: CcxWindowKind = "thread"): s
  */
 export function cwdArg(cwd: string): string {
   if (!isAbsolute(cwd) || cwd.endsWith(";")) throw new CcxError("bad_request", `invalid working directory "${cwd}"`);
-  if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+  // A macOS privacy folder not known to be accessible: no stat on the event loop (it would block on the TCC
+  // prompt). tmux changes into it in the pane's own process.
+  if (folderGate().mayTouch(cwd) && !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
     throw new CcxError("not_found", `working directory "${cwd}" does not exist`);
   }
   return cwd.replaceAll("#", "##");

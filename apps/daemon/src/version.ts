@@ -18,4 +18,5 @@ export const DAEMON_CAPABILITIES = [
   "threads.terminal",
   "threads.takeover",
   "setup",
+  "folderAccess",
 ] as const;

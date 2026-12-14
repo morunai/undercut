@@ -14,6 +14,7 @@
  * restart, crash) kills nothing. stop() closes terminals, the server, watchers and the database only.
  */
 import { dirname } from "node:path";
+import { FolderAccess, type FolderProbe, setFolderGate } from "./access";
 import { agentSignalsFromHook } from "./agents";
 import { systemClock } from "./clock";
 import { type Config, type EnvSource, ensureToken, type LoadConfigOptions, loadConfig } from "./config";
@@ -70,6 +71,20 @@ export interface DaemonOptions {
   mcp?: boolean;
   /** Override the Claude projects dir watched by the tailer (default CCX_CLAUDE_PROJECTS_DIR or ~/.claude/projects). */
   claudeProjectsDir?: string;
+  /**
+   * macOS privacy folders (access/folders.ts). Default: on for darwin, home = env HOME, `/bin/ls` probes, 2 s
+   * start-up wait. `false` = off (nothing is treated as protected).
+   */
+  folderAccess?:
+    | false
+    | {
+        enabled?: boolean;
+        home?: string;
+        probe?: FolderProbe;
+        startupWaitMs?: number;
+        waitMs?: number;
+        recheckMs?: number;
+      };
   log?: (message: string, err?: unknown) => void;
 }
 
@@ -86,6 +101,8 @@ export interface Daemon {
   /** Working indicators; undefined when disabled (activityMs: 0). */
   readonly activity: ActivityMonitor | undefined;
   readonly recovery: RecoveryReport;
+  /** macOS privacy folders the daemon needs and whether it may access them. */
+  readonly folderAccess: FolderAccess;
   /** `http://127.0.0.1:<port>` — what claude windows get as CCX_DAEMON_URL. */
   readonly url: string;
   /**
@@ -109,6 +126,31 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
   const cleanups: (() => Promise<void> | void)[] = [];
   let server: RunningServer | undefined;
   try {
+    // Before anything touches project folders: sync fs on a TCC-protected folder must never block the loop.
+    const fa = opts.folderAccess === false ? { enabled: false } : (opts.folderAccess ?? {});
+    const folderAccess = new FolderAccess({
+      ...(fa.enabled !== undefined ? { enabled: fa.enabled } : {}),
+      ...((fa.home ?? env.HOME) ? { home: (fa.home ?? env.HOME) as string } : {}),
+      ...(fa.probe ? { probe: fa.probe } : {}),
+      ...(fa.waitMs !== undefined ? { waitMs: fa.waitMs } : {}),
+      ...(fa.recheckMs !== undefined ? { recheckMs: fa.recheckMs } : {}),
+      registeredPaths: () => {
+        const paths = store.listProjects().map((p) => p.repoPath);
+        for (const t of store.listThreads({})) {
+          if (t.unmanaged) continue;
+          if (t.cwd) paths.push(t.cwd);
+          if (t.worktreePath) paths.push(t.worktreePath);
+        }
+        if (config.worktreeRoot) paths.push(config.worktreeRoot);
+        return paths;
+      },
+      log,
+    });
+    const previousGate = setFolderGate(folderAccess);
+    cleanups.push(() => {
+      folderAccess.stop();
+      setFolderGate(previousGate === folderAccess ? undefined : previousGate);
+    });
     const bus = new InMemoryEventBus({ clock, onListenerError: (err, e) => log(`listener failed on ${e.type}`, err) });
     const ids = createIdProvider();
     const audit = createFileAuditLog({ path: auditPath(config.home), clock, log });
@@ -301,9 +343,13 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       version: DAEMON_VERSION,
       build: DAEMON_BUILD,
       capabilities: [...DAEMON_CAPABILITIES],
+      folderAccess: { list: () => folderAccess.list(), refresh: () => folderAccess.refresh() },
       log,
     });
     url = `http://${LOOPBACK_V4}:${server.port}`;
+
+    // Time-boxed: a prompt left on screen leaves the folder `pending`, and its projects are skipped until answered.
+    await folderAccess.start(fa.startupWaitMs ?? 2000);
 
     let recovery: RecoveryReport = { windowsRecreated: [], resumed: [], agentsInterrupted: 0, orphanWindows: [] };
     try {
@@ -392,6 +438,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       elsewhere,
       activity,
       recovery,
+      folderAccess,
       url,
       reloadToken() {
         const next = ensureToken(config.tokenPath);

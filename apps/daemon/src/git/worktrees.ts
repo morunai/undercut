@@ -4,6 +4,7 @@
  */
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { folderGate } from "../access";
 import { CcxError } from "../errors";
 import type { WorktreeInfo, WorktreeManager } from "../interfaces";
 import { type ExecResult, exec } from "../tmux/exec";
@@ -29,16 +30,20 @@ class CliWorktreeManager implements WorktreeManager {
   constructor(private readonly gitBin: string) {}
 
   async isRepo(path: string): Promise<boolean> {
+    await folderGate().require(path);
     if (!existsSync(path)) return false;
     const r = await this.git(path, ["rev-parse", "--is-inside-work-tree"]);
     return r.code === 0 && r.stdout.trim() === "true";
   }
 
   async topLevel(path: string): Promise<string | undefined> {
-    if (!isAbsolute(path) || !existsSync(path)) return undefined;
+    if (!isAbsolute(path)) return undefined;
+    await folderGate().require(path);
+    if (!existsSync(path)) return undefined;
     const r = await this.git(path, ["rev-parse", "--show-toplevel"]);
     const top = r.stdout.trim();
     if (r.code !== 0 || !top) return undefined;
+    if (!folderGate().mayTouch(top)) return top;
     try {
       return realpathSync(top);
     } catch {
@@ -68,6 +73,7 @@ class CliWorktreeManager implements WorktreeManager {
     await this.requireRepo(repo);
     await this.checkBranchName(repo, branch);
     const target = absolutePath(path);
+    await folderGate().require(target);
     if (existsSync(target)) throw new CcxError("conflict", `worktree path ${target} already exists`);
     const exists = await this.branchExists(repo, branch);
     let args: string[];
@@ -96,6 +102,7 @@ class CliWorktreeManager implements WorktreeManager {
     const known = (await this.list(repo)).findIndex((w) => samePath(w.path, target));
     if (known === 0) throw new CcxError("bad_request", `refusing to remove the main worktree ${target}`);
     if (known < 0) throw new CcxError("not_found", `${target} is not a worktree of ${repo}`);
+    await folderGate().require(target);
     if (existsSync(target)) {
       const r = await this.git(repo, ["worktree", "remove", ...(opts.force ? ["--force"] : []), "--", target]);
       if (r.code !== 0) {
@@ -185,11 +192,14 @@ class CliWorktreeManager implements WorktreeManager {
 
   private async requireRepo(repo: string): Promise<void> {
     if (!isAbsolute(repo)) throw new CcxError("bad_request", `repository path must be absolute: ${repo}`);
+    await folderGate().require(repo);
     if (!existsSync(repo)) throw new CcxError("not_found", `repository ${repo} not found`);
     if (!(await this.isRepo(repo))) throw new CcxError("bad_request", `${repo} is not a git repository`);
   }
 
-  private git(repo: string, args: readonly string[]): Promise<ExecResult> {
+  /** git in `repo`; never started in a macOS privacy folder that is not known to be accessible (CcxError 503). */
+  private async git(repo: string, args: readonly string[]): Promise<ExecResult> {
+    await folderGate().require(repo);
     const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
     for (const key of GIT_REDIRECT_VARS) delete env[key];
     return exec([this.gitBin, "-C", repo, ...args], { env });
@@ -248,7 +258,9 @@ function absolutePath(path: string): string {
 
 /** git prints realpaths (e.g. /private/var on macOS); compare canonical spellings. */
 function samePath(a: string, b: string): boolean {
-  return a === b || canonical(a) === canonical(b);
+  if (a === b) return true;
+  if (!folderGate().mayTouch(a) || !folderGate().mayTouch(b)) return false;
+  return canonical(a) === canonical(b);
 }
 
 /** realpath, tolerating a missing leaf (a worktree directory deleted by hand). */

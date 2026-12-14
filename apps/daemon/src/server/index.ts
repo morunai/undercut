@@ -76,6 +76,8 @@ export interface ServerOptions {
   /** HealthResponse.build / capabilities. */
   build?: string;
   capabilities?: string[];
+  /** GET /v1/health folderAccess, POST /v1/folder-access. */
+  folderAccess?: HttpDeps["folderAccess"];
   heartbeatMs?: number;
   maxBodyBytes?: number;
   /** Error sink; never receives the token or request headers. Default console.error. */
@@ -130,6 +132,7 @@ export function startServer(opts: ServerOptions): RunningServer {
       pty: opts.pty !== undefined,
       ...(opts.lanes ? { lanes: opts.lanes } : {}),
       ...(opts.takeover ? { takeover: opts.takeover } : {}),
+      ...(opts.folderAccess ? { folderAccess: opts.folderAccess } : {}),
       ...(opts.ready ? { ready: opts.ready } : {}),
       ...(opts.peerCheck && hostname !== LOOPBACK_V4 ? { peerCheck: opts.peerCheck } : {}),
       clock,

@@ -2,6 +2,8 @@ import { isAbsolute } from "node:path";
 import {
   DELETE_FORCE_PARAM,
   type ErrorResponse,
+  type FolderAccess,
+  type FolderAccessResponse,
   type HealthResponse,
   HOOK_HEADERS,
   type HookIngestRequest,
@@ -72,6 +74,8 @@ export interface HttpDeps {
   ready?: () => boolean;
   clock?: Clock;
   health: { version: string; startedAt: number; build?: string; capabilities?: string[] };
+  /** macOS privacy folders (access/folders.ts): listed in GET /v1/health, probed by POST /v1/folder-access. */
+  folderAccess?: FolderAccessRoutes;
   maxBodyBytes?: number;
   /**
    * C15 (remote listener only): Tailscale whois login check of the peer address, before authentication.
@@ -82,6 +86,12 @@ export interface HttpDeps {
   authFailures?: AuthFailureLimiter;
   /** Never receives the token or request headers. */
   log?: (message: string, err?: unknown) => void;
+}
+
+/** What the folder-access routes need (FolderAccess). */
+export interface FolderAccessRoutes {
+  list(): FolderAccess[];
+  refresh(): Promise<FolderAccess[]>;
 }
 
 /** What the lane routes need (LaneTracker). */
@@ -178,7 +188,12 @@ export function createFetchHandler(deps: HttpDeps) {
         executable: process.execPath,
         ...(deps.health.build ? { build: deps.health.build } : {}),
         ...(deps.health.capabilities ? { capabilities: deps.health.capabilities } : {}),
+        ...(deps.folderAccess ? { folderAccess: deps.folderAccess.list() } : {}),
       };
+      return json(res);
+    })
+    .add("POST", ROUTES.folderAccess.path, async () => {
+      const res: FolderAccessResponse = { folderAccess: deps.folderAccess ? await deps.folderAccess.refresh() : [] };
       return json(res);
     })
     .add("GET", ROUTES.state.path, () => json(deps.threads.snapshot()))

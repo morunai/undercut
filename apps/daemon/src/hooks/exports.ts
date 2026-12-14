@@ -12,6 +12,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Thread } from "@ccx/protocol";
+import { folderGate } from "../access";
 
 export const EXCLUDE_LINE = "/.ccx/";
 /** Exports larger than this are truncated (the hook body is capped at 2 MiB anyway). */
@@ -108,7 +109,8 @@ export function createStopExporter(opts: StopExporterOptions): StopExporter {
       const fallback = join(opts.fallbackDir, thread.projectId, thread.id);
       try {
         const wt = thread.worktreePath;
-        if (!thread.unmanaged && wt && isDir(wt)) {
+        // A macOS privacy folder not known to be accessible: export to $CCX_HOME (no fs work there).
+        if (!thread.unmanaged && wt && folderGate().mayTouch(wt) && isDir(wt)) {
           let check = ignored.get(wt);
           if (!check) {
             check = ensureIgnored(wt).catch(() => false);

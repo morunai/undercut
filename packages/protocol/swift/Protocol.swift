@@ -18,6 +18,9 @@
 //   let errorResponse = try? JSONDecoder().decode(ErrorResponse.self, from: jsonData)
 //   let okResponse = try? JSONDecoder().decode(OkResponse.self, from: jsonData)
 //   let healthResponse = try? JSONDecoder().decode(HealthResponse.self, from: jsonData)
+//   let folderAccessStatus = try? JSONDecoder().decode(FolderAccessStatus.self, from: jsonData)
+//   let folderAccess = try? JSONDecoder().decode(FolderAccess.self, from: jsonData)
+//   let folderAccessResponse = try? JSONDecoder().decode(FolderAccessResponse.self, from: jsonData)
 //   let createProjectRequest = try? JSONDecoder().decode(CreateProjectRequest.self, from: jsonData)
 //   let createProjectResponse = try? JSONDecoder().decode(CreateProjectResponse.self, from: jsonData)
 //   let updateProjectRequest = try? JSONDecoder().decode(UpdateProjectRequest.self, from: jsonData)
@@ -1229,11 +1232,16 @@ public struct HealthResponse: Codable {
     /// when run from source).
     public let build: String?
     /// Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
-    /// `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`.
+    /// `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`.
     public let capabilities: [String]?
     /// Absolute path of the running daemon executable (the self-contained binary, or bun when
     /// run from source).
     public let executable: String?
+    /// macOS only: the privacy-protected folders (Desktop, Documents, Downloads, iCloud Drive,
+    /// other volumes) that hold a registered project or thread folder, and whether the daemon
+    /// may access them. Empty or absent: nothing to ask for. See docs/api-changes-2026-12.md
+    /// "Folder access".
+    public let folderAccess: [FolderAccess]?
     public let ok: Bool
     public let pid: Int
     /// Unix epoch milliseconds.
@@ -1245,20 +1253,85 @@ public struct HealthResponse: Codable {
         case build = "build"
         case capabilities = "capabilities"
         case executable = "executable"
+        case folderAccess = "folderAccess"
         case ok = "ok"
         case pid = "pid"
         case startedAt = "startedAt"
         case version = "version"
     }
 
-    public init(build: String?, capabilities: [String]?, executable: String?, ok: Bool, pid: Int, startedAt: Int, version: String) {
+    public init(build: String?, capabilities: [String]?, executable: String?, folderAccess: [FolderAccess]?, ok: Bool, pid: Int, startedAt: Int, version: String) {
         self.build = build
         self.capabilities = capabilities
         self.executable = executable
+        self.folderAccess = folderAccess
         self.ok = ok
         self.pid = pid
         self.startedAt = startedAt
         self.version = version
+    }
+}
+
+/// One privacy-protected folder the daemon needs (HealthResponse.folderAccess,
+/// FolderAccessResponse).
+// MARK: - FolderAccess
+public struct FolderAccess: Codable {
+    /// Unix epoch milliseconds of the last answered probe.
+    public let checkedAt: Int?
+    public let kind: FolderAccessKind
+    /// Absolute path of the protected folder, e.g. /Users/me/Desktop.
+    public let path: String
+    /// How many registered project / thread folders are inside it.
+    public let projects: Int
+    public let status: FolderAccessStatus
+
+    public enum CodingKeys: String, CodingKey {
+        case checkedAt = "checkedAt"
+        case kind = "kind"
+        case path = "path"
+        case projects = "projects"
+        case status = "status"
+    }
+
+    public init(checkedAt: Int?, kind: FolderAccessKind, path: String, projects: Int, status: FolderAccessStatus) {
+        self.checkedAt = checkedAt
+        self.kind = kind
+        self.path = path
+        self.projects = projects
+        self.status = status
+    }
+}
+
+public enum FolderAccessKind: String, Codable {
+    case desktop = "desktop"
+    case documents = "documents"
+    case downloads = "downloads"
+    case icloud = "icloud"
+    case volume = "volume"
+}
+
+/// `ok`: the daemon can read the folder. `denied`: macOS refused (the user answered Don't
+/// Allow, or turned it off in System Settings › Privacy & Security › Files & Folders).
+/// `pending`: not answered yet (the macOS prompt may be on screen) or not probed yet.
+public enum FolderAccessStatus: String, Codable {
+    case denied = "denied"
+    case ok = "ok"
+    case pending = "pending"
+}
+
+/// POST /v1/folder-access (no body): probes the protected folders again, waiting up to ~1.5
+/// s. On a Mac where the daemon has not been asked yet this is what makes the macOS prompt
+/// appear; the answer arrives later in GET /v1/health. Off macOS the list is empty.
+// MARK: - FolderAccessResponse
+public struct FolderAccessResponse: Codable {
+    public let folderAccess: [FolderAccess]
+
+    public enum CodingKeys: String, CodingKey {
+        case folderAccess = "folderAccess"
+    }
+
+    public init(folderAccess: [FolderAccess]) {
+        self.folderAccess = folderAccess
     }
 }
 

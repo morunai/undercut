@@ -6,6 +6,7 @@
 import { realpathSync } from "node:fs";
 import { sep } from "node:path";
 import type { Project, Thread } from "@ccx/protocol";
+import { folderGate } from "../access";
 import type { Clock, EventBus, IdProvider, Store, UnmanagedSessionInfo, UnmanagedSessions } from "../interfaces";
 import { singleLine } from "../text";
 
@@ -24,6 +25,7 @@ export function unmanagedTitle(sessionId: string): string {
 }
 
 function real(path: string): string {
+  if (!folderGate().mayTouch(path)) return path; // macOS privacy folder not known to be accessible
   try {
     return realpathSync(path);
   } catch {
