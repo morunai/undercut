@@ -352,7 +352,7 @@ private struct TakeoverCard: View {
     var body: some View {
         SlotCard(status: elsewhere.duplicate ? .needsInput : .idle, symbol: "rectangle.on.rectangle",
                  eyebrow: "Open in \(where_)") {
-            Text(refusal ?? message)
+            Text(refusal ?? elsewhere.takeoverBlocker ?? message)
                 .font(CCXFont.row)
                 .foregroundStyle(refusal == nil ? Color.ccxTextSecondary : Color.ccxStatusNeedsInputFg)
                 .fixedSize(horizontal: false, vertical: true)
@@ -364,7 +364,7 @@ private struct TakeoverCard: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(sending || store.isOffline)
+            .disabled(sending || store.isOffline || elsewhere.takeoverBlocker != nil)
             .accessibilityIdentifier("takeover.start")
         }
         .confirmationDialog("Close claude in \(elsewhere.app ?? "the other terminal")?", isPresented: $confirming,

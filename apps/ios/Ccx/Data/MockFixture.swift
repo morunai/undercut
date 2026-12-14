@@ -12,7 +12,8 @@ enum Make {
         let worktree: String? = unmanaged == true ? "/Users/me/dotfiles" : branch.map { "/Users/me/.ccx/worktrees/\($0)" }
         return CcxThread(
             activeSessionID: "ses_\(id)", awaitingTrust: awaitingTrust, branch: branch, claudeRunning: nil, createdAt: createdAt,
-            cwd: cwd ?? worktree, exitCode: exitCode, forkedFromThreadID: forkedFrom ?? (kind == .fork ? parent : nil),
+            cwd: cwd ?? worktree, exitCode: exitCode, forkedFromSessionID: nil,
+            forkedFromThreadID: forkedFrom ?? (kind == .fork ? parent : nil),
             forkPointMessageIndex: forkIndex, forkPointMessageUUID: parent.map { _ in "msg_\(id)_fork" },
             id: id, kind: kind, openElsewhere: openElsewhere, ownsBranch: nil, ownsWorktree: nil, parentThreadID: parent, pendingSessionID: nil, permissionMode: permissionMode,
             pinned: pinned, projectID: project, sessionIDS: ["ses_\(id)"], spawnedBy: nil, status: status,

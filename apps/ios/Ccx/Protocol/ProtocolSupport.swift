@@ -43,14 +43,29 @@ extension ThreadKind: @unchecked Sendable {}
 extension NewThreadKind: @unchecked Sendable {}
 extension OpenElsewhere: @unchecked Sendable {}
 extension ProcessIdentity: @unchecked Sendable, Equatable {
-    public static func == (a: ProcessIdentity, b: ProcessIdentity) -> Bool { a.pid == b.pid && a.started == b.started }
+    public static func == (a: ProcessIdentity, b: ProcessIdentity) -> Bool {
+        a.pid == b.pid && a.started == b.started && a.sessionID == b.sessionID
+    }
 }
 
 extension OpenElsewhere {
-    /// What a take over confirms (`TakeoverRequest.processes`): exactly the processes shown to the user. A daemon
-    /// that predates `processes` gets the pids (it ignores the body).
+    /// What a take over confirms (`TakeoverRequest.processes`): exactly the processes shown to the user, each with
+    /// the session it was writing then (the daemon refuses if a process now writes another one). A process listed
+    /// without its session is confirmed for the session shown (`sessionId`). A daemon that predates `processes`
+    /// gets the pids (it ignores the body).
     var confirmedProcesses: [ProcessIdentity] {
-        processes ?? pids.map { ProcessIdentity(pid: $0, started: "") }
+        guard let processes else { return pids.map { ProcessIdentity(pid: $0, sessionID: sessionID, started: "") } }
+        return processes.map { p in
+            if let own = p.sessionID, !own.isEmpty { return p }
+            return ProcessIdentity(pid: p.pid, sessionID: sessionID, started: p.started)
+        }
+    }
+
+    /// Why a take over cannot be confirmed (nil: it can): the daemon does not end a process it cannot tell apart
+    /// from a reused pid (no start time reported).
+    var takeoverBlocker: String? {
+        guard let processes, processes.contains(where: { $0.started.isEmpty }) else { return nil }
+        return "ccx can't identify that claude process for sure, so it won't end it. Quit claude there, then continue here."
     }
 }
 extension AgentStatus: @unchecked Sendable {}

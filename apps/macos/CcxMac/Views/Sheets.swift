@@ -270,6 +270,11 @@ private struct TakeoverSheet: View {
                 Text("Anything it is doing right now stops. The conversation itself is kept and continues here.")
                     .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if let blocker = elsewhere?.takeoverBlocker {
+                    Text(blocker)
+                        .font(.system(size: 12.5)).foregroundStyle(Color.ccxStatusNeedsInputFg)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -288,7 +293,7 @@ private struct TakeoverSheet: View {
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
             .tint(.ccxActionDestructiveBg)
-            .disabled(busy || elsewhere == nil)
+            .disabled(busy || elsewhere == nil || elsewhere?.takeoverBlocker != nil)
         }
     }
 }

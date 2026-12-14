@@ -147,6 +147,26 @@ struct ComposerIntentTests {
         #expect(await client.currentState.thread(id)?.openElsewhere == nil)
         let body = String(data: try JSONEncoder().encode(TakeoverRequest(processes: shown.confirmedProcesses)), encoding: .utf8) ?? ""
         #expect(body.contains("\"started\":\"Tue Dec 15 00:58:02 2026\""))
+        #expect(body.contains("\"sessionId\":\"ses_\(id)\""), "B5: each process is confirmed with the session it wrote")
+    }
+
+    /// B5: the confirmation names the session per process (a process listed without one gets the session shown);
+    /// a process whose start time the daemon could not read cannot be taken over at all.
+    @Test func takeoverConfirmsTheSessionPerProcess() throws {
+        let base = OpenElsewhere(app: "Warp", duplicate: false, pid: 7, pids: [7, 8],
+                                 processes: [ProcessIdentity(pid: 7, sessionID: nil, started: "Mon"),
+                                             ProcessIdentity(pid: 8, sessionID: "ses_b", started: "Tue")],
+                                 sessionID: "ses_a", since: 0, tty: nil)
+        #expect(base.confirmedProcesses.map(\.sessionID) == ["ses_a", "ses_b"])
+        #expect(base.takeoverBlocker == nil)
+        let moved = base.patched(["processes": .array([.object(["pid": .number(7), "started": .string("Mon"), "sessionId": .string("ses_c")]),
+                                                       .object(["pid": .number(8), "started": .string("Tue"), "sessionId": .string("ses_b")])])])
+        #expect(moved.confirmedProcesses != base.confirmedProcesses, "same pids and start times, another session")
+        let unknown = base.patched(["processes": .array([.object(["pid": .number(7), "started": .string(""), "sessionId": .string("ses_a")])])])
+        #expect(unknown.takeoverBlocker != nil)
+        let old = base.patched(["processes": nil])
+        #expect(old.confirmedProcesses == [ProcessIdentity(pid: 7, sessionID: "ses_a", started: ""),
+                                           ProcessIdentity(pid: 8, sessionID: "ses_a", started: "")])
     }
 
     @Test func liveClientSendsAsCommandAndExplicitNullParent() throws {
@@ -158,5 +178,18 @@ struct ComposerIntentTests {
         let nest = String(data: try JSONEncoder().encode(ThreadMoveBody(parentThreadId: "thr_a")), encoding: .utf8)
         #expect(nest == #"{"parentThreadId":"thr_a"}"#)
         #expect(LiveDaemonClient.transcriptQuery(agentId: "a1", cursor: "c9").map(\.name) == ["agentId", "cursor"])
+    }
+}
+
+/// Deterministic random numbers for the grouping fuzz test.
+struct SplitMix: RandomNumberGenerator {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }
