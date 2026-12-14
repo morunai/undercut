@@ -229,6 +229,18 @@ final class AppStore {
         }
     }
 
+    /// New thread or terminal tab; returns its id (the list navigates to it).
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool = false) async -> String? {
+        do {
+            let thread = try await client.createThread(projectId: projectId, kind: kind, worktree: worktree)
+            apply(.threadUpserted(thread))
+            return thread.id
+        } catch {
+            lastError = "Couldn't create the thread: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
     @discardableResult
     func renameThread(_ threadId: String, to title: String) async -> Bool {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -277,6 +289,16 @@ final class AppStore {
             return .needsForce(error.localizedDescription)
         } catch {
             return .failed("Couldn't remove the project: \(error.localizedDescription)")
+        }
+    }
+
+    /// Take the session over from another terminal: returns the daemon's refusal, or nil on success.
+    func takeover(_ threadId: String) async -> String? {
+        do {
+            try await client.takeoverThread(threadId: threadId)
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 

@@ -21,6 +21,10 @@ struct ComposerArea: View {
                     PermissionCard(request: permission)
                         .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
+                } else if let elsewhere = thread.openElsewhere, selection == .main {
+                    TakeoverCard(thread: thread, elsewhere: elsewhere)
+                        .glassEffectID("card", in: glass)
+                        .transition(.blurReplace)
                 } else if thread.isUnmanaged && selection == .main {
                     AdoptCard(thread: thread)
                         .glassEffectID("card", in: glass)
@@ -52,7 +56,8 @@ struct ComposerArea: View {
     /// Why the composer is disabled (patterns §23), or nil.
     private func readOnlyReason(permission: PermissionRequest?) -> String? {
         if selection != .main { return "Viewing subagent: read-only" }
-        if thread.isUnmanaged { return "Move it into ccx to send" }
+        if thread.kind == .terminal && thread.claudeRunning != true { return "Run claude in the terminal to chat here" }
+        if thread.isUnmanaged { return thread.openElsewhere != nil ? "Take it over to send" : "Move it into ccx to send" }
         if store.isOffline { return "Offline: will not send" }
         if permission != nil || thread.awaitingTrust == true { return "Answer the card above first" }
         return nil
@@ -312,6 +317,70 @@ private struct TrustCard: View {
             .disabled(sending || store.isOffline)
         }
     }
+}
+
+/// The session is also open in another terminal (`Thread.openElsewhere`). Taking over ends that claude process
+/// (only the pids the daemon found, after a warning) and resumes the conversation in ccx's window.
+private struct TakeoverCard: View {
+    @Environment(AppStore.self) private var store
+    let thread: CcxThread
+    let elsewhere: OpenElsewhere
+    @State private var confirming = false
+    @State private var sending = false
+    @State private var refusal: String?
+
+    var body: some View {
+        SlotCard(status: elsewhere.duplicate ? .needsInput : .idle, symbol: "rectangle.on.rectangle",
+                 eyebrow: "Open in \(where_)") {
+            Text(refusal ?? message)
+                .font(CCXFont.row)
+                .foregroundStyle(refusal == nil ? Color.ccxTextSecondary : Color.ccxStatusNeedsInputFg)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                confirming = true
+            } label: {
+                Label("Take over", systemImage: "arrow.down.to.line").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(sending || store.isOffline)
+            .accessibilityIdentifier("takeover.start")
+        }
+        .confirmationDialog("Close claude in \(elsewhere.app ?? "the other terminal")?", isPresented: $confirming,
+                            titleVisibility: .visible) {
+            Button("Close it and take over", role: .destructive) { takeOver() }
+                .accessibilityIdentifier("takeover.confirm")
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("ccx ends the claude process there (\(pids)) and resumes this conversation here. Whatever it is doing right now stops. Nothing else is closed.")
+        }
+    }
+
+    private var where_: String {
+        [elsewhere.app, elsewhere.tty].compactMap { $0 }.joined(separator: " · ").ifEmpty("another terminal")
+    }
+
+    private var pids: String {
+        elsewhere.pids.count > 1 ? "pids \(elsewhere.pids.map(String.init).joined(separator: ", "))" : "pid \(elsewhere.pid)"
+    }
+
+    private var message: String {
+        elsewhere.duplicate
+            ? "This conversation is open in two places at once; both write to the same transcript. Take it over to keep one."
+            : "This conversation is still open in another terminal. Take it over to continue here."
+    }
+
+    private func takeOver() {
+        sending = true
+        Task {
+            refusal = await store.takeover(thread.id)
+            sending = false
+        }
+    }
+}
+
+private extension String {
+    func ifEmpty(_ fallback: String) -> String { isEmpty ? fallback : self }
 }
 
 /// claude exited; Resume restarts it in its window (patterns §3 "claude exited").

@@ -40,6 +40,8 @@ extension ThreadStatus: @unchecked Sendable, CaseIterable {
     public static let allCases: [ThreadStatus] = [.working, .needsInput, .idle, .exited, .dormant, .done, .failed]
 }
 extension ThreadKind: @unchecked Sendable {}
+extension NewThreadKind: @unchecked Sendable {}
+extension OpenElsewhere: @unchecked Sendable {}
 extension AgentStatus: @unchecked Sendable {}
 extension AgentKind: @unchecked Sendable {}
 extension PermissionStatus: @unchecked Sendable {}

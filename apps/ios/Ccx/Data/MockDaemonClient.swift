@@ -10,6 +10,8 @@ actor MockDaemonClient: DaemonClient {
         var script: MockScript = .demo
         /// How long the mock "Claude" takes to answer a prompt / approved tool.
         var replyDelay: Duration = .milliseconds(1400)
+        /// Simulate the daemon going away this long after the first subscriber (offline banner, retry).
+        var offlineAfter: Duration?
     }
 
     nonisolated let label = "Mock daemon"
@@ -19,6 +21,7 @@ actor MockDaemonClient: DaemonClient {
     private var subscribers: [UUID: AsyncStream<DaemonEvent>.Continuation] = [:]
     private var scriptTask: Task<Void, Never>?
     private var seq = 0
+    private var offline = false
 
     init(fixture: MockFixture = .standard(), options: Options = .init()) {
         self.state = fixture.state
@@ -32,11 +35,16 @@ actor MockDaemonClient: DaemonClient {
     // MARK: DaemonClient
 
     func fetchState() async throws -> StateSnapshot {
-        state.snapshot
+        if offline { throw DaemonClientError.http(status: 503, code: "unavailable", message: "The mock daemon went away.") }
+        return state.snapshot
     }
 
     func events() async -> AsyncStream<DaemonEvent> {
         let (stream, continuation) = AsyncStream.makeStream(of: DaemonEvent.self, bufferingPolicy: .bufferingNewest(512))
+        if offline {
+            continuation.finish()
+            return stream
+        }
         let id = UUID()
         subscribers[id] = continuation
         continuation.onTermination = { [weak self] _ in
@@ -126,6 +134,19 @@ actor MockDaemonClient: DaemonClient {
                                              "updatedAt": .number(Double(Date.now.epochMs))])))
     }
 
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool) async throws -> CcxThread {
+        guard let project = state.project(projectId) else { throw MockError.unknownProject(projectId) }
+        let id = "thr_new_\(UUID().uuidString.prefix(6).lowercased())"
+        let now = Date.now.epochMs
+        let threadKind: ThreadKind = kind == .terminal ? .terminal : kind == .issue ? .issue : .task
+        var thread = Make.thread(id: id, project: projectId, title: kind == .terminal ? "Terminal" : "New thread",
+                                 kind: threadKind, status: .idle, createdAt: now, updatedAt: now,
+                                 branch: worktree ? "ccx/\(id)" : nil, cwd: worktree ? nil : project.repoPath)
+        if kind == .terminal { thread = thread.patched(["claudeRunning": .bool(false)]) }
+        emit(.threadUpserted(thread))
+        return thread
+    }
+
     func renameThread(threadId: String, title: String) async throws {
         guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
         emit(.threadUpserted(thread.patched(["title": .string(title), "updatedAt": .number(Double(Date.now.epochMs))])))
@@ -141,6 +162,16 @@ actor MockDaemonClient: DaemonClient {
                                          message: "Branch \(branch) is not merged. Delete anyway to discard it.")
         }
         emit(.threadRemoved(id: threadId))
+    }
+
+    func takeoverThread(threadId: String) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        guard thread.openElsewhere != nil else {
+            throw DaemonClientError.http(status: 409, code: "conflict", message: "The session is not open elsewhere.")
+        }
+        emit(.threadUpserted(thread.patched(["openElsewhere": nil, "unmanaged": nil, "tmuxWindow": .string(threadId),
+                                             "status": .string(ThreadStatus.idle.rawValue),
+                                             "updatedAt": .number(Double(Date.now.epochMs))])))
     }
 
     func renameProject(projectId: String, name: String) async throws {
@@ -184,7 +215,20 @@ actor MockDaemonClient: DaemonClient {
         for c in subscribers.values { c.yield(event) }
     }
 
+    private func goOffline() {
+        offline = true
+        for c in subscribers.values { c.finish() }
+        subscribers.removeAll()
+    }
+
     private func startScriptIfNeeded() {
+        if let after = options.offlineAfter, scriptTask == nil {
+            scriptTask = Task { [weak self] in
+                try? await Task.sleep(for: after)
+                await self?.goOffline()
+            }
+            return
+        }
         guard scriptTask == nil, !options.script.steps.isEmpty else { return }
         let steps = options.script.steps
         let loopTick = options.script.statuslineTick

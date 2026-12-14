@@ -6,13 +6,13 @@ enum Make {
         id: String, project: String, title: String, kind: ThreadKind, status: ThreadStatus,
         createdAt: Int, updatedAt: Int, parent: String? = nil, forkIndex: Int? = nil, branch: String?,
         statusNote: String? = nil, exitCode: Int? = nil, awaitingTrust: Bool? = nil, unmanaged: Bool? = nil,
-        pinned: Bool = false, permissionMode: String? = nil, cwd: String? = nil
+        pinned: Bool = false, permissionMode: String? = nil, cwd: String? = nil, openElsewhere: OpenElsewhere? = nil
     ) -> CcxThread {
         let worktree: String? = unmanaged == true ? "/Users/me/dotfiles" : branch.map { "/Users/me/.ccx/worktrees/\($0)" }
         return CcxThread(
             activeSessionID: "ses_\(id)", awaitingTrust: awaitingTrust, branch: branch, claudeRunning: nil, createdAt: createdAt,
             cwd: cwd ?? worktree, exitCode: exitCode, forkPointMessageIndex: forkIndex, forkPointMessageUUID: parent.map { _ in "msg_\(id)_fork" },
-            id: id, kind: kind, openElsewhere: nil, parentThreadID: parent, pendingSessionID: nil, permissionMode: permissionMode,
+            id: id, kind: kind, openElsewhere: openElsewhere, parentThreadID: parent, pendingSessionID: nil, permissionMode: permissionMode,
             pinned: pinned, projectID: project, sessionIDS: ["ses_\(id)"], spawnedBy: nil, status: status,
             statusNote: statusNote, title: title, tmuxPaneID: nil, tmuxWindow: unmanaged == true ? "" : id,
             tmuxWindowID: nil, unmanaged: unmanaged, updatedAt: updatedAt, worktreePath: worktree
@@ -328,6 +328,8 @@ struct MockFixture: Sendable {
         ])
 
         addCITriage(to: &state, project: I.undercut, now: now)
+        addOpenElsewhere(to: &state, now: now)
+        addTerminalThread(to: &state, project: I.undercut, now: now)
         if longTranscript { addLongThread(to: &state, project: I.undercut, now: now) }
         return MockFixture(state: state)
     }

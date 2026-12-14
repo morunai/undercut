@@ -119,6 +119,27 @@ final class MockFlowUITests: XCTestCase {
     }
 
     @MainActor
+    func testTakeOverWarnsBeforeClosingTheOtherClaude() {
+        let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxProject", "prj_dotfiles",
+                          "-ccxThread", "thr_zsh"])
+        let start = app.element("takeover.start")
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        let confirm = app.element("takeover.confirm")
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        wait(for: start, "exists == false", timeout: 5)
+        XCTAssertTrue(app.element("composer.field").isEnabled)
+    }
+
+    @MainActor
+    func testOfflineBannerOffersRetry() {
+        let app = launch(["-ccxMockScript", "offline", "-ccxScreen", "thread", "-ccxThread", "thr_ci_triage"])
+        XCTAssertTrue(app.element("banner.offline").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.element("banner.retry").exists)
+    }
+
+    @MainActor
     func testConnectScreenRefusesPlainHTTPOutsideTailscale() {
         let app = launch(["-ccxResetConfig", "YES"],
                          env: ["CCX_CONNECT_URL": "http://192.168.1.20:47800", "CCX_CONNECT_TOKEN": "not-a-real-token"])

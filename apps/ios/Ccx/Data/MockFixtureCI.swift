@@ -111,6 +111,32 @@ extension MockFixture {
         state.transcripts[TranscriptKey(threadId: CI.thread, agentId: CI.agentId)] = sub
     }
 
+    /// The outside session (`zsh startup profiling`) is still open in Warp: the thread offers "Take over".
+    static func addOpenElsewhere(to state: inout DaemonState, now: Date) {
+        let id = IDs.zshProfiling
+        guard let i = state.threads.firstIndex(where: { $0.id == id }) else { return }
+        let since = now.epochMs - 25 * 60_000
+        state.threads[i] = state.threads[i].patched(["openElsewhere": .object([
+            "app": .string("Warp"), "duplicate": .bool(false), "pid": .number(48213), "pids": .array([.number(48213)]),
+            "sessionId": .string("ses_\(id)"), "since": .number(Double(since)), "tty": .string("ttys003"),
+        ])])
+        let session = "ses_\(id)"
+        state.transcripts[TranscriptKey(threadId: id, agentId: nil)] = [
+            Make.message(.user, uuid: "zsh_1", session: session, agentId: nil, ts: since,
+                         text: "zsh takes 1.2 s to start. Find out why."),
+            Make.message(.assistantText, uuid: "zsh_2", session: session, agentId: nil, ts: since + 60_000,
+                         text: "`zprof` puts 70% of startup in `nvm` and `compinit`. Lazy-loading `nvm` alone brings it to 0.4 s."),
+        ]
+    }
+
+    /// A terminal tab (login shell in the project folder) with no claude running in it.
+    static func addTerminalThread(to state: inout DaemonState, project: String, now: Date) {
+        let t = Make.thread(id: "thr_shell", project: project, title: "Terminal", kind: .terminal, status: .idle,
+                            createdAt: now.epochMs - 7_200_000, updatedAt: now.epochMs - 1_800_000, branch: nil,
+                            cwd: "/Users/me/code/undercut")
+        state.threads.append(t.patched(["claudeRunning": .bool(false)]))
+    }
+
     /// 2,000 messages (prose, tool runs, your prompts) for scrolling checks.
     static func addLongThread(to state: inout DaemonState, project: String, now: Date, count: Int = 2000) {
         let nowMs = now.epochMs

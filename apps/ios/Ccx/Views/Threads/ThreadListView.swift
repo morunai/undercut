@@ -8,6 +8,18 @@ struct ThreadListView: View {
     var projectId: String
     @State private var renaming: ManagedObject?
     @State private var deleting: ManagedObject?
+    @State private var creating = false
+
+    /// "+" (tap): a terminal in the project folder, like a new terminal tab; long press for the other kinds.
+    private func create(_ kind: NewThreadKind, worktree: Bool = false) {
+        creating = true
+        Task {
+            if let id = await store.createThread(projectId: projectId, kind: kind, worktree: worktree) {
+                router.path.append(.thread(id))
+            }
+            creating = false
+        }
+    }
 
     var body: some View {
         let rows = store.treeRows(projectId: projectId)
@@ -40,6 +52,7 @@ struct ThreadListView: View {
             }
         }
         .manageActions(renaming: $renaming, deleting: $deleting)
+        .safeAreaInset(edge: .top, spacing: 0) { if !rows.isEmpty { ConnectionBanner() } }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(Color.ccxSurfaceBase)
@@ -66,9 +79,25 @@ struct ThreadListView: View {
         .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                // TODO(M5): POST /v1/threads — new-thread sheet.
-                Button("New thread", systemImage: "plus") {}
-                    .disabled(true)
+                Menu {
+                    Button("New terminal", systemImage: "apple.terminal") { create(.terminal) }
+                    Button("New Claude thread", systemImage: "sparkle") { create(.task) }
+                    if store.state.project(projectId)?.isWorkspace == false {
+                        Button("New Claude thread in a worktree", systemImage: "arrow.triangle.branch") {
+                            create(.task, worktree: true)
+                        }
+                        Button("Terminal in a new worktree", systemImage: "terminal") {
+                            create(.terminal, worktree: true)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                } primaryAction: {
+                    create(.terminal)
+                }
+                .disabled(store.isOffline || creating)
+                .accessibilityLabel("New")
+                .accessibilityIdentifier("threads.new")
             }
         }
     }
@@ -84,6 +113,11 @@ private struct ThreadRow: View {
         let permission = store.state.pendingPermission(forThread: t.id)
 
         HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
+            if t.kind == .terminal {
+                Image(systemName: "apple.terminal")
+                    .font(.system(size: Metrics.glyphRegular))
+                    .foregroundStyle(Color.ccxTextTertiary)
+            }
             if row.isFork {
                 Text("↳")
                     .font(CCXFont.monoCode)
@@ -137,6 +171,8 @@ private struct ThreadRow: View {
         case .failed: return ("Failed · could not start", CCXStatus.failed.fg)
         case .exited: return ("Exited · code \(t.exitCode.map(String.init) ?? "?")", CCXStatus.interrupted.fg)
         case .dormant: return ("Resumes when opened", Color.ccxTextTertiary)
+        case .idle where t.kind == .terminal:
+            return (t.claudeRunning == true ? "Terminal · claude running" : "Terminal", Color.ccxTextSecondary)
         case .working where running > 0:
             return ("Working · \(running) subagent\(running == 1 ? "" : "s")", CCXStatus.working.fg)
         default: return (t.statusNote ?? t.status.label, Color.ccxTextSecondary)

@@ -2,7 +2,8 @@ import Foundation
 
 /// Launch arguments and environment, used for simulator screenshots, UI tests and debugging:
 ///
-///     -ccxMockScript demo|none  use the in-memory mock daemon (`none` freezes it for stable screenshots)
+///     -ccxMockScript demo|none|offline  use the in-memory mock daemon (`none` freezes it for stable screenshots,
+///                               `offline` drops it a second after launch)
 ///     -ccxScreen projects|threads|thread|background|permission|terminal
 ///     -ccxProject <projectId>   (defaults to the mock's pinned project)
 ///     -ccxThread <threadId>     (defaults per screen)
@@ -51,7 +52,8 @@ struct LaunchOptions: Sendable {
 
     func makeMockClient() -> MockDaemonClient {
         MockDaemonClient(fixture: .standard(longTranscript: threadId == MockFixture.CI.longThread),
-                         options: .init(script: mockScript == "none" ? .none : .demo))
+                         options: .init(script: mockScript == "demo" ? .demo : .none,
+                                        offlineAfter: mockScript == "offline" ? .seconds(1) : nil))
     }
 
     /// Initial navigation path for the requested screen (mock ids by default).

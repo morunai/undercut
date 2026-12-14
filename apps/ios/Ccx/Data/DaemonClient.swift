@@ -36,12 +36,19 @@ protocol DaemonClient: Sendable {
     /// `POST /v1/threads/:id/adopt[?force=true]`: "Move into ccx" — resume an outside session in a ccx window.
     func adoptThread(threadId: String, force: Bool) async throws
 
+    /// `POST /v1/threads`: a new claude thread (optionally in its own worktree) or a terminal tab in the project folder.
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool) async throws -> CcxThread
+
     /// `PATCH /v1/threads/:id {title}`.
     func renameThread(threadId: String, title: String) async throws
 
     /// `DELETE /v1/threads/:id[?force=true]`: kills the window and removes a clean, merged worktree. Without
     /// `force` an unmerged branch is a 409 (`branch_unmerged`) and nothing is deleted.
     func deleteThread(threadId: String, force: Bool) async throws
+
+    /// `POST /v1/threads/:id/takeover`: end the outside claude process(es) running the thread's session
+    /// (`openElsewhere.pids` only) and resume it in ccx's window. 409 when it is not open elsewhere.
+    func takeoverThread(threadId: String) async throws
 
     /// `PATCH /v1/projects/:id {name}`: display name only, never the folder.
     func renameProject(projectId: String, name: String) async throws
@@ -61,6 +68,10 @@ protocol DaemonClient: Sendable {
 /// Defaults for the management calls, so test doubles and other clients only implement what they use.
 extension DaemonClient {
     func renameThread(threadId: String, title: String) async throws { throw DaemonClientError.unsupported }
+    func takeoverThread(threadId: String) async throws { throw DaemonClientError.unsupported }
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool) async throws -> CcxThread {
+        throw DaemonClientError.unsupported
+    }
     func deleteThread(threadId: String, force: Bool) async throws { throw DaemonClientError.unsupported }
     func renameProject(projectId: String, name: String) async throws { throw DaemonClientError.unsupported }
     func deleteProject(projectId: String, force: Bool) async throws { throw DaemonClientError.unsupported }

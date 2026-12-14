@@ -116,6 +116,13 @@ final class LiveDaemonClient: DaemonClient {
         _ = try await send(request("v1/threads/\(escape(threadId))/adopt", method: "POST", query: query))
     }
 
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool) async throws -> CcxThread {
+        let body = CreateThreadRequest(baseRef: nil, branch: nil, kind: kind, projectID: projectId, projectName: nil,
+                                       prompt: nil, repoPath: nil, title: nil, worktree: worktree ? true : nil)
+        let data = try await send(request("v1/threads", method: "POST", body: body))
+        return try JSONDecoder().decode(CreateThreadResponse.self, from: data).thread
+    }
+
     func renameThread(threadId: String, title: String) async throws {
         let body = UpdateThreadRequest(done: nil, pinned: nil, statusNote: nil, title: title)
         _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH", body: body))
@@ -124,6 +131,10 @@ final class LiveDaemonClient: DaemonClient {
     func deleteThread(threadId: String, force: Bool) async throws {
         let query = force ? [URLQueryItem(name: "force", value: "true")] : []
         _ = try await send(request("v1/threads/\(escape(threadId))", method: "DELETE", query: query))
+    }
+
+    func takeoverThread(threadId: String) async throws {
+        _ = try await send(request("v1/threads/\(escape(threadId))/takeover", method: "POST"))
     }
 
     func renameProject(projectId: String, name: String) async throws {

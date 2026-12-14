@@ -31,6 +31,7 @@ struct ProjectsView: View {
             }
         }
         .manageActions(renaming: $renaming, deleting: $deleting)
+        .safeAreaInset(edge: .top, spacing: 0) { if !store.state.projects.isEmpty { ConnectionBanner() } }
         .navigationTitle("Projects")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { ConnectionPill() }

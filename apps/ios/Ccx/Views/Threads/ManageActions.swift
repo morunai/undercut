@@ -92,6 +92,16 @@ struct ManageActions: ViewModifier {
         }
     }
 
+    private func forceMessage(_ object: ManagedObject, daemonReason: String) -> String {
+        switch object {
+        case .thread:
+            return daemonReason
+        case .project(let id, _):
+            let n = store.state.threads(inProject: id).count
+            return "It still has \(n) thread\(n == 1 ? "" : "s"). Delete \(n == 1 ? "it" : "them") too? Their terminals close; worktrees with uncommitted or unmerged work stay on disk with their branches."
+        }
+    }
+
     private func rename(_ object: ManagedObject) {
         let name = newName
         Task {
@@ -112,7 +122,7 @@ struct ManageActions: ViewModifier {
             case .deleted:
                 onDeleted(object)
             case .needsForce(let reason):
-                forceReason = reason
+                forceReason = forceMessage(object, daemonReason: reason)
                 forceTarget = object
             case .failed(let why):
                 store.lastError = why

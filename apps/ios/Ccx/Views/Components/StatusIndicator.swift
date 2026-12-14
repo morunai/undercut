@@ -149,6 +149,64 @@ struct OfflineView: View {
     }
 }
 
+/// Thin bar under the nav bar while the daemon is unreachable, over content that is still shown (stale): what
+/// happened, Retry now, or switch daemons. Every screen keeps a way out of "offline".
+struct ConnectionBanner: View {
+    @Environment(AppStore.self) private var store
+    @Environment(AppModel.self) private var model
+    @State private var retrying = false
+
+    var body: some View {
+        if case .offline(let reason) = store.connection {
+            HStack(spacing: CCXSpace.s8) {
+                Image(systemName: "wifi.exclamationmark")
+                    .foregroundStyle(CCXStatus.needsInput.fg)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Offline · retrying")
+                        .font(CCXFont.label)
+                        .foregroundStyle(Color.ccxTextPrimary)
+                    Text(reason)
+                        .font(CCXFont.meta)
+                        .foregroundStyle(Color.ccxTextTertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: CCXSpace.s8)
+                Menu {
+                    Button("Retry now", systemImage: "arrow.clockwise") { retry() }
+                    if !model.isMock {
+                        Button("Change daemon…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                            model.disconnect()
+                        }
+                    }
+                } label: {
+                    Text(retrying ? "Retrying…" : "Retry")
+                        .font(CCXFont.label)
+                } primaryAction: {
+                    retry()
+                }
+                .buttonStyle(.glass)
+                .disabled(retrying)
+                .accessibilityIdentifier("banner.retry")
+            }
+            .padding(.horizontal, CCXSpace.s16)
+            .padding(.vertical, CCXSpace.s8)
+            .background(Color.ccxSurfacePanel)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline) }
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("banner.offline")
+        }
+    }
+
+    private func retry() {
+        retrying = true
+        Task {
+            await store.retry()
+            retrying = false
+        }
+    }
+}
+
 /// Uppercase section header used by lists.
 struct SectionLabel: View {
     var text: String

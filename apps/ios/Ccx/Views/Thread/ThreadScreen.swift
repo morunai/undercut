@@ -45,6 +45,7 @@ struct ThreadScreen: View {
             }
         }
         .background(Color.ccxSurfaceBase)
+        .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
         .environment(\.openChatSheet, { sheet = $0 })
         .sheet(item: $sheet) { ChatSheetHost(root: $0) }
         .manageActions(renaming: $renaming, deleting: $deleting) { _ in
@@ -158,6 +159,9 @@ struct ThreadScreen: View {
         if let pendingTab = router.pendingTab {
             router.pendingTab = nil
             tab = pendingTab
+        } else if store.state.thread(threadId)?.kind == .terminal && store.state.thread(threadId)?.claudeRunning != true {
+            // A terminal tab opens on its shell; the chat is there once claude runs in it.
+            tab = .terminal
         }
     }
 }
