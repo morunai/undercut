@@ -1000,3 +1000,36 @@ readiness lines.
   `Thread.forkedFromThreadId`, `Thread.userDetached` (§7).
 - New types `FolderAccess`, `FolderAccessKind`, `FolderAccessStatus`, `FolderAccessResponse`;
   `HealthResponse.folderAccess` (§6).
+
+### Client checklist (QA round)
+
+- **Swift exhaustive switches**: `EventType` gained `.pairingRequested`, `.pairingResolved`, `.deviceRevoked`,
+  `.recovery`; `PtyServerMessageType` gained `.role`. The merged `EventPayload` gained `claim`, `device`, `deviceID`
+  and `recovery`.
+- New types: `Device`, `PairingClaim`, `PairingClaimStatus`, `PairingPeer` (`device.schema.json`), `PairingOffer`,
+  `PairingPayload`, `PairingReachability`, `PairingTailscale`, `PairingHost`, `PairingProblem(Code)`,
+  `PairingClaimRequest/Response`, `PairingPollRequest/Response`, `PairingPendingResponse`, `PairingDecisionResponse`,
+  `ListDevicesResponse`; `AdoptWriter`, `AdoptCheckResponse`, `AdoptRequest`, `OutsideSessionsSettings/Request/Change`;
+  `PtyRole`, `TerminalClient`, `SizeControlRequest/Response`; `DeleteProcess`, `DeleteWorktreePlan`,
+  `DeleteBranchPlan`, `ThreadDeletePreview`, `ProjectDeletePreview`; `HistoryMatch`, `HistoryRange`,
+  `HistorySearchResponse`, `ScrollRequest`, `ScrollPosition`; `LastExit`, `TitleSource`; `RecoveryInfo`,
+  `RecoveryStopped`, `RecoveryResumable`, `RecoveryProcess`; `Prerequisite`, `Prerequisites`, `Readiness`,
+  `PrerequisitesResponse`.
+- Changed shapes: `Thread` gained `titleSource`, `lastExit`, `resumable`, `canFork`; `Session.hasMessages`;
+  `StateSnapshot.recovery`; `HealthResponse.fingerprint`, `.prerequisites`, `.ready`; `PtyServerMessage.clientId`,
+  `.role`; `DeleteThreadResponse.worktree/.branch/.stopped`. **`DeleteProjectResponse.repoPath` and `.keptPaths` are
+  required** (Swift: non-optional members; the app always talks to its bundled daemon). Generated memberwise
+  initializers changed (`Thread(…)`, `Session(…)`, `HealthResponse(…)`, `PtyServerMessage(…)`): mocks and previews
+  pass the new arguments (`nil` is fine for optionals).
+- Routes (`ROUTES`): `pairingOffer`, `pairingCancel`, `pairingClaim`, `pairingPoll`, `pairingPending`,
+  `pairingApprove`, `pairingDeny`, `devices`, `revokeDevice`, `adoptCheck`, `outsideSessions`, `setOutsideSessions`
+  (PUT), `sizeControl`, `giveSizeControl`, `threadDeletePreview`, `projectDeletePreview`, `history`,
+  `scrollPosition`, `scroll`, `prerequisites`. `PTY_PARAMS.role`, `HISTORY_PARAMS`.
+- iOS: pair with the QR code (§Q1) and keep the device token in the Keychain; terminals open as `viewer` (§Q3).
+  `pairingClaim` / `pairingPoll` are the only requests sent without `Authorization`.
+- macOS: "Pair iPhone" (offer + pending confirmations + devices list), outside-session integration switch with
+  consent (§Q2b), Move into ccx confirmation from `GET …/adopt` (§Q2), delete sheets from the previews with a receipt
+  of `keptPaths` (§Q4), ⌘F over `…/history` with Jump to Live (§Q5), banners from `lastExit` / `resumable` and Fork
+  hidden unless `canFork` (§Q6), a recovery notice from the `recovery` event (§Q7), onboarding checks from
+  `health.ready` / `prerequisites` with Recheck (§Q9).
+
