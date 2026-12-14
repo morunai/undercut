@@ -24,6 +24,15 @@ struct MainView: View {
                         }
                         .padding(.horizontal, 10).padding(.bottom, 6)
                     }
+                    let folders = model.daemon.foldersNeedingAccess
+                    if !folders.isEmpty, !model.daemon.showsOnboarding {
+                        Banner(symbol: "folder.badge.questionmark", tint: .ccxStatusNeedsInputDot,
+                               title: FolderAccessCopy.title(folders), detail: FolderAccessCopy.detail(folders)) {
+                            FolderAccessButton(folders: folders)
+                        }
+                        .padding(.horizontal, 10).padding(.bottom, 6)
+                        .accessibilityIdentifier("banner.folderAccess")
+                    }
                     ConnectionBanner()
                     DetailBody()
                 }

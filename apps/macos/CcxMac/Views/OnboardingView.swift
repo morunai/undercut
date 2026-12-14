@@ -38,6 +38,9 @@ struct OnboardingView: View {
                     if let prereq = daemon.prerequisites, !prereq.missing.isEmpty {
                         MissingTools(missing: prereq.missing)
                     }
+                    if daemon.installComplete, !daemon.foldersNeedingAccess.isEmpty {
+                        FolderAccessNotice(folders: daemon.foldersNeedingAccess)
+                    }
                     if let error = daemon.installError {
                         Text(error)
                             .font(.system(size: 12))
@@ -178,5 +181,67 @@ private struct MissingTools: View {
         case "git": "git — macOS offers to install it the first time a developer tool is needed."
         default: tool
         }
+    }
+}
+
+/// What to say and offer for protected folders the daemon cannot read yet (onboarding step and in-app banner).
+enum FolderAccessCopy {
+    static func title(_ folders: [FolderAccess]) -> String {
+        "Allow ccx to access your \(names(folders))"
+    }
+
+    static func detail(_ folders: [FolderAccess]) -> String {
+        let n = folders.reduce(0) { $0 + $1.projects }
+        let projects = n == 1 ? "A project is" : "\(n) projects are"
+        if folders.contains(where: { $0.status == .denied }) {
+            return "\(projects) there, and macOS was told not to allow it. Turn ccx on in System Settings › Privacy & Security › Files & Folders."
+        }
+        return "\(projects) there. macOS asks once: click Allow. Claude sessions there wait until then."
+    }
+
+    static func names(_ folders: [FolderAccess]) -> String {
+        let list = folders.map(\.displayName)
+        let joined = list.count <= 1 ? (list.first ?? "") : list.dropLast().joined(separator: ", ") + " and " + list.last!
+        return folders.count == 1 && folders[0].kind != .volume && folders[0].kind != .icloud ? "\(joined) folder" : joined
+    }
+
+    /// Denied folders can only be changed in System Settings; pending ones are asked again.
+    static func needsSettings(_ folders: [FolderAccess]) -> Bool { folders.contains { $0.status == .denied } }
+}
+
+/// The action for `FolderAccessCopy`: ask (macOS prompt) or open System Settings.
+struct FolderAccessButton: View {
+    @Environment(AppModel.self) private var model
+    var folders: [FolderAccess]
+
+    var body: some View {
+        let daemon = model.daemon
+        if FolderAccessCopy.needsSettings(folders) {
+            Button("Open System Settings") { daemon.openFolderAccessSettings() }.buttonStyle(PrimaryButtonStyle())
+        } else {
+            Button("Allow Access…") { Task { await daemon.requestFolderAccess() } }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(daemon.requestingFolderAccess)
+        }
+    }
+}
+
+private struct FolderAccessNotice: View {
+    var folders: [FolderAccess]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(FolderAccessCopy.title(folders))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.ccxStatusNeedsInputFg)
+            Text(FolderAccessCopy.detail(folders))
+                .font(.system(size: 11.5))
+                .foregroundStyle(Chrome.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            FolderAccessButton(folders: folders)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.ccxStatusNeedsInputTint))
+        .accessibilityIdentifier("onboarding.folderAccess")
     }
 }

@@ -62,7 +62,7 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         if let error { throw error }
     }
 
-    func health() async throws -> HealthInfo { try record("health"); return HealthInfo(version: "0.1.0") }
+    func health() async throws -> HealthInfo { try record("health"); return healthResult }
     func fetchState() async throws -> StateSnapshot { try record("state"); return snapshot }
     func events() async -> AsyncStream<DaemonEvent> {
         let events = eventsToSend
@@ -104,6 +104,9 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         return transcriptPages[cursor] ?? TranscriptPage(agentID: agentId, messages: [], nextCursor: nil, sessionID: "s", threadID: threadId)
     }
     func openLaneShell(laneId: String) async throws { try record("laneShell \(laneId)") }
+    var healthResult = HealthInfo(version: "0.1.0")
+    var folderAccessAfterRequest: [FolderAccess] = []
+    func requestFolderAccess() async throws -> [FolderAccess] { try record("folderAccess"); return folderAccessAfterRequest }
     /// Set to hand out PTY requests (e.g. to a closed port, for connection lifecycle tests).
     var ptyURL: URL?
     func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? { ptyURL.map { URLRequest(url: $0) } }

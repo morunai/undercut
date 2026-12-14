@@ -46,6 +46,9 @@ protocol DaemonAPI: Sendable {
     /// `GET /v1/threads/:id/transcript[?agentId][&cursor]`: the newest page (`cursor == nil`) or the page before
     /// `cursor`; `nextCursor` is absent at the start of the chain.
     func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage
+    /// `POST /v1/folder-access`: probe the protected folders again (this is what makes the macOS prompt appear);
+    /// the answer shows up in later `GET /v1/health` responses.
+    func requestFolderAccess() async throws -> [FolderAccess]
     /// `POST /v1/lanes/:id/shell`
     func openLaneShell(laneId: String) async throws
     /// Upgrade request for `WS /v1/threads/:id/pty` / `WS /v1/lanes/:id/pty` (bearer header set).
@@ -104,8 +107,10 @@ struct HealthInfo: Decodable, Equatable, Sendable {
     var startedAt: Int?
     var executable: String?
     var capabilities: [String]
+    /// Protected macOS folders (Desktop, Documents, …) that hold projects, and whether the daemon may read them.
+    var folderAccess: [FolderAccess] = []
 
-    enum CodingKeys: String, CodingKey { case ok, version, build, pid, startedAt, executable, capabilities }
+    enum CodingKeys: String, CodingKey { case ok, version, build, pid, startedAt, executable, capabilities, folderAccess }
 
     init(ok: Bool = true, version: String, build: String? = nil, pid: Int? = nil, capabilities: [String] = []) {
         self.ok = ok
@@ -123,8 +128,31 @@ struct HealthInfo: Decodable, Equatable, Sendable {
         pid = try? c.decode(Int.self, forKey: .pid)
         startedAt = try? c.decode(Int.self, forKey: .startedAt)
         executable = try? c.decode(String.self, forKey: .executable)
+        folderAccess = FolderAccess.lenientList(try? c.decode([JSONValue].self, forKey: .folderAccess))
         capabilities = (try? c.decode([String].self, forKey: .capabilities)) ?? []
     }
 
     func supports(_ capability: String) -> Bool { capabilities.contains(capability) }
+}
+
+extension FolderAccess: Equatable, @unchecked Sendable {
+    public static func == (a: FolderAccess, b: FolderAccess) -> Bool {
+        a.path == b.path && a.kind == b.kind && a.status == b.status && a.projects == b.projects && a.checkedAt == b.checkedAt
+    }
+
+    /// Entries this app understands (an unknown kind or status from a newer daemon is skipped, not fatal).
+    static func lenientList(_ raw: [JSONValue]?) -> [FolderAccess] {
+        (raw ?? []).compactMap { try? $0.decode(FolderAccess.self) }
+    }
+
+    /// "Desktop", "Documents", "Downloads", "iCloud Drive", or the volume's name.
+    var displayName: String {
+        switch kind {
+        case .desktop: "Desktop"
+        case .documents: "Documents"
+        case .downloads: "Downloads"
+        case .icloud: "iCloud Drive"
+        case .volume: (path as NSString).lastPathComponent
+        }
+    }
 }

@@ -167,6 +167,14 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return try JSONDecoder().decode(TranscriptPage.self, from: data)
     }
 
+    func requestFolderAccess() async throws -> [FolderAccess] {
+        let data = try await send("POST", "v1/folder-access")
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let list = (root?["folderAccess"]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+            .flatMap { try? JSONDecoder().decode([JSONValue].self, from: $0) }
+        return FolderAccess.lenientList(list)
+    }
+
     func openLaneShell(laneId: String) async throws {
         _ = try await send("POST", "v1/lanes/\(escape(laneId))/shell")
     }

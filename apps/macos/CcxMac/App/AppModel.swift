@@ -66,6 +66,8 @@ final class AppModel {
         self.daemon = daemon ?? DaemonManager(config: config, api: api)
         terminals = TerminalPool(api: api)
         tabs = Self.loadTabs(defaults: defaults, key: "ccx.tabs.\(config.port)")
+        let manager = self.daemon
+        store.onUnavailable = { Task { await manager.refreshHealth() } }
     }
 
     /// The unit tests run inside the app: never touch a daemon or launchd from there.
@@ -106,6 +108,7 @@ final class AppModel {
                 guard let self else { return }
                 self.storeReactions += 1
                 self.terminals.reconnectAll()
+                if !Self.isUnitTestHost { Task { await self.daemon.refreshHealth() } }
                 self.pruneTabs()
                 self.observeEpoch()
             }
@@ -230,6 +233,8 @@ final class AppModel {
         Task {
             if let p = await store.addProject(path: url.path) {
                 focusedProjectId = p.id
+                // A project in Desktop/Documents/… may need the macOS folder permission: show the prompt step.
+                await daemon.refreshHealth()
                 // A new project gets a terminal right away, so there is something to type into.
                 if store.state.threads(inProject: p.id).isEmpty {
                     if let t = await store.newThread(projectId: p.id, kind: .terminal) { open(.thread(t.id)) }

@@ -280,3 +280,51 @@ final class DaemonManagerTests: XCTestCase {
         XCTAssertFalse(m.isManagedAndCurrent(HealthInfo(version: "0.1.0", build: "b1")))
     }
 }
+
+@MainActor
+final class FolderAccessTests: XCTestCase {
+    func folder(_ kind: String, _ status: String, projects: Int = 1) -> JSONValue {
+        .object(["path": .string("/Users/me/\(kind.capitalized)"), "kind": .string(kind), "status": .string(status),
+                 "projects": .number(Double(projects))])
+    }
+
+    func testHealthDecodesFolderAccessLeniently() throws {
+        let json = #"{"ok":true,"version":"0.2.0","capabilities":["folderAccess"],"folderAccess":[{"path":"/Users/me/Desktop","kind":"desktop","status":"pending","projects":2},{"path":"/x","kind":"martian","status":"ok","projects":1}]}"#
+        let h = try JSONDecoder().decode(HealthInfo.self, from: Data(json.utf8))
+        XCTAssertEqual(h.folderAccess.map(\.path), ["/Users/me/Desktop"], "unknown kinds are skipped")
+        XCTAssertEqual(try JSONDecoder().decode(HealthInfo.self, from: Data(#"{"version":"0.1.0"}"#.utf8)).folderAccess, [])
+    }
+
+    func testCopyAsksOrSendsToSettings() {
+        let pending = FolderAccess.lenientList([folder("desktop", "pending", projects: 2)])
+        XCTAssertEqual(FolderAccessCopy.title(pending), "Allow ccx to access your Desktop folder")
+        XCTAssertFalse(FolderAccessCopy.needsSettings(pending))
+        XCTAssertTrue(FolderAccessCopy.detail(pending).contains("2 projects"))
+        let mixed = FolderAccess.lenientList([folder("desktop", "pending"), folder("documents", "denied")])
+        XCTAssertEqual(FolderAccessCopy.names(mixed), "Desktop and Documents")
+        XCTAssertTrue(FolderAccessCopy.needsSettings(mixed))
+        XCTAssertTrue(FolderAccessCopy.detail(mixed).contains("System Settings"))
+        XCTAssertEqual(DaemonManager.filesAndFoldersSettings.absoluteString,
+                       "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
+    }
+
+    func testAllowAccessProbesThenPollsHealthUntilOk() async throws {
+        let api = FakeAPI()
+        var h = HealthInfo(version: "0.1.0", capabilities: ["folderAccess"])
+        h.folderAccess = FolderAccess.lenientList([folder("desktop", "pending")])
+        api.healthResult = h
+        let m = DaemonManager(config: DaemonConfig.fromEnvironment(["CCX_PORT": "47904"]), api: api, bundled: nil,
+                              defaults: scratchDefaults())
+        await m.refreshHealth()
+        XCTAssertEqual(m.foldersNeedingAccess.count, 1)
+        api.folderAccessAfterRequest = h.folderAccess
+        await m.requestFolderAccess()
+        XCTAssertTrue(api.calls.contains("folderAccess"))
+        // The user clicks Allow: the next health says ok and the step goes away.
+        h.folderAccess = FolderAccess.lenientList([folder("desktop", "ok")])
+        api.healthResult = h
+        m.pollFolderAccess(interval: .milliseconds(10), attempts: 50)
+        for _ in 0..<100 where !m.foldersNeedingAccess.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(m.foldersNeedingAccess.isEmpty)
+    }
+}

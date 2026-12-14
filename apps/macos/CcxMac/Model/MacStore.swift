@@ -43,6 +43,9 @@ final class MacStore {
         var lanes: Set<String> = []
     }
     var toast: Toast?
+    /// Called when the daemon answers 503 `unavailable` (e.g. waiting for macOS folder access), so the app can
+    /// re-read health and show the folder-access step.
+    @ObservationIgnored var onUnavailable: (@MainActor () -> Void)?
 
     @ObservationIgnored let api: any DaemonAPI
     @ObservationIgnored private var started = false
@@ -248,8 +251,13 @@ final class MacStore {
             return true
         } catch {
             toast = Toast(message: "\(what): \(error.localizedDescription)")
+            noteUnavailable(error)
             return false
         }
+    }
+
+    private func noteUnavailable(_ error: any Error) {
+        if case DaemonClientError.http(503, _, _) = error { onUnavailable?() }
     }
 
     func addProject(path: String) async -> Project? {
@@ -290,6 +298,7 @@ final class MacStore {
             toast = Toast(message: "This ccx background service can't open plain terminals yet. Update it in Settings → Background Service, or start a Claude thread (⌘N).")
         } catch {
             toast = Toast(message: "Couldn't create the \(kind == .terminal ? "terminal" : "thread"): \(error.localizedDescription)")
+            noteUnavailable(error)
         }
         return nil
     }

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 
 /// Brings the daemon up without the user running anything (docs/api-changes-2026-12.md §5): on launch it checks
@@ -45,6 +45,10 @@ final class DaemonManager {
     private(set) var runningBuild: String?
     private(set) var capabilities: [String] = []
     private(set) var foreign: ForeignDaemon?
+    /// Protected folders holding projects (health `folderAccess`); the onboarding step / banner shows those not `ok`.
+    private(set) var folderAccess: [FolderAccess] = []
+    private(set) var requestingFolderAccess = false
+    @ObservationIgnored private var folderPoll: Task<Void, Never>?
     private(set) var lastReport: SetupReport?
 
     @ObservationIgnored let config: DaemonConfig
@@ -190,6 +194,47 @@ final class DaemonManager {
         runningVersion = h.version
         runningBuild = h.build
         capabilities = h.capabilities
+        if folderAccess != h.folderAccess { folderAccess = h.folderAccess }
+    }
+
+    // MARK: Folder access (docs/api-changes-2026-12.md §6)
+
+    /// Folders the daemon cannot read yet: `pending` (macOS has not asked, or the prompt is up) or `denied`.
+    var foldersNeedingAccess: [FolderAccess] { folderAccess.filter { $0.status != .ok } }
+
+    /// Re-read health (after a reconnect, a new project) so a new protected folder shows up.
+    func refreshHealth() async {
+        if let h = try? await api.health() { note(h) }
+        if !foldersNeedingAccess.isEmpty { pollFolderAccess() }
+    }
+
+    /// "Allow Access…": make the daemon probe again (the macOS prompt appears), then poll health until answered.
+    func requestFolderAccess() async {
+        requestingFolderAccess = true
+        defer { requestingFolderAccess = false }
+        if let list = try? await api.requestFolderAccess(), list != folderAccess { folderAccess = list }
+        pollFolderAccess()
+    }
+
+    /// Denied folders only change in System Settings › Privacy & Security › Files & Folders.
+    static let filesAndFoldersSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!
+
+    func openFolderAccessSettings() {
+        NSWorkspace.shared.open(Self.filesAndFoldersSettings)
+        pollFolderAccess()
+    }
+
+    /// Health every second (two minutes at most) while a folder still needs access.
+    func pollFolderAccess(interval: Duration = .seconds(1), attempts: Int = 120) {
+        folderPoll?.cancel()
+        folderPoll = Task { [weak self] in
+            for _ in 0..<attempts {
+                try? await Task.sleep(for: interval)
+                guard let self, !Task.isCancelled else { return }
+                if let h = try? await self.api.health() { self.note(h) }
+                if self.foldersNeedingAccess.isEmpty { return }
+            }
+        }
     }
 
     private func mark(_ step: Step) {
