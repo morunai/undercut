@@ -334,6 +334,9 @@ private struct StepsPage: View {
         }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                if groupId == nil, feed.hasOlder {
+                    LoadEarlierSteps(key: key)
+                }
                 ForEach(Array(steps.enumerated()), id: \.element.id) { index, item in
                     StepRow(item: item, isLast: index == steps.count - 1) {
                         switch item {
@@ -352,7 +355,37 @@ private struct StepsPage: View {
         }
         .navigationTitle(ChatItem.activitySummary(items))
         .task(id: key) { await store.loadTranscript(threadId: key.threadId, agentId: key.agentId) }
+        .showsTranscript(key)
         .accessibilityIdentifier("sheet.steps")
+    }
+}
+
+/// The transcript's earlier pages are not loaded yet (long agents): fetch the page before what is held.
+private struct LoadEarlierSteps: View {
+    @Environment(AppStore.self) private var store
+    let key: TranscriptKey
+    @State private var loading = false
+
+    var body: some View {
+        Button {
+            loading = true
+            Task {
+                await store.loadOlder(threadId: key.threadId, agentId: key.agentId)
+                loading = false
+            }
+        } label: {
+            HStack(spacing: CCXSpace.s8) {
+                if loading { ProgressView().controlSize(.small) }
+                Text("Load earlier steps")
+                    .font(ChatStyle.body)
+                    .foregroundStyle(Color.ccxTextLink)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, CCXSpace.s12)
+        }
+        .buttonStyle(.plain)
+        .disabled(loading)
+        .accessibilityIdentifier("steps.loadOlder")
     }
 }
 
@@ -486,6 +519,9 @@ private struct AgentPage: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: CCXSpace.s20) {
+                    if let agentKey, feed?.hasOlder == true {
+                        LoadEarlierSteps(key: agentKey)
+                    }
                     if !steps.isEmpty, let agentKey {
                         ActivityLine(title: ChatItem.activitySummary(steps.map { .tool(use: $0.use, result: $0.result) }),
                                      running: false, sheet: .steps(agentKey, groupId: nil))
@@ -530,6 +566,7 @@ private struct AgentPage: View {
         .task(id: agentKey) {
             if let agentKey { await store.loadTranscript(threadId: threadId, agentId: agentKey.agentId) }
         }
+        .showsTranscript(agentKey)
         .accessibilityIdentifier("sheet.agent")
     }
 

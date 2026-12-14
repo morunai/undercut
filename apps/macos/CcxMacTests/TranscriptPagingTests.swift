@@ -18,22 +18,87 @@ final class TranscriptPagingTests: XCTestCase {
 
     /// The review's example: held 1…200, a reconnect fetches 101…300 → 1…300 in order (was 101…300, 1…100).
     func testMergeKeepsOlderHistoryInFront() {
-        let merged = TranscriptMerge.newest(cached: msgs(1...200), fetched: msgs(101...300))
+        let merged = TranscriptMerge.newest(held: msgs(1...200), fetched: msgs(101...300))
         XCTAssertEqual(merged.messages.map(\.uuid), (1...300).map { "m\($0)" })
         XCTAssertTrue(merged.keptOlder)
     }
 
     func testMergeKeepsMessagesStreamedDuringTheRequestBehind() {
-        let merged = TranscriptMerge.newest(cached: msgs(2...3), fetched: msgs(1...2))
+        let merged = TranscriptMerge.newest(held: msgs(2...2), fetched: msgs(1...2), streamed: [msg(3)])
         XCTAssertEqual(merged.messages.map(\.uuid), ["m1", "m2", "m3"])
         XCTAssertFalse(merged.keptOlder)
     }
 
     /// No overlap: older cache is from before a gap (dropped; the cursor reloads it), newer messages stay.
     func testMergeAcrossAGapDropsTheStaleHistory() {
-        let merged = TranscriptMerge.newest(cached: msgs(1...10) + [msg(500)], fetched: msgs(300...400))
+        let merged = TranscriptMerge.newest(held: msgs(1...10), fetched: msgs(300...400), streamed: [msg(500)])
         XCTAssertEqual(merged.messages.map(\.uuid), (300...400).map { "m\($0)" } + ["m500"])
         XCTAssertFalse(merged.keptOlder)
+    }
+
+    /// H6: held 1…200, 201…500 written while offline, 501 streamed in during the reconnect fetch whose page is
+    /// 302…501. 501 is on the page, but nothing held connects to it: 1…200 is dropped and the page's cursor kept.
+    func testStreamedMessageDoesNotBridgeAGap() {
+        var state = DaemonState()
+        let key = TranscriptKey(threadId: "thr_1", agentId: nil)
+        state.mergeTranscript(msgs(1...200), for: key)
+        let heldAtStart = Set(state.transcripts[key]!.map(\.uuid))
+        state.apply(.transcriptAppended(threadId: "thr_1", agentId: nil, messages: [msg(501)]))
+        XCTAssertFalse(state.mergeTranscript(msgs(302...501), for: key, heldAtStart: heldAtStart))
+        XCTAssertEqual(state.transcripts[key]?.map(\.uuid), (302...501).map { "m\($0)" })
+        // Messages of an abandoned (rewound) branch the page no longer has are dropped, not appended after it.
+        let merged = TranscriptMerge.newest(held: msgs(1...6) + [msg(9_000_000).patchedUUID("abandoned", ts: 6_500)],
+                                            fetched: msgs(5...9))
+        XCTAssertEqual(merged.messages.map(\.uuid), (1...9).map { "m\($0)" })
+    }
+
+    func testStoreReloadDoesNotBridgeAGapWithAStreamedMessage() async {
+        let api = FakeAPI()
+        api.transcriptPages = [nil: page(1...200, next: nil)]
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        await store.loadTranscript(threadId: "thr_1", agentId: nil)
+        store.load(api.snapshot)
+        api.transcriptPages[nil] = page(302...501, next: "c301")
+        api.duringTranscriptFetch = {
+            store.apply(.transcriptAppended(threadId: "thr_1", agentId: nil, messages: [self.msg(501)], sessionId: "s"))
+        }
+        await store.loadTranscript(threadId: "thr_1", agentId: nil)
+        XCTAssertEqual(store.transcript(threadId: "thr_1", agentId: nil).map(\.uuid), (302...501).map { "m\($0)" })
+        XCTAssertTrue(store.hasOlderTranscript(threadId: "thr_1", agentId: nil), "201…301 stay reachable")
+    }
+
+    /// S1: `/clear` (the thread's active session changes) replaces the held transcript and reloads; a fetch still
+    /// running for the old session is dropped; messages of a session that is not the active one are ignored.
+    func testActiveSessionChangeInvalidatesTheTranscript() async throws {
+        let api = FakeAPI()
+        api.snapshot = try WireCompat.decodeSnapshot(Fixtures.data(Fixtures.stateJSON(threads: [
+            Fixtures.threadJSON(extra: ["activeSessionId": "a"])])))
+        api.transcriptPages = [nil: page(1...5, next: "c1", session: "a")]
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        await store.loadTranscript(threadId: "thr_1", agentId: nil)
+        XCTAssertTrue(store.hasOlderTranscript(threadId: "thr_1", agentId: nil))
+        store.apply(.transcriptAppended(threadId: "thr_1", agentId: nil, messages: [msg(99, session: "x")], sessionId: "x"))
+        XCTAssertEqual(store.transcript(threadId: "thr_1", agentId: nil).count, 5, "not the active session: ignored")
+
+        // A reload whose page is still the old session's, overtaken by the switch: dropped.
+        store.load(api.snapshot)
+        api.transcriptPages[nil] = page(1...6, next: "c1", session: "a")
+        let cleared = Fixtures.thread(Fixtures.threadJSON(extra: ["activeSessionId": "b"]))
+        api.duringTranscriptFetch = {
+            api.duringTranscriptFetch = nil
+            api.transcriptPages[nil] = self.page(50...51, next: nil, session: "b")
+            store.apply(.threadUpserted(cleared))
+        }
+        await store.loadTranscript(threadId: "thr_1", agentId: nil)
+        XCTAssertFalse(store.transcript(threadId: "thr_1", agentId: nil).contains { $0.sessionID == "a" })
+        XCTAssertFalse(store.hasOlderTranscript(threadId: "thr_1", agentId: nil))
+        // The switch reloads the new session's newest page.
+        for _ in 0..<100 where store.transcript(threadId: "thr_1", agentId: nil).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(store.transcript(threadId: "thr_1", agentId: nil).map(\.uuid), ["m50", "m51"])
+        store.apply(.transcriptAppended(threadId: "thr_1", agentId: nil, messages: [msg(52, session: "b")], sessionId: "b"))
+        XCTAssertEqual(store.transcript(threadId: "thr_1", agentId: nil).map(\.uuid), ["m50", "m51", "m52"])
     }
 
     func testOlderPageGoesInFront() {
@@ -84,5 +149,14 @@ final class TranscriptPagingTests: XCTestCase {
         await reload.value
         XCTAssertEqual(api.calls.suffix(2), ["transcript c200", "transcript -"])
         XCTAssertNil(store.toast)
+    }
+}
+
+private extension TranscriptMessage {
+    func patchedUUID(_ uuid: String, ts: Int) -> TranscriptMessage {
+        var json = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(self))) as? [String: Any] ?? [:]
+        json["uuid"] = uuid
+        json["ts"] = ts
+        return try! JSONDecoder().decode(TranscriptMessage.self, from: Fixtures.data(json))
     }
 }

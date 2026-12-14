@@ -57,6 +57,8 @@ final class MacStore {
     private(set) var olderCursors: [TranscriptKey: String] = [:]
     @ObservationIgnored private var transcriptSessions: [TranscriptKey: String] = [:]
     @ObservationIgnored private var loadingOlder: Set<TranscriptKey> = []
+    /// Bumped by every newest-page load and every session switch: an overtaken fetch is dropped.
+    @ObservationIgnored private var loadGeneration: [TranscriptKey: Int] = [:]
 
     init(api: any DaemonAPI, autoReconnect: Bool = true) {
         self.api = api
@@ -124,6 +126,15 @@ final class MacStore {
     }
 
     func apply(_ event: DaemonEvent, now: Date = .now) {
+        if case .transcriptAppended(let threadId, .none, _, let sessionId?) = event {
+            let key = TranscriptKey(threadId: threadId, agentId: nil)
+            if let held = transcriptSessions[key], held != sessionId {
+                // Another session of this thread: the new active one (`/clear`), else an old one still written to.
+                let active = state.thread(threadId)?.activeSessionID
+                guard active == nil || active == sessionId else { return }
+                switchSession(key, to: sessionId)
+            }
+        }
         switch event {
         case .threadStatus(let id, let status):
             activity.observe(threadId: id, from: state.thread(id)?.status, to: status, at: now)
@@ -136,6 +147,10 @@ final class MacStore {
         }
         state.apply(event, now: now)
         if case .snapshot = event { activity.seed(threads: state.threads) }
+        if case .threadUpserted(let t) = event, let active = t.activeSessionID, !active.isEmpty {
+            let key = TranscriptKey(threadId: t.id, agentId: nil)
+            if let held = transcriptSessions[key], held != active { switchSession(key, to: active) }
+        }
         switch event {
         case .snapshot, .projectRemoved, .threadUpserted, .threadRemoved, .laneUpserted, .laneRemoved, .laneConflict:
             updateMembership()
@@ -198,22 +213,40 @@ final class MacStore {
     }
 
     /// The newest page, merged with older pages and streamed messages already held; a page from another session
-    /// replaces what is held.
+    /// replaces what is held. Only messages held when the fetch started can connect older history to the page (a
+    /// message streamed in meanwhile may be on the page across a gap). A completion that a newer load or a session
+    /// switch overtook is dropped.
     func loadTranscript(threadId: String, agentId: String?) async {
         let key = TranscriptKey(threadId: threadId, agentId: agentId)
         guard !loadedTranscripts.contains(key) else { return }
         loadedTranscripts.insert(key)
+        loadGeneration[key, default: 0] += 1
+        let generation = loadGeneration[key]
+        let heldAtStart = Set(state.transcripts[key]?.map(\.uuid) ?? [])
         do {
             let page = try await api.fetchTranscript(threadId: threadId, agentId: agentId, cursor: nil)
+            guard loadGeneration[key] == generation else { return }
             if let held = transcriptSessions[key], !page.sessionID.isEmpty, held != page.sessionID {
-                state.resetTranscript(for: key)
+                state.keepTranscript(for: key, session: page.sessionID)
                 olderCursors[key] = nil
             }
             if !page.sessionID.isEmpty { transcriptSessions[key] = page.sessionID }
-            if !state.mergeTranscript(page.messages, for: key) { olderCursors[key] = page.nextCursor }
+            if !state.mergeTranscript(page.messages, for: key, heldAtStart: heldAtStart) { olderCursors[key] = page.nextCursor }
         } catch {
+            guard loadGeneration[key] == generation else { return }
             loadedTranscripts.remove(key)
         }
+    }
+
+    /// The thread's active session changed: keep only that session's messages, drop a fetch still running for the
+    /// old one, and load the new session's newest page.
+    private func switchSession(_ key: TranscriptKey, to session: String) {
+        state.keepTranscript(for: key, session: session)
+        transcriptSessions[key] = session
+        olderCursors[key] = nil
+        loadGeneration[key, default: 0] += 1
+        loadedTranscripts.remove(key)
+        Task { await loadTranscript(threadId: key.threadId, agentId: key.agentId) }
     }
 
     func hasOlderTranscript(threadId: String, agentId: String?) -> Bool {

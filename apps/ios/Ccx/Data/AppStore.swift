@@ -47,6 +47,18 @@ final class AppStore {
     @ObservationIgnored private var feedUse: [TranscriptKey: Int] = [:]
     @ObservationIgnored private var feedClock = 0
     @ObservationIgnored private var loadingOlder: Set<TranscriptKey> = []
+    /// Bumped by every newest-page load and every session switch: a fetch that completes after a newer one started
+    /// (or after the session changed) is dropped.
+    @ObservationIgnored private var loadGeneration: [TranscriptKey: Int] = [:]
+    /// Transcripts on screen (a chat, an agent sheet), counted. Only those take streamed messages; the others are
+    /// marked unloaded instead and fetch their newest page when shown again.
+    @ObservationIgnored private var shownFeeds: [TranscriptKey: Int] = [:]
+    /// Newest-page fetches in flight (their feed takes streamed messages, so the merge sees them).
+    @ObservationIgnored private var fetching: [TranscriptKey: Int] = [:]
+    /// Streamed transcript messages not yet applied: consecutive batches for one transcript are applied together
+    /// (`receive`), once the events already buffered have been read.
+    @ObservationIgnored private var pendingTranscripts: [(key: TranscriptKey, sessionId: String?, messages: [TranscriptMessage])] = []
+    @ObservationIgnored private var flushScheduled = false
     static let maxFeeds = 8
     @ObservationIgnored private let mediaCache = NSCache<NSString, NSData>()
     @ObservationIgnored private var started = false
@@ -83,8 +95,9 @@ final class AppStore {
             }
             hasLoaded = true
             for await event in stream {
-                apply(event)
+                receive(event)
             }
+            flushTranscripts()
             // Keep the snapshot error if that is what failed first.
             if !isOffline { connection = .offline(reason: "Event stream closed") }
             guard autoReconnect, !stopped, !Task.isCancelled else { return }
@@ -98,12 +111,65 @@ final class AppStore {
         }
     }
 
+    /// An event from the stream. Transcript batches are coalesced: consecutive ones for the same transcript are
+    /// applied together once the stream has no more buffered events (a long autonomous turn streams many small
+    /// batches); any other event first applies what is pending, so the order is kept.
+    func receive(_ event: DaemonEvent) {
+        guard case .transcriptAppended(let threadId, let agentId, let messages, let sessionId) = event else {
+            flushTranscripts()
+            return apply(event)
+        }
+        let key = TranscriptKey(threadId: threadId, agentId: agentId)
+        guard feeds[key] != nil else { return }
+        if let last = pendingTranscripts.last, last.key == key, last.sessionId == sessionId {
+            pendingTranscripts[pendingTranscripts.count - 1].messages += messages
+        } else {
+            pendingTranscripts.append((key, sessionId, messages))
+        }
+        guard !flushScheduled else { return }
+        flushScheduled = true
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            self?.flushTranscripts()
+        }
+    }
+
+    /// Apply the coalesced transcript batches now.
+    func flushTranscripts() {
+        flushScheduled = false
+        guard !pendingTranscripts.isEmpty else { return }
+        let pending = pendingTranscripts
+        pendingTranscripts = []
+        for p in pending {
+            apply(.transcriptAppended(threadId: p.key.threadId, agentId: p.key.agentId, messages: p.messages, sessionId: p.sessionId))
+        }
+    }
+
     /// Reduce one event. Transcript events go to their feed only.
     func apply(_ event: DaemonEvent) {
         switch event {
-        case .transcriptAppended(let threadId, let agentId, let messages):
+        case .transcriptAppended(let threadId, let agentId, let messages, let sessionId):
             // Only transcripts someone has open: others are fetched (newest page) when they are shown.
-            feeds[TranscriptKey(threadId: threadId, agentId: agentId)]?.append(messages)
+            let key = TranscriptKey(threadId: threadId, agentId: agentId)
+            guard let f = feeds[key] else { return }
+            if agentId == nil, let sessionId, let held = f.sessionId, held != sessionId {
+                // Another session of this thread: the new active one (`/clear`), else an old one still written to.
+                let active = state.thread(threadId)?.activeSessionID
+                guard active == nil || active == sessionId else { return }
+                switchSession(key, to: sessionId)
+            }
+            guard isShown(key) || fetching[key] != nil else {
+                // Off screen: no regrouping in the background; its newest page is fetched when it is shown again.
+                loadedTranscripts.remove(key)
+                return
+            }
+            f.append(messages)
+        case .threadUpserted(let t):
+            state.apply(event)
+            let key = TranscriptKey(threadId: t.id, agentId: nil)
+            if let active = t.activeSessionID, !active.isEmpty, let held = feeds[key]?.sessionId, held != active {
+                switchSession(key, to: active)
+            }
         case .threadRemoved(let id):
             dropFeeds { $0.threadId == id }
             state.apply(event)
@@ -131,9 +197,32 @@ final class AppStore {
     /// Feeds held in memory (tests).
     var heldFeeds: Set<TranscriptKey> { Set(feeds.keys) }
 
+    /// A view showing this transcript appeared / went away (`View.showsTranscript`).
+    func feedShown(_ key: TranscriptKey) { shownFeeds[key, default: 0] += 1 }
+
+    func feedHidden(_ key: TranscriptKey) {
+        let n = (shownFeeds[key] ?? 0) - 1
+        shownFeeds[key] = n > 0 ? n : nil
+    }
+
+    func isShown(_ key: TranscriptKey) -> Bool { shownFeeds[key] != nil }
+
+    /// The thread's active session changed: the feed keeps only that session's messages, a fetch still running
+    /// for the old one is dropped, and the new session's newest page is loaded (if on screen; else when shown).
+    private func switchSession(_ key: TranscriptKey, to session: String) {
+        guard let f = feeds[key] else { return }
+        f.switchSession(to: session)
+        loadGeneration[key, default: 0] += 1
+        loadedTranscripts.remove(key)
+        if isShown(key) {
+            Task { await loadTranscript(threadId: key.threadId, agentId: key.agentId) }
+        }
+    }
+
     private func evictFeeds(keeping key: TranscriptKey) {
         while feeds.count > Self.maxFeeds,
-              let oldest = feedUse.filter({ $0.key != key && feeds[$0.key] != nil }).min(by: { $0.value < $1.value })?.key {
+              let oldest = feedUse.filter({ $0.key != key && feeds[$0.key] != nil && !isShown($0.key) })
+                .min(by: { $0.value < $1.value })?.key {
             dropFeeds { $0 == oldest }
         }
     }
@@ -143,6 +232,7 @@ final class AppStore {
             feeds[key] = nil
             feedUse[key] = nil
             loadedTranscripts.remove(key)
+            loadGeneration[key, default: 0] += 1
         }
     }
 
@@ -184,14 +274,30 @@ final class AppStore {
         return data
     }
 
+    /// The newest page, merged with what the feed holds. Only messages held when the fetch started can connect
+    /// older history to the page (a message streamed in meanwhile may be on the page across a gap). A completion
+    /// that a newer load, a session switch or an eviction overtook is dropped.
     func loadTranscript(threadId: String, agentId: String?) async {
         let key = TranscriptKey(threadId: threadId, agentId: agentId)
         guard !loadedTranscripts.contains(key) else { return }
         loadedTranscripts.insert(key)
+        let f = feed(threadId: threadId, agentId: agentId)
+        loadGeneration[key, default: 0] += 1
+        let generation = loadGeneration[key]
+        let heldAtStart = Set(f.messages.map(\.uuid))
+        fetching[key, default: 0] += 1
+        defer {
+            let n = (fetching[key] ?? 1) - 1
+            fetching[key] = n > 0 ? n : nil
+        }
         do {
             let page = try await client.fetchTranscriptPage(threadId: threadId, agentId: agentId, cursor: nil)
-            feed(threadId: threadId, agentId: agentId).merge(page: page)
+            guard loadGeneration[key] == generation, feeds[key] === f else { return }
+            flushTranscripts()
+            guard loadGeneration[key] == generation else { return }
+            f.merge(page: page, heldAtStart: heldAtStart)
         } catch {
+            guard loadGeneration[key] == generation else { return }
             loadedTranscripts.remove(key)
             lastError = "Couldn't load transcript: \(error.localizedDescription)"
         }

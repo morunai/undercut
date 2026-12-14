@@ -104,6 +104,178 @@ struct TranscriptPagingTests {
         #expect(!store.heldFeeds.contains(TranscriptKey(threadId: MockFixture.IDs.hookLatency, agentId: nil)))
     }
 
+    /// H6: a message streamed in during the reconnect fetch is on the newest page, but the held history (1…200)
+    /// ends before a gap: it must not pass for history that connects to the page.
+    @Test func streamedMessageDoesNotBridgeAGap() {
+        let feed = TranscriptFeed()
+        feed.merge(page: page(1...200, next: nil))
+        let heldAtStart = Set(feed.messages.map(\.uuid))
+        feed.append([m(501)])
+        feed.merge(page: page(302...501, next: "c301"), heldAtStart: heldAtStart)
+        #expect(feed.messages.map(\.uuid) == (302...501).map { "m\($0)" })
+        #expect(feed.olderCursor == "c301", "201…301 stay reachable")
+        // A real overlap still keeps the history in front.
+        let held = Set(feed.messages.map(\.uuid))
+        feed.append([m(502)])
+        feed.merge(page: page(401...502, next: "c400"), heldAtStart: held)
+        #expect(feed.messages.map(\.uuid) == (302...502).map { "m\($0)" })
+        #expect(feed.olderCursor == "c301")
+    }
+
+    /// H6: messages of a rewound (abandoned) branch the newest page no longer has are dropped, not appended after it.
+    @Test func supersededMessagesAreDropped() {
+        let abandoned = Make.message(.assistantText, uuid: "old-branch", session: "s", agentId: nil, ts: 6_500, text: "x")
+        let merged = TranscriptMerge.newest(held: (1...6).map { m($0) } + [abandoned], fetched: (5...9).map { m($0) })
+        #expect(merged.messages.map(\.uuid) == (1...9).map { "m\($0)" })
+        #expect(merged.keptOlder)
+        let streamed = TranscriptMerge.newest(held: (1...6).map { m($0) }, fetched: (5...9).map { m($0) }, streamed: [m(10)])
+        #expect(streamed.messages.map(\.uuid) == (1...10).map { "m\($0)" })
+    }
+
+    /// S1: the daemon's `sessionId` reaches the reducer, and a `/clear` (new active session) replaces the held
+    /// transcript instead of mixing the two; messages of a session that is not the active one are ignored.
+    @Test func activeSessionChangeInvalidatesTheFeed() async throws {
+        let client = MockDaemonClient(fixture: .standard(longTranscript: true), options: .init(script: .none, transcriptPageSize: 50))
+        let store = AppStore(client: client)
+        store.apply(.snapshot(try await client.fetchState()))
+        let id = MockFixture.CI.longThread
+        let key = TranscriptKey(threadId: id, agentId: nil)
+        store.feedShown(key)
+        await store.loadTranscript(threadId: id, agentId: nil)
+        let feed = store.feed(threadId: id, agentId: nil)
+        let old = try #require(feed.sessionId)
+        #expect(feed.hasOlder)
+        // Wire mapping keeps the session.
+        let wire = Event(payload: EventPayload(project: nil, projectID: nil, thread: nil, threadID: id, previousStatus: nil, status: nil,
+                                               activity: nil, session: nil, agent: nil, statusline: nil, agentID: nil,
+                                               messages: [m(1, session: "other")], sessionID: "other", permission: nil, lane: nil,
+                                               laneID: nil, threadIDS: nil, state: nil),
+                         seq: 1, threadID: id, ts: 1, type: .transcriptAppended)
+        guard case .transcriptAppended(_, _, _, let session)? = DaemonEvent(event: wire) else { Issue.record("not mapped"); return }
+        #expect(session == "other")
+        // A session that is not the thread's active one: ignored.
+        let count = feed.messages.count
+        store.apply(.transcriptAppended(threadId: id, agentId: nil, messages: [m(9001, session: "other")], sessionId: "other"))
+        #expect(feed.messages.count == count)
+        // `/clear`: the thread's active session moves on; the old session's messages go, so does its cursor.
+        let thread = try #require(store.state.thread(id))
+        store.apply(.threadUpserted(thread.patched(["activeSessionId": .string("new")])))
+        #expect(feed.sessionId == "new")
+        #expect(feed.messages.isEmpty)
+        #expect(!feed.hasOlder)
+        store.apply(.transcriptAppended(threadId: id, agentId: nil, messages: [m(9002, session: "new")], sessionId: "new"))
+        #expect(feed.messages.map(\.uuid) == ["m9002"])
+        #expect(old != "new")
+    }
+
+    /// S3: a feed nobody shows takes no streamed messages (marked stale instead); batches already buffered are
+    /// coalesced into one grouping pass.
+    @Test func hiddenFeedsSkipStreamingAndBatchesCoalesce() async throws {
+        let store = AppStore(client: MockDaemonClient(options: .init(script: .none)))
+        let key = TranscriptKey(threadId: "t", agentId: nil)
+        let feed = store.feed(threadId: "t", agentId: nil)
+        feed.merge(fetched: [m(1)])
+        store.apply(.transcriptAppended(threadId: "t", agentId: nil, messages: [m(2)]))
+        #expect(feed.messages.map(\.uuid) == ["m1"], "hidden: not regrouped in the background")
+        store.feedShown(key)
+        store.receive(.transcriptAppended(threadId: "t", agentId: nil, messages: [m(3, .assistantText)]))
+        store.receive(.transcriptAppended(threadId: "t", agentId: nil, messages: [m(4, .assistantText)]))
+        #expect(feed.messages.count == 1, "buffered until the stream has nothing more")
+        store.flushTranscripts()
+        #expect(feed.messages.map(\.uuid) == ["m1", "m3", "m4"])
+        #expect(feed.lastRegroupCount == 2, "one pass for both batches")
+        store.receive(.transcriptAppended(threadId: "t", agentId: nil, messages: [m(5, .assistantText)]))
+        store.receive(.threadRemoved(id: "other"))
+        #expect(feed.messages.last?.uuid == "m5", "another event applies what is pending first")
+        store.feedHidden(key)
+        #expect(!store.isShown(key))
+    }
+
+    /// S3: one long autonomous turn (a single user message, thousands of tool calls, results a batch later)
+    /// streams at the cost of each batch, and ends with exactly the items of a full regroup.
+    @Test func longSingleTurnStreamsIncrementally() {
+        var all: [TranscriptMessage] = [m(0)]
+        for n in 1...1500 {
+            let use = Make.message(.toolUse, uuid: "u\(n)", session: "s", agentId: nil, ts: n * 10, name: n % 50 == 0 ? "Agent" : "Bash",
+                                   toolUseId: "tu\(n)", input: ["command": .string("ls \(n)")])
+            all.append(use)
+            if n % 7 == 0 { all.append(Make.message(.thinking, uuid: "th\(n)", session: "s", agentId: nil, ts: n * 10 + 1, text: "hmm")) }
+            if n > 1 {
+                all.append(Make.message(.toolResult, uuid: "r\(n - 1)", session: "s", agentId: nil, ts: n * 10 + 2,
+                                        toolUseId: "tu\(n - 1)", content: "ok", isError: false))
+            }
+            if n % 100 == 0 { all.append(Make.message(.assistantText, uuid: "a\(n)", session: "s", agentId: nil, ts: n * 10 + 3, text: "progress \(n)")) }
+        }
+        let feed = TranscriptFeed()
+        feed.merge(fetched: Array(all.prefix(10)))
+        var i = 10
+        var maxPass = 0
+        while i < all.count {
+            let batch = Array(all[i..<min(all.count, i + 3)])
+            feed.append(batch)
+            maxPass = max(maxPass, feed.lastRegroupCount)
+            i += 3
+        }
+        #expect(maxPass <= 3, "each batch costs itself, not the turn (\(maxPass))")
+        let full = ChatItem.grouped(from: feed.messages)
+        #expect(String(describing: feed.items) == String(describing: full))
+        #expect(feed.rows.map(\.id) == full.map(\.id))
+    }
+
+    /// The incremental grouper against a full regroup on random transcripts: results late, early (before their
+    /// call), for earlier turns, repeated; upserts; agent calls, shared files, notes, turn durations.
+    @Test func incrementalGrouperMatchesFullRegroupOnRandomTranscripts() {
+        var rng = SplitMix(seed: 7)
+        for round in 0..<60 {
+            var all: [TranscriptMessage] = []
+            var open: [String] = []
+            var ts = 0
+            for n in 0..<Int.random(in: 20...160, using: &rng) {
+                ts += Int.random(in: 1...400_000, using: &rng)
+                switch Int.random(in: 0..<12, using: &rng) {
+                case 0: all.append(Make.message(.user, uuid: "x\(n)", session: "s", agentId: nil, ts: ts, text: "q\(n)"))
+                case 1, 2: all.append(Make.message(.assistantText, uuid: "x\(n)", session: "s", agentId: nil, ts: ts, text: "a\(n)"))
+                case 3: all.append(Make.message(.thinking, uuid: "x\(n)", session: "s", agentId: nil, ts: ts, text: "t"))
+                case 4, 5, 6:
+                    let names = ["Bash", "Read", "Agent", "SendUserFile", "Task", "Edit"]
+                    let tool = "tu\(Int.random(in: 0..<(n + 2), using: &rng))"
+                    open.append(tool)
+                    all.append(Make.message(.toolUse, uuid: "x\(n)", session: "s", agentId: nil, ts: ts,
+                                            name: names.randomElement(using: &rng), toolUseId: tool, input: [:]))
+                case 7, 8, 9:
+                    let tool = Bool.random(using: &rng) || open.isEmpty ? "tu\(Int.random(in: 0..<(n + 2), using: &rng))"
+                        : open.randomElement(using: &rng)!
+                    all.append(Make.message(.toolResult, uuid: "x\(n)", session: "s", agentId: nil, ts: ts, toolUseId: tool,
+                                            content: "r\(n)", isError: false))
+                case 10:
+                    all.append(Make.message(.system, uuid: "x\(n)", session: "s", agentId: nil, ts: ts, text: "n")
+                        .patched(["subtype": Bool.random(using: &rng) ? .string("turn_duration") : nil]))
+                default:
+                    all.append(Make.message(.compactBoundary, uuid: "x\(n)", session: "s", agentId: nil, ts: ts))
+                }
+            }
+            let feed = TranscriptFeed()
+            var i = 0
+            while i < all.count {
+                let size = Int.random(in: 1...6, using: &rng)
+                var batch = Array(all[i..<min(all.count, i + size)])
+                if i > 0, Int.random(in: 0..<5, using: &rng) == 0 {
+                    // Re-deliver a held message (an upsert), sometimes with new text.
+                    let old = all[Int.random(in: 0..<i, using: &rng)]
+                    let changed = old.patched(["text": .string("edited \(round)")])
+                    if let k = all.firstIndex(where: { $0.uuid == old.uuid }) { all[k] = changed }
+                    batch.append(changed)
+                }
+                feed.append(batch)
+                i += size
+            }
+            let full = ChatItem.grouped(from: feed.messages)
+            #expect(feed.messages.map(\.uuid) == all.map(\.uuid))
+            #expect(String(describing: feed.items) == String(describing: full), "round \(round)")
+            #expect(feed.rows.map(\.id) == full.map(\.id), "round \(round)")
+        }
+    }
+
     @Test func inactiveFeedsAreBounded() {
         let store = AppStore(client: MockDaemonClient(options: .init(script: .none)))
         for n in 0..<(AppStore.maxFeeds + 5) { _ = store.feed(threadId: "t\(n)", agentId: nil) }

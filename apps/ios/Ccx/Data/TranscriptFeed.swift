@@ -6,9 +6,10 @@ import os
 /// only the chat showing it re-renders when a message streams in. Upserts by uuid in O(1).
 ///
 /// History is paged (GET /v1/threads/:id/transcript serves the newest page; `olderCursor` loads the page before
-/// what is held) and scoped to one session: a fetch that reports another session replaces what is held.
-/// Appends regroup only the tail: from the last user message before the first change (every turn boundary resets
-/// the grouping), so a streamed message costs one turn, not the whole transcript.
+/// what is held) and scoped to one session: a fetch that reports another session, or `switchSession`, replaces
+/// what is held.
+/// Grouping is incremental (`ChatGrouper`): an append costs the new messages and the open activity group, not the
+/// turn or the transcript; rows before the change keep their boxes.
 @MainActor
 @Observable
 final class TranscriptFeed {
@@ -22,7 +23,8 @@ final class TranscriptFeed {
     /// Session the held messages belong to (from the last fetched page; nil until one is fetched).
     private(set) var sessionId: String?
     @ObservationIgnored private var index: [String: Int] = [:]
-    /// Messages regrouped by the last update (tests, signposts).
+    @ObservationIgnored private var grouper = ChatGrouper()
+    /// Messages the last update ran through the grouper (tests, signposts).
     @ObservationIgnored private(set) var lastRegroupCount = 0
 
     var hasOlder: Bool { olderCursor != nil }
@@ -31,33 +33,47 @@ final class TranscriptFeed {
 
     func append(_ new: [TranscriptMessage]) {
         guard !new.isEmpty else { return }
-        let heldCount = messages.count
-        var firstChanged = messages.count
+        let grouped = grouper.count
+        var firstChanged: Int?
         for m in new {
             if let i = index[m.uuid] {
                 messages[i] = m
-                firstChanged = min(firstChanged, i)
+                if i < grouped { firstChanged = min(firstChanged ?? i, i) }
             } else {
                 index[m.uuid] = messages.count
                 messages.append(m)
             }
         }
-        regroup(from: firstChanged, heldCount: heldCount)
+        let state = Self.signposter.beginInterval("group", "\(self.messages.count) messages")
+        if let firstChanged { grouper.replace(at: firstChanged, in: messages) } else { grouper.append(messages) }
+        Self.signposter.endInterval("group", state)
+        sync()
     }
 
     /// A fetched newest page plus what is held: older pages in front, anything that streamed in meanwhile behind
-    /// (`TranscriptMerge.newest`). A page from another session replaces the held messages of the old one.
-    func merge(page: TranscriptPage) {
-        var held = messages
+    /// (`TranscriptMerge.newest`). `heldAtStart`: uuids held when the fetch started (default: all held now); only
+    /// those can connect older history to the page. A page from another session replaces the held messages of the
+    /// old one.
+    func merge(page: TranscriptPage, heldAtStart: Set<String>? = nil) {
+        var current = messages
         let session = page.sessionID.isEmpty ? nil : page.sessionID
-        if let session, let current = sessionId, current != session {
-            held = held.filter { $0.sessionID == session }
+        if let session, let held = sessionId, held != session {
+            current = current.filter { $0.sessionID == session }
             olderCursor = nil
         }
-        let merged = TranscriptMerge.newest(cached: held, fetched: page.messages)
+        let merged = TranscriptMerge.newest(current: current, heldAtStart: heldAtStart ?? Set(messages.map(\.uuid)),
+                                            fetched: page.messages)
         if !merged.keptOlder { olderCursor = page.nextCursor }
         if let session { sessionId = session }
         set(merged.messages)
+    }
+
+    /// The thread's active session is now `session`: keep only its messages (none, usually) until its newest page
+    /// is fetched.
+    func switchSession(to session: String) {
+        sessionId = session
+        olderCursor = nil
+        set(messages.filter { $0.sessionID == session })
     }
 
     /// A fetched older page (`olderCursor`) goes in front.
@@ -81,50 +97,25 @@ final class TranscriptFeed {
     private func set(_ list: [TranscriptMessage]) {
         messages = list
         index = Dictionary(list.enumerated().map { ($1.uuid, $0) }, uniquingKeysWith: { _, b in b })
-        regroup(from: 0)
-    }
-
-    /// Regroup `messages[cut...]`, where `cut` is the last user message at or before `firstChanged`, and keep the
-    /// items (and row boxes) before it. Falls back to a full regroup when the tail has a tool result whose call is
-    /// before the cut (it pairs with an earlier row).
-    /// `heldCount`: messages grouped in `items` before this update (a new user message there starts after them).
-    private func regroup(from firstChanged: Int, heldCount: Int = 0) {
         let state = Self.signposter.beginInterval("group", "\(self.messages.count) messages")
-        defer { Self.signposter.endInterval("group", state) }
-        if let cut = tailCut(firstChanged),
-           let keep = cut == heldCount ? items.count : itemIndex(ofTurnStartingAt: cut) {
-            let previousDate = items[..<keep].reversed().first { item in
-                if case .note = item { return false }
-                return item.date != nil
-            }?.date
-            let tail = ChatItem.grouped(from: Array(messages[cut...]), previousDate: previousDate)
-            items.replaceSubrange(keep..., with: tail)
-            rows.replaceSubrange(keep..., with: tail.map(ChatRowBox.init))
-            lastRegroupCount = messages.count - cut
-            return
+        grouper.rebuild(list)
+        Self.signposter.endInterval("group", state)
+        sync()
+    }
+
+    /// Bring `items` / `rows` up to the grouper: unchanged leading rows keep their boxes, rows patched in place
+    /// (a tool result inside an earlier group) get a new box, everything after the stable prefix is replaced.
+    private func sync() {
+        let stable = min(grouper.stablePrefix, items.count)
+        for i in grouper.patched where i < stable {
+            items[i] = grouper.committed[i]
+            rows[i] = ChatRowBox(items[i])
         }
-        items = ChatItem.grouped(from: messages)
-        rows = items.map(ChatRowBox.init)
-        lastRegroupCount = messages.count
-    }
-
-    private func tailCut(_ firstChanged: Int) -> Int? {
-        guard firstChanged > 0, !items.isEmpty, firstChanged <= messages.count else { return nil }
-        var cut = min(firstChanged, messages.count - 1)
-        while cut > 0, messages[cut].kind != .user { cut -= 1 }
-        guard cut > 0 else { return nil }
-        let tail = messages[cut...]
-        let uses = Set(tail.lazy.filter { $0.kind == .toolUse }.compactMap(\.toolUseID))
-        if tail.contains(where: { $0.kind == .toolResult && $0.toolUseID.map { !uses.contains($0) } ?? false }) { return nil }
-        return cut
-    }
-
-    /// Index in `items` where the user message at `messages[cut]` starts (its timestamp row, else its own row).
-    private func itemIndex(ofTurnStartingAt cut: Int) -> Int? {
-        let uuid = messages[cut].uuid
-        guard let i = items.lastIndex(where: { $0.id == uuid }) else { return nil }
-        if i > 0, case .timestamp(let id, _) = items[i - 1], id == uuid { return i - 1 }
-        return i
+        let fresh = Array(grouper.committed[stable...]) + grouper.tail
+        items.replaceSubrange(stable..., with: fresh)
+        rows.replaceSubrange(stable..., with: fresh.map(ChatRowBox.init))
+        grouper.markSynced()
+        lastRegroupCount = grouper.lastProcessed
     }
 }
 

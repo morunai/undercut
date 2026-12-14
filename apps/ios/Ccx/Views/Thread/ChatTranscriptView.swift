@@ -128,6 +128,7 @@ struct ChatTranscriptView: View {
             guard !pendingAgent else { return }
             await store.loadTranscript(threadId: threadId, agentId: agentId)
         }
+        .showsTranscript(TranscriptKey(threadId: threadId, agentId: agentId))
     }
 
     /// `-ccxSheet tool|steps|agent` (screenshots, UI tests).
@@ -532,4 +533,29 @@ private struct Shimmer: ViewModifier {
 
 extension View {
     func shimmering(_ active: Bool) -> some View { modifier(Shimmer(active: active)) }
+}
+
+extension View {
+    /// While this view is on screen the transcript takes streamed messages (`AppStore.feedShown`); off screen its
+    /// feed is only marked stale, and reloads when shown again.
+    func showsTranscript(_ key: TranscriptKey?) -> some View {
+        modifier(ShowsTranscript(key: key))
+    }
+}
+
+private struct ShowsTranscript: ViewModifier {
+    @Environment(AppStore.self) private var store
+    let key: TranscriptKey?
+
+    func body(content: Content) -> some View {
+        content.task(id: key) {
+            guard let key else { return }
+            store.feedShown(key)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3600))
+            }
+            store.feedHidden(key)
+            // Missed messages while hidden: the next appearance fetches the newest page again.
+        }
+    }
 }

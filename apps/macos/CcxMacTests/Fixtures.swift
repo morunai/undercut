@@ -99,9 +99,13 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     }
     /// Transcript pages by cursor (nil = newest).
     var transcriptPages: [String?: TranscriptPage] = [:]
+    /// Runs while a transcript fetch is in flight (after the page is chosen, before it is returned).
+    var duringTranscriptFetch: (@MainActor () -> Void)?
     func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
         try record("transcript \(cursor ?? "-")")
-        return transcriptPages[cursor] ?? TranscriptPage(agentID: agentId, messages: [], nextCursor: nil, sessionID: "s", threadID: threadId)
+        let page = transcriptPages[cursor] ?? TranscriptPage(agentID: agentId, messages: [], nextCursor: nil, sessionID: "s", threadID: threadId)
+        if let hook = duringTranscriptFetch { await hook() }
+        return page
     }
     func openLaneShell(laneId: String) async throws { try record("laneShell \(laneId)") }
     var healthResult = HealthInfo(version: "0.1.0")

@@ -149,7 +149,9 @@ enum DaemonEvent: Sendable {
     case sessionUpserted(Session)
     case agentUpserted(Agent)
     case statusline(Statusline)
-    case transcriptAppended(threadId: String, agentId: String?, messages: [TranscriptMessage])
+    /// `sessionId`: the session the messages belong to (a thread's earlier sessions and its active one share the
+    /// thread id; nil from sources that do not say).
+    case transcriptAppended(threadId: String, agentId: String?, messages: [TranscriptMessage], sessionId: String? = nil)
     /// requested / updated / resolved: the reducer keeps pending requests only.
     case permission(PermissionRequest)
     case laneUpserted(Lane)
@@ -194,7 +196,9 @@ extension DaemonEvent {
             self = .statusline(line)
         case .transcriptAppended:
             guard let id = p.threadID ?? e.threadID, let messages = p.messages else { return nil }
-            self = .transcriptAppended(threadId: id, agentId: p.agentID, messages: messages)
+            let session = p.sessionID ?? messages.first?.sessionID
+            self = .transcriptAppended(threadId: id, agentId: p.agentID, messages: messages,
+                                       sessionId: session.flatMap { $0.isEmpty ? nil : $0 })
         case .permissionRequested, .permissionUpdated, .permissionResolved:
             guard let request = p.permission else { return nil }
             self = .permission(request)
@@ -301,7 +305,7 @@ struct DaemonState: Sendable {
             Self.upsert(&agents, a)
         case .statusline(let s):
             statuslines[s.threadID] = s
-        case .transcriptAppended(let threadId, let agentId, let messages):
+        case .transcriptAppended(let threadId, let agentId, let messages, _):
             let key = TranscriptKey(threadId: threadId, agentId: agentId)
             var list = transcripts[key] ?? []
             for m in messages {
@@ -323,11 +327,21 @@ struct DaemonState: Sendable {
 
     /// Merge a fetched newest page with what is held (older pages, messages streamed in meanwhile). Returns
     /// whether older history in front of the page was kept (then the held older-page cursor still applies).
+    /// `heldAtStart`: uuids held when the fetch started (default: everything held now), so messages streamed in
+    /// during the fetch never pass for history that connects to the page.
     @discardableResult
-    mutating func mergeTranscript(_ messages: [TranscriptMessage], for key: TranscriptKey) -> Bool {
-        let merged = TranscriptMerge.newest(cached: transcripts[key] ?? [], fetched: messages)
+    mutating func mergeTranscript(_ messages: [TranscriptMessage], for key: TranscriptKey,
+                                  heldAtStart: Set<String>? = nil) -> Bool {
+        let current = transcripts[key] ?? []
+        let merged = TranscriptMerge.newest(current: current, heldAtStart: heldAtStart ?? Set(current.map(\.uuid)),
+                                            fetched: messages)
         transcripts[key] = merged.messages
         return merged.keptOlder
+    }
+
+    /// Keep only the messages of `session` (the active session changed: `/clear`, a resume into another one).
+    mutating func keepTranscript(for key: TranscriptKey, session: String) {
+        transcripts[key] = transcripts[key]?.filter { $0.sessionID == session }
     }
 
     /// An older page (fetched with a cursor) goes in front.
@@ -387,21 +401,39 @@ enum TranscriptMerge {
         var keptOlder: Bool
     }
 
-    /// `cached`: held messages in transcript order (older pages, then anything streamed in). `fetched`: the newest
-    /// page, oldest first. Cached messages before the first one the page also has are older history and stay in
-    /// front; cached messages after it that the page lacks streamed in during the request and stay behind. Without
-    /// any overlap the cache is from before a gap (dropped: the cursor reloads it) except messages newer than the
-    /// page.
-    static func newest(cached: [TranscriptMessage], fetched: [TranscriptMessage]) -> Merged {
-        guard let last = fetched.last else { return Merged(messages: cached, keptOlder: false) }
-        let known = Set(fetched.map(\.uuid))
-        if let first = cached.firstIndex(where: { known.contains($0.uuid) }) {
-            let older = cached[..<first]
-            let newer = cached[first...].filter { !known.contains($0.uuid) }
-            return Merged(messages: Array(older) + fetched + newer, keptOlder: !older.isEmpty)
+    /// `held`: what was held when the fetch started, in transcript order. `fetched`: the newest page, oldest first.
+    /// `streamed`: messages that arrived through the event stream while the fetch ran (always newer than the page
+    /// unless it has them).
+    ///
+    /// Only `held` can prove continuity: held messages before the first one the page also has are older history and
+    /// stay in front (`keptOlder`). Without that overlap the held history is from before a gap and is dropped (the
+    /// page's cursor reloads it), even when a streamed message also appears on the page. Held messages behind the
+    /// overlap that the page lacks were superseded (a rewound conversation) and are dropped, unless they are not older
+    /// than the page. Streamed messages the page lacks go behind it.
+    static func newest(held: [TranscriptMessage], fetched: [TranscriptMessage], streamed: [TranscriptMessage] = []) -> Merged {
+        guard let last = fetched.last else {
+            var seen = Set(held.map(\.uuid))
+            return Merged(messages: held + streamed.filter { seen.insert($0.uuid).inserted }, keptOlder: !held.isEmpty)
         }
-        let newer = cached.filter { $0.ts > last.ts && !known.contains($0.uuid) }
-        return Merged(messages: fetched + newer, keptOlder: false)
+        let known = Set(fetched.map(\.uuid))
+        var older: ArraySlice<TranscriptMessage> = []
+        var behind: [TranscriptMessage]
+        if let first = held.firstIndex(where: { known.contains($0.uuid) }) {
+            older = held[..<first]
+            behind = held[first...].filter { $0.ts >= last.ts }
+        } else {
+            behind = held.filter { $0.ts >= last.ts }
+        }
+        var seen = known.union(older.map(\.uuid))
+        behind = (behind + streamed).filter { seen.insert($0.uuid).inserted }
+        return Merged(messages: Array(older) + fetched + behind, keptOlder: !older.isEmpty)
+    }
+
+    /// The same for a store that kept receiving events during the fetch: `current` is what it holds now,
+    /// `heldAtStart` the uuids it held when the fetch started. Messages behind the last of those streamed in.
+    static func newest(current: [TranscriptMessage], heldAtStart: Set<String>, fetched: [TranscriptMessage]) -> Merged {
+        let split = current.lastIndex { heldAtStart.contains($0.uuid) }.map { $0 + 1 } ?? 0
+        return newest(held: Array(current[..<split]), fetched: fetched, streamed: Array(current[split...]))
     }
 
     /// An older page in front of what is held (duplicates dropped).

@@ -182,6 +182,295 @@ enum ChatItem: Identifiable, Sendable {
     }
 }
 
+/// `ChatItem.grouped(from:)`, kept up to date one batch at a time: appending messages costs the batch plus the open
+/// activity group, not the transcript or the turn. Gives exactly the items a full `grouped(from:)` gives.
+///
+/// Tool results pair with their call in place (inside an activity group, or an agent row). The few cases a full
+/// regroup would answer differently are rebuilt: a result that arrives before its call, a repeated call id, or a
+/// new result for a call in an earlier turn (it can move that turn's timestamp). Upserts of a held message restart
+/// from the turn before it (state at each user message is checkpointed).
+struct ChatGrouper {
+    /// Final items (activity groups and agent rows may still receive tool results).
+    private(set) var committed: [ChatItem] = []
+    /// Leading committed items unchanged since `markSynced()`, apart from `patched`.
+    private(set) var stablePrefix = 0
+    /// Committed items below `stablePrefix` replaced in place since `markSynced()`.
+    private(set) var patched: Set<Int> = []
+    /// Messages processed by the last `append` / `rebuild` / `replace` (tests, signposts).
+    private(set) var lastProcessed = 0
+
+    private var run: [ChatItem] = []
+    private var turnText: [String] = []
+    private var lastAssistant: String?
+    private var lastDate: Date?
+    /// Tool call (toolUseID) whose row set `lastDate`: its result moves it.
+    private var lastDateToolUse: String?
+    /// Committed index of the last user message.
+    private var lastUserItem = -1
+    /// toolUseID → message index of the call / of the first result held as an orphan row / of a result that
+    /// came before its call in the same batch (paired up front).
+    private var useAt: [String: Int] = [:]
+    private var orphanAt: [String: Int] = [:]
+    private var earlyResultAt: [String: Int] = [:]
+    private var location: [String: Location] = [:]
+    private var duplicated: Set<String> = []
+    private var checkpoints: [Checkpoint] = []
+    /// Messages processed so far.
+    private(set) var count = 0
+
+    private enum Location {
+        case committed(Int)
+        case run(Int)
+        case activity(Int, Int)
+        /// `SendUserFile` (its row ignores the result; only the date matters).
+        case sentFiles(Int)
+
+        var committedIndex: Int? {
+            switch self {
+            case .committed(let i), .activity(let i, _), .sentFiles(let i): i
+            case .run: nil
+            }
+        }
+    }
+
+    /// State right after a user message (nothing open): enough to continue from there.
+    private struct Checkpoint {
+        var messageIndex: Int
+        var committedCount: Int
+        var lastDate: Date?
+    }
+
+    /// The open activity group and the open turn's actions, after `committed`.
+    var tail: [ChatItem] {
+        var out: [ChatItem] = []
+        if let first = run.first { out.append(.activity(id: first.id, items: run)) }
+        if let id = lastAssistant, !turnText.isEmpty { out.append(.turnActions(id: id, text: turnText.joined(separator: "\n\n"))) }
+        return out
+    }
+
+    var items: [ChatItem] { committed + tail }
+
+    mutating func markSynced() {
+        stablePrefix = committed.count
+        patched = []
+    }
+
+    /// Everything from scratch.
+    mutating func rebuild(_ messages: [TranscriptMessage]) {
+        self = ChatGrouper()
+        _ = process(messages[...], from: 0)
+        lastProcessed = messages.count
+    }
+
+    /// `messages` is what was processed so far plus new messages at the end.
+    mutating func append(_ messages: [TranscriptMessage]) {
+        let start = count
+        guard start <= messages.count else { return rebuild(messages) }
+        if !process(messages[start...], from: start) { return rebuild(messages) }
+        lastProcessed = messages.count - start
+    }
+
+    /// `messages[index]` changed in place (an upsert): continue from the last user message before it.
+    mutating func replace(at index: Int, in messages: [TranscriptMessage]) {
+        guard index < count, duplicated.isEmpty, let cp = checkpoints.last(where: { $0.messageIndex < index }) else {
+            return rebuild(messages)
+        }
+        restore(cp)
+        if !process(messages[(cp.messageIndex + 1)...], from: cp.messageIndex + 1) { return rebuild(messages) }
+        lastProcessed = messages.count - cp.messageIndex - 1
+    }
+
+    private mutating func restore(_ cp: Checkpoint) {
+        truncate(to: cp.committedCount)
+        run = []
+        turnText = []
+        lastAssistant = nil
+        lastDate = cp.lastDate
+        lastDateToolUse = nil
+        lastUserItem = cp.committedCount - 1
+        let keep = cp.messageIndex
+        for (id, i) in useAt where i > keep {
+            useAt[id] = nil
+            location[id] = nil
+        }
+        orphanAt = orphanAt.filter { $0.value <= keep }
+        earlyResultAt = earlyResultAt.filter { $0.value <= keep }
+        checkpoints.removeAll { $0.messageIndex > keep }
+        count = keep + 1
+    }
+
+    private mutating func truncate(to n: Int) {
+        guard n < committed.count else { return }
+        committed.removeSubrange(n...)
+        stablePrefix = min(stablePrefix, n)
+        patched = patched.filter { $0 < n }
+    }
+
+    private mutating func commit(_ item: ChatItem) {
+        committed.append(item)
+    }
+
+    private mutating func patch(_ i: Int, _ item: ChatItem) {
+        committed[i] = item
+        if i < stablePrefix { patched.insert(i) }
+    }
+
+    /// False: a full regroup would differ (the caller rebuilds).
+    private mutating func process(_ slice: ArraySlice<TranscriptMessage>, from start: Int) -> Bool {
+        // Calls and results of this slice pair with each other up front, like `items(from:)` does.
+        var uses: Set<String> = []
+        var results: [String: TranscriptMessage] = [:]
+        for m in slice {
+            guard let id = m.toolUseID else { continue }
+            if m.kind == .toolUse { uses.insert(id) }
+        }
+        var seenUses: Set<String> = []
+        for m in slice where m.kind == .toolResult {
+            if let id = m.toolUseID, uses.contains(id) { results[id] = m }
+        }
+        var i = start
+        for m in slice {
+            defer {
+                i += 1
+                count = i
+            }
+            switch m.kind {
+            case .toolResult:
+                if let id = m.toolUseID, uses.contains(id) {
+                    // Paired with its call up front; one that comes before its call is remembered, so continuing
+                    // from a checkpoint between the two regroups instead.
+                    if !seenUses.contains(id), earlyResultAt[id] == nil { earlyResultAt[id] = i }
+                    continue
+                }
+                if let id = m.toolUseID, location[id] != nil {
+                    if !pair(id, m) { return false }
+                    continue
+                }
+                if let id = m.toolUseID, orphanAt[id] == nil { orphanAt[id] = i }
+                add(.orphanResult(m), at: i)
+            case .toolUse:
+                if let id = m.toolUseID {
+                    seenUses.insert(id)
+                    if orphanAt[id] != nil { return false }
+                    if let early = earlyResultAt[id], early < start { return false }
+                    if let earlier = useAt[id] {
+                        // The same call id twice: fine within one slice (both rows get its result), else regroup.
+                        if earlier < start { return false }
+                        duplicated.insert(id)
+                    }
+                    useAt[id] = i
+                }
+                add(.tool(use: m, result: m.toolUseID.flatMap { results[$0] }), at: i)
+            case .user: add(.user(m), at: i)
+            case .assistantText, .agentMessage: add(.assistant(m), at: i)
+            case .thinking: add(.thinking(m), at: i)
+            case .compactBoundary: add(.boundary(m), at: i)
+            case .system, .localCommand, .taskNotification: add(.note(m), at: i)
+            }
+        }
+        return true
+    }
+
+    /// A result for a call already placed.
+    private mutating func pair(_ id: String, _ result: TranscriptMessage) -> Bool {
+        guard let loc = location[id], !duplicated.contains(id) else { return false }
+        if let ci = loc.committedIndex, ci < lastUserItem {
+            // An earlier turn: only a re-delivery of the same result is safe in place.
+            guard pairedResult(loc)?.uuid == result.uuid else { return false }
+        }
+        switch loc {
+        case .committed(let i):
+            guard case .tool(let use, _) = committed[i] else { return false }
+            patch(i, .tool(use: use, result: result))
+        case .run(let j):
+            guard case .tool(let use, _) = run[j] else { return false }
+            run[j] = .tool(use: use, result: result)
+        case .activity(let i, let j):
+            guard case .activity(let aid, var inner) = committed[i], case .tool(let use, _) = inner[j] else { return false }
+            inner[j] = .tool(use: use, result: result)
+            patch(i, .activity(id: aid, items: inner))
+        case .sentFiles:
+            break
+        }
+        if lastDateToolUse == id { lastDate = result.date }
+        return true
+    }
+
+    private func pairedResult(_ loc: Location) -> TranscriptMessage? {
+        switch loc {
+        case .committed(let i):
+            if case .tool(_, let r) = committed[i] { return r }
+        case .run(let j):
+            if case .tool(_, let r) = run[j] { return r }
+        case .activity(let i, let j):
+            if case .activity(_, let inner) = committed[i], case .tool(_, let r) = inner[j] { return r }
+        case .sentFiles:
+            return nil
+        }
+        return nil
+    }
+
+    private mutating func flush() {
+        guard let first = run.first else { return }
+        let at = committed.count
+        for (j, item) in run.enumerated() {
+            if case .tool(let use, _) = item, let id = use.toolUseID, case .run = location[id] { location[id] = .activity(at, j) }
+        }
+        commit(.activity(id: first.id, items: run))
+        run = []
+    }
+
+    private mutating func closeTurn() {
+        if let id = lastAssistant, !turnText.isEmpty {
+            commit(.turnActions(id: id, text: turnText.joined(separator: "\n\n")))
+        }
+        lastAssistant = nil
+        turnText = []
+    }
+
+    /// One item, as `grouped(from:)` places it.
+    private mutating func add(_ item: ChatItem, at index: Int) {
+        switch item {
+        case .tool(let use, _) where use.name == "SendUserFile":
+            flush()
+            if let id = use.toolUseID { location[id] = .sentFiles(committed.count) }
+            commit(.sentFiles(use))
+        case .tool(let use, _) where ChatItem.isAgentCall(use.name):
+            flush()
+            if let id = use.toolUseID { location[id] = .committed(committed.count) }
+            commit(item)
+        case .thinking, .tool, .orphanResult:
+            if case .tool(let use, _) = item, let id = use.toolUseID { location[id] = .run(run.count) }
+            run.append(item)
+        case .note(let m) where m.kind == .system && m.subtype == "turn_duration":
+            return
+        case .user(let m):
+            flush()
+            closeTurn()
+            if m.agentID == nil, lastDate.map({ m.date.timeIntervalSince($0) >= ChatItem.timestampGap }) ?? true {
+                commit(.timestamp(id: m.uuid, date: m.date))
+            }
+            commit(item)
+            lastUserItem = committed.count - 1
+        case .assistant(let m):
+            flush()
+            commit(item)
+            if let text = m.text, !text.isEmpty { turnText.append(text) }
+            lastAssistant = m.uuid
+        default:
+            flush()
+            commit(item)
+        }
+        if case .note = item {} else if let d = item.date {
+            lastDate = d
+            if case .tool(let use, _) = item { lastDateToolUse = use.toolUseID } else { lastDateToolUse = nil }
+        }
+        if case .user = item {
+            checkpoints.append(Checkpoint(messageIndex: index, committedCount: committed.count, lastDate: lastDate))
+        }
+    }
+}
+
 extension TranscriptMessage {
     /// One line for `.note` items.
     var noteText: String {

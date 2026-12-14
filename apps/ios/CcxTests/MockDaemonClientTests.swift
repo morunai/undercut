@@ -68,7 +68,7 @@ struct MockDaemonClientTests {
             seen.contains { if case .threadStatus(I.iosShell, .idle) = $0 { true } else { false } }
         }
         let messages = events.flatMap { e -> [TranscriptMessage] in
-            if case .transcriptAppended(_, _, let m) = e { return m } else { return [] }
+            if case .transcriptAppended(_, _, let m, _) = e { return m } else { return [] }
         }
         #expect(messages.first?.kind == .user)
         #expect(messages.first?.text == "ship it")
