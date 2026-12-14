@@ -34,6 +34,7 @@ import { createStore, type SqliteStore } from "./store";
 import { DaemonThreadService, type LaunchContext } from "./threads";
 import { ActivityMonitor } from "./threads/activity";
 import { PaneMonitor } from "./threads/monitor";
+import { ensureTerminalFiles, type TerminalPaths } from "./threads/terminal";
 import { createTmuxServer } from "./tmux";
 import { createTranscripts, type Transcripts } from "./transcripts";
 
@@ -121,8 +122,15 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         log("MCP config not written; claude starts without the ccx MCP tools", err);
       }
     }
+    let terminal: TerminalPaths | undefined;
+    try {
+      terminal = ensureTerminalFiles(config.home);
+    } catch (err) {
+      log("terminal shim not written; terminal threads are unavailable", err);
+    }
     let url = config.daemonUrl;
     const launch = (): LaunchContext => ({
+      ...(terminal ? { terminal } : {}),
       claudeBin: config.claudeBin,
       daemonUrl: url,
       home: config.home,

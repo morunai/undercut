@@ -406,6 +406,7 @@ export class DaemonHookIngest implements HookIngest {
     if (updated.pendingSessionId === sid) patch.pendingSessionId = null; // D4 confirmed
     if (updated.awaitingTrust) patch.awaitingTrust = false; // D30: nothing runs before trust
     if (updated.exitCode !== undefined) patch.exitCode = null;
+    if (updated.kind === "terminal" && !updated.claudeRunning) patch.claudeRunning = true;
     if (Object.keys(patch).length > 0) {
       updated = store.updateThread(thread.id, patch);
       bus.publish("thread.updated", { thread: updated }, thread.id);
@@ -509,7 +510,16 @@ export class DaemonHookIngest implements HookIngest {
     // /clear and /branch end the session but not the claude process.
     if (reason === "clear" || reason === "resume") return;
     const current = store.getThread(thread.id);
-    if (current && (!current.activeSessionId || current.activeSessionId === sid)) this.setStatus(thread.id, "exited");
+    if (current && (!current.activeSessionId || current.activeSessionId === sid)) {
+      if (current.kind === "terminal") {
+        // A terminal tab: claude ended but the shell is still there.
+        if (current.claudeRunning) {
+          const updated = store.updateThread(thread.id, { claudeRunning: false });
+          bus.publish("thread.updated", { thread: updated }, thread.id);
+        }
+        this.setStatus(thread.id, "idle");
+      } else this.setStatus(thread.id, "exited");
+    }
     if (pid !== undefined) this.pidThreads.delete(pid);
   }
 

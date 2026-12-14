@@ -23,6 +23,7 @@ commands:
   project rename <project> <name>         rename a project (display name only)
   project rm <project> [--force]          remove a project (--force: and its threads)
   thread new <project> <title> [--prompt <text>]
+  thread new <project> <title> --terminal a terminal tab (login shell; \`claude\` there is tracked)
   thread list [project]                   fork tree with status (↳ = fork)
   thread fork <thread> [--name <title>]
   thread rm <thread> [--force]

@@ -116,6 +116,8 @@ export interface ThreadPatch {
   /** "Move into ccx": an outside session becomes a managed thread with its own window. */
   unmanaged?: boolean;
   tmuxWindow?: string;
+  /** `terminal` threads: a claude started in the shell is running. */
+  claudeRunning?: boolean;
 }
 
 export interface ThreadFilter {

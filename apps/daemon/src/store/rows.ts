@@ -53,6 +53,7 @@ export interface ThreadRow {
   unmanaged: number;
   spawned_by: string | null;
   cwd: string | null;
+  claude_running: number;
 }
 
 export interface SessionRow {
@@ -167,6 +168,7 @@ export function toThread(r: ThreadRow, sessionIds: string[]): Thread {
   opt(t, "permissionMode", r.permission_mode);
   if (bool(r.awaiting_trust)) t.awaitingTrust = true;
   if (bool(r.unmanaged)) t.unmanaged = true;
+  if (bool(r.claude_running)) t.claudeRunning = true;
   opt(t, "spawnedBy", r.spawned_by);
   return t;
 }

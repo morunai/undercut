@@ -162,9 +162,9 @@
     },
     "NewThreadKind": {
       "title": "NewThreadKind",
-      "description": "Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork).",
+      "description": "Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork). `terminal` opens a login shell in the project folder instead of claude (no `prompt`).",
       "type": "string",
-      "enum": ["issue", "task"]
+      "enum": ["issue", "task", "terminal"]
     },
     "CreateThreadRequest": {
       "title": "CreateThreadRequest",

@@ -97,6 +97,34 @@ describe("thread new", () => {
   });
 });
 
+describe("terminal threads and projects", () => {
+  test("thread new --terminal", async () => {
+    const p = makeProject({ name: "web" });
+    daemon.state.projects.push(p);
+    expect(await cli(["thread", "new", "web", "Shell", "--terminal"])).toBe(0);
+    expect(daemon.requests.at(-1)?.body).toEqual({ projectId: p.id, title: "Shell", kind: "terminal" });
+  });
+
+  test("project rename and rm", async () => {
+    const p = makeProject({ name: "web" });
+    daemon.state.projects.push(p);
+    daemon.state.threads.push(makeThread(p.id, { title: "t" }));
+    expect(await cli(["project", "rename", "web", "Storefront"])).toBe(0);
+    expect(daemon.requests.at(-1)).toMatchObject({
+      method: "PATCH",
+      path: `/v1/projects/${p.id}`,
+      body: { name: "Storefront" },
+    });
+    // Threads and no --force (non-interactive): refused before any DELETE.
+    expect(await cli(["project", "rm", "Storefront"])).toBe(EXIT.error);
+    expect(daemon.requests.some((r) => r.method === "DELETE")).toBe(false);
+    expect(await cli(["project", "rm", "Storefront", "--force"])).toBe(0);
+    expect(daemon.requests.at(-1)).toMatchObject({ method: "DELETE", query: "?force=true" });
+    expect(out.at(-1)).toContain("removed project Storefront (1 thread(s) deleted)");
+    expect(daemon.state.projects).toHaveLength(0);
+  });
+});
+
 describe("thread list", () => {
   test("tree with ↳ for forks and status glyphs, optionally one project", async () => {
     const p = makeProject({ name: "web" });

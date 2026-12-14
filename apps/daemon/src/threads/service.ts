@@ -70,9 +70,10 @@ import { PromptInjector } from "../tmux/inject";
 import { createScreenInspector } from "../tmux/screen";
 import { createStoreForkSink, type DetectedFork, type ForkThreadSink } from "../transcripts/fork-sink";
 import { ADOPT_QUIET_MS, type ClaudeProcessProbe, systemClaudeProbe, transcriptAgeMs } from "./adopt";
-import { buildLaunch, DORMANT_PROCESS, type LaunchContext, threadCwd } from "./launch";
+import { DORMANT_PROCESS, type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
+import { buildThreadLaunch } from "./terminal";
 
 /** What ThreadService needs from tmux: window ops plus pane-level control on the dedicated server. */
 export type ThreadTmux = TmuxAdapter &
@@ -260,6 +261,9 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     req: CreateThreadRequest,
     spawnedBy: string | undefined,
   ): Promise<CreateThreadResponse> {
+    if (req.kind === "terminal" && req.prompt !== undefined) {
+      throw new CcxError("bad_request", "terminal threads take no prompt (type `claude` in the terminal)");
+    }
     const { project } = await this.resolveProject(req);
     const id = this.deps.ids.newId("thread");
     const title = label(req.title) || DEFAULT_TITLE;
@@ -461,6 +465,10 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return this.locks.run(threadId, async () => {
       const thread = this.requireManaged(threadId, "prompts");
       const win = await this.window(thread);
+      if (thread.kind === "terminal" && (!thread.claudeRunning || win.kind !== "running")) {
+        // Never type into a bare shell: the text would run as a command.
+        throw new CcxError("conflict", `no claude is running in terminal ${threadId}; start one with \`claude\``);
+      }
       if (win.kind === "running") {
         return this.injector.inject(
           {
@@ -563,7 +571,13 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   /** (Re)start claude in the thread's window: pending fork (D4.5), resume, or a new session. */
   private async start(thread: Thread, win: WindowState, prompt: string | undefined, asCommand: boolean): Promise<void> {
     const mode = await this.launchMode(thread);
-    const spec = buildLaunch(this.launchCtx(), thread, mode, prompt, { asCommand });
+    // A missing or placeholder window means tmux lost it: a terminal whose claude was running resumes it.
+    const recovering = win.kind === "missing" || win.kind === "lazy" || win.kind === "legacy";
+    const spec = buildThreadLaunch(this.launchCtx(), thread, mode, prompt, { asCommand, recovering });
+    if (thread.kind === "terminal" && thread.claudeRunning && !recovering) {
+      const cleared = this.deps.store.updateThread(thread.id, { claudeRunning: false });
+      this.deps.bus.publish("thread.updated", { thread: cleared }, thread.id);
+    }
     if (!existsSync(spec.cwd)) {
       throw new CcxError("conflict", `worktree ${spec.cwd} of thread ${thread.id} no longer exists`);
     }
@@ -644,6 +658,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   private probeTrust(threadId: string): void {
     const cfg = this.deps.trustProbe ?? { attempts: 20, intervalMs: 500 };
     if (cfg === false || this.disposed) return;
+    if (this.deps.store.getThread(threadId)?.kind === "terminal") return; // a shell, not claude
     this.probes.get(threadId)?.abort();
     const ctl = new AbortController();
     this.probes.set(threadId, ctl);
@@ -866,7 +881,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   }
 
   private spec(thread: Thread, mode: LaunchMode, prompt: string | undefined): LaunchSpec {
-    return buildLaunch(this.launchCtx(), thread, mode, prompt);
+    return buildThreadLaunch(this.launchCtx(), thread, mode, prompt);
   }
 
   private async currentBranch(repo: string): Promise<string> {

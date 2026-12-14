@@ -1,0 +1,264 @@
+/**
+ * `terminal` threads: the claude shim (run with /bin/sh against a fake claude), the launch spec, and a real shell
+ * window on a private tmux socket where typing `claude` runs the fake claude with ccx's hooks injected.
+ */
+import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { systemClock } from "../clock";
+import { CcxError } from "../errors";
+import { InMemoryEventBus } from "../events";
+import { createWorktreeManager } from "../git";
+import { createHookIngestService } from "../hooks";
+import { createIdProvider } from "../ids";
+import { createRecovery } from "../recovery";
+import { createStore, type SqliteStore } from "../store";
+import { fakeClaudeBin, tempDir } from "../testing";
+import { createTmuxServer } from "../tmux";
+import { killTestServer, privateSocket, tmuxRaw } from "../tmux/testkit";
+import type { LaunchContext } from "./launch";
+import { DaemonThreadService } from "./service";
+import { buildTerminalLaunch, buildThreadLaunch, ensureTerminalFiles, renderZshFiles, terminalPaths } from "./terminal";
+
+setDefaultTimeout(30_000);
+
+function fakeReal(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  const bin = join(dir, "claude");
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell script.
+  writeFileSync(bin, '#!/bin/sh\necho "real: $* hooks=${CCX_LAUNCH_HOOKS-} cc=${CLAUDECODE-}"\n');
+  chmodSync(bin, 0o755);
+  return bin;
+}
+
+function runShim(shim: string, args: string[], env: Record<string, string>): string {
+  const r = spawnSync("/bin/sh", [shim, ...args], { env, encoding: "utf8" });
+  return (r.stdout + r.stderr).trim();
+}
+
+describe("claude shim", () => {
+  const home = realpathSync(tempDir("term-home-"));
+  const paths = ensureTerminalFiles(home);
+  const shim = join(paths.shimDir, "claude");
+  const realDir = join(home, "realbin");
+  const real = fakeReal(realDir);
+  const base = { PATH: `${paths.shimDir}:${realDir}:/usr/bin:/bin`, HOME: home };
+
+  test("files are written idempotently with the right modes", () => {
+    expect(existsSync(shim)).toBe(true);
+    const before = readFileSync(shim, "utf8");
+    ensureTerminalFiles(home);
+    expect(readFileSync(shim, "utf8")).toBe(before);
+    expect(spawnSync("/bin/sh", ["-n", shim]).status).toBe(0);
+    expect(spawnSync("/bin/sh", ["-n", paths.bashrc]).status).toBe(0);
+    for (const name of Object.keys(renderZshFiles())) expect(existsSync(join(paths.zdotdir, name))).toBe(true);
+  });
+
+  test("in a ccx terminal: injects --settings / --mcp-config and CCX_LAUNCH_HOOKS; unsets CLAUDECODE", () => {
+    const env = {
+      ...base,
+      CCX_THREAD_ID: "thr_t",
+      CCX_SETTINGS: "/h/launch-settings.json",
+      CCX_MCP_CONFIG: "/h/mcp.json",
+      CLAUDECODE: "1",
+    };
+    expect(runShim(shim, ["--resume", "abc"], env)).toBe(
+      "real: --settings /h/launch-settings.json --mcp-config /h/mcp.json --resume abc hooks=1 cc=",
+    );
+    // The real claude is found on PATH past the shim itself, or taken from CCX_REAL_CLAUDE.
+    expect(runShim(shim, [], { ...env, CCX_REAL_CLAUDE: real })).toContain("real: --settings");
+  });
+
+  test("pass-through: outside ccx, subcommands, print mode", () => {
+    expect(runShim(shim, ["hi"], base)).toBe("real: hi hooks= cc=");
+    const env = { ...base, CCX_THREAD_ID: "thr_t", CCX_SETTINGS: "/s" };
+    expect(runShim(shim, ["mcp", "list"], env)).toBe("real: mcp list hooks= cc=");
+    expect(runShim(shim, ["--version"], env)).toBe("real: --version hooks= cc=");
+    expect(runShim(shim, ["-p", "2+2"], env)).toBe("real: -p 2+2 hooks= cc=");
+    expect(runShim(shim, ["x", "--print"], env)).toBe("real: x --print hooks= cc=");
+  });
+
+  test("no real claude anywhere: exit 127 with a message", () => {
+    const r = spawnSync("/bin/sh", [shim], { env: { PATH: `${paths.shimDir}:/usr/bin:/bin` }, encoding: "utf8" });
+    expect(r.status).toBe(127);
+    expect(r.stderr).toContain("claude not found");
+  });
+});
+
+describe("terminal launch spec", () => {
+  const home = "/h";
+  const ctx: LaunchContext = {
+    claudeBin: "/opt/claude",
+    daemonUrl: "http://127.0.0.1:9",
+    home,
+    terminal: terminalPaths(home),
+    settingsPath: "/h/launch-settings.json",
+    mcpConfig: "/h/mcp.json",
+    basePath: "/usr/bin:/h/shim:/bin",
+    scrubEnv: { CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "x" },
+  };
+  const thread = { id: "thr_t", cwd: "/repo", kind: "terminal" as const };
+
+  test("zsh gets the wrapper ZDOTDIR; PATH starts with the shim (deduped); hooks env stays out of the shell", () => {
+    const spec = buildTerminalLaunch({ ...ctx, shell: "/bin/zsh" }, thread);
+    expect(spec.cwd).toBe("/repo");
+    expect(spec.env).toMatchObject({
+      CCX_THREAD_ID: "thr_t",
+      CCX_SHIM_DIR: "/h/shim",
+      ZDOTDIR: "/h/shell/zsh",
+      CCX_SETTINGS: "/h/launch-settings.json",
+      CCX_MCP_CONFIG: "/h/mcp.json",
+      CCX_REAL_CLAUDE: "/opt/claude",
+      PATH: "/h/shim:/usr/bin:/bin",
+    });
+    expect(spec.env.CCX_LAUNCH_HOOKS).toBeUndefined();
+    expect(spec.cmd.slice(-2)).toEqual(["/bin/zsh", "-l"]);
+    expect(spec.cmd).toContain("-u");
+    expect(spec.cmd).toContain("CLAUDE_CODE_SESSION_ID");
+  });
+
+  test("bash, fish and other shells", () => {
+    expect(buildTerminalLaunch({ ...ctx, shell: "/bin/bash" }, thread).cmd.slice(-4)).toEqual([
+      "/bin/bash",
+      "--rcfile",
+      "/h/shell/bashrc",
+      "-i",
+    ]);
+    expect(buildTerminalLaunch({ ...ctx, shell: "/opt/fish" }, thread).cmd.slice(-4, -1)).toEqual([
+      "/opt/fish",
+      "-l",
+      "-C",
+    ]);
+    expect(buildTerminalLaunch({ ...ctx, shell: "/bin/sh" }, thread).cmd.slice(-2)).toEqual(["/bin/sh", "-l"]);
+  });
+
+  test("recovery resumes a running claude once; other kinds still launch claude", () => {
+    const running = { ...thread, claudeRunning: true, activeSessionId: "sess-1" };
+    expect(
+      buildThreadLaunch(ctx, running, { kind: "new" }, undefined, { recovering: true }).env.CCX_RESUME_SESSION,
+    ).toBe("sess-1");
+    expect(buildThreadLaunch(ctx, running, { kind: "new" }).env.CCX_RESUME_SESSION).toBeUndefined();
+    const claude = buildThreadLaunch(ctx, { ...thread, kind: "task" }, { kind: "new" });
+    expect(claude.cmd.slice(-4)).toEqual(["--mcp-config", "/h/mcp.json", "--settings", "/h/launch-settings.json"]);
+    expect(() => buildTerminalLaunch({ ...ctx, terminal: undefined }, thread)).toThrow(CcxError);
+  });
+});
+
+describe("terminal threads in tmux", () => {
+  const SESSION = "ccxterm";
+  const socket = privateSocket("term");
+  const tmux = createTmuxServer({ socket, sessionName: SESSION, submitDelayMs: 30 });
+  const home = realpathSync(tempDir("term-svc-home-"));
+  const userHome = realpathSync(tempDir("term-user-"));
+  // The test's "user": an empty zsh setup, so no real rc file is ever sourced.
+  writeFileSync(join(userHome, ".zshrc"), "export CCX_TEST_USER_RC=1\nPATH=/usr/bin:/bin\n");
+  const ctx: LaunchContext = {
+    claudeBin: fakeClaudeBin(),
+    daemonUrl: "http://127.0.0.1:1",
+    home,
+    terminal: ensureTerminalFiles(home),
+    settingsPath: join(home, "launch-settings.json"),
+    shell: "/bin/zsh",
+  };
+  let store: SqliteStore;
+  let bus: InMemoryEventBus;
+  let svc: DaemonThreadService;
+  let repo: string;
+  const savedZdotdir = process.env.ZDOTDIR;
+
+  const screen = async (name: string) => (await tmux.capture(name, { scrollback: 100 })).replace(/\n/g, "");
+  async function until(name: string, text: string, ms = 10_000): Promise<void> {
+    const deadline = Date.now() + ms;
+    while (!(await screen(name)).includes(text)) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for "${text}" in:\n${await screen(name)}`);
+      await Bun.sleep(50);
+    }
+  }
+
+  const type = (name: string, text: string) => {
+    tmuxRaw(socket, "send-keys", "-t", `=${SESSION}:=${name}`, "-l", text);
+    tmuxRaw(socket, "send-keys", "-t", `=${SESSION}:=${name}`, "Enter");
+  };
+
+  beforeEach(() => {
+    process.env.ZDOTDIR = userHome;
+    store = createStore({ path: ":memory:", clock: systemClock });
+    bus = new InMemoryEventBus();
+    svc = new DaemonThreadService({
+      store,
+      tmux,
+      worktrees: createWorktreeManager(),
+      bus,
+      ids: createIdProvider(),
+      clock: systemClock,
+      launch: ctx,
+      trustProbe: false,
+    });
+    repo = join(realpathSync(tempDir("term-repo-")), "app");
+    mkdirSync(repo);
+    spawnSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
+    writeFileSync(join(repo, "f"), "x");
+    spawnSync("git", ["-C", repo, "add", "."]);
+    spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i"]);
+  });
+
+  afterAll(() => {
+    if (savedZdotdir === undefined) delete process.env.ZDOTDIR;
+    else process.env.ZDOTDIR = savedZdotdir;
+    killTestServer(socket);
+  });
+
+  test("a shell in the project folder; `claude` there runs with ccx hooks; hooks track it; the shell stays", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "term" });
+    expect(thread).toMatchObject({ kind: "terminal", status: "idle", cwd: repo });
+    expect(thread.claudeRunning).toBeUndefined();
+    await expect(svc.createThread({ repoPath: repo, kind: "terminal", prompt: "hi" })).rejects.toThrow(/no prompt/);
+
+    // The user's rc ran (it even reset PATH), and the shim still comes first.
+    type(thread.tmuxWindow, 'echo "rc=$CCX_TEST_USER_RC pwd=$PWD"; command -v claude');
+    await until(thread.tmuxWindow, `rc=1 pwd=${repo}`);
+    await until(thread.tmuxWindow, join(home, "shim", "claude"));
+
+    // No claude yet: prompts are refused (they would run as shell commands).
+    await expect(svc.sendPrompt(thread.id, { text: "rm -rf /" })).rejects.toThrow(/no claude is running/);
+
+    type(thread.tmuxWindow, "claude --resume s1");
+    await until(thread.tmuxWindow, `fake-claude args: --settings ${join(home, "launch-settings.json")} --resume s1`);
+    await until(thread.tmuxWindow, "hooks: 1");
+
+    // Hooks from that claude (CCX_THREAD_ID inherited) make it the thread's session.
+    const ingest = createHookIngestService({
+      store,
+      bus,
+      threads: svc,
+      clock: systemClock,
+      ids: createIdProvider(),
+      exportsDir: tempDir("term-exports-"),
+      rateLimit: false,
+    });
+    await ingest.ingest({
+      hookEvent: "SessionStart",
+      threadId: thread.id,
+      payload: { session_id: "s1", source: "resume", cwd: repo },
+    });
+    expect(store.getThread(thread.id)).toMatchObject({ activeSessionId: "s1", claudeRunning: true, status: "idle" });
+    await ingest.ingest({
+      hookEvent: "SessionEnd",
+      threadId: thread.id,
+      payload: { session_id: "s1", reason: "exit" },
+    });
+    const after = store.getThread(thread.id);
+    expect(after?.status).toBe("idle"); // not `exited`: the shell is still there
+    expect(after?.claudeRunning).toBeUndefined();
+
+    // Recovery after tmux died: the shell comes back and resumes the session that was running.
+    store.updateThread(thread.id, { claudeRunning: true });
+    await tmux.killWindow(thread.tmuxWindow);
+    await createRecovery({ store, tmux, threads: svc, bus, clock: systemClock, launch: ctx, staggerMs: 1 }).reconcile();
+    await svc.openThread(thread.id);
+    await until(thread.tmuxWindow, "--resume s1");
+    await svc.deleteThread(thread.id, { force: false });
+    expect(existsSync(repo)).toBe(true);
+  });
+});

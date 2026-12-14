@@ -86,6 +86,10 @@
       "type": "boolean",
       "description": "The folder-trust dialog is on screen (ADR 0001 D30). Never auto-accepted; the human answers with POST /v1/threads/:id/trust (Q12). Absent = false."
     },
+    "claudeRunning": {
+      "type": "boolean",
+      "description": "`terminal` threads only: a claude started in this terminal is running (SessionStart seen, no SessionEnd yet). Prompts are accepted only while true. Absent = false."
+    },
     "sessionIds": {
       "type": "array",
       "items": {
@@ -124,7 +128,8 @@
     "ThreadKind": {
       "title": "ThreadKind",
       "type": "string",
-      "enum": ["issue", "fork", "task"]
+      "enum": ["issue", "fork", "task", "terminal"],
+      "description": "`task`/`issue`: a tab running the claude TUI. `fork`: a claude fork of another thread. `terminal`: a tab running the user's login shell in the project folder; a `claude` started there gets ccx's hooks (a shim first on PATH) and becomes the thread's session (see `claudeRunning`); the shell stays when claude exits."
     },
     "ThreadStatus": {
       "title": "ThreadStatus",

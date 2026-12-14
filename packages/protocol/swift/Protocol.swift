@@ -947,6 +947,9 @@ public struct Thread: Codable {
     public let awaitingTrust: Bool?
     /// Branch of worktreePath. Absent for workspace threads (ADR 0003).
     public let branch: String?
+    /// `terminal` threads only: a claude started in this terminal is running (SessionStart seen,
+    /// no SessionEnd yet). Prompts are accepted only while true. Absent = false.
+    public let claudeRunning: Bool?
     public let createdAt: Int
     /// Absolute directory the claude process runs in: the thread's worktree (`repo` projects) or
     /// the workspace root (`workspace` projects, ADR 0003). Always set by daemons since ADR
@@ -1007,6 +1010,7 @@ public struct Thread: Codable {
         case activeSessionID = "activeSessionId"
         case awaitingTrust = "awaitingTrust"
         case branch = "branch"
+        case claudeRunning = "claudeRunning"
         case createdAt = "createdAt"
         case cwd = "cwd"
         case exitCode = "exitCode"
@@ -1032,10 +1036,11 @@ public struct Thread: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, createdAt: Int, cwd: String?, exitCode: Int?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
+        self.claudeRunning = claudeRunning
         self.createdAt = createdAt
         self.cwd = cwd
         self.exitCode = exitCode
@@ -1062,10 +1067,15 @@ public struct Thread: Codable {
     }
 }
 
+/// `task`/`issue`: a tab running the claude TUI. `fork`: a claude fork of another thread.
+/// `terminal`: a tab running the user's login shell in the project folder; a `claude`
+/// started there gets ccx's hooks (a shim first on PATH) and becomes the thread's session
+/// (see `claudeRunning`); the shell stays when claude exits.
 public enum ThreadKind: String, Codable {
     case fork = "fork"
     case issue = "issue"
     case task = "task"
+    case terminal = "terminal"
 }
 
 public enum EventType: String, Codable {
@@ -1348,12 +1358,14 @@ public struct CreateThreadRequest: Codable {
     }
 }
 
-/// Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork).
+/// Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork). `terminal`
+/// opens a login shell in the project folder instead of claude (no `prompt`).
 ///
 /// Default `task`.
 public enum NewThreadKind: String, Codable {
     case issue = "issue"
     case task = "task"
+    case terminal = "terminal"
 }
 
 // MARK: - CreateThreadResponse

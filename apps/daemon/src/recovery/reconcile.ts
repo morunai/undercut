@@ -11,7 +11,8 @@ import type {
   TmuxServer,
   TmuxWindowInfo,
 } from "../interfaces";
-import { buildLaunch, DORMANT_PROCESS, type LaunchContext } from "../threads/launch";
+import { DORMANT_PROCESS, type LaunchContext } from "../threads/launch";
+import { buildThreadLaunch } from "../threads/terminal";
 import { isThreadWindow } from "../tmux/adapter";
 import { type Releasable, StaggeredReleaser } from "../tmux/release";
 
@@ -134,7 +135,12 @@ async function reconcileLazy(
           if (thread.status !== "done") {
             setStatus(deps, thread, "exited", win.paneDeadStatus);
           }
-        } else if (claudePids && win.panePid !== undefined && !claudePids.has(win.panePid)) {
+        } else if (
+          thread.kind !== "terminal" &&
+          claudePids &&
+          win.panePid !== undefined &&
+          !claudePids.has(win.panePid)
+        ) {
           // D11: the pane is alive but claude is not (e.g. a legacy dormant window, or a shell).
           notRunning.push(thread.id);
           if (win.currentCommand === DORMANT_PROCESS) deps.threads.markDormant?.(thread.id);
@@ -142,7 +148,7 @@ async function reconcileLazy(
         continue;
       }
       const mode = await launchMode(deps, thread, report);
-      const spec = buildLaunch(ctx(), thread, mode);
+      const spec = buildThreadLaunch(ctx(), thread, mode, undefined, { recovering: true });
       const ref = await tmux.newLazyWindow({ name: thread.tmuxWindow, cwd: spec.cwd, launch: spec });
       report.windowsRecreated.push(thread.id);
       lazy.add(thread.id);

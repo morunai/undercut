@@ -523,8 +523,13 @@ export type Thread = {
     /**
      * Branch of worktreePath. Absent for workspace threads (ADR 0003).
      */
-    branch?:   string;
-    createdAt: number;
+    branch?: string;
+    /**
+     * `terminal` threads only: a claude started in this terminal is running (SessionStart seen,
+     * no SessionEnd yet). Prompts are accepted only while true. Absent = false.
+     */
+    claudeRunning?: boolean;
+    createdAt:      number;
     /**
      * Absolute directory the claude process runs in: the thread's worktree (`repo` projects) or
      * the workspace root (`workspace` projects, ADR 0003). Always set by daemons since ADR
@@ -615,7 +620,13 @@ export type Thread = {
     worktreePath?: string;
 }
 
-export type ThreadKind = "issue" | "fork" | "task";
+/**
+ * `task`/`issue`: a tab running the claude TUI. `fork`: a claude fork of another thread.
+ * `terminal`: a tab running the user's login shell in the project folder; a `claude`
+ * started there gets ccx's hooks (a shim first on PATH) and becomes the thread's session
+ * (see `claudeRunning`); the shell stays when claude exits.
+ */
+export type ThreadKind = "issue" | "fork" | "task" | "terminal";
 
 /**
  * `working`/`needs_input`/`idle` are derived from hooks (ADR 0001 §3.4). `exited` = claude
@@ -1602,11 +1613,12 @@ export type CreateThreadRequest = {
 }
 
 /**
- * Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork).
+ * Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork). `terminal`
+ * opens a login shell in the project folder instead of claude (no `prompt`).
  *
  * Default `task`.
  */
-export type NewThreadKind = "issue" | "task";
+export type NewThreadKind = "issue" | "task" | "terminal";
 
 export type CreateThreadResponse = {
     project: Project;
