@@ -42,14 +42,18 @@ apps/daemon/src/
   lanes/                    ADR 0003: child repos of a workspace, `git worktree list` scans, LaneTracker
                             (attribution, lane.conflict, lane shell windows)
   threads/                  ThreadService, launch argv/env (+ --settings hooks), PaneMonitor (D28),
-                            mcp-caps.ts: MCP spawn caps / H3 project rule / H5 prompt audit (0002 D17, C25-C27)
+                            mcp-caps.ts: MCP spawn caps / H3 project rule / H5 prompt audit (0002 D17, C25-C27),
+                            activity.ts: working indicator scraped from the pane (thread.activity),
+                            terminal.ts: `terminal` threads (login shell + claude shim), elsewhere.ts: sessions
+                            open outside ccx (Thread.openElsewhere) and take over
   hooks/                    HookIngest, hook routes, status mapping, UnmanagedSessions, Stop exports
   permissions/              PermissionBroker (long-poll, CAS, expiry, D16/D17), audit.jsonl, push seam
   agents/                   AgentTracker (D19-D21 from hooks and transcripts)
   transcripts/              TranscriptTailer, TranscriptNormalizer, ForkDetector, pipeline, transcript route
   pty/                      PtyBridge (Bun terminal spawn of `tmux attach`), PTY WS handler
   recovery/                 start-up reconcile (D29 lazy path; legacy path for plain adapters)
-  install/                  `ccx install` / `uninstall` / `doctor`, mcp.json, launch-settings.json
+  install/                  `ccx install` / `uninstall` / `doctor`, mcp.json, launch-settings.json; setup.ts: `ccx setup`
+                            (zero-command install: binary, hooks, ccx link, LaunchAgent; see docs/api-changes-2026-12.md)
   net/                      (not yet) QR pairing (0002 D11/C23). Tailscale re-detection (C3) is a 30 s poll in
                             daemon.ts → RunningServer.setRemote
   daemon.ts                 wiring and start-up order (see "Start-up and shutdown")
