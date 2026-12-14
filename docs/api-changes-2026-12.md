@@ -564,6 +564,7 @@ From the product QA review of Dec 15 (`ccx-QA-2026-12-15/REVIEW.md`). New capabi
 | `settings.outsideSessions` | §Q2b: `GET/PUT /v1/settings/outside-sessions` |
 | `pty.roles` | §Q3: `?role=` on the PTY, `role` frames, `GET/POST /v1/threads/:id/size-control` |
 | `delete.preview` | §Q4: `GET /v1/threads/:id/delete-preview`, `GET /v1/projects/:id/delete-preview`, richer delete responses |
+| `history` | §Q5: `GET /v1/threads/:id/history`, `GET/POST /v1/threads/:id/scroll` |
 | `thread.exitState` | §Q6: `Thread.lastExit`, `Thread.resumable`, `Thread.canFork`, `Session.hasMessages` |
 
 ### Q1. Pairing without commands (P0 #1)
@@ -809,6 +810,43 @@ close; their worktrees stay), `mainRepoTouched: false`, `requiresForce` (it has 
   set for kept ccx worktrees (dirty / unmerged / changed).
 - `DeleteProjectResponse` gains `repoPath` (never touched) and `keptPaths`: every thread folder still on disk after the
   delete. Show a receipt ("Kept: ~/src/.ccx-worktrees/shop/fix-cart-ab12cd · Reveal in Finder").
+
+### Q5. Find in terminal history (P1 #7)
+
+tmux keeps up to 50 000 rows of scrollback per thread. The app can search all of it and scroll the terminal to a
+match, without the user knowing tmux.
+
+#### `GET /v1/threads/:id/history?q=…[&regex=true][&case=true][&limit=200][&context=2]` (new) → `HistorySearchResponse`
+
+`q` (1–500 characters) is found case-insensitively as plain text; `regex=true` makes it a JavaScript regular
+expression (400 when invalid, or when it repeats a repeated group such as `(a+)+` / `(a|aa)*`, which could take too
+long); `case=true` makes it case-sensitive. Wrapped lines are searched joined. The newest `limit` matches (max 1000)
+come back oldest first; `truncated` says older ones were left out (or the 1.5 s budget ran out).
+
+```json
+{"threadId": "thr_01…", "query": "npm ERR", "regex": false, "lines": 18342, "truncated": false,
+ "matches": [{"line": 17120, "text": "npm ERR! code ELIFECYCLE", "ranges": [{"start": 0, "end": 7}],
+              "before": ["> app@1.0.0 build", "> tsc -p ."], "after": ["npm ERR! errno 2"]}],
+ "position": {"threadId": "thr_01…", "live": true, "offset": 0, "historySize": 18310, "paneHeight": 35, "topLine": 18310}}
+```
+`line`: the screen row the matching line starts on (0 = oldest row kept), what `POST …/scroll` takes. `ranges` are
+UTF-16 offsets into `text` (highlight them). Errors: 400 (`q` missing, bad flags/limit, bad pattern), 404 unknown
+thread, 409 the tab's terminal is not open (or an outside session).
+
+#### `POST /v1/threads/:id/scroll` (new) — `ScrollRequest` → `ScrollPosition`
+
+Exactly one of:
+- `{"line": 17120}`: scroll so that row is near the middle of the view (tmux copy mode),
+- `{"to": "pageUp"}` / `{"to": "pageDown"}` (leaving copy mode at the bottom) / `{"to": "top"}`,
+- `{"to": "live"}`: **Jump to Live** (leave copy mode).
+
+#### `GET /v1/threads/:id/scroll` (new) → `ScrollPosition`
+
+`{threadId, live, offset, historySize, paneHeight, topLine}`: `live` false while scrolled back (show "Jump to Live");
+`offset` rows above live; position indicator = `topLine / (historySize + paneHeight)`. Poll it while the find bar is
+open, or after scrolling. Copy mode belongs to the pane: when the user scrolls one client (or with the mouse wheel in
+the terminal), every client showing that thread scrolls with it; typing into the terminal while scrolled back goes to
+tmux's copy mode, so jump to live before sending input.
 
 ### Q6. Shell vs Claude: what ended and what can be recovered (P1 #8)
 

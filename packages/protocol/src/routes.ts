@@ -11,6 +11,7 @@ import type {
   ForkThreadRequest,
   ForkThreadResponse,
   HealthResponse,
+  HistorySearchResponse,
   HookEventName,
   HookIngestRequest,
   HookIngestResponse,
@@ -33,6 +34,8 @@ import type {
   ProjectDeletePreview,
   PromptRequest,
   PromptResponse,
+  ScrollPosition,
+  ScrollRequest,
   SizeControlRequest,
   SizeControlResponse,
   StateSnapshot,
@@ -106,6 +109,15 @@ export const TRANSCRIPT_PAGE_MAX = 1000;
  * size, `viewer` never resizes it (default: primary on loopback with the Mac's token, viewer otherwise).
  */
 export const PTY_PARAMS = { cols: "cols", rows: "rows", role: "role" } as const;
+
+/**
+ * GET /v1/threads/:id/history query parameters. `q`: what to find (required, 1–500 characters); `regex=true`: `q` is a
+ * JavaScript regular expression; `case=true`: case-sensitive (default: not); `limit`: newest matches returned (default
+ * HISTORY_LIMIT_DEFAULT, max HISTORY_LIMIT_MAX); `context`: lines before/after each match (default 2, max 10).
+ */
+export const HISTORY_PARAMS = { q: "q", regex: "regex", case: "case", limit: "limit", context: "context" } as const;
+export const HISTORY_LIMIT_DEFAULT = 200;
+export const HISTORY_LIMIT_MAX = 1000;
 
 /** GET /v1/lanes query parameters (both optional, combined with AND). */
 export const LANE_PARAMS = { threadId: "threadId", projectId: "projectId" } as const;
@@ -244,6 +256,12 @@ export const ROUTES = {
   /** Query: TRANSCRIPT_PARAMS. */
   transcript: { method: "GET", path: "/v1/threads/:id/transcript" },
   media: { method: "GET", path: "/v1/threads/:id/media" },
+  /** Search the terminal's whole scrollback. Query: HISTORY_PARAMS. */
+  history: { method: "GET", path: "/v1/threads/:id/history" },
+  /** Where the terminal is scrolled (copy mode). */
+  scrollPosition: { method: "GET", path: "/v1/threads/:id/scroll" },
+  /** Scroll the terminal to a history line, or page / top / live (ScrollRequest). */
+  scroll: { method: "POST", path: "/v1/threads/:id/scroll" },
   /** WS PTY bridge to the thread's tmux window through a grouped view session (loopback + Tailscale). */
   pty: { method: "GET", path: "/v1/threads/:id/pty" },
   /** Terminals showing the thread and which one sets its size. */
@@ -310,6 +328,9 @@ export interface RouteBodies {
   threadDeletePreview: { request: undefined; response: ThreadDeletePreview };
   transcript: { request: undefined; response: TranscriptPage };
   media: { request: undefined; response: undefined };
+  history: { request: undefined; response: HistorySearchResponse };
+  scrollPosition: { request: undefined; response: ScrollPosition };
+  scroll: { request: ScrollRequest; response: ScrollPosition };
   pty: { request: undefined; response: undefined };
   sizeControl: { request: undefined; response: SizeControlResponse };
   giveSizeControl: { request: SizeControlRequest; response: SizeControlResponse };

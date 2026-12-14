@@ -42,6 +42,7 @@ import { DaemonThreadService, type LaunchContext } from "./threads";
 import { ActivityMonitor } from "./threads/activity";
 import { createClaudeProbe } from "./threads/adopt";
 import { ElsewhereTracker } from "./threads/elsewhere";
+import { HistoryService } from "./threads/history";
 import { PaneMonitor } from "./threads/monitor";
 import { ensureTerminalFiles, type TerminalPaths } from "./threads/terminal";
 import { createTmuxServer } from "./tmux";
@@ -390,6 +391,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       folderAccess: { list: () => folderAccess.list(), refresh: () => folderAccess.refresh() },
       pairing,
       outsideSessions: new OutsideSessions({ home: env.HOME || homedir(), ccxHome: config.home, env }),
+      history: new HistoryService({ store, tmux }),
       log,
     });
     serverRef = server;

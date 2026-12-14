@@ -5,6 +5,8 @@ import {
   type FolderAccess,
   type FolderAccessResponse,
   type HealthResponse,
+  HISTORY_LIMIT_MAX,
+  HISTORY_PARAMS,
   HOOK_HEADERS,
   type HookIngestRequest,
   LANE_PARAMS,
@@ -28,6 +30,7 @@ import type { Clock, HookIngest, PermissionBroker, SpawnOrigin, ThreadService, T
 import { LANE_ID_RE } from "../lanes/scan";
 import type { PairingService } from "../pairing/service";
 import { type PtyWsData, type PtyWsHandler, ptyUpgradeData } from "../pty/ws";
+import type { HistoryQuery, HistoryService } from "../threads/history";
 import { handleMediaRequest, handleTranscriptRequest } from "../transcripts/route";
 import { bearerFromHeader, bearerFromWsProtocol, constantTimeEqual } from "./auth";
 import { AuthFailureLimiter, hasSecretQuery, hostAllowed, originAllowed } from "./guards";
@@ -84,6 +87,8 @@ export interface HttpDeps {
    * token authenticates.
    */
   pairing?: PairingRoutes;
+  /** GET /v1/threads/:id/history, GET/POST /v1/threads/:id/scroll (threads/history.ts). Absent → 501. */
+  history?: Pick<HistoryService, "search" | "position" | "scroll">;
   /** GET/POST /v1/threads/:id/size-control (PtyWsHandler). Absent → 501. */
   sizeControl?: Pick<PtyWsHandler, "sizeControl" | "giveSizeControl">;
   /** GET/PUT /v1/settings/outside-sessions (install/outside.ts). Absent → 501. */
@@ -157,6 +162,34 @@ function parseForce(url: URL): boolean {
   if (raw === null || raw === "false" || raw === "0") return false;
   if (raw === "true" || raw === "1" || raw === "") return true;
   throw new CcxError("bad_request", `${DELETE_FORCE_PARAM} must be true or false`);
+}
+
+/** GET /v1/threads/:id/history query (HISTORY_PARAMS). */
+function parseHistoryQuery(url: URL): HistoryQuery {
+  const p = url.searchParams;
+  const q = p.get(HISTORY_PARAMS.q);
+  if (q === null || q === "") throw new CcxError("bad_request", "q is required");
+  const flag = (name: string) => {
+    const v = p.get(name);
+    if (v === null || v === "false" || v === "0") return false;
+    if (v === "true" || v === "1" || v === "") return true;
+    throw new CcxError("bad_request", `${name} must be true or false`);
+  };
+  const int = (name: string, max: number): number | undefined => {
+    const v = p.get(name);
+    if (v === null || v === "") return undefined;
+    if (!/^\d{1,5}$/.test(v) || Number(v) > max) throw new CcxError("bad_request", `${name} must be 0-${max}`);
+    return Number(v);
+  };
+  const limit = int(HISTORY_PARAMS.limit, HISTORY_LIMIT_MAX);
+  const context = int(HISTORY_PARAMS.context, 10);
+  return {
+    q,
+    regex: flag(HISTORY_PARAMS.regex),
+    caseSensitive: flag(HISTORY_PARAMS.case),
+    ...(limit !== undefined ? { limit: Math.max(1, limit) } : {}),
+    ...(context !== undefined ? { context } : {}),
+  };
 }
 
 /** Thread id of a wrapped hook: header and body must agree; both absent = unmanaged session (principle 4). */
@@ -347,6 +380,18 @@ export function createFetchHandler(deps: HttpDeps) {
       if (!deps.sizeControl) throw notImplemented("terminal bridge");
       const input = await body(req, "SizeControlRequest");
       return json(await deps.sizeControl.giveSizeControl(id as string, input.clientId));
+    })
+    .add("GET", ROUTES.history.path, async ({ url }, { id }) => {
+      if (!deps.history) throw notImplemented("terminal history");
+      return json(await deps.history.search(id as string, parseHistoryQuery(url)));
+    })
+    .add("GET", ROUTES.scrollPosition.path, async (_ctx, { id }) => {
+      if (!deps.history) throw notImplemented("terminal history");
+      return json(await deps.history.position(id as string));
+    })
+    .add("POST", ROUTES.scroll.path, async ({ req }, { id }) => {
+      if (!deps.history) throw notImplemented("terminal history");
+      return json(await deps.history.scroll(id as string, await body(req, "ScrollRequest")));
     })
     .add("GET", ROUTES.media.path, async ({ url }, { id }) => {
       if (!deps.transcripts) throw notImplemented("transcripts");

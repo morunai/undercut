@@ -2828,6 +2828,93 @@ export type SizeControlRequest = {
     clientId: string;
 }
 
+/**
+ * GET /v1/threads/:id/history?q=…: matches in the terminal's whole scrollback (up to the 50
+ * 000 rows tmux keeps), oldest first. Only the newest `limit` matches are returned
+ * (`truncated`).
+ */
+export type HistorySearchResponse = {
+    /**
+     * Lines searched (wrapped rows joined).
+     */
+    lines:    number;
+    matches:  HistoryMatch[];
+    position: ScrollPosition;
+    query:    string;
+    regex:    boolean;
+    threadId: string;
+    /**
+     * More matches than `limit` (the oldest were left out), or the search hit its time budget.
+     */
+    truncated: boolean;
+}
+
+export type HistoryMatch = {
+    after: string[];
+    /**
+     * Lines before it (context), oldest first.
+     */
+    before: string[];
+    /**
+     * Screen row where the matching line starts, counted from the oldest scrollback row (0).
+     * Send it to POST …/scroll as `line`.
+     */
+    line: number;
+    /**
+     * Where the query matches in `text`.
+     */
+    ranges: HistoryRange[];
+    /**
+     * The whole line (wrapped rows joined), ANSI removed.
+     */
+    text: string;
+}
+
+export type HistoryRange = {
+    end: number;
+    /**
+     * UTF-16 index into `text` (JavaScript / NSString).
+     */
+    start: number;
+}
+
+/**
+ * Where a thread's terminal is scrolled (tmux copy mode of its pane: shared by every client
+ * that shows it).
+ */
+export type ScrollPosition = {
+    /**
+     * Rows of scrollback above the screen.
+     */
+    historySize: number;
+    /**
+     * Showing the live screen (not scrolled back): hide "Jump to live".
+     */
+    live: boolean;
+    /**
+     * Rows above live (0 = live).
+     */
+    offset:     number;
+    paneHeight: number;
+    threadId:   string;
+    /**
+     * Row (HistoryMatch.line numbering) at the top of the view: position indicator = topLine /
+     * (historySize + paneHeight).
+     */
+    topLine: number;
+}
+
+/**
+ * POST /v1/threads/:id/scroll: exactly one of `line` (a HistoryMatch.line: shown near the
+ * middle of the view) or `to` (`live` leaves scrollback, `top`, `pageUp`, `pageDown`).
+ */
+export type ScrollRequest = {
+    line?: number;
+    to?:   To;
+}
+
+export type To = "live" | "top" | "pageUp" | "pageDown";
+
 /** Discriminated union of every transcript.schema.json `oneOf` variant, keyed by `kind`. */
 export type TranscriptMessage =
   | UserMessage

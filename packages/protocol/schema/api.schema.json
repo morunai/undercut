@@ -1532,6 +1532,146 @@
           "maxLength": 64
         }
       }
+    },
+    "ScrollPosition": {
+      "title": "ScrollPosition",
+      "description": "Where a thread's terminal is scrolled (tmux copy mode of its pane: shared by every client that shows it).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "live", "offset", "historySize", "paneHeight", "topLine"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "live": {
+          "type": "boolean",
+          "description": "Showing the live screen (not scrolled back): hide \"Jump to live\"."
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Rows above live (0 = live)."
+        },
+        "historySize": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Rows of scrollback above the screen."
+        },
+        "paneHeight": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "topLine": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Row (HistoryMatch.line numbering) at the top of the view: position indicator = topLine / (historySize + paneHeight)."
+        }
+      }
+    },
+    "HistoryRange": {
+      "title": "HistoryRange",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end"],
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "UTF-16 index into `text` (JavaScript / NSString)."
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "HistoryMatch": {
+      "title": "HistoryMatch",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["line", "text", "ranges", "before", "after"],
+      "properties": {
+        "line": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Screen row where the matching line starts, counted from the oldest scrollback row (0). Send it to POST …/scroll as `line`."
+        },
+        "text": {
+          "type": "string",
+          "description": "The whole line (wrapped rows joined), ANSI removed."
+        },
+        "ranges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HistoryRange"
+          },
+          "description": "Where the query matches in `text`."
+        },
+        "before": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Lines before it (context), oldest first."
+        },
+        "after": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "HistorySearchResponse": {
+      "title": "HistorySearchResponse",
+      "description": "GET /v1/threads/:id/history?q=…: matches in the terminal's whole scrollback (up to the 50 000 rows tmux keeps), oldest first. Only the newest `limit` matches are returned (`truncated`).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "query", "regex", "lines", "matches", "truncated", "position"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "regex": {
+          "type": "boolean"
+        },
+        "lines": {
+          "type": "integer",
+          "description": "Lines searched (wrapped rows joined)."
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HistoryMatch"
+          }
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "More matches than `limit` (the oldest were left out), or the search hit its time budget."
+        },
+        "position": {
+          "$ref": "#/$defs/ScrollPosition"
+        }
+      }
+    },
+    "ScrollRequest": {
+      "title": "ScrollRequest",
+      "description": "POST /v1/threads/:id/scroll: exactly one of `line` (a HistoryMatch.line: shown near the middle of the view) or `to` (`live` leaves scrollback, `top`, `pageUp`, `pageDown`).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "line": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "to": {
+          "type": "string",
+          "enum": ["live", "top", "pageUp", "pageDown"]
+        }
+      }
     }
   }
 }

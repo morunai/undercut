@@ -24,5 +24,6 @@ export const DAEMON_CAPABILITIES = [
   "settings.outsideSessions",
   "pty.roles",
   "delete.preview",
+  "history",
   "thread.exitState",
 ] as const;

@@ -85,6 +85,11 @@
 //   let terminalClient = try? JSONDecoder().decode(TerminalClient.self, from: jsonData)
 //   let sizeControlResponse = try? JSONDecoder().decode(SizeControlResponse.self, from: jsonData)
 //   let sizeControlRequest = try? JSONDecoder().decode(SizeControlRequest.self, from: jsonData)
+//   let scrollPosition = try? JSONDecoder().decode(ScrollPosition.self, from: jsonData)
+//   let historyRange = try? JSONDecoder().decode(HistoryRange.self, from: jsonData)
+//   let historyMatch = try? JSONDecoder().decode(HistoryMatch.self, from: jsonData)
+//   let historySearchResponse = try? JSONDecoder().decode(HistorySearchResponse.self, from: jsonData)
+//   let scrollRequest = try? JSONDecoder().decode(ScrollRequest.self, from: jsonData)
 
 import Foundation
 
@@ -3168,6 +3173,149 @@ public struct SizeControlRequest: Codable {
     public init(clientID: String) {
         self.clientID = clientID
     }
+}
+
+/// GET /v1/threads/:id/history?q=…: matches in the terminal's whole scrollback (up to the 50
+/// 000 rows tmux keeps), oldest first. Only the newest `limit` matches are returned
+/// (`truncated`).
+// MARK: - HistorySearchResponse
+public struct HistorySearchResponse: Codable {
+    /// Lines searched (wrapped rows joined).
+    public let lines: Int
+    public let matches: [HistoryMatch]
+    public let position: ScrollPosition
+    public let query: String
+    public let regex: Bool
+    public let threadID: String
+    /// More matches than `limit` (the oldest were left out), or the search hit its time budget.
+    public let truncated: Bool
+
+    public enum CodingKeys: String, CodingKey {
+        case lines = "lines"
+        case matches = "matches"
+        case position = "position"
+        case query = "query"
+        case regex = "regex"
+        case threadID = "threadId"
+        case truncated = "truncated"
+    }
+
+    public init(lines: Int, matches: [HistoryMatch], position: ScrollPosition, query: String, regex: Bool, threadID: String, truncated: Bool) {
+        self.lines = lines
+        self.matches = matches
+        self.position = position
+        self.query = query
+        self.regex = regex
+        self.threadID = threadID
+        self.truncated = truncated
+    }
+}
+
+// MARK: - HistoryMatch
+public struct HistoryMatch: Codable {
+    public let after: [String]
+    /// Lines before it (context), oldest first.
+    public let before: [String]
+    /// Screen row where the matching line starts, counted from the oldest scrollback row (0).
+    /// Send it to POST …/scroll as `line`.
+    public let line: Int
+    /// Where the query matches in `text`.
+    public let ranges: [HistoryRange]
+    /// The whole line (wrapped rows joined), ANSI removed.
+    public let text: String
+
+    public enum CodingKeys: String, CodingKey {
+        case after = "after"
+        case before = "before"
+        case line = "line"
+        case ranges = "ranges"
+        case text = "text"
+    }
+
+    public init(after: [String], before: [String], line: Int, ranges: [HistoryRange], text: String) {
+        self.after = after
+        self.before = before
+        self.line = line
+        self.ranges = ranges
+        self.text = text
+    }
+}
+
+// MARK: - HistoryRange
+public struct HistoryRange: Codable {
+    public let end: Int
+    /// UTF-16 index into `text` (JavaScript / NSString).
+    public let start: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case end = "end"
+        case start = "start"
+    }
+
+    public init(end: Int, start: Int) {
+        self.end = end
+        self.start = start
+    }
+}
+
+/// Where a thread's terminal is scrolled (tmux copy mode of its pane: shared by every client
+/// that shows it).
+// MARK: - ScrollPosition
+public struct ScrollPosition: Codable {
+    /// Rows of scrollback above the screen.
+    public let historySize: Int
+    /// Showing the live screen (not scrolled back): hide "Jump to live".
+    public let live: Bool
+    /// Rows above live (0 = live).
+    public let offset: Int
+    public let paneHeight: Int
+    public let threadID: String
+    /// Row (HistoryMatch.line numbering) at the top of the view: position indicator = topLine /
+    /// (historySize + paneHeight).
+    public let topLine: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case historySize = "historySize"
+        case live = "live"
+        case offset = "offset"
+        case paneHeight = "paneHeight"
+        case threadID = "threadId"
+        case topLine = "topLine"
+    }
+
+    public init(historySize: Int, live: Bool, offset: Int, paneHeight: Int, threadID: String, topLine: Int) {
+        self.historySize = historySize
+        self.live = live
+        self.offset = offset
+        self.paneHeight = paneHeight
+        self.threadID = threadID
+        self.topLine = topLine
+    }
+}
+
+/// POST /v1/threads/:id/scroll: exactly one of `line` (a HistoryMatch.line: shown near the
+/// middle of the view) or `to` (`live` leaves scrollback, `top`, `pageUp`, `pageDown`).
+// MARK: - ScrollRequest
+public struct ScrollRequest: Codable {
+    public let line: Int?
+    public let to: To?
+
+    public enum CodingKeys: String, CodingKey {
+        case line = "line"
+        case to = "to"
+    }
+
+    public init(line: Int?, to: To?) {
+        self.line = line
+        self.to = to
+    }
+}
+
+public enum To: String, Codable {
+    case live = "live"
+    case pageDown = "pageDown"
+    case pageUp = "pageUp"
+    case top = "top"
 }
 
 // MARK: - Encode/decode helpers

@@ -81,6 +81,9 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.trustThread.method, routePath("trustThread", { id: "thr_a" })],
   [ROUTES.transcript.method, routePath("transcript", { id: "thr_a" })],
   [ROUTES.media.method, routePath("media", { id: "thr_a" })],
+  [ROUTES.history.method, routePath("history", { id: "thr_a" })],
+  [ROUTES.scrollPosition.method, routePath("scrollPosition", { id: "thr_a" })],
+  [ROUTES.scroll.method, routePath("scroll", { id: "thr_a" }), { to: "live" }],
   [ROUTES.adoptThread.method, routePath("adoptThread", { id: "thr_a" })],
   [ROUTES.adoptCheck.method, routePath("adoptCheck", { id: "thr_a" })],
   [ROUTES.outsideSessions.method, ROUTES.outsideSessions.path],
@@ -194,6 +197,35 @@ describe("auth", () => {
 });
 
 describe("routes", () => {
+  test("history: query parameters are parsed and checked", async () => {
+    const seen: unknown[] = [];
+    const handler = createFetchHandler({
+      token: TOKEN,
+      threads: new FakeThreadService(new InMemoryEventBus()),
+      health: { version: "x", startedAt: 0 },
+      history: {
+        search: async (id, q) => {
+          seen.push([id, q]);
+          const position = { threadId: id, live: true, offset: 0, historySize: 0, paneHeight: 24, topLine: 0 };
+          return { threadId: id, query: q.q, regex: false, lines: 0, matches: [], truncated: false, position };
+        },
+        position: async () => Promise.reject(new Error("unused")),
+        scroll: async () => Promise.reject(new Error("unused")),
+      },
+    });
+    const srv = { upgrade: () => true, timeout: () => {} } as unknown as Parameters<typeof handler>[1];
+    const get = (query: string) =>
+      handler(
+        new Request(`http://127.0.0.1:1${routePath("history", { id: "thr_a" })}${query}`, { headers: AUTH }),
+        srv,
+      );
+    expect((await get("?q=npm%20ERR&regex=true&case=1&limit=5&context=0"))?.status).toBe(200);
+    expect(seen).toEqual([["thr_a", { q: "npm ERR", regex: true, caseSensitive: true, limit: 5, context: 0 }]]);
+    expect((await get(""))?.status).toBe(400);
+    expect((await get("?q=x&limit=99999"))?.status).toBe(400);
+    expect((await get("?q=x&regex=maybe"))?.status).toBe(400);
+  });
+
   test("delete preview passes ?force and changes nothing", async () => {
     const res = await call("GET", `${routePath("threadDeletePreview", { id: "thr_a" })}?force=true`);
     expect(res.status).toBe(200);

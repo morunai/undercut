@@ -242,6 +242,69 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
   }
 
   /**
+   * The whole scrollback of a pane, twice (one tmux invocation, so both describe the same moment): `joined` with
+   * wrapped lines joined (`capture-pane -J`), `rows` one line per screen row; plus the scroll state. Rows are what
+   * copy-mode positions count; joined lines are what people search (threads/history.ts maps one to the other).
+   */
+  async historySnapshot(paneId: string): Promise<HistorySnapshot> {
+    checkPaneId(paneId);
+    const marker = `__ccx_history_${process.pid}_${Date.now()}__`;
+    const r = await this.run([
+      ...["capture-pane", "-p", "-J", "-S", "-", "-E", "-", "-t", paneId, ";"],
+      ...["display-message", "-p", marker, ";"],
+      ...["capture-pane", "-p", "-S", "-", "-E", "-", "-t", paneId, ";"],
+      ...["display-message", "-p", marker, ";"],
+      ...["display-message", "-p", "-t", paneId, POSITION_FORMAT],
+    ]);
+    if (r.code !== 0) throw paneError("capture-pane", r, paneId);
+    const parts = r.stdout.split(`${marker}\n`);
+    if (parts.length !== 3) throw paneError("capture-pane", { code: 1, stderr: "unexpected output" }, paneId);
+    return {
+      joined: splitLines(parts[0] as string),
+      rows: splitLines(parts[1] as string),
+      ...parsePosition(parts[2] as string),
+    };
+  }
+
+  /** Scroll state of a pane (copy mode). */
+  async panePosition(paneId: string): Promise<PanePosition> {
+    checkPaneId(paneId);
+    const r = await this.run(["display-message", "-p", "-t", paneId, POSITION_FORMAT]);
+    if (r.code !== 0) throw paneError("display-message", r, paneId);
+    return parsePosition(r.stdout);
+  }
+
+  /**
+   * Drive the pane's copy mode: `live` leaves it, `top` / `pageUp` / `pageDown` move, `offset` puts the view
+   * `offset` rows above live (tmux `goto-line`; 0 = live). Copy mode belongs to the pane, so every client showing it
+   * scrolls together.
+   */
+  async scrollPane(
+    paneId: string,
+    action: { kind: "live" | "top" | "pageUp" | "pageDown" } | { kind: "offset"; offset: number },
+  ): Promise<PanePosition> {
+    checkPaneId(paneId);
+    const now = await this.panePosition(paneId);
+    let args: string[] | undefined;
+    const enter = ["copy-mode", "-t", paneId, ";"];
+    if (action.kind === "live" || (action.kind === "offset" && action.offset <= 0)) {
+      if (now.inMode) args = ["send-keys", "-X", "-t", paneId, "cancel"];
+    } else if (action.kind === "top") args = [...enter, "send-keys", "-X", "-t", paneId, "history-top"];
+    else if (action.kind === "pageUp") args = [...enter, "send-keys", "-X", "-t", paneId, "page-up"];
+    else if (action.kind === "pageDown") {
+      if (now.inMode) args = ["send-keys", "-X", "-t", paneId, "page-down-and-cancel"];
+    } else if (action.kind === "offset") {
+      const offset = Math.min(Math.floor(action.offset), now.historySize);
+      args = [...enter, "send-keys", "-X", "-t", paneId, "goto-line", String(offset)];
+    }
+    if (args) {
+      const r = await this.run(args);
+      if (r.code !== 0) throw paneError("copy-mode", r, paneId);
+    }
+    return this.panePosition(paneId);
+  }
+
+  /**
    * Visible text of several panes in one tmux invocation (perf: one spawn per tick for every working thread). A
    * marker line separates the outputs. Throws when any pane is missing (tmux stops at the first failing command);
    * callers fall back to capturePane per pane.
@@ -385,6 +448,47 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
   attachEnv(): Record<string, string> {
     return { ...this.clientEnv, TERM: "xterm-256color" };
   }
+}
+
+/** A pane's whole scrollback (historySnapshot). */
+export interface HistorySnapshot extends PanePosition {
+  /** Logical lines, wrapped rows joined (`capture-pane -J`), oldest first. */
+  joined: string[];
+  /** One entry per screen row (history rows, then the visible ones), oldest first. */
+  rows: string[];
+}
+
+export interface PanePosition {
+  historySize: number;
+  paneHeight: number;
+  paneWidth: number;
+  /** Rows above live the view shows (copy mode); 0 = live. */
+  offset: number;
+  inMode: boolean;
+}
+
+const POSITION_FORMAT =
+  "#{history_size} #{pane_height} #{pane_width} #{?scroll_position,#{scroll_position},0} #{pane_in_mode}";
+
+function parsePosition(out: string): PanePosition {
+  const [h, ph, pw, off, mode] = out
+    .trim()
+    .split(/\s+/)
+    .map((n) => Number(n));
+  return {
+    historySize: h || 0,
+    paneHeight: ph || 0,
+    paneWidth: pw || 0,
+    offset: off || 0,
+    inMode: mode === 1,
+  };
+}
+
+/** capture-pane output → lines (its final newline is not an extra empty line). */
+function splitLines(text: string): string[] {
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines;
 }
 
 function checkPaneId(paneId: string): void {
