@@ -7,8 +7,10 @@
 # it as Contents/Resources/ccxd and runs `ccxd setup --json` on first launch / after an update; setup copies it to
 # ~/.ccx/bin/ccx and points the LaunchAgent at that copy.
 #
-# The build id (GET /v1/health `build`, `ccxd version --json`) is `git describe --always --dirty`, so the app can
-# tell a stale running daemon from the one it bundles. Default target: this machine (e.g. bun-darwin-arm64).
+# The build id (GET /v1/health `build`, `ccxd version --json`) is `<git describe --always --dirty>.<fingerprint>`,
+# the fingerprint being the first 12 hex digits of scripts/daemon-fingerprint.sh (a hash over everything the binary
+# embeds). So the app tells a stale running daemon from the one it bundles even when both come from the same dirty
+# revision. Also writes <out>.fingerprint (the full digest). Default target: this machine (e.g. bun-darwin-arm64).
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,13 +20,16 @@ while [ $# -gt 0 ]; do
   case $1 in
     --out) out=$2; shift 2 ;;
     --target) target=$2; shift 2 ;;
-    -h | --help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "build-daemon-binary: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 
-build=$(git -C "$root" describe --always --dirty 2>/dev/null || echo unknown)
-case $build in *[!A-Za-z0-9._-]*) build=unknown ;; esac
+rev=$(git -C "$root" describe --always --dirty 2>/dev/null || echo unknown)
+case $rev in *[!A-Za-z0-9._-]*) rev=unknown ;; esac
+fingerprint=$("$root/scripts/daemon-fingerprint.sh" "$root")
+case $fingerprint in *[!0-9a-f]* | "") echo "build-daemon-binary: no fingerprint" >&2; exit 1 ;; esac
+build="$rev.$(printf '%.12s' "$fingerprint")"
 mkdir -p "$(dirname "$out")"
 
 cd "$root"
@@ -34,5 +39,6 @@ set -- bun build --compile --minify --sourcemap=none \
 if [ -n "$target" ]; then set -- "$@" --target "$target"; fi
 "$@" >/dev/null
 
+echo "$fingerprint" > "$out.fingerprint"
 "$out" version --json
 echo "built $out ($(du -h "$out" | cut -f1 | tr -d ' '))" >&2
