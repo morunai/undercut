@@ -87,6 +87,11 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
       // Truecolor through tmux (xterm.js/iTerm/Warp all do 24-bit) and no Esc delay for the Claude TUI.
       ...["set-option", "-s", "terminal-features[90]", "xterm-256color:RGB", ";"],
       ...["set-option", "-s", "escape-time", "10", ";"],
+      // Wheel scrolls tmux history (the view is an alternate screen, so a client terminal has no scrollback of its
+      // own and would turn the wheel into arrow keys for claude's prompt history). Copies reach the client
+      // clipboard through OSC 52.
+      ...["set-option", "-g", "mouse", "on", ";"],
+      ...["set-option", "-s", "set-clipboard", "on", ";"],
       ...["set-option", "-g", "-w", "remain-on-exit", "on", ";"],
       ...["set-option", "-g", "history-limit", HISTORY_LIMIT, ";"],
       ...["set-hook", "-g", "session-window-changed", RELEASE_HOOK, ";"],
