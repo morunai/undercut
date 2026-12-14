@@ -133,6 +133,22 @@ struct ComposerIntentTests {
         #expect(await client.sentCommands == ["/clear"])
     }
 
+    /// Take over ends exactly the processes the user confirmed; a changed set is refused (nothing is signalled).
+    @Test func takeoverSendsTheConfirmedProcesses() async throws {
+        let client = MockDaemonClient(options: .init(script: .none))
+        let store = AppStore(client: client)
+        let id = MockFixture.IDs.zshProfiling
+        let shown = try #require(await client.currentState.thread(id)?.openElsewhere)
+        #expect(shown.confirmedProcesses.map(\.pid) == [48213])
+        let stale = shown.patched(["processes": .array([.object(["pid": .number(48213), "started": .string("earlier")])])])
+        #expect(await store.takeover(id, confirmed: stale) != nil)
+        #expect(await client.currentState.thread(id)?.openElsewhere != nil)
+        #expect(await store.takeover(id, confirmed: shown) == nil)
+        #expect(await client.currentState.thread(id)?.openElsewhere == nil)
+        let body = String(data: try JSONEncoder().encode(TakeoverRequest(processes: shown.confirmedProcesses)), encoding: .utf8) ?? ""
+        #expect(body.contains("\"started\":\"Tue Dec 15 00:58:02 2026\""))
+    }
+
     @Test func liveClientSendsAsCommandAndExplicitNullParent() throws {
         let body = PromptRequest(asCommand: true, submit: nil, text: "/clear")
         let json = String(data: try JSONEncoder().encode(body), encoding: .utf8) ?? ""

@@ -84,10 +84,13 @@ final class MacDaemonClientTests: XCTestCase {
         XCTAssertEqual(StubProtocol.requests.last?.httpMethod, "PATCH")
         XCTAssertEqual(body(StubProtocol.requests.last!)["name"] as? String, "Web")
         StubProtocol.handler = { _ in (200, Fixtures.data(["ok": true, "killedPids": [4], "thread": Fixtures.threadJSON()])) }
-        let t = try await client.takeoverThread(id: "thr_1")
+        let t = try await client.takeoverThread(id: "thr_1", processes: [ProcessIdentity(pid: 4, started: "Tue Dec 15 01:23:45 2026")])
         XCTAssertEqual(t?.id, "thr_1")
         XCTAssertEqual(StubProtocol.requests.last?.httpMethod, "POST")
         XCTAssertEqual(StubProtocol.requests.last?.url?.path, "/v1/threads/thr_1/takeover")
+        let processes = body(StubProtocol.requests.last!)["processes"] as? [[String: Any]]
+        XCTAssertEqual(processes?.first?["pid"] as? Int, 4)
+        XCTAssertEqual(processes?.first?["started"] as? String, "Tue Dec 15 01:23:45 2026")
     }
 
     func testUpdateThreadSendsOnlySetFields() async throws {

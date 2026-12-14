@@ -152,8 +152,9 @@ final class LiveDaemonClient: DaemonClient {
         _ = try await send(request("v1/threads/\(escape(threadId))", method: "DELETE", query: query))
     }
 
-    func takeoverThread(threadId: String) async throws {
-        _ = try await send(request("v1/threads/\(escape(threadId))/takeover", method: "POST"))
+    func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws {
+        _ = try await send(request("v1/threads/\(escape(threadId))/takeover", method: "POST",
+                                   body: TakeoverRequest(processes: processes)))
     }
 
     func renameProject(projectId: String, name: String) async throws {

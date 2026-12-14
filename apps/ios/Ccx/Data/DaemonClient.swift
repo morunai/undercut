@@ -60,7 +60,8 @@ protocol DaemonClient: Sendable {
 
     /// `POST /v1/threads/:id/takeover`: end the outside claude process(es) running the thread's session
     /// (`openElsewhere.pids` only) and resume it in ccx's window. 409 when it is not open elsewhere.
-    func takeoverThread(threadId: String) async throws
+    /// `processes`: exactly the `openElsewhere.processes` the user confirmed; 409 when that set changed.
+    func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws
 
     /// `PATCH /v1/projects/:id {name}`: display name only, never the folder.
     func renameProject(projectId: String, name: String) async throws
@@ -88,7 +89,7 @@ extension DaemonClient {
     }
     func moveThread(threadId: String, parentThreadId: String?) async throws { throw DaemonClientError.unsupported }
     func renameThread(threadId: String, title: String) async throws { throw DaemonClientError.unsupported }
-    func takeoverThread(threadId: String) async throws { throw DaemonClientError.unsupported }
+    func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws { throw DaemonClientError.unsupported }
     func createThread(projectId: String, kind: NewThreadKind, worktree: Bool) async throws -> CcxThread {
         throw DaemonClientError.unsupported
     }

@@ -346,9 +346,9 @@ final class AppStore {
     }
 
     /// Take the session over from another terminal: returns the daemon's refusal, or nil on success.
-    func takeover(_ threadId: String) async -> String? {
+    func takeover(_ threadId: String, confirmed: OpenElsewhere) async -> String? {
         do {
-            try await client.takeoverThread(threadId: threadId)
+            try await client.takeoverThread(threadId: threadId, processes: confirmed.confirmedProcesses)
             return nil
         } catch {
             return error.localizedDescription

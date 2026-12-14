@@ -240,8 +240,8 @@ final class ForeignDaemonCheckTests: XCTestCase {
     }
 
     func testOnlyTheSameLiveDaemonIsSignalled() {
-        let proc = ProcessIdentity(pid: 4242, startedAt: 1_000, executable: "/opt/homebrew/bin/bun")
-        let lookup: (Int32) -> ProcessIdentity? = { $0 == 4242 ? proc : nil }
+        let proc = KernelProcess(pid: 4242, startedAt: 1_000, executable: "/opt/homebrew/bin/bun")
+        let lookup: (Int32) -> KernelProcess? = { $0 == 4242 ? proc : nil }
         XCTAssertEqual(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242, startedAt: 1_000_400,
                                                                                          exe: "/opt/homebrew/bin/bun"),
                                                       process: lookup).get(), 4242)
@@ -258,16 +258,16 @@ final class ForeignDaemonCheckTests: XCTestCase {
         XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 1, health: health(pid: 1), process: lookup).get())
         // An old daemon without identity fields: only a daemon-looking executable.
         XCTAssertNotNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242), process: lookup).get())
-        let shell = ProcessIdentity(pid: 4242, startedAt: 1_000, executable: "/bin/zsh")
+        let shell = KernelProcess(pid: 4242, startedAt: 1_000, executable: "/bin/zsh")
         XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242), process: { _ in shell }).get())
     }
 
-    func testProcessIdentityOfSelf() throws {
-        let me = try XCTUnwrap(ProcessIdentity.of(getpid()))
+    func testKernelProcessOfSelf() throws {
+        let me = try XCTUnwrap(KernelProcess.of(getpid()))
         XCTAssertLessThan(me.startedAt, Date().timeIntervalSince1970)
         XCTAssertGreaterThan(me.startedAt, Date().timeIntervalSince1970 - 3600)
         XCTAssertNotNil(me.executable)
-        XCTAssertNil(ProcessIdentity.of(-1))
+        XCTAssertNil(KernelProcess.of(-1))
     }
 }
 

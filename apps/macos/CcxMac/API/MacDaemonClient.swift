@@ -151,8 +151,8 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
                            query: force ? [URLQueryItem(name: "force", value: "true")] : [])
     }
 
-    func takeoverThread(id: String) async throws -> CcxThread? {
-        let data = try await send("POST", "v1/threads/\(escape(id))/takeover")
+    func takeoverThread(id: String, processes: [ProcessIdentity]) async throws -> CcxThread? {
+        let data = try await send("POST", "v1/threads/\(escape(id))/takeover", body: TakeoverRequest(processes: processes))
         return try? Self.decodeThread(from: data)
     }
 

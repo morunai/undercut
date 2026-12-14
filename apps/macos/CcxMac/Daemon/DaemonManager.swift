@@ -130,7 +130,7 @@ final class DaemonManager {
         // Re-probe now: the notice may have been up for a while, and its pid may since belong to something else.
         let health = try? await api.health()
         let pid: Int32
-        switch ForeignDaemonCheck.verify(expectedPid: f.pid, health: health, process: ProcessIdentity.of) {
+        switch ForeignDaemonCheck.verify(expectedPid: f.pid, health: health, process: KernelProcess.of) {
         case .success(let p): pid = p
         case .failure(let why):
             installError = why.message

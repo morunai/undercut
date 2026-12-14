@@ -272,9 +272,11 @@ private struct TakeoverSheet: View {
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             Button("Take Over", role: .destructive) {
+                // Exactly what the sheet shows right now is confirmed (the daemon refuses if that set changed).
+                guard let shown = elsewhere else { return }
                 busy = true
                 Task {
-                    if await model.store.takeover(threadId) {
+                    if await model.store.takeover(threadId, confirmed: shown) {
                         model.open(.thread(threadId))
                         dismiss()
                     }
@@ -284,7 +286,7 @@ private struct TakeoverSheet: View {
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
             .tint(.ccxActionDestructiveBg)
-            .disabled(busy)
+            .disabled(busy || elsewhere == nil)
         }
     }
 }

@@ -42,6 +42,17 @@ extension ThreadStatus: @unchecked Sendable, CaseIterable {
 extension ThreadKind: @unchecked Sendable {}
 extension NewThreadKind: @unchecked Sendable {}
 extension OpenElsewhere: @unchecked Sendable {}
+extension ProcessIdentity: @unchecked Sendable, Equatable {
+    public static func == (a: ProcessIdentity, b: ProcessIdentity) -> Bool { a.pid == b.pid && a.started == b.started }
+}
+
+extension OpenElsewhere {
+    /// What a take over confirms (`TakeoverRequest.processes`): exactly the processes shown to the user. A daemon
+    /// that predates `processes` gets the pids (it ignores the body).
+    var confirmedProcesses: [ProcessIdentity] {
+        processes ?? pids.map { ProcessIdentity(pid: $0, started: "") }
+    }
+}
 extension AgentStatus: @unchecked Sendable {}
 extension AgentKind: @unchecked Sendable {}
 extension PermissionStatus: @unchecked Sendable {}
@@ -133,6 +144,7 @@ extension Agent: JSONPatchable {
 }
 extension Statusline: JSONPatchable {}
 extension PermissionRequest: JSONPatchable {}
+extension OpenElsewhere: JSONPatchable {}
 extension TranscriptMessage: JSONPatchable {}
 
 // MARK: - JSON value

@@ -355,9 +355,10 @@ final class MacStore {
         }
     }
 
-    func takeover(_ id: String) async -> Bool {
+    /// `confirmed`: the `openElsewhere` the sheet showed; only those processes are ended.
+    func takeover(_ id: String, confirmed: OpenElsewhere) async -> Bool {
         await run("Couldn't open the session here") {
-            if let t = try await api.takeoverThread(id: id) { state.apply(.threadUpserted(t)) }
+            if let t = try await api.takeoverThread(id: id, processes: confirmed.confirmedProcesses) { state.apply(.threadUpserted(t)) }
         }
     }
 

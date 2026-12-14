@@ -119,6 +119,7 @@ extension MockFixture {
         state.threads[i] = state.threads[i].patched(["openElsewhere": .object([
             "app": .string("Warp"), "duplicate": .bool(false), "pid": .number(48213), "pids": .array([.number(48213)]),
             "sessionId": .string("ses_\(id)"), "since": .number(Double(since)), "tty": .string("ttys003"),
+            "processes": .array([.object(["pid": .number(48213), "started": .string("Tue Dec 15 00:58:02 2026")])]),
         ])])
         let session = "ses_\(id)"
         state.transcripts[TranscriptKey(threadId: id, agentId: nil)] = [

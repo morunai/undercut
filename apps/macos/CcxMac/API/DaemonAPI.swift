@@ -37,7 +37,8 @@ protocol DaemonAPI: Sendable {
     func adoptThread(id: String, force: Bool) async throws
     /// `POST /v1/threads/:id/takeover`: end the claude that has this session open in another terminal
     /// (`Thread.openElsewhere.pids`) and resume it in ccx's window.
-    func takeoverThread(id: String) async throws -> CcxThread?
+    /// `processes`: exactly the `openElsewhere.processes` the user confirmed; 409 when that set changed.
+    func takeoverThread(id: String, processes: [ProcessIdentity]) async throws -> CcxThread?
 
     /// `GET /v1/threads/:id/transcript[?agentId][&cursor]`: the newest page (`cursor == nil`) or the page before
     /// `cursor`; `nextCursor` is absent at the start of the chain.

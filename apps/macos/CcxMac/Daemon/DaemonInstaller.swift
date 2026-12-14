@@ -588,13 +588,13 @@ enum CcxDataDirectory {
 }
 
 /// A running process as the kernel sees it (start time, executable).
-struct ProcessIdentity: Equatable, Sendable {
+struct KernelProcess: Equatable, Sendable {
     var pid: Int32
     /// Start time, Unix seconds.
     var startedAt: TimeInterval
     var executable: String?
 
-    static func of(_ pid: Int32) -> ProcessIdentity? {
+    static func of(_ pid: Int32) -> KernelProcess? {
         guard pid > 0 else { return nil }
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
@@ -604,7 +604,7 @@ struct ProcessIdentity: Equatable, Sendable {
         var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         let n = proc_pidpath(pid, &buf, UInt32(buf.count))
         let path = n > 0 ? String(cString: buf) : nil
-        return ProcessIdentity(pid: pid, startedAt: TimeInterval(tv.tv_sec) + TimeInterval(tv.tv_usec) / 1_000_000,
+        return KernelProcess(pid: pid, startedAt: TimeInterval(tv.tv_sec) + TimeInterval(tv.tv_usec) / 1_000_000,
                                executable: path)
     }
 }
@@ -616,7 +616,7 @@ struct ProcessIdentity: Equatable, Sendable {
 enum ForeignDaemonCheck {
     struct Refusal: Error, Equatable { var message: String }
 
-    static func verify(expectedPid: Int, health: HealthInfo?, process: (Int32) -> ProcessIdentity?) -> Result<Int32, Refusal> {
+    static func verify(expectedPid: Int, health: HealthInfo?, process: (Int32) -> KernelProcess?) -> Result<Int32, Refusal> {
         guard let pid = Int32(exactly: expectedPid), pid > 1 else {
             return .failure(Refusal(message: "The other ccx daemon reported an invalid pid (\(expectedPid))."))
         }

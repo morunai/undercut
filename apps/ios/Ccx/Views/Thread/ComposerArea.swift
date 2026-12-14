@@ -344,6 +344,8 @@ private struct TakeoverCard: View {
     let thread: CcxThread
     let elsewhere: OpenElsewhere
     @State private var confirming = false
+    /// What the confirmation dialog showed: exactly these processes are taken over.
+    @State private var confirmed: OpenElsewhere?
     @State private var sending = false
     @State private var refusal: String?
 
@@ -355,6 +357,7 @@ private struct TakeoverCard: View {
                 .foregroundStyle(refusal == nil ? Color.ccxTextSecondary : Color.ccxStatusNeedsInputFg)
                 .fixedSize(horizontal: false, vertical: true)
             Button {
+                confirmed = elsewhere
                 confirming = true
             } label: {
                 Label("Take over", systemImage: "arrow.down.to.line").frame(maxWidth: .infinity)
@@ -391,7 +394,7 @@ private struct TakeoverCard: View {
     private func takeOver() {
         sending = true
         Task {
-            refusal = await store.takeover(thread.id)
+            refusal = await store.takeover(thread.id, confirmed: confirmed ?? elsewhere)
             sending = false
         }
     }

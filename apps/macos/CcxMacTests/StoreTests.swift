@@ -116,7 +116,7 @@ final class MacStoreTests: XCTestCase {
         XCTAssertEqual(api.calls.last, "createThread prj_1 terminal")
     }
 
-    func testRenameRejectsBlankAndTakeoverClearsFlag() async {
+    func testRenameRejectsBlankAndTakeoverClearsFlag() async throws {
         let api = FakeAPI()
         let store = MacStore(api: api)
         store.load(api.snapshot)
@@ -124,13 +124,15 @@ final class MacStoreTests: XCTestCase {
         XCTAssertFalse(blank)
         XCTAssertTrue(api.calls.isEmpty)
         store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(extra: ["openElsewhere": [
-            "pid": 5, "pids": [5], "sessionId": "s", "duplicate": false, "since": 1]]))))
-        XCTAssertEqual(store.openElsewhere("thr_1")?.pid, 5)
+            "pid": 5, "pids": [5], "sessionId": "s", "duplicate": false, "since": 1,
+            "processes": [["pid": 5, "started": "Tue Dec 15 01:23:45 2026"]]]]))))
+        let shown = try XCTUnwrap(store.openElsewhere("thr_1"))
+        XCTAssertEqual(shown.pid, 5)
         api.takeoverResult = Fixtures.thread()
-        let ok = await store.takeover("thr_1")
+        let ok = await store.takeover("thr_1", confirmed: shown)
         XCTAssertTrue(ok)
         XCTAssertNil(store.openElsewhere("thr_1"))
-        XCTAssertEqual(api.calls.last, "takeover thr_1")
+        XCTAssertEqual(api.calls.last, "takeover thr_1 5@Tue Dec 15 01:23:45 2026", "only the confirmed process")
     }
 
     func testFailuresBecomeToasts() async {

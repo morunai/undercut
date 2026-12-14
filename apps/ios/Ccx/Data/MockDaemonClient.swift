@@ -213,10 +213,14 @@ actor MockDaemonClient: DaemonClient {
         emit(.threadRemoved(id: threadId))
     }
 
-    func takeoverThread(threadId: String) async throws {
+    func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws {
         guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
-        guard thread.openElsewhere != nil else {
+        guard let elsewhere = thread.openElsewhere else {
             throw DaemonClientError.http(status: 409, code: "conflict", message: "The session is not open elsewhere.")
+        }
+        // Like the daemon: only the processes the user confirmed, else nothing is signalled.
+        guard elsewhere.confirmedProcesses == processes else {
+            throw DaemonClientError.http(status: 409, code: "conflict", message: "The processes changed since you confirmed; check again.")
         }
         emit(.threadUpserted(thread.patched(["openElsewhere": nil, "unmanaged": nil, "tmuxWindow": .string(threadId),
                                              "status": .string(ThreadStatus.idle.rawValue),

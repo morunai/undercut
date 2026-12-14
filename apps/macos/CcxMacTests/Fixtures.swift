@@ -88,7 +88,10 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     func trustThread(id: String) async throws { try record("trust \(id)") }
     func adoptThread(id: String, force: Bool) async throws { try record("adopt \(id) force=\(force)") }
     var takeoverResult: CcxThread?
-    func takeoverThread(id: String) async throws -> CcxThread? { try record("takeover \(id)"); return takeoverResult }
+    func takeoverThread(id: String, processes: [ProcessIdentity]) async throws -> CcxThread? {
+        try record("takeover \(id) \(processes.map { "\($0.pid)@\($0.started)" }.joined(separator: ","))")
+        return takeoverResult
+    }
     /// Transcript pages by cursor (nil = newest).
     var transcriptPages: [String?: TranscriptPage] = [:]
     func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
