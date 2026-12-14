@@ -14,6 +14,7 @@
 		2D56830DA85CD9EAA411522E /* StatusIndicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D780E8768BE2C2296B88BDE1 /* StatusIndicator.swift */; };
 		2F8E10B053D74A9079E708C4 /* Router.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE108C5AB24492A8B4E91F65 /* Router.swift */; };
 		32085BEE04CF79F66F151A80 /* ChatSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2686482FE3DC035BF4B4B299 /* ChatSheets.swift */; };
+		3291572D9EC2E183EF5FEBE5 /* HitchMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFDDC1AD062C1732B086A995 /* HitchMonitor.swift */; };
 		33BC34F1E1855B5486097CF7 /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9627DC9D9C0A306D3E248A8A /* DesignTokens.swift */; };
 		41CC5D148A34F132DC7F288D /* PtyConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF2665D62E44844BD8334D7A /* PtyConnection.swift */; };
 		4C4DD51A23B17ED191CAD303 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 50CF6454715515C8866607EC /* SwiftTerm */; };
@@ -38,6 +39,7 @@
 		A12DF41317BEE901804F0823 /* LiveDaemonClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D0D4DE69B3F3381F8CDCC75 /* LiveDaemonClient.swift */; };
 		B12566A4B91AC297334F57E5 /* LiveClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BA1F94D367E53A3D09FB6EC /* LiveClientTests.swift */; };
 		B808AF08FCF6718AFFCE80B9 /* ConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6F1725D987621C509207061 /* ConnectView.swift */; };
+		BAC68B4104CFAFECA454D053 /* PerformanceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF8C143AAFBF7E5B2495C998 /* PerformanceUITests.swift */; };
 		C90135AAD7813185336C64D4 /* CcxApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DB885B682898EB161B6DD2E /* CcxApp.swift */; };
 		CD2072D494A7680484B6AA0E /* TranscriptFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 557AD28C394F9E6D715AECA8 /* TranscriptFeed.swift */; };
 		D01B688B150B1059E2FB6E0D /* DaemonConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21484B10A309786B473CEC82 /* DaemonConfig.swift */; };
@@ -110,8 +112,10 @@
 		BBAF6CB4DF04CFD0527341B0 /* ChatModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModelTests.swift; sourceTree = "<group>"; };
 		C2C462B00BE4DC794E466854 /* Metrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Metrics.swift; sourceTree = "<group>"; };
 		CA036110C71C33988B2B7267 /* ChatStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStyle.swift; sourceTree = "<group>"; };
+		CF8C143AAFBF7E5B2495C998 /* PerformanceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerformanceUITests.swift; sourceTree = "<group>"; };
 		D780E8768BE2C2296B88BDE1 /* StatusIndicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusIndicator.swift; sourceTree = "<group>"; };
 		DE108C5AB24492A8B4E91F65 /* Router.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Router.swift; sourceTree = "<group>"; };
+		DFDDC1AD062C1732B086A995 /* HitchMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HitchMonitor.swift; sourceTree = "<group>"; };
 		E22DBDA22B8C2C4D7A950F12 /* ThreadTreeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadTreeTests.swift; sourceTree = "<group>"; };
 		E6DD4C8CDFD2FED2526C0BAF /* LiveDaemonE2ETests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveDaemonE2ETests.swift; sourceTree = "<group>"; };
 		E851AC1B872659335040D2FD /* MockFixtureCI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockFixtureCI.swift; sourceTree = "<group>"; };
@@ -140,6 +144,7 @@
 			children = (
 				E6DD4C8CDFD2FED2526C0BAF /* LiveDaemonE2ETests.swift */,
 				0FF93B6B310608BD1FB163CD /* MockFlowUITests.swift */,
+				CF8C143AAFBF7E5B2495C998 /* PerformanceUITests.swift */,
 				50520D2FA387CF0F097124E3 /* UITestSupport.swift */,
 			);
 			path = CcxUITests;
@@ -310,6 +315,7 @@
 		D032AC351B3EAD3C1C97E401 /* Support */ = {
 			isa = PBXGroup;
 			children = (
+				DFDDC1AD062C1732B086A995 /* HitchMonitor.swift */,
 				B1D32B6678D47BCA0A84EA8D /* Info.plist */,
 			);
 			path = Support;
@@ -459,6 +465,7 @@
 				D01B688B150B1059E2FB6E0D /* DaemonConfig.swift in Sources */,
 				33BC34F1E1855B5486097CF7 /* DesignTokens.swift in Sources */,
 				6A1B8993A660058484DCBCFA /* Formatting.swift in Sources */,
+				3291572D9EC2E183EF5FEBE5 /* HitchMonitor.swift in Sources */,
 				F7B7910F1316D94BBEE031DF /* LanesMenu.swift in Sources */,
 				D57BE9444D9864871DFD2249 /* LaunchOptions.swift in Sources */,
 				A12DF41317BEE901804F0823 /* LiveDaemonClient.swift in Sources */,
@@ -502,6 +509,7 @@
 			files = (
 				87721EA1496CECB5D2107419 /* LiveDaemonE2ETests.swift in Sources */,
 				640DA801A27FAED128C0733B /* MockFlowUITests.swift in Sources */,
+				BAC68B4104CFAFECA454D053 /* PerformanceUITests.swift in Sources */,
 				FA106C1777D5343447421575 /* UITestSupport.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

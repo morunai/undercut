@@ -13,15 +13,24 @@ struct ChatTranscriptView: View {
     var pendingAgent = false
 
     @State private var atBottom = true
+    /// Only the latest rows are built at first (a 2k-message transcript opens instantly); reaching the top of
+    /// what is shown adds an earlier page.
+    @State private var window = ChatTranscriptView.page
+    static let page = 120
 
     var body: some View {
         let feed = store.feed(threadId: threadId, agentId: agentId)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: ChatStyle.rowSpacing) {
-                    ForEach(feed.items) { item in
-                        ChatRow(item: item, key: TranscriptKey(threadId: threadId, agentId: agentId))
-                            .id(item.id)
+                    let shown = router.chatStartsAtTop ? feed.rows[...] : feed.rows.suffix(window)
+                    if shown.count < feed.rows.count {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .onAppear { window += ChatTranscriptView.page * 2 }
+                    }
+                    ForEach(shown) { row in
+                        ChatRow(item: row.item, key: TranscriptKey(threadId: threadId, agentId: agentId))
                     }
                     if agentId == nil {
                         TranscriptTail(threadId: threadId)
@@ -34,12 +43,13 @@ struct ChatTranscriptView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .onScrollGeometryChange(for: Bool.self) { geo in
                 geo.visibleRect.maxY >= geo.contentSize.height - 120
             } action: { _, isAtBottom in
                 if isAtBottom != atBottom { atBottom = isAtBottom }
             }
-            .onChange(of: feed.items.last?.id) { _, _ in
+            .onChange(of: feed.rows.last?.id) { _, _ in
                 // Follow new messages only when already at the bottom (never yank the reader back down).
                 if atBottom { withAnimation(.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) } }
             }
@@ -52,6 +62,21 @@ struct ChatTranscriptView: View {
                 Task { @MainActor in
                     await Task.yield()
                     proxy.scrollTo(BottomAnchor.id, anchor: .bottom)
+                }
+            }
+            .task(id: feed.items.count > 0) {
+                // `-ccxAutoScroll YES` (perf checks): scroll to the top and back in steps, like a fast flick.
+                guard UserDefaults.standard.bool(forKey: "ccxAutoScroll"), agentId == nil, !feed.items.isEmpty else { return }
+                try? await Task.sleep(for: .seconds(2))
+                window = feed.rows.count
+                try? await Task.sleep(for: .seconds(1))
+                let ids = feed.rows.map(\.id)
+                for pass in 0..<2 {
+                    let order = pass.isMultiple(of: 2) ? Array(ids.reversed()) : ids
+                    for id in stride(from: 0, to: order.count, by: 4).map({ order[$0] }) {
+                        proxy.scrollTo(id, anchor: .center)
+                        try? await Task.sleep(for: .milliseconds(16))
+                    }
                 }
             }
             .onChange(of: feed.items.isEmpty) { _, empty in

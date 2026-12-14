@@ -23,7 +23,7 @@ private struct BlockView: View {
     var body: some View {
         switch block.kind {
         case .paragraph(let s):
-            InlineText.make(s).chatBody()
+            InlineText.make(s).chatBody(code: InlineText.hasCode(s))
         case .heading(let level, let s):
             Text(s)
                 .font(level <= 1 ? .title3.weight(.semibold) : level == 2 ? .headline : .body.weight(.semibold))
@@ -40,13 +40,13 @@ private struct BlockView: View {
                             } else {
                                 // A solid dot, like the Claude app (the "•" glyph is too light at 17 pt).
                                 Text("●").font(.system(size: 7))
-                                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] - 5 }
+                                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
                             }
                         }
                         .foregroundStyle(Color.ccxTextPrimary)
                         .frame(width: ChatStyle.listMarkerWidth, alignment: item.ordered ? .leading : .center)
                         .padding(.trailing, ChatStyle.listMarkerGap)
-                        InlineText.make(item.text).chatBody()
+                        InlineText.make(item.text).chatBody(code: InlineText.hasCode(item.text))
                     }
                     .padding(.leading, CGFloat(item.depth) * ChatStyle.listIndent)
                 }
@@ -94,6 +94,10 @@ struct CodeBlock: View {
 
 /// Prose with `inline code` drawn on rounded pills (a `TextRenderer` paints behind runs tagged as code).
 enum InlineText {
+    static func hasCode(_ s: AttributedString) -> Bool {
+        s.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true }
+    }
+
     static func make(_ s: AttributedString) -> Text {
         var segments: [Text] = []
         var current = AttributedString()
@@ -134,10 +138,27 @@ struct InlineCodeRenderer: TextRenderer {
 }
 
 extension Text {
-    /// Assistant / prompt prose: 17 pt with the Claude app's leading, inline code on pills.
-    func chatBody() -> some View {
-        textRenderer(InlineCodeRenderer())
-            .font(ChatStyle.body)
+    /// Assistant / prompt prose: 17 pt with the Claude app's leading; `code` draws inline code on pills (a custom
+    /// renderer costs layout time, so plain prose skips it).
+    @MainActor
+    func chatBody(code: Bool = false) -> some View {
+        modifier(ChatProse(code: code))
+    }
+}
+
+private struct ChatProse: ViewModifier {
+    let code: Bool
+
+    func body(content: Content) -> some View {
+        if code {
+            styled(content.textRenderer(InlineCodeRenderer()))
+        } else {
+            styled(content)
+        }
+    }
+
+    private func styled(_ v: some View) -> some View {
+        v.font(ChatStyle.body)
             .foregroundStyle(Color.ccxTextPrimary)
             .tint(Color.ccxTextLink)
             .lineSpacing(ChatStyle.lineSpacing)

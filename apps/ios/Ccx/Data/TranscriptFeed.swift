@@ -10,6 +10,9 @@ import os
 final class TranscriptFeed {
     private(set) var messages: [TranscriptMessage] = []
     private(set) var items: [ChatItem] = []
+    /// `items` boxed with their id computed once: the chat's ForEach reads ids of every row on each update, and
+    /// copying a box is a retain instead of copying a whole `TranscriptMessage`.
+    private(set) var rows: [ChatRowBox] = []
     @ObservationIgnored private var index: [String: Int] = [:]
 
     static let signposter = OSSignposter(subsystem: "dev.ccx.ios", category: "Transcript")
@@ -40,6 +43,18 @@ final class TranscriptFeed {
         let state = Self.signposter.beginInterval("group", "\(list.count) messages")
         messages = list
         items = ChatItem.grouped(from: list)
+        rows = items.map(ChatRowBox.init)
         Self.signposter.endInterval("group", state)
+    }
+}
+
+/// One chat row: an immutable `ChatItem` with its id.
+final class ChatRowBox: Identifiable, Sendable {
+    let id: String
+    let item: ChatItem
+
+    init(_ item: ChatItem) {
+        id = item.id
+        self.item = item
     }
 }
