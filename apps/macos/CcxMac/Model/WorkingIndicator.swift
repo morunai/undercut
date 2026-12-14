@@ -50,20 +50,18 @@ struct WorkingIndicator: Equatable, Sendable {
 
     static let spinnerFrames: [String] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"]
     static let doneGlyph = "✻"
-    private static let workingVerbs = ["Working", "Brewing", "Cooking", "Churning", "Pondering", "Crunching", "Musing", "Noodling"]
-    private static let doneVerbs = ["Worked", "Brewed", "Cooked", "Churned", "Pondered", "Crunched", "Mused", "Noodled"]
 
     /// Combines the thread status, the daemon's `activity` (preferred) and the local turn timing.
     static func make(thread: CcxThread, activity: ThreadActivity?, local: LocalTurn?, now: Date) -> WorkingIndicator? {
         let working = thread.status == .working || (activity?.isWorking == true && thread.status != .needsInput)
         let started = activity?.startedAt.map(Date.init(epochMs:)) ?? local?.startedAt
-        let seed = verbSeed(thread.id, started)
         if thread.status == .needsInput {
             return WorkingIndicator(phase: .waiting, verb: "Waiting for you", elapsed: 0, tokens: nil)
         }
         if working {
             let start = started ?? Date(epochMs: thread.updatedAt)
-            let verb = activity?.verb.flatMap(Self.presentVerb) ?? workingVerbs[seed % workingVerbs.count]
+            // Without the daemon's verb, stay neutral rather than contradict the spinner word in the TUI.
+            let verb = activity?.verb.flatMap(Self.presentVerb) ?? "Working"
             return WorkingIndicator(phase: .working, verb: verb, elapsed: max(0, now.timeIntervalSince(start)),
                                     tokens: activity?.outputTokens)
         }
@@ -72,7 +70,7 @@ struct WorkingIndicator: Equatable, Sendable {
         guard let start = started, let end = ended, end >= start else { return nil }
         let duration = end.timeIntervalSince(start)
         guard duration >= 1 else { return nil }
-        let verb = activity?.verb.flatMap(Self.pastVerb) ?? doneVerbs[seed % doneVerbs.count]
+        let verb = activity?.verb.flatMap(Self.pastVerb) ?? "Worked"
         return WorkingIndicator(phase: .done, verb: verb, elapsed: duration, tokens: activity?.outputTokens)
     }
 
@@ -111,13 +109,6 @@ struct WorkingIndicator: Equatable, Sendable {
             return k >= 100 ? "\(Int(k.rounded()))k" : String(format: "%.1fk", k)
         default: return String(format: "%.1fM", Double(n) / 1_000_000)
         }
-    }
-
-    private static func verbSeed(_ id: String, _ start: Date?) -> Int {
-        var h = 5381
-        for b in id.utf8 { h = (h &* 33) &+ Int(b) }
-        if let start { h = h &+ Int(start.timeIntervalSince1970) }
-        return abs(h % 997)
     }
 
     private static func presentVerb(_ v: String) -> String? {

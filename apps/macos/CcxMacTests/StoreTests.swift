@@ -1,0 +1,126 @@
+import XCTest
+@testable import Ccx
+
+@MainActor
+final class MacStoreTests: XCTestCase {
+    func testRunLoadsSnapshotAndAppliesEvents() async {
+        let api = FakeAPI()
+        api.eventsToSend = [
+            .core(.threadStatus(threadId: "thr_1", status: .working)),
+            .extras(threadId: "thr_1", ThreadExtras(kind: "terminal")),
+        ]
+        let store = MacStore(api: api, autoReconnect: false)
+        await store.run()
+        XCTAssertTrue(store.hasLoaded)
+        XCTAssertEqual(store.thread("thr_1")?.status, .working)
+        XCTAssertTrue(store.isTerminalThread(store.thread("thr_1")!))
+        XCTAssertNotNil(store.activity.turns["thr_1"])
+        XCTAssertEqual(store.connectionEpoch, 1)
+    }
+
+    func testProjectRemovedDropsItsThreads() {
+        let store = MacStore(api: FakeAPI())
+        store.load(FakeAPI().snapshot)
+        XCTAssertEqual(store.state.threads.count, 1)
+        store.apply(.projectRemoved(id: "prj_1"))
+        XCTAssertTrue(store.state.projects.isEmpty)
+        XCTAssertTrue(store.state.threads.isEmpty)
+    }
+
+    func testExtrasKeepActivityFromActivityEvents() {
+        let store = MacStore(api: FakeAPI())
+        store.load(FakeAPI().snapshot)
+        store.apply(.activity(threadId: "thr_1", ThreadActivity(startedAt: 1, outputTokens: 5)))
+        store.apply(.extras(threadId: "thr_1", ThreadExtras(openElsewhere: OpenElsewhere(pid: 3))))
+        XCTAssertEqual(store.extras(for: "thr_1").activity?.outputTokens, 5)
+        XCTAssertEqual(store.openElsewhere("thr_1")?.pid, 3)
+    }
+
+    func testDeleteThreadReturnsRefusalAndForceWorks() async {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        api.error = DaemonClientError.http(status: 409, code: "conflict", message: "unmerged work on ccx/fix")
+        let refusal = await store.deleteThread("thr_1", force: false)
+        XCTAssertEqual(refusal, "unmerged work on ccx/fix")
+        XCTAssertNotNil(store.thread("thr_1"))
+        api.error = nil
+        let ok = await store.deleteThread("thr_1", force: true)
+        XCTAssertNil(ok)
+        XCTAssertNil(store.thread("thr_1"))
+        XCTAssertEqual(api.calls.suffix(2), ["deleteThread thr_1 force=false", "deleteThread thr_1 force=true"])
+    }
+
+    func testDeleteProject409MeansConfirmAgain() async {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        api.error = DaemonClientError.http(status: 409, code: nil, message: nil)
+        let refusal = await store.deleteProject("prj_1", force: false)
+        XCTAssertNotNil(refusal)
+        XCTAssertNotNil(store.project("prj_1"))
+        api.error = nil
+        let ok = await store.deleteProject("prj_1", force: true)
+        XCTAssertNil(ok)
+        XCTAssertNil(store.project("prj_1"))
+    }
+
+    func testNewTerminalOnOldDaemonExplainsInsteadOfRawError() async {
+        let api = FakeAPI()
+        api.error = DaemonClientError.http(status: 400, code: "bad_request", message: "CreateThreadRequest: /kind must be equal to one of the allowed values")
+        let store = MacStore(api: api)
+        let t = await store.newThread(projectId: "prj_1", kind: .terminal)
+        XCTAssertNil(t)
+        XCTAssertTrue(store.toast?.message.contains("can't open plain terminals") == true)
+    }
+
+    func testNewTerminalMarksKind() async {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        let t = await store.newThread(projectId: "prj_1", kind: .terminal)
+        XCTAssertEqual(t?.id, "thr_new")
+        XCTAssertTrue(store.isTerminalThread(store.thread("thr_new")!))
+        XCTAssertEqual(api.calls.last, "createThread prj_1 terminal")
+    }
+
+    func testRenameRejectsBlankAndTakeoverClearsFlag() async {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        let blank = await store.renameThread("thr_1", to: "   ")
+        XCTAssertFalse(blank)
+        XCTAssertTrue(api.calls.isEmpty)
+        store.apply(.extras(threadId: "thr_1", ThreadExtras(openElsewhere: OpenElsewhere())))
+        let ok = await store.takeover("thr_1")
+        XCTAssertTrue(ok)
+        XCTAssertNil(store.openElsewhere("thr_1"))
+        XCTAssertEqual(api.calls.last, "takeover thr_1")
+    }
+
+    func testFailuresBecomeToasts() async {
+        let api = FakeAPI()
+        api.error = DaemonClientError.http(status: 500, code: "internal", message: "boom")
+        let store = MacStore(api: api)
+        await store.resume("thr_1")
+        XCTAssertEqual(store.toast?.message, "Couldn't resume the thread: boom")
+    }
+}
+
+@MainActor
+final class AppModelTests: XCTestCase {
+    func testOpenCloseAndPersistTabs() {
+        let defaults = UserDefaults(suiteName: "ccx-tests-\(UUID().uuidString)")!
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
+        let api = FakeAPI()
+        let model = AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, bundled: nil, defaults: defaults),
+                             defaults: defaults)
+        model.open(.thread("a"))
+        model.open(.thread("b"))
+        XCTAssertEqual(model.selectedTab, .thread("b"))
+        let restored = AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, bundled: nil, defaults: defaults),
+                                defaults: defaults)
+        XCTAssertEqual(restored.tabs.tabs, [.thread("a"), .thread("b")])
+        restored.close(.thread("b"))
+        XCTAssertEqual(restored.selectedTab, .thread("a"))
+    }
+}

@@ -64,6 +64,9 @@ final class AppModel {
         tabs = Self.loadTabs(defaults: defaults, key: "ccx.tabs.\(config.port)")
     }
 
+    /// The unit tests run inside the app: never touch a daemon or launchd from there.
+    static var isUnitTestHost: Bool { ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil }
+
     static func live() -> AppModel {
         let config = DaemonConfig.fromEnvironment()
         // A test/preview instance (own port or launchd label) keeps its UI state apart from the real one.
@@ -74,7 +77,7 @@ final class AppModel {
     }
 
     func start() {
-        guard !started else { return }
+        guard !started, !Self.isUnitTestHost else { return }
         started = true
         #if DEBUG
         Automation.install(model: self)
