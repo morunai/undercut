@@ -140,7 +140,9 @@ describe("workspace projects", () => {
     git(join(acme, "api"), "worktree", "add", "-q", "-b", "feat/login", lanePath);
     writeFileSync(join(lanePath, "wip.txt"), "unsaved work");
     const res = await svc.deleteThread(thread.id, { force: true });
-    expect(res).toEqual({ threadId: thread.id, windowKilled: true, worktreeRemoved: false, branchDeleted: false });
+    expect(res).toMatchObject({ threadId: thread.id, windowKilled: true, worktreeRemoved: false, branchDeleted: false });
+    expect(res.worktree).toBeUndefined(); // a workspace thread has no folder of its own
+    expect(res.branch).toBeUndefined();
     expect(git(join(acme, "api"), "worktree", "list")).toContain(lanePath);
     expect(git(lanePath, "status", "--porcelain")).toContain("wip.txt");
     await svc.deleteThread(fork.id, { force: true });
