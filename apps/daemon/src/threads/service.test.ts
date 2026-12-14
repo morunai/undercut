@@ -7,6 +7,7 @@ import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from 
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Thread } from "@ccx/protocol";
 import { systemClock } from "../clock";
 import { CcxError } from "../errors";
 import type { BusEvent } from "../events";
@@ -215,6 +216,64 @@ describe("fork, prompt, status, updates", () => {
     expect(git(repo, "rev-parse", own.branch as string)).toBe(git(repo, "rev-parse", parent.branch as string));
     await until(own.id, `fake-claude cwd: ${own.worktreePath}`);
     await expectCode(svc.forkThread("thr_missing", {}), "not_found");
+  });
+
+  test("a moved fork whose source thread was deleted re-runs from its recorded source, never the new parent", async () => {
+    const service = makeService({ sessionExists: async () => false }); // the fork never wrote its transcript
+    const { thread: a } = await service.createThread({ repoPath: repo, title: "A" });
+    const { thread: b } = await service.createThread({ repoPath: repo, title: "B" });
+    service.sessionStarted({
+      id: "sess-a",
+      threadId: a.id,
+      transcriptPath: "",
+      cwd: "",
+      startedAt: 1,
+      source: "startup",
+    });
+    service.sessionStarted({
+      id: "sess-b",
+      threadId: b.id,
+      transcriptPath: "",
+      cwd: "",
+      startedAt: 2,
+      source: "startup",
+    });
+    const { thread: c } = await service.forkThread(a.id, {});
+    expect(c.forkedFromSessionId).toBe("sess-a");
+    const pending = c.pendingSessionId as string;
+    service.updateThread(c.id, { parentThreadId: b.id });
+    await service.deleteThread(a.id, { force: true });
+    expect(store.getThread(c.id)).toMatchObject({ parentThreadId: b.id, forkedFromSessionId: "sess-a" });
+    expect(store.getThread(c.id)?.forkedFromThreadId).toBeUndefined();
+
+    await tmux.killWindow(c.id);
+    await service.openThread(c.id);
+    await until(c.id, `fake-claude args: --resume sess-a --fork-session --session-id ${pending}`);
+    expect(await screen(c.id)).not.toContain("sess-b");
+    // Recovery (tmux lost the window) re-runs the same fork in its placeholder.
+    await tmux.killWindow(c.id);
+    const report = await createRecovery({
+      store,
+      tmux,
+      threads: service,
+      bus,
+      clock: systemClock,
+      launch: ctx,
+      staggerMs: 1,
+      sessionExists: async () => false,
+    }).reconcile();
+    expect(report.pendingForks).toContain(c.id);
+    await service.openThread(c.id);
+    await until(c.id, `fake-claude args: --resume sess-a --fork-session --session-id ${pending}`);
+
+    // A fork with no recorded source at all is refused, not started from whatever it is nested under.
+    const legacy = { ...(store.getThread(c.id) as Thread), id: "thr_legacyfork", tmuxWindow: "thr_legacyfork" };
+    delete legacy.forkedFromSessionId;
+    delete legacy.parentThreadId;
+    store.insertThread({ ...legacy, sessionIds: [] });
+    store.updateThread("thr_legacyfork", { parentThreadId: b.id }); // nested under B afterwards
+    await expectCode(service.openThread("thr_legacyfork"), "conflict");
+    expect(await tmux.hasWindow("thr_legacyfork")).toBe(false);
   });
 
   test("D25: prompts are pasted into an idle claude at an empty prompt, refused while busy", async () => {

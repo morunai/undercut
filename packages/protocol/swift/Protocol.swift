@@ -963,6 +963,10 @@ public struct Thread: Codable {
     /// Exit status of the claude process (tmux `pane-died` / `#{pane_dead_status}`) while status
     /// is `exited` (ADR 0001 D28).
     public let exitCode: Int?
+    /// Forks: the session this one was forked from, recorded when the fork was made and never
+    /// changed (not by moving it, not when the source thread is deleted). What re-running a fork
+    /// whose own transcript never appeared resumes.
+    public let forkedFromSessionID: String?
     /// Forks: the thread this one was forked from (history). Kept when the fork is moved, so
     /// clients can show "forked from X" for a fork at the top level. Absent when that thread was
     /// deleted.
@@ -1039,6 +1043,7 @@ public struct Thread: Codable {
         case createdAt = "createdAt"
         case cwd = "cwd"
         case exitCode = "exitCode"
+        case forkedFromSessionID = "forkedFromSessionId"
         case forkedFromThreadID = "forkedFromThreadId"
         case forkPointMessageIndex = "forkPointMessageIndex"
         case forkPointMessageUUID = "forkPointMessageUuid"
@@ -1066,7 +1071,7 @@ public struct Thread: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
@@ -1074,6 +1079,7 @@ public struct Thread: Codable {
         self.createdAt = createdAt
         self.cwd = cwd
         self.exitCode = exitCode
+        self.forkedFromSessionID = forkedFromSessionID
         self.forkedFromThreadID = forkedFromThreadID
         self.forkPointMessageIndex = forkPointMessageIndex
         self.forkPointMessageUUID = forkPointMessageUUID
@@ -1278,8 +1284,9 @@ public struct OkResponse: Codable {
 /// upgrade a stale one.
 // MARK: - HealthResponse
 public struct HealthResponse: Codable {
-    /// Build id of the binary (`git describe` stamped by scripts/build-daemon-binary.sh; `dev`
-    /// when run from source).
+    /// Build id of the binary: `<git describe>.<content fingerprint>` stamped by
+    /// scripts/build-daemon-binary.sh (the fingerprint changes with any embedded input, also
+    /// within one dirty revision); `dev` when run from source.
     public let build: String?
     /// Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
     /// `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`.

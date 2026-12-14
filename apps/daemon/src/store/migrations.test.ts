@@ -110,6 +110,33 @@ UPDATE threads SET owns_worktree = 1, owns_branch = CASE WHEN branch != '' THEN 
     db.close();
   });
 
+  test("v9 fork-source-session: a fork remembers its own session's parent, else its origin thread's session", () => {
+    const db = new Database(":memory:");
+    migrate(db, 1, MIGRATIONS.slice(0, 8));
+    db.run("INSERT INTO projects (id, name, repo_path, created_at, pinned) VALUES ('prj_1', 'p', '/r', 1, 0)");
+    const insert = (id: string, kind: string, parent: string | null, active: string | null, pending: string | null) =>
+      db.run(
+        `INSERT INTO threads (id, project_id, title, kind, parent_thread_id, forked_from_thread_id, worktree_path,
+           branch, tmux_window, status, pinned, created_at, updated_at, active_session_id, pending_session_id)
+         VALUES (?, 'prj_1', 't', ?, ?, ?, '/r', 'main', ?, 'idle', 0, 1, 1, ?, ?)`,
+        [id, kind, parent, parent, id, active, pending],
+      );
+    insert("thr_a", "task", null, "sa", null);
+    insert("thr_b", "fork", "thr_a", "sb", null);
+    insert("thr_c", "fork", "thr_a", null, "pc");
+    db.run(
+      `INSERT INTO sessions (id, thread_id, transcript_path, cwd, started_at, source, parent_session_id)
+       VALUES ('sb', 'thr_b', '', '', 1, 'fork', 'sa-old')`,
+    );
+    migrate(db, 2);
+    expect(db.query("SELECT id, forked_from_session_id AS s FROM threads ORDER BY id").all()).toEqual([
+      { id: "thr_a", s: null },
+      { id: "thr_b", s: "sa-old" },
+      { id: "thr_c", s: "sa" },
+    ]);
+    db.close();
+  });
+
   test("applies only pending migrations, in order", () => {
     const db = new Database(":memory:");
     const v2: Migration[] = [

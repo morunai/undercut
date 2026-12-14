@@ -72,7 +72,7 @@ import { createScreenInspector } from "../tmux/screen";
 import { createStoreForkSink, type DetectedFork, type ForkThreadSink } from "../transcripts/fork-sink";
 import { ADOPT_QUIET_MS, type ClaudeProcessProbe, systemClaudeProbe, transcriptAgeMs } from "./adopt";
 import { type ForegroundProbe, systemForegroundProbe, systemShellIdleProbe } from "./foreground";
-import { type LaunchContext, threadCwd } from "./launch";
+import { forkSourceSession, type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
 import { buildTerminalLaunch, buildThreadLaunch } from "./terminal";
@@ -422,6 +422,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       title,
       kind: "fork",
       parentThreadId: parent.id,
+      forkedFromSessionId: parent.activeSessionId,
       cwd: ownWorktree && worktreePath ? worktreePath : threadCwd(parent),
       ...(worktreePath !== undefined ? { worktreePath } : {}),
       ...(branch !== undefined ? { branch } : {}),
@@ -738,11 +739,14 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const exists = this.deps.sessionExists;
     const pending = thread.pendingSessionId;
     if (pending && (!exists || !(await exists(pending).catch(() => false)))) {
-      const own = this.deps.store.getSession(pending);
-      const origin = thread.forkedFromThreadId ?? thread.parentThreadId;
-      const parent = origin ? this.deps.store.getThread(origin) : undefined;
-      const source = own?.parentSessionId ?? parent?.activeSessionId;
-      if (source && source !== pending) return { kind: "fork", sessionId: source, newSessionId: pending };
+      const source = forkSourceSession(this.deps.store, thread, pending);
+      if (!source || source === pending) {
+        throw new CcxError(
+          "conflict",
+          `fork ${thread.id} cannot be started again: the session it was forked from is unknown (fork its source thread again)`,
+        );
+      }
+      return { kind: "fork", sessionId: source, newSessionId: pending };
     }
     if (thread.activeSessionId) {
       // Claude Code writes a session's transcript only on its first message: a session quit before that

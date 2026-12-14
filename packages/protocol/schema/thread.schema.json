@@ -38,6 +38,10 @@
       "type": "string",
       "description": "Forks: the thread this one was forked from (history). Kept when the fork is moved, so clients can show \"forked from X\" for a fork at the top level. Absent when that thread was deleted."
     },
+    "forkedFromSessionId": {
+      "type": "string",
+      "description": "Forks: the session this one was forked from, recorded when the fork was made and never changed (not by moving it, not when the source thread is deleted). What re-running a fork whose own transcript never appeared resumes."
+    },
     "ownsWorktree": {
       "type": "boolean",
       "description": "ccx created `worktreePath` for this thread (`worktree: true`). Only then does deleting the thread remove that worktree; a folder the thread was adopted into, or the repository itself, is never removed. Absent = false."

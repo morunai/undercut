@@ -236,6 +236,21 @@ UPDATE threads SET ${OWNERSHIP_UPDATE}
   WHERE created_at <= COALESCE((SELECT applied_at FROM schema_migrations WHERE version = 7), -1);
 `,
   },
+  {
+    version: 9,
+    name: "fork-source-session",
+    // Thread.forkedFromSessionId: the immutable session a fork came from (re-running a fork never substitutes the
+    // display parent's session). Existing forks: their own session's recorded parent, else the active session of
+    // the thread they were forked from (never the thread they are nested under now).
+    sql: `
+ALTER TABLE threads ADD COLUMN forked_from_session_id TEXT;
+UPDATE threads SET forked_from_session_id = COALESCE(
+    (SELECT s.parent_session_id FROM sessions s
+      WHERE s.id = COALESCE(threads.pending_session_id, threads.active_session_id)),
+    (SELECT p.active_session_id FROM threads p WHERE p.id = threads.forked_from_thread_id))
+  WHERE kind = 'fork';
+`,
+  },
 ];
 
 const BOOKKEEPING = `

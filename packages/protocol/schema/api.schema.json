@@ -83,7 +83,7 @@
         },
         "build": {
           "type": "string",
-          "description": "Build id of the binary (`git describe` stamped by scripts/build-daemon-binary.sh; `dev` when run from source)."
+          "description": "Build id of the binary: `<git describe>.<content fingerprint>` stamped by scripts/build-daemon-binary.sh (the fingerprint changes with any embedded input, also within one dirty revision); `dev` when run from source."
         },
         "executable": {
           "type": "string",

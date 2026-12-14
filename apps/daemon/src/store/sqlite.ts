@@ -286,8 +286,8 @@ class SqliteStoreImpl implements SqliteStore {
              worktree_path, branch, tmux_window, status, status_note, active_session_id, pinned, created_at, updated_at,
              pending_session_id, fork_point_message_index, tmux_window_id, tmux_pane_id, exit_code, permission_mode,
              awaiting_trust, unmanaged, spawned_by, cwd, claude_running, open_elsewhere, forked_from_thread_id,
-             user_detached, owns_worktree, owns_branch)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             user_detached, owns_worktree, owns_branch, forked_from_session_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           t.id,
@@ -323,6 +323,7 @@ class SqliteStoreImpl implements SqliteStore {
           t.userDetached ? 1 : 0,
           t.ownsWorktree ? 1 : 0,
           t.ownsBranch ? 1 : 0,
+          n(t.forkedFromSessionId),
         );
     } catch (err) {
       mapError(err, `thread ${t.id}`);

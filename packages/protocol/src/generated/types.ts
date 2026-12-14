@@ -542,6 +542,12 @@ export type Thread = {
      */
     exitCode?: number;
     /**
+     * Forks: the session this one was forked from, recorded when the fork was made and never
+     * changed (not by moving it, not when the source thread is deleted). What re-running a fork
+     * whose own transcript never appeared resumes.
+     */
+    forkedFromSessionId?: string;
+    /**
      * Forks: the thread this one was forked from (history). Kept when the fork is moved, so
      * clients can show "forked from X" for a fork at the top level. Absent when that thread was
      * deleted.
@@ -1585,8 +1591,9 @@ export type OkResponse = {
  */
 export type HealthResponse = {
     /**
-     * Build id of the binary (`git describe` stamped by scripts/build-daemon-binary.sh; `dev`
-     * when run from source).
+     * Build id of the binary: `<git describe>.<content fingerprint>` stamped by
+     * scripts/build-daemon-binary.sh (the fingerprint changes with any embedded input, also
+     * within one dirty revision); `dev` when run from source.
      */
     build?: string;
     /**

@@ -11,7 +11,7 @@
  */
 import { LAUNCH_HOOKS_ENV, type Thread } from "@ccx/protocol";
 import { CcxError } from "../errors";
-import type { LaunchMode, LaunchSpec } from "../interfaces";
+import type { LaunchMode, LaunchSpec, Store } from "../interfaces";
 import { scrubbedNames, TRUECOLOR_ENV } from "../tmux/env";
 import { promptText, sanitizePaste } from "../tmux/text";
 import type { TerminalPaths } from "./terminal";
@@ -172,4 +172,20 @@ export function buildLaunch(
     ...(ctx.settingsPath ? { settingsPath: ctx.settingsPath } : {}),
   });
   return { cwd: threadCwd(thread), env, cmd: wrapLaunchCommand(ctx, env, claude) };
+}
+
+/**
+ * The session a fork re-runs from: recorded at fork time (forkedFromSessionId), else its own session's recorded
+ * parent, else (rows from before that field) the active session of the thread it was forked from. Never the
+ * thread it is nested under now: a moved fork must not start from an unrelated conversation.
+ */
+export function forkSourceSession(
+  store: Pick<Store, "getSession" | "getThread">,
+  thread: Pick<Thread, "forkedFromSessionId" | "forkedFromThreadId">,
+  ownSessionId: string | undefined,
+): string | undefined {
+  if (thread.forkedFromSessionId) return thread.forkedFromSessionId;
+  const own = ownSessionId ? store.getSession(ownSessionId) : undefined;
+  if (own?.parentSessionId) return own.parentSessionId;
+  return thread.forkedFromThreadId ? store.getThread(thread.forkedFromThreadId)?.activeSessionId : undefined;
 }

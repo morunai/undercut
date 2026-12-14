@@ -1,4 +1,5 @@
 import type { Thread, ThreadStatus } from "@ccx/protocol";
+import { CcxError } from "../errors";
 import type {
   Clock,
   EventBus,
@@ -12,7 +13,7 @@ import type {
   TmuxWindowInfo,
 } from "../interfaces";
 import { type ForegroundProbe, systemForegroundProbe } from "../threads/foreground";
-import type { LaunchContext } from "../threads/launch";
+import { forkSourceSession, type LaunchContext } from "../threads/launch";
 import { buildThreadLaunch } from "../threads/terminal";
 import { isThreadWindow } from "../tmux/adapter";
 import { type Releasable, StaggeredReleaser } from "../tmux/release";
@@ -194,20 +195,16 @@ async function reconcileLazy(
 /** D1 / D4.5 / D29.7: what the placeholder of `thread` execs once released. */
 async function launchMode(deps: RecoveryDeps, thread: Thread, report: RecoveryReport): Promise<LaunchMode> {
   const exists = deps.sessionExists;
-  const forkSource = () => {
-    const pendingId = thread.pendingSessionId ?? thread.activeSessionId;
-    const own = pendingId ? deps.store.getSession(pendingId) : undefined;
-    const origin = thread.forkedFromThreadId ?? thread.parentThreadId;
-    const parent = origin ? deps.store.getThread(origin) : undefined;
-    return own?.parentSessionId ?? parent?.activeSessionId;
-  };
+  const forkSource = () => forkSourceSession(deps.store, thread, thread.pendingSessionId ?? thread.activeSessionId);
   const pending = thread.pendingSessionId;
   if (pending && (!exists || !(await exists(pending)))) {
     const source = forkSource();
-    if (source) {
-      report.pendingForks?.push(thread.id);
-      return { kind: "fork", sessionId: source, newSessionId: pending };
+    // Never substitute another conversation: without its source the fork waits (open says why).
+    if (!source || source === pending) {
+      throw new CcxError("conflict", `fork ${thread.id}: the session it was forked from is unknown`);
     }
+    report.pendingForks?.push(thread.id);
+    return { kind: "fork", sessionId: source, newSessionId: pending };
   }
   const active = thread.activeSessionId;
   if (!active) return { kind: "new" };
