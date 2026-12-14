@@ -112,6 +112,54 @@
         }
       }
     },
+    "UpdateProjectRequest": {
+      "title": "UpdateProjectRequest",
+      "description": "PATCH /v1/projects/:id. Absent keys are unchanged. Renaming changes the display name only (never the folder).",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\r\\n]*$"
+        },
+        "pinned": {
+          "type": "boolean"
+        }
+      }
+    },
+    "UpdateProjectResponse": {
+      "title": "UpdateProjectResponse",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project"],
+      "properties": {
+        "project": {
+          "$ref": "project.schema.json"
+        }
+      }
+    },
+    "DeleteProjectResponse": {
+      "title": "DeleteProjectResponse",
+      "description": "DELETE /v1/projects/:id[?force=true]. Without force a project that still has threads answers 409 `conflict` and nothing changes. With force every thread is deleted first (DELETE /v1/threads/:id semantics: windows killed, clean merged ccx worktrees removed). A ccx worktree with uncommitted or unmerged work is never discarded by a project delete: it stays on disk with its branch (`keptWorktree`). The project folder itself is never touched.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectId", "threads"],
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "threads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeleteThreadResponse"
+          },
+          "description": "One entry per deleted thread, children before parents."
+        }
+      }
+    },
     "NewThreadKind": {
       "title": "NewThreadKind",
       "description": "Kinds accepted by POST /v1/threads (forks use POST /v1/threads/:id/fork).",
@@ -293,6 +341,10 @@
         },
         "branchDeleted": {
           "type": "boolean"
+        },
+        "keptWorktree": {
+          "type": "string",
+          "description": "Project delete only: this ccx worktree had uncommitted or unmerged work, so it (and its branch) were left on disk."
         }
       }
     },

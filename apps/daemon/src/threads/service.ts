@@ -25,6 +25,7 @@ import type {
   CreateProjectResponse,
   CreateThreadRequest,
   CreateThreadResponse,
+  DeleteProjectResponse,
   DeleteThreadResponse,
   ForkThreadRequest,
   ForkThreadResponse,
@@ -37,6 +38,7 @@ import type {
   StateSnapshot,
   Thread,
   ThreadStatus,
+  UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
@@ -47,6 +49,7 @@ import type {
   IdProvider,
   LaunchMode,
   LaunchSpec,
+  ProjectPatch,
   ScreenInspector,
   SpawnOrigin,
   Store,
@@ -163,6 +166,44 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     this.deps.store.insertProject(project);
     this.deps.bus.publish("project.created", { project });
     return { project, created: true };
+  }
+
+  updateProject(projectId: string, req: UpdateProjectRequest): Project {
+    const before = this.requireProject(projectId);
+    const patch: ProjectPatch = {};
+    if (req.name !== undefined) {
+      const name = label(req.name);
+      if (!name) throw new CcxError("bad_request", "name must not be empty");
+      if (name !== before.name) patch.name = name;
+    }
+    if (req.pinned !== undefined && req.pinned !== before.pinned) patch.pinned = req.pinned;
+    if (Object.keys(patch).length === 0) return before;
+    const project = this.deps.store.updateProject(projectId, patch);
+    this.deps.bus.publish("project.updated", { project });
+    return project;
+  }
+
+  async deleteProject(projectId: string, opts: { force: boolean }): Promise<DeleteProjectResponse> {
+    this.requireProject(projectId);
+    const threads = this.deps.store.listThreads({ projectId });
+    if (threads.length > 0 && !opts.force) {
+      throw new CcxError(
+        "conflict",
+        `project ${projectId} still has ${threads.length} thread(s); delete them first or pass force`,
+      );
+    }
+    const results: DeleteThreadResponse[] = [];
+    for (const id of deletionOrder(threads)) {
+      if (!this.deps.store.getThread(id)) continue; // removed meanwhile
+      results.push(await this.deleteThread(id, { force: false, keepUnmerged: true }));
+    }
+    // A thread created while we were deleting: refuse rather than leave it without a project.
+    const late = this.deps.store.listThreads({ projectId });
+    if (late.length > 0) throw new CcxError("conflict", `project ${projectId} gained ${late.length} new thread(s)`);
+    this.deps.store.deleteProject(projectId);
+    this.deps.audit?.write({ kind: "project.delete", projectId, threads: results.length });
+    this.deps.bus.publish("project.deleted", { projectId });
+    return { projectId, threads: results };
   }
 
   /**
@@ -628,7 +669,14 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       });
   }
 
-  async deleteThread(threadId: string, opts: { force: boolean }): Promise<DeleteThreadResponse> {
+  /**
+   * `keepUnmerged` (project delete): a ccx worktree with uncommitted or unmerged work is left on disk with its
+   * branch (reported as `keptWorktree`) instead of refusing the delete.
+   */
+  async deleteThread(
+    threadId: string,
+    opts: { force: boolean; keepUnmerged?: boolean },
+  ): Promise<DeleteThreadResponse> {
     return this.locks.run(threadId, async () => {
       const thread = this.requireThread(threadId);
       const project = this.requireProject(thread.projectId);
@@ -643,21 +691,27 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const wm = this.deps.worktrees;
 
       // Checks first: without force, nothing changes if work could be lost.
+      let keep = false;
       if (ownsWorktree && worktree && !opts.force) {
-        if (existsSync(worktree) && (await wm.isRepo(worktree))) {
-          if (await wm.isDirty(worktree)) {
-            throw new CcxError("branch_unmerged", `worktree ${worktree} has uncommitted changes`);
+        try {
+          if (existsSync(worktree) && (await wm.isRepo(worktree))) {
+            if (await wm.isDirty(worktree)) {
+              throw new CcxError("branch_unmerged", `worktree ${worktree} has uncommitted changes`);
+            }
           }
-        }
-        if (ownedBranch && !(await this.isMergedOrMissing(project.repoPath, ownedBranch))) {
-          throw new CcxError("branch_unmerged", `branch ${ownedBranch} is not merged`);
+          if (ownedBranch && !(await this.isMergedOrMissing(project.repoPath, ownedBranch))) {
+            throw new CcxError("branch_unmerged", `branch ${ownedBranch} is not merged`);
+          }
+        } catch (err) {
+          if (!opts.keepUnmerged || !(err instanceof CcxError) || err.code !== "branch_unmerged") throw err;
+          keep = true;
         }
       }
 
       const windowKilled = thread.tmuxWindow ? await this.deps.tmux.killWindow(thread.tmuxWindow) : false;
       let worktreeRemoved = false;
       let branchDeleted = false;
-      if (ownsWorktree && worktree) {
+      if (ownsWorktree && worktree && !keep) {
         worktreeRemoved = await this.ignoreNotFound(() => wm.remove(project.repoPath, worktree, { force: opts.force }));
         if (ownedBranch) {
           // Merged-ness was checked above (or force); -D so a merge into a non-HEAD branch counts.
@@ -675,7 +729,13 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         const orphan = this.deps.store.getThread(child.id);
         if (orphan) this.deps.bus.publish("thread.updated", { thread: orphan }, orphan.id);
       }
-      return { threadId, windowKilled, worktreeRemoved, branchDeleted };
+      return {
+        threadId,
+        windowKilled,
+        worktreeRemoved,
+        branchDeleted,
+        ...(keep && worktree ? { keptWorktree: worktree } : {}),
+      };
     });
   }
 
@@ -832,6 +892,32 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (!p) throw new CcxError("not_found", `project ${id} not found`);
     return p;
   }
+}
+
+/** Thread ids ordered so every fork comes before its parent (post-order over the fork tree). */
+export function deletionOrder(threads: readonly Thread[]): string[] {
+  const ids = new Set(threads.map((t) => t.id));
+  const children = new Map<string, string[]>();
+  const roots: string[] = [];
+  for (const t of threads) {
+    const parent = t.parentThreadId;
+    if (parent && ids.has(parent) && parent !== t.id) {
+      const list = children.get(parent) ?? [];
+      list.push(t.id);
+      children.set(parent, list);
+    } else roots.push(t.id);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const visit = (id: string) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    for (const c of children.get(id) ?? []) visit(c);
+    out.push(id);
+  };
+  for (const r of roots) visit(r);
+  for (const t of threads) visit(t.id); // cycles (never expected): still delete everything
+  return out;
 }
 
 /** Titles/names: single line, no control characters, at most 200 characters. */

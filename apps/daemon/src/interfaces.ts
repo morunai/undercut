@@ -18,6 +18,7 @@ import type {
   CreateProjectResponse,
   CreateThreadRequest,
   CreateThreadResponse,
+  DeleteProjectResponse,
   DeleteThreadResponse,
   Event,
   EventOf,
@@ -43,6 +44,7 @@ import type {
   ThreadStatus,
   TranscriptMessage,
   TranscriptPage,
+  UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
 
@@ -651,6 +653,14 @@ export interface ThreadService {
    * or the transcript written in the last few seconds); `force` skips the process check only.
    */
   adoptThread?(threadId: string, opts?: { force?: boolean }): Promise<Thread>;
+  /** PATCH /v1/projects/:id: rename (display name only) / pin. One project.updated event. */
+  updateProject?(projectId: string, req: UpdateProjectRequest): Project;
+  /**
+   * DELETE /v1/projects/:id. Without force a project with threads throws CcxError("conflict"). With force every
+   * thread is deleted (children first) like deleteThread, except that a ccx worktree with uncommitted or unmerged
+   * work is kept on disk instead of refusing. Never touches the project folder. Publishes project.deleted last.
+   */
+  deleteProject?(projectId: string, opts: { force: boolean }): Promise<DeleteProjectResponse>;
   snapshot(): StateSnapshot;
 }
 

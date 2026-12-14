@@ -191,6 +191,15 @@ export function createFetchHandler(deps: HttpDeps) {
       const { created, ...res } = await deps.threads.createProject(input);
       return json(res, created ? 201 : 200);
     })
+    .add("PATCH", ROUTES.updateProject.path, async ({ req }, { id }) => {
+      const input = await body(req, "UpdateProjectRequest");
+      if (!deps.threads.updateProject) throw notImplemented("project updates");
+      return json({ project: deps.threads.updateProject(id as string, input) });
+    })
+    .add("DELETE", ROUTES.deleteProject.path, async ({ url }, { id }) => {
+      if (!deps.threads.deleteProject) throw notImplemented("project deletion");
+      return json(await deps.threads.deleteProject(id as string, { force: parseForce(url) }));
+    })
     .add("POST", ROUTES.createThread.path, async ({ req }) => {
       const input = await body(req, "CreateThreadRequest");
       if ((input.projectId === undefined) === (input.repoPath === undefined)) {

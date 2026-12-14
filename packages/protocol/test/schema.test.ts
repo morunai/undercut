@@ -134,6 +134,7 @@ describe("canonicalJson", () => {
 describe("events", () => {
   const events: Event[] = [
     { type: "project.created", seq: 1, ts: 1, payload: { project: fx.project } },
+    { type: "project.deleted", seq: 1, ts: 1, payload: { projectId: fx.project.id } },
     { type: "thread.created", seq: 2, ts: 2, threadId: fx.thread.id, payload: { thread: fx.thread } },
     { type: "thread.updated", seq: 3, ts: 3, threadId: fx.thread.id, payload: { thread: fx.thread } },
     { type: "thread.deleted", seq: 4, ts: 4, threadId: fx.thread.id, payload: { threadId: fx.thread.id } },
@@ -184,6 +185,7 @@ describe("events", () => {
         "permission.resolved",
         "permission.updated",
         "project.created",
+        "project.deleted",
         "project.updated",
         "session.started",
         "session.updated",

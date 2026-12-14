@@ -457,6 +457,32 @@ export type ProjectUpdatedEventPayload = {
 }
 
 /**
+ * A project was removed (DELETE /v1/projects/:id). Its threads were deleted first, each
+ * with its own `thread.deleted` event; its lanes are dropped (`lane.removed`). Clients drop
+ * the project and anything still keyed by it.
+ */
+export type ProjectDeletedEvent = {
+    payload: ProjectDeletedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "project.deleted";
+}
+
+export type ProjectDeletedEventPayload = {
+    projectId: string;
+}
+
+/**
  * A thread (incl. a fork) was created.
  */
 export type ThreadCreatedEvent = {
@@ -1401,6 +1427,55 @@ export type CreateProjectResponse = {
 }
 
 /**
+ * PATCH /v1/projects/:id. Absent keys are unchanged. Renaming changes the display name only
+ * (never the folder).
+ */
+export type UpdateProjectRequest = {
+    name?:   string;
+    pinned?: boolean;
+}
+
+export type UpdateProjectResponse = {
+    project: Project;
+}
+
+/**
+ * DELETE /v1/projects/:id[?force=true]. Without force a project that still has threads
+ * answers 409 `conflict` and nothing changes. With force every thread is deleted first
+ * (DELETE /v1/threads/:id semantics: windows killed, clean merged ccx worktrees removed). A
+ * ccx worktree with uncommitted or unmerged work is never discarded by a project delete: it
+ * stays on disk with its branch (`keptWorktree`). The project folder itself is never
+ * touched.
+ */
+export type DeleteProjectResponse = {
+    projectId: string;
+    /**
+     * One entry per deleted thread, children before parents.
+     */
+    threads: DeleteThreadResponse[];
+}
+
+/**
+ * DELETE /v1/threads/:id[?force=true]. Without force, an unmerged branch yields 409
+ * `branch_unmerged` and nothing is deleted. Workspace threads only lose their window: lanes
+ * are never touched (ADR 0003).
+ */
+export type DeleteThreadResponse = {
+    branchDeleted: boolean;
+    /**
+     * Project delete only: this ccx worktree had uncommitted or unmerged work, so it (and its
+     * branch) were left on disk.
+     */
+    keptWorktree?: string;
+    threadId:      string;
+    windowKilled:  boolean;
+    /**
+     * false when the worktree is shared with another thread.
+     */
+    worktreeRemoved: boolean;
+}
+
+/**
  * POST /v1/threads. Exactly one of projectId / repoPath is required; repoPath registers the
  * project if unknown.
  */
@@ -1518,21 +1593,6 @@ export type ForkThreadRequest = {
 
 export type ForkThreadResponse = {
     thread: Thread;
-}
-
-/**
- * DELETE /v1/threads/:id[?force=true]. Without force, an unmerged branch yields 409
- * `branch_unmerged` and nothing is deleted. Workspace threads only lose their window: lanes
- * are never touched (ADR 0003).
- */
-export type DeleteThreadResponse = {
-    branchDeleted: boolean;
-    threadId:      string;
-    windowKilled:  boolean;
-    /**
-     * false when the worktree is shared with another thread.
-     */
-    worktreeRemoved: boolean;
 }
 
 /**
@@ -1742,6 +1802,7 @@ export const TRANSCRIPT_MESSAGE_KINDS = [
 export type Event =
   | ProjectCreatedEvent
   | ProjectUpdatedEvent
+  | ProjectDeletedEvent
   | ThreadCreatedEvent
   | ThreadUpdatedEvent
   | ThreadDeletedEvent
@@ -1770,6 +1831,7 @@ export type EventPayload<T extends EventType> = EventOf<T>["payload"];
 export const EVENT_TYPES = [
   "project.created",
   "project.updated",
+  "project.deleted",
   "thread.created",
   "thread.updated",
   "thread.deleted",

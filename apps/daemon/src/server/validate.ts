@@ -7,6 +7,7 @@ import type {
   HookIngestRequest,
   PermissionDecisionRequest,
   PromptRequest,
+  UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
 import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020";
@@ -20,6 +21,7 @@ import { CcxError } from "../errors";
 export interface RequestBodies {
   CreateProjectRequest: CreateProjectRequest;
   CreateThreadRequest: CreateThreadRequest;
+  UpdateProjectRequest: UpdateProjectRequest;
   UpdateThreadRequest: UpdateThreadRequest;
   PromptRequest: PromptRequest;
   ForkThreadRequest: ForkThreadRequest;

@@ -6,6 +6,7 @@ import {
   type CreateThreadRequest,
   type CreateThreadResponse,
   DELETE_FORCE_PARAM,
+  type DeleteProjectResponse,
   type DeleteThreadResponse,
   type ErrorResponse,
   type ForkThreadRequest,
@@ -20,6 +21,8 @@ import {
   ROUTES,
   routePath,
   type StateSnapshot,
+  type UpdateProjectRequest,
+  type UpdateProjectResponse,
   type UpdateThreadRequest,
   type UpdateThreadResponse,
   WS_SINCE_PARAM,
@@ -94,6 +97,15 @@ export class DaemonClient {
 
   createProject(req: CreateProjectRequest): Promise<CreateProjectResponse> {
     return this.request("POST", routePath("createProject"), req);
+  }
+
+  updateProject(id: string, req: UpdateProjectRequest): Promise<UpdateProjectResponse> {
+    return this.request("PATCH", routePath("updateProject", { id }), req);
+  }
+
+  deleteProject(id: string, force: boolean): Promise<DeleteProjectResponse> {
+    const query = force ? `?${DELETE_FORCE_PARAM}=true` : "";
+    return this.request("DELETE", `${routePath("deleteProject", { id })}${query}`);
   }
 
   createThread(req: CreateThreadRequest): Promise<CreateThreadResponse> {

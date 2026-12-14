@@ -20,6 +20,8 @@ commands:
   daemon                                  run the daemon in the foreground
   project add <path> [--name <name>]      register a repository or a workspace folder of repositories
   project list                            list projects
+  project rename <project> <name>         rename a project (display name only)
+  project rm <project> [--force]          remove a project (--force: and its threads)
   thread new <project> <title> [--prompt <text>]
   thread list [project]                   fork tree with status (↳ = fork)
   thread fork <thread> [--name <title>]

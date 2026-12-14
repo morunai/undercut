@@ -68,6 +68,8 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.events.method, ROUTES.events.path],
   [ROUTES.createProject.method, ROUTES.createProject.path, { repoPath: "/tmp/repo" }],
   [ROUTES.createThread.method, ROUTES.createThread.path, { projectId: "prj_1" }],
+  [ROUTES.updateProject.method, routePath("updateProject", { id: "prj_01test" }), { name: "n" }],
+  [ROUTES.deleteProject.method, routePath("deleteProject", { id: "prj_01test" })],
   [ROUTES.updateThread.method, routePath("updateThread", { id: "thr_a" }), { title: "t" }],
   [ROUTES.openThread.method, routePath("openThread", { id: "thr_a" })],
   [ROUTES.prompt.method, routePath("prompt", { id: "thr_a" }), { text: "hi" }],
@@ -99,7 +101,14 @@ describe("auth", () => {
     for (const name of Object.keys(ROUTES) as Array<keyof typeof ROUTES>) {
       const path = ROUTES[name].path.includes(":")
         ? routePath(name, {
-            id: name === "decidePermission" ? "prm_1" : name.startsWith("lane") ? LANE : "thr_a",
+            id:
+              name === "decidePermission"
+                ? "prm_1"
+                : name.startsWith("lane")
+                  ? LANE
+                  : name.endsWith("Project")
+                    ? "prj_01test"
+                    : "thr_a",
             event: "Stop",
           })
         : ROUTES[name].path;
@@ -272,6 +281,23 @@ describe("routes", () => {
       expect((await call("PATCH", path, bad)).status, JSON.stringify(bad)).toBe(400);
     }
     expect((await call("PATCH", routePath("updateThread", { id: "thr_missing" }), { title: "x" })).status).toBe(404);
+  });
+
+  test("PATCH and DELETE /v1/projects/:id", async () => {
+    const path = routePath("updateProject", { id: "prj_01test" });
+    const res = await call("PATCH", path, { name: "Shop" });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { project: { name: string } }).project.name).toBe("Shop");
+    for (const bad of [{}, { name: "" }, { name: "a\nb" }, { repoPath: "/x" }]) {
+      expect((await call("PATCH", path, bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect((await call("PATCH", routePath("updateProject", { id: "prj_nope" }), { name: "x" })).status).toBe(404);
+    const del = routePath("deleteProject", { id: "prj_01test" });
+    expect((await call("DELETE", del)).status).toBe(409);
+    const forced = await call("DELETE", `${del}?force=true`);
+    expect(forced.status).toBe(200);
+    expect(await forced.json()).toMatchObject({ projectId: "prj_01test", threads: [{ threadId: "thr_a" }] });
+    expect(threads.calls.at(-1)).toEqual({ method: "deleteThread", args: ["thr_a", { force: false }] });
   });
 
   test("POST /v1/projects: 201 when registered, 200 when it already exists", async () => {

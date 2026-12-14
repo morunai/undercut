@@ -20,6 +20,9 @@
 //   let healthResponse = try? JSONDecoder().decode(HealthResponse.self, from: jsonData)
 //   let createProjectRequest = try? JSONDecoder().decode(CreateProjectRequest.self, from: jsonData)
 //   let createProjectResponse = try? JSONDecoder().decode(CreateProjectResponse.self, from: jsonData)
+//   let updateProjectRequest = try? JSONDecoder().decode(UpdateProjectRequest.self, from: jsonData)
+//   let updateProjectResponse = try? JSONDecoder().decode(UpdateProjectResponse.self, from: jsonData)
+//   let deleteProjectResponse = try? JSONDecoder().decode(DeleteProjectResponse.self, from: jsonData)
 //   let newThreadKind = try? JSONDecoder().decode(NewThreadKind.self, from: jsonData)
 //   let createThreadRequest = try? JSONDecoder().decode(CreateThreadRequest.self, from: jsonData)
 //   let createThreadResponse = try? JSONDecoder().decode(CreateThreadResponse.self, from: jsonData)
@@ -55,6 +58,10 @@ import Foundation
 /// A project was registered.
 ///
 /// Project fields changed.
+///
+/// A project was removed (DELETE /v1/projects/:id). Its threads were deleted first, each
+/// with its own `thread.deleted` event; its lanes are dropped (`lane.removed`). Clients drop
+/// the project and anything still keyed by it.
 ///
 /// A thread (incl. a fork) was created.
 ///
@@ -126,6 +133,7 @@ public struct Event: Codable {
 // MARK: - EventPayload
 public struct EventPayload: Codable {
     public let project: Project?
+    public let projectID: String?
     public let thread: Thread?
     public let threadID: String?
     public let previousStatus: ThreadStatus?
@@ -140,13 +148,13 @@ public struct EventPayload: Codable {
     public let permission: PermissionRequest?
     public let lane: Lane?
     public let laneID: String?
-    public let projectID: String?
     /// Live threads that touched the lane, in first-touch order.
     public let threadIDS: [String]?
     public let state: StateSnapshot?
 
     public enum CodingKeys: String, CodingKey {
         case project = "project"
+        case projectID = "projectId"
         case thread = "thread"
         case threadID = "threadId"
         case previousStatus = "previousStatus"
@@ -160,13 +168,13 @@ public struct EventPayload: Codable {
         case permission = "permission"
         case lane = "lane"
         case laneID = "laneId"
-        case projectID = "projectId"
         case threadIDS = "threadIds"
         case state = "state"
     }
 
-    public init(project: Project?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, projectID: String?, threadIDS: [String]?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, state: StateSnapshot?) {
         self.project = project
+        self.projectID = projectID
         self.thread = thread
         self.threadID = threadID
         self.previousStatus = previousStatus
@@ -180,7 +188,6 @@ public struct EventPayload: Codable {
         self.permission = permission
         self.lane = lane
         self.laneID = laneID
-        self.projectID = projectID
         self.threadIDS = threadIDS
         self.state = state
     }
@@ -995,6 +1002,7 @@ public enum EventType: String, Codable {
     case permissionResolved = "permission.resolved"
     case permissionUpdated = "permission.updated"
     case projectCreated = "project.created"
+    case projectDeleted = "project.deleted"
     case projectUpdated = "project.updated"
     case sessionStarted = "session.started"
     case sessionUpdated = "session.updated"
@@ -1125,6 +1133,91 @@ public struct CreateProjectResponse: Codable {
 
     public init(project: Project) {
         self.project = project
+    }
+}
+
+/// PATCH /v1/projects/:id. Absent keys are unchanged. Renaming changes the display name only
+/// (never the folder).
+// MARK: - UpdateProjectRequest
+public struct UpdateProjectRequest: Codable {
+    public let name: String?
+    public let pinned: Bool?
+
+    public enum CodingKeys: String, CodingKey {
+        case name = "name"
+        case pinned = "pinned"
+    }
+
+    public init(name: String?, pinned: Bool?) {
+        self.name = name
+        self.pinned = pinned
+    }
+}
+
+// MARK: - UpdateProjectResponse
+public struct UpdateProjectResponse: Codable {
+    public let project: Project
+
+    public enum CodingKeys: String, CodingKey {
+        case project = "project"
+    }
+
+    public init(project: Project) {
+        self.project = project
+    }
+}
+
+/// DELETE /v1/projects/:id[?force=true]. Without force a project that still has threads
+/// answers 409 `conflict` and nothing changes. With force every thread is deleted first
+/// (DELETE /v1/threads/:id semantics: windows killed, clean merged ccx worktrees removed). A
+/// ccx worktree with uncommitted or unmerged work is never discarded by a project delete: it
+/// stays on disk with its branch (`keptWorktree`). The project folder itself is never
+/// touched.
+// MARK: - DeleteProjectResponse
+public struct DeleteProjectResponse: Codable {
+    public let projectID: String
+    /// One entry per deleted thread, children before parents.
+    public let threads: [DeleteThreadResponse]
+
+    public enum CodingKeys: String, CodingKey {
+        case projectID = "projectId"
+        case threads = "threads"
+    }
+
+    public init(projectID: String, threads: [DeleteThreadResponse]) {
+        self.projectID = projectID
+        self.threads = threads
+    }
+}
+
+/// DELETE /v1/threads/:id[?force=true]. Without force, an unmerged branch yields 409
+/// `branch_unmerged` and nothing is deleted. Workspace threads only lose their window: lanes
+/// are never touched (ADR 0003).
+// MARK: - DeleteThreadResponse
+public struct DeleteThreadResponse: Codable {
+    public let branchDeleted: Bool
+    /// Project delete only: this ccx worktree had uncommitted or unmerged work, so it (and its
+    /// branch) were left on disk.
+    public let keptWorktree: String?
+    public let threadID: String
+    public let windowKilled: Bool
+    /// false when the worktree is shared with another thread.
+    public let worktreeRemoved: Bool
+
+    public enum CodingKeys: String, CodingKey {
+        case branchDeleted = "branchDeleted"
+        case keptWorktree = "keptWorktree"
+        case threadID = "threadId"
+        case windowKilled = "windowKilled"
+        case worktreeRemoved = "worktreeRemoved"
+    }
+
+    public init(branchDeleted: Bool, keptWorktree: String?, threadID: String, windowKilled: Bool, worktreeRemoved: Bool) {
+        self.branchDeleted = branchDeleted
+        self.keptWorktree = keptWorktree
+        self.threadID = threadID
+        self.windowKilled = windowKilled
+        self.worktreeRemoved = worktreeRemoved
     }
 }
 
@@ -1305,32 +1398,6 @@ public struct ForkThreadResponse: Codable {
 
     public init(thread: Thread) {
         self.thread = thread
-    }
-}
-
-/// DELETE /v1/threads/:id[?force=true]. Without force, an unmerged branch yields 409
-/// `branch_unmerged` and nothing is deleted. Workspace threads only lose their window: lanes
-/// are never touched (ADR 0003).
-// MARK: - DeleteThreadResponse
-public struct DeleteThreadResponse: Codable {
-    public let branchDeleted: Bool
-    public let threadID: String
-    public let windowKilled: Bool
-    /// false when the worktree is shared with another thread.
-    public let worktreeRemoved: Bool
-
-    public enum CodingKeys: String, CodingKey {
-        case branchDeleted = "branchDeleted"
-        case threadID = "threadId"
-        case windowKilled = "windowKilled"
-        case worktreeRemoved = "worktreeRemoved"
-    }
-
-    public init(branchDeleted: Bool, threadID: String, windowKilled: Bool, worktreeRemoved: Bool) {
-        self.branchDeleted = branchDeleted
-        self.threadID = threadID
-        self.windowKilled = windowKilled
-        self.worktreeRemoved = worktreeRemoved
     }
 }
 
