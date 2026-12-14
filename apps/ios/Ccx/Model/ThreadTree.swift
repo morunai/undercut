@@ -71,3 +71,38 @@ enum ThreadTree {
         return out
     }
 }
+
+/// Moving threads in the tree (`PATCH /v1/threads/:id {parentThreadId}`), with the daemon's rules: same project,
+/// not itself, not under one of its own descendants.
+enum ThreadNesting {
+    /// Threads `thread` can be nested under, in tree order (its current parent excluded).
+    static func candidates(for thread: CcxThread, in threads: [CcxThread]) -> [CcxThread] {
+        ThreadTree.rows(for: threads.filter { $0.projectID == thread.projectID }).map(\.thread)
+            .filter { canNest(thread, under: $0, in: threads) && $0.id != thread.parentThreadID }
+    }
+
+    static func canNest(_ thread: CcxThread, under parent: CcxThread, in threads: [CcxThread]) -> Bool {
+        guard parent.id != thread.id, parent.projectID == thread.projectID else { return false }
+        let byId = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var seen: Set<String> = []
+        var cur: CcxThread? = parent
+        while let c = cur, seen.insert(c.id).inserted {
+            if c.id == thread.id { return false }
+            cur = c.parentThreadID.flatMap { byId[$0] }
+        }
+        return true
+    }
+
+    /// Nested under a thread that is still listed (else it shows at the top level anyway).
+    static func isNested(_ thread: CcxThread, in threads: [CcxThread]) -> Bool {
+        guard let p = thread.parentThreadID else { return false }
+        return threads.contains { $0.id == p }
+    }
+
+    /// "forked from <title>" for a fork shown at the top level (moved out, or its tree parent is gone).
+    static func forkedFromHint(_ thread: CcxThread, in threads: [CcxThread]) -> String? {
+        guard !isNested(thread, in: threads),
+              let source = thread.forkedFromThreadID, let from = threads.first(where: { $0.id == source }) else { return nil }
+        return "forked from \(from.title)"
+    }
+}

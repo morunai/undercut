@@ -20,6 +20,7 @@ enum SheetRequest: Identifiable, Equatable {
     case renameProject(String)
     case deleteProject(String)
     case takeover(String)
+    case nestThread(String)
 
     var id: String {
         switch self {
@@ -28,6 +29,7 @@ enum SheetRequest: Identifiable, Equatable {
         case .renameProject(let id): "rp-\(id)"
         case .deleteProject(let id): "dp-\(id)"
         case .takeover(let id): "to-\(id)"
+        case .nestThread(let id): "nt-\(id)"
         }
     }
 }

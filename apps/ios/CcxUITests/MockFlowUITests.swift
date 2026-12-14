@@ -135,6 +135,32 @@ final class MockFlowUITests: XCTestCase {
         wait(for: app.element("thread.title"), "label == %@", "Glass shell v2", timeout: 5)
     }
 
+    /// A nested fork moves to the top level (and says where it was forked from), then back under a thread.
+    @MainActor
+    func testMoveForkToTopLevelAndNestItAgain() {
+        let app = launch(["-ccxMockScript", "none", "-ccxScreen", "threads", "-ccxProject", "prj_undercut"])
+        let fork = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "lazy resume on tab open")).firstMatch
+        XCTAssertTrue(fork.waitForExistence(timeout: 10))
+        // The row's label combines its texts; the hint is part of it.
+        let hint = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
+                                                    "lazy resume on tab open", "forked from")).firstMatch
+        XCTAssertFalse(hint.exists)
+        fork.press(forDuration: 1)
+        let toTop = app.buttons["Move to Top Level"].firstMatch
+        XCTAssertTrue(toTop.waitForExistence(timeout: 5))
+        toTop.tap()
+        XCTAssertTrue(hint.waitForExistence(timeout: 5))
+
+        fork.press(forDuration: 1)
+        let nest = app.buttons["Nest Under…"].firstMatch
+        XCTAssertTrue(nest.waitForExistence(timeout: 5))
+        nest.tap()
+        let target = app.element("nest.thr_recovery")
+        XCTAssertTrue(target.waitForExistence(timeout: 5))
+        target.tap()
+        wait(for: hint, "exists == false", timeout: 5)
+    }
+
     @MainActor
     func testTakeOverWarnsBeforeClosingTheOtherClaude() {
         let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxProject", "prj_dotfiles",

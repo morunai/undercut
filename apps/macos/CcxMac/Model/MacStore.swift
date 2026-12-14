@@ -300,6 +300,29 @@ final class MacStore {
         return await run("Couldn't rename the thread") { try await api.updateThread(id: id, patch: ThreadPatch(title: trimmed)) }
     }
 
+    /// Nest `id` under `parent` (`nil`: top level). Checked here first with the daemon's rules, so a drop on an
+    /// invalid target does nothing.
+    @discardableResult
+    func moveThread(_ id: String, under parent: String?) async -> Bool {
+        guard let t = state.thread(id) else { return false }
+        if let parent {
+            guard let p = state.thread(parent), ThreadNesting.canNest(t, under: p, in: state.threads),
+                  t.parentThreadID != parent else { return false }
+        } else if !ThreadNesting.isNested(t, in: state.threads) && t.parentThreadID == nil {
+            return false
+        }
+        return await run(parent == nil ? "Couldn't move the thread to the top level" : "Couldn't nest the thread") {
+            if let updated = try await api.moveThread(id: id, parentThreadId: parent) { state.apply(.threadUpserted(updated)) }
+        }
+    }
+
+    func canNest(_ id: String, under parent: String) -> Bool {
+        guard let t = state.thread(id), let p = state.thread(parent) else { return false }
+        return ThreadNesting.canNest(t, under: p, in: state.threads) && t.parentThreadID != parent
+    }
+
+    func forkedFromHint(_ t: CcxThread) -> String? { ThreadNesting.forkedFromHint(t, in: state.threads) }
+
     func setPinned(_ id: String, _ pinned: Bool) async {
         await run("Couldn't \(pinned ? "pin" : "unpin") the thread") {
             try await api.updateThread(id: id, patch: ThreadPatch(pinned: pinned))

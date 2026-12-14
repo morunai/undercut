@@ -25,6 +25,9 @@ protocol DaemonAPI: Sendable {
     func createThread(projectId: String, kind: NewThreadChoice, title: String?) async throws -> CcxThread
     /// `PATCH /v1/threads/:id`
     func updateThread(id: String, patch: ThreadPatch) async throws
+    /// `PATCH /v1/threads/:id {parentThreadId}`: nest under that thread, or `nil` = top level (explicit null,
+    /// remembered so fork detection does not nest it again). Returns the updated thread.
+    func moveThread(id: String, parentThreadId: String?) async throws -> CcxThread?
     /// `DELETE /v1/threads/:id[?force=true]`
     func deleteThread(id: String, force: Bool) async throws -> DeleteThreadResponse
     /// `POST /v1/threads/:id/fork`

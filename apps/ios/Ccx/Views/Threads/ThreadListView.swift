@@ -9,6 +9,7 @@ struct ThreadListView: View {
     @State private var renaming: ManagedObject?
     @State private var deleting: ManagedObject?
     @State private var creating = false
+    @State private var nesting: CcxThread?
 
     /// "+" (tap): a terminal in the project folder, like a new terminal tab; long press for the other kinds.
     private func create(_ kind: NewThreadKind, worktree: Bool = false) {
@@ -45,6 +46,12 @@ struct ThreadListView: View {
                 }
                 .contextMenu {
                     Button("Rename…", systemImage: "pencil") { renaming = .thread(id: row.id, title: row.thread.title) }
+                    if ThreadNesting.isNested(row.thread, in: store.state.threads) {
+                        Button("Move to Top Level", systemImage: "arrow.up.to.line") {
+                            Task { await store.moveThread(row.id, under: nil) }
+                        }
+                    }
+                    Button("Nest Under…", systemImage: "arrow.turn.down.right") { nesting = row.thread }
                     Button("Delete…", systemImage: "trash", role: .destructive) {
                         deleting = .thread(id: row.id, title: row.thread.title)
                     }
@@ -52,6 +59,7 @@ struct ThreadListView: View {
             }
         }
         .manageActions(renaming: $renaming, deleting: $deleting)
+        .sheet(item: $nesting) { thread in NestPicker(thread: thread) }
         .safeAreaInset(edge: .top, spacing: 0) { if !rows.isEmpty { ConnectionBanner() } }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -139,6 +147,10 @@ private struct ThreadRow: View {
                         Text("·")
                         Label("read-only", systemImage: "eye").labelStyle(.titleAndIcon)
                     }
+                    if let hint = ThreadNesting.forkedFromHint(t, in: store.state.threads) {
+                        Text("·")
+                        Text(hint).accessibilityIdentifier("thread.forkedFrom")
+                    }
                     Text("·")
                     Text(Format.ago(t.updatedDate))
                 }
@@ -177,5 +189,43 @@ private struct ThreadRow: View {
             return ("Working · \(running) subagent\(running == 1 ? "" : "s")", CCXStatus.working.fg)
         default: return (t.statusNote ?? t.status.label, Color.ccxTextSecondary)
         }
+    }
+}
+
+/// "Nest Under…": threads of the same project that can hold this one (not itself, not one of its own forks).
+private struct NestPicker: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let thread: CcxThread
+
+    var body: some View {
+        let candidates = ThreadNesting.candidates(for: thread, in: store.state.threads)
+        NavigationStack {
+            List(candidates, id: \.id) { c in
+                Button {
+                    Task {
+                        if await store.moveThread(thread.id, under: c.id) { dismiss() }
+                    }
+                } label: {
+                    HStack(spacing: CCXSpace.s8) {
+                        StatusIndicator(status: c.status)
+                        Text(c.title).foregroundStyle(Color.ccxTextPrimary).lineLimit(1)
+                    }
+                }
+                .accessibilityIdentifier("nest.\(c.id)")
+            }
+            .overlay {
+                if candidates.isEmpty {
+                    ContentUnavailableView("Nowhere to nest", systemImage: "arrow.turn.down.right",
+                                           description: Text("No other thread in this project can hold it."))
+                }
+            }
+            .navigationTitle("Nest “\(thread.title)” under")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

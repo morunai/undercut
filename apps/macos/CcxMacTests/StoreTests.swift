@@ -241,3 +241,61 @@ final class ThreadPaneContentTests: XCTestCase {
         XCTAssertFalse(UnmanagedMove.offersForce(refusal: "the session is still being written (3s ago)", openElsewhere: nil))
     }
 }
+
+@MainActor
+final class ThreadNestingTests: XCTestCase {
+    func store(_ threads: [[String: Any]]) -> (MacStore, FakeAPI) {
+        let api = FakeAPI()
+        api.snapshot = try! WireCompat.decodeSnapshot(Fixtures.data(Fixtures.stateJSON(threads: threads)))
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        return (store, api)
+    }
+
+    let tree: [[String: Any]] = [
+        Fixtures.threadJSON(id: "a"),
+        Fixtures.threadJSON(id: "b", kind: "fork", extra: ["parentThreadId": "a", "forkedFromThreadId": "a"]),
+        Fixtures.threadJSON(id: "c", kind: "fork", extra: ["parentThreadId": "b", "forkedFromThreadId": "b"]),
+        Fixtures.threadJSON(id: "d"),
+        Fixtures.threadJSON(id: "x", project: "prj_2"),
+    ]
+
+    func testRulesMatchTheDaemon() {
+        let (s, _) = store(tree)
+        XCTAssertTrue(s.canNest("d", under: "c"))
+        XCTAssertFalse(s.canNest("a", under: "c"), "not under its own descendant")
+        XCTAssertFalse(s.canNest("a", under: "a"))
+        XCTAssertFalse(s.canNest("b", under: "a"), "already there")
+        XCTAssertFalse(s.canNest("d", under: "x"), "other project")
+        let a = s.thread("a")!
+        XCTAssertEqual(ThreadNesting.candidates(for: a, in: s.state.threads).map(\.id), ["d"])
+    }
+
+    func testMoveAndUnnestSendParentThreadId() async {
+        let (s, api) = store(tree)
+        api.moveResult = Fixtures.thread(Fixtures.threadJSON(id: "d", extra: ["parentThreadId": "c"]))
+        let nested = await s.moveThread("d", under: "c")
+        XCTAssertTrue(nested)
+        XCTAssertEqual(s.treeRows(projectId: "prj_1").first { $0.id == "d" }?.depth, 3)
+        api.moveResult = Fixtures.thread(Fixtures.threadJSON(id: "b", kind: "fork",
+                                                             extra: ["forkedFromThreadId": "a", "userDetached": true]))
+        let top = await s.moveThread("b", under: nil)
+        XCTAssertTrue(top)
+        XCTAssertEqual(api.calls.suffix(2), ["move d under c", "move b under top"])
+        XCTAssertEqual(s.treeRows(projectId: "prj_1").first { $0.id == "b" }?.depth, 0)
+        // A top-level fork says where it came from.
+        XCTAssertEqual(s.forkedFromHint(s.thread("b")!), "forked from Fix login")
+        XCTAssertNil(s.forkedFromHint(s.thread("c")!), "nested forks show it by their place in the tree")
+        // Invalid moves never reach the daemon.
+        let bad = await s.moveThread("b", under: "c")
+        XCTAssertFalse(bad)
+        let already = await s.moveThread("a", under: nil)
+        XCTAssertFalse(already)
+        XCTAssertEqual(api.calls.count, 2)
+    }
+
+    func testDragPayloadIsPrefixed() {
+        XCTAssertEqual(ThreadDrag.threadId(ThreadDrag.payload("thr_1")), "thr_1")
+        XCTAssertNil(ThreadDrag.threadId("thr_1"), "plain text is not a thread")
+    }
+}

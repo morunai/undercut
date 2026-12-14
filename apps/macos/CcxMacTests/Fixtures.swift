@@ -79,6 +79,11 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         return createdThread
     }
     func updateThread(id: String, patch: ThreadPatch) async throws { try record("updateThread \(id) \(patch)") }
+    var moveResult: CcxThread?
+    func moveThread(id: String, parentThreadId: String?) async throws -> CcxThread? {
+        try record("move \(id) under \(parentThreadId ?? "top")")
+        return moveResult
+    }
     func deleteThread(id: String, force: Bool) async throws -> DeleteThreadResponse {
         try record("deleteThread \(id) force=\(force)")
         return DeleteThreadResponse(branchDeleted: false, keptWorktree: nil, threadID: id, windowKilled: true, worktreeRemoved: false)

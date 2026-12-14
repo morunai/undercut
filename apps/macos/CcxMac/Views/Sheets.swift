@@ -22,6 +22,8 @@ struct SheetHost: View {
                 DeleteProjectSheet(projectId: id)
             case .takeover(let id):
                 TakeoverSheet(threadId: id)
+            case .nestThread(let id):
+                NestThreadSheet(threadId: id)
             }
         }
         .frame(width: 420)
@@ -287,6 +289,50 @@ private struct TakeoverSheet: View {
             .buttonStyle(.borderedProminent)
             .tint(.ccxActionDestructiveBg)
             .disabled(busy || elsewhere == nil)
+        }
+    }
+}
+
+/// "Nest Under…": pick a thread of the same project (not itself or one of its own forks).
+private struct NestThreadSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    var threadId: String
+    @State private var selection: String?
+    @State private var busy = false
+
+    var body: some View {
+        let store = model.store
+        let t = store.thread(threadId)
+        let candidates = t.map { ThreadNesting.candidates(for: $0, in: store.state.threads) } ?? []
+        SheetFrame(symbol: "arrow.turn.down.right", tint: .ccxAccentDefault, title: "Nest “\(t?.title ?? "")” under…") {
+            if candidates.isEmpty {
+                Text("No other thread in this project can hold it.")
+                    .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+            } else {
+                List(candidates, id: \.id, selection: $selection) { c in
+                    HStack(spacing: 6) {
+                        StatusDot(status: c.status, live: store.isConnected).frame(width: 12, height: 12)
+                        Text(c.title).font(.system(size: 12.5)).lineLimit(1)
+                    }
+                    .tag(c.id)
+                }
+                .frame(height: min(CGFloat(candidates.count) * 28 + 12, 260))
+                .accessibilityIdentifier("nest.candidates")
+            }
+        } buttons: {
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Nest") {
+                guard let selection else { return }
+                busy = true
+                Task {
+                    if await store.moveThread(threadId, under: selection) { dismiss() }
+                    busy = false
+                }
+            }
+            .keyboardShortcut(.defaultAction)
+            .buttonStyle(.borderedProminent)
+            .disabled(busy || selection == nil)
         }
     }
 }

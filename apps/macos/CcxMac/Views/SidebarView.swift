@@ -131,6 +131,12 @@ private struct ProjectHeader: View {
         }
         .contentShape(Rectangle())
         .onHover { hover = $0 }
+        .dropDestination(for: String.self) { items, _ in
+            guard let id = items.first.flatMap(ThreadDrag.threadId), let t = model.store.thread(id),
+                  t.projectID == project.id, ThreadNesting.isNested(t, in: model.store.state.threads) else { return false }
+            Task { await model.store.moveThread(id, under: nil) }
+            return true
+        }
         .contextMenu {
             NewThreadMenuItems(projectId: project.id)
             Divider()
@@ -182,6 +188,7 @@ private struct EmptyProjectRow: View {
 struct ThreadRow: View {
     @Environment(AppModel.self) private var model
     var row: ThreadTreeRow
+    @State private var dropTarget = false
 
     var body: some View {
         let t = row.thread
@@ -240,7 +247,15 @@ struct ThreadRow: View {
         .padding(.leading, CGFloat(row.depth) * 12)
         .padding(.vertical, 2.5)
         .contentShape(Rectangle())
+        .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.ccxAccentDefault, lineWidth: dropTarget ? 1.5 : 0))
         .contextMenu { ThreadMenuItems(thread: t) }
+        // Drag a thread onto another to nest it there (onto the project header: back to the top level).
+        .draggable(ThreadDrag.payload(t.id))
+        .dropDestination(for: String.self) { items, _ in
+            guard let id = items.first.flatMap(ThreadDrag.threadId), store.canNest(id, under: t.id) else { return false }
+            Task { await store.moveThread(id, under: t.id) }
+            return true
+        } isTargeted: { dropTarget = $0 }
     }
 }
 
@@ -263,6 +278,7 @@ private struct Subline: View {
     private var detail: String {
         var parts: [String] = []
         if let note = thread.statusNote, !note.isEmpty { return note }
+        if let hint = model.store.forkedFromHint(thread) { parts.append(hint) }
         if thread.status == .dormant { parts.append("Resumes when opened") }
         else if thread.status == .exited { parts.append("Exited") }
         else if isTerminal && thread.claudeRunning != true { parts.append("Terminal") }
@@ -284,6 +300,11 @@ struct ThreadMenuItems: View {
         if !t.isUnmanaged {
             Button("Fork") { model.fork(t.id) }
         }
+        Divider()
+        if ThreadNesting.isNested(t, in: model.store.state.threads) {
+            Button("Move to Top Level") { Task { await model.store.moveThread(t.id, under: nil) } }
+        }
+        Button("Nest Under…") { model.sheet = .nestThread(t.id) }
         Divider()
         Button(t.pinned ? "Unpin" : "Pin") { Task { await model.store.setPinned(t.id, !t.pinned) } }
         Button(t.status == .done ? "Reopen" : "Mark as Done") { Task { await model.store.setDone(t.id, t.status != .done) } }
@@ -368,4 +389,13 @@ private struct SidebarFooter: View {
 func copy(_ text: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
+}
+
+/// Sidebar drag payload: a thread id, prefixed so plain text dropped from elsewhere is never taken for one.
+enum ThreadDrag {
+    static let prefix = "ccx-thread:"
+    static func payload(_ id: String) -> String { prefix + id }
+    static func threadId(_ payload: String) -> String? {
+        payload.hasPrefix(prefix) ? String(payload.dropFirst(prefix.count)) : nil
+    }
 }

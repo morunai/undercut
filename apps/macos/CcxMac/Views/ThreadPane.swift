@@ -141,7 +141,8 @@ private struct ThreadHeader: View {
                     .foregroundStyle(Chrome.textSecondary)
                     .lineLimit(1)
             }
-            if let parent = thread.parentThreadID.flatMap({ store.thread($0) }) {
+            // The thread it was forked from (kept when the fork is moved in the tree).
+            if let parent = (thread.forkedFromThreadID ?? (thread.kind == .fork ? thread.parentThreadID : nil)).flatMap({ store.thread($0) }) {
                 Button { model.open(.thread(parent.id)) } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "arrow.turn.down.right").font(.system(size: 9, weight: .semibold))

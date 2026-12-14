@@ -320,6 +320,22 @@ final class AppStore {
         }
     }
 
+    /// Nest under `parent`, or `nil` = top level (remembered by the daemon). Checked against the same rules first.
+    @discardableResult
+    func moveThread(_ threadId: String, under parent: String?) async -> Bool {
+        guard let t = state.thread(threadId) else { return false }
+        if let parent {
+            guard let p = state.thread(parent), ThreadNesting.canNest(t, under: p, in: state.threads) else { return false }
+        }
+        do {
+            try await client.moveThread(threadId: threadId, parentThreadId: parent)
+            return true
+        } catch {
+            lastError = "Couldn't move the thread: \(error.localizedDescription)"
+            return false
+        }
+    }
+
     @discardableResult
     func renameProject(_ projectId: String, to name: String) async -> Bool {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
