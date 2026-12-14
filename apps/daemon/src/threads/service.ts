@@ -853,7 +853,11 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       // Checks first: without force, nothing changes if work could be lost.
       let keep = false;
       if (ownsWorktree && worktree) await folderGate().require(worktree);
-      if (ownsWorktree && worktree && !opts.force) {
+      // The checkout must still be the one ccx created: a linked worktree of this repository on the recorded branch.
+      // Anything else there now (another checkout, a switched branch, a plain folder) is kept, even with force.
+      if (ownsWorktree && worktree && !(await this.sameCheckout(project.repoPath, worktree, thread.branch)))
+        keep = true;
+      if (ownsWorktree && worktree && !opts.force && !keep) {
         try {
           if (existsSync(worktree) && (await wm.isRepo(worktree))) {
             if (await wm.isDirty(worktree)) {
@@ -898,6 +902,21 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         ...(keep && worktree ? { keptWorktree: worktree } : {}),
       };
     });
+  }
+
+  /**
+   * true when `path` is missing (nothing to remove but its registration) or is a linked worktree of `repo` with
+   * `branch` checked out: the resource ccx recorded. Unknown (git fails) → false.
+   */
+  private async sameCheckout(repo: string, path: string, branch: string | undefined): Promise<boolean> {
+    if (!existsSync(path)) return true;
+    try {
+      const list = await this.deps.worktrees.list(repo);
+      const at = list.findIndex((w) => sameDir(w.path, path));
+      return at > 0 && (branch === undefined || branch === "" || list[at]?.branch === branch);
+    } catch {
+      return false;
+    }
   }
 
   /**

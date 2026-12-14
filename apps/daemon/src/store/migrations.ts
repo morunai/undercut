@@ -24,6 +24,19 @@ export interface Migration {
   sql: string;
 }
 
+/**
+ * Evidence that ccx created a thread's worktree (store migrations 7/8; never the folder's location alone): ccx names
+ * the folder `<slug>-<last 6 characters of the thread id>` (threads/service.ts) and, unless the caller chose a
+ * branch, the branch `ccx/<that folder name>`. A user's checkout, or a folder a session was adopted into, does not
+ * carry the thread's id, so it stays not owned (kept on delete).
+ */
+const OWNS_WORKTREE = `unmanaged = 0 AND worktree_path GLOB ('*/*-' || substr(id, -6))
+  AND worktree_path != COALESCE((SELECT repo_path FROM projects WHERE projects.id = threads.project_id), '')`;
+const OWNS_BRANCH = `${OWNS_WORKTREE} AND branch GLOB 'ccx/[a-z0-9]*' AND NOT substr(branch, 5) GLOB '*[^a-z0-9-]*'
+  AND worktree_path GLOB ('*/' || substr(branch, 5))`;
+const OWNERSHIP_UPDATE = `owns_worktree = CASE WHEN ${OWNS_WORKTREE} THEN 1 ELSE 0 END,
+  owns_branch = CASE WHEN ${OWNS_BRANCH} THEN 1 ELSE 0 END`;
+
 export const MIGRATIONS: readonly Migration[] = [
   {
     version: 1,
@@ -206,12 +219,21 @@ UPDATE threads SET forked_from_thread_id = parent_thread_id WHERE kind = 'fork';
     version: 7,
     name: "worktree-ownership",
     // Thread.ownsWorktree / ownsBranch: positive evidence that ccx created them (deletion removes nothing else).
-    // Existing rows: managed threads whose worktree sits in the default ccx location (<repo>/../.ccx-worktrees/).
+    // Existing rows: only where the names prove it (OWNERSHIP_EVIDENCE); a folder's location alone proves nothing.
     sql: `
 ALTER TABLE threads ADD COLUMN owns_worktree INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE threads ADD COLUMN owns_branch INTEGER NOT NULL DEFAULT 0;
-UPDATE threads SET owns_worktree = 1, owns_branch = CASE WHEN branch != '' THEN 1 ELSE 0 END
-  WHERE unmanaged = 0 AND worktree_path LIKE '%/.ccx-worktrees/%';
+UPDATE threads SET ${OWNERSHIP_UPDATE};
+`,
+  },
+  {
+    version: 8,
+    name: "worktree-ownership-evidence",
+    // The first v7 inferred ownership from the folder location (`…/.ccx-worktrees/…`), which also matched a
+    // user's own checkout there. Rows from before v7 are re-derived from the name evidence (default: not owned).
+    sql: `
+UPDATE threads SET ${OWNERSHIP_UPDATE}
+  WHERE created_at <= COALESCE((SELECT applied_at FROM schema_migrations WHERE version = 7), -1);
 `,
   },
 ];

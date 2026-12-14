@@ -555,6 +555,26 @@ describe("deleteThread", () => {
     });
   });
 
+  test("an owned worktree is removed only while it is still the checkout ccx made (same branch, linked worktree)", async () => {
+    // The branch was switched in the worktree: another checkout now, kept with both branches, even with force.
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo, title: "switched" });
+    const wt = thread.worktreePath as string;
+    git(wt, "checkout", "-q", "-b", "users-own-work");
+    const res = await svc.deleteThread(thread.id, { force: true });
+    expect(res).toMatchObject({ worktreeRemoved: false, branchDeleted: false, keptWorktree: wt });
+    expect(existsSync(wt)).toBe(true);
+    expect(git(repo, "branch", "--list", thread.branch as string)).not.toBe("");
+
+    // The folder was replaced by a plain directory (not a worktree of the repo any more): kept.
+    const { thread: t2 } = await svc.createThread({ worktree: true, repoPath: repo, title: "replaced" });
+    const wt2 = t2.worktreePath as string;
+    git(repo, "worktree", "remove", "--force", wt2);
+    mkdirSync(wt2);
+    writeFileSync(join(wt2, "notes.txt"), "mine");
+    expect(await svc.deleteThread(t2.id, { force: true })).toMatchObject({ worktreeRemoved: false });
+    expect(existsSync(join(wt2, "notes.txt"))).toBe(true);
+  });
+
   test("a thread running in the repo itself never removes the repo or its branch", async () => {
     const { thread } = await svc.createThread({ repoPath: repo, worktree: false });
     writeFileSync(join(repo, "dirty.txt"), "x");

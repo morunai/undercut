@@ -44,8 +44,9 @@ describe("migrations", () => {
     db.close();
   });
 
-  test("v7 worktree-ownership: only managed threads in ccx's worktree location own theirs", () => {
-    const db = new Database(":memory:");
+  const ID = (suffix: string) => `thr_01jz${"0".repeat(16)}${suffix}`; // 26 characters after thr_
+
+  function v6WithThreads(db: Database) {
     migrate(db, 1, MIGRATIONS.slice(0, 6));
     db.run("INSERT INTO projects (id, name, repo_path, created_at, pinned) VALUES ('prj_1', 'p', '/r/app', 1, 0)");
     const insert = (id: string, wt: string, branch: string, unmanaged: number) =>
@@ -54,17 +55,58 @@ describe("migrations", () => {
            created_at, updated_at, unmanaged) VALUES (?, 'prj_1', 't', 'task', ?, ?, ?, 'idle', 0, 1, 1, ?)`,
         [id, wt, branch, id, unmanaged],
       );
-    insert("thr_ccx", "/r/.ccx-worktrees/app/fix-1", "ccx/fix-1", 0);
-    insert("thr_repo", "/r/app", "main", 0);
-    insert("thr_user", "/r/app/.worktrees/feature", "feature", 0); // adopted user worktree
-    insert("thr_away", "/r/.ccx-worktrees/app/x", "x", 1);
+    // ccx made it: folder `<slug>-<id6>`, branch `ccx/<folder>`.
+    insert(ID("aaaaaa"), "/r/.ccx-worktrees/app/fix-cart-aaaaaa", "ccx/fix-cart-aaaaaa", 0);
+    // ccx made the folder, the caller chose the branch: the branch is not provably ccx's.
+    insert(ID("bbbbbb"), "/r/.ccx-worktrees/app/feat-bbbbbb", "feature/x", 0);
+    insert(ID("cccccc"), "/r/app", "main", 0); // the repository itself
+    // A user's own checkout in ccx's folder, later adopted: no id evidence.
+    insert(ID("dddddd"), "/r/.ccx-worktrees/app/manual", "manual", 0);
+    insert(ID("eeeeee"), "/r/app/.worktrees/feature", "feature", 0); // adopted user worktree elsewhere
+    insert(ID("ffffff"), "/r/.ccx-worktrees/app/x-ffffff", "ccx/x-ffffff", 1); // unmanaged
+    return [
+      { id: ID("aaaaaa"), w: 1, b: 1 },
+      { id: ID("bbbbbb"), w: 1, b: 0 },
+      { id: ID("cccccc"), w: 0, b: 0 },
+      { id: ID("dddddd"), w: 0, b: 0 },
+      { id: ID("eeeeee"), w: 0, b: 0 },
+      { id: ID("ffffff"), w: 0, b: 0 },
+    ];
+  }
+  const owns = (db: Database) =>
+    db.query("SELECT id, owns_worktree AS w, owns_branch AS b FROM threads ORDER BY id").all();
+
+  test("v7 worktree-ownership: only names that carry the thread id prove ccx made the worktree / branch", () => {
+    const db = new Database(":memory:");
+    const expected = v6WithThreads(db);
     migrate(db, 2);
-    expect(db.query("SELECT id, owns_worktree AS w, owns_branch AS b FROM threads ORDER BY id").all()).toEqual([
-      { id: "thr_away", w: 0, b: 0 },
-      { id: "thr_ccx", w: 1, b: 1 },
-      { id: "thr_repo", w: 0, b: 0 },
-      { id: "thr_user", w: 0, b: 0 },
-    ]);
+    expect(owns(db)).toEqual(expected);
+    db.close();
+  });
+
+  test("v8 re-derives ownership that the first v7 inferred from the folder location", () => {
+    const db = new Database(":memory:");
+    const expected = v6WithThreads(db);
+    // The v7 shipped before: everything under .ccx-worktrees/ owned.
+    const oldV7: Migration = {
+      version: 7,
+      name: "worktree-ownership",
+      sql: `ALTER TABLE threads ADD COLUMN owns_worktree INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE threads ADD COLUMN owns_branch INTEGER NOT NULL DEFAULT 0;
+UPDATE threads SET owns_worktree = 1, owns_branch = CASE WHEN branch != '' THEN 1 ELSE 0 END
+  WHERE unmanaged = 0 AND worktree_path LIKE '%/.ccx-worktrees/%';`,
+    };
+    migrate(db, 5, [...MIGRATIONS.slice(0, 6), oldV7]);
+    expect(owns(db)).toContainEqual({ id: ID("dddddd"), w: 1, b: 1 }); // the bug
+    // A thread ccx created after v7 (positive ownership) is left alone, whatever its name.
+    db.run(
+      `INSERT INTO threads (id, project_id, title, kind, worktree_path, branch, tmux_window, status, pinned,
+         created_at, updated_at, unmanaged, owns_worktree, owns_branch)
+       VALUES ('thr_new', 'prj_1', 't', 'fork', '/r/.ccx-worktrees/app/fix-cart-aaaaaa', 'ccx/fix-cart-aaaaaa',
+         'thr_new', 'idle', 0, 9, 9, 0, 1, 1)`,
+    );
+    migrate(db, 10);
+    expect(owns(db)).toEqual([...expected, { id: "thr_new", w: 1, b: 1 }]);
     db.close();
   });
 
