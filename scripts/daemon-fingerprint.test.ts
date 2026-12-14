@@ -48,7 +48,7 @@ describe("daemon fingerprint", () => {
   test("the build script stamps the fingerprint into the build id and both scripts share one calculation", () => {
     const build = readFileSync(join(import.meta.dir, "build-daemon-binary.sh"), "utf8");
     expect(build).toContain('fingerprint=$("$root/scripts/daemon-fingerprint.sh" "$root")');
-    expect(build).toContain("build=\"$rev.$(printf '%.12s' \"$fingerprint\")\"");
+    expect(build).toContain('build="$rev.$(printf \'%.12s\' "$fingerprint")"');
     expect(build).toContain('echo "$fingerprint" > "$out.fingerprint"');
     const bundle = readFileSync(join(import.meta.dir, "..", "apps", "macos", "scripts", "bundle-daemon.sh"), "utf8");
     expect(bundle).toContain('want=$("$REPO/scripts/daemon-fingerprint.sh" "$REPO")');
