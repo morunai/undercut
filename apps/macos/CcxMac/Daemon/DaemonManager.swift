@@ -159,15 +159,16 @@ final class DaemonManager {
         if let h = await waitForHealth(seconds: 10) { note(h) }
     }
 
-    func uninstall(removeData: Bool) async -> String? {
+    /// What to tell the user: done (plus what setup left in the data folder), or why nothing was removed.
+    func uninstall(removeData: Bool) async -> String {
         do {
             var prereq = prerequisites
             if prereq == nil { prereq = await installer.prerequisites() }
-            try await installer.uninstall(removeData: removeData, prerequisites: prereq ?? Prerequisites(path: []))
+            let report = try await installer.uninstall(removeData: removeData, prerequisites: prereq ?? Prerequisites(path: []))
             defaults.set(false, forKey: "ccx.onboarded")
             phase = .unavailable("ccx's background service was removed. Quit ccx, or reinstall it from Settings.")
             runningVersion = nil
-            return nil
+            return (["Uninstalled. Your claude sessions keep running in tmux."] + report.dataNotes).joined(separator: "\n")
         } catch {
             return error.localizedDescription
         }

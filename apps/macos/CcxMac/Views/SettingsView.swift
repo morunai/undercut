@@ -177,7 +177,7 @@ private struct ServicePane: View {
             Button("Uninstall", role: .destructive) {
                 busy = true
                 Task {
-                    message = await daemon.uninstall(removeData: removeData) ?? "Uninstalled. Your claude sessions keep running in tmux."
+                    message = await daemon.uninstall(removeData: removeData)
                     busy = false
                 }
             }

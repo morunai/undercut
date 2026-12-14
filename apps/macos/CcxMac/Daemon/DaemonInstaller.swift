@@ -334,11 +334,28 @@ struct DaemonInstaller: Sendable {
         return env
     }
 
-    func setupArguments() -> [String] {
+    func setupArguments(flags: SetupFlags = .none) -> [String] {
         var args = ["setup", "--json"]
         if config.isIsolated { args.append("--no-start") }
         if let bin = config.binDir { args += ["--bin-dir", bin.path] }
+        // Name this installation, so its plist and a later uninstall are this instance's, never dev.ccx.daemon.
+        if config.isIsolated, flags.label { args += ["--label", config.label, "--plist", config.plistURL.path] }
         return args
+    }
+
+    /// What the bundled `ccxd setup` understands (older builds lack these flags; read from its `--help`).
+    struct SetupFlags: Equatable, Sendable {
+        var label = false
+        var purge = false
+        static let none = SetupFlags()
+        static let all = SetupFlags(label: true, purge: true)
+    }
+
+    func setupFlags(_ exe: URL) async -> SetupFlags {
+        let r = await runner.run(exe.path, ["setup", "--help"], env: ["HOME": config.installDir.path, "PATH": "/usr/bin:/bin"],
+                                 timeout: 10)
+        let help = r.stdout + r.stderr
+        return SetupFlags(label: help.contains("--label") && help.contains("--plist"), purge: help.contains("--purge"))
     }
 
     /// Runs `ccxd setup --json` and returns its report. Throws only when setup could not run at all.
@@ -348,7 +365,8 @@ struct DaemonInstaller: Sendable {
             try FileManager.default.createDirectory(at: config.installDir, withIntermediateDirectories: true)
         }
         if let bin = config.binDir { try? FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true) }
-        let r = await runner.run(bundled.executable.path, setupArguments(), env: setupEnvironment(prerequisites: prerequisites),
+        let flags = config.isIsolated ? await setupFlags(bundled.executable) : SetupFlags.none
+        let r = await runner.run(bundled.executable.path, setupArguments(flags: flags), env: setupEnvironment(prerequisites: prerequisites),
                                  timeout: 60)
         guard let report = Self.parseReport(r.stdout) else {
             throw InstallError.setupFailed(
@@ -432,9 +450,10 @@ struct DaemonInstaller: Sendable {
     // MARK: Uninstall
 
     /// How `uninstall` removes the service for this config. The production label `dev.ccx.daemon` is only ever
-    /// touched by a non-isolated app: an isolated (test / preview) instance passes its own label to a setup that
-    /// understands `--label`, and otherwise never runs `setup --uninstall` at all (older setups hard-code the
-    /// production label and would boot out the user's real agent).
+    /// touched by a non-isolated app: an isolated (test / preview) instance names its own label and plist to a
+    /// setup that understands `--label`/`--plist`, and otherwise never runs `setup --uninstall` at all (older
+    /// setups hard-code the production label and would boot out the user's real agent). Data is deleted only by
+    /// setup itself (`--purge`: just ccx's files, only in a folder it can prove is ccx's).
     enum UninstallPlan: Equatable {
         /// `ccxd <args>`.
         case setup([String])
@@ -442,12 +461,24 @@ struct DaemonInstaller: Sendable {
         case filesOnly
     }
 
-    func uninstallPlan(setupSupportsLabel: Bool) -> UninstallPlan {
+    enum UninstallRefusal: LocalizedError, Equatable {
+        case cannotPurge
+        var errorDescription: String? {
+            "This copy of ccx's background service cannot delete its data safely. Nothing was removed; uninstall without deleting data, or update ccx."
+        }
+    }
+
+    func uninstallPlan(flags: SetupFlags, removeData: Bool) throws -> UninstallPlan {
+        if removeData, !flags.purge { throw UninstallRefusal.cannotPurge }
         var args = ["setup", "--uninstall", "--json"]
         if let bin = config.binDir { args += ["--bin-dir", bin.path] }
+        if removeData { args.append("--purge") }
         guard config.isIsolated else { return .setup(args) }
-        guard setupSupportsLabel, config.label != DaemonConfig.defaultLabel else { return .filesOnly }
-        return .setup(args + ["--label", config.label])
+        guard flags.label, config.label != DaemonConfig.defaultLabel else {
+            if removeData { throw UninstallRefusal.cannotPurge }
+            return .filesOnly
+        }
+        return .setup(args + ["--label", config.label, "--plist", config.plistURL.path])
     }
 
     /// Last line of defence: arguments that would make setup touch the production agent from an isolated instance.
@@ -457,42 +488,74 @@ struct DaemonInstaller: Sendable {
         return args[i + 1] == config.label && config.label != DaemonConfig.defaultLabel
     }
 
-    /// Whether this `ccxd setup` takes `--label` (its `--help` lists the flag).
-    func setupSupportsLabel(_ exe: URL) async -> Bool {
-        let r = await runner.run(exe.path, ["setup", "--help"], env: ["HOME": config.installDir.path, "PATH": "/usr/bin:/bin"],
-                                 timeout: 10)
-        return (r.stdout + r.stderr).contains("--label")
+    /// `ccxd setup --uninstall --json` (decoded leniently).
+    struct UninstallReport: Decodable, Equatable, Sendable {
+        var ok: Bool
+        var launchAgent: String?
+        /// With `--purge`: `removed`, `updated` (files ccx did not create were left), `conflict` (not ccx's folder).
+        var data: String?
+        var notes: [String]
+
+        enum CodingKeys: String, CodingKey { case ok, launchAgent, data, notes }
+
+        init(ok: Bool, launchAgent: String? = nil, data: String? = nil, notes: [String] = []) {
+            self.ok = ok
+            self.launchAgent = launchAgent
+            self.data = data
+            self.notes = notes
+        }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ok = (try? c.decode(Bool.self, forKey: .ok)) ?? false
+            launchAgent = try? c.decode(String.self, forKey: .launchAgent)
+            data = try? c.decode(String.self, forKey: .data)
+            notes = (try? c.decode([String].self, forKey: .notes)) ?? []
+        }
+
+        /// What to tell the user after a successful uninstall (data that was left, or not touched).
+        var dataNotes: [String] {
+            guard let data, data == "updated" || data == "conflict" else { return [] }
+            return notes
+        }
+
+        static func parse(_ stdout: String) -> UninstallReport? {
+            for line in stdout.split(separator: "\n").reversed() where line.hasPrefix("{") {
+                if let r = try? JSONDecoder().decode(UninstallReport.self, from: Data(line.utf8)) { return r }
+            }
+            return nil
+        }
     }
 
-    /// `ccxd setup --uninstall`: removes the agent, the binary copy, the `ccx` link and hook scripts. Keeps
-    /// `$CCX_HOME` data unless `removeData` (then only ccx's own files there, see `CcxDataDirectory`); never touches
-    /// tmux or running claude sessions.
-    func uninstall(removeData: Bool, prerequisites: Prerequisites) async throws {
-        // Refuse an unsafe data folder before anything is uninstalled.
-        if removeData { _ = try CcxDataDirectory.plan(config.home, userHome: config.userHome) }
-        if config.isIsolated {
-            _ = await runner.run("/bin/launchctl", ["bootout", service], timeout: 15)
-            try? FileManager.default.removeItem(at: config.plistURL)
-        }
+    /// Removes this installation (and with `removeData` ccx's data, through `setup --purge`); never touches tmux or
+    /// running claude sessions. Returns setup's report (`filesOnly`: a synthetic one).
+    @discardableResult
+    func uninstall(removeData: Bool, prerequisites: Prerequisites) async throws -> UninstallReport {
         let exe = bundled?.executable ?? config.installedExecutable
-        let plan = uninstallPlan(setupSupportsLabel: config.isIsolated ? await setupSupportsLabel(exe) : false)
+        let flags = await setupFlags(exe)
+        let plan = try uninstallPlan(flags: flags, removeData: removeData)
         switch plan {
         case .setup(let args):
             guard Self.isSafe(plan, for: config) else {
                 throw InstallError.setupFailed("Refusing to run setup --uninstall for \(config.label): it would remove \(DaemonConfig.defaultLabel).")
             }
             let r = await runner.run(exe.path, args, env: setupEnvironment(prerequisites: prerequisites), timeout: 60)
-            if !r.ok, !config.isIsolated {
-                throw InstallError.setupFailed(r.stdout.isEmpty ? r.stderr : r.stdout)
+            let report = UninstallReport.parse(r.stdout)
+            guard let report, report.ok else {
+                let why = report?.notes.joined(separator: "\n") ?? (r.stdout.isEmpty ? r.stderr : r.stdout)
+                throw InstallError.setupFailed(why.trimmingCharacters(in: .whitespacesAndNewlines))
             }
+            return report
         case .filesOnly:
+            _ = await runner.run("/bin/launchctl", ["bootout", service], timeout: 15)
+            try? FileManager.default.removeItem(at: config.plistURL)
             removeIsolatedFiles()
+            return UninstallReport(ok: true, launchAgent: "removed")
         }
-        if removeData { _ = try CcxDataDirectory.remove(config.home, userHome: config.userHome) }
     }
 
     /// Isolated uninstall without setup: the binary copy, a `ccx` link pointing at it, and the plist setup wrote
-    /// under the scratch HOME (never loaded: isolated setup runs with `--no-start`). No launchctl call.
+    /// under the scratch HOME (never loaded: isolated setup runs with `--no-start`). Only this instance's label.
     func removeIsolatedFiles() {
         guard config.isIsolated else { return }
         let fm = FileManager.default
@@ -507,83 +570,6 @@ struct DaemonInstaller: Sendable {
         }
         try? fm.removeItem(at: exe)
         try? fm.removeItem(at: config.installDir.appending(path: "Library/LaunchAgents/\(DaemonConfig.defaultLabel).plist"))
-    }
-}
-
-/// "Also delete ccx's data": removes only what ccx writes into `$CCX_HOME`, and the folder itself only when that
-/// leaves it empty. A `CCX_HOME` that is not verifiably ccx's (no token / database), a symlink, or a folder like
-/// `~`, `~/Documents` or `/tmp` is refused outright.
-enum CcxDataDirectory {
-    enum Refusal: LocalizedError, Equatable {
-        case unsafeLocation(String)
-        case notCcxData(String)
-
-        var errorDescription: String? {
-            switch self {
-            case .unsafeLocation(let p): "ccx will not delete \(p): it is not a folder of its own."
-            case .notCcxData(let p): "\(p) does not look like ccx's data folder (no token or ccx.db), so nothing was deleted."
-            }
-        }
-    }
-
-    /// Top-level names ccx creates in `$CCX_HOME` (daemon config, setup, hooks, audit log).
-    static let ownedNames: Set<String> = [
-        "ccx.db", "token", "logs", "exports", "audit.jsonl", "launch-settings.json", "mcp.json", "bin", "hooks",
-        "shim", "shell",
-    ]
-
-    static func isOwned(_ name: String) -> Bool {
-        ownedNames.contains(name) || name.hasPrefix("ccx.db-") || name.hasPrefix("token.") || name.hasPrefix("audit.")
-    }
-
-    /// The entries `remove` would delete (throws when the folder must not be touched).
-    static func plan(_ home: URL, userHome: URL) throws -> [URL] {
-        let fm = FileManager.default
-        let path = home.standardizedFileURL.path
-        if (try? fm.destinationOfSymbolicLink(atPath: path)) != nil { throw Refusal.unsafeLocation(path) }
-        let resolved = home.standardizedFileURL.resolvingSymlinksInPath().path
-        let user = userHome.standardizedFileURL.resolvingSymlinksInPath().path
-        for candidate in [path, resolved] where isUnsafe(candidate, userHome: user) {
-            throw Refusal.unsafeLocation(path)
-        }
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: path, isDirectory: &isDir) else { return [] }
-        guard isDir.boolValue else { throw Refusal.unsafeLocation(path) }
-        let names = try fm.contentsOfDirectory(atPath: path)
-        let marker = ["token", "ccx.db"].contains { name in
-            var d: ObjCBool = false
-            return fm.fileExists(atPath: (path as NSString).appendingPathComponent(name), isDirectory: &d) && !d.boolValue
-        }
-        guard marker else { throw Refusal.notCcxData(path) }
-        return names.filter(isOwned).sorted().map { home.appending(path: $0) }
-    }
-
-    /// Deletes ccx's entries; returns true when the folder itself was removed (nothing else was in it).
-    @discardableResult
-    static func remove(_ home: URL, userHome: URL) throws -> Bool {
-        let fm = FileManager.default
-        for url in try plan(home, userHome: userHome) { try fm.removeItem(at: url) }
-        guard let rest = try? fm.contentsOfDirectory(atPath: home.path) else { return false }
-        if rest.allSatisfy({ $0 == ".DS_Store" }) {
-            try fm.removeItem(at: home)
-            return true
-        }
-        return false
-    }
-
-    /// `/`, top-level system folders, the user's home or anything above it, and the usual personal folders.
-    static func isUnsafe(_ path: String, userHome: String) -> Bool {
-        let p = path.hasSuffix("/") && path.count > 1 ? String(path.dropLast()) : path
-        if p.isEmpty || p == "/" { return true }
-        if userHome == p || userHome.hasPrefix(p + "/") { return true }
-        let comps = p.split(separator: "/")
-        if comps.count < 2 { return true }
-        let system: Set<String> = ["/tmp", "/private/tmp", "/var", "/private/var", "/private/var/tmp", "/var/tmp", "/Users",
-                                   "/Applications", "/System", "/Library", "/Volumes", "/usr", "/opt", "/etc", "/private/etc"]
-        if system.contains(p) { return true }
-        let personal = ["Desktop", "Documents", "Downloads", "Library", "Library/Application Support", "Movies", "Music",
-                        "Pictures", "Public", "Developer", "Projects", "src", "code", ".config", ".local", ".claude", ".codex"]
-        return personal.contains { p == (userHome as NSString).appendingPathComponent($0) }
     }
 }
 

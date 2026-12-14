@@ -105,37 +105,65 @@ final class InstallerTests: XCTestCase {
         XCTAssertEqual(real.setupEnvironment(prerequisites: Prerequisites(path: []))["HOME"], "/Users/me")
     }
 
-    /// A fake `ccxd` that logs its arguments; `setup --help` lists `--label` only when `withLabel`.
-    func fakeDaemon(withLabel: Bool) throws -> (BundledDaemon, URL) {
+    /// A fake `ccxd` that logs its arguments; `setup --help` lists `--label/--plist/--purge` only when `modern`;
+    /// `--uninstall` prints `report`.
+    func fakeDaemon(modern: Bool, report: String = #"{"ok":true,"launchAgent":"removed","notes":[]}"#) throws -> (BundledDaemon, URL) {
         let exe = dir.appending(path: "fake-ccxd")
         let log = dir.appending(path: "ccxd.log")
-        let help = withLabel ? "--label <label>" : "--bin-dir <dir>"
-        try "#!/bin/sh\necho \"$*\" >> '\(log.path)'\nif [ \"$2\" = --help ]; then echo 'usage: \(help)'; fi\necho '{\"ok\":true}'\n"
-            .write(to: exe, atomically: true, encoding: .utf8)
+        let help = modern ? "--label <label> --plist <path> --purge" : "--bin-dir <dir>"
+        try """
+        #!/bin/sh
+        echo "$*" >> '\(log.path)'
+        if [ "$2" = --help ]; then echo 'usage: \(help)'; exit 0; fi
+        echo '\(report)'
+        """.write(to: exe, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
         return (BundledDaemon(executable: exe, version: "0.2.0", build: "t"), log)
     }
 
-    func testIsolatedUninstallNeverTargetsTheProductionAgent() async throws {
+    func testIsolatedUninstallNeverTargetsTheProductionAgent() throws {
         let c = config()
         let installer = DaemonInstaller(config: c, bundled: nil)
-        XCTAssertEqual(installer.uninstallPlan(setupSupportsLabel: false), .filesOnly)
-        guard case .setup(let args) = installer.uninstallPlan(setupSupportsLabel: true) else { return XCTFail() }
-        XCTAssertEqual(Array(args.suffix(2)), ["--label", "dev.ccx.daemon.unittest"])
+        XCTAssertEqual(try installer.uninstallPlan(flags: .none, removeData: false), .filesOnly)
+        guard case .setup(let args) = try installer.uninstallPlan(flags: .all, removeData: false) else { return XCTFail() }
+        XCTAssertEqual(Array(args.suffix(4)), ["--label", "dev.ccx.daemon.unittest", "--plist", c.plistURL.path])
         XCTAssertTrue(DaemonInstaller.isSafe(.setup(args), for: c))
         XCTAssertFalse(DaemonInstaller.isSafe(.setup(["setup", "--uninstall", "--json"]), for: c))
         XCTAssertFalse(DaemonInstaller.isSafe(.setup(["setup", "--uninstall", "--label", DaemonConfig.defaultLabel]), for: c))
         // An isolated port alone (default label) never gets a setup run either.
         let portOnly = DaemonInstaller(config: DaemonConfig.fromEnvironment(["CCX_PORT": "47903"], userHome: dir), bundled: nil)
-        XCTAssertEqual(portOnly.uninstallPlan(setupSupportsLabel: true), .filesOnly)
+        XCTAssertEqual(try portOnly.uninstallPlan(flags: .all, removeData: false), .filesOnly)
         // The real app keeps using setup as before.
         let real = DaemonInstaller(config: DaemonConfig.fromEnvironment([:], userHome: URL(fileURLWithPath: "/Users/me")), bundled: nil)
-        XCTAssertEqual(real.uninstallPlan(setupSupportsLabel: false), .setup(["setup", "--uninstall", "--json"]))
+        XCTAssertEqual(try real.uninstallPlan(flags: .none, removeData: false), .setup(["setup", "--uninstall", "--json"]))
+        // Isolated setup names its own label and plist too.
+        XCTAssertEqual(Array(installer.setupArguments(flags: .all).suffix(4)), ["--label", "dev.ccx.daemon.unittest", "--plist", c.plistURL.path])
+        XCTAssertFalse(real.setupArguments(flags: .all).contains("--label"))
+    }
+
+    /// Data is deleted only by setup (`--purge`: ccx's own files in a folder it can prove is ccx's), never by the app.
+    func testDeleteDataGoesThroughSetupPurge() throws {
+        let real = DaemonInstaller(config: DaemonConfig.fromEnvironment([:], userHome: URL(fileURLWithPath: "/Users/me")), bundled: nil)
+        XCTAssertEqual(try real.uninstallPlan(flags: .all, removeData: true), .setup(["setup", "--uninstall", "--json", "--purge"]))
+        XCTAssertThrowsError(try real.uninstallPlan(flags: .none, removeData: true)) {
+            XCTAssertEqual($0 as? DaemonInstaller.UninstallRefusal, .cannotPurge)
+        }
+        let iso = DaemonInstaller(config: config(), bundled: nil)
+        guard case .setup(let args) = try iso.uninstallPlan(flags: .all, removeData: true) else { return XCTFail() }
+        XCTAssertTrue(args.contains("--purge") && args.contains("--label"))
+        XCTAssertThrowsError(try iso.uninstallPlan(flags: .none, removeData: true))
+    }
+
+    func testUninstallReportNotesWhatWasLeft() throws {
+        let left = #"{"ok":true,"launchAgent":"removed","data":"updated","notes":["kept /x/.ccx/notes.txt (not created by ccx)"]}"#
+        XCTAssertEqual(DaemonInstaller.UninstallReport.parse("log\n" + left)?.dataNotes, ["kept /x/.ccx/notes.txt (not created by ccx)"])
+        let clean = #"{"ok":true,"data":"removed","notes":["removed /x/.ccx"]}"#
+        XCTAssertEqual(DaemonInstaller.UninstallReport.parse(clean)?.dataNotes, [])
     }
 
     func testIsolatedUninstallWithOldSetupRemovesOnlyItsOwnFiles() async throws {
         let c = config()
-        let (bundled, log) = try fakeDaemon(withLabel: false)
+        let (bundled, log) = try fakeDaemon(modern: false)
         let fm = FileManager.default
         try fm.createDirectory(at: c.installedExecutable.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "x".write(to: c.installedExecutable, atomically: true, encoding: .utf8)
@@ -151,61 +179,24 @@ final class InstallerTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: other.path))
     }
 
-    func testIsolatedUninstallPassesItsLabelWhenSetupSupportsIt() async throws {
-        let (bundled, log) = try fakeDaemon(withLabel: true)
-        try await DaemonInstaller(config: config(), bundled: bundled).uninstall(removeData: false, prerequisites: Prerequisites(path: []))
+    func testIsolatedUninstallPassesItsLabelAndPlist() async throws {
+        let c = config()
+        let (bundled, log) = try fakeDaemon(modern: true)
+        try await DaemonInstaller(config: c, bundled: bundled).uninstall(removeData: true, prerequisites: Prerequisites(path: []))
         let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
         let uninstall = try XCTUnwrap(calls.first { $0.contains("--uninstall") })
-        XCTAssertTrue(uninstall.hasSuffix("--label dev.ccx.daemon.unittest"), String(uninstall))
+        XCTAssertTrue(uninstall.contains("--purge"))
+        XCTAssertTrue(uninstall.hasSuffix("--label dev.ccx.daemon.unittest --plist \(c.plistURL.path)"), String(uninstall))
     }
 
-    func testDataRemovalDeletesOnlyCcxFiles() throws {
-        let fm = FileManager.default
-        let home = dir.appending(path: "shared")
-        try fm.createDirectory(at: home.appending(path: "logs"), withIntermediateDirectories: true)
-        for name in ["token", "ccx.db", "ccx.db-wal", "audit.jsonl", "notes.txt"] {
-            try name.write(to: home.appending(path: name), atomically: true, encoding: .utf8)
-        }
-        try fm.createDirectory(at: home.appending(path: "my-project"), withIntermediateDirectories: true)
-        XCTAssertFalse(try CcxDataDirectory.remove(home, userHome: dir))
-        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: home.path)), ["notes.txt", "my-project"])
-        // Only ccx's files: the folder goes too.
-        let own = dir.appending(path: "own")
-        try fm.createDirectory(at: own.appending(path: "hooks"), withIntermediateDirectories: true)
-        try "t".write(to: own.appending(path: "token"), atomically: true, encoding: .utf8)
-        XCTAssertTrue(try CcxDataDirectory.remove(own, userHome: dir))
-        XCTAssertFalse(fm.fileExists(atPath: own.path))
-    }
-
-    func testDataRemovalRefusesFoldersThatAreNotCcxs() throws {
-        let fm = FileManager.default
-        let plain = dir.appending(path: "plain")
-        try fm.createDirectory(at: plain.appending(path: "logs"), withIntermediateDirectories: true)
-        XCTAssertThrowsError(try CcxDataDirectory.remove(plain, userHome: dir)) {
-            XCTAssertEqual($0 as? CcxDataDirectory.Refusal, .notCcxData(plain.path))
-        }
-        XCTAssertTrue(fm.fileExists(atPath: plain.appending(path: "logs").path))
-        let link = dir.appending(path: "link")
-        try fm.createSymbolicLink(at: link, withDestinationURL: plain)
-        XCTAssertThrowsError(try CcxDataDirectory.remove(link, userHome: dir))
-        let user = "/Users/me"
-        for unsafe in ["/", "/Users", "/Users/me", "/Users/me/Documents", "/tmp", "/private/tmp", "/Users/me/.claude", "/Applications"] {
-            XCTAssertTrue(CcxDataDirectory.isUnsafe(unsafe, userHome: user), unsafe)
-        }
-        for ok in ["/Users/me/.ccx", "/Users/me/Library/Application Support/ccx", "/tmp/ccx-isolated/home"] {
-            XCTAssertFalse(CcxDataDirectory.isUnsafe(ok, userHome: user), ok)
-        }
-    }
-
-    func testUninstallRefusesUnsafeDataFolderBeforeTouchingAnything() async throws {
-        let c = DaemonConfig.fromEnvironment(["CCX_HOME": dir.path, "CCX_LAUNCHD_LABEL": "dev.ccx.daemon.unittest",
-                                              "CCX_INSTALL_DIR": dir.appending(path: "install").path], userHome: dir)
-        let (bundled, log) = try fakeDaemon(withLabel: true)
+    func testFailedUninstallReportIsAnError() async throws {
+        let (bundled, _) = try fakeDaemon(modern: true, report: #"{"ok":false,"launchAgent":"conflict","notes":["not this installation"]}"#)
         do {
-            try await DaemonInstaller(config: c, bundled: bundled).uninstall(removeData: true, prerequisites: Prerequisites(path: []))
-            XCTFail("CCX_HOME == HOME must be refused")
-        } catch {}
-        XCTAssertFalse(FileManager.default.fileExists(atPath: log.path), "setup never ran")
+            try await DaemonInstaller(config: config(), bundled: bundled).uninstall(removeData: false, prerequisites: Prerequisites(path: []))
+            XCTFail("expected failure")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("not this installation"), error.localizedDescription)
+        }
     }
 
     func testSetupWithoutBundleFailsClearly() async {
