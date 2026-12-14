@@ -210,6 +210,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     cleanups.push(() => lanes.stop());
 
     let activity: ActivityMonitor | undefined;
+    // Created below (it needs `threads`); the thread service asks it about outside claude processes.
+    let elsewhereTracker: ElsewhereTracker | undefined;
     const threads = new DaemonThreadService({
       store,
       tmux,
@@ -222,6 +224,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       launch,
       sessionExists,
       pendingPermissions: (threadId) => broker?.pendingCount(threadId) ?? 0,
+      claudePids: (sessionId) => elsewhereTracker?.pidsOf(sessionId) ?? [],
+      refreshElsewhere: async () => {
+        await elsewhereTracker?.scan();
+      },
       audit,
       ...(opts.trustProbe !== undefined ? { trustProbe: opts.trustProbe } : {}),
       ...(config.worktreeRoot ? { worktreeRoot: config.worktreeRoot } : {}),
@@ -257,6 +263,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       log,
     });
     cleanups.push(() => elsewhere.stop());
+    elsewhereTracker = elsewhere;
 
     const hooks = createHookIngestService({
       onClaudePid: (pid, sid) => elsewhere.notePid(pid, sid),
@@ -352,6 +359,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     await folderAccess.start(fa.startupWaitMs ?? 2000);
 
     let recovery: RecoveryReport = { windowsRecreated: [], resumed: [], agentsInterrupted: 0, orphanWindows: [] };
+    // Outside claude processes first: a session resumed in another terminal while the daemon was down is held,
+    // never released (pinned) or started a second time by recovery.
+    await elsewhere.scan();
     try {
       recovery = await createRecovery({
         store,

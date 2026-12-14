@@ -266,7 +266,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     return out;
   }
 
-  async pasteBracketed(paneId: string, rawText: string): Promise<void> {
+  async pasteBracketed(paneId: string, rawText: string, opts: { guard?: () => Promise<boolean> } = {}): Promise<void> {
     checkPaneId(paneId);
     // Control and bidi characters never reach the TUI: an ESC could end the bracketed paste early
     // ("\x1b[201~") and turn the rest into keystrokes that answer a dialog (C22).
@@ -275,6 +275,11 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     const buffer = `ccx-${randomUUID()}`;
     const load = await this.run(["load-buffer", "-b", buffer, "-"], text);
     if (load.code !== 0) throw paneError("load-buffer", load, paneId);
+    // Last check right before delivery (terminal tabs: the thread's claude is still the foreground job).
+    if (opts.guard && !(await opts.guard().catch(() => false))) {
+      await this.run(["delete-buffer", "-b", buffer]);
+      throw new CcxError("conflict", `pane ${paneId} changed before the paste; nothing was typed`);
+    }
     // -p: bracketed paste; -d: delete the named buffer afterwards (D25.3). Never send-keys -l (S5).
     const r = await this.run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", paneId]);
     if (r.code !== 0) {

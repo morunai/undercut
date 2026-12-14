@@ -22,6 +22,7 @@ import { makeAgent } from "../store/fixtures";
 import { fakeClaudeBin, tempDir } from "../testing";
 import { createTmuxServer } from "../tmux";
 import { killTestServer, privateSocket } from "../tmux/testkit";
+import { ElsewhereTracker } from "./elsewhere";
 import type { LaunchContext } from "./launch";
 import { DaemonThreadService, type ThreadServiceDeps } from "./service";
 
@@ -488,6 +489,68 @@ describe("open elsewhere (no second writer)", () => {
     await Bun.sleep(100);
     await svc.openThread(thread.id);
     expect(await tmux.isLazy(thread.tmuxWindow)).toBe(false);
+  });
+
+  test("a session resumed elsewhere since the last scan: opening or prompting re-detects first, starts nothing", async () => {
+    const outside = { pid: 4343, pids: [4343], sessionId: "s1", duplicate: false, since: 1, app: "Warp" };
+    let scans = 0;
+    const service = makeService({
+      // What ElsewhereTracker.scan finds now (the persisted value is stale: nothing was open at the last scan).
+      refreshElsewhere: async () => {
+        scans++;
+        for (const t of store.listThreads())
+          if (t.activeSessionId === "s1") store.updateThread(t.id, { openElsewhere: outside });
+      },
+    });
+    const { thread } = await service.createThread({ repoPath: repo, title: "exited" });
+    service.sessionStarted({
+      id: "s1",
+      threadId: thread.id,
+      transcriptPath: "",
+      cwd: "",
+      startedAt: 1,
+      source: "startup",
+    });
+    await tmux.killWindow(thread.tmuxWindow);
+    expect(store.getThread(thread.id)?.openElsewhere).toBeUndefined();
+    await expectCode(service.openThread(thread.id), "conflict");
+    await expectCode(service.sendPrompt(thread.id, { text: "hi" }), "conflict");
+    expect(scans).toBe(2);
+    expect(await tmux.hasWindow(thread.tmuxWindow)).toBe(false);
+  });
+
+  test("start-up: an outside writer found by the first scan keeps recovery from releasing a pinned thread", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, title: "pinned" });
+    svc.sessionStarted({
+      id: "s-pin",
+      threadId: thread.id,
+      transcriptPath: "",
+      cwd: "",
+      startedAt: 1,
+      source: "startup",
+    });
+    svc.updateThread(thread.id, { pinned: true });
+    await tmux.killWindow(thread.tmuxWindow);
+    // The daemon was down while the session was resumed in Warp; the store does not know yet.
+    const tracker = new ElsewhereTracker({
+      store,
+      bus,
+      tmux,
+      clock: systemClock,
+      threads: svc,
+      intervalMs: 0,
+      processes: {
+        list: async () => [
+          { pid: 10, ppid: 1, comm: "stable", args: "/Applications/Warp.app/Contents/MacOS/stable" },
+          { pid: 4545, ppid: 10, tty: "ttys009", comm: "claude", args: "claude --resume s-pin", started: "x" },
+        ],
+      },
+    });
+    await tracker.scan(); // what startDaemon does before recovery
+    const report = await recovery().reconcile();
+    expect(report.resumed).not.toContain(thread.id);
+    expect(await tmux.isLazy(thread.tmuxWindow)).toBe(true);
+    expect(store.getThread(thread.id)?.openElsewhere?.pids).toEqual([4545]);
   });
 });
 

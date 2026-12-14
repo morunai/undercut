@@ -461,8 +461,12 @@ export interface TmuxServerControl {
   respawnPane(paneId: string, launch: LaunchSpec, opts?: { kill?: boolean }): Promise<void>;
   /** capture-pane by pane id (D25.2 / D30 screen gates). */
   capturePane(paneId: string, opts?: CaptureOptions): Promise<string>;
-  /** D25.3: `load-buffer -b ccx-<uuid>` + `paste-buffer -p -d -b ccx-<uuid> -t <pane>`; no Enter. */
-  pasteBracketed(paneId: string, text: string): Promise<void>;
+  /**
+   * D25.3: `load-buffer -b ccx-<uuid>` + `paste-buffer -p -d -b ccx-<uuid> -t <pane>`; no Enter. `guard` runs
+   * between the two, immediately before the text reaches the pane: false → the buffer is dropped, nothing is
+   * pasted, CcxError("conflict").
+   */
+  pasteBracketed(paneId: string, text: string, opts?: { guard?: () => Promise<boolean> }): Promise<void>;
   /** tmux key names to a pane by id (Enter after the D25.4 re-check, trust answer keys). */
   sendKeysToPane(paneId: string, keys: readonly string[]): Promise<void>;
 }

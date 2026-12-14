@@ -33,8 +33,9 @@ export interface PromptTarget {
   /** true when a PermissionRequest of this thread is `pending` (D25.1). */
   permissionPending?: boolean;
   /**
-   * Terminal threads: true while claude (not the user's shell) is the pane's foreground job. Checked before the
-   * paste and again before Enter; false refuses (the text would otherwise run as a shell command).
+   * Terminal threads: true while the thread's own claude (not the user's shell, not another program) is the pane's
+   * foreground job. Checked before the paste, between load-buffer and paste-buffer, and again before Enter; false
+   * refuses (the text would otherwise run as a shell command).
    */
   claudeOwnsPane?: () => Promise<boolean>;
 }
@@ -71,7 +72,9 @@ export class PromptInjector {
       );
     }
 
-    await this.deps.tmux.pasteBracketed(target.paneId, text);
+    // …and again immediately before the text reaches the pane (between load-buffer and paste-buffer).
+    const guard = target.claudeOwnsPane;
+    await this.deps.tmux.pasteBracketed(target.paneId, text, guard ? { guard } : {});
     if (req.submit === false) return { ok: true, delivery: "pending" };
 
     if (this.settleMs > 0) await Bun.sleep(this.settleMs);

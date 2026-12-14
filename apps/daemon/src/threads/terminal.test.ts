@@ -262,7 +262,7 @@ describe("terminal threads in tmux", () => {
     tmuxRaw(socket, "send-keys", "-t", `=${SESSION}:=${name}`, "Enter");
   };
 
-  const makeSvc = (launch: LaunchContext) =>
+  const makeSvc = (launch: LaunchContext, over: Partial<ConstructorParameters<typeof DaemonThreadService>[0]> = {}) =>
     new DaemonThreadService({
       store,
       tmux,
@@ -272,7 +272,35 @@ describe("terminal threads in tmux", () => {
       clock: systemClock,
       launch,
       trustProbe: false,
+      ...over,
     });
+  const ingestFor = (service: DaemonThreadService) =>
+    createHookIngestService({
+      store,
+      bus,
+      threads: service,
+      clock: systemClock,
+      ids: createIdProvider(),
+      exportsDir: tempDir("term-exports-"),
+      rateLimit: false,
+    });
+  const paneCommand = async (name: string) => (await tmux.listWindows()).find((w) => w.name === name)?.currentCommand;
+  async function untilCommand(name: string, command: string): Promise<void> {
+    const deadline = Date.now() + 5000;
+    while ((await paneCommand(name)) !== command) {
+      if (Date.now() > deadline) throw new Error(`${command} did not become the foreground of ${name}`);
+      await Bun.sleep(25);
+    }
+  }
+  /** What the resumed claude's hooks do: SessionStart once its command line shows on screen. */
+  async function sessionStartWhenShown(service: DaemonThreadService, threadId: string, sid: string): Promise<void> {
+    await until(threadId, `--resume ${sid}`);
+    await ingestFor(service).ingest({
+      hookEvent: "SessionStart",
+      threadId,
+      payload: { session_id: sid, source: "resume", cwd: repo },
+    });
+  }
 
   beforeEach(() => {
     process.env.ZDOTDIR = userHome;
@@ -372,6 +400,49 @@ describe("terminal threads in tmux", () => {
     await svc.deleteThread(thread.id, { force: false });
   });
 
+  test("a suspended claude keeps the tab's claude: refused while stopped, accepted again after `fg`", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "susp" });
+    type(thread.tmuxWindow, "claude");
+    await until(thread.tmuxWindow, "fake-claude args:");
+    store.updateThread(thread.id, { claudeRunning: true });
+    tmuxRaw(socket, "send-keys", "-t", `=${SESSION}:=${thread.tmuxWindow}`, "C-z");
+    await untilCommand(thread.tmuxWindow, "zsh");
+    await expect(svc.sendPrompt(thread.id, { text: "echo PWNED" })).rejects.toThrow(/not its foreground job/);
+    expect(store.getThread(thread.id)?.claudeRunning).toBe(true); // still alive, only stopped
+    await createRecovery({ store, tmux, threads: svc, bus, clock: systemClock, launch: ctx, staggerMs: 1 }).reconcile();
+    expect(store.getThread(thread.id)?.claudeRunning).toBe(true);
+    type(thread.tmuxWindow, "fg");
+    const deadline = Date.now() + 5000;
+    while ((await paneCommand(thread.tmuxWindow)) === "zsh" && Date.now() < deadline) await Bun.sleep(25);
+    // The fake claude does not redraw on SIGCONT: an empty line gives it a fresh `❯ ` prompt.
+    tmuxRaw(socket, "send-keys", "-t", `=${SESSION}:=${thread.tmuxWindow}`, "Enter");
+    await until(thread.tmuxWindow, "fake-claude got:❯");
+    expect(await svc.sendPrompt(thread.id, { text: "back again" })).toMatchObject({ delivery: "submitted" });
+    await until(thread.tmuxWindow, "fake-claude got: back again");
+    expect(await screen(thread.tmuxWindow)).not.toContain("PWNED");
+    await svc.deleteThread(thread.id, { force: false });
+  });
+
+  test("a prompt goes only to the thread's own claude (the pid its hooks reported), never another one", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "bound" });
+    type(thread.tmuxWindow, "claude");
+    await until(thread.tmuxWindow, "fake-claude args:");
+    store.updateThread(thread.id, { claudeRunning: true, activeSessionId: "s-own" });
+    // The hooks of the session's claude reported a pid that is not the one in this tab's foreground.
+    const strict = makeSvc(ctx, { claudePids: (sid) => (sid === "s-own" ? [2 ** 30] : []) });
+    await expect(strict.sendPrompt(thread.id, { text: "not for you" })).rejects.toThrow(/not its foreground job/);
+    expect(await screen(thread.tmuxWindow)).not.toContain("not for you");
+    // The reported pid is the foreground claude: delivered.
+    const win = (await tmux.listWindows()).find((w) => w.name === thread.tmuxWindow);
+    const fgPid = Number(
+      spawnSync("ps", ["-o", "tpgid=", "-p", String(win?.panePid)], { encoding: "utf8" }).stdout.trim(),
+    );
+    const bound = makeSvc(ctx, { claudePids: () => [fgPid] });
+    expect(await bound.sendPrompt(thread.id, { text: "for you" })).toMatchObject({ delivery: "submitted" });
+    await until(thread.tmuxWindow, "fake-claude got: for you");
+    await svc.deleteThread(thread.id, { force: false });
+  });
+
   test("take over into a terminal tab: refused while it is busy; an idle shell is replaced by one that resumes", async () => {
     const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "dest" });
     type(thread.tmuxWindow, "echo ready-$((40+3))");
@@ -383,17 +454,57 @@ describe("terminal threads in tmux", () => {
       if (Date.now() > deadline) throw new Error("sleep did not start");
       await Bun.sleep(25);
     }
-    await expect(svc.prepareTakeover(thread.id)).rejects.toThrow(/busy/);
+    await expect(svc.prepareTakeover(thread.id, "sess-taken")).rejects.toThrow(/busy/);
     tmuxRaw(socket, "send-keys", "-t", `=${SESSION}:=${thread.tmuxWindow}`, "C-c");
     const idle = Date.now() + 5000;
     while ((await tmux.listWindows()).find((w) => w.name === thread.tmuxWindow)?.currentCommand !== "zsh") {
       if (Date.now() > idle) throw new Error("shell did not come back");
       await Bun.sleep(25);
     }
-    await svc.prepareTakeover(thread.id);
-    await svc.resumeAfterTakeover(thread.id, "sess-taken");
-    await until(thread.tmuxWindow, "--resume sess-taken");
+    await svc.prepareTakeover(thread.id, "sess-taken");
+    // Success only once the resumed claude reported SessionStart for the session.
+    const done = svc.resumeAfterTakeover(thread.id, "sess-taken");
+    await sessionStartWhenShown(svc, thread.id, "sess-taken");
+    await done;
+    expect(store.getThread(thread.id)).toMatchObject({ claudeRunning: true, activeSessionId: "sess-taken" });
     await svc.deleteThread(thread.id, { force: false });
+  });
+
+  test("take over: a shell that exec'd a program is busy; without SessionStart the resume is not reported done", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "exec" });
+    type(thread.tmuxWindow, "echo ready-$((40+4))");
+    await until(thread.tmuxWindow, "ready-44");
+    // `exec` keeps the shell's pid and process group: the foreground group is the pane's own, but no shell runs.
+    type(thread.tmuxWindow, "exec sleep 600");
+    await untilCommand(thread.tmuxWindow, "sleep");
+    await expect(svc.prepareTakeover(thread.id, "sess-x")).rejects.toThrow(/busy/);
+    await svc.deleteThread(thread.id, { force: false });
+
+    const quick = makeSvc(ctx, { takeoverVerifyMs: 600 });
+    const { thread: t2 } = await quick.createThread({ repoPath: repo, kind: "terminal", title: "nohook" });
+    type(t2.tmuxWindow, "echo ready-$((40+5))");
+    await until(t2.tmuxWindow, "ready-45");
+    // claude starts but its hooks never report: not verified.
+    await expect(quick.resumeAfterTakeover(t2.id, "sess-y")).rejects.toThrow(/did not resume/);
+    await quick.deleteThread(t2.id, { force: false });
+  });
+
+  test("take over into a tab whose shell has no ccx startup files (dash, fish …) still resumes, then the shell", async () => {
+    const dash = makeSvc({ ...ctx, shell: "/bin/dash" });
+    const { thread } = await dash.createThread({ repoPath: repo, kind: "terminal", title: "dash" });
+    await untilCommand(thread.tmuxWindow, "dash");
+    await dash.prepareTakeover(thread.id, "sess-d");
+    const done = dash.resumeAfterTakeover(thread.id, "sess-d");
+    await sessionStartWhenShown(dash, thread.id, "sess-d");
+    await done;
+    await until(
+      thread.tmuxWindow,
+      `fake-claude args: --settings ${join(home, "launch-settings.json")} --resume sess-d`,
+    );
+    // claude exits: the user's shell takes the tab.
+    tmuxRaw(socket, "send-keys", "-t", `=${SESSION}:=${thread.tmuxWindow}`, "C-d");
+    await untilCommand(thread.tmuxWindow, "dash");
+    await dash.deleteThread(thread.id, { force: false });
   });
 
   test("reattaching a terminal whose foreground job is `sleep` never restarts the pane", async () => {

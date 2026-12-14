@@ -13,7 +13,7 @@ import type {
   TmuxServer,
   TmuxWindowInfo,
 } from "../interfaces";
-import { type ForegroundProbe, systemForegroundProbe } from "../threads/foreground";
+import { type PaneInspector, systemPaneInspector, terminalClaudes } from "../threads/foreground";
 import { forkSourceSession, type LaunchContext, threadCwd } from "../threads/launch";
 import { buildThreadLaunch } from "../threads/terminal";
 import { isThreadWindow } from "../tmux/adapter";
@@ -59,8 +59,8 @@ export interface RecoveryDeps {
   releaser?: Releasable;
   /** Default 1000 ms between pinned claude starts. */
   staggerMs?: number;
-  /** Terminal threads: is claude the pane's foreground job? (threads/foreground.ts; default ps). */
-  foregroundProbe?: ForegroundProbe;
+  /** Terminal threads: the processes on a pane's terminal (threads/foreground.ts; default ps). */
+  paneInspector?: PaneInspector;
 }
 
 function isTmuxServer(tmux: TmuxAdapter): tmux is TmuxServer {
@@ -143,9 +143,10 @@ async function reconcileLazy(
           }
         } else if (thread.kind === "terminal" && thread.claudeRunning && win.panePid !== undefined) {
           // A terminal's claude that died with the old daemon (or crashed: no SessionEnd) leaves the flag set; the
-          // shell prompt must not be mistaken for claude's. Clear it unless claude is the pane's foreground job.
-          const probe = deps.foregroundProbe ?? systemForegroundProbe;
-          if (!(await probe(win.panePid).catch(() => false))) updateThread(deps, thread.id, { claudeRunning: false });
+          // shell prompt must not be mistaken for claude's. Cleared only when no claude is on the pane's terminal at
+          // all (a suspended one is alive; an inspection that fails proves nothing). Prompts re-check anyway.
+          const snap = await (deps.paneInspector ?? systemPaneInspector)(win.panePid).catch(() => undefined);
+          if (snap && terminalClaudes(snap).length === 0) updateThread(deps, thread.id, { claudeRunning: false });
         } else if (
           thread.kind !== "terminal" &&
           claudePids &&

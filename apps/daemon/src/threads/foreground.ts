@@ -1,16 +1,33 @@
 /**
  * Who owns a pane's terminal right now. A `terminal` thread's pane runs the user's shell; ccx may type a prompt
- * there only while claude is the foreground job, else the text would run as a shell command. Neither the
- * persisted `claudeRunning` flag (a crashed claude sends no SessionEnd) nor the screen (a shell prompt can look
- * like claude's `❯`) proves that, so the foreground process group of the pane's tty is checked: one of its
- * processes must be the claude CLI.
+ * there only while *the thread's* claude is the foreground job, else the text would run as a shell command (or go
+ * to another program). Neither the persisted `claudeRunning` flag (a crashed claude sends no SessionEnd) nor the
+ * screen (a shell prompt can look like claude's `❯`) proves that, so the processes on the pane's terminal are
+ * inspected: the pane's own process (the shell), the terminal's foreground process group, and every process on
+ * that terminal (a suspended claude is still there, just not in the foreground).
+ *
+ * Cheap by construction: two `ps` calls, the second limited to the pane's terminal (`ps -t`), never the whole
+ * process table.
  */
 import { basename } from "node:path";
 
-/** true when the foreground job of the terminal whose session leader is `panePid` is claude. */
-export type ForegroundProbe = (panePid: number) => Promise<boolean>;
-
 const INTERPRETERS = new Set(["sh", "bash", "dash", "zsh", "node", "bun", "deno"]);
+/** Names a login/interactive shell runs under (ucomm), with or without the login `-`. */
+const SHELLS = new Set([
+  "zsh",
+  "bash",
+  "sh",
+  "dash",
+  "ksh",
+  "mksh",
+  "oksh",
+  "tcsh",
+  "csh",
+  "fish",
+  "nu",
+  "yash",
+  "ash",
+]);
 
 /** argv[0] (or the script an interpreter runs, argv[1]) names the claude CLI. */
 export function isClaudeCommand(comm: string, args: string): boolean {
@@ -25,6 +42,64 @@ export function isClaudeCommand(comm: string, args: string): boolean {
   return INTERPRETERS.has(basename(first)) && isClaude(second);
 }
 
+/** A shell's process name (`zsh`, `-zsh`, `/bin/bash`). */
+export function isShellName(comm: string): boolean {
+  return SHELLS.has(basename(comm.replace(/^-/, "")));
+}
+
+export interface PaneProcess {
+  pid: number;
+  pgid: number;
+  comm: string;
+  args: string;
+}
+
+/** The processes of one pane's terminal, as seen at one moment. */
+export interface PaneSnapshot {
+  /** The pane's own process (a terminal tab's shell): its process group, and the terminal's foreground group. */
+  leader: { pid: number; pgid: number; tpgid: number; comm: string };
+  /** Every process on the pane's terminal (including the leader). */
+  processes: PaneProcess[];
+}
+
+/** Inspect the terminal whose session leader is `panePid`; undefined when it cannot be inspected (never a guess). */
+export type PaneInspector = (panePid: number) => Promise<PaneSnapshot | undefined>;
+
+/** Claude processes in the terminal's foreground process group. */
+export function foregroundClaudes(snap: PaneSnapshot): number[] {
+  return snap.processes
+    .filter((p) => p.pgid === snap.leader.tpgid && isClaudeCommand(p.comm, p.args))
+    .map((p) => p.pid);
+}
+
+/** Every claude process on the terminal, foreground or not (a suspended one counts: it is still alive). */
+export function terminalClaudes(snap: PaneSnapshot): number[] {
+  return snap.processes.filter((p) => isClaudeCommand(p.comm, p.args)).map((p) => p.pid);
+}
+
+/**
+ * The shell itself sits at its prompt: the pane's process is still a shell (not something it `exec`ed into,
+ * e.g. `exec vim`), its own process group is the terminal's foreground group, and no claude shares that group (a
+ * shell without job control runs its commands in its own group, e.g. ccx's `/bin/sh` resume wrapper). Prompt
+ * helpers a shell keeps in its own group (async plugins) do not make it busy.
+ */
+export function shellIdle(snap: PaneSnapshot): boolean {
+  const l = snap.leader;
+  if (!(l.tpgid > 0 && l.tpgid === l.pgid && isShellName(l.comm))) return false;
+  return !snap.processes.some((p) => p.pgid === l.tpgid && p.pid !== l.pid && isClaudeCommand(p.comm, p.args));
+}
+
+/**
+ * The claude of this pane a prompt may go to: one in the foreground group that is `expected` (the pids hooks
+ * reported for the thread's active session) when that is known; else the only foreground claude. Anything
+ * ambiguous (none, several, not the expected process) → undefined: nothing is typed.
+ */
+export function boundClaude(snap: PaneSnapshot, expected: readonly number[] | undefined): number | undefined {
+  const fg = foregroundClaudes(snap);
+  if (expected && expected.length > 0) return fg.find((pid) => expected.includes(pid));
+  return fg.length === 1 ? fg[0] : undefined;
+}
+
 async function run(argv: string[]): Promise<string | undefined> {
   try {
     const proc = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
@@ -35,25 +110,41 @@ async function run(argv: string[]): Promise<string | undefined> {
   }
 }
 
-/** ps-based probe (macOS/Linux). Unknown → false (refuse rather than type into a shell). */
-export const systemForegroundProbe: ForegroundProbe = async (panePid) => {
-  if (!Number.isInteger(panePid) || panePid <= 0) return false;
-  const tpgid = Number((await run(["ps", "-o", "tpgid=", "-p", String(panePid)]))?.trim());
-  if (!Number.isInteger(tpgid) || tpgid <= 0) return false;
-  // ucomm: the process name without its path (claude's is its version, D28); args: the command line.
-  const list = await run(["ps", "-A", "-o", "pgid=,ucomm=,args="]);
-  if (!list) return false;
-  for (const line of list.split("\n")) {
-    const m = /^\s*(\d+)\s+(\S+)\s*(.*)$/.exec(line);
-    if (!m || Number(m[1]) !== tpgid) continue;
-    if (isClaudeCommand(m[2] as string, m[3] as string)) return true;
-  }
-  return false;
-};
+/** Parse `ps -o pid=,pgid=,tpgid=,tty=,ucomm= -p <pid>` (one line). */
+export function parseLeader(
+  out: string,
+): { pid: number; pgid: number; tpgid: number; tty: string; comm: string } | undefined {
+  const m = /^\s*(\d+)\s+(\d+)\s+(-?\d+)\s+(\S+)\s+(.+?)\s*$/m.exec(out);
+  if (!m) return undefined;
+  return {
+    pid: Number(m[1]),
+    pgid: Number(m[2]),
+    tpgid: Number(m[3]),
+    tty: m[4] as string,
+    comm: m[5] as string,
+  };
+}
 
-/** true when the shell (the pane's own process) is the foreground job: nothing runs in it right now. */
-export const systemShellIdleProbe: ForegroundProbe = async (panePid) => {
-  if (!Number.isInteger(panePid) || panePid <= 0) return false;
-  const m = /^\s*(-?\d+)\s+(\d+)\s*$/.exec((await run(["ps", "-o", "tpgid=,pgid=", "-p", String(panePid)])) ?? "");
-  return m !== null && Number(m[1]) > 0 && Number(m[1]) === Number(m[2]);
+/** Parse `ps -o pid=,pgid=,ucomm=,args= -t <tty>`. */
+export function parseTerminalProcesses(out: string): PaneProcess[] {
+  const list: PaneProcess[] = [];
+  for (const line of out.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/.exec(line);
+    if (m) list.push({ pid: Number(m[1]), pgid: Number(m[2]), comm: m[3] as string, args: (m[4] as string).trim() });
+  }
+  return list;
+}
+
+/** ps-based inspector (macOS/Linux): the leader, then only the processes on its terminal. */
+export const systemPaneInspector: PaneInspector = async (panePid) => {
+  if (!Number.isInteger(panePid) || panePid <= 0) return undefined;
+  const leader = parseLeader((await run(["ps", "-o", "pid=,pgid=,tpgid=,tty=,ucomm=", "-p", String(panePid)])) ?? "");
+  if (!leader || leader.pid !== panePid || leader.tty === "??" || leader.tty === "-" || !/^[\w/]+$/.test(leader.tty)) {
+    return undefined;
+  }
+  const out = await run(["ps", "-o", "pid=,pgid=,ucomm=,args=", "-t", leader.tty]);
+  if (out === undefined) return undefined;
+  const processes = parseTerminalProcesses(out);
+  if (!processes.some((p) => p.pid === panePid)) return undefined; // the terminal changed under us
+  return { leader: { pid: leader.pid, pgid: leader.pgid, tpgid: leader.tpgid, comm: leader.comm }, processes };
 };

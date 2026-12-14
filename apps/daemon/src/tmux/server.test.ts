@@ -243,6 +243,10 @@ describe("panes by id (D25, D27, D28)", () => {
     const screen = await tmux.capturePane(pane);
     expect(screen).toContain("hello [201~world $(id) `x`");
     expect(tmuxRaw(socket, "list-buffers")).toBe(""); // -d deleted the named buffer
+    // The last-moment guard says no: the loaded buffer is dropped, nothing reaches the pane.
+    await expectCode(tmux.pasteBracketed(pane, "never pasted", { guard: async () => false }), "conflict");
+    expect(tmuxRaw(socket, "list-buffers")).toBe("");
+    expect(await tmux.capturePane(pane)).not.toContain("never pasted");
     await expectCode(tmux.sendKeysToPane(pane, ["Enter; kill-server"]), "bad_request");
     await expectCode(tmux.capturePane("%999999"), "not_found");
     expect(await tmux.paneWindow(pane)).toBe("thr_pane");

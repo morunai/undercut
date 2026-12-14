@@ -12,6 +12,8 @@
  * - bash: `bash --rcfile $CCX_HOME/shell/bashrc -i`, which emulates a login shell (profile files) then prepends.
  * - fish: `fish -l -C 'set -gx PATH $CCX_SHIM_DIR $PATH'`.
  * - anything else: `<shell> -l` with the env PATH only.
+ * Resuming a session (recovery, take over): zsh/bash run `claude --resume` from those startup files; fish and other
+ * shells start as `/bin/sh -c 'claude --resume <id>; exec <shell> …'`.
  *
  * Recovery: when the thread's claude was running when tmux went away, the new shell resumes that session once
  * (CCX_RESUME_SESSION, handled by the wrapper startup files), so nothing has to be resumed by hand (SPEC §0.8).
@@ -349,12 +351,13 @@ export function buildTerminalLaunch(
   if (real) env.CCX_REAL_CLAUDE = real;
   if (ctx.settingsPath) env.CCX_SETTINGS = ctx.settingsPath;
   if (ctx.mcpConfig) env.CCX_MCP_CONFIG = ctx.mcpConfig;
-  if (opts.resumeSessionId !== undefined) {
-    if (!SESSION_ID.test(opts.resumeSessionId)) throw new CcxError("bad_request", "invalid session id");
-    env.CCX_RESUME_SESSION = opts.resumeSessionId;
-  }
+  const resume = opts.resumeSessionId;
+  if (resume !== undefined && !SESSION_ID.test(resume)) throw new CcxError("bad_request", "invalid session id");
   let argv: string[];
   const name = basename(shell);
+  // zsh and bash resume from ccx's startup files (after the user's own, CCX_RESUME_SESSION); other shells have
+  // none, so a POSIX sh runs `claude --resume` first (claude in the terminal's foreground) and then execs the shell.
+  if (resume !== undefined && (name === "zsh" || name === "bash")) env.CCX_RESUME_SESSION = resume;
   if (name === "zsh") {
     const userZdotdir = process.env.ZDOTDIR;
     env.CCX_USER_ZDOTDIR = userZdotdir && isAbsolute(userZdotdir) ? userZdotdir : (process.env.HOME ?? "");
@@ -368,8 +371,16 @@ export function buildTerminalLaunch(
   } else {
     argv = [shell, "-l"];
   }
+  if (resume !== undefined && name !== "zsh" && name !== "bash") argv = resumeThenExec(resume, argv);
   // wrapLaunchCommand puts every env entry in the command itself (survives respawn-pane, D27).
   return { cwd: threadCwd(thread), env, cmd: wrapLaunchCommand(ctx, env, argv) };
+}
+
+/** `/bin/sh` runs the claude shim on `sid` in the foreground, then execs `shellArgv` (fish and other shells). */
+const RESUME_THEN_EXEC = 's=$1; shift; claude --resume "$s"; exec "$0" "$@"';
+function resumeThenExec(sid: string, shellArgv: string[]): string[] {
+  const [shell, ...rest] = shellArgv;
+  return ["/bin/sh", "-c", RESUME_THEN_EXEC, shell as string, sid, ...rest];
 }
 
 /**

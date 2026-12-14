@@ -80,7 +80,8 @@ function fakeTmux(screens: string[]) {
       i++;
       return s;
     },
-    async pasteBracketed(paneId: string, text: string) {
+    async pasteBracketed(paneId: string, text: string, opts: { guard?: () => Promise<boolean> } = {}) {
+      if (opts.guard && !(await opts.guard())) throw new CcxError("conflict", "pane changed before the paste");
       calls.push(`paste ${paneId} ${JSON.stringify(text)}`);
     },
     async sendKeysToPane(paneId: string, keys: readonly string[]) {
@@ -131,12 +132,24 @@ describe("PromptInjector (D25)", () => {
       ),
     ).toBe("conflict");
     expect(shell.calls.some((c) => c.startsWith("paste") || c.startsWith("keys"))).toBe(false);
+    // claude exits between the first check and the paste (multiline text would run line by line in a shell):
+    // the check right before paste-buffer stops it.
+    const early = fakeTmux([IDLE, TYPED]);
+    expect(
+      await code(
+        new PromptInjector({ tmux: early, settleMs: 0 }).inject(
+          { ...target(), claudeOwnsPane: owns([true, false]) },
+          { text: "make\nrm -rf build" },
+        ),
+      ),
+    ).toBe("conflict");
+    expect(early.calls.some((c) => c.startsWith("paste") || c.startsWith("keys"))).toBe(false);
     // claude exits between paste and Enter: no Enter.
     const racing = fakeTmux([IDLE, TYPED]);
     expect(
       await code(
         new PromptInjector({ tmux: racing, settleMs: 0 }).inject(
-          { ...target(), claudeOwnsPane: owns([true, false]) },
+          { ...target(), claudeOwnsPane: owns([true, true, false]) },
           { text: "ls" },
         ),
       ),
@@ -145,7 +158,7 @@ describe("PromptInjector (D25)", () => {
     const ok = fakeTmux([IDLE, TYPED]);
     expect(
       await new PromptInjector({ tmux: ok, settleMs: 0 }).inject(
-        { ...target(), claudeOwnsPane: owns([true, true]) },
+        { ...target(), claudeOwnsPane: owns([true, true, true]) },
         { text: "hi" },
       ),
     ).toEqual({ ok: true, delivery: "submitted" });
