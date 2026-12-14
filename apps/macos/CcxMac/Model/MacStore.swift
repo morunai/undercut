@@ -216,7 +216,7 @@ final class MacStore {
 
     func newThread(projectId: String, kind: NewThreadChoice, title: String? = nil) async -> CcxThread? {
         do {
-            let t = try await api.createThread(projectId: projectId, kind: kind, title: title)
+            let t = try await api.createThread(projectId: projectId, kind: kind, title: title ?? (kind == .terminal ? "Terminal" : nil))
             state.apply(.threadUpserted(t))
             return t
         } catch let DaemonClientError.http(400, _, message?) where kind == .terminal && message.contains("kind") {

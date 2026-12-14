@@ -70,7 +70,7 @@ final class DaemonManager {
         phase = .checking
         let health = await probe(attempts: 2)
         if let health { note(health) }
-        if let health, installer.bundled.map({ $0.matches(health) }) ?? true {
+        if let health, isManagedAndCurrent(health) {
             phase = .ready
             if !onboarded { defaults.set(true, forKey: "ccx.onboarded") }
             return
@@ -162,6 +162,16 @@ final class DaemonManager {
             return error.localizedDescription
         }
     }
+
+    /// The running daemon is the app's own LaunchAgent copy (`$CCX_HOME/bin/ccx`) and the version/build it ships.
+    func isManagedAndCurrent(_ h: HealthInfo) -> Bool {
+        guard let bundled = installer.bundled else { return true }
+        guard bundled.matches(h) else { return false }
+        return h.executable.map { URL(fileURLWithPath: $0).standardizedFileURL.path == config.installedExecutable.standardizedFileURL.path } ?? true
+    }
+
+    /// "Not now" on the switch-over banner (asked again next launch).
+    func dismissForeign() { foreign = nil }
 
     // MARK: Internals
 

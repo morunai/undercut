@@ -105,7 +105,7 @@ private struct ForeignNotice: View {
             Text("ccx is already running on this Mac")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Color.ccxStatusWorkingFg)
-            Text("A ccx daemon\(foreign.version.map { " (version \($0))" } ?? "") was started outside the app (pid \(foreign.pid)). You can keep using it, or switch over to the one that comes with the app — it starts at login and restarts itself. Switching stops only the daemon; your Claude sessions keep running.")
+            Text("A ccx daemon\(foreign.version.map { " (version \($0))" } ?? "") was started outside the app (pid \(String(foreign.pid))). You can keep using it, or switch over to the one that comes with the app — it starts at login and restarts itself. Switching stops only the daemon; your Claude sessions keep running.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(Chrome.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

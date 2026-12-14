@@ -40,7 +40,6 @@ enum Automation {
             default: break
             }
         case "dismiss-sheet": model.sheet = nil; model.paletteOpen = false
-        case "settings": NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
         case "type":
             guard parts.count > 1, let tab = model.selectedTab else { return }
             let text = command.dropFirst("type:".count)

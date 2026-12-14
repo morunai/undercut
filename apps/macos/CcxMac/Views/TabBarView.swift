@@ -4,8 +4,6 @@ import SwiftUI
 /// "+" opens the new-thread menu.
 struct TabBarView: View {
     @Environment(AppModel.self) private var model
-    /// Width of the tabs row, so the scroll view hugs its content and the rest stays a drag area.
-    @State private var tabsWidth: CGFloat = 0
 
     var body: some View {
         HStack(spacing: 6) {
@@ -14,20 +12,14 @@ struct TabBarView: View {
                 Color.clear.frame(width: 70, height: 1)
                 BarButton(symbol: "sidebar.left", help: "Show Sidebar (⌃⌘S)") { model.toggleSidebar() }
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 3) {
-                    ForEach(Array(model.tabs.tabs.enumerated()), id: \.element) { index, tab in
-                        TabItem(tab: tab, index: index)
-                    }
+            // Tabs shrink like Safari's when there are many; the rest of the row stays a drag area.
+            HStack(spacing: 3) {
+                ForEach(Array(model.tabs.tabs.enumerated()), id: \.element) { index, tab in
+                    TabItem(tab: tab, index: index)
                 }
-                .padding(.vertical, 5)
-                .background(GeometryReader { g in
-                    Color.clear.preference(key: TabsWidthKey.self, value: g.size.width)
-                })
             }
-            .scrollClipDisabled()
-            .frame(maxWidth: tabsWidth)
-            .onPreferenceChange(TabsWidthKey.self) { tabsWidth = $0 }
+            .padding(.vertical, 5)
+            .layoutPriority(1)
             PlusMenuButton()
             WindowDragArea().frame(minWidth: 24, maxWidth: .infinity, maxHeight: .infinity)
             BarButton(symbol: "sidebar.right", help: "Agents & Transcript (⌘B)", active: model.rightPanel != nil) {
@@ -41,40 +33,46 @@ struct TabBarView: View {
     }
 }
 
-private struct TabsWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
+/// "+": click = New Terminal (the default); the chevron opens the menu with the other kinds.
 struct PlusMenuButton: View {
     @Environment(AppModel.self) private var model
     @State private var hover = false
 
     var body: some View {
-        Menu {
-            Section(projectTitle) {
-                NewThreadMenuItems(projectId: nil)
+        HStack(spacing: 0) {
+            Button { model.newThread(.terminal) } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Chrome.textSecondary)
+                    .frame(width: 26, height: 24)
+                    .contentShape(Rectangle())
             }
-            Divider()
-            Button { model.addProject() } label: { Label("Add Project…", systemImage: "folder.badge.plus") }
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Chrome.textSecondary)
-                .frame(width: 26, height: 24)
-                .contentShape(Rectangle())
-        } primaryAction: {
-            model.newThread(.terminal)
+            .buttonStyle(.plain)
+            .help("New Terminal (⌘T)")
+            .accessibilityLabel("New Terminal")
+            .accessibilityIdentifier("plus-button")
+            Menu {
+                Section(projectTitle) {
+                    NewThreadMenuItems(projectId: nil)
+                }
+                Divider()
+                Button { model.addProject() } label: { Label("Add Project…", systemImage: "folder.badge.plus") }
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Chrome.textSecondary)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 18, height: 24)
+            .help("New…")
+            .accessibilityLabel("New…")
+            .accessibilityIdentifier("plus-menu")
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.visible)
-        .fixedSize()
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 2)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hover ? Chrome.tabSelected : .clear))
         .onHover { hover = $0 }
-        .help("New Terminal (⌘T) — hold for more")
-        .accessibilityLabel("New")
-        .accessibilityIdentifier("plus-menu")
+        .fixedSize()
     }
 
     private var projectTitle: String {
@@ -97,7 +95,9 @@ private struct TabItem: View {
                 .font(.system(size: 12.5, weight: selected ? .medium : .regular))
                 .foregroundStyle(selected ? Chrome.textPrimary : Chrome.textSecondary)
                 .lineLimit(1)
-                .frame(maxWidth: 180, alignment: .leading)
+                .truncationMode(.tail)
+                .frame(minWidth: 24, maxWidth: 180, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
             Button { model.close(tab) } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 8.5, weight: .bold))

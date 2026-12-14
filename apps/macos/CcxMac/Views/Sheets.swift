@@ -128,10 +128,14 @@ private struct DeleteThreadSheet: View {
             if refusal != nil {
                 Button("Delete Anyway", role: .destructive) { delete(force: true) }
                     .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.ccxActionDestructiveBg)
                     .disabled(busy)
             } else {
                 Button("Delete", role: .destructive) { delete(force: false) }
                     .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.ccxActionDestructiveBg)
                     .disabled(busy || t == nil)
             }
         }
@@ -202,8 +206,11 @@ private struct DeleteProjectSheet: View {
             }
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button(refusal == nil ? "Remove" : "Remove Anyway", role: .destructive) { remove(force: refusal != nil) }
+            // The sheet already says the threads go too, so confirming is the "force" the daemon asks for.
+            Button(refusal == nil ? "Remove" : "Remove Anyway", role: .destructive) { remove(force: refusal != nil || !threads.isEmpty) }
                 .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .tint(.ccxActionDestructiveBg)
                 .disabled(busy || p == nil)
         }
     }
@@ -244,7 +251,7 @@ private struct TakeoverSheet: View {
             }
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button("Take Over") {
+            Button("Take Over", role: .destructive) {
                 busy = true
                 Task {
                     if await model.store.takeover(threadId) {
@@ -255,6 +262,8 @@ private struct TakeoverSheet: View {
                 }
             }
             .keyboardShortcut(.defaultAction)
+            .buttonStyle(.borderedProminent)
+            .tint(.ccxActionDestructiveBg)
             .disabled(busy)
         }
     }

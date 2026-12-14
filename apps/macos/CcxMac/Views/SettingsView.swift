@@ -11,7 +11,7 @@ struct SettingsView: View {
             ShortcutsPane()
                 .tabItem { Label("Shortcuts", systemImage: "command") }
         }
-        .frame(width: 560)
+        .frame(width: 580, height: 640)
         .preferredColorScheme(.dark)
     }
 }
@@ -141,7 +141,7 @@ private struct ServicePane: View {
                 LabeledContent("Included in this app", value: daemon.bundledVersion ?? "none")
                 if let f = daemon.foreign {
                     LabeledContent("Running outside launchd") {
-                        Button("Switch Over (pid \(f.pid))") { Task { await daemon.switchOver() } }
+                        Button("Switch Over (pid \(String(f.pid)))") { Task { await daemon.switchOver() } }
                     }
                 }
                 LabeledContent("Data folder", value: Format.shortPath(model.config.home.path))

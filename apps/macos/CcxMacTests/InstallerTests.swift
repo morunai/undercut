@@ -127,3 +127,22 @@ final class InstallerTests: XCTestCase {
         XCTAssertEqual(Prerequisites(tmux: nil, git: "/usr/bin/git", claude: nil, bun: nil, path: []).missing, ["tmux", "claude"])
     }
 }
+
+@MainActor
+final class DaemonManagerTests: XCTestCase {
+    func testManagedAndCurrentRule() throws {
+        let home = URL(fileURLWithPath: "/tmp/ccx-mgr-home")
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": home.path, "CCX_PORT": "47902"])
+        let bundled = BundledDaemon(executable: URL(fileURLWithPath: "/x/ccxd"), version: "0.2.0", build: "b1")
+        let m = DaemonManager(config: config, api: FakeAPI(), bundled: bundled,
+                              defaults: UserDefaults(suiteName: "ccx-mgr-\(UUID().uuidString)")!)
+        var h = HealthInfo(version: "0.2.0", build: "b1")
+        h.executable = home.appending(path: "bin/ccx").path
+        XCTAssertTrue(m.isManagedAndCurrent(h))
+        h.executable = "/opt/homebrew/bin/bun"
+        XCTAssertFalse(m.isManagedAndCurrent(h), "a daemon run from a terminal is offered a switch-over")
+        h.executable = nil
+        XCTAssertTrue(m.isManagedAndCurrent(h), "older daemons do not report it")
+        XCTAssertFalse(m.isManagedAndCurrent(HealthInfo(version: "0.1.0", build: "b1")))
+    }
+}

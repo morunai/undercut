@@ -17,8 +17,9 @@ struct MainView: View {
                     TabBarView()
                     if let f = model.daemon.foreign, !model.daemon.showsOnboarding {
                         Banner(symbol: "arrow.triangle.2.circlepath", tint: .ccxStatusWorkingDot,
-                               title: "Another ccx daemon is running (pid \(f.pid)\(f.version.map { ", version \($0)" } ?? ""))",
+                               title: "Another ccx daemon is running (pid \(String(f.pid))\(f.version.map { ", version \($0)" } ?? ""))",
                                detail: "It was started outside the app, so ccx can't keep it updated or restart it after a crash. Switching over stops it; your Claude sessions keep running.") {
+                            Button("Not Now") { model.daemon.dismissForeign() }.buttonStyle(SecondaryButtonStyle())
                             Button("Switch Over") { Task { await model.daemon.switchOver() } }.buttonStyle(PrimaryButtonStyle())
                         }
                         .padding(.horizontal, 10).padding(.bottom, 6)

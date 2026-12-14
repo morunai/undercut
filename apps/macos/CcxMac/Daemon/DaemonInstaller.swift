@@ -347,6 +347,7 @@ struct DaemonInstaller: Sendable {
         if config.isIsolated {
             try FileManager.default.createDirectory(at: config.installDir, withIntermediateDirectories: true)
         }
+        if let bin = config.binDir { try? FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true) }
         let r = await runner.run(bundled.executable.path, setupArguments(), env: setupEnvironment(prerequisites: prerequisites),
                                  timeout: 60)
         guard let report = Self.parseReport(r.stdout) else {

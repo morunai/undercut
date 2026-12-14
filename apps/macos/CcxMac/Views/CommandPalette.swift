@@ -52,6 +52,7 @@ enum PaletteSearch {
 /// ⌘K: jump to any thread across projects, or run an action.
 struct CommandPalette: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openSettings) private var openSettings
     @State private var query = ""
     @State private var index = 0
     @FocusState private var focused: Bool
@@ -92,7 +93,7 @@ struct CommandPalette: View {
                         }
                         .padding(6)
                     }
-                    .frame(maxHeight: 360)
+                    .frame(height: min(360, CGFloat(max(items.prefix(60).count, 1)) * 33 + 12))
                     .onChange(of: index) { _, i in
                         if i < items.count { proxy.scrollTo(items[i].id) }
                     }
@@ -151,7 +152,7 @@ struct CommandPalette: View {
             case "fork": if let t = model.selectedThread { model.fork(t.id) }
             case "rename": if let t = model.selectedThread { model.sheet = .renameThread(t.id) }
             case "panel": model.toggleRightPanel()
-            case "settings": NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            case "settings": openSettings()
             default: break
             }
         }
