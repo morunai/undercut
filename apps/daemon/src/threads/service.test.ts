@@ -463,6 +463,47 @@ describe("adoptThread (Move into ccx)", () => {
     expect(wins.some((w) => w.name === "thr_adopt1")).toBe(true);
     await expectCode(busy.adoptThread("thr_adopt1"), "conflict"); // already managed
   });
+
+  test("a user-made linked worktree adopted into ccx is never removed by thread or project delete", async () => {
+    const { project } = await svc.createProject({ repoPath: repo });
+    const userWt = join(repo, ".worktrees", "feature");
+    git(repo, "worktree", "add", "-q", "-b", "feature", userWt);
+    store.insertThread({
+      id: "thr_adopt2",
+      projectId: project.id,
+      title: "From Warp",
+      kind: "issue",
+      cwd: userWt,
+      worktreePath: "",
+      branch: "feature",
+      tmuxWindow: "",
+      status: "idle",
+      sessionIds: [],
+      activeSessionId: "11111111-2222-4333-8444-666666666666",
+      pinned: false,
+      unmanaged: true,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const adopted = await makeService({ claudeProbe: { claudesIn: async () => [] } }).adoptThread("thr_adopt2", {
+      force: true,
+    });
+    expect(adopted).toMatchObject({ worktreePath: userWt });
+    expect(adopted.ownsWorktree).toBeUndefined();
+    const res = await svc.deleteProject(project.id, { force: true });
+    expect(res.threads).toEqual([
+      expect.objectContaining({ threadId: "thr_adopt2", worktreeRemoved: false, branchDeleted: false }),
+    ]);
+    expect(existsSync(userWt)).toBe(true);
+    expect(git(repo, "branch", "--list", "feature")).toContain("feature");
+  });
+
+  test("a ccx-made worktree is owned (and removed with its thread); ownership passes to a fork sharing it", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, title: "own", worktree: true });
+    expect(thread).toMatchObject({ ownsWorktree: true, ownsBranch: true });
+    const { thread: plain } = await svc.createThread({ repoPath: repo, title: "plain" });
+    expect(plain.ownsWorktree).toBeUndefined();
+  });
 });
 
 describe("deleteThread", () => {

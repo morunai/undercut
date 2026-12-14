@@ -313,6 +313,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       cwd: worktreePath,
       worktreePath,
       branch,
+      // Positive ownership: only what ccx created here may be removed with the thread.
+      ...(useWorktree ? { ownsWorktree: true, ownsBranch: true } : {}),
       tmuxWindow: id,
       status: "idle",
       sessionIds: [],
@@ -423,6 +425,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       cwd: ownWorktree && worktreePath ? worktreePath : threadCwd(parent),
       ...(worktreePath !== undefined ? { worktreePath } : {}),
       ...(branch !== undefined ? { branch } : {}),
+      ...(ownWorktree ? { ownsWorktree: true, ownsBranch: true } : {}),
       tmuxWindow: id,
       status: "idle",
       sessionIds: [],
@@ -827,11 +830,24 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const others = this.deps.store.listThreads({ projectId: project.id }).filter((t) => t.id !== threadId);
       // An unmanaged thread only records where an outside session ran: never remove that directory.
       // ADR 0003: a workspace thread owns nothing on disk (no ccx worktree; lanes are observed only).
-      const worktree = project.kind === "workspace" || thread.unmanaged ? undefined : thread.worktreePath;
-      const ownsWorktree =
-        worktree !== undefined && worktree !== project.repoPath && !others.some((t) => t.worktreePath === worktree);
-      const branch = ownsWorktree && thread.branch && !others.some((t) => t.branch === thread.branch);
+      // Only a worktree / branch ccx created for this thread (positive, persisted evidence) is ever removed: never
+      // a folder the thread was adopted into, a user-made linked worktree, or the repository itself.
+      const worktree =
+        project.kind === "workspace" || thread.unmanaged || !thread.ownsWorktree ? undefined : thread.worktreePath;
+      const sharers = worktree === undefined ? [] : others.filter((t) => t.worktreePath === worktree);
+      const ownsWorktree = worktree !== undefined && worktree !== project.repoPath && sharers.length === 0;
+      const branch =
+        ownsWorktree && thread.ownsBranch && thread.branch && !others.some((t) => t.branch === thread.branch);
       const ownedBranch = branch ? thread.branch : undefined;
+      // Still used by another thread (a fork sharing it): that thread becomes the owner.
+      const heir = sharers[0];
+      if (heir && !heir.ownsWorktree) {
+        const updated = this.deps.store.updateThread(heir.id, {
+          ownsWorktree: true,
+          ...(thread.ownsBranch && heir.branch === thread.branch ? { ownsBranch: true } : {}),
+        });
+        this.deps.bus.publish("thread.updated", { thread: updated }, updated.id);
+      }
       const wm = this.deps.worktrees;
 
       // Checks first: without force, nothing changes if work could be lost.

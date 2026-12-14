@@ -980,6 +980,13 @@ public struct Thread: Codable {
     /// every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
     /// /v1/threads/:id/takeover). Absent = not open elsewhere.
     public let openElsewhere: OpenElsewhere?
+    /// ccx created `branch` for this thread's worktree. Only then can deleting the thread delete
+    /// the branch (when merged, or with force). Absent = false.
+    public let ownsBranch: Bool?
+    /// ccx created `worktreePath` for this thread (`worktree: true`). Only then does deleting
+    /// the thread remove that worktree; a folder the thread was adopted into, or the repository
+    /// itself, is never removed. Absent = false.
+    public let ownsWorktree: Bool?
     /// Thread this one is nested under in the tree. Forks start nested under the thread they
     /// were forked from; the user can move a thread to the top level or under another thread of
     /// the same project (PATCH /v1/threads/:id `parentThreadId`).
@@ -1038,6 +1045,8 @@ public struct Thread: Codable {
         case id = "id"
         case kind = "kind"
         case openElsewhere = "openElsewhere"
+        case ownsBranch = "ownsBranch"
+        case ownsWorktree = "ownsWorktree"
         case parentThreadID = "parentThreadId"
         case pendingSessionID = "pendingSessionId"
         case permissionMode = "permissionMode"
@@ -1057,7 +1066,7 @@ public struct Thread: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, openElsewhere: OpenElsewhere?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
@@ -1071,6 +1080,8 @@ public struct Thread: Codable {
         self.id = id
         self.kind = kind
         self.openElsewhere = openElsewhere
+        self.ownsBranch = ownsBranch
+        self.ownsWorktree = ownsWorktree
         self.parentThreadID = parentThreadID
         self.pendingSessionID = pendingSessionID
         self.permissionMode = permissionMode

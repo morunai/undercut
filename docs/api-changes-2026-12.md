@@ -62,6 +62,16 @@ Errors: 400 `bad_request` (empty/invalid body, unknown key), 404 `not_found`. Pu
 Events, in order: one `thread.deleted` per thread, `lane.removed` per lane (workspace projects), then
 `project.deleted`.
 
+### Worktree ownership: `Thread.ownsWorktree`, `Thread.ownsBranch` (new, optional)
+
+Deleting a thread (or a project with `force`) removes a worktree / branch **only when ccx created it for that
+thread** (`worktree: true` on create or fork). These flags are that evidence, persisted. A folder an outside
+session was adopted into (even a real linked git worktree of the repo), the repository itself, and anything a
+user made are never removed. When the owner is deleted while a fork still uses the same worktree, the fork
+becomes the owner. Store migration v7 marks existing managed threads whose worktree is in ccx's default location
+(`<repo>/../.ccx-worktrees/`); threads in a custom `CCX_WORKTREE_ROOT` from before v7 keep their worktree on
+delete (remove it by hand).
+
 ### `DeleteThreadResponse.keptWorktree` (new, optional)
 
 Only set by a project delete (see above).
@@ -499,6 +509,7 @@ ccx thread move <thread> --under <parent>
   `build`, `executable`, `capabilities`.
 - Routes (`ROUTES` in `packages/protocol/src/routes.ts`): `updateProject`, `deleteProject`, `takeoverThread`,
   `folderAccess`.
+- `Thread.ownsWorktree`, `Thread.ownsBranch` (§1): show "the worktree and branch are removed" only when set.
 - Take over: `TakeoverRequest` (required body), `ProcessIdentity`, `OpenElsewhere.processes` (§4).
 - `UpdateThreadRequest.parentThreadId`: the generated Swift struct has `String?`, whose synthesized encoder
   omits nil, so "top level" needs a hand-written body `{"parentThreadId": null}` (same as `statusNote: null`);

@@ -85,6 +85,8 @@ const THREAD_PATCH_COLUMNS = {
   claudeRunning: "claude_running",
   openElsewhere: "open_elsewhere",
   userDetached: "user_detached",
+  ownsWorktree: "owns_worktree",
+  ownsBranch: "owns_branch",
 } as const satisfies Record<keyof ThreadPatch, string>;
 
 const SESSION_PATCH_COLUMNS = {
@@ -284,8 +286,8 @@ class SqliteStoreImpl implements SqliteStore {
              worktree_path, branch, tmux_window, status, status_note, active_session_id, pinned, created_at, updated_at,
              pending_session_id, fork_point_message_index, tmux_window_id, tmux_pane_id, exit_code, permission_mode,
              awaiting_trust, unmanaged, spawned_by, cwd, claude_running, open_elsewhere, forked_from_thread_id,
-             user_detached)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             user_detached, owns_worktree, owns_branch)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           t.id,
@@ -319,6 +321,8 @@ class SqliteStoreImpl implements SqliteStore {
           // A fork remembers where it came from, whatever it is nested under later.
           t.forkedFromThreadId ?? (t.kind === "fork" ? (t.parentThreadId ?? null) : null),
           t.userDetached ? 1 : 0,
+          t.ownsWorktree ? 1 : 0,
+          t.ownsBranch ? 1 : 0,
         );
     } catch (err) {
       mapError(err, `thread ${t.id}`);

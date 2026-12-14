@@ -44,6 +44,30 @@ describe("migrations", () => {
     db.close();
   });
 
+  test("v7 worktree-ownership: only managed threads in ccx's worktree location own theirs", () => {
+    const db = new Database(":memory:");
+    migrate(db, 1, MIGRATIONS.slice(0, 6));
+    db.run("INSERT INTO projects (id, name, repo_path, created_at, pinned) VALUES ('prj_1', 'p', '/r/app', 1, 0)");
+    const insert = (id: string, wt: string, branch: string, unmanaged: number) =>
+      db.run(
+        `INSERT INTO threads (id, project_id, title, kind, worktree_path, branch, tmux_window, status, pinned,
+           created_at, updated_at, unmanaged) VALUES (?, 'prj_1', 't', 'task', ?, ?, ?, 'idle', 0, 1, 1, ?)`,
+        [id, wt, branch, id, unmanaged],
+      );
+    insert("thr_ccx", "/r/.ccx-worktrees/app/fix-1", "ccx/fix-1", 0);
+    insert("thr_repo", "/r/app", "main", 0);
+    insert("thr_user", "/r/app/.worktrees/feature", "feature", 0); // adopted user worktree
+    insert("thr_away", "/r/.ccx-worktrees/app/x", "x", 1);
+    migrate(db, 2);
+    expect(db.query("SELECT id, owns_worktree AS w, owns_branch AS b FROM threads ORDER BY id").all()).toEqual([
+      { id: "thr_away", w: 0, b: 0 },
+      { id: "thr_ccx", w: 1, b: 1 },
+      { id: "thr_repo", w: 0, b: 0 },
+      { id: "thr_user", w: 0, b: 0 },
+    ]);
+    db.close();
+  });
+
   test("applies only pending migrations, in order", () => {
     const db = new Database(":memory:");
     const v2: Migration[] = [

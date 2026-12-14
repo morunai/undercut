@@ -202,6 +202,18 @@ ALTER TABLE threads ADD COLUMN user_detached INTEGER NOT NULL DEFAULT 0;
 UPDATE threads SET forked_from_thread_id = parent_thread_id WHERE kind = 'fork';
 `,
   },
+  {
+    version: 7,
+    name: "worktree-ownership",
+    // Thread.ownsWorktree / ownsBranch: positive evidence that ccx created them (deletion removes nothing else).
+    // Existing rows: managed threads whose worktree sits in the default ccx location (<repo>/../.ccx-worktrees/).
+    sql: `
+ALTER TABLE threads ADD COLUMN owns_worktree INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE threads ADD COLUMN owns_branch INTEGER NOT NULL DEFAULT 0;
+UPDATE threads SET owns_worktree = 1, owns_branch = CASE WHEN branch != '' THEN 1 ELSE 0 END
+  WHERE unmanaged = 0 AND worktree_path LIKE '%/.ccx-worktrees/%';
+`,
+  },
 ];
 
 const BOOKKEEPING = `

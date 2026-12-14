@@ -569,6 +569,17 @@ export type Thread = {
      */
     openElsewhere?: OpenElsewhere;
     /**
+     * ccx created `branch` for this thread's worktree. Only then can deleting the thread delete
+     * the branch (when merged, or with force). Absent = false.
+     */
+    ownsBranch?: boolean;
+    /**
+     * ccx created `worktreePath` for this thread (`worktree: true`). Only then does deleting
+     * the thread remove that worktree; a folder the thread was adopted into, or the repository
+     * itself, is never removed. Absent = false.
+     */
+    ownsWorktree?: boolean;
+    /**
      * Thread this one is nested under in the tree. Forks start nested under the thread they
      * were forked from; the user can move a thread to the top level or under another thread of
      * the same project (PATCH /v1/threads/:id `parentThreadId`).

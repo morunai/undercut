@@ -123,6 +123,9 @@ export interface ThreadPatch {
   openElsewhere?: OpenElsewhere | null;
   /** The user moved the thread to the top level: auto-detection never nests it again. */
   userDetached?: boolean;
+  /** ccx created the thread's worktree / branch (deletion may remove only those); handed over on delete. */
+  ownsWorktree?: boolean;
+  ownsBranch?: boolean;
 }
 
 export interface ThreadFilter {

@@ -38,6 +38,14 @@
       "type": "string",
       "description": "Forks: the thread this one was forked from (history). Kept when the fork is moved, so clients can show \"forked from X\" for a fork at the top level. Absent when that thread was deleted."
     },
+    "ownsWorktree": {
+      "type": "boolean",
+      "description": "ccx created `worktreePath` for this thread (`worktree: true`). Only then does deleting the thread remove that worktree; a folder the thread was adopted into, or the repository itself, is never removed. Absent = false."
+    },
+    "ownsBranch": {
+      "type": "boolean",
+      "description": "ccx created `branch` for this thread's worktree. Only then can deleting the thread delete the branch (when merged, or with force). Absent = false."
+    },
     "userDetached": {
       "type": "boolean",
       "description": "The user moved this thread to the top level: fork auto-detection never nests it again. Cleared when the user nests it under a thread."
