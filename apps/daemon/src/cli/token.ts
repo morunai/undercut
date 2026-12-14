@@ -1,5 +1,6 @@
 /**
- * `ccx token`: print the token file path; the value only with --show (it grants full daemon access).
+ * `ccx token`: print the token itself (what the iPhone's Connect screen asks for; treat it like a password);
+ * `--path` prints the token file's path instead. Pairing (POST /v1/pairing) is the way that needs no command.
  * `ccx token rotate` (ADR 0002 C24, H1 baseline): replace the token, revoking every client. A running daemon is
  * told with SIGHUP; it switches to the new token and closes open event streams and terminals with 4401.
  */
@@ -10,20 +11,21 @@ import { DaemonClient, daemonUrl, readToken } from "./client";
 import type { CliContext } from "./context";
 import { EXIT } from "./errors";
 
-export const TOKEN_USAGE = `usage: ccx token [--show]
+export const TOKEN_USAGE = `usage: ccx token [--path]
        ccx token rotate
 
-  Prints the path of the bearer token file ($CCX_HOME/token).
-  --show   print the token itself (treat it like a password)
+  Prints the bearer token ($CCX_HOME/token); treat it like a password.
+  --path   print the path of the token file instead
+  --show   same as no flag (kept for older instructions)
   rotate   replace the token; every client (desktop, iOS, MCP, hooks) must use the new one`;
 
 export async function tokenCommand(ctx: CliContext, argv: readonly string[]): Promise<number> {
-  const args = parseArgs(argv, { show: "boolean" });
+  const args = parseArgs(argv, { show: "boolean", path: "boolean" });
   if (boolFlag(args, "help")) {
     ctx.io.out(TOKEN_USAGE);
     return EXIT.ok;
   }
-  expectPositionals(args, 0, 1, "ccx token [--show] | ccx token rotate");
+  expectPositionals(args, 0, 1, "ccx token [--path] | ccx token rotate");
   const { tokenPath } = resolvePaths(ctx.env);
   const sub = args.positionals[0];
   if (sub !== undefined) {
@@ -33,18 +35,24 @@ export async function tokenCommand(ctx: CliContext, argv: readonly string[]): Pr
     }
     return rotate(ctx, tokenPath);
   }
-  if (boolFlag(args, "show")) {
-    ctx.io.out(readToken(tokenPath));
+  if (boolFlag(args, "path")) {
+    ctx.io.out(tokenPath);
+    warnMode(ctx, tokenPath);
     return EXIT.ok;
   }
-  ctx.io.out(tokenPath);
+  const token = readToken(tokenPath); // a missing file is a CliError naming what to do
+  warnMode(ctx, tokenPath);
+  ctx.io.out(token);
+  return EXIT.ok;
+}
+
+function warnMode(ctx: CliContext, tokenPath: string): void {
   try {
     const mode = statSync(tokenPath).mode & 0o777;
     if (mode !== 0o600) ctx.io.err(`warning: ${tokenPath} has mode ${mode.toString(8)}; expected 600`);
   } catch {
     ctx.io.err("(not created yet — `ccx daemon` creates it on first start)");
   }
-  return EXIT.ok;
 }
 
 async function rotate(ctx: CliContext, tokenPath: string): Promise<number> {

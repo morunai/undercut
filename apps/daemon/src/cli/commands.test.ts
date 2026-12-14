@@ -369,13 +369,13 @@ describe("auth and connectivity", () => {
 });
 
 describe("token", () => {
-  test("prints the path, the value only with --show", async () => {
+  test("prints the token itself; the path only with --path", async () => {
     const path = join(daemon.env.CCX_HOME as string, "token");
     expect(await cli(["token"])).toBe(0);
-    expect(out).toEqual([path]);
+    expect(out).toEqual([daemon.token]);
     expect(err).toEqual([]);
-    expect(await cli(["token", "--show"])).toBe(0);
-    expect(out[1]).toBe(daemon.token);
+    expect(await cli(["token", "--path"])).toBe(0);
+    expect(out[1]).toBe(path);
   });
 
   test("warns about loose permissions and missing files", async () => {
@@ -384,9 +384,9 @@ describe("token", () => {
     expect(err[0]).toContain("mode 644");
     const home = join(tempDir("h-"), "x");
     mkdirSync(home);
-    expect(await cli(["token"], { env: { CCX_HOME: home } })).toBe(0);
+    expect(await cli(["token", "--path"], { env: { CCX_HOME: home } })).toBe(0);
     expect(err[1]).toContain("not created yet");
-    expect(await cli(["token", "--show"], { env: { CCX_HOME: home } })).toBe(EXIT.unavailable);
+    expect(await cli(["token"], { env: { CCX_HOME: home } })).toBe(EXIT.unavailable);
   });
 });
 

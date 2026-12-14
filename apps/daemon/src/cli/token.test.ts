@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Daemon, startDaemon } from "../daemon";
 import { tempDir, testTmuxSocket } from "../testing";
@@ -55,4 +55,34 @@ test("`ccx token rotate` (C24): old token 401, new token works, open event strea
   const audit = readFileSync(join(home, "audit.jsonl"), "utf8");
   expect(audit).toContain('"token.rotated"');
   expect(audit).not.toContain(fresh);
+});
+
+test("`ccx token` prints the token itself (what the iPhone asks for); --path prints the file", async () => {
+  const home = join(tempDir("token-print-"), "ccx");
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const token = `ccx_${"a".repeat(43)}`;
+  writeFileSync(join(home, "token"), `${token}\n`, { mode: 0o600 });
+  const run = async (argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(
+      argv,
+      { out: (l) => out.push(l), err: (l) => err.push(l) },
+      { env: { CCX_HOME: home }, cwd: "/" },
+    );
+    return { code, out, err };
+  };
+  expect(await run(["token"])).toEqual({ code: 0, out: [token], err: [] });
+  expect((await run(["token", "--show"])).out).toEqual([token]);
+  expect(await run(["token", "--path"])).toEqual({ code: 0, out: [join(home, "token")], err: [] });
+
+  const missing = join(tempDir("token-missing-"), "ccx");
+  const out: string[] = [];
+  const code = await runCli(
+    ["token"],
+    { out: (l) => out.push(l), err: (l) => out.push(l) },
+    { env: { CCX_HOME: missing }, cwd: "/" },
+  );
+  expect(code).not.toBe(0);
+  expect(out.join("\n")).toContain("start the daemon");
 });
