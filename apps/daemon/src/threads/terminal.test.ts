@@ -262,20 +262,23 @@ describe("terminal threads in tmux", () => {
     tmuxRaw(socket, "send-keys", "-t", `=${SESSION}:=${name}`, "Enter");
   };
 
-  beforeEach(() => {
-    process.env.ZDOTDIR = userHome;
-    store = createStore({ path: ":memory:", clock: systemClock });
-    bus = new InMemoryEventBus();
-    svc = new DaemonThreadService({
+  const makeSvc = (launch: LaunchContext) =>
+    new DaemonThreadService({
       store,
       tmux,
       worktrees: createWorktreeManager(),
       bus,
       ids: createIdProvider(),
       clock: systemClock,
-      launch: ctx,
+      launch,
       trustProbe: false,
     });
+
+  beforeEach(() => {
+    process.env.ZDOTDIR = userHome;
+    store = createStore({ path: ":memory:", clock: systemClock });
+    bus = new InMemoryEventBus();
+    svc = makeSvc(ctx);
     repo = join(realpathSync(tempDir("term-repo-")), "app");
     mkdirSync(repo);
     spawnSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
@@ -341,5 +344,20 @@ describe("terminal threads in tmux", () => {
     await until(thread.tmuxWindow, "--resume s1");
     await svc.deleteThread(thread.id, { force: false });
     expect(existsSync(repo)).toBe(true);
+  });
+
+  test("production default `claude` (bare name): the shim runs the real claude, not itself", async () => {
+    // The real claude is found on the daemon's PATH by name, like CCX_CLAUDE_BIN's default.
+    const realDir = join(home, "bare-bin");
+    mkdirSync(realDir, { recursive: true });
+    symlinkSync(fakeClaudeBin(), join(realDir, "claude"));
+    const bare = makeSvc({ ...ctx, claudeBin: "claude", basePath: `${realDir}:/usr/bin:/bin` });
+    const { thread } = await bare.createThread({ repoPath: repo, kind: "terminal", title: "bare" });
+    type(thread.tmuxWindow, "claude --resume s9");
+    await until(thread.tmuxWindow, `fake-claude args: --settings ${join(home, "launch-settings.json")} --resume s9`);
+    // Exactly one injection: a shim exec'ing itself would have prepended --settings again.
+    expect(await screen(thread.tmuxWindow)).not.toContain("--settings --settings");
+    expect((await screen(thread.tmuxWindow)).match(/--mcp-config|--settings/g)?.length).toBe(1);
+    await bare.deleteThread(thread.id, { force: false });
   });
 });
