@@ -514,7 +514,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     });
   }
 
-  async adoptThread(threadId: string, opts: { force?: boolean } = {}): Promise<Thread> {
+  /** `skipQuietCheck`: take over just ended the outside writer (threads/elsewhere.ts), so a recent write is fine. */
+  async adoptThread(threadId: string, opts: { force?: boolean; skipQuietCheck?: boolean } = {}): Promise<Thread> {
     return this.locks.run(threadId, async () => {
       const thread = this.requireThread(threadId);
       if (!thread.unmanaged) throw new CcxError("conflict", `thread ${threadId} is already managed by ccx`);
@@ -524,7 +525,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       if (!existsSync(cwd)) throw new CcxError("conflict", `folder ${cwd} no longer exists`);
       const session = this.deps.store.getSession(sessionId);
       const age = transcriptAgeMs(session?.transcriptPath, this.deps.clock.now());
-      if (age !== undefined && age < ADOPT_QUIET_MS) {
+      if (!opts.skipQuietCheck && age !== undefined && age < ADOPT_QUIET_MS) {
         throw new CcxError(
           "conflict",
           `the session is still being written (${Math.round(age / 1000)}s ago): quit it first (/exit), then move it`,

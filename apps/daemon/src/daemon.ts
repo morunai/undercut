@@ -33,6 +33,7 @@ import { type RunningServer, startServer } from "./server";
 import { createStore, type SqliteStore } from "./store";
 import { DaemonThreadService, type LaunchContext } from "./threads";
 import { ActivityMonitor } from "./threads/activity";
+import { ElsewhereTracker } from "./threads/elsewhere";
 import { PaneMonitor } from "./threads/monitor";
 import { ensureTerminalFiles, type TerminalPaths } from "./threads/terminal";
 import { createTmuxServer } from "./tmux";
@@ -51,6 +52,8 @@ export interface DaemonOptions {
   submitDelayMs?: number;
   /** Working-indicator poll period while a thread is working (default 1000 ms; 0 = off). */
   activityMs?: number;
+  /** Open-elsewhere process scan period (default 10 000 ms; 0 = only on demand / hooks). */
+  elsewhereMs?: number;
   /** Pane monitor period (default 2000 ms; 0 = off). */
   paneMonitorMs?: number;
   /** ADR 0003 lane scan period (default 30 s; 0 = only hook-triggered scans). */
@@ -77,6 +80,7 @@ export interface Daemon {
   readonly hooks: DaemonHookIngest;
   readonly transcripts: Transcripts;
   readonly lanes: LaneTracker;
+  readonly elsewhere: ElsewhereTracker;
   /** Working indicators; undefined when disabled (activityMs: 0). */
   readonly activity: ActivityMonitor | undefined;
   readonly recovery: RecoveryReport;
@@ -195,7 +199,19 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const tx = transcripts;
     cleanups.push(() => tx.stop());
 
+    const elsewhere = new ElsewhereTracker({
+      store,
+      bus,
+      tmux,
+      clock,
+      threads,
+      ...(opts.elsewhereMs !== undefined ? { intervalMs: opts.elsewhereMs } : {}),
+      log,
+    });
+    cleanups.push(() => elsewhere.stop());
+
     const hooks = createHookIngestService({
+      onClaudePid: (pid, sid) => elsewhere.notePid(pid, sid),
       store,
       bus,
       threads,
@@ -271,6 +287,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       transcripts: tx.tailer,
       pty,
       lanes,
+      takeover: (threadId) => elsewhere.takeover(threadId),
       ready: () => ready,
       // C15 on any remote listener, including one bound later by the C3 re-detection below.
       ...(env.CCX_TAILSCALE !== "off" ? { peerCheck: (ip: string) => whois.check(ip) } : {}),
@@ -331,6 +348,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       cleanups.push(() => act.stop());
     }
     lanes.start();
+    elsewhere.start();
 
     // C3: Tailscale connected after start-up, changed address, or went away → rebind the remote listener.
     const pollMs = opts.tailscalePollMs ?? 30_000;
@@ -363,6 +381,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       hooks,
       transcripts: tx,
       lanes,
+      elsewhere,
       activity,
       recovery,
       url,

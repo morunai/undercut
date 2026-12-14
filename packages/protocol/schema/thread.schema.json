@@ -90,6 +90,10 @@
       "type": "boolean",
       "description": "`terminal` threads only: a claude started in this terminal is running (SessionStart seen, no SessionEnd yet). Prompts are accepted only while true. Absent = false."
     },
+    "openElsewhere": {
+      "$ref": "#/$defs/OpenElsewhere",
+      "description": "The thread's claude session is also open in a terminal outside ccx's tmux (refreshed every ~10 s and on SessionStart/SessionEnd hooks). Offer \"Take over\" (POST /v1/threads/:id/takeover). Absent = not open elsewhere."
+    },
     "sessionIds": {
       "type": "array",
       "items": {
@@ -191,6 +195,46 @@
       "title": "ThreadActivityState",
       "type": "string",
       "enum": ["working", "done"]
+    },
+    "OpenElsewhere": {
+      "title": "OpenElsewhere",
+      "description": "A claude process outside ccx's tmux that runs one of the thread's sessions, found by process inspection (`--resume <id>` / `--session-id <id>` in its arguments, or the pid its hooks reported).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pid", "sessionId", "duplicate", "pids", "since"],
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "description": "The outside claude process (the first one when several)."
+        },
+        "pids": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Every outside claude process running one of the thread's sessions."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Session that process runs."
+        },
+        "tty": {
+          "type": "string",
+          "description": "Its terminal, e.g. `ttys003`."
+        },
+        "app": {
+          "type": "string",
+          "description": "Terminal app it runs in, when recognised: `Warp`, `iTerm`, `Terminal`, `VS Code`, `Cursor`, `Ghostty`, `kitty`, `Alacritty`, `WezTerm`, `Zed`, `tmux`, `SSH`, or the `.app` name."
+        },
+        "duplicate": {
+          "type": "boolean",
+          "description": "The same session is open in two places at once (ccx's window and outside, or two outside terminals): both would append to one transcript. Warn the user."
+        },
+        "since": {
+          "type": "integer",
+          "description": "Unix epoch ms it was first seen."
+        }
+      }
     }
   }
 }

@@ -183,6 +183,14 @@ CREATE INDEX lane_owners_thread ON lane_owners (thread_id);
 ALTER TABLE threads ADD COLUMN claude_running INTEGER NOT NULL DEFAULT 0 CHECK (claude_running IN (0, 1));
 `,
   },
+  {
+    version: 5,
+    name: "open-elsewhere",
+    // Thread.openElsewhere (JSON): the session is also open in a terminal outside ccx (take over).
+    sql: `
+ALTER TABLE threads ADD COLUMN open_elsewhere TEXT;
+`,
+  },
 ];
 
 const BOOKKEEPING = `

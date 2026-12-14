@@ -12,6 +12,8 @@ import {
   type OkResponse,
   type PromptResponse,
   ROUTES,
+  type TakeoverResponse,
+  type Thread,
   WS_SINCE_PARAM,
 } from "@ccx/protocol";
 import type { Server } from "bun";
@@ -61,6 +63,8 @@ export interface HttpDeps {
   pty?: boolean;
   /** ADR 0003 lanes. Absent → GET /v1/lanes answers an empty list and the lane routes 501. */
   lanes?: LaneRoutes;
+  /** POST /v1/threads/:id/takeover. Absent → 501. */
+  takeover?: (threadId: string) => Promise<{ killedPids: number[]; thread: Thread }>;
   /**
    * Startup gate ("reconcile before serving"): until it returns true every route except /v1/health answers
    * 503 `unavailable`. Hook scripts treat that as "no daemon" (fail safe: the TUI keeps its own prompt).
@@ -244,6 +248,12 @@ export function createFetchHandler(deps: HttpDeps) {
       if (!deps.threads.adoptThread) throw notImplemented("adopt");
       await deps.threads.adoptThread(id as string, { force: parseForce(url) });
       const res: OkResponse = { ok: true };
+      return json(res);
+    })
+    .add("POST", ROUTES.takeoverThread.path, async (_ctx, { id }) => {
+      if (!deps.takeover) throw notImplemented("take over");
+      const { killedPids, thread } = await deps.takeover(id as string);
+      const res: TakeoverResponse = { ok: true, killedPids, thread };
       return json(res);
     })
     .add("DELETE", ROUTES.deleteThread.path, async ({ url }, { id }) => {

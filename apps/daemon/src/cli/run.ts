@@ -30,6 +30,7 @@ commands:
   thread prompt <thread> <text> [--command]
   thread open <thread>                    start claude in a dormant window (resumes its session)
   thread rename <thread> <title>
+  thread takeover <thread>                the session is open in another terminal: end it there, resume in ccx
   thread trust|pin|done|note <thread>     answer the trust dialog, pin, mark done, set a status note
   attach <thread|lane> [--no-open]        attach this terminal to the thread's claude / a lane shell (tmux -L ccx)
   lanes [thread] [--json]                 worktrees observed in workspace projects (ADR 0003)

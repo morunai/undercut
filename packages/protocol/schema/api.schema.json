@@ -348,6 +348,27 @@
         }
       }
     },
+    "TakeoverResponse": {
+      "title": "TakeoverResponse",
+      "description": "POST /v1/threads/:id/takeover. Ends the outside claude process(es) running the thread's session (`openElsewhere.pids` only: SIGTERM, SIGKILL after 3 s), waits for them to exit, then resumes the session in ccx's tmux window (an unmanaged thread is moved into ccx). 409 `conflict` when the session is not open elsewhere; nothing else is ever killed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "killedPids", "thread"],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "killedPids": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "thread": {
+          "$ref": "thread.schema.json"
+        }
+      }
+    },
     "ListLanesResponse": {
       "title": "ListLanesResponse",
       "description": "GET /v1/lanes[?threadId=&projectId=]. Lanes of workspace projects (ADR 0003), oldest first.",

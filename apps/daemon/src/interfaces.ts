@@ -28,6 +28,7 @@ import type {
   ForkThreadResponse,
   HookIngestRequest,
   HookIngestResponse,
+  OpenElsewhere,
   PermissionDecidedBy,
   PermissionDecisionRequest,
   PermissionHookOutput,
@@ -118,6 +119,8 @@ export interface ThreadPatch {
   tmuxWindow?: string;
   /** `terminal` threads: a claude started in the shell is running. */
   claudeRunning?: boolean;
+  /** The session also runs in a terminal outside ccx (threads/elsewhere.ts); null clears. */
+  openElsewhere?: OpenElsewhere | null;
 }
 
 export interface ThreadFilter {
@@ -654,7 +657,7 @@ export interface ThreadService {
    * the folder it ran in, no worktree. CcxError("conflict") while it still looks live (a claude in that folder,
    * or the transcript written in the last few seconds); `force` skips the process check only.
    */
-  adoptThread?(threadId: string, opts?: { force?: boolean }): Promise<Thread>;
+  adoptThread?(threadId: string, opts?: { force?: boolean; skipQuietCheck?: boolean }): Promise<Thread>;
   /** PATCH /v1/projects/:id: rename (display name only) / pin. One project.updated event. */
   updateProject?(projectId: string, req: UpdateProjectRequest): Project;
   /**

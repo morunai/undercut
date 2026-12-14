@@ -199,7 +199,7 @@ describe("migration v2", () => {
       `INSERT INTO permissions (id, thread_id, tool_name, tool_input, status, reason, created_at)
        VALUES ('x', 't', 'Bash', '{}', 'denied', 'old', 1)`,
     );
-    expect(migrate(db, 2)).toEqual([2, 3, 4]);
+    expect(migrate(db, 2)).toEqual([2, 3, 4, 5]);
     expect(
       db.query("SELECT message, input_digest, expires_at, awaiting_trust FROM permissions, threads").get(),
     ).toEqual({ message: "old", input_digest: "", expires_at: 0, awaiting_trust: 0 });
@@ -216,7 +216,7 @@ describe("migration v3 (ADR 0003)", () => {
       `INSERT INTO threads (id, project_id, title, kind, worktree_path, branch, tmux_window, status, pinned,
          created_at, updated_at) VALUES ('t', 'p', 't', 'task', '/w', 'b', 't', 'idle', 0, 1, 1)`,
     );
-    expect(migrate(db, 2)).toEqual([3, 4]);
+    expect(migrate(db, 2)).toEqual([3, 4, 5]);
     expect(db.query("SELECT kind FROM projects").get()).toEqual({ kind: "repo" });
     expect(db.query("SELECT cwd, worktree_path FROM threads").get()).toEqual({ cwd: "/w", worktree_path: "/w" });
     db.close();
@@ -232,13 +232,21 @@ describe("migration v4 (terminal threads)", () => {
       `INSERT INTO threads (id, project_id, title, kind, worktree_path, branch, tmux_window, status, pinned,
          created_at, updated_at) VALUES ('t', 'p', 't', 'task', '/w', 'b', 't', 'idle', 0, 1, 1)`,
     );
-    expect(migrate(db, 2)).toEqual([4]);
+    expect(migrate(db, 2)).toEqual([4, 5]);
     expect(db.query("SELECT claude_running FROM threads").get()).toEqual({ claude_running: 0 });
     db.close();
     store.insertThread(makeThread({ id: "thr_t", kind: "terminal" }));
     expect(store.getThread("thr_t")?.claudeRunning).toBeUndefined();
     expect(store.updateThread("thr_t", { claudeRunning: true }).claudeRunning).toBe(true);
     expect(store.updateThread("thr_t", { claudeRunning: false }).claudeRunning).toBeUndefined();
+  });
+
+  test("openElsewhere round-trips as JSON and clears with null", () => {
+    store.insertThread(makeThread({ id: "thr_e" }));
+    const away = { pid: 42, pids: [42], sessionId: "s", app: "Warp", tty: "ttys003", duplicate: false, since: T0 };
+    expect(store.updateThread("thr_e", { openElsewhere: away }).openElsewhere).toEqual(away);
+    expect(store.getThread("thr_e")?.openElsewhere).toEqual(away);
+    expect(store.updateThread("thr_e", { openElsewhere: null }).openElsewhere).toBeUndefined();
   });
 });
 

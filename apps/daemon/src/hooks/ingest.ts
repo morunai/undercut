@@ -105,6 +105,8 @@ export interface HookIngestServiceDeps {
   rateLimit?: RateLimitOptions | false;
   /** ADR 0003: lane observation (LaneTracker.observeHook): hook cwd + Bash `worktree` commands. */
   lanes?: { observeHook(input: LaneHookInput): void };
+  /** Every hook that names its claude pid (X-Ccx-Claude-Pid) and session: open-elsewhere detection. */
+  onClaudePid?: (pid: number, sessionId: string) => void;
   /** Pending permission cards per thread beyond which PermissionRequest answers `{}`. Default 16. */
   maxPendingPerThread?: number;
   fileExists?: (path: string) => boolean;
@@ -185,7 +187,10 @@ export class DaemonHookIngest implements HookIngest {
       thread = this.adopt(event, sid, p, now);
       if (!thread) return { ok: true };
     }
-    if (req.claudePid !== undefined) this.rememberPid(req.claudePid, thread.id);
+    if (req.claudePid !== undefined) {
+      this.rememberPid(req.claudePid, thread.id);
+      if (sid) this.deps.onClaudePid?.(req.claudePid, sid);
+    }
     if (sid && event !== "SessionStart") {
       // S9: an unmanaged guess yields to the CCX_THREAD_ID binding (SessionStart moves in onSessionStart).
       const bound = this.deps.store.getSession(sid);

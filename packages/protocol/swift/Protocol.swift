@@ -32,6 +32,7 @@
 //   let forkThreadRequest = try? JSONDecoder().decode(ForkThreadRequest.self, from: jsonData)
 //   let forkThreadResponse = try? JSONDecoder().decode(ForkThreadResponse.self, from: jsonData)
 //   let deleteThreadResponse = try? JSONDecoder().decode(DeleteThreadResponse.self, from: jsonData)
+//   let takeoverResponse = try? JSONDecoder().decode(TakeoverResponse.self, from: jsonData)
 //   let listLanesResponse = try? JSONDecoder().decode(ListLanesResponse.self, from: jsonData)
 //   let laneShellResponse = try? JSONDecoder().decode(LaneShellResponse.self, from: jsonData)
 //   let permissionDecision = try? JSONDecoder().decode(PermissionDecision.self, from: jsonData)
@@ -967,6 +968,10 @@ public struct Thread: Codable {
     /// Daemon-assigned id, e.g. thr_01j...; also the tmux window name.
     public let id: String
     public let kind: ThreadKind
+    /// The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
+    /// every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
+    /// /v1/threads/:id/takeover). Absent = not open elsewhere.
+    public let openElsewhere: OpenElsewhere?
     /// Set for forks.
     public let parentThreadID: String?
     /// Session id preassigned with `--session-id` for an app/MCP fork (ADR 0001 D4); cleared
@@ -1018,6 +1023,7 @@ public struct Thread: Codable {
         case forkPointMessageUUID = "forkPointMessageUuid"
         case id = "id"
         case kind = "kind"
+        case openElsewhere = "openElsewhere"
         case parentThreadID = "parentThreadId"
         case pendingSessionID = "pendingSessionId"
         case permissionMode = "permissionMode"
@@ -1036,7 +1042,7 @@ public struct Thread: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, openElsewhere: OpenElsewhere?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
@@ -1048,6 +1054,7 @@ public struct Thread: Codable {
         self.forkPointMessageUUID = forkPointMessageUUID
         self.id = id
         self.kind = kind
+        self.openElsewhere = openElsewhere
         self.parentThreadID = parentThreadID
         self.pendingSessionID = pendingSessionID
         self.permissionMode = permissionMode
@@ -1076,6 +1083,54 @@ public enum ThreadKind: String, Codable {
     case issue = "issue"
     case task = "task"
     case terminal = "terminal"
+}
+
+/// The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
+/// every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
+/// /v1/threads/:id/takeover). Absent = not open elsewhere.
+///
+/// A claude process outside ccx's tmux that runs one of the thread's sessions, found by
+/// process inspection (`--resume <id>` / `--session-id <id>` in its arguments, or the pid
+/// its hooks reported).
+// MARK: - OpenElsewhere
+public struct OpenElsewhere: Codable {
+    /// Terminal app it runs in, when recognised: `Warp`, `iTerm`, `Terminal`, `VS Code`,
+    /// `Cursor`, `Ghostty`, `kitty`, `Alacritty`, `WezTerm`, `Zed`, `tmux`, `SSH`, or the `.app`
+    /// name.
+    public let app: String?
+    /// The same session is open in two places at once (ccx's window and outside, or two outside
+    /// terminals): both would append to one transcript. Warn the user.
+    public let duplicate: Bool
+    /// The outside claude process (the first one when several).
+    public let pid: Int
+    /// Every outside claude process running one of the thread's sessions.
+    public let pids: [Int]
+    /// Session that process runs.
+    public let sessionID: String
+    /// Unix epoch ms it was first seen.
+    public let since: Int
+    /// Its terminal, e.g. `ttys003`.
+    public let tty: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case app = "app"
+        case duplicate = "duplicate"
+        case pid = "pid"
+        case pids = "pids"
+        case sessionID = "sessionId"
+        case since = "since"
+        case tty = "tty"
+    }
+
+    public init(app: String?, duplicate: Bool, pid: Int, pids: [Int], sessionID: String, since: Int, tty: String?) {
+        self.app = app
+        self.duplicate = duplicate
+        self.pid = pid
+        self.pids = pids
+        self.sessionID = sessionID
+        self.since = since
+        self.tty = tty
+    }
 }
 
 public enum EventType: String, Codable {
@@ -1487,6 +1542,29 @@ public struct ForkThreadResponse: Codable {
     }
 
     public init(thread: Thread) {
+        self.thread = thread
+    }
+}
+
+/// POST /v1/threads/:id/takeover. Ends the outside claude process(es) running the thread's
+/// session (`openElsewhere.pids` only: SIGTERM, SIGKILL after 3 s), waits for them to exit,
+/// then resumes the session in ccx's tmux window (an unmanaged thread is moved into ccx).
+/// 409 `conflict` when the session is not open elsewhere; nothing else is ever killed.
+// MARK: - TakeoverResponse
+public struct TakeoverResponse: Codable {
+    public let killedPids: [Int]
+    public let ok: Bool
+    public let thread: Thread
+
+    public enum CodingKeys: String, CodingKey {
+        case killedPids = "killedPids"
+        case ok = "ok"
+        case thread = "thread"
+    }
+
+    public init(killedPids: [Int], ok: Bool, thread: Thread) {
+        self.killedPids = killedPids
+        self.ok = ok
         self.thread = thread
     }
 }

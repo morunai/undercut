@@ -79,6 +79,7 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.transcript.method, routePath("transcript", { id: "thr_a" })],
   [ROUTES.media.method, routePath("media", { id: "thr_a" })],
   [ROUTES.adoptThread.method, routePath("adoptThread", { id: "thr_a" })],
+  [ROUTES.takeoverThread.method, routePath("takeoverThread", { id: "thr_a" })],
   [ROUTES.pty.method, routePath("pty", { id: "thr_a" })],
   [ROUTES.lanes.method, ROUTES.lanes.path],
   [ROUTES.laneShell.method, routePath("laneShell", { id: LANE })],
@@ -690,6 +691,33 @@ describe("listener classes (ADR 0002 D1, D14, D18)", () => {
 });
 
 describe("optional collaborators", () => {
+  test("POST /v1/threads/:id/takeover: 501 without a tracker, the tracker's answer with one", async () => {
+    const path = routePath("takeoverThread", { id: "thr_a" });
+    expect((await call("POST", path)).status).toBe(501);
+    const s = startServer({
+      hostnames: ["127.0.0.1"],
+      port: 0,
+      token: TOKEN,
+      bus,
+      threads,
+      takeover: async (id) => {
+        if (id !== "thr_a") throw new CcxError("conflict", "not open elsewhere");
+        return { killedPids: [42], thread: fakeThread("thr_a") };
+      },
+    });
+    try {
+      const ok = await fetch(`${s.urls[0]}${path}`, { method: "POST", headers: AUTH });
+      expect(await ok.json()).toEqual({ ok: true, killedPids: [42], thread: fakeThread("thr_a") });
+      const no = await fetch(`${s.urls[0]}${routePath("takeoverThread", { id: "thr_b" })}`, {
+        method: "POST",
+        headers: AUTH,
+      });
+      expect(no.status).toBe(409);
+    } finally {
+      await s.stop();
+    }
+  });
+
   test("without HookIngest hooks are acknowledged; without a broker permissions are 501", async () => {
     const s = startServer({ hostnames: ["127.0.0.1"], port: 0, token: TOKEN, bus, threads });
     try {

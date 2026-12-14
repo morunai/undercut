@@ -557,6 +557,12 @@ export type Thread = {
     id:   string;
     kind: ThreadKind;
     /**
+     * The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
+     * every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
+     * /v1/threads/:id/takeover). Absent = not open elsewhere.
+     */
+    openElsewhere?: OpenElsewhere;
+    /**
      * Set for forks.
      */
     parentThreadId?: string;
@@ -627,6 +633,49 @@ export type Thread = {
  * (see `claudeRunning`); the shell stays when claude exits.
  */
 export type ThreadKind = "issue" | "fork" | "task" | "terminal";
+
+/**
+ * The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
+ * every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
+ * /v1/threads/:id/takeover). Absent = not open elsewhere.
+ *
+ * A claude process outside ccx's tmux that runs one of the thread's sessions, found by
+ * process inspection (`--resume <id>` / `--session-id <id>` in its arguments, or the pid
+ * its hooks reported).
+ */
+export type OpenElsewhere = {
+    /**
+     * Terminal app it runs in, when recognised: `Warp`, `iTerm`, `Terminal`, `VS Code`,
+     * `Cursor`, `Ghostty`, `kitty`, `Alacritty`, `WezTerm`, `Zed`, `tmux`, `SSH`, or the `.app`
+     * name.
+     */
+    app?: string;
+    /**
+     * The same session is open in two places at once (ccx's window and outside, or two outside
+     * terminals): both would append to one transcript. Warn the user.
+     */
+    duplicate: boolean;
+    /**
+     * The outside claude process (the first one when several).
+     */
+    pid: number;
+    /**
+     * Every outside claude process running one of the thread's sessions.
+     */
+    pids: number[];
+    /**
+     * Session that process runs.
+     */
+    sessionId: string;
+    /**
+     * Unix epoch ms it was first seen.
+     */
+    since: number;
+    /**
+     * Its terminal, e.g. `ttys003`.
+     */
+    tty?: string;
+}
 
 /**
  * `working`/`needs_input`/`idle` are derived from hooks (ADR 0001 §3.4). `exited` = claude
@@ -1689,6 +1738,18 @@ export type ForkThreadRequest = {
 
 export type ForkThreadResponse = {
     thread: Thread;
+}
+
+/**
+ * POST /v1/threads/:id/takeover. Ends the outside claude process(es) running the thread's
+ * session (`openElsewhere.pids` only: SIGTERM, SIGKILL after 3 s), waits for them to exit,
+ * then resumes the session in ccx's tmux window (an unmanaged thread is moved into ccx).
+ * 409 `conflict` when the session is not open elsewhere; nothing else is ever killed.
+ */
+export type TakeoverResponse = {
+    killedPids: number[];
+    ok:         boolean;
+    thread:     Thread;
 }
 
 /**

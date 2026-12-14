@@ -20,6 +20,7 @@ import type {
   PromptRequest,
   PromptResponse,
   StateSnapshot,
+  TakeoverResponse,
   TranscriptPage,
   UpdateProjectRequest,
   UpdateProjectResponse,
@@ -204,6 +205,8 @@ export const ROUTES = {
   /** Human answer "trust this folder" to the dialog on screen (Q12); 409 when no dialog is shown. */
   trustThread: { method: "POST", path: "/v1/threads/:id/trust" },
   adoptThread: { method: "POST", path: "/v1/threads/:id/adopt" },
+  /** Kill the outside claude running this thread's session (Thread.openElsewhere) and resume it in ccx. */
+  takeoverThread: { method: "POST", path: "/v1/threads/:id/takeover" },
   prompt: { method: "POST", path: "/v1/threads/:id/prompt" },
   fork: { method: "POST", path: "/v1/threads/:id/fork" },
   deleteThread: { method: "DELETE", path: "/v1/threads/:id" },
@@ -245,6 +248,7 @@ export interface RouteBodies {
   openThread: { request: undefined; response: OkResponse };
   trustThread: { request: undefined; response: OkResponse };
   adoptThread: { request: undefined; response: OkResponse };
+  takeoverThread: { request: undefined; response: TakeoverResponse };
   prompt: { request: PromptRequest; response: PromptResponse };
   fork: { request: ForkThreadRequest; response: ForkThreadResponse };
   deleteThread: { request: undefined; response: DeleteThreadResponse };
