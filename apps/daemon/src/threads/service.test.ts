@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Thread } from "@ccx/protocol";
+import { setFolderGate } from "../access";
 import { systemClock } from "../clock";
 import { CcxError } from "../errors";
 import type { BusEvent } from "../events";
@@ -733,6 +734,55 @@ describe("recovery (D29 lazy placeholders)", () => {
     expect(report.orphanWindows).toContain("stray");
     expect(await tmux.hasWindow("stray")).toBe(true);
     await tmux.killWindow("stray");
+  });
+});
+
+describe("folder access gate (macOS privacy folders)", () => {
+  /** A gate that denies everything under `denied` (what FolderAccess does for a folder the user did not allow). */
+  const denyUnder = (denied: string) =>
+    setFolderGate({
+      mayTouch: (p) => !p.startsWith(denied),
+      require: async (p) => {
+        if (p.startsWith(denied)) throw new CcxError("unavailable", `ccx is not allowed to access ${denied}`);
+      },
+    });
+
+  test("a workspace thread in a folder that lost access is refused (503) before tmux is asked for a window", async () => {
+    const ws = realpathSync(tempDir("svc-ws-"));
+    const child = join(ws, "child");
+    mkdirSync(child);
+    git(child, "init", "-q", "-b", "main");
+    const { project } = await svc.createProject({ repoPath: ws });
+    expect(project.kind).toBe("workspace");
+    const prev = denyUnder(ws);
+    try {
+      await expectCode(svc.createThread({ projectId: project.id, title: "ws" }), "unavailable");
+      expect(store.listThreads({ projectId: project.id })).toEqual([]);
+      // Every window/pane launch goes through the same gate, whoever calls tmux.
+      await expectCode(tmux.newWindow("thr_gate", ws, {}, ["sleep", "1"]), "unavailable");
+      expect(await tmux.hasWindow("thr_gate")).toBe(false);
+    } finally {
+      setFolderGate(prev);
+    }
+  });
+
+  test("recovery makes no placeholder in an inaccessible folder: the thread waits (dormant) until opened", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, title: "away" });
+    await tmux.killWindow(thread.id);
+    const prev = denyUnder(repo);
+    try {
+      const report = await recovery().reconcile();
+      expect(report.deferred).toEqual([thread.id]);
+      expect(report.windowsRecreated).not.toContain(thread.id);
+      expect(await tmux.hasWindow(thread.id)).toBe(false);
+      expect(store.getThread(thread.id)?.status).toBe("dormant");
+      await expectCode(svc.openThread(thread.id), "unavailable");
+    } finally {
+      setFolderGate(prev);
+    }
+    // Access granted: opening starts it in its folder.
+    await svc.openThread(thread.id);
+    await until(thread.id, `fake-claude cwd: ${repo}`);
   });
 });
 

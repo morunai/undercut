@@ -1,4 +1,5 @@
 import type { Thread, ThreadStatus } from "@ccx/protocol";
+import { folderGate } from "../access";
 import { CcxError } from "../errors";
 import type {
   Clock,
@@ -13,7 +14,7 @@ import type {
   TmuxWindowInfo,
 } from "../interfaces";
 import { type ForegroundProbe, systemForegroundProbe } from "../threads/foreground";
-import { forkSourceSession, type LaunchContext } from "../threads/launch";
+import { forkSourceSession, type LaunchContext, threadCwd } from "../threads/launch";
 import { buildThreadLaunch } from "../threads/terminal";
 import { isThreadWindow } from "../tmux/adapter";
 import { type Releasable, StaggeredReleaser } from "../tmux/release";
@@ -157,6 +158,17 @@ async function reconcileLazy(
         }
         continue;
       }
+      // A macOS privacy folder not (yet) accessible: no window there now (tmux would start in a folder it cannot
+      // read). The thread keeps its folder and session in the store and stays dormant; opening it later (once
+      // access is granted) starts it, or answers 503 naming the folder to allow.
+      if (!folderGate().mayTouch(threadCwd(thread))) {
+        report.deferred = [...(report.deferred ?? []), thread.id];
+        notRunning.push(thread.id);
+        deps.threads.markDormant?.(thread.id);
+        setStatus(deps, thread, "dormant");
+        log(`recovery: ${thread.id} waits for access to its folder`);
+        continue;
+      }
       const mode = await launchMode(deps, thread, report);
       const spec = buildThreadLaunch(ctx(), thread, mode, undefined, { recovering: true });
       const ref = await tmux.newLazyWindow({ name: thread.tmuxWindow, cwd: spec.cwd, launch: spec });
@@ -170,6 +182,11 @@ async function reconcileLazy(
       setStatus(deps, deps.store.getThread(thread.id) ?? thread, "dormant");
     } catch (err) {
       log(`recovery: could not restore the window of ${thread.id}`, err);
+      if (!win) {
+        // No window and none made: claude is not running there.
+        notRunning.push(thread.id);
+        setStatus(deps, deps.store.getThread(thread.id) ?? thread, "dormant");
+      }
     }
   }
 

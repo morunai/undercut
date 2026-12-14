@@ -161,7 +161,7 @@ export class CliTmux implements TmuxAdapter {
     checkWindowName(name);
     const argv = commandArgv(cmd);
     const envArgs = envFlags(env);
-    const dir = cwdArg(cwd);
+    const dir = await accessibleCwd(cwd);
     await this.ensureSession();
     if (await this.hasWindow(name)) throw new CcxError("conflict", `tmux window "${name}" already exists`);
     const target = this.target(name);
@@ -183,7 +183,7 @@ export class CliTmux implements TmuxAdapter {
     const argv = commandArgv(cmd);
     const envArgs = envFlags(env);
     const target = this.target(name);
-    const dir = cwdArg(cwd);
+    const dir = await accessibleCwd(cwd);
     const win = (await this.listWindows()).find((w) => w.name === name);
     // Never respawn a window ccx did not create (a user shell that happens to carry the name).
     if (!win?.managed) throw new CcxError("not_found", `tmux window "${name}" not found`);
@@ -320,6 +320,17 @@ export function windowOptions(target: string, kind: CcxWindowKind = "thread"): s
  * ";" does not survive tmux's argv parsing there, so such paths are rejected. tmux silently falls back
  * to $HOME for a missing directory, so the directory must exist.
  */
+/**
+ * The one gate every window/pane launch passes (new-window, respawn, lazy placeholders): a macOS privacy folder must
+ * be accessible (FolderGate.require: waits briefly for the probe, else 503 `unavailable` naming the folder to
+ * allow) before tmux is asked to start anything in it; then cwdArg's checks.
+ */
+export async function accessibleCwd(cwd: string): Promise<string> {
+  if (!isAbsolute(cwd) || cwd.endsWith(";")) throw new CcxError("bad_request", `invalid working directory "${cwd}"`);
+  await folderGate().require(cwd);
+  return cwdArg(cwd);
+}
+
 export function cwdArg(cwd: string): string {
   if (!isAbsolute(cwd) || cwd.endsWith(";")) throw new CcxError("bad_request", `invalid working directory "${cwd}"`);
   // A macOS privacy folder not known to be accessible: no stat on the event loop (it would block on the TCC

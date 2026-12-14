@@ -24,11 +24,11 @@ import {
 } from "../interfaces";
 import { singleLine } from "../text";
 import {
+  accessibleCwd,
   CliTmux,
   type CreateTmuxOptions,
   checkWindowName,
   commandArgv,
-  cwdArg,
   envFlags,
   HOLD_OPTION,
   LAZY_OPTION,
@@ -156,7 +156,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     });
     const argv = commandArgv(placeholder);
     const envArgs = envFlags(launch.env);
-    const dir = cwdArg(spec.cwd);
+    const dir = await accessibleCwd(spec.cwd);
     await this.ensureSession();
     if (await this.hasWindow(name)) throw new CcxError("conflict", `tmux window "${name}" already exists`);
     const target = this.target(name);
@@ -222,7 +222,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     checkPaneId(paneId);
     const argv = commandArgv(launch.cmd);
     const envArgs = envFlags(launch.env);
-    const dir = cwdArg(launch.cwd);
+    const dir = await accessibleCwd(launch.cwd);
     const r = await this.run([
       ...["set-option", "-w", "-q", "-u", "-t", paneId, LAZY_OPTION, ";"],
       ...["respawn-pane", ...(opts.kill ? ["-k"] : []), "-t", paneId, "-c", dir, ...envArgs, "--", ...argv],

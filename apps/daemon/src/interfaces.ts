@@ -1006,6 +1006,8 @@ export interface RecoveryReport {
   pendingForks?: string[];
   /** Permission records left `pending` by the previous daemon run, now expired. */
   permissionsExpired?: number;
+  /** Threads in a macOS privacy folder not accessible yet: no window made (dormant until opened). */
+  deferred?: string[];
 }
 
 /**
