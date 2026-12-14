@@ -98,7 +98,7 @@ private struct DeleteThreadSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     var threadId: String
-    @State private var refusal: String?
+    @State private var result: DeleteThreadResult?
     @State private var busy = false
 
     var body: some View {
@@ -107,32 +107,32 @@ private struct DeleteThreadSheet: View {
         SheetFrame(symbol: "trash", tint: .ccxActionDestructiveText,
                    title: "Delete \(isTerminal ? "terminal" : "thread") “\(t?.title ?? "")”?") {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(consequences(t), id: \.self) { line in
+                ForEach(DeleteThreadSheetText.lines(t, result: result), id: \.self) { line in
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Image(systemName: "circle.fill").font(.system(size: 4)).foregroundStyle(Chrome.textTertiary)
                         Text(line).font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                if let refusal {
-                    Text(refusal)
+                if let message = result?.message {
+                    Text(message)
                         .font(.system(size: 12))
                         .foregroundStyle(Color.ccxStatusNeedsInputFg)
                         .padding(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color.ccxStatusNeedsInputTint))
+                        .accessibilityIdentifier("delete.refusal")
                 }
             }
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            if refusal != nil {
-                Button("Delete Anyway", role: .destructive) { delete(force: true) }
-                    .keyboardShortcut(.defaultAction)
+            if case .needsForce = result {
+                Button("Discard Work and Delete", role: .destructive) { delete(force: true) }
                     .buttonStyle(.borderedProminent)
                     .tint(.ccxActionDestructiveBg)
                     .disabled(busy)
             } else {
-                Button("Delete", role: .destructive) { delete(force: false) }
+                Button(result == nil ? "Delete" : "Try Again", role: .destructive) { delete(force: false) }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
                     .tint(.ccxActionDestructiveBg)
@@ -141,7 +141,25 @@ private struct DeleteThreadSheet: View {
         }
     }
 
-    private func consequences(_ t: CcxThread?) -> [String] {
+    private func delete(force: Bool) {
+        busy = true
+        Task {
+            let r = await model.store.deleteThread(threadId, force: force)
+            if r == .deleted {
+                model.close(.thread(threadId))
+                dismiss()
+            } else {
+                result = r
+            }
+            busy = false
+        }
+    }
+}
+
+enum DeleteThreadSheetText {
+    /// What deleting does. After a `branch_unmerged` refusal the lines say exactly what "Discard Work and Delete"
+    /// throws away instead of the default "the branch is kept unless merged".
+    static func lines(_ t: CcxThread?, result: DeleteThreadResult?) -> [String] {
         guard let t else { return [] }
         var out: [String] = []
         if t.isUnmanaged {
@@ -150,7 +168,12 @@ private struct DeleteThreadSheet: View {
             out.append("Closes its terminal and quits the claude running in it.")
         }
         if let wt = t.worktreePath, t.branch != nil, !t.isUnmanaged {
-            out.append("Removes the worktree \(Format.shortPath(wt)). The branch is kept unless it is merged.")
+            if case .needsForce = result {
+                out.append("Deleting anyway removes the worktree \(Format.shortPath(wt)) with any uncommitted changes in it.")
+                out.append("It also deletes the branch \(t.branch ?? "") with its unmerged commits. This cannot be undone.")
+            } else {
+                out.append("Removes the worktree \(Format.shortPath(wt)). The branch is kept unless it is merged.")
+            }
         } else {
             out.append("Files in the project folder are not touched.")
         }
@@ -159,17 +182,14 @@ private struct DeleteThreadSheet: View {
         }
         return out
     }
+}
 
-    private func delete(force: Bool) {
-        busy = true
-        Task {
-            if let message = await model.store.deleteThread(threadId, force: force) {
-                refusal = message
-            } else {
-                model.close(.thread(threadId))
-                dismiss()
-            }
-            busy = false
+extension DeleteThreadResult {
+    var message: String? {
+        switch self {
+        case .deleted: nil
+        case .needsForce(let m): m
+        case .failed(let m): "Nothing was deleted: \(m)"
         }
     }
 }

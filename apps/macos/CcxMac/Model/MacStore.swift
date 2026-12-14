@@ -7,6 +7,15 @@ enum ConnectionState: Equatable, Sendable {
     case offline(String)
 }
 
+/// Outcome of a thread delete.
+enum DeleteThreadResult: Equatable, Sendable {
+    case deleted
+    /// The daemon refused with `branch_unmerged`: deleting anyway discards that work (the user must confirm).
+    case needsForce(String)
+    /// Anything else: nothing was deleted; retry the same (non-forced) request.
+    case failed(String)
+}
+
 /// A failed command, shown as a toast.
 struct Toast: Identifiable, Equatable {
     let id = UUID()
@@ -245,16 +254,17 @@ final class MacStore {
         }
     }
 
-    /// Returns nil on success, else the daemon's message (e.g. unmerged work → offer force).
-    func deleteThread(_ id: String, force: Bool) async -> String? {
+    /// Only the daemon's explicit `branch_unmerged` refusal may lead to a forced retry (it discards uncommitted
+    /// files and an unmerged branch); any other failure (connection, 404, 500) is retried without force.
+    func deleteThread(_ id: String, force: Bool) async -> DeleteThreadResult {
         do {
             _ = try await api.deleteThread(id: id, force: force)
             state.apply(.threadRemoved(id: id))
-            return nil
-        } catch let DaemonClientError.http(_, _, message?) {
-            return message
+            return .deleted
+        } catch let DaemonClientError.http(_, code, message) where code == "branch_unmerged" && !force {
+            return .needsForce(message ?? "The branch has work that is not merged.")
         } catch {
-            return error.localizedDescription
+            return .failed(error.localizedDescription)
         }
     }
 

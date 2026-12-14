@@ -40,19 +40,47 @@ final class MacStoreTests: XCTestCase {
         XCTAssertEqual(store.indicator(for: store.thread("t")!, now: .now)?.phase, .working)
     }
 
-    func testDeleteThreadReturnsRefusalAndForceWorks() async {
+    func testDeleteThreadOffersForceOnlyForBranchUnmerged() async {
         let api = FakeAPI()
         let store = MacStore(api: api)
         store.load(api.snapshot)
-        api.error = DaemonClientError.http(status: 409, code: "conflict", message: "unmerged work on ccx/fix")
+        api.error = DaemonClientError.http(status: 409, code: "branch_unmerged", message: "branch ccx/fix is not merged")
         let refusal = await store.deleteThread("thr_1", force: false)
-        XCTAssertEqual(refusal, "unmerged work on ccx/fix")
+        XCTAssertEqual(refusal, .needsForce("branch ccx/fix is not merged"))
         XCTAssertNotNil(store.thread("thr_1"))
         api.error = nil
         let ok = await store.deleteThread("thr_1", force: true)
-        XCTAssertNil(ok)
+        XCTAssertEqual(ok, .deleted)
         XCTAssertNil(store.thread("thr_1"))
         XCTAssertEqual(api.calls.suffix(2), ["deleteThread thr_1 force=false", "deleteThread thr_1 force=true"])
+    }
+
+    /// A transient failure (connection, 500, another 409) must never unlock the forced delete.
+    func testDeleteThreadOtherFailuresAreNotForceable() async {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        for error: any Error in [URLError(.networkConnectionLost),
+                                 DaemonClientError.http(status: 500, code: "internal", message: "boom"),
+                                 DaemonClientError.http(status: 409, code: "conflict", message: "busy")] {
+            api.error = error
+            guard case .failed = await store.deleteThread("thr_1", force: false) else {
+                return XCTFail("\(error) must not offer force")
+            }
+        }
+        XCTAssertNotNil(store.thread("thr_1"))
+        XCTAssertFalse(api.calls.contains { $0.hasSuffix("force=true") })
+    }
+
+    func testDeleteSheetSpellsOutWhatForceDiscards() {
+        let t = Fixtures.thread(Fixtures.threadJSON(extra: ["worktreePath": "/tmp/wt/fix", "branch": "ccx/fix"]))
+        let normal = DeleteThreadSheetText.lines(t, result: nil).joined(separator: " ")
+        XCTAssertTrue(normal.contains("The branch is kept unless it is merged"))
+        XCTAssertTrue(DeleteThreadSheetText.lines(t, result: .failed("offline")).joined().contains("kept unless it is merged"))
+        let forced = DeleteThreadSheetText.lines(t, result: .needsForce("not merged")).joined(separator: " ")
+        XCTAssertFalse(forced.contains("kept unless"))
+        XCTAssertTrue(forced.contains("uncommitted changes"))
+        XCTAssertTrue(forced.contains("deletes the branch ccx/fix"))
     }
 
     func testDeleteProject409MeansConfirmAgain() async {
