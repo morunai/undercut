@@ -15,7 +15,13 @@ afterAll(async () => {
 
 test("pair a device through the running daemon; its token works until revoked; health carries the fingerprint", async () => {
   const home = join(tempDir("pair-"), "ccx");
-  const env = { ...process.env, CCX_HOME: home, CCX_PORT: "", CCX_TMUX_SOCKET: socket, CCX_PAIRING_ALLOW_LOOPBACK: "1" };
+  const env = {
+    ...process.env,
+    CCX_HOME: home,
+    CCX_PORT: "",
+    CCX_TMUX_SOCKET: socket,
+    CCX_PAIRING_ALLOW_LOOPBACK: "1",
+  };
   daemon = await startDaemon({ env, port: 0, bind: { tailscale: false }, log: () => {}, paneMonitorMs: 0 });
   const d = daemon;
   const req = async (method: string, path: string, body?: unknown, token: string | null = d.config.token) => {
