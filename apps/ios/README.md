@@ -4,11 +4,15 @@ A thin phone window onto the Claude Code TUI running in tmux on your Mac. SwiftU
 `.glassEffect()` / `GlassEffectContainer` / glass button styles only). Works with any Claude Code backend (API key,
 Bedrock, GLM, …): it only talks to the ccx daemon, never to Anthropic, and never uses `--remote-control`.
 
-- **Chat**: the session transcript (`GET /v1/threads/:id/transcript` + `transcript.appended` events), the agent strip
-  (subagents), the background sheet, permission cards (`POST /v1/permissions/:id`), and the composer
-  (`POST /v1/threads/:id/prompt`). When the daemon's gate refuses a prompt (claude busy, a dialog or a permission
-  prompt on screen) the composer keeps the draft and shows the reason. Statusline meters are shown only for the
-  fields the backend reported.
+- **Chat** (matched to the official Claude app's Claude Code view, see `screenshots/compare/`): the session
+  transcript (`GET /v1/threads/:id/transcript` + `transcript.appended` events) as prose, your messages in a bubble,
+  each run of tool calls as one line that opens a bottom sheet (Command / Output, a step list, an Agent page),
+  the TUI's working line (`thread.activity`), "N tasks running" → Background tasks sheet, permission / trust /
+  take-over cards, and the composer (`POST /v1/threads/:id/prompt`). When the daemon's gate refuses a prompt
+  (claude busy, a dialog or a permission prompt on screen) the composer keeps the draft and shows the reason. The
+  context ring and statusline popover show only the fields the backend reported. Rename / delete are in the "…"
+  menu and on the lists (swipe or long press); "+" on a project opens a terminal tab (long press: Claude thread,
+  worktree variants).
 - **Terminal**: SwiftTerm over the daemon's WebSocket PTY (`WS /v1/threads/:id/pty`): binary frames both ways,
   `resize` text frames. No SSH. It is the same tmux window as on the Mac, in a view session with the status bar off.
 - **Workspace lanes** (ADR 0003): the thread header's branch menu lists the git worktrees the session created;
@@ -76,14 +80,23 @@ access.
 
 These are for screenshots, UI tests and debugging (see `Ccx/App/LaunchOptions.swift`):
 
-- `-ccxMockScript demo|none`: use the in-memory mock daemon instead of a real one. `none` freezes it.
+- `-ccxMockScript demo|none|offline`: use the in-memory mock daemon instead of a real one. `none` freezes it,
+  `offline` drops it a second after launch (offline banner).
 - `-ccxScreen projects|threads|thread|background|permission|terminal`, `-ccxProject <id>`, `-ccxThread <id>`,
   `-ccxAgent <id>`: deep links.
 - `-ccxResetConfig YES`: forget the saved daemon.
+- `-ccxSheet tool|tool2|steps|agent|agentsteps|background`: open a chat sheet of the thread; `-ccxChatTop YES`:
+  open the chat scrolled to the top. Mock threads: `thr_ci_triage` (shaped like the reference recording),
+  `thr_zsh` (open in another terminal: take over), `thr_shell` (terminal tab), `thr_long` (2,000 messages).
+- `-ccxHitchLog YES`: log frame gaps every 2 s (`log show --predicate 'subsystem == "dev.ccx.ios"'`);
+  `-ccxAutoScroll YES`: scroll the transcript top and back by script. The simulator reports no hitch metrics to
+  XCTest, so this is how long-transcript scrolling is checked there.
 - Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN`: pre-fill the connect screen. Nothing is saved until Connect
   succeeds.
 
-Mock screenshots in `screenshots/0*.png` and `10-*.png` were captured on the iPhone 17 Pro simulator with
+`screenshots/compare/` puts the official Claude app (left, frames of the reference recording, 440 pt wide) next to
+this app on the iPhone 17 Pro simulator (right, 402 pt), both at 1 px per point; `07`–`10` have no reference
+screen. Older mock screenshots in `screenshots/0*.png` and `10-*.png` were captured on the iPhone 17 Pro simulator with
 `-ccxMockScript none` (`08-offline.png` predates the connect screen). `screenshots/e2e-*.png` come from the live
 end-to-end run; `e2e-04-terminal.png` is the terminal tab.
 

@@ -29,8 +29,10 @@ struct ChatTranscriptView: View {
                             .frame(maxWidth: .infinity)
                             .onAppear { window += ChatTranscriptView.page * 2 }
                     }
+                    let lastId = feed.rows.last?.id
                     ForEach(shown) { row in
-                        ChatRow(item: row.item, key: TranscriptKey(threadId: threadId, agentId: agentId))
+                        ChatRow(item: row.item, key: TranscriptKey(threadId: threadId, agentId: agentId),
+                                isLast: row.id == lastId)
                     }
                     if agentId == nil {
                         TranscriptTail(threadId: threadId)
@@ -174,8 +176,10 @@ private struct ScrollToBottomButton: View {
 
 /// One transcript row. Rows take value types only, so a streamed message re-renders just the rows that changed.
 private struct ChatRow: View {
+    @Environment(AppStore.self) private var store
     let item: ChatItem
     let key: TranscriptKey
+    var isLast = false
 
     var body: some View {
         switch item {
@@ -195,7 +199,11 @@ private struct ChatRow: View {
                 .accessibilityIdentifier("chat.activity")
         case .sentFiles(let m): SentFilesView(use: m)
         case .timestamp(_, let date): TimestampRow(date: date)
-        case .turnActions(_, let text): TurnActions(text: text)
+        case .turnActions(_, let text):
+            // The turn still running has no actions yet.
+            if !(isLast && key.agentId == nil && store.state.thread(key.threadId)?.status == .working) {
+                TurnActions(text: text)
+            }
         case .note(let m):
             Text(m.noteText)
                 .font(ChatStyle.meta)
