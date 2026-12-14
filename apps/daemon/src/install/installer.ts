@@ -77,9 +77,12 @@ export function hookScriptsDir(ccxHome: string): string {
  * Hook scripts (ccx-hook, ccx-permission-hook, ccx-statusline): packages/hooks/bin when run from source; the
  * self-contained binary writes its embedded copies to `$CCX_HOME/hooks` (pass `ccxHome`) and uses those.
  */
-export function defaultHookBins(ccxHome?: string): { hookBin: string; statuslineBin: string } {
+export function defaultHookBins(
+  ccxHome?: string,
+  compiled = isCompiledBinary(),
+): { hookBin: string; statuslineBin: string } {
   // Pure: resolving where the hooks live never writes them (dry runs, doctor, another version's CLI).
-  const dir = isCompiledBinary() && ccxHome ? hookScriptsDir(ccxHome) : defaultBinDir();
+  const dir = compiled && ccxHome ? hookScriptsDir(ccxHome) : defaultBinDir();
   return { hookBin: join(dir, "ccx-hook"), statuslineBin: join(dir, "ccx-statusline") };
 }
 
@@ -87,9 +90,12 @@ export function defaultHookBins(ccxHome?: string): { hookBin: string; statusline
  * defaultHookBins, after writing the embedded scripts out when this is the compiled binary. Only for an
  * authorised installation step: daemon start, `ccx setup`, `ccx install --apply`.
  */
-export function extractHookBins(ccxHome?: string): { hookBin: string; statuslineBin: string } {
-  if (isCompiledBinary() && ccxHome) ensureHookScripts(hookScriptsDir(ccxHome));
-  return defaultHookBins(ccxHome);
+export function extractHookBins(
+  ccxHome?: string,
+  compiled = isCompiledBinary(),
+): { hookBin: string; statuslineBin: string } {
+  if (compiled && ccxHome) ensureHookScripts(hookScriptsDir(ccxHome));
+  return defaultHookBins(ccxHome, compiled);
 }
 
 /** `$CLAUDE_CONFIG_DIR` or `<home>/.claude`. */
