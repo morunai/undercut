@@ -117,7 +117,7 @@ final class MacStoreTests: XCTestCase {
 @MainActor
 final class AppModelTests: XCTestCase {
     func testOpenCloseAndPersistTabs() {
-        let defaults = UserDefaults(suiteName: "ccx-tests-\(UUID().uuidString)")!
+        let defaults = scratchDefaults()
         let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
         let api = FakeAPI()
         let model = AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, bundled: nil, defaults: defaults),

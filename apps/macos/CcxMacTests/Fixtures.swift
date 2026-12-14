@@ -93,3 +93,18 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     func openLaneShell(laneId: String) async throws { try record("laneShell \(laneId)") }
     func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? { nil }
 }
+
+import XCTest
+
+extension XCTestCase {
+    /// A throwaway defaults suite, deleted (with its plist) when the test ends.
+    func scratchDefaults() -> UserDefaults {
+        let name = "ccx-tests-\(UUID().uuidString)"
+        addTeardownBlock {
+            UserDefaults().removePersistentDomain(forName: name)
+            let plist = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Preferences/\(name).plist")
+            try? FileManager.default.removeItem(at: plist)
+        }
+        return UserDefaults(suiteName: name)!
+    }
+}

@@ -60,7 +60,7 @@ final class TerminalInputTests: XCTestCase {
     }
 
     func testSettingsApplyFontThemeAndLineSpacing() {
-        let defaults = UserDefaults(suiteName: "ccx-term-\(UUID().uuidString)")!
+        let defaults = scratchDefaults()
         let settings = TerminalSettings(defaults: defaults)
         settings.fontSize = 15
         settings.lineSpacing = 1.2

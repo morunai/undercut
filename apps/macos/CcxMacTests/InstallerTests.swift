@@ -135,7 +135,7 @@ final class DaemonManagerTests: XCTestCase {
         let config = DaemonConfig.fromEnvironment(["CCX_HOME": home.path, "CCX_PORT": "47902"])
         let bundled = BundledDaemon(executable: URL(fileURLWithPath: "/x/ccxd"), version: "0.2.0", build: "b1")
         let m = DaemonManager(config: config, api: FakeAPI(), bundled: bundled,
-                              defaults: UserDefaults(suiteName: "ccx-mgr-\(UUID().uuidString)")!)
+                              defaults: scratchDefaults())
         var h = HealthInfo(version: "0.2.0", build: "b1")
         h.executable = home.appending(path: "bin/ccx").path
         XCTAssertTrue(m.isManagedAndCurrent(h))
