@@ -1,0 +1,206 @@
+import Foundation
+import Observation
+
+/// Brings the daemon up without the user running anything (docs/api-changes-2026-12.md §5): on launch it checks
+/// `GET /v1/health`; when the daemon is missing or is not the one inside the app (version/build differ) it runs the
+/// bundled `ccxd setup --json`, which installs or upgrades the LaunchAgent and waits until the daemon answers.
+/// First launch shows the onboarding while that runs. A daemon that launchd did not start (e.g. `ccx daemon` in a
+/// terminal) is left alone unless the user chooses "Switch Over".
+@MainActor
+@Observable
+final class DaemonManager {
+    enum StepState: Equatable { case pending, running, done, failed }
+
+    enum Step: String, CaseIterable, Sendable {
+        case check = "Checking this Mac"
+        case install = "Installing the background service"
+        case start = "Starting it"
+    }
+
+    enum Phase: Equatable {
+        case checking
+        /// First launch: onboarding is up while setup runs.
+        case onboarding
+        /// Silent install/upgrade/repair.
+        case upgrading
+        case ready
+        /// Could not reach or start the daemon.
+        case unavailable(String)
+    }
+
+    /// A daemon not started by launchd holds the port.
+    struct ForeignDaemon: Equatable {
+        var pid: Int
+        var version: String?
+        var url: String
+    }
+
+    private(set) var phase: Phase = .checking
+    private(set) var steps: [(Step, StepState)] = Step.allCases.map { ($0, .pending) }
+    private(set) var prerequisites: Prerequisites?
+    private(set) var installError: String?
+    /// Setup finished and the daemon answers: onboarding shows "Get started".
+    private(set) var installComplete = false
+    private(set) var runningVersion: String?
+    private(set) var runningBuild: String?
+    private(set) var capabilities: [String] = []
+    private(set) var foreign: ForeignDaemon?
+    private(set) var lastReport: SetupReport?
+
+    @ObservationIgnored let config: DaemonConfig
+    @ObservationIgnored let installer: DaemonInstaller
+    @ObservationIgnored private let api: any DaemonAPI
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(config: DaemonConfig, api: any DaemonAPI, bundled: BundledDaemon? = BundledDaemon.locate(),
+         defaults: UserDefaults = .standard) {
+        self.config = config
+        self.api = api
+        installer = DaemonInstaller(config: config, bundled: bundled)
+        self.defaults = defaults
+    }
+
+    var bundledVersion: String? { installer.bundled.map { "\($0.version) (\($0.build))" } }
+    var onboarded: Bool { defaults.bool(forKey: "ccx.onboarded") }
+    var showsOnboarding: Bool { phase == .onboarding }
+
+    func supports(_ capability: String) -> Bool { capabilities.contains(capability) }
+
+    func start() async {
+        phase = .checking
+        let health = await probe(attempts: 2)
+        if let health { note(health) }
+        if let health, isManagedAndCurrent(health) {
+            phase = .ready
+            if !onboarded { defaults.set(true, forKey: "ccx.onboarded") }
+            return
+        }
+        // Missing, stale or foreign: let setup sort it out. Visible on first launch, silent afterwards.
+        await runSetup(showOnboarding: !onboarded, daemonWasUp: health != nil)
+    }
+
+    /// First install, upgrade or repair through `ccxd setup --json`.
+    func runSetup(showOnboarding: Bool, daemonWasUp: Bool = false) async {
+        installError = nil
+        installComplete = false
+        foreign = nil
+        steps = Step.allCases.map { ($0, .pending) }
+        phase = showOnboarding ? .onboarding : .upgrading
+        mark(.check)
+        let prereq = await installer.prerequisites()
+        prerequisites = prereq
+        mark(.install)
+        do {
+            let report = try await installer.setup(prerequisites: prereq)
+            lastReport = report
+            mark(.start)
+            if let f = report.foreignDaemon {
+                // Usable as is: connect to it, and offer to switch over to the managed copy.
+                foreign = ForeignDaemon(pid: f.pid ?? 0, version: f.version, url: f.url)
+                runningVersion = f.version
+                for i in steps.indices { steps[i].1 = .done }
+                installComplete = true
+                if !showOnboarding { phase = .ready }
+                return
+            }
+            guard report.ok, let health = await waitForHealth(seconds: 20) else {
+                throw InstallError.setupFailed(
+                    prereq.missing.isEmpty ? report.problem
+                        : "ccx needs \(prereq.missing.joined(separator: ", ")), which this Mac does not have yet.")
+            }
+            note(health)
+            for i in steps.indices { steps[i].1 = .done }
+            installComplete = true
+            defaults.set(true, forKey: "ccx.onboarded")
+            if !showOnboarding { phase = .ready }
+        } catch {
+            if let i = steps.firstIndex(where: { $0.1 == .running }) { steps[i].1 = .failed }
+            installError = error.localizedDescription
+            if !showOnboarding {
+                // A stale daemon that still answers is better than none.
+                phase = daemonWasUp ? .ready : .unavailable(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Stop the foreign daemon (tmux and claude keep running) and let setup start the managed one.
+    func switchOver() async {
+        guard let f = foreign else { return }
+        installError = nil
+        let stopped = await installer.stopForeignDaemon(pid: Int32(f.pid))
+        guard stopped else {
+            installError = "Couldn't stop the other ccx daemon (pid \(f.pid)). Quit it, then try again."
+            return
+        }
+        await runSetup(showOnboarding: phase == .onboarding)
+    }
+
+    func finishOnboarding() {
+        defaults.set(true, forKey: "ccx.onboarded")
+        phase = .ready
+    }
+
+    func retrySetup() async {
+        await runSetup(showOnboarding: phase == .onboarding || phase == .checking)
+    }
+
+    func restartDaemon() async {
+        await installer.restart()
+        if let h = await waitForHealth(seconds: 10) { note(h) }
+    }
+
+    func uninstall(removeData: Bool) async -> String? {
+        do {
+            var prereq = prerequisites
+            if prereq == nil { prereq = await installer.prerequisites() }
+            try await installer.uninstall(removeData: removeData, prerequisites: prereq ?? Prerequisites(path: []))
+            defaults.set(false, forKey: "ccx.onboarded")
+            phase = .unavailable("ccx's background service was removed. Quit ccx, or reinstall it from Settings.")
+            runningVersion = nil
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// The running daemon is the app's own LaunchAgent copy (`$CCX_HOME/bin/ccx`) and the version/build it ships.
+    func isManagedAndCurrent(_ h: HealthInfo) -> Bool {
+        guard let bundled = installer.bundled else { return true }
+        guard bundled.matches(h) else { return false }
+        return h.executable.map { URL(fileURLWithPath: $0).standardizedFileURL.path == config.installedExecutable.standardizedFileURL.path } ?? true
+    }
+
+    /// "Not now" on the switch-over banner (asked again next launch).
+    func dismissForeign() { foreign = nil }
+
+    // MARK: Internals
+
+    private func note(_ h: HealthInfo) {
+        runningVersion = h.version
+        runningBuild = h.build
+        capabilities = h.capabilities
+    }
+
+    private func mark(_ step: Step) {
+        for i in steps.indices {
+            if steps[i].0 == step { steps[i].1 = .running } else if steps[i].1 == .running { steps[i].1 = .done }
+        }
+    }
+
+    private func probe(attempts: Int) async -> HealthInfo? {
+        for i in 0..<attempts {
+            if let h = try? await api.health() { return h }
+            if i + 1 < attempts { try? await Task.sleep(for: .milliseconds(300)) }
+        }
+        return nil
+    }
+
+    private func waitForHealth(seconds: Double) async -> HealthInfo? {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if let h = try? await api.health() { return h }
+            try? await Task.sleep(for: .milliseconds(400))
+        }
+        return nil
+    }
+}

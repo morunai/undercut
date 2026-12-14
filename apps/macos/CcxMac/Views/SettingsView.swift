@@ -1,0 +1,214 @@
+import SwiftUI
+
+/// Settings window: Terminal look, background service, shortcuts.
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            TerminalSettingsPane()
+                .tabItem { Label("Terminal", systemImage: "terminal") }
+            ServicePane()
+                .tabItem { Label("Background Service", systemImage: "server.rack") }
+            ShortcutsPane()
+                .tabItem { Label("Shortcuts", systemImage: "command") }
+        }
+        .frame(width: 580, height: 640)
+        .preferredColorScheme(.dark)
+    }
+}
+
+private struct TerminalSettingsPane: View {
+    @Environment(TerminalSettings.self) private var settings
+    @State private var families: [String] = []
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
+            Section {
+                Picker("Font", selection: $settings.fontFamily) {
+                    ForEach(families.isEmpty ? [settings.fontFamily] : families, id: \.self) { Text($0).tag($0) }
+                }
+                LabeledContent("Size") {
+                    HStack {
+                        Slider(value: $settings.fontSize, in: 9...24, step: 0.5)
+                        Text("\(settings.fontSize, specifier: "%.1f") pt").monospacedDigit().frame(width: 52, alignment: .trailing)
+                    }
+                }
+                LabeledContent("Line height") {
+                    HStack {
+                        Slider(value: $settings.lineSpacing, in: 1.0...1.5, step: 0.02)
+                        Text("\(settings.lineSpacing, specifier: "%.2f")×").monospacedDigit().frame(width: 52, alignment: .trailing)
+                    }
+                }
+                LabeledContent("Padding") {
+                    HStack {
+                        Slider(value: $settings.padding, in: 4...24, step: 1)
+                        Text("\(Int(settings.padding)) pt").monospacedDigit().frame(width: 52, alignment: .trailing)
+                    }
+                }
+            }
+            Section("Theme") {
+                HStack(spacing: 12) {
+                    ForEach(TerminalTheme.all) { theme in
+                        ThemeSwatch(theme: theme, selected: settings.themeId == theme.id)
+                            .onTapGesture { settings.themeId = theme.id }
+                    }
+                }
+                .padding(.vertical, 4)
+                Preview(settings: settings)
+            }
+            Section("Cursor & Keyboard") {
+                Picker("Cursor", selection: $settings.cursorShape) {
+                    ForEach(CursorShape.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Toggle("Blinking cursor", isOn: $settings.cursorBlink)
+                Toggle("Use Option as Meta key", isOn: $settings.optionAsMeta)
+                Text("On: Option+Enter inserts a newline in Claude Code and Option+letter sends Esc+letter. Off: Option types special characters (e.g. on some keyboard layouts).")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { families = TerminalSettings.monospacedFamilies() }
+    }
+}
+
+private struct ThemeSwatch: View {
+    var theme: TerminalTheme
+    var selected: Bool
+
+    var body: some View {
+        VStack(spacing: 5) {
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: NSColor(hex: theme.background)))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 3) {
+                        ForEach(1..<7) { i in
+                            Circle().fill(Color(nsColor: NSColor(hex: theme.ansi[i]))).frame(width: 6, height: 6)
+                        }
+                    }
+                    RoundedRectangle(cornerRadius: 1).fill(Color(nsColor: NSColor(hex: theme.foreground))).frame(width: 34, height: 3)
+                    RoundedRectangle(cornerRadius: 1).fill(Color(nsColor: NSColor(hex: theme.foreground)).opacity(0.6)).frame(width: 24, height: 3)
+                }
+                .padding(7)
+            }
+            .frame(width: 74, height: 46)
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(selected ? Color.accentColor : Color.white.opacity(0.12), lineWidth: selected ? 2 : 1))
+            Text(theme.name).font(.system(size: 11)).foregroundStyle(selected ? .primary : .secondary)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+private struct Preview: View {
+    var settings: TerminalSettings
+
+    var body: some View {
+        let theme = settings.theme
+        let font = Font(settings.font)
+        let fg = Color(nsColor: NSColor(hex: theme.foreground))
+        VStack(alignment: .leading, spacing: CGFloat(settings.fontSize * (settings.lineSpacing - 1)) + 2) {
+            (Text("~/code/app ").foregroundColor(Color(nsColor: NSColor(hex: theme.ansi[4])))
+             + Text("main ").foregroundColor(Color(nsColor: NSColor(hex: theme.ansi[2])))
+             + Text("❯ claude").foregroundColor(fg))
+            (Text("✻ ").foregroundColor(Chrome.claude) + Text("Brewed for 36s").foregroundColor(fg.opacity(0.6)))
+            Text("Tiếng Việt · 日本語 · emoji ✓").foregroundColor(fg)
+        }
+        .font(font)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: NSColor(hex: theme.background))))
+    }
+}
+
+private struct ServicePane: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirmUninstall = false
+    @State private var removeData = false
+    @State private var busy = false
+    @State private var message: String?
+
+    var body: some View {
+        let daemon = model.daemon
+        Form {
+            Section {
+                LabeledContent("Status") {
+                    HStack(spacing: 6) {
+                        Circle().fill(model.store.isConnected ? Color.ccxStatusDoneDot : Color.ccxStatusFailedDot).frame(width: 7, height: 7)
+                        Text(model.store.isConnected ? "Running" : "Not running")
+                    }
+                }
+                LabeledContent("Version", value: daemon.runningVersion.map { v in daemon.runningBuild.map { "\(v) (\($0))" } ?? v } ?? "—")
+                LabeledContent("Included in this app", value: daemon.bundledVersion ?? "none")
+                if let f = daemon.foreign {
+                    LabeledContent("Running outside launchd") {
+                        Button("Switch Over (pid \(String(f.pid)))") { Task { await daemon.switchOver() } }
+                    }
+                }
+                LabeledContent("Data folder", value: Format.shortPath(model.config.home.path))
+                LabeledContent("Port", value: "127.0.0.1:\(model.config.port)")
+            } footer: {
+                Text("The background service keeps your Claude sessions running in a private tmux server, even when this window is closed. Restarting or removing it never stops a running claude.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Section {
+                HStack {
+                    Button("Restart Service") {
+                        busy = true
+                        Task { await daemon.restartDaemon(); busy = false }
+                    }
+                    Button("Reinstall") {
+                        busy = true
+                        Task { await daemon.runSetup(showOnboarding: false); busy = false }
+                    }
+                    Button("Show Logs") { NSWorkspace.shared.open(model.config.logsDir) }
+                    Spacer()
+                    if busy { ProgressView().controlSize(.small) }
+                }
+                .disabled(busy)
+                HStack {
+                    Button("Uninstall Background Service…", role: .destructive) { confirmUninstall = true }
+                    Spacer()
+                }
+                if let message { Text(message).font(.system(size: 11.5)).foregroundStyle(.secondary) }
+            }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog("Uninstall ccx's background service?", isPresented: $confirmUninstall) {
+            Button("Uninstall", role: .destructive) {
+                busy = true
+                Task {
+                    message = await daemon.uninstall(removeData: removeData) ?? "Uninstalled. Your claude sessions keep running in tmux."
+                    busy = false
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Stops the service and removes it and the ccx command. Your projects and threads stay in \(Format.shortPath(model.config.home.path)) unless you remove them too. Running claude sessions are not stopped.")
+        }
+        .safeAreaInset(edge: .bottom) {
+            Toggle("Also delete projects and threads data", isOn: $removeData)
+                .font(.system(size: 11.5))
+                .padding(.horizontal, 20).padding(.bottom, 12)
+        }
+    }
+}
+
+private struct ShortcutsPane: View {
+    private let rows: [(String, String)] = [
+        ("New Terminal", "⌘T"), ("New Claude Thread", "⌘N"), ("New Worktree Thread", "⇧⌘N"),
+        ("Add Project", "⌘O"), ("Command Palette", "⌘K"), ("Close Tab", "⌘W"),
+        ("Next / Previous Tab", "⇧⌘] / ⇧⌘["), ("Go to Tab 1–9", "⌘1 … ⌘9"),
+        ("Rename Thread", "⌘R"), ("Toggle Sidebar", "⌃⌘S"), ("Agents Panel", "⌘B"),
+        ("Bigger / Smaller Text", "⌘+ / ⌘−"), ("Copy / Paste", "⌘C / ⌘V"),
+        ("Select locally (while tmux owns the mouse)", "⇧ drag"),
+    ]
+
+    var body: some View {
+        Form {
+            ForEach(rows, id: \.0) { row in
+                LabeledContent(row.0) { Text(row.1).monospaced().foregroundStyle(.secondary) }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}

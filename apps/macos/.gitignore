@@ -1,0 +1,7 @@
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+*.xcresult
+# Bundled daemon, produced by scripts/bundle-daemon.sh at build time
+CcxMac/Resources/daemon/

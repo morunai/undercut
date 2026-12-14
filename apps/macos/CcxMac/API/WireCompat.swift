@@ -1,0 +1,82 @@
+import Foundation
+
+/// JSON-level shim between the wire and the generated Codable types (packages/protocol/swift/Protocol.swift).
+///
+/// The generated enums are closed: a daemon newer than this app (a new thread kind, status, activity state or event
+/// type) would otherwise make a whole snapshot fail to decode. Unknown enum values are mapped to the closest known
+/// one, unknown events are skipped, so the app keeps working against a newer daemon until it is updated too.
+enum WireCompat {
+    static func normalizeThread(_ obj: inout [String: Any]) {
+        if let kind = obj["kind"] as? String, ThreadKind(rawValue: kind) == nil { obj["kind"] = ThreadKind.task.rawValue }
+        if let status = obj["status"] as? String, ThreadStatus(rawValue: status) == nil { obj["status"] = ThreadStatus.idle.rawValue }
+        if let oe = obj["openElsewhere"], !(oe is [String: Any]) { obj["openElsewhere"] = nil }
+    }
+
+    static func normalizeActivity(_ obj: Any?) -> [String: Any]? {
+        guard let a = obj as? [String: Any], let state = a["state"] as? String,
+              ThreadActivityState(rawValue: state) != nil else { return nil }
+        return a
+    }
+
+    static func normalizeState(_ state: inout [String: Any]) {
+        if var threads = state["threads"] as? [[String: Any]] {
+            for i in threads.indices { normalizeThread(&threads[i]) }
+            state["threads"] = threads
+        }
+        if var projects = state["projects"] as? [[String: Any]] {
+            for i in projects.indices {
+                if let kind = projects[i]["kind"] as? String, ProjectKind(rawValue: kind) == nil { projects[i]["kind"] = nil }
+            }
+            state["projects"] = projects
+        }
+        if let activities = state["activities"] as? [Any] {
+            state["activities"] = activities.compactMap(normalizeActivity)
+        }
+    }
+
+    static func decodeSnapshot(_ data: Data) throws -> StateSnapshot {
+        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return try JSONDecoder().decode(StateSnapshot.self, from: data)
+        }
+        normalizeState(&root)
+        return try JSONDecoder().decode(StateSnapshot.self, from: JSONSerialization.data(withJSONObject: root))
+    }
+
+    static func decodeThread(_ obj: [String: Any]) throws -> CcxThread {
+        var t = obj
+        normalizeThread(&t)
+        return try JSONDecoder().decode(CcxThread.self, from: JSONSerialization.data(withJSONObject: t))
+    }
+
+    /// One wire event → the shared reducer's event, or nil (unknown type, malformed).
+    static func decodeEvent(_ data: Data) -> DaemonEvent? {
+        guard var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let type = root["type"] as? String, EventType(rawValue: type) != nil else { return nil }
+        var payload = root["payload"] as? [String: Any] ?? [:]
+        if var thread = payload["thread"] as? [String: Any] {
+            normalizeThread(&thread)
+            payload["thread"] = thread
+        }
+        if var state = payload["state"] as? [String: Any] {
+            normalizeState(&state)
+            payload["state"] = state
+        }
+        if payload["activity"] != nil { payload["activity"] = normalizeActivity(payload["activity"]) }
+        root["payload"] = payload
+        guard let normalized = try? JSONSerialization.data(withJSONObject: root),
+              let wire = try? JSONDecoder().decode(Event.self, from: normalized) else { return nil }
+        return DaemonEvent(event: wire)
+    }
+}
+
+extension OpenElsewhere {
+    /// "Warp (ttys008)", "another terminal".
+    var place: String {
+        switch (app, tty) {
+        case (let app?, let tty?): "\(app) (\(tty))"
+        case (let app?, nil): app
+        case (nil, let tty?): "another terminal (\(tty))"
+        case (nil, nil): "another terminal"
+        }
+    }
+}

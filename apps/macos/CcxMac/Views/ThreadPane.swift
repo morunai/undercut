@@ -1,0 +1,325 @@
+import SwiftUI
+
+/// The selected tab: a slim header (title, working line, branch, statusline), banners that need a human, and the
+/// terminal in a rounded well.
+struct TabContent: View {
+    @Environment(AppModel.self) private var model
+    var tab: TabID
+
+    var body: some View {
+        switch tab {
+        case .thread(let id):
+            if let t = model.store.thread(id) {
+                ThreadPane(thread: t)
+            } else {
+                Gone(text: "This thread no longer exists.")
+            }
+        case .lane(let id):
+            if let lane = model.store.state.lanes.first(where: { $0.id == id }) {
+                VStack(spacing: 0) {
+                    PaneHeader {
+                        Image(systemName: "arrow.triangle.branch").foregroundStyle(Chrome.textTertiary)
+                        Text("Lane shell").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
+                        Chip(text: "\(lane.repoName) · \(lane.branch)", symbol: nil)
+                        Text(Format.shortPath(lane.worktreePath)).font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary)
+                            .lineLimit(1).truncationMode(.middle)
+                    } trailing: { EmptyView() }
+                    TerminalWell(target: .lane(id))
+                }
+            } else {
+                Gone(text: "This lane no longer exists (its worktree was removed).")
+            }
+        }
+    }
+}
+
+private struct Gone: View {
+    var text: String
+    var body: some View {
+        Text(text).font(.system(size: 13)).foregroundStyle(Chrome.textTertiary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct ThreadPane: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+
+    var body: some View {
+        let store = model.store
+        VStack(spacing: 0) {
+            ThreadHeader(thread: thread)
+            VStack(spacing: 6) {
+                if let elsewhere = store.openElsewhere(thread.id), !thread.isUnmanaged {
+                    Banner(symbol: "rectangle.on.rectangle", tint: .ccxStatusNeedsInputDot,
+                           title: elsewhere.duplicate
+                               ? "This session is open in two places — ccx and \(elsewhere.place)"
+                               : "This session is open in \(elsewhere.place)",
+                           detail: elsewhere.duplicate
+                               ? "Both write to the same conversation. Take it over so only this tab keeps going."
+                               : "Take it over to keep working here. The claude in the other terminal will be closed.") {
+                        Button("Take Over…") { model.sheet = .takeover(thread.id) }
+                            .buttonStyle(PrimaryButtonStyle())
+                    }
+                }
+                if thread.awaitingTrust == true {
+                    Banner(symbol: "lock.shield", tint: .ccxStatusNeedsInputDot,
+                           title: "Claude asks whether to trust this folder",
+                           detail: thread.workingDirectory.map(Format.shortPath)) {
+                        Text("or answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                        Button("Trust Folder") { Task { await store.trust(thread.id) } }
+                            .buttonStyle(PrimaryButtonStyle())
+                    }
+                } else if let p = store.state.pendingPermission(forThread: thread.id) {
+                    Banner(symbol: "hand.raised", tint: .ccxStatusNeedsInputDot,
+                           title: "Claude wants to use \(p.toolName)",
+                           detail: p.summary) {
+                        Text("Answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                    }
+                }
+                if thread.status == .exited {
+                    Banner(symbol: "stop.circle", tint: .ccxStatusIdleDot,
+                           title: "Claude exited\(thread.exitCode.map { " (code \($0))" } ?? "")",
+                           detail: "Resume continues the same conversation in this tab.") {
+                        if let sid = thread.activeSessionID {
+                            Button("Copy Command") { copy("claude --resume \(sid)") }.buttonStyle(SecondaryButtonStyle())
+                        }
+                        Button("Resume") { Task { await store.resume(thread.id) } }.buttonStyle(PrimaryButtonStyle())
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, hasBanner ? 8 : 0)
+
+            if thread.isUnmanaged {
+                UnmanagedNotice(thread: thread)
+            } else {
+                TerminalWell(target: .thread(thread.id))
+            }
+        }
+    }
+
+    private var hasBanner: Bool {
+        model.store.openElsewhere(thread.id) != nil || thread.awaitingTrust == true
+            || model.store.state.pendingPermission(forThread: thread.id) != nil || thread.status == .exited
+    }
+}
+
+/// Header row: status + title + working line on the left, branch / meters / actions on the right.
+struct PaneHeader<Leading: View, Trailing: View>: View {
+    @ViewBuilder var leading: Leading
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 8) {
+            leading
+            Spacer(minLength: 8)
+            trailing
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 34)
+    }
+}
+
+private struct ThreadHeader: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+
+    var body: some View {
+        let store = model.store
+        let s = store.state.statuslines[thread.id]
+        PaneHeader {
+            StatusDot(status: thread.status, size: 7, live: store.isConnected)
+            if store.indicator(for: thread, now: .now) == nil || thread.status != .working {
+                Text(statusText(store))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Chrome.textSecondary)
+                    .lineLimit(1)
+            }
+            if let parent = thread.parentThreadID.flatMap({ store.thread($0) }) {
+                Button { model.open(.thread(parent.id)) } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.turn.down.right").font(.system(size: 9, weight: .semibold))
+                        Text("from \(parent.title)").lineLimit(1)
+                        if let n = thread.forkPointMessageIndex { Text("· msg #\(n)") }
+                    }
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.ccxTextLink)
+                }
+                .buttonStyle(.plain)
+            }
+            if store.indicator(for: thread, now: .now) != nil {
+                LiveWorkingLine(thread: thread, font: .system(size: 12))
+            }
+        } trailing: {
+            if let mode = thread.permissionMode, mode != "default" {
+                Chip(text: mode, symbol: "shield.lefthalf.filled")
+            }
+            if let branch = thread.branch, !branch.isEmpty {
+                Chip(text: branch, symbol: "arrow.triangle.branch").help(thread.worktreePath ?? "")
+            } else if let cwd = thread.workingDirectory {
+                Chip(text: (cwd as NSString).lastPathComponent, symbol: "folder").help(cwd)
+            }
+            if let s {
+                Meters(statusline: s)
+            }
+            if !thread.isUnmanaged {
+                BarButton(symbol: "arrow.triangle.branch", help: "Fork into a new tab") { model.fork(thread.id) }
+            }
+            Menu {
+                ThreadMenuItems(thread: thread)
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 12, weight: .semibold)).foregroundStyle(Chrome.textSecondary)
+                    .frame(width: 24, height: 22).contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("More")
+        }
+    }
+}
+
+private extension ThreadHeader {
+    func statusText(_ store: MacStore) -> String {
+        if store.isPlainShell(thread) { return "Terminal" }
+        if thread.isUnmanaged { return "Outside ccx · read-only" }
+        return thread.status.label
+    }
+}
+
+/// model · ctx 42% · $3.84 — only the fields the backend reported.
+private struct Meters: View {
+    var statusline: Statusline
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let model = statusline.model {
+                Text(model).font(.system(size: 11, weight: .medium)).foregroundStyle(Chrome.textSecondary).lineLimit(1)
+            }
+            if let ctx = statusline.contextPct, ctx.isFinite {
+                MeterBar(label: "ctx", pct: ctx)
+            }
+            if let l5 = statusline.limit5HPct, l5.isFinite {
+                MeterBar(label: "5h", pct: l5)
+            }
+            if let cost = statusline.costUsd, cost.isFinite {
+                Text(Format.usd(cost)).font(.system(size: 11, weight: .medium)).monospacedDigit()
+                    .foregroundStyle(Chrome.textSecondary)
+            }
+        }
+    }
+}
+
+private struct MeterBar: View {
+    var label: String
+    var pct: Double
+
+    var body: some View {
+        let v = min(max(pct, 0), 100)
+        let color: Color = v >= 90 ? .ccxMeterCritical : v >= 70 ? .ccxMeterWarn : .ccxMeterFill
+        HStack(spacing: 4) {
+            Text(label).foregroundStyle(Chrome.textTertiary)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.ccxMeterTrack)
+                Capsule().fill(color).frame(width: 26 * v / 100)
+            }
+            .frame(width: 26, height: 4)
+            Text("\(Int(v.rounded()))%").foregroundStyle(Chrome.textSecondary).monospacedDigit()
+        }
+        .font(.system(size: 11))
+        .help("\(label) \(Int(v.rounded()))%")
+    }
+}
+
+/// The terminal in a rounded well with the theme background.
+struct TerminalWell: View {
+    @Environment(AppModel.self) private var model
+    @Environment(TerminalSettings.self) private var settings
+    var target: PtyTarget
+
+    var body: some View {
+        let session = model.terminals.session(for: target)
+        let theme = settings.theme
+        ZStack {
+            TerminalContainer(session: session, padding: CGFloat(settings.padding),
+                              background: NSColor(hex: theme.background))
+            TerminalOverlay(session: session)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.07)))
+        .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+        .padding(.horizontal, 8)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .id(target)
+    }
+}
+
+/// Connecting / disconnected states over the terminal.
+private struct TerminalOverlay: View {
+    @Environment(AppModel.self) private var model
+    var session: TerminalSession
+
+    var body: some View {
+        switch session.phase {
+        case .ready, .waitingForLayout:
+            EmptyView()
+        case .connecting:
+            ProgressView().controlSize(.small)
+                .padding(10)
+                .background(.ultraThinMaterial, in: .rect(cornerRadius: 8))
+        case .closed(let why), .failed(let why):
+            VStack(spacing: 10) {
+                Image(systemName: "bolt.horizontal.circle").font(.system(size: 22)).foregroundStyle(Chrome.textTertiary)
+                Text(model.store.isConnected ? why : "Waiting for the daemon…")
+                    .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                    .multilineTextAlignment(.center)
+                Button("Reconnect") { session.connect() }.buttonStyle(SecondaryButtonStyle())
+                    .disabled(!model.store.isConnected)
+            }
+            .padding(18)
+            .background(.ultraThinMaterial, in: .rect(cornerRadius: 12))
+        }
+    }
+}
+
+/// Sessions started outside ccx (Q6): read-only until moved in.
+private struct UnmanagedNotice: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+    @State private var busy = false
+    @State private var refusal: String?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "eye").font(.system(size: 22)).foregroundStyle(Chrome.textTertiary)
+            Text("Started outside ccx").font(.system(size: 15, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
+            Text("This session runs in another terminal. Move it into ccx to keep working on it here: same conversation, same folder.")
+                .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                .multilineTextAlignment(.center).frame(maxWidth: 420)
+            if let cwd = thread.workingDirectory {
+                Text(Format.shortPath(cwd)).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Chrome.textTertiary)
+            }
+            HStack {
+                Button("Move into ccx") { move(force: false) }.buttonStyle(PrimaryButtonStyle()).disabled(busy)
+                if let refusal, refusal.contains("still running") {
+                    Button("Close It There and Move") { move(force: true) }.buttonStyle(SecondaryButtonStyle()).disabled(busy)
+                }
+            }
+            if let refusal {
+                Text(refusal).font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusNeedsInputFg)
+                    .multilineTextAlignment(.center).frame(maxWidth: 420)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func move(force: Bool) {
+        busy = true
+        Task {
+            refusal = await model.store.adopt(thread.id, force: force)
+            busy = false
+        }
+    }
+}
