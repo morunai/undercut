@@ -40,7 +40,7 @@ import {
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { ensureHookScripts, HOOK_SCRIPTS, isCompiledBinary } from "@ccx/hooks";
 import type { HealthResponse } from "@ccx/protocol";
-import { HOME_MARKER, markCcxHome } from "../config";
+import { ensureCcxHome, HOME_MARKER } from "../config";
 import { isShimFile } from "../threads/terminal";
 import { type ExecLike, LAUNCHD_LABEL } from "./doctor";
 import {
@@ -491,13 +491,29 @@ async function launchctl(deps: SetupDeps, args: string[]): Promise<{ code: numbe
   }
 }
 
+/** `launchctl print`'s answer for a service that is not loaded (EX_UNAVAILABLE-ish 113, "Could not find service"). */
+const LAUNCHCTL_NOT_FOUND = 113;
+
+/**
+ * Whether launchd has `service`: `present` (print succeeded, with its text), `absent` (print says it does not
+ * exist), or `unknown` (launchctl failed, timed out or answered something else: never read as absence).
+ */
+async function serviceState(
+  deps: Pick<SetupDeps, "exec">,
+  service: string,
+): Promise<{ state: "present" | "absent" | "unknown"; out: string }> {
+  const r = await launchctl(deps, ["print", service]);
+  if (r.code === 0) return { state: "present", out: r.out };
+  if (r.code === LAUNCHCTL_NOT_FOUND || /could not find service/i.test(r.out)) return { state: "absent", out: r.out };
+  return { state: "unknown", out: r.out };
+}
+
 export async function runSetup(o: SetupOptions, deps: SetupDeps): Promise<SetupReport> {
   const notes: string[] = [];
   const url = `http://127.0.0.1:${o.port}`;
   const health = deps.health ?? defaultHealth;
   const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
-  mkdirSync(o.ccxHome, { recursive: true, mode: 0o700 });
-  markCcxHome(o.ccxHome);
+  ensureCcxHome(o.ccxHome);
   mkdirSync(join(o.ccxHome, "logs"), { recursive: true, mode: 0o700 });
 
   const executable = installExecutable(o.ccxHome, o.source);
@@ -584,7 +600,7 @@ export async function runSetup(o: SetupOptions, deps: SetupDeps): Promise<SetupR
 
   const domain = `gui/${o.uid}`;
   const service = `${domain}/${label}`;
-  const loaded = (await launchctl(deps, ["print", service])).code === 0;
+  const loaded = (await serviceState(deps, service)).state === "present";
   const running = await health(url, tokenOf(o.ccxHome));
   const stale =
     running !== undefined && (running.version !== o.expect.version || (running.build ?? "dev") !== o.expect.build);
@@ -689,36 +705,66 @@ function isGeneratedTerminalFile(path: string): boolean {
   return head.includes("ccx claude shim") || head.startsWith("# ccx terminal wrapper");
 }
 
-function rmFile(path: string): boolean {
+/** What removing one file did: removed, already missing, or failed (with the reason in `notes`). */
+type RmResult = "removed" | "missing" | "failed";
+
+/** Unlink a regular file or symlink (never a directory). A failure is noted, never swallowed. */
+function rmFile(path: string, notes: string[]): RmResult {
+  let st: ReturnType<typeof lstatSync> | undefined;
   try {
-    if (!lstatSync(path).isFile() && !lstatSync(path).isSymbolicLink()) return false;
+    st = lstatSync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+    notes.push(`could not inspect ${path}: ${errText(err)}`);
+    return "failed";
+  }
+  if (!st.isFile() && !st.isSymbolicLink()) {
+    notes.push(`${path} is not a file; left in place`);
+    return "failed";
+  }
+  try {
     unlinkSync(path);
+    return "removed";
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+    notes.push(`could not remove ${path}: ${errText(err)}`);
+    return "failed";
+  }
+}
+
+/** rmdir when empty (never recursive). Not empty or missing is fine; any other failure is noted. */
+function rmEmptyDir(dir: string, notes?: string[]): boolean {
+  try {
+    rmdirSync(dir);
     return true;
-  } catch {
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EEXIST") {
+      notes?.push(`could not remove ${dir}: ${errText(err)}`);
+    }
     return false;
   }
 }
 
-/** rmdir when empty (never recursive). */
-function rmEmptyDir(dir: string): boolean {
-  try {
-    rmdirSync(dir);
-    return true;
-  } catch {
-    return false;
-  }
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
+
+/** How long uninstall waits for launchd to drop a booted-out service (it does so asynchronously). */
+const BOOTOUT_WAIT_MS = 5000;
 
 /**
  * `ccx setup --uninstall`. Only this installation is touched: the launchd service is booted out only when it runs
  * this $CCX_HOME's daemon, the plist only when its Label and CCX_HOME match, and only files setup recorded in its
  * manifest (plus the daemon's generated terminal files, recognised by their header) are removed; directories
- * only when empty. A failed bootout stops here (the executable and plist stay). Hook scripts stay while Claude
- * Code's settings may still reference them.
+ * only when empty. The service must be confirmed gone (launchd drops it asynchronously after bootout, so this
+ * polls); a failed bootout or a service state launchctl cannot report stops here (the executable and plist stay).
+ * Hook scripts stay while Claude Code's settings may still reference them. A file that cannot be removed makes the
+ * result `ok: false` with a note, and the install manifest is kept so a later run can finish.
  */
 export async function runUninstall(
   o: UninstallOptions,
-  deps: Pick<SetupDeps, "exec" | "installer">,
+  deps: Pick<SetupDeps, "exec" | "installer" | "sleep"> & { bootoutWaitMs?: number },
 ): Promise<UninstallReport> {
   const notes: string[] = [];
   const report: UninstallReport = {
@@ -730,6 +776,7 @@ export async function runUninstall(
     globalHooks: "unchanged",
     notes,
   };
+  const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
   const label = checkLabel(o.label ?? LAUNCH_AGENT_LABEL);
   const manifest = readManifest(o.ccxHome);
   const plistPath = o.plistPath ?? manifest?.plist ?? join(o.home, "Library", "LaunchAgents", `${label}.plist`);
@@ -741,26 +788,59 @@ export async function runUninstall(
 
   if (o.platform === "darwin") {
     const service = `gui/${o.uid}/${label}`;
-    const printed = await launchctl(deps, ["print", service]);
-    if (printed.code === 0) {
+    const printed = await serviceState(deps, service);
+    if (printed.state === "unknown") {
+      notes.push(`launchctl cannot tell whether ${service} is loaded (${printed.out.trim()}); nothing was removed`);
+      return { ...report, ok: false, launchAgent: "failed" };
+    }
+    if (printed.state === "present") {
       if (!servesHome(printed.out, o.ccxHome)) {
         notes.push(`launchd service ${service} runs another installation's daemon; not stopping it`);
         return { ...report, ok: false, launchAgent: "conflict" };
       }
       const out = await launchctl(deps, ["bootout", service]);
-      const still = (await launchctl(deps, ["print", service])).code === 0;
-      if (still) {
-        notes.push(`launchctl bootout ${service} failed (${out.code}): ${out.out.trim()}; nothing else was removed`);
+      // launchd removes the service asynchronously: after a successful bootout, wait (briefly) until print
+      // confirms it is gone. A failed bootout is checked once.
+      const deadline = Date.now() + (out.code === 0 ? (deps.bootoutWaitMs ?? BOOTOUT_WAIT_MS) : 0);
+      let after = await serviceState(deps, service);
+      while (after.state !== "absent" && Date.now() < deadline) {
+        await sleep(100);
+        after = await serviceState(deps, service);
+      }
+      if (after.state !== "absent") {
+        notes.push(
+          after.state === "present"
+            ? `launchctl bootout ${service} failed (${out.code}): ${out.out.trim()}; nothing else was removed`
+            : `launchctl cannot confirm ${service} stopped (${after.out.trim()}); nothing else was removed`,
+        );
         return { ...report, ok: false, launchAgent: "failed" };
       }
     }
   }
-  if (plist !== undefined && rmFile(plistPath)) report.launchAgent = "removed";
+  let failed = false;
+  const rm = (path: string): boolean => {
+    const r = rmFile(path, notes);
+    if (r === "failed") failed = true;
+    return r === "removed";
+  };
+  if (plist !== undefined) {
+    if (rm(plistPath)) report.launchAgent = "removed";
+    else if (existsSync(plistPath)) report.launchAgent = "failed";
+  }
 
   const exe = installedExecutable(o.ccxHome);
-  report.cli = removeCliLinks(o.home, exe, o.binDir);
+  try {
+    report.cli = removeCliLinks(o.home, exe, o.binDir);
+  } catch (err) {
+    report.cli = "failed";
+    failed = true;
+    notes.push(`could not remove the ccx command link: ${errText(err)}`);
+  }
   const installed = new Set(manifest?.files ?? [exe]);
-  if (installed.has(exe) && rmFile(exe)) report.executable = "removed";
+  if (installed.has(exe)) {
+    if (rm(exe)) report.executable = "removed";
+    else if (existsSync(exe)) report.executable = "failed";
+  }
 
   try {
     const installer = deps.installer ?? new SettingsInstaller();
@@ -777,7 +857,7 @@ export async function runUninstall(
   } catch (err) {
     report.globalHooks = "failed";
     report.ok = false;
-    notes.push(`global hooks not removed: ${err instanceof Error ? err.message : String(err)}`);
+    notes.push(`global hooks not removed: ${errText(err)}`);
   }
 
   const hooks = hookScriptsDir(o.ccxHome);
@@ -785,7 +865,7 @@ export async function runUninstall(
   if (report.globalHooks === "failed") {
     notes.push(`kept ${hooks}: Claude Code's settings may still run them`);
   } else {
-    for (const f of scripts) if ((manifest === undefined || installed.has(f)) && rmFile(f)) report.hooksDir = "removed";
+    for (const f of scripts) if ((manifest === undefined || installed.has(f)) && rm(f)) report.hooksDir = "removed";
   }
   // The daemon's terminal-tab files.
   const shim = join(o.ccxHome, "shim");
@@ -796,14 +876,19 @@ export async function runUninstall(
     join(shell, "bashrc"),
     ...[".zshenv", ".zprofile", ".zshrc", ".zlogin"].map((n) => join(zsh, n)),
   ];
-  for (const f of generated) if (isGeneratedTerminalFile(f) && rmFile(f)) report.hooksDir = "removed";
-  for (const d of [...(report.globalHooks === "failed" ? [] : [hooks]), zsh, shell, shim, dirname(exe)]) rmEmptyDir(d);
-  for (const d of manifest?.dirs ?? []) if (d.startsWith(`${o.ccxHome}/`)) rmEmptyDir(d);
-  rmFile(manifestPath(o.ccxHome));
+  for (const f of generated) if (isGeneratedTerminalFile(f) && rm(f)) report.hooksDir = "removed";
+  for (const d of [...(report.globalHooks === "failed" ? [] : [hooks]), zsh, shell, shim, dirname(exe)]) {
+    rmEmptyDir(d, notes);
+  }
+  for (const d of manifest?.dirs ?? []) if (d.startsWith(`${o.ccxHome}/`)) rmEmptyDir(d, notes);
+  if (failed) {
+    report.ok = false;
+    notes.push(`kept ${manifestPath(o.ccxHome)} so that running uninstall again can finish`);
+  } else rm(manifestPath(o.ccxHome));
 
   if (o.purge) report.data = purgeData(o.ccxHome, o.home, notes);
   else notes.push(`kept ${o.ccxHome} data (ccx.db, token, logs); tmux and running claude sessions are untouched`);
-  if (report.data === "conflict") report.ok = false;
+  if (report.data === "conflict" || report.data === "failed") report.ok = false;
   return report;
 }
 
@@ -819,53 +904,97 @@ const DATA_FILES = [
   HOME_MARKER,
 ];
 
+/** `$CCX_HOME/logs/<name>`: the daemon's LaunchAgent logs (and rotations). */
+const LOG_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.log(\.\d+)?$/;
+/** Ids as ccx makes them (ids.ts): prefix + 26 lowercase Crockford base32 characters. */
+const PROJECT_DIR = /^prj_[0-9a-hjkmnp-tv-z]{26}$/;
+const THREAD_DIR = /^thr_[0-9a-hjkmnp-tv-z]{26}$/;
+/** hooks/exports.ts exportFileStem: `2026-12-15T01-23-45-678Z.md`, `…-1.md` for a collision. */
+const EXPORT_FILE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(-\d{1,3})?\.md$/;
+/** What zsh writes into ccx's ZDOTDIR (`$CCX_HOME/shell/zsh`): history (/etc/zshrc's HISTFILE), completion dumps. */
+const ZSH_STATE = /^\.(zsh_history|zcompdump.*|zsh_sessions)$/;
+
+/** A real directory (not a symlink to one). */
+function isRealDir(path: string): boolean {
+  try {
+    return lstatSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** A regular file (not a symlink). */
+function isRegularFile(path: string): boolean {
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Delete ccx's data, only in a $CCX_HOME ccx provably owns (its marker file, or its database and token) and never
- * a protected root ($HOME, /, a top-level folder). Only known files; logs/ and exports/ hold only ccx output
- * (*.log*, *.md); directories only when empty, $CCX_HOME last.
+ * a protected root ($HOME, /, a top-level folder). Only files in the exact layout ccx writes: known top-level
+ * files, `logs/<name>.log`, `exports/<prj_id>/<thr_id>/<timestamp>.md`, and zsh's state in ccx's own ZDOTDIR.
+ * A symlink is never followed (a symlinked `logs` or `exports` is left alone); directories only when empty,
+ * $CCX_HOME last.
  */
 function purgeData(ccxHome: string, home: string, notes: string[]): StepStatus {
   const dir = resolve(ccxHome);
   const unsafe = new Set(["/", resolve(home), dirname(resolve(home)), "/Users", "/tmp", "/private/tmp", "/var"]);
-  let owned = false;
-  try {
-    owned =
-      lstatSync(dir).isDirectory() &&
-      !lstatSync(dir).isSymbolicLink() &&
-      (existsSync(join(dir, HOME_MARKER)) || (existsSync(join(dir, "ccx.db")) && existsSync(join(dir, "token"))));
-  } catch {
-    owned = false;
-  }
+  const owned =
+    isRealDir(dir) &&
+    (isRegularFile(join(dir, HOME_MARKER)) ||
+      (isRegularFile(join(dir, "ccx.db")) && isRegularFile(join(dir, "token"))));
   if (unsafe.has(dir) || dir.split("/").length < 3 || !owned) {
     notes.push(`not deleting ${dir}: it is not a ccx data folder ccx can prove it owns`);
     return "conflict";
   }
-  for (const name of readdirSafe(dir)) {
-    if (/^audit\.jsonl(\.\d+)?$/.test(name) || DATA_FILES.includes(name)) rmFile(join(dir, name));
-  }
-  const sweep = (sub: string, keep: RegExp) => {
-    const root = join(dir, sub);
-    const walk = (d: string): void => {
-      for (const name of readdirSafe(d)) {
-        const p = join(d, name);
-        let st: ReturnType<typeof lstatSync> | undefined;
-        try {
-          st = lstatSync(p);
-        } catch {
-          st = undefined;
-        }
-        if (st?.isDirectory()) {
-          walk(p);
-          rmEmptyDir(p);
-        } else if (st?.isFile() && keep.test(name)) rmFile(p);
-      }
-    };
-    walk(root);
-    rmEmptyDir(root);
+  let failed = false;
+  const rm = (path: string) => {
+    if (isRegularFile(path) && rmFile(path, notes) === "failed") failed = true;
   };
-  sweep("logs", /\.log(\.\d+)?$/);
-  sweep("exports", /\.md$/);
-  if (rmEmptyDir(dir)) return "removed";
+  for (const name of readdirSafe(dir)) {
+    if (/^audit\.jsonl(\.\d+)?$/.test(name) || DATA_FILES.includes(name)) rm(join(dir, name));
+  }
+  const logs = join(dir, "logs");
+  if (isRealDir(logs)) {
+    for (const name of readdirSafe(logs)) if (LOG_FILE.test(name)) rm(join(logs, name));
+    rmEmptyDir(logs, notes);
+  }
+  const exports = join(dir, "exports");
+  if (isRealDir(exports)) {
+    for (const project of readdirSafe(exports)) {
+      const pdir = join(exports, project);
+      if (!PROJECT_DIR.test(project) || !isRealDir(pdir)) continue;
+      for (const thread of readdirSafe(pdir)) {
+        const tdir = join(pdir, thread);
+        if (!THREAD_DIR.test(thread) || !isRealDir(tdir)) continue;
+        for (const name of readdirSafe(tdir)) if (EXPORT_FILE.test(name)) rm(join(tdir, name));
+        rmEmptyDir(tdir, notes);
+      }
+      rmEmptyDir(pdir, notes);
+    }
+    rmEmptyDir(exports, notes);
+  }
+  // Terminal tabs: zsh state in ccx's ZDOTDIR (the generated wrapper files went with uninstall).
+  const shell = join(dir, "shell");
+  const zsh = join(shell, "zsh");
+  if (isRealDir(shell) && isRealDir(zsh)) {
+    for (const name of readdirSafe(zsh)) {
+      if (!ZSH_STATE.test(name)) continue;
+      const p = join(zsh, name);
+      if (isRealDir(p)) {
+        // Apple Terminal's per-session history folder: its own files only, one level.
+        for (const f of readdirSafe(p)) rm(join(p, f));
+        rmEmptyDir(p, notes);
+      } else rm(p);
+    }
+    rmEmptyDir(zsh, notes);
+    rmEmptyDir(shell, notes);
+  }
+  if (failed) return "failed";
+  if (rmEmptyDir(dir, notes)) return "removed";
   notes.push(`${dir} still holds files ccx did not create: left in place (${readdirSafe(dir).join(", ")})`);
   return "updated";
 }

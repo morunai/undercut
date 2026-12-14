@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { DEFAULT_PORT } from "@ccx/protocol";
@@ -98,18 +98,30 @@ export function securePrivateDir(dir: string): void {
 /** File in $CCX_HOME that proves ccx made the folder (uninstall --purge deletes data only where it is). */
 export const HOME_MARKER = ".ccx-home";
 
-/** Write HOME_MARKER into `dir` if missing. */
-export function markCcxHome(dir: string): void {
+/**
+ * Create `dir` (0700) if needed and write HOME_MARKER into it, but only when ccx made the folder just now or it is
+ * empty: a folder that already held files (a shared folder CCX_HOME was pointed at) never gets the marker, so the
+ * marker stays evidence that the folder is ccx's own.
+ */
+export function ensureCcxHome(dir: string): void {
+  const created = mkdirSync(dir, { recursive: true, mode: 0o700 }) !== undefined;
   const marker = join(dir, HOME_MARKER);
-  if (!existsSync(marker))
+  if (existsSync(marker)) return;
+  let empty = false;
+  try {
+    empty = readdirSync(dir).length === 0;
+  } catch {
+    empty = false;
+  }
+  if (created || empty) {
     writeFileSync(marker, "ccx data folder (see `ccx setup --uninstall --purge`)\n", { mode: 0o600 });
+  }
 }
 
 export async function loadConfig(opts: LoadConfigOptions = {}): Promise<Config> {
   const env = opts.env ?? process.env;
   const paths = resolvePaths(env);
-  mkdirSync(paths.home, { recursive: true, mode: 0o700 });
-  markCcxHome(paths.home);
+  ensureCcxHome(paths.home);
   securePrivateDir(paths.home);
   const port = parsePort(env.CCX_PORT);
   const worktreeRoot = env.CCX_WORKTREE_ROOT || undefined;

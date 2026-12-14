@@ -4,7 +4,18 @@
  */
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { HealthResponse } from "@ccx/protocol";
 import { tempDir } from "../testing";
@@ -16,6 +27,7 @@ import {
   daemonPath,
   installedExecutable,
   launchAgentPath,
+  manifestPath,
   renderLaunchAgent,
   runSetup,
   runUninstall,
@@ -39,10 +51,24 @@ function world() {
   /** What `launchctl print` shows for the loaded service (its environment). */
   let loadedHome = ccxHome;
   let bootoutFails = false;
+  /** `launchctl print` calls that still show the service after a successful bootout (launchd is asynchronous). */
+  let bootoutLag = 0;
+  let lagLeft = 0;
+  /** `launchctl print` fails without saying whether the service exists (timeout, launchd error). */
+  let printUnknown = false;
   let running: HealthResponse | undefined;
   const exec: ExecLike = async (argv) => {
     calls.push([...argv]);
     const sub = argv[1];
+    if (sub === "print" && printUnknown) return { code: -1, stdout: "", stderr: "timed out" };
+    if (sub === "print" && lagLeft > 0) {
+      lagLeft--;
+      return {
+        code: 0,
+        stdout: `gui/501/dev.ccx.daemon = {\n\tenvironment = {\n\t\tCCX_HOME => ${loadedHome}\n\t}\n}\n`,
+        stderr: "",
+      };
+    }
     if (sub === "print") {
       return {
         code: loaded ? 0 : 113,
@@ -57,6 +83,7 @@ function world() {
     if (sub === "bootout") {
       if (bootoutFails) return { code: 5, stdout: "", stderr: "Boot-out failed: 5: Input/output error" };
       loaded = false;
+      lagLeft = bootoutLag;
       running = undefined;
     }
     if (sub === "kickstart")
@@ -116,6 +143,12 @@ function world() {
     },
     setBootoutFails: (v: boolean) => {
       bootoutFails = v;
+    },
+    setBootoutLag: (n: number) => {
+      bootoutLag = n;
+    },
+    setPrintUnknown: (v: boolean) => {
+      printUnknown = v;
     },
   };
 }
@@ -331,6 +364,52 @@ describe("ccx setup", () => {
     expect(existsSync(installedExecutable(w.ccxHome))).toBe(true);
   });
 
+  test("launchd drops a booted-out service asynchronously: the first uninstall waits and succeeds", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    w.setBootoutLag(3);
+    const r = await runUninstall({ ...w.opts }, { ...w.deps, bootoutWaitMs: 5000 });
+    expect(r).toMatchObject({ ok: true, launchAgent: "removed", executable: "removed" });
+    expect(existsSync(launchAgentPath(w.home))).toBe(false);
+  });
+
+  test("a service that never goes away, or a launchctl that cannot answer, stops uninstall", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    w.setBootoutLag(1_000_000);
+    const stuck = await runUninstall({ ...w.opts }, { ...w.deps, bootoutWaitMs: 1 });
+    expect(stuck).toMatchObject({ ok: false, launchAgent: "failed" });
+    expect(existsSync(installedExecutable(w.ccxHome))).toBe(true);
+
+    const w2 = world();
+    await runSetup(w2.opts, w2.deps);
+    w2.setPrintUnknown(true);
+    const r = await runUninstall({ ...w2.opts }, w2.deps);
+    expect(r).toMatchObject({ ok: false, launchAgent: "failed" });
+    expect(r.notes.join(" ")).toContain("cannot tell");
+    expect(existsSync(launchAgentPath(w2.home))).toBe(true);
+    expect(existsSync(installedExecutable(w2.ccxHome))).toBe(true);
+  });
+
+  test("a file uninstall cannot remove is reported (ok: false) and the manifest is kept for a retry", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    const bin = join(w.ccxHome, "bin");
+    chmodSync(bin, 0o500); // the executable cannot be unlinked
+    try {
+      const r = await runUninstall({ ...w.opts }, w.deps);
+      expect(r.ok).toBe(false);
+      expect(r.executable).toBe("failed");
+      expect(r.notes.join(" ")).toContain("could not remove");
+      expect(existsSync(manifestPath(w.ccxHome))).toBe(true);
+    } finally {
+      chmodSync(bin, 0o700);
+    }
+    const again = await runUninstall({ ...w.opts }, w.deps);
+    expect(again).toMatchObject({ ok: true, executable: "removed" });
+    expect(existsSync(manifestPath(w.ccxHome))).toBe(false);
+  });
+
   test("global hooks that could not be removed keep their scripts", async () => {
     const w = world();
     await runSetup(w.opts, w.deps);
@@ -354,8 +433,10 @@ describe("ccx setup", () => {
     writeFileSync(join(w.ccxHome, "token"), "secret");
     writeFileSync(join(w.ccxHome, "ccx.db"), "");
     writeFileSync(join(w.ccxHome, "logs", "daemon.err.log"), "x");
-    mkdirSync(join(w.ccxHome, "exports", "prj", "thr"), { recursive: true });
-    writeFileSync(join(w.ccxHome, "exports", "prj", "thr", "a.md"), "x");
+    const exportDir = join(w.ccxHome, "exports", `prj_${"a".repeat(26)}`, `thr_${"b".repeat(26)}`);
+    mkdirSync(exportDir, { recursive: true });
+    writeFileSync(join(exportDir, "2026-12-15T01-23-45-678Z.md"), "x");
+    writeFileSync(join(exportDir, "2026-12-15T01-23-45-678Z-1.md"), "x");
     const r = await runUninstall({ ...w.opts, purge: true }, w.deps);
     expect(r.data).toBe("removed");
     expect(existsSync(w.ccxHome)).toBe(false);
@@ -373,6 +454,70 @@ describe("ccx setup", () => {
     const kept = await runUninstall({ ...w2.opts, purge: true }, w2.deps);
     expect(kept.data).toBe("updated");
     expect(readFileSync(join(w2.ccxHome, "notes.txt"), "utf8")).toBe("mine");
+  });
+
+  test("--purge never follows a symlinked logs/exports folder and deletes only files in ccx's own layout", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    writeFileSync(join(w.ccxHome, "ccx.db"), "");
+    writeFileSync(join(w.ccxHome, "token"), "secret");
+    // exports → the user's notes folder.
+    const notes = realpathSync(tempDir("notes-"));
+    mkdirSync(join(notes, `prj_${"a".repeat(26)}`, `thr_${"b".repeat(26)}`), { recursive: true });
+    const victim = join(notes, `prj_${"a".repeat(26)}`, `thr_${"b".repeat(26)}`, "2026-12-15T01-23-45-678Z.md");
+    writeFileSync(victim, "mine");
+    writeFileSync(join(notes, "personal.md"), "mine");
+    symlinkSync(notes, join(w.ccxHome, "exports"));
+    // logs → another folder of the user's.
+    const other = realpathSync(tempDir("other-logs-"));
+    writeFileSync(join(other, "app.log"), "mine");
+    rmSync(join(w.ccxHome, "logs"), { recursive: true });
+    symlinkSync(other, join(w.ccxHome, "logs"));
+    const r = await runUninstall({ ...w.opts, purge: true }, w.deps);
+    expect(r.data).toBe("updated");
+    expect(readFileSync(victim, "utf8")).toBe("mine");
+    expect(readFileSync(join(notes, "personal.md"), "utf8")).toBe("mine");
+    expect(readFileSync(join(other, "app.log"), "utf8")).toBe("mine");
+    expect(lstatSync(join(w.ccxHome, "exports")).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(w.ccxHome, "ccx.db"))).toBe(false);
+
+    // Markdown outside the exporter's layout (prj_/thr_/<timestamp>.md) stays.
+    const w2 = world();
+    await runSetup(w2.opts, w2.deps);
+    mkdirSync(join(w2.ccxHome, "exports", "drafts"), { recursive: true });
+    writeFileSync(join(w2.ccxHome, "exports", "drafts", "plan.md"), "mine");
+    writeFileSync(join(w2.ccxHome, "exports", "readme.md"), "mine");
+    const r2 = await runUninstall({ ...w2.opts, purge: true }, w2.deps);
+    expect(r2.data).toBe("updated");
+    expect(readFileSync(join(w2.ccxHome, "exports", "drafts", "plan.md"), "utf8")).toBe("mine");
+    expect(readFileSync(join(w2.ccxHome, "exports", "readme.md"), "utf8")).toBe("mine");
+  });
+
+  test("setup never plants its ownership marker in a folder that already held files", async () => {
+    const w = world();
+    mkdirSync(w.ccxHome, { recursive: true });
+    writeFileSync(join(w.ccxHome, "notes.txt"), "mine");
+    await runSetup(w.opts, w.deps);
+    expect(existsSync(join(w.ccxHome, ".ccx-home"))).toBe(false);
+    const r = await runUninstall({ ...w.opts, purge: true }, w.deps);
+    expect(r.data).toBe("conflict");
+    expect(readFileSync(join(w.ccxHome, "notes.txt"), "utf8")).toBe("mine");
+    // A folder ccx creates gets it.
+    const w2 = world();
+    await runSetup(w2.opts, w2.deps);
+    expect(existsSync(join(w2.ccxHome, ".ccx-home"))).toBe(true);
+  });
+
+  test("--purge also removes the terminal-tab folder and the zsh state written into it", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    const paths = ensureTerminalFiles(w.ccxHome);
+    writeFileSync(join(paths.zdotdir, ".zsh_history"), ": 1:0;ls\n");
+    writeFileSync(join(paths.zdotdir, ".zcompdump"), "");
+    const r = await runUninstall({ ...w.opts, purge: true }, w.deps);
+    expect(r.data).toBe("removed");
+    expect(existsSync(join(w.ccxHome, "shell"))).toBe(false);
+    expect(existsSync(w.ccxHome)).toBe(false);
   });
 
   test("daemon settings persist into the LaunchAgent and survive a setup that does not repeat them", async () => {
