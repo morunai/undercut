@@ -36,16 +36,26 @@ function world() {
   writeFileSync(binary, "#!/bin/sh\necho v1\n", { mode: 0o755 });
   const calls: string[][] = [];
   let loaded = false;
+  /** What `launchctl print` shows for the loaded service (its environment). */
+  let loadedHome = ccxHome;
+  let bootoutFails = false;
   let running: HealthResponse | undefined;
   const exec: ExecLike = async (argv) => {
     calls.push([...argv]);
     const sub = argv[1];
-    if (sub === "print") return { code: loaded ? 0 : 113, stdout: "", stderr: "" };
+    if (sub === "print") {
+      return {
+        code: loaded ? 0 : 113,
+        stdout: loaded ? `gui/501/dev.ccx.daemon = {\n\tenvironment = {\n\t\tCCX_HOME => ${loadedHome}\n\t}\n}\n` : "",
+        stderr: "",
+      };
+    }
     if (sub === "bootstrap") {
       loaded = true;
       running = { ok: true, version: EXPECT.version, build: EXPECT.build, pid: 4242, startedAt: 1 };
     }
     if (sub === "bootout") {
+      if (bootoutFails) return { code: 5, stdout: "", stderr: "Boot-out failed: 5: Input/output error" };
       loaded = false;
       running = undefined;
     }
@@ -100,6 +110,12 @@ function world() {
     },
     setLoaded: (v: boolean) => {
       loaded = v;
+    },
+    setLoadedHome: (h: string) => {
+      loadedHome = h;
+    },
+    setBootoutFails: (v: boolean) => {
+      bootoutFails = v;
     },
   };
 }
@@ -224,6 +240,8 @@ describe("ccx setup", () => {
     });
     expect(verbs(w.calls)).toEqual(["bootout"]);
     expect(existsSync(launchAgentPath(w.home))).toBe(false);
+    expect(existsSync(join(w.ccxHome, "hooks"))).toBe(false); // emptied by uninstall, then removed
+    expect(existsSync(join(w.ccxHome, "bin"))).toBe(false);
     expect(existsSync(join(w.binDir, "ccx"))).toBe(false);
     expect(existsSync(installedExecutable(w.ccxHome))).toBe(false);
     expect(readFileSync(join(w.ccxHome, "token"), "utf8")).toBe("secret");
@@ -266,6 +284,126 @@ describe("ccx setup", () => {
     const bad = await runSetup({ ...w.opts, appBundleId: "x</string><key>" }, w.deps);
     expect(readFileSync(launchAgentPath(w.home), "utf8")).not.toContain("AssociatedBundleIdentifiers");
     expect(bad.notes.join(" ")).toContain("invalid app bundle id");
+  });
+
+  test("uninstall never touches another installation: other label, other CCX_HOME, a user's files", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    // A preview instance with its own CCX_HOME runs uninstall while the real agent (other CCX_HOME) is loaded.
+    w.setLoadedHome("/Users/someone/.ccx");
+    w.calls.length = 0;
+    const r = await runUninstall({ ...w.opts }, w.deps);
+    expect(r).toMatchObject({ ok: false, launchAgent: "conflict" });
+    expect(verbs(w.calls)).toEqual([]); // no bootout of the production agent
+    expect(existsSync(installedExecutable(w.ccxHome))).toBe(true);
+
+    // A plist at the given path with another label is refused too.
+    const other = join(w.home, "other.plist");
+    writeFileSync(
+      other,
+      renderLaunchAgent({
+        executable: "/x/ccx",
+        home: w.home,
+        ccxHome: w.ccxHome,
+        path: "/usr/bin",
+        label: "dev.ccx.other",
+      }),
+    );
+    expect((await runUninstall({ ...w.opts, plistPath: other }, w.deps)).launchAgent).toBe("conflict");
+
+    // Its own label: only its files go; a user's script in hooks/ stays (and so does the directory).
+    w.setLoadedHome(w.ccxHome);
+    writeFileSync(join(w.ccxHome, "hooks", "my-script"), "#!/bin/sh\n");
+    const ok = await runUninstall({ ...w.opts }, w.deps);
+    expect(ok.ok).toBe(true);
+    expect(existsSync(join(w.ccxHome, "hooks", "my-script"))).toBe(true);
+    expect(existsSync(join(w.ccxHome, "hooks", "ccx-hook"))).toBe(false);
+  });
+
+  test("a failed bootout stops uninstall before anything is removed", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    w.setBootoutFails(true);
+    const r = await runUninstall({ ...w.opts }, w.deps);
+    expect(r).toMatchObject({ ok: false, launchAgent: "failed" });
+    expect(r.notes.join(" ")).toContain("Boot-out failed");
+    expect(existsSync(launchAgentPath(w.home))).toBe(true);
+    expect(existsSync(installedExecutable(w.ccxHome))).toBe(true);
+  });
+
+  test("global hooks that could not be removed keep their scripts", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    const failing = {
+      ...w.deps,
+      installer: {
+        install: w.deps.installer?.install as never,
+        uninstall: async () => {
+          throw new Error("settings.json is not valid JSON");
+        },
+      },
+    };
+    const r = await runUninstall({ ...w.opts }, failing);
+    expect(r).toMatchObject({ ok: false, globalHooks: "failed" });
+    expect(existsSync(join(w.ccxHome, "hooks", "ccx-hook"))).toBe(true);
+  });
+
+  test("--purge deletes ccx's data only in a folder ccx owns; other files stay", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    writeFileSync(join(w.ccxHome, "token"), "secret");
+    writeFileSync(join(w.ccxHome, "ccx.db"), "");
+    writeFileSync(join(w.ccxHome, "logs", "daemon.err.log"), "x");
+    mkdirSync(join(w.ccxHome, "exports", "prj", "thr"), { recursive: true });
+    writeFileSync(join(w.ccxHome, "exports", "prj", "thr", "a.md"), "x");
+    const r = await runUninstall({ ...w.opts, purge: true }, w.deps);
+    expect(r.data).toBe("removed");
+    expect(existsSync(w.ccxHome)).toBe(false);
+
+    // A shared folder pointed at by CCX_HOME: no marker, no ccx data → refused, nothing deleted.
+    const shared = realpathSync(tempDir("shared-"));
+    writeFileSync(join(shared, "notes.txt"), "mine");
+    const refused = await runUninstall({ ...w.opts, ccxHome: shared, purge: true }, w.deps);
+    expect(refused.data).toBe("conflict");
+    expect(readFileSync(join(shared, "notes.txt"), "utf8")).toBe("mine");
+    // An owned folder that also holds a user's file: data goes, the folder and the file stay.
+    const w2 = world();
+    await runSetup(w2.opts, w2.deps);
+    writeFileSync(join(w2.ccxHome, "notes.txt"), "mine");
+    const kept = await runUninstall({ ...w2.opts, purge: true }, w2.deps);
+    expect(kept.data).toBe("updated");
+    expect(readFileSync(join(w2.ccxHome, "notes.txt"), "utf8")).toBe("mine");
+  });
+
+  test("daemon settings persist into the LaunchAgent and survive a setup that does not repeat them", async () => {
+    const w = world();
+    await runSetup(
+      { ...w.opts, settings: { CCX_TAILSCALE: "off", CCX_TMUX_SOCKET: "mine", CCX_HOME: "/nope" } },
+      w.deps,
+    );
+    let plist = readFileSync(launchAgentPath(w.home), "utf8");
+    expect(plist).toContain("<key>CCX_TAILSCALE</key>\n    <string>off</string>");
+    expect(plist).toContain("<key>CCX_TMUX_SOCKET</key>");
+    // An upgrade run without those variables keeps them; an empty value removes one.
+    await runSetup({ ...w.opts, settings: { CCX_TMUX_SOCKET: "" } }, w.deps);
+    plist = readFileSync(launchAgentPath(w.home), "utf8");
+    expect(plist).toContain("<key>CCX_TAILSCALE</key>\n    <string>off</string>");
+    expect(plist).not.toContain("CCX_TMUX_SOCKET");
+    expect(plist).not.toContain("/nope");
+  });
+
+  test("a custom label and plist path (isolated instances)", async () => {
+    const w = world();
+    const plistPath = join(w.home, "agents", "dev.ccx.preview.plist");
+    await runSetup({ ...w.opts, label: "dev.ccx.preview", plistPath }, w.deps);
+    expect(readFileSync(plistPath, "utf8")).toContain("<string>dev.ccx.preview</string>");
+    expect(w.calls).toContainEqual(["launchctl", "bootstrap", "gui/501", plistPath]);
+    expect(existsSync(launchAgentPath(w.home))).toBe(false);
+    w.calls.length = 0;
+    const r = await runUninstall({ ...w.opts, label: "dev.ccx.preview" }, w.deps); // plist found via the manifest
+    expect(r.launchAgent).toBe("removed");
+    expect(w.calls).toContainEqual(["launchctl", "bootout", "gui/501/dev.ccx.preview"]);
+    await expect(runSetup({ ...w.opts, label: "bad label" }, w.deps)).rejects.toThrow(/invalid launchd label/);
   });
 
   test("the plist is valid (plutil) and escapes paths", () => {

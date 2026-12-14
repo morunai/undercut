@@ -28,17 +28,19 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   renameSync,
-  rmSync,
+  rmdirSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { ensureHookScripts, isCompiledBinary } from "@ccx/hooks";
+import { ensureHookScripts, HOOK_SCRIPTS, isCompiledBinary } from "@ccx/hooks";
 import type { HealthResponse } from "@ccx/protocol";
+import { HOME_MARKER, markCcxHome } from "../config";
 import { isShimFile } from "../threads/terminal";
 import { type ExecLike, LAUNCHD_LABEL } from "./doctor";
 import {
@@ -77,6 +79,80 @@ export interface SetupOptions {
    * running binary, if any (see appBundleIdOf). docs/api-changes-2026-12.md "Folder access".
    */
   appBundleId?: string;
+  /** launchd label (default dev.ccx.daemon). Isolated instances (previews, tests) use their own. */
+  label?: string;
+  /** LaunchAgent plist (default ~/Library/LaunchAgents/<label>.plist). */
+  plistPath?: string;
+  /**
+   * Daemon settings from the environment of `ccx setup` (PERSISTED_SETTINGS keys). Written into the LaunchAgent;
+   * a key not given keeps the value the installed LaunchAgent already has, an empty value removes it.
+   */
+  settings?: Readonly<Record<string, string | undefined>>;
+}
+
+/**
+ * Non-secret daemon settings carried into the LaunchAgent, so the managed daemon keeps the user's choices
+ * (notably the network exposure: CCX_TAILSCALE=off, the Tailscale login allowlist) across setup and upgrades.
+ */
+export const PERSISTED_SETTINGS = [
+  "CCX_TAILSCALE",
+  "CCX_TAILSCALE_LOGINS",
+  "CCX_TAILSCALE_BIN",
+  "CCX_TMUX_SOCKET",
+  "CCX_WORKTREE_ROOT",
+  "CCX_CLAUDE_BIN",
+  "CCX_CLAUDE_PROJECTS_DIR",
+] as const;
+
+const LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$/;
+
+function checkLabel(label: string): string {
+  if (!LABEL_RE.test(label)) throw new Error(`invalid launchd label "${label}"`);
+  return label;
+}
+
+/** Files and directories `ccx setup` installed: what uninstall may remove (nothing else). */
+export interface InstallManifest {
+  version: 1;
+  label: string;
+  plist: string;
+  files: string[];
+  /** Removed by uninstall only when empty. */
+  dirs: string[];
+}
+
+export function manifestPath(ccxHome: string): string {
+  return join(ccxHome, "install-manifest.json");
+}
+
+function readManifest(ccxHome: string): InstallManifest | undefined {
+  try {
+    const m = JSON.parse(readFileSync(manifestPath(ccxHome), "utf8")) as InstallManifest;
+    return m && m.version === 1 && Array.isArray(m.files) && Array.isArray(m.dirs) ? m : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Strings of `<key>K</key><string>V</string>` pairs inside the plist's EnvironmentVariables dict. */
+export function plistEnvironment(plist: string): Record<string, string> {
+  const unxml = (v: string) =>
+    v
+      .replaceAll("&lt;", "<")
+      .replaceAll("&gt;", ">")
+      .replaceAll("&quot;", '"')
+      .replaceAll("&apos;", "'")
+      .replaceAll("&amp;", "&");
+  const block = /<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/.exec(plist)?.[1] ?? "";
+  const out: Record<string, string> = {};
+  for (const m of block.matchAll(/<key>([^<]*)<\/key>\s*<string>([^<]*)<\/string>/g)) {
+    out[unxml(m[1] as string)] = unxml(m[2] as string);
+  }
+  return out;
+}
+
+function plistLabel(plist: string): string | undefined {
+  return /<key>Label<\/key>\s*<string>([^<]*)<\/string>/.exec(plist)?.[1];
 }
 
 export interface SetupDeps {
@@ -189,6 +265,10 @@ export function renderLaunchAgent(o: {
   ccxHome: string;
   path: string;
   port?: number;
+  /** Default LAUNCH_AGENT_LABEL. */
+  label?: string;
+  /** Extra daemon settings (PERSISTED_SETTINGS). */
+  settings?: Readonly<Record<string, string>>;
   /** AssociatedBundleIdentifiers: the app this agent belongs to (TCC prompts and Login Items name the app). */
   associatedBundleIds?: string[];
 }): string {
@@ -198,6 +278,9 @@ export function renderLaunchAgent(o: {
     ["HOME", o.home],
     ["CCX_HOME", o.ccxHome],
     ...(o.port !== undefined ? ([["CCX_PORT", String(o.port)]] as [string, string][]) : []),
+    ...Object.entries(o.settings ?? {})
+      .filter(([k, v]) => (PERSISTED_SETTINGS as readonly string[]).includes(k) && v !== "")
+      .sort(([a], [b]) => a.localeCompare(b)),
   ];
   const logs = join(o.ccxHome, "logs");
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -205,7 +288,7 @@ export function renderLaunchAgent(o: {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>${xml(LAUNCH_AGENT_LABEL)}</string>
+  <string>${xml(o.label ?? LAUNCH_AGENT_LABEL)}</string>
   <key>ProgramArguments</key>
   <array>
     <string>${xml(o.executable)}</string>
@@ -246,6 +329,15 @@ function readText(path: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function writeManifest(ccxHome: string, m: InstallManifest): void {
+  const prev = readManifest(ccxHome);
+  // Keep files a previous setup installed (e.g. an older `ccx` link location) so uninstall still finds them.
+  const files = [...new Set([...(prev?.files ?? []), ...m.files])];
+  const dirs = [...new Set([...(prev?.dirs ?? []), ...m.dirs])];
+  const next = `${JSON.stringify({ ...m, files, dirs }, null, 2)}\n`;
+  if (readText(manifestPath(ccxHome)) !== next) writeAtomic(manifestPath(ccxHome), next, 0o600);
 }
 
 function writeAtomic(path: string, content: string | Uint8Array, mode: number): void {
@@ -405,6 +497,7 @@ export async function runSetup(o: SetupOptions, deps: SetupDeps): Promise<SetupR
   const health = deps.health ?? defaultHealth;
   const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
   mkdirSync(o.ccxHome, { recursive: true, mode: 0o700 });
+  markCcxHome(o.ccxHome);
   mkdirSync(join(o.ccxHome, "logs"), { recursive: true, mode: 0o700 });
 
   const executable = installExecutable(o.ccxHome, o.source);
@@ -419,21 +512,47 @@ export async function runSetup(o: SetupOptions, deps: SetupDeps): Promise<SetupR
   const bundleId =
     o.appBundleId !== undefined ? o.appBundleId : o.source.kind === "binary" ? appBundleIdOf(o.source.path) : undefined;
   if (bundleId !== undefined && !isBundleId(bundleId)) notes.push(`ignored invalid app bundle id "${bundleId}"`);
-  const plistPath = launchAgentPath(o.home);
+  const label = checkLabel(o.label ?? LAUNCH_AGENT_LABEL);
+  const plistPath = o.plistPath ?? join(o.home, "Library", "LaunchAgents", `${label}.plist`);
+  const before = readText(plistPath);
+  if (before !== undefined && plistLabel(before) !== label) {
+    throw new Error(`${plistPath} belongs to launchd label "${plistLabel(before)}", not "${label}"; not touching it`);
+  }
+  // Settings: given now, else what the installed agent already has (never silently dropped).
+  const kept = before ? plistEnvironment(before) : {};
+  const settings: Record<string, string> = {};
+  for (const key of PERSISTED_SETTINGS) {
+    const value = o.settings?.[key] !== undefined ? o.settings[key] : kept[key];
+    if (value) settings[key] = value;
+  }
   const plist = renderLaunchAgent({
     executable: executable.path,
     home: o.home,
     ccxHome: o.ccxHome,
     path: daemonPath(o.home, o.path),
+    label,
+    settings,
     ...(o.port !== 47800 ? { port: o.port } : {}),
     ...(bundleId ? { associatedBundleIds: [bundleId] } : {}),
   });
-  const before = readText(plistPath);
   let plistStatus: StepStatus = "unchanged";
   if (before !== plist) {
     writeAtomic(plistPath, plist, 0o644);
     plistStatus = before === undefined ? "created" : "updated";
   }
+
+  writeManifest(o.ccxHome, {
+    version: 1,
+    label,
+    plist: plistPath,
+    files: [
+      executable.path,
+      ...Object.keys(HOOK_SCRIPTS).map((n) => join(hooksDir, n)),
+      plistPath,
+      ...(cli.path && cli.status !== "conflict" ? [cli.path] : []),
+    ],
+    dirs: [hooksDir, dirname(executable.path)],
+  });
 
   const report: SetupReport = {
     ok: cli.status !== "failed",
@@ -464,7 +583,7 @@ export async function runSetup(o: SetupOptions, deps: SetupDeps): Promise<SetupR
   }
 
   const domain = `gui/${o.uid}`;
-  const service = `${domain}/${LAUNCH_AGENT_LABEL}`;
+  const service = `${domain}/${label}`;
   const loaded = (await launchctl(deps, ["print", service])).code === 0;
   const running = await health(url, tokenOf(o.ccxHome));
   const stale =
@@ -540,32 +659,109 @@ export interface UninstallReport {
   cli: StepStatus;
   hooksDir: StepStatus;
   globalHooks: StepStatus;
+  /** With `purge`: what happened to $CCX_HOME's data. */
+  data?: StepStatus;
   notes: string[];
 }
 
+export interface UninstallOptions extends Pick<SetupOptions, "home" | "ccxHome" | "uid" | "platform" | "binDir"> {
+  /** launchd label of this installation (default dev.ccx.daemon). */
+  label?: string;
+  /** Its plist (default ~/Library/LaunchAgents/<label>.plist). */
+  plistPath?: string;
+  /** Also delete ccx's data in $CCX_HOME (database, token, logs, exports), only when ccx provably owns it. */
+  purge?: boolean;
+}
+
+/** Text a launchd service (`launchctl print`) or plist shows when it runs this installation's daemon. */
+function servesHome(text: string, ccxHome: string): boolean {
+  const exe = installedExecutable(ccxHome);
+  return (
+    text.includes(`CCX_HOME => ${ccxHome}\n`) ||
+    text.includes(`program = ${exe}\n`) ||
+    plistEnvironment(text).CCX_HOME === ccxHome
+  );
+}
+
+/** Generated by the daemon (threads/terminal.ts), recognised by their header: removable. */
+function isGeneratedTerminalFile(path: string): boolean {
+  const head = readText(path)?.slice(0, 200) ?? "";
+  return head.includes("ccx claude shim") || head.startsWith("# ccx terminal wrapper");
+}
+
+function rmFile(path: string): boolean {
+  try {
+    if (!lstatSync(path).isFile() && !lstatSync(path).isSymbolicLink()) return false;
+    unlinkSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** rmdir when empty (never recursive). */
+function rmEmptyDir(dir: string): boolean {
+  try {
+    rmdirSync(dir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `ccx setup --uninstall`. Only this installation is touched: the launchd service is booted out only when it runs
+ * this $CCX_HOME's daemon, the plist only when its Label and CCX_HOME match, and only files setup recorded in its
+ * manifest (plus the daemon's generated terminal files, recognised by their header) are removed; directories
+ * only when empty. A failed bootout stops here (the executable and plist stay). Hook scripts stay while Claude
+ * Code's settings may still reference them.
+ */
 export async function runUninstall(
-  o: Pick<SetupOptions, "home" | "ccxHome" | "uid" | "platform" | "binDir">,
+  o: UninstallOptions,
   deps: Pick<SetupDeps, "exec" | "installer">,
 ): Promise<UninstallReport> {
   const notes: string[] = [];
-  const plistPath = launchAgentPath(o.home);
-  let launchAgent: StepStatus = "unchanged";
+  const report: UninstallReport = {
+    ok: true,
+    launchAgent: "unchanged",
+    executable: "unchanged",
+    cli: "unchanged",
+    hooksDir: "unchanged",
+    globalHooks: "unchanged",
+    notes,
+  };
+  const label = checkLabel(o.label ?? LAUNCH_AGENT_LABEL);
+  const manifest = readManifest(o.ccxHome);
+  const plistPath = o.plistPath ?? manifest?.plist ?? join(o.home, "Library", "LaunchAgents", `${label}.plist`);
+  const plist = readText(plistPath);
+  if (plist !== undefined && (plistLabel(plist) !== label || !servesHome(plist, o.ccxHome))) {
+    notes.push(`${plistPath} is not this installation's (label ${plistLabel(plist) ?? "?"}); nothing was changed`);
+    return { ...report, ok: false, launchAgent: "conflict" };
+  }
+
   if (o.platform === "darwin") {
-    const service = `gui/${o.uid}/${LAUNCH_AGENT_LABEL}`;
-    if ((await launchctl(deps, ["print", service])).code === 0) await launchctl(deps, ["bootout", service]);
+    const service = `gui/${o.uid}/${label}`;
+    const printed = await launchctl(deps, ["print", service]);
+    if (printed.code === 0) {
+      if (!servesHome(printed.out, o.ccxHome)) {
+        notes.push(`launchd service ${service} runs another installation's daemon; not stopping it`);
+        return { ...report, ok: false, launchAgent: "conflict" };
+      }
+      const out = await launchctl(deps, ["bootout", service]);
+      const still = (await launchctl(deps, ["print", service])).code === 0;
+      if (still) {
+        notes.push(`launchctl bootout ${service} failed (${out.code}): ${out.out.trim()}; nothing else was removed`);
+        return { ...report, ok: false, launchAgent: "failed" };
+      }
+    }
   }
-  if (existsSync(plistPath)) {
-    rmSync(plistPath);
-    launchAgent = "removed";
-  }
+  if (plist !== undefined && rmFile(plistPath)) report.launchAgent = "removed";
+
   const exe = installedExecutable(o.ccxHome);
-  const cli = removeCliLinks(o.home, exe, o.binDir);
-  let executable: StepStatus = "unchanged";
-  if (existsSync(exe)) {
-    rmSync(exe);
-    executable = "removed";
-  }
-  let globalHooks: StepStatus = "unchanged";
+  report.cli = removeCliLinks(o.home, exe, o.binDir);
+  const installed = new Set(manifest?.files ?? [exe]);
+  if (installed.has(exe) && rmFile(exe)) report.executable = "removed";
+
   try {
     const installer = deps.installer ?? new SettingsInstaller();
     const res = await installer.uninstall({
@@ -577,19 +773,107 @@ export async function runUninstall(
       }),
       dryRun: false,
     });
-    if (res.changes.some((c) => c.action === "remove")) globalHooks = "removed";
+    if (res.changes.some((c) => c.action === "remove")) report.globalHooks = "removed";
   } catch (err) {
-    globalHooks = "failed";
+    report.globalHooks = "failed";
+    report.ok = false;
     notes.push(`global hooks not removed: ${err instanceof Error ? err.message : String(err)}`);
   }
-  // After the global hooks: their commands point into this directory.
-  let hooksDir: StepStatus = "unchanged";
-  for (const dir of [hookScriptsDir(o.ccxHome), join(o.ccxHome, "shim"), join(o.ccxHome, "shell")]) {
-    if (existsSync(dir)) {
-      rmSync(dir, { recursive: true, force: true });
-      hooksDir = "removed";
-    }
+
+  const hooks = hookScriptsDir(o.ccxHome);
+  const scripts = Object.keys(HOOK_SCRIPTS).map((n) => join(hooks, n));
+  if (report.globalHooks === "failed") {
+    notes.push(`kept ${hooks}: Claude Code's settings may still run them`);
+  } else {
+    for (const f of scripts) if ((manifest === undefined || installed.has(f)) && rmFile(f)) report.hooksDir = "removed";
   }
-  notes.push(`kept ${o.ccxHome} data (ccx.db, token, logs); tmux and running claude sessions are untouched`);
-  return { ok: globalHooks !== "failed", launchAgent, executable, cli, hooksDir, globalHooks, notes };
+  // The daemon's terminal-tab files.
+  const shim = join(o.ccxHome, "shim");
+  const shell = join(o.ccxHome, "shell");
+  const zsh = join(shell, "zsh");
+  const generated = [
+    join(shim, "claude"),
+    join(shell, "bashrc"),
+    ...[".zshenv", ".zprofile", ".zshrc", ".zlogin"].map((n) => join(zsh, n)),
+  ];
+  for (const f of generated) if (isGeneratedTerminalFile(f) && rmFile(f)) report.hooksDir = "removed";
+  for (const d of [...(report.globalHooks === "failed" ? [] : [hooks]), zsh, shell, shim, dirname(exe)]) rmEmptyDir(d);
+  for (const d of manifest?.dirs ?? []) if (d.startsWith(`${o.ccxHome}/`)) rmEmptyDir(d);
+  rmFile(manifestPath(o.ccxHome));
+
+  if (o.purge) report.data = purgeData(o.ccxHome, o.home, notes);
+  else notes.push(`kept ${o.ccxHome} data (ccx.db, token, logs); tmux and running claude sessions are untouched`);
+  if (report.data === "conflict") report.ok = false;
+  return report;
+}
+
+/** Data files ccx writes in $CCX_HOME (removed by purge; anything else there stays). */
+const DATA_FILES = [
+  "ccx.db",
+  "ccx.db-wal",
+  "ccx.db-shm",
+  "token",
+  "audit.jsonl",
+  "launch-settings.json",
+  "mcp.json",
+  HOME_MARKER,
+];
+
+/**
+ * Delete ccx's data, only in a $CCX_HOME ccx provably owns (its marker file, or its database and token) and never
+ * a protected root ($HOME, /, a top-level folder). Only known files; logs/ and exports/ hold only ccx output
+ * (*.log*, *.md); directories only when empty, $CCX_HOME last.
+ */
+function purgeData(ccxHome: string, home: string, notes: string[]): StepStatus {
+  const dir = resolve(ccxHome);
+  const unsafe = new Set(["/", resolve(home), dirname(resolve(home)), "/Users", "/tmp", "/private/tmp", "/var"]);
+  let owned = false;
+  try {
+    owned =
+      lstatSync(dir).isDirectory() &&
+      !lstatSync(dir).isSymbolicLink() &&
+      (existsSync(join(dir, HOME_MARKER)) || (existsSync(join(dir, "ccx.db")) && existsSync(join(dir, "token"))));
+  } catch {
+    owned = false;
+  }
+  if (unsafe.has(dir) || dir.split("/").length < 3 || !owned) {
+    notes.push(`not deleting ${dir}: it is not a ccx data folder ccx can prove it owns`);
+    return "conflict";
+  }
+  for (const name of readdirSafe(dir)) {
+    if (/^audit\.jsonl(\.\d+)?$/.test(name) || DATA_FILES.includes(name)) rmFile(join(dir, name));
+  }
+  const sweep = (sub: string, keep: RegExp) => {
+    const root = join(dir, sub);
+    const walk = (d: string): void => {
+      for (const name of readdirSafe(d)) {
+        const p = join(d, name);
+        let st: ReturnType<typeof lstatSync> | undefined;
+        try {
+          st = lstatSync(p);
+        } catch {
+          st = undefined;
+        }
+        if (st?.isDirectory()) {
+          walk(p);
+          rmEmptyDir(p);
+        } else if (st?.isFile() && keep.test(name)) rmFile(p);
+      }
+    };
+    walk(root);
+    rmEmptyDir(root);
+  };
+  sweep("logs", /\.log(\.\d+)?$/);
+  sweep("exports", /\.md$/);
+  if (rmEmptyDir(dir)) return "removed";
+  notes.push(`${dir} still holds files ccx did not create: left in place (${readdirSafe(dir).join(", ")})`);
+  return "updated";
+}
+
+function readdirSafe(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
 }

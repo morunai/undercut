@@ -328,11 +328,29 @@ setting), `--bin-dir <dir>`, `--json`. Exit code 0 when `ok`.
 If a daemon **not** started by launchd (e.g. `ccx daemon` in a terminal) already serves the port, setup does not
 touch it: `ok: false`, a note says so, `launchAgent.action: "none"`.
 
-### `ccx setup --uninstall [--json]` (new)
+More options: `--label <label>` and `--plist <path>` install under another launchd label / plist (isolated
+instances, previews: never `dev.ccx.daemon`). Daemon settings found in setup's environment (`CCX_TAILSCALE`,
+`CCX_TAILSCALE_LOGINS`, `CCX_TAILSCALE_BIN`, `CCX_TMUX_SOCKET`, `CCX_WORKTREE_ROOT`, `CCX_CLAUDE_BIN`,
+`CCX_CLAUDE_PROJECTS_DIR`) are written into the LaunchAgent; a variable that is not set keeps the value the
+installed agent already has (an upgrade never drops `CCX_TAILSCALE=off`), an empty one removes it. Setup records
+what it installed in `$CCX_HOME/install-manifest.json` and marks `$CCX_HOME` with `.ccx-home` (the daemon does
+too).
 
-Unloads and removes the LaunchAgent, the `ccx` link, `~/.ccx/bin/ccx`, the hook scripts, the terminal shim and
-the global hooks (when present). Keeps `~/.ccx` data (database, token, logs) and never touches tmux or running
-claude sessions.
+### `ccx setup --uninstall [--json] [--label <label>] [--plist <path>] [--purge]` (new)
+
+Removes only **this** installation: the launchd service is booted out only if `launchctl print` shows it runs
+this `$CCX_HOME`'s daemon, the plist only if its `Label` and `CCX_HOME` match (else `ok: false`,
+`launchAgent: "conflict"`, nothing changed). A bootout that fails stops it before anything is deleted
+(`launchAgent: "failed"`). Then the `ccx` link, the binary and the hook scripts setup recorded in its manifest,
+and the daemon's generated terminal files (recognised by their header); directories only when empty, so a
+user's own script in `~/.ccx/hooks` stays. Hook scripts are kept when the global hooks could not be removed
+(Claude Code's settings still run them). Keeps `~/.ccx` data (database, token, logs) and never touches tmux or
+running claude sessions.
+
+`--purge` also deletes ccx's data, only in a folder ccx can prove it owns (`.ccx-home` marker, or its database
+and token; never `$HOME`, `/` or a top-level folder): the database, token, audit log, generated config, `logs/*.log`
+and `exports/**/*.md`, then the folder if empty. Anything else stays, and `data: "updated"` plus a note list it;
+`data: "conflict"` when the folder is not provably ccx's.
 
 ```json
 {"ok": true, "launchAgent": "removed", "executable": "removed", "cli": "removed", "hooksDir": "removed",
@@ -453,7 +471,12 @@ SMAppService (below).
    - `denied`: explain and open System Settings at Files & Folders:
      `x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders`; keep polling.
    - Also show it inline when an action fails with 503 `unavailable` whose project is inside a listed folder.
-4. **Optional, if the device test is not satisfactory:** register the daemon with
+4. **Isolated instances** (`run-isolated.sh`, previews): run `ccxd setup` and `ccxd setup --uninstall` with
+   `--label <the instance's own label> --plist <its plist>` (and its own `CCX_HOME`). Without them uninstall now
+   refuses (`launchAgent: "conflict"`) instead of booting out the user's real `dev.ccx.daemon`.
+5. **"Delete data" on uninstall**: call `ccxd setup --uninstall --purge --json` instead of deleting `CCX_HOME`
+   recursively; show `notes` when `data` is `updated` (files ccx did not create were left) or `conflict`.
+6. **Optional, if the device test is not satisfactory:** register the daemon with
    `SMAppService.agent(plistName: "dev.ccx.daemon.plist")` instead of `ccx setup`'s LaunchAgent. The plist then
    lives in `ccx.app/Contents/Library/LaunchAgents/`, uses `BundleProgram`
    (`Contents/Resources/daemon/ccxd`) + `ProgramArguments` `[ccxd, daemon]`, and can only carry static

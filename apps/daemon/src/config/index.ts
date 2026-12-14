@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { DEFAULT_PORT } from "@ccx/protocol";
@@ -95,10 +95,21 @@ export function securePrivateDir(dir: string): void {
 }
 
 /** Resolve configuration, creating $CCX_HOME (0700) and the token file (0600) if needed. */
+/** File in $CCX_HOME that proves ccx made the folder (uninstall --purge deletes data only where it is). */
+export const HOME_MARKER = ".ccx-home";
+
+/** Write HOME_MARKER into `dir` if missing. */
+export function markCcxHome(dir: string): void {
+  const marker = join(dir, HOME_MARKER);
+  if (!existsSync(marker))
+    writeFileSync(marker, "ccx data folder (see `ccx setup --uninstall --purge`)\n", { mode: 0o600 });
+}
+
 export async function loadConfig(opts: LoadConfigOptions = {}): Promise<Config> {
   const env = opts.env ?? process.env;
   const paths = resolvePaths(env);
   mkdirSync(paths.home, { recursive: true, mode: 0o700 });
+  markCcxHome(paths.home);
   securePrivateDir(paths.home);
   const port = parsePort(env.CCX_PORT);
   const worktreeRoot = env.CCX_WORKTREE_ROOT || undefined;

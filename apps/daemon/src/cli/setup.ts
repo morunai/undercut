@@ -3,14 +3,22 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { parsePort, resolvePaths } from "../config";
 import { defaultExec } from "../install/doctor";
-import { currentSource, runSetup, runUninstall, type SetupReport, type UninstallReport } from "../install/setup";
+import {
+  currentSource,
+  PERSISTED_SETTINGS,
+  runSetup,
+  runUninstall,
+  type SetupReport,
+  type UninstallReport,
+} from "../install/setup";
 import { DAEMON_BUILD, DAEMON_VERSION } from "../version";
 import { boolFlag, expectPositionals, parseArgs, stringFlag } from "./args";
 import type { CliContext } from "./context";
-import { EXIT } from "./errors";
+import { CliError, EXIT } from "./errors";
 
 export const SETUP_USAGE = `usage: ccx setup [--json] [--no-start] [--global-hooks] [--bin-dir <dir>] [--app-bundle-id <id>]
-       ccx setup --uninstall [--json] [--bin-dir <dir>]
+                 [--label <label>] [--plist <path>]
+       ccx setup --uninstall [--json] [--bin-dir <dir>] [--label <label>] [--plist <path>] [--purge]
 
   Installs (or upgrades) ccx for this user, idempotently; the macOS app runs it silently on first launch:
   $CCX_HOME/bin/ccx (this binary), the hook scripts, a \`ccx\` command on PATH, and the LaunchAgent
@@ -22,7 +30,14 @@ export const SETUP_USAGE = `usage: ccx setup [--json] [--no-start] [--global-hoo
   --app-bundle-id <id>
                     the app this daemon belongs to (LaunchAgent AssociatedBundleIdentifiers, so macOS privacy
                     prompts name the app). Default: $CCX_APP_BUNDLE_ID, else the .app containing this binary
-  --uninstall       unload and remove all of the above (keeps $CCX_HOME data, tmux and claude sessions)
+  --label <label>   launchd label of this installation (default dev.ccx.daemon; isolated instances use their own)
+  --plist <path>    its LaunchAgent plist (default ~/Library/LaunchAgents/<label>.plist)
+  Daemon settings in the environment (${PERSISTED_SETTINGS.join(", ")}) are written into the
+  LaunchAgent; unset ones keep the installed agent's value, an empty one removes it.
+  --uninstall       unload and remove all of the above, only for this installation (its label, plist and
+                    $CCX_HOME); only files setup installed, directories only when empty
+  --purge           with --uninstall: also delete ccx's data in $CCX_HOME (database, token, logs, exports),
+                    only when ccx provably owns that folder (keeps $CCX_HOME data, tmux and claude sessions)
   --json            print the report as JSON (exit code 0 when ok)`;
 
 export async function setupCommand(ctx: CliContext, argv: readonly string[]): Promise<number> {
@@ -32,6 +47,9 @@ export async function setupCommand(ctx: CliContext, argv: readonly string[]): Pr
     "global-hooks": "boolean",
     "bin-dir": "string",
     "app-bundle-id": "string",
+    label: "string",
+    plist: "string",
+    purge: "boolean",
     uninstall: "boolean",
   });
   if (boolFlag(args, "help")) {
@@ -49,8 +67,18 @@ export async function setupCommand(ctx: CliContext, argv: readonly string[]): Pr
   const json = boolFlag(args, "json");
   const appBundleId = stringFlag(args, "app-bundle-id") || ctx.env.CCX_APP_BUNDLE_ID || undefined;
 
+  const label = stringFlag(args, "label") || undefined;
+  const plistFlag = stringFlag(args, "plist");
+  const plistPath = plistFlag ? resolve(ctx.cwd, plistFlag) : undefined;
+  const where = { ...(label ? { label } : {}), ...(plistPath ? { plistPath } : {}) };
+  if (boolFlag(args, "purge") && !boolFlag(args, "uninstall")) {
+    throw new CliError("--purge goes with --uninstall", EXIT.usage);
+  }
   if (boolFlag(args, "uninstall")) {
-    const res = await runUninstall({ home, ccxHome, uid, platform, ...(binDir ? { binDir } : {}) }, { exec });
+    const res = await runUninstall(
+      { home, ccxHome, uid, platform, ...(binDir ? { binDir } : {}), ...where, purge: boolFlag(args, "purge") },
+      { exec },
+    );
     printUninstall(ctx, res, json);
     return res.ok ? EXIT.ok : EXIT.error;
   }
@@ -68,6 +96,8 @@ export async function setupCommand(ctx: CliContext, argv: readonly string[]): Pr
       ...(binDir ? { binDir } : {}),
       ...(ctx.env.PATH ? { path: ctx.env.PATH } : {}),
       ...(appBundleId ? { appBundleId } : {}),
+      ...where,
+      settings: Object.fromEntries(PERSISTED_SETTINGS.map((k) => [k, ctx.env[k]])),
     },
     { exec },
   );
