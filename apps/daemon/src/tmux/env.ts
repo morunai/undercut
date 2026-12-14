@@ -44,9 +44,32 @@ export const TRUECOLOR_ENV: Readonly<Record<string, string>> = {
   CLAUDE_CODE_TMUX_TRUECOLOR: "1",
 };
 
-const MARKER_SET: ReadonlySet<string> = new Set(SESSION_MARKERS);
+/**
+ * Per-window ccx variables: they describe one thread's window (its id, its claude shim, the session to resume).
+ * A daemon started from a ccx terminal tab inherits them, and a tmux server started by such a daemon would hand
+ * them to every window, e.g. a stale CCX_REAL_CLAUDE pointing at the shim, which made the shim exec itself.
+ * Every window that needs them gets them in its own launch command.
+ */
+export const CCX_WINDOW_VARS: readonly string[] = [
+  "CCX_THREAD_ID",
+  "CCX_TERMINAL",
+  "CCX_SHIM_DIR",
+  "CCX_SHIM_PID",
+  "CCX_SHIM_DEPTH",
+  "CCX_REAL_CLAUDE",
+  "CCX_SETTINGS",
+  "CCX_MCP_CONFIG",
+  "CCX_RESUME_SESSION",
+  "CCX_USER_ZDOTDIR",
+  "CCX_LAUNCH_HOOKS",
+];
 
-/** true for variables a ccx-launched claude must never inherit (D27, D34). Backend settings are kept. */
+const MARKER_SET: ReadonlySet<string> = new Set([...SESSION_MARKERS, ...CCX_WINDOW_VARS]);
+
+/**
+ * true for variables a ccx-launched claude must never inherit (D27, D34): parent-session markers, ORCA_*, and
+ * per-window ccx variables (CCX_WINDOW_VARS). Backend settings are kept.
+ */
 export function isScrubbedClaudeVar(name: string): boolean {
   return MARKER_SET.has(name) || name.startsWith("ORCA_");
 }

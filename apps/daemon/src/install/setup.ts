@@ -39,6 +39,7 @@ import {
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { ensureHookScripts, isCompiledBinary } from "@ccx/hooks";
 import type { HealthResponse } from "@ccx/protocol";
+import { isShimFile } from "../threads/terminal";
 import { type ExecLike, LAUNCHD_LABEL } from "./doctor";
 import {
   type CcxInstallOptions,
@@ -125,10 +126,13 @@ function xml(s: string): string {
     .replaceAll("'", "&apos;");
 }
 
-/** Directories for the daemon's PATH: where claude/tmux/git are found now, plus the usual install dirs. */
+/**
+ * Directories for the daemon's PATH: where claude/tmux/git are found now, plus the usual install dirs. A ccx
+ * claude shim (setup run from a ccx terminal tab, whose PATH starts with `$CCX_HOME/shim`) is never one of them.
+ */
 export function daemonPath(home: string, path: string | undefined): string {
   const known = [join(home, ".local", "bin"), join(home, ".claude", "local"), join(home, ".bun", "bin")];
-  const fromEnv = (path ?? "").split(":").filter((d) => isAbsolute(d));
+  const fromEnv = (path ?? "").split(":").filter((d) => isAbsolute(d) && !isShimFile(join(d, "claude")));
   const dirs: string[] = [];
   for (const tool of ["claude", "tmux", "git"]) {
     for (const d of [...fromEnv, ...known, ...BASE_PATH]) {

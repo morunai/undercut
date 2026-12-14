@@ -10,7 +10,9 @@ import type { HealthResponse } from "@ccx/protocol";
 import { tempDir } from "../testing";
 import type { ExecLike } from "./doctor";
 import type { InstallResult } from "./installer";
+import { ensureTerminalFiles } from "../threads/terminal";
 import {
+  daemonPath,
   installedExecutable,
   launchAgentPath,
   renderLaunchAgent,
@@ -226,6 +228,17 @@ describe("ccx setup", () => {
     expect(readFileSync(join(w.ccxHome, "token"), "utf8")).toBe("secret");
     expect(existsSync(join(w.ccxHome, "ccx.db"))).toBe(true);
     expect(w.installs).toEqual(["uninstall"]);
+  });
+
+  test("setup run from a ccx terminal tab never puts the claude shim directory on the daemon's PATH", () => {
+    const root = realpathSync(tempDir("setup-path-"));
+    const shimDir = ensureTerminalFiles(join(root, "ccx")).shimDir;
+    const realDir = join(root, "real");
+    mkdirSync(realDir);
+    writeFileSync(join(realDir, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+    const path = daemonPath(join(root, "home"), `${shimDir}:${realDir}:/usr/bin`).split(":");
+    expect(path).not.toContain(shimDir);
+    expect(path[0]).toBe(realDir);
   });
 
   test("the plist is valid (plutil) and escapes paths", () => {

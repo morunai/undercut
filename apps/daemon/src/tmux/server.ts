@@ -114,16 +114,23 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     await this.scrubServerEnv();
   }
 
-  /** D27: a server started by someone else may carry CLAUDECODE / session markers / ORCA_* in its global env. */
+  /**
+   * D27: a server started by someone else (or by a daemon started from a ccx terminal tab) may carry CLAUDECODE /
+   * session markers / ORCA_* / per-window CCX_* variables in its global or session environment. Runs on every
+   * daemon start, so a tmux server that outlived the daemon is cleaned too (new windows and respawns read it).
+   */
   private async scrubServerEnv(): Promise<void> {
-    const r = await this.run(["show-environment", "-g"]);
-    if (r.code !== 0) return;
-    const names = r.stdout
-      .split("\n")
-      .map((line) => (line.startsWith("-") ? line.slice(1) : line.split("=", 1)[0]) ?? "")
-      .filter((name) => name && isScrubbedClaudeVar(name) && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name));
-    if (names.length === 0) return;
-    const args = names.flatMap((name, i) => [...(i ? [";"] : []), "set-environment", "-g", "-u", name]);
+    const args: string[] = [];
+    for (const scope of [["-g"], ["-t", `=${this.sessionName}`]]) {
+      const r = await this.run(["show-environment", ...scope]);
+      if (r.code !== 0) continue;
+      const names = r.stdout
+        .split("\n")
+        .map((line) => (line.startsWith("-") ? line.slice(1) : line.split("=", 1)[0]) ?? "")
+        .filter((name) => name && isScrubbedClaudeVar(name) && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name));
+      for (const name of names) args.push(...(args.length ? [";"] : []), "set-environment", ...scope, "-u", name);
+    }
+    if (args.length === 0) return;
     const u = await this.run(args);
     if (u.code !== 0) throw tmuxError("set-environment", u);
   }

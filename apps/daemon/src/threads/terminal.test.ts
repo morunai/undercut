@@ -4,7 +4,7 @@
  */
 import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { systemClock } from "../clock";
 import { CcxError } from "../errors";
@@ -19,7 +19,15 @@ import { createTmuxServer } from "../tmux";
 import { killTestServer, privateSocket, tmuxRaw } from "../tmux/testkit";
 import type { LaunchContext } from "./launch";
 import { DaemonThreadService } from "./service";
-import { buildTerminalLaunch, buildThreadLaunch, ensureTerminalFiles, renderZshFiles, terminalPaths } from "./terminal";
+import {
+  buildTerminalLaunch,
+  buildThreadLaunch,
+  ensureTerminalFiles,
+  isShimFile,
+  renderZshFiles,
+  resolveRealClaude,
+  terminalPaths,
+} from "./terminal";
 
 setDefaultTimeout(30_000);
 
@@ -90,6 +98,47 @@ describe("claude shim", () => {
     expect(runShim(shim, ["x", "--print"], env)).toBe("real: x --print hooks= cc=");
   });
 
+  test("never execs itself: CCX_REAL_CLAUDE pointing at this or another shim, or a shim symlink on PATH", () => {
+    const env = { ...base, CCX_THREAD_ID: "thr_t" };
+    // What an old daemon put in every terminal window (the bug): the shim itself.
+    expect(runShim(shim, ["x"], { ...env, CCX_REAL_CLAUDE: shim })).toBe("real: x hooks= cc=");
+    // Another CCX_HOME's shim (recognised by its marker), and a symlink to this shim from another directory.
+    const other = ensureTerminalFiles(realpathSync(tempDir("term-other-")));
+    const otherShim = join(other.shimDir, "claude");
+    expect(runShim(shim, ["x"], { ...env, CCX_REAL_CLAUDE: otherShim })).toBe("real: x hooks= cc=");
+    const linkDir = join(home, "linkbin");
+    mkdirSync(linkDir, { recursive: true });
+    symlinkSync(shim, join(linkDir, "claude"));
+    const path = `${paths.shimDir}:${linkDir}:${other.shimDir}:${realDir}:/usr/bin:/bin`;
+    expect(runShim(shim, ["x"], { ...env, PATH: path })).toBe("real: x hooks= cc=");
+  });
+
+  test("a loop the shim cannot see through (a wrapper that execs the shim) stops with exit 126", () => {
+    const wrapDir = join(home, "wrapbin");
+    mkdirSync(wrapDir, { recursive: true });
+    writeFileSync(join(wrapDir, "claude"), `#!/bin/sh\nexec /bin/sh ${shim} "$@"\n`);
+    chmodSync(join(wrapDir, "claude"), 0o755);
+    const r = spawnSync("/bin/sh", [shim], {
+      env: { PATH: `${paths.shimDir}:${wrapDir}:/usr/bin:/bin`, HOME: home, CCX_THREAD_ID: "thr_t" },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(r.status).toBe(126);
+    expect(r.stderr).toContain("keeps calling itself");
+  });
+
+  test("resolveRealClaude skips the shim directory and any shim file", () => {
+    const path = `${paths.shimDir}:${realDir}:/usr/bin`;
+    expect(resolveRealClaude("claude", path, paths.shimDir)).toBe(real);
+    // Even without being told the shim dir, a file carrying the marker is never returned.
+    expect(resolveRealClaude("claude", path)).toBe(real);
+    expect(resolveRealClaude(shim, path)).toBeUndefined();
+    expect(resolveRealClaude(real, "")).toBe(real);
+    expect(resolveRealClaude("claude", `${paths.shimDir}:/usr/bin`, paths.shimDir)).toBeUndefined();
+    expect(isShimFile(shim)).toBe(true);
+    expect(isShimFile(real)).toBe(false);
+  });
+
   test("no real claude anywhere: exit 127 with a message", () => {
     const r = spawnSync("/bin/sh", [shim], { env: { PATH: `${paths.shimDir}:/usr/bin:/bin` }, encoding: "utf8" });
     expect(r.status).toBe(127);
@@ -129,6 +178,25 @@ describe("terminal launch spec", () => {
     expect(spec.cmd.slice(-2)).toEqual(["/bin/zsh", "-l"]);
     expect(spec.cmd).toContain("-u");
     expect(spec.cmd).toContain("CLAUDE_CODE_SESSION_ID");
+  });
+
+  test("claudeBin `claude`: CCX_REAL_CLAUDE is the real one past the shim, never the shim", () => {
+    const h = realpathSync(tempDir("term-spec-"));
+    const t = ensureTerminalFiles(h);
+    const realDir = join(h, "realbin");
+    const real = fakeReal(realDir);
+    const spec = buildTerminalLaunch(
+      { ...ctx, home: h, terminal: t, claudeBin: "claude", basePath: `${t.shimDir}:${realDir}:/usr/bin` },
+      thread,
+    );
+    expect(spec.env.PATH?.split(":")[0]).toBe(t.shimDir);
+    expect(spec.env.CCX_REAL_CLAUDE).toBe(real);
+    // No real claude at all: no CCX_REAL_CLAUDE (the shim searches PATH itself) rather than the shim.
+    const none = buildTerminalLaunch(
+      { ...ctx, home: h, terminal: t, claudeBin: "claude", basePath: "/nonexistent" },
+      thread,
+    );
+    expect(none.env.CCX_REAL_CLAUDE).toBeUndefined();
   });
 
   test("bash, fish and other shells", () => {

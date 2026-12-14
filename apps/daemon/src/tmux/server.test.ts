@@ -3,6 +3,7 @@
  * of claude. Never the default server, never `-L ccx`.
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CcxError } from "../errors";
@@ -75,6 +76,25 @@ describe("server configuration (D27, D29.5)", () => {
     // Claude Code caps itself to 256 colours inside tmux without this.
     expect(env).toMatch(/^CLAUDE_CODE_TMUX_TRUECOLOR=1$/m);
     expect(env).toMatch(/^COLORTERM=truecolor$/m);
+  });
+
+  test("a server that outlived the daemon loses stale per-window CCX_* vars (global and session env)", async () => {
+    const sock = privateSocket("srv-stale");
+    try {
+      // An older daemon started from a ccx terminal tab: its env (CCX_REAL_CLAUDE = the shim!) became the server's.
+      spawnSync("tmux", ["-L", sock, "new-session", "-d", "-s", "ccx", "sleep", "600"], {
+        env: { ...process.env, CCX_REAL_CLAUDE: "/h/shim/claude", CCX_THREAD_ID: "thr_old", CCX_HOME: "/h" },
+      });
+      tmuxRaw(sock, "set-environment", "-t", "=ccx", "CCX_SHIM_DIR", "/h/shim");
+      expect(tmuxRaw(sock, "show-environment", "-g")).toContain("CCX_REAL_CLAUDE=/h/shim/claude");
+      await createTmuxServer({ socket: sock, sessionName: "ccx" }).configureServer({ paneDiedCommand: "" });
+      const global = tmuxRaw(sock, "show-environment", "-g");
+      expect(global).not.toMatch(/^(CCX_REAL_CLAUDE|CCX_THREAD_ID)=/m);
+      expect(global).toContain("CCX_HOME=/h"); // not per-window: kept
+      expect(tmuxRaw(sock, "show-environment", "-t", "=ccx")).not.toMatch(/^CCX_SHIM_DIR=/m);
+    } finally {
+      killTestServer(sock);
+    }
   });
 
   test("configureServer is idempotent and refuses a pane-died command that could break out of its quotes", async () => {
