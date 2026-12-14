@@ -128,10 +128,13 @@ test("M2: create/list/fork/delete via the CLI, status in `ccx watch` < 1s, recov
   expect(await screen(t1.id)).toContain("hooks: 1");
   expect(t1.tmuxPaneId).toMatch(/^%\d+$/);
 
-  // 1 fork (needs the parent's session, registered by the SessionStart hook); D4 preassigned session id.
+  // 1 fork (needs the parent's session, registered by the SessionStart hook, with a first message: its transcript
+  // exists); D4 preassigned session id.
   expect(
     (await hook("SessionStart", t1.id, { session_id: "sess-t1", source: "startup", cwd: t1.worktreePath })).status,
   ).toBe(204);
+  mkdirSync(join(projectsDir, "-tmp-alpha"), { recursive: true });
+  writeFileSync(join(projectsDir, "-tmp-alpha", "sess-t1.jsonl"), "");
   const fork = (await ccxJson<{ thread: Thread }>("thread", "fork", t1.id, "--name", "try redis")).thread;
   expect(fork).toMatchObject({ kind: "fork", parentThreadId: t1.id });
   expect(fork.pendingSessionId).toBeDefined();
