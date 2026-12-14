@@ -12,6 +12,8 @@ actor MockDaemonClient: DaemonClient {
         var replyDelay: Duration = .milliseconds(1400)
         /// Simulate the daemon going away this long after the first subscriber (offline banner, retry).
         var offlineAfter: Duration?
+        /// Serve transcripts in pages of this many messages, newest first, like the daemon (nil: all at once).
+        var transcriptPageSize: Int?
     }
 
     nonisolated let label = "Mock daemon"
@@ -58,8 +60,55 @@ actor MockDaemonClient: DaemonClient {
         state.transcripts[TranscriptKey(threadId: threadId, agentId: agentId)] ?? []
     }
 
+    /// Pages like the daemon when `options.transcriptPageSize` is set (the cursor is the index of the page's
+    /// first message); otherwise the whole transcript in one page.
+    func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
+        let all = try await fetchTranscript(threadId: threadId, agentId: agentId)
+        let session = state.thread(threadId)?.activeSessionID ?? ""
+        guard let size = options.transcriptPageSize, size > 0 else {
+            return TranscriptPage(agentID: agentId, messages: cursor == nil ? all : [], nextCursor: nil, sessionID: session,
+                                  threadID: threadId)
+        }
+        let end = cursor.flatMap(Int.init).map { min($0, all.count) } ?? all.count
+        let start = max(0, end - size)
+        return TranscriptPage(agentID: agentId, messages: Array(all[start..<end]), nextCursor: start > 0 ? String(start) : nil,
+                              sessionID: session, threadID: threadId)
+    }
+
     func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data {
         throw MockError.unknownThread(threadId)  // the mock transcripts carry no images
+    }
+
+    /// Texts sent with `asCommand` (tests: the slash-command path).
+    private(set) var sentCommands: [String] = []
+
+    func sendPrompt(threadId: String, text: String, asCommand: Bool) async throws -> PromptResponse {
+        guard asCommand else { return try await sendPrompt(threadId: threadId, text: text) }
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        if thread.isUnmanaged { throw MockError.readOnly(threadId) }
+        sentCommands.append(text)
+        return PromptResponse(delivery: .submitted, ok: true)
+    }
+
+    /// Like the daemon: same project, not itself, not under one of its own descendants; `nil` = top level and
+    /// remembered (`userDetached`).
+    func moveThread(threadId: String, parentThreadId: String?) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        if let parentThreadId {
+            guard let parent = state.thread(parentThreadId), parent.projectID == thread.projectID, parent.id != thread.id else {
+                throw DaemonClientError.http(status: 400, code: "bad_request", message: "cannot nest under \(parentThreadId)")
+            }
+            var p: CcxThread? = parent
+            while let cur = p {
+                if cur.id == thread.id {
+                    throw DaemonClientError.http(status: 400, code: "bad_request", message: "cannot nest under its own descendant")
+                }
+                p = cur.parentThreadID.flatMap { state.thread($0) }
+            }
+            emit(.threadUpserted(thread.patched(["parentThreadId": .string(parentThreadId), "userDetached": nil])))
+        } else {
+            emit(.threadUpserted(thread.patched(["parentThreadId": nil, "userDetached": .bool(true)])))
+        }
     }
 
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {

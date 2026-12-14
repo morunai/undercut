@@ -89,7 +89,12 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     func adoptThread(id: String, force: Bool) async throws { try record("adopt \(id) force=\(force)") }
     var takeoverResult: CcxThread?
     func takeoverThread(id: String) async throws -> CcxThread? { try record("takeover \(id)"); return takeoverResult }
-    func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { try record("transcript"); return [] }
+    /// Transcript pages by cursor (nil = newest).
+    var transcriptPages: [String?: TranscriptPage] = [:]
+    func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
+        try record("transcript \(cursor ?? "-")")
+        return transcriptPages[cursor] ?? TranscriptPage(agentID: agentId, messages: [], nextCursor: nil, sessionID: "s", threadID: threadId)
+    }
     func openLaneShell(laneId: String) async throws { try record("laneShell \(laneId)") }
     /// Set to hand out PTY requests (e.g. to a closed port, for connection lifecycle tests).
     var ptyURL: URL?

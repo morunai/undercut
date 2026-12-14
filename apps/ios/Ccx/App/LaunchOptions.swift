@@ -11,6 +11,7 @@ import Foundation
 ///     -ccxResetConfig YES       forget the saved daemon (Keychain) before starting
 ///     -ccxSheet tool|steps|agent  open a chat sheet of the thread (first tool / first step list / first agent)
 ///     -ccxChatTop YES           open the chat scrolled to the top (screenshots)
+///     -ccxTranscriptPage <n>    the mock serves transcripts in pages of n messages (older pages load on scroll)
 ///
 /// Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN` pre-fill the connect screen (UI tests pass the sandbox
 /// daemon this way; nothing is saved until Connect succeeds). Without `-ccxMockScript` the app talks to the
@@ -29,6 +30,7 @@ struct LaunchOptions: Sendable {
     var resetConfig = false
     var sheet: String?
     var chatTop = false
+    var transcriptPage: Int?
     var prefillURL: String?
     var prefillToken: String?
 
@@ -45,6 +47,8 @@ struct LaunchOptions: Sendable {
         o.resetConfig = defaults.bool(forKey: "ccxResetConfig")
         o.sheet = defaults.string(forKey: "ccxSheet")
         o.chatTop = defaults.bool(forKey: "ccxChatTop")
+        let page = defaults.integer(forKey: "ccxTranscriptPage")
+        o.transcriptPage = page > 0 ? page : nil
         o.prefillURL = environment["CCX_CONNECT_URL"].flatMap { $0.isEmpty ? nil : $0 }
         o.prefillToken = environment["CCX_CONNECT_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
         return o
@@ -53,7 +57,8 @@ struct LaunchOptions: Sendable {
     func makeMockClient() -> MockDaemonClient {
         MockDaemonClient(fixture: .standard(longTranscript: threadId == MockFixture.CI.longThread),
                          options: .init(script: mockScript == "demo" ? .demo : .none,
-                                        offlineAfter: mockScript == "offline" ? .seconds(1) : nil))
+                                        offlineAfter: mockScript == "offline" ? .seconds(1) : nil,
+                                        transcriptPageSize: transcriptPage))
     }
 
     /// Initial navigation path for the requested screen (mock ids by default).

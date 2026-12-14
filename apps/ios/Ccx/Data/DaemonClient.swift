@@ -16,6 +16,10 @@ protocol DaemonClient: Sendable {
     /// `GET /v1/threads/:id/transcript[?agentId]`: main session (`agentId == nil`) or a subagent (Claude agent id).
     func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage]
 
+    /// The same, one page at a time: `cursor == nil` is the newest page (oldest first); its `nextCursor` (absent
+    /// at the start of the chain) fetches the page before it.
+    func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage
+
     /// `GET /v1/threads/:id/media`: one image the transcript refers to — an image block of line `uuid`
     /// (`.block`) or the `index`-th path of a `SendUserFile` call in that line (`.file`, images only).
     func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data
@@ -23,6 +27,10 @@ protocol DaemonClient: Sendable {
     /// `POST /v1/threads/:id/prompt` — gated bracketed paste into the TUI (ADR 0001 D25). A refusal (busy, dialog
     /// on screen, permission pending) is a `DaemonClientError.http(status: 409, …)` carrying the daemon's reason.
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse
+
+    /// The same with explicit intent: `asCommand` sends `/clear` as a Claude command. Without it the daemon
+    /// protects slash-leading text (a pasted path) by sending it as an ordinary prompt.
+    func sendPrompt(threadId: String, text: String, asCommand: Bool) async throws -> PromptResponse
 
     /// `POST /v1/permissions/:id`, bound to id + threadId + inputDigest (ADR 0002 D15).
     func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws
@@ -41,6 +49,10 @@ protocol DaemonClient: Sendable {
 
     /// `PATCH /v1/threads/:id {title}`.
     func renameThread(threadId: String, title: String) async throws
+
+    /// `PATCH /v1/threads/:id {parentThreadId}`: nest under that thread (same project), or `nil` = top level
+    /// (persisted, so fork detection does not nest it again).
+    func moveThread(threadId: String, parentThreadId: String?) async throws
 
     /// `DELETE /v1/threads/:id[?force=true]`: kills the window and removes a clean, merged worktree. Without
     /// `force` an unmerged branch is a 409 (`branch_unmerged`) and nothing is deleted.
@@ -67,6 +79,14 @@ protocol DaemonClient: Sendable {
 
 /// Defaults for the management calls, so test doubles and other clients only implement what they use.
 extension DaemonClient {
+    func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
+        TranscriptPage(agentID: agentId, messages: cursor == nil ? try await fetchTranscript(threadId: threadId, agentId: agentId) : [],
+                       nextCursor: nil, sessionID: "", threadID: threadId)
+    }
+    func sendPrompt(threadId: String, text: String, asCommand: Bool) async throws -> PromptResponse {
+        try await sendPrompt(threadId: threadId, text: text)
+    }
+    func moveThread(threadId: String, parentThreadId: String?) async throws { throw DaemonClientError.unsupported }
     func renameThread(threadId: String, title: String) async throws { throw DaemonClientError.unsupported }
     func takeoverThread(threadId: String) async throws { throw DaemonClientError.unsupported }
     func createThread(projectId: String, kind: NewThreadKind, worktree: Bool) async throws -> CcxThread {
@@ -300,11 +320,22 @@ struct DaemonState: Sendable {
         }
     }
 
-    /// Merge a fetched transcript with anything that streamed in meanwhile.
-    mutating func mergeTranscript(_ messages: [TranscriptMessage], for key: TranscriptKey) {
-        let streamed = transcripts[key] ?? []
-        let known = Set(messages.map(\.uuid))
-        transcripts[key] = messages + streamed.filter { !known.contains($0.uuid) }
+    /// Merge a fetched newest page with what is held (older pages, messages streamed in meanwhile). Returns
+    /// whether older history in front of the page was kept (then the held older-page cursor still applies).
+    @discardableResult
+    mutating func mergeTranscript(_ messages: [TranscriptMessage], for key: TranscriptKey) -> Bool {
+        let merged = TranscriptMerge.newest(cached: transcripts[key] ?? [], fetched: messages)
+        transcripts[key] = merged.messages
+        return merged.keptOlder
+    }
+
+    /// An older page (fetched with a cursor) goes in front.
+    mutating func prependTranscript(_ older: [TranscriptMessage], for key: TranscriptKey) {
+        transcripts[key] = TranscriptMerge.older(older, before: transcripts[key] ?? [])
+    }
+
+    mutating func resetTranscript(for key: TranscriptKey) {
+        transcripts[key] = nil
     }
 
     private static func upsert<T: Identifiable>(_ list: inout [T], _ item: T) where T.ID == String {
@@ -344,4 +375,37 @@ extension DaemonState {
 
 enum MediaSource: String, Sendable {
     case block, file
+}
+
+/// Transcript paging (GET /v1/threads/:id/transcript serves the newest page first, `nextCursor` the one before):
+/// how a fetched page goes together with what a client already holds.
+enum TranscriptMerge {
+    struct Merged {
+        var messages: [TranscriptMessage]
+        /// Older history in front of the fetched page was kept (it overlaps the page, so nothing is missing between).
+        var keptOlder: Bool
+    }
+
+    /// `cached`: held messages in transcript order (older pages, then anything streamed in). `fetched`: the newest
+    /// page, oldest first. Cached messages before the first one the page also has are older history and stay in
+    /// front; cached messages after it that the page lacks streamed in during the request and stay behind. Without
+    /// any overlap the cache is from before a gap (dropped: the cursor reloads it) except messages newer than the
+    /// page.
+    static func newest(cached: [TranscriptMessage], fetched: [TranscriptMessage]) -> Merged {
+        guard let last = fetched.last else { return Merged(messages: cached, keptOlder: false) }
+        let known = Set(fetched.map(\.uuid))
+        if let first = cached.firstIndex(where: { known.contains($0.uuid) }) {
+            let older = cached[..<first]
+            let newer = cached[first...].filter { !known.contains($0.uuid) }
+            return Merged(messages: Array(older) + fetched + newer, keptOlder: !older.isEmpty)
+        }
+        let newer = cached.filter { $0.ts > last.ts && !known.contains($0.uuid) }
+        return Merged(messages: fetched + newer, keptOlder: false)
+    }
+
+    /// An older page in front of what is held (duplicates dropped).
+    static func older(_ page: [TranscriptMessage], before cached: [TranscriptMessage]) -> [TranscriptMessage] {
+        let known = Set(cached.map(\.uuid))
+        return page.filter { !known.contains($0.uuid) } + cached
+    }
 }

@@ -50,6 +50,10 @@ final class MacStore {
     @ObservationIgnored private var backoff: Task<Void, Never>?
     @ObservationIgnored private let autoReconnect: Bool
     @ObservationIgnored private var loadedTranscripts: Set<TranscriptKey> = []
+    /// Cursor of the page before what `state.transcripts[key]` holds (nil: its start is held).
+    private(set) var olderCursors: [TranscriptKey: String] = [:]
+    @ObservationIgnored private var transcriptSessions: [TranscriptKey: String] = [:]
+    @ObservationIgnored private var loadingOlder: Set<TranscriptKey> = []
 
     init(api: any DaemonAPI, autoReconnect: Bool = true) {
         self.api = api
@@ -190,14 +194,48 @@ final class MacStore {
         state.transcripts[TranscriptKey(threadId: threadId, agentId: agentId)] ?? []
     }
 
+    /// The newest page, merged with older pages and streamed messages already held; a page from another session
+    /// replaces what is held.
     func loadTranscript(threadId: String, agentId: String?) async {
         let key = TranscriptKey(threadId: threadId, agentId: agentId)
         guard !loadedTranscripts.contains(key) else { return }
         loadedTranscripts.insert(key)
         do {
-            state.mergeTranscript(try await api.fetchTranscript(threadId: threadId, agentId: agentId), for: key)
+            let page = try await api.fetchTranscript(threadId: threadId, agentId: agentId, cursor: nil)
+            if let held = transcriptSessions[key], !page.sessionID.isEmpty, held != page.sessionID {
+                state.resetTranscript(for: key)
+                olderCursors[key] = nil
+            }
+            if !page.sessionID.isEmpty { transcriptSessions[key] = page.sessionID }
+            if !state.mergeTranscript(page.messages, for: key) { olderCursors[key] = page.nextCursor }
         } catch {
             loadedTranscripts.remove(key)
+        }
+    }
+
+    func hasOlderTranscript(threadId: String, agentId: String?) -> Bool {
+        olderCursors[TranscriptKey(threadId: threadId, agentId: agentId)] != nil
+    }
+
+    /// The page before what is held. A cursor the daemon no longer accepts (400: the chain changed) reloads.
+    func loadOlderTranscript(threadId: String, agentId: String?) async {
+        let key = TranscriptKey(threadId: threadId, agentId: agentId)
+        guard let cursor = olderCursors[key], !loadingOlder.contains(key) else { return }
+        loadingOlder.insert(key)
+        defer { loadingOlder.remove(key) }
+        do {
+            let page = try await api.fetchTranscript(threadId: threadId, agentId: agentId, cursor: cursor)
+            guard olderCursors[key] == cursor, page.sessionID.isEmpty || transcriptSessions[key].map({ $0 == page.sessionID }) ?? true
+            else { return }
+            state.prependTranscript(page.messages, for: key)
+            olderCursors[key] = page.nextCursor
+        } catch let DaemonClientError.http(status, _, _) where status == 400 {
+            state.resetTranscript(for: key)
+            olderCursors[key] = nil
+            loadedTranscripts.remove(key)
+            await loadTranscript(threadId: threadId, agentId: agentId)
+        } catch {
+            toast = Toast(message: "Couldn't load earlier messages: \(error.localizedDescription)")
         }
     }
 

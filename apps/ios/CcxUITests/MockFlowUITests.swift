@@ -28,6 +28,23 @@ final class MockFlowUITests: XCTestCase {
         wait(for: app.element("thread.title"), "value == %@", "idle", timeout: 10)
     }
 
+    /// The daemon serves the newest page first (here 16 messages, two steps): scrolling up fetches earlier pages.
+    @MainActor
+    func testLongTranscriptLoadsEarlierPagesOnScroll() {
+        let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_long",
+                          "-ccxTranscriptPage", "16"])
+        XCTAssertTrue(app.elements("chat.user", where: "label CONTAINS %@", "Step 250:").firstMatch.waitForExistence(timeout: 10))
+        // The first page holds steps 249–250: any other step came from an earlier page, fetched at the top.
+        let older = app.descendants(matching: .any).matching(identifier: "chat.user")
+            .matching(NSPredicate(format: "NOT (label BEGINSWITH 'Step 249:') AND NOT (label BEGINSWITH 'Step 250:')")).firstMatch
+        for _ in 0..<10 where !older.exists {
+            app.swipeDown()
+            _ = older.waitForExistence(timeout: 1)
+        }
+        XCTAssertTrue(older.exists)
+        XCTAssertTrue(older.label.hasPrefix("Step "), older.label)
+    }
+
     @MainActor
     func testTerminalTabExplainsTheMockHasNoTerminal() {
         let app = launch(["-ccxMockScript", "none", "-ccxScreen", "terminal"])

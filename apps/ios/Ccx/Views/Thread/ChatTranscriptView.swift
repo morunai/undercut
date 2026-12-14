@@ -28,6 +28,15 @@ struct ChatTranscriptView: View {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                             .onAppear { window += ChatTranscriptView.page * 2 }
+                    } else if feed.hasOlder {
+                        // Everything held is shown: fetch the page before it from the daemon.
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("chat.loadingOlder")
+                            .task(id: feed.olderCursor) {
+                                await store.loadOlder(threadId: threadId, agentId: agentId)
+                                window += ChatTranscriptView.page * 2
+                            }
                     }
                     let lastId = feed.rows.last?.id
                     ForEach(shown) { row in

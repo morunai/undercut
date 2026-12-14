@@ -42,6 +42,12 @@ final class AppStore {
     /// Transcripts live outside `state` so a streamed message re-renders only the chat that shows it, and a
     /// statusline tick never re-groups a long transcript.
     @ObservationIgnored private var feeds: [TranscriptKey: TranscriptFeed] = [:]
+    /// Last use of each feed (a counter); the least recently used beyond `maxFeeds` are dropped and refetched
+    /// when shown again.
+    @ObservationIgnored private var feedUse: [TranscriptKey: Int] = [:]
+    @ObservationIgnored private var feedClock = 0
+    @ObservationIgnored private var loadingOlder: Set<TranscriptKey> = []
+    static let maxFeeds = 8
     @ObservationIgnored private let mediaCache = NSCache<NSString, NSData>()
     @ObservationIgnored private var started = false
     @ObservationIgnored private var stopped = false
@@ -96,13 +102,14 @@ final class AppStore {
     func apply(_ event: DaemonEvent) {
         switch event {
         case .transcriptAppended(let threadId, let agentId, let messages):
-            feed(threadId: threadId, agentId: agentId).append(messages)
+            // Only transcripts someone has open: others are fetched (newest page) when they are shown.
+            feeds[TranscriptKey(threadId: threadId, agentId: agentId)]?.append(messages)
         case .threadRemoved(let id):
-            feeds = feeds.filter { $0.key.threadId != id }
+            dropFeeds { $0.threadId == id }
             state.apply(event)
         case .projectRemoved(let id):
             let gone = Set(state.threads(inProject: id).map(\.id))
-            feeds = feeds.filter { !gone.contains($0.key.threadId) }
+            dropFeeds { gone.contains($0.threadId) }
             state.apply(event)
         default:
             state.apply(event)
@@ -112,10 +119,31 @@ final class AppStore {
     /// The chat model of one transcript (created empty on first use; `loadTranscript` fills it).
     func feed(threadId: String, agentId: String?) -> TranscriptFeed {
         let key = TranscriptKey(threadId: threadId, agentId: agentId)
+        feedClock += 1
+        feedUse[key] = feedClock
         if let f = feeds[key] { return f }
         let f = TranscriptFeed()
         feeds[key] = f
+        evictFeeds(keeping: key)
         return f
+    }
+
+    /// Feeds held in memory (tests).
+    var heldFeeds: Set<TranscriptKey> { Set(feeds.keys) }
+
+    private func evictFeeds(keeping key: TranscriptKey) {
+        while feeds.count > Self.maxFeeds,
+              let oldest = feedUse.filter({ $0.key != key && feeds[$0.key] != nil }).min(by: { $0.value < $1.value })?.key {
+            dropFeeds { $0 == oldest }
+        }
+    }
+
+    private func dropFeeds(where gone: (TranscriptKey) -> Bool) {
+        for key in feeds.keys where gone(key) {
+            feeds[key] = nil
+            feedUse[key] = nil
+            loadedTranscripts.remove(key)
+        }
     }
 
     /// Stop reconnecting (disconnect / switching daemons).
@@ -161,18 +189,43 @@ final class AppStore {
         guard !loadedTranscripts.contains(key) else { return }
         loadedTranscripts.insert(key)
         do {
-            let messages = try await client.fetchTranscript(threadId: threadId, agentId: agentId)
-            feed(threadId: threadId, agentId: agentId).merge(fetched: messages)
+            let page = try await client.fetchTranscriptPage(threadId: threadId, agentId: agentId, cursor: nil)
+            feed(threadId: threadId, agentId: agentId).merge(page: page)
         } catch {
             loadedTranscripts.remove(key)
             lastError = "Couldn't load transcript: \(error.localizedDescription)"
         }
     }
 
-    /// Sends a composer prompt. A refusal is not an alert: the composer shows it inline and keeps the draft.
-    func sendPrompt(_ text: String, to threadId: String) async -> PromptOutcome {
+    /// The page before what the feed holds (scrolling to the top). A cursor the daemon no longer accepts (the
+    /// chain changed) reloads the newest page.
+    func loadOlder(threadId: String, agentId: String?) async {
+        let key = TranscriptKey(threadId: threadId, agentId: agentId)
+        let f = feed(threadId: threadId, agentId: agentId)
+        guard let cursor = f.olderCursor, !loadingOlder.contains(key) else { return }
+        loadingOlder.insert(key)
+        defer { loadingOlder.remove(key) }
         do {
-            let response = try await client.sendPrompt(threadId: threadId, text: text)
+            let page = try await client.fetchTranscriptPage(threadId: threadId, agentId: agentId, cursor: cursor)
+            // Another load (reconnect, session change) replaced the feed meanwhile: this page no longer fits.
+            guard feeds[key] === f, f.olderCursor == cursor,
+                  page.sessionID.isEmpty || f.sessionId == nil || page.sessionID == f.sessionId else { return }
+            f.prepend(page: page)
+        } catch let error as DaemonClientError where error.status == 400 {
+            f.reset()
+            loadedTranscripts.remove(key)
+            await loadTranscript(threadId: threadId, agentId: agentId)
+        } catch {
+            lastError = "Couldn't load earlier messages: \(error.localizedDescription)"
+        }
+    }
+
+    /// Sends a composer prompt. A refusal is not an alert: the composer shows it inline and keeps the draft.
+    /// `asCommand`: the user chose a slash command (menu or typed "/" into an empty composer), so `/clear` runs
+    /// as a Claude command instead of reaching the model as text.
+    func sendPrompt(_ text: String, to threadId: String, asCommand: Bool = false) async -> PromptOutcome {
+        do {
+            let response = try await client.sendPrompt(threadId: threadId, text: text, asCommand: asCommand)
             return .sent(response.delivery)
         } catch let error as DaemonClientError where error.status == 409 {
             return .refused(Self.refusalText(error.localizedDescription, threadId: threadId))

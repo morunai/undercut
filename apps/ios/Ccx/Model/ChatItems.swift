@@ -43,12 +43,13 @@ enum ChatItem: Identifiable, Sendable {
     /// Thinking and tool rows are folded into `.activity` groups (agent calls stay separate); turn-duration notes
     /// are dropped. Adds a timestamp above user messages that start a new stretch, and turn actions under the
     /// last assistant message before the next user message (or at the end).
-    static func grouped(from messages: [TranscriptMessage]) -> [ChatItem] {
+    /// `previousDate`: date of the last row before `messages` when grouping a tail (decides its first timestamp).
+    static func grouped(from messages: [TranscriptMessage], previousDate: Date? = nil) -> [ChatItem] {
         var out: [ChatItem] = []
         var run: [ChatItem] = []
         var turnText: [String] = []
         var lastAssistant: String?
-        var lastDate: Date?
+        var lastDate: Date? = previousDate
         func flush() {
             guard let first = run.first else { return }
             out.append(.activity(id: first.id, items: run))

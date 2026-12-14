@@ -156,11 +156,10 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return try? Self.decodeThread(from: data)
     }
 
-    func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] {
-        var query: [URLQueryItem] = []
-        if let agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
-        let data = try await send("GET", "v1/threads/\(escape(threadId))/transcript", query: query)
-        return try JSONDecoder().decode(TranscriptPage.self, from: data).messages
+    func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
+        let data = try await send("GET", "v1/threads/\(escape(threadId))/transcript",
+                                  query: LiveDaemonClient.transcriptQuery(agentId: agentId, cursor: cursor))
+        return try JSONDecoder().decode(TranscriptPage.self, from: data)
     }
 
     func openLaneShell(laneId: String) async throws {

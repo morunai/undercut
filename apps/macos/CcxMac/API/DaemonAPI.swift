@@ -39,8 +39,9 @@ protocol DaemonAPI: Sendable {
     /// (`Thread.openElsewhere.pids`) and resume it in ccx's window.
     func takeoverThread(id: String) async throws -> CcxThread?
 
-    /// `GET /v1/threads/:id/transcript[?agentId]`
-    func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage]
+    /// `GET /v1/threads/:id/transcript[?agentId][&cursor]`: the newest page (`cursor == nil`) or the page before
+    /// `cursor`; `nextCursor` is absent at the start of the chain.
+    func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage
     /// `POST /v1/lanes/:id/shell`
     func openLaneShell(laneId: String) async throws
     /// Upgrade request for `WS /v1/threads/:id/pty` / `WS /v1/lanes/:id/pty` (bearer header set).

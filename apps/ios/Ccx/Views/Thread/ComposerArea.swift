@@ -76,6 +76,8 @@ private struct Composer: View {
     let showTerminal: () -> Void
 
     @State private var text = ""
+    /// The user asked for a slash command (menu, or typed "/" into an empty field): sent with `asCommand`.
+    @State private var commandMode = false
     @State private var sending = false
     /// Why the daemon refused the last send (gate: busy, dialog, permission); cleared on the next edit.
     @State private var refusal: String?
@@ -114,13 +116,17 @@ private struct Composer: View {
         }
         .animation(.snappy, value: refusal)
         .animation(.snappy(duration: 0.18), value: canSend)
-        .onChange(of: text) { _, _ in refusal = nil }
+        .onChange(of: text) { old, new in
+            refusal = nil
+            commandMode = SlashCommandIntent.after(edit: old, to: new, wasCommand: commandMode)
+        }
     }
 
     private var plusMenu: some View {
         Menu {
             Button("Slash command", systemImage: "slash.circle") {
                 if !text.hasPrefix("/") { text = "/" + text }
+                commandMode = true
                 focused = true
             }
             .disabled(readOnlyReason != nil)
@@ -164,9 +170,10 @@ private struct Composer: View {
         refusal = nil
         Task {
             // Keep the draft unless it was delivered.
-            switch await store.sendPrompt(prompt, to: thread.id) {
+            switch await store.sendPrompt(prompt, to: thread.id, asCommand: commandMode && prompt.hasPrefix("/")) {
             case .sent:
                 text = ""
+                commandMode = false
                 focused = false // a prompt starts a turn: get the keyboard out of the way of the reply
             case .refused(let why):
                 refusal = "Not sent: \(why)"
@@ -175,6 +182,17 @@ private struct Composer: View {
             }
             sending = false
         }
+    }
+}
+
+/// When composer text is a slash command. Typing "/" into an empty field (one keystroke) or picking "Slash command"
+/// is the user asking for one; pasted text that happens to start with "/" (a path) is not, and the daemon then
+/// sends it as an ordinary prompt. Removing the leading "/" ends command mode.
+enum SlashCommandIntent {
+    static func after(edit old: String, to new: String, wasCommand: Bool) -> Bool {
+        guard new.hasPrefix("/") else { return false }
+        if wasCommand { return true }
+        return old.isEmpty && new == "/"
     }
 }
 

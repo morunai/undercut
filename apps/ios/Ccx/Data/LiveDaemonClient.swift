@@ -76,10 +76,20 @@ final class LiveDaemonClient: DaemonClient {
     }
 
     func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] {
+        try await fetchTranscriptPage(threadId: threadId, agentId: agentId, cursor: nil).messages
+    }
+
+    func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
+        let data = try await send(request("v1/threads/\(escape(threadId))/transcript",
+                                          query: Self.transcriptQuery(agentId: agentId, cursor: cursor)))
+        return try JSONDecoder().decode(TranscriptPage.self, from: data)
+    }
+
+    static func transcriptQuery(agentId: String?, cursor: String?) -> [URLQueryItem] {
         var query: [URLQueryItem] = []
         if let agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
-        let data = try await send(request("v1/threads/\(escape(threadId))/transcript", query: query))
-        return try JSONDecoder().decode(TranscriptPage.self, from: data).messages
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return query
     }
 
     func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data {
@@ -92,7 +102,11 @@ final class LiveDaemonClient: DaemonClient {
     }
 
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
-        let body = PromptRequest(asCommand: nil, submit: nil, text: text)
+        try await sendPrompt(threadId: threadId, text: text, asCommand: false)
+    }
+
+    func sendPrompt(threadId: String, text: String, asCommand: Bool) async throws -> PromptResponse {
+        let body = PromptRequest(asCommand: asCommand ? true : nil, submit: nil, text: text)
         let data = try await send(request("v1/threads/\(escape(threadId))/prompt", method: "POST", body: body))
         return try JSONDecoder().decode(PromptResponse.self, from: data)
     }
@@ -126,6 +140,11 @@ final class LiveDaemonClient: DaemonClient {
     func renameThread(threadId: String, title: String) async throws {
         let body = UpdateThreadRequest(done: nil, parentThreadID: nil, pinned: nil, statusNote: nil, title: title)
         _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH", body: body))
+    }
+
+    func moveThread(threadId: String, parentThreadId: String?) async throws {
+        _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH",
+                                   body: ThreadMoveBody(parentThreadId: parentThreadId)))
     }
 
     func deleteThread(threadId: String, force: Bool) async throws {
@@ -198,5 +217,18 @@ final class LiveDaemonClient: DaemonClient {
             throw DaemonClientError.http(status: status, code: body?.code.rawValue, message: body?.message)
         }
         return data
+    }
+}
+
+/// `PATCH /v1/threads/:id {parentThreadId}` with an explicit `null` for "top level" (the generated
+/// `UpdateThreadRequest` omits nil keys, which would mean "unchanged").
+struct ThreadMoveBody: Encodable, Sendable {
+    var parentThreadId: String?
+
+    enum CodingKeys: String, CodingKey { case parentThreadId }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(parentThreadId, forKey: .parentThreadId)
     }
 }

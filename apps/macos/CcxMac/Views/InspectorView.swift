@@ -135,6 +135,13 @@ private struct TranscriptList: View {
                         }
                         .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink)
                     }
+                    if model.store.hasOlderTranscript(threadId: threadId, agentId: agentId) {
+                        Button("Load earlier messages") {
+                            Task { await model.store.loadOlderTranscript(threadId: threadId, agentId: agentId) }
+                        }
+                        .buttonStyle(.plain).font(.system(size: 11.5)).foregroundStyle(Color.ccxTextLink)
+                        .frame(maxWidth: .infinity)
+                    }
                     if items.isEmpty {
                         Text("No messages yet.").font(.system(size: 12)).foregroundStyle(Chrome.textTertiary)
                     }
@@ -144,7 +151,8 @@ private struct TranscriptList: View {
                 }
                 .padding(12)
             }
-            .onChange(of: items.count) { _, _ in
+            // Follow new messages at the end (loading an earlier page must not jump to the bottom).
+            .onChange(of: items.last?.id) { _, _ in
                 if let last = items.last { proxy.scrollTo(last.id, anchor: .bottom) }
             }
             .onAppear { if let last = items.last { proxy.scrollTo(last.id, anchor: .bottom) } }
