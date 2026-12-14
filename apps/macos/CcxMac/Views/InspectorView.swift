@@ -187,7 +187,7 @@ private struct TranscriptItemView: View {
         case .tool(let use, _):
             Text("\(use.name ?? "Tool") \(ToolSummary.summary(toolName: use.name ?? "", input: use.inputValue))")
                 .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Chrome.textTertiary).lineLimit(2)
-        case .thinking, .orphanResult, .sentFiles:
+        default:
             EmptyView()
         }
     }

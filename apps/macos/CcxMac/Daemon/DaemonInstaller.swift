@@ -76,36 +76,6 @@ struct Prerequisites: Equatable, Sendable {
     }
 }
 
-/// What the app ships in `Contents/Resources/daemon` (apps/macos/scripts/bundle-daemon.sh).
-struct BundledDaemon: Equatable, Sendable {
-    var dir: URL
-    var version: String
-    /// "binary" or "dev-shim".
-    var kind: String
-    var executable: URL { dir.appending(path: "bin/ccx") }
-
-    static func locate(env: [String: String] = ProcessInfo.processInfo.environment, bundle: Bundle = .main) -> BundledDaemon? {
-        let dir: URL
-        if let override = env["CCX_BUNDLED_DAEMON"], !override.isEmpty {
-            dir = URL(fileURLWithPath: override)
-        } else if let res = bundle.resourceURL {
-            dir = res.appending(path: "daemon")
-        } else {
-            return nil
-        }
-        return read(dir)
-    }
-
-    static func read(_ dir: URL) -> BundledDaemon? {
-        guard FileManager.default.isExecutableFile(atPath: dir.appending(path: "bin/ccx").path) else { return nil }
-        func text(_ name: String) -> String? {
-            (try? String(contentsOf: dir.appending(path: name), encoding: .utf8))?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return BundledDaemon(dir: dir, version: text("VERSION") ?? "0.0.0", kind: text("KIND") ?? "binary")
-    }
-}
-
 /// Semantic-ish version compare ("0.2.10" > "0.2.9"; non-numeric parts compare as 0).
 enum DaemonVersion {
     static func compare(_ a: String, _ b: String) -> ComparisonResult {
@@ -170,24 +140,131 @@ enum LaunchAgentPlist {
     }
 }
 
+/// The daemon binary the app ships (`Contents/Resources/daemon/ccxd`, built by scripts/build-daemon-binary.sh and
+/// copied in by apps/macos/scripts/bundle-daemon.sh) and its `ccxd version --json`.
+struct BundledDaemon: Equatable, Sendable {
+    var executable: URL
+    var version: String
+    var build: String
+
+    struct VersionInfo: Decodable { var version: String; var build: String? }
+
+    static func locate(env: [String: String] = ProcessInfo.processInfo.environment, bundle: Bundle = .main) -> BundledDaemon? {
+        let exe: URL
+        if let override = env["CCX_BUNDLED_DAEMON"], !override.isEmpty {
+            exe = URL(fileURLWithPath: override)
+        } else if let res = bundle.resourceURL {
+            exe = res.appending(path: "daemon/ccxd")
+        } else {
+            return nil
+        }
+        return read(exe)
+    }
+
+    /// Reads the version stamp written next to the binary at bundle time (`ccxd.version.json`), else asks the binary.
+    static func read(_ exe: URL) -> BundledDaemon? {
+        guard FileManager.default.isExecutableFile(atPath: exe.path) else { return nil }
+        let stamp = exe.deletingLastPathComponent().appending(path: "ccxd.version.json")
+        var data = try? Data(contentsOf: stamp)
+        if data == nil {
+            let p = Process()
+            p.executableURL = exe
+            p.arguments = ["version", "--json"]
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = FileHandle.nullDevice
+            if (try? p.run()) != nil {
+                p.waitUntilExit()
+                data = out.fileHandleForReading.readDataToEndOfFile()
+            }
+        }
+        guard let data, let v = try? JSONDecoder().decode(VersionInfo.self, from: data) else {
+            return BundledDaemon(executable: exe, version: "0.0.0", build: "unknown")
+        }
+        return BundledDaemon(executable: exe, version: v.version, build: v.build ?? "dev")
+    }
+
+    /// A running daemon is this one (the upgrade rule in docs/api-changes-2026-12.md §5).
+    func matches(_ health: HealthInfo) -> Bool {
+        health.version == version && (health.build ?? "dev") == build
+    }
+}
+
+/// `ccxd setup --json` (docs/api-changes-2026-12.md §5). Decoded leniently: only what the app shows.
+struct SetupReport: Decodable, Equatable, Sendable {
+    struct Step: Decodable, Equatable, Sendable { var path: String?; var status: String; var action: String? }
+    struct Cli: Decodable, Equatable, Sendable { var path: String?; var status: String; var onPath: Bool? }
+    struct Daemon: Decodable, Equatable, Sendable {
+        var url: String
+        var healthy: Bool
+        var version: String?
+        var build: String?
+        var pid: Int?
+    }
+
+    var ok: Bool
+    var version: String?
+    var build: String?
+    var executable: Step?
+    var cli: Cli?
+    var launchAgent: Step?
+    var daemon: Daemon?
+    var notes: [String]
+
+    enum CodingKeys: String, CodingKey { case ok, version, build, executable, cli, launchAgent, daemon, notes }
+
+    init(ok: Bool, daemon: Daemon? = nil, launchAgent: Step? = nil, notes: [String] = []) {
+        self.ok = ok
+        self.daemon = daemon
+        self.launchAgent = launchAgent
+        self.notes = notes
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = (try? c.decode(Bool.self, forKey: .ok)) ?? false
+        version = try? c.decode(String.self, forKey: .version)
+        build = try? c.decode(String.self, forKey: .build)
+        executable = try? c.decode(Step.self, forKey: .executable)
+        cli = try? c.decode(Cli.self, forKey: .cli)
+        launchAgent = try? c.decode(Step.self, forKey: .launchAgent)
+        daemon = try? c.decode(Daemon.self, forKey: .daemon)
+        notes = (try? c.decode([String].self, forKey: .notes)) ?? []
+    }
+
+    /// Setup left the port to a daemon that launchd did not start (`ccx daemon` in a terminal, a dev daemon): it is
+    /// healthy and usable, but it is not the app's managed copy.
+    var foreignDaemon: Daemon? {
+        guard !ok, let d = daemon, d.healthy, launchAgent?.action == "none",
+              notes.contains(where: { $0.contains("not started by launchd") }) else { return nil }
+        return d
+    }
+
+    var problem: String {
+        notes.first ?? (daemon?.healthy == false ? "The background service did not start." : "Setup failed.")
+    }
+}
+
 enum InstallError: LocalizedError {
     case noBundledDaemon
-    case copyFailed(String)
+    case setupFailed(String)
     case launchctl(String)
-    case didNotStart(String)
 
     var errorDescription: String? {
         switch self {
-        case .noBundledDaemon: "This copy of ccx has no daemon inside it. Download ccx again."
-        case .copyFailed(let why): "Couldn't copy the background service: \(why)"
+        case .noBundledDaemon: "This copy of ccx has no background service inside it. Download ccx again."
+        case .setupFailed(let why): why
         case .launchctl(let why): "macOS refused to start the background service: \(why)"
-        case .didNotStart(let why): why
         }
     }
 }
 
-/// Installs, upgrades, starts and removes the daemon as a launchd user agent — what `scripts/install-launchd.ts`
-/// and `ccx daemon` do by hand, done by the app so the user never runs a command.
+/// Installs, upgrades, restarts and removes the daemon by running the bundled `ccxd setup` — what a user would do
+/// with `ccx setup` in a terminal, done by the app so nobody has to.
+///
+/// Isolated configs (tests, screenshot runs: a non-default port or launchd label) must never touch the user's real
+/// `dev.ccx.daemon` agent, whose label `ccx setup` hard-codes. There setup runs with `--no-start` and a scratch HOME
+/// (files only), and the app loads its own agent under the isolated label.
 struct DaemonInstaller: Sendable {
     var config: DaemonConfig
     var bundled: BundledDaemon?
@@ -197,24 +274,14 @@ struct DaemonInstaller: Sendable {
     private var domain: String { "gui/\(uid)" }
     private var service: String { "\(domain)/\(config.label)" }
 
-    // MARK: State
-
-    var isPlistInstalled: Bool { FileManager.default.fileExists(atPath: config.plistURL.path) }
-
-    /// The plist exists and runs the copy this app installed.
-    var isManagedByApp: Bool {
-        LaunchAgentPlist.program(at: config.plistURL) == config.installedExecutable.path
-    }
-
-    var installedVersion: String? {
-        BundledDaemon.read(config.installedDaemonDir)?.version
+    var isPlistInstalled: Bool {
+        FileManager.default.fileExists(atPath: (config.isIsolated ? config.plistURL : config.userHome
+            .appending(path: "Library/LaunchAgents/\(DaemonConfig.defaultLabel).plist")).path)
     }
 
     func isLoaded() async -> Bool {
         await runner.run("/bin/launchctl", ["print", service], timeout: 5).ok
     }
-
-    // MARK: Prerequisites
 
     /// The user's login-shell PATH and where tmux / git / claude / bun live.
     func prerequisites() async -> Prerequisites {
@@ -252,82 +319,95 @@ struct DaemonInstaller: Sendable {
         return result
     }
 
-    // MARK: Install / upgrade
+    // MARK: Setup
 
-    enum Step: String, CaseIterable, Sendable {
-        case copy = "Installing the background service"
-        case launch = "Starting it"
-        case command = "Adding the ccx command"
+    /// Environment for `ccxd setup`: the login-shell PATH (so the LaunchAgent finds claude/tmux/git), the data dir, port.
+    func setupEnvironment(prerequisites: Prerequisites) -> [String: String] {
+        var env: [String: String] = [
+            "HOME": config.isIsolated ? config.installDir.path : config.userHome.path,
+            "PATH": prerequisites.path.joined(separator: ":"),
+            "CCX_HOME": config.home.path,
+            "USER": NSUserName(),
+        ]
+        if config.port != DaemonConfig.defaultPort { env["CCX_PORT"] = String(config.port) }
+        if let s = config.tmuxSocket { env["CCX_TMUX_SOCKET"] = s }
+        return env
     }
 
-    /// Copy the bundled daemon, write the launch agent, (re)start it, link the `ccx` command.
-    /// Also the upgrade path: the plist and the copy are replaced and the agent restarted.
-    func install(prerequisites: Prerequisites, progress: @Sendable (Step) async -> Void = { _ in }) async throws {
+    func setupArguments() -> [String] {
+        var args = ["setup", "--json"]
+        if config.isIsolated { args.append("--no-start") }
+        if let bin = config.binDir { args += ["--bin-dir", bin.path] }
+        return args
+    }
+
+    /// Runs `ccxd setup --json` and returns its report. Throws only when setup could not run at all.
+    func setup(prerequisites: Prerequisites) async throws -> SetupReport {
         guard let bundled else { throw InstallError.noBundledDaemon }
-        let fm = FileManager.default
-
-        await progress(.copy)
-        do {
-            try fm.createDirectory(at: config.installDir, withIntermediateDirectories: true)
-            try fm.createDirectory(at: config.home, withIntermediateDirectories: true,
-                                   attributes: [.posixPermissions: 0o700])
-            try fm.createDirectory(at: config.logsDir, withIntermediateDirectories: true)
-            let staging = config.installDir.appending(path: "daemon.new")
-            try? fm.removeItem(at: staging)
-            try fm.copyItem(at: bundled.dir, to: staging)
-            if bundled.kind == "dev-shim" { try await cloneDevSources(from: bundled.dir, into: staging) }
-            if fm.fileExists(atPath: config.installedDaemonDir.path) {
-                _ = try fm.replaceItemAt(config.installedDaemonDir, withItemAt: staging)
-            } else {
-                try fm.moveItem(at: staging, to: config.installedDaemonDir)
-            }
-            try fm.createDirectory(at: config.launchAgentsDir, withIntermediateDirectories: true)
-            let plist = try LaunchAgentPlist.data(config: config, executable: config.installedExecutable,
-                                                  path: [config.installedExecutable.deletingLastPathComponent().path] + prerequisites.path)
-            try plist.write(to: config.plistURL, options: .atomic)
-        } catch {
-            throw InstallError.copyFailed(error.localizedDescription)
+        if config.isIsolated {
+            try FileManager.default.createDirectory(at: config.installDir, withIntermediateDirectories: true)
         }
+        let r = await runner.run(bundled.executable.path, setupArguments(), env: setupEnvironment(prerequisites: prerequisites),
+                                 timeout: 60)
+        guard let report = Self.parseReport(r.stdout) else {
+            throw InstallError.setupFailed(
+                "The background service could not be set up: \((r.stderr.isEmpty ? r.stdout : r.stderr).trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        guard config.isIsolated, report.ok else { return report }
+        // Same rule as setup's own launchd step: a daemon that our agent did not start already holds the port.
+        if !(await isLoaded()), let running = await probeHealth() {
+            return SetupReport(
+                ok: false,
+                daemon: .init(url: config.baseURL.absoluteString, healthy: true, version: running.version, build: running.build,
+                              pid: running.pid),
+                launchAgent: .init(path: config.plistURL.path, status: "unchanged", action: "none"),
+                notes: ["a daemon not started by launchd is serving \(config.baseURL.absoluteString) (pid \(running.pid ?? 0))"])
+        }
+        try await loadIsolatedAgent(prerequisites: prerequisites)
+        return report
+    }
 
-        await progress(.launch)
-        // bootout is fine to fail (not loaded yet); bootstrap loads the new plist and starts it (RunAtLoad).
+    /// The last JSON object line of setup's stdout.
+    static func parseReport(_ stdout: String) -> SetupReport? {
+        for line in stdout.split(separator: "\n").reversed() where line.hasPrefix("{") {
+            if let r = try? JSONDecoder().decode(SetupReport.self, from: Data(line.utf8)) { return r }
+        }
+        return nil
+    }
+
+    /// Isolated mode: our own agent (distinct label, plist outside ~/Library) running `$CCX_HOME/bin/ccx daemon`.
+    private func loadIsolatedAgent(prerequisites: Prerequisites) async throws {
+        try FileManager.default.createDirectory(at: config.launchAgentsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: config.logsDir, withIntermediateDirectories: true)
+        let plist = try LaunchAgentPlist.data(config: config, executable: config.installedExecutable, path: prerequisites.path)
+        try plist.write(to: config.plistURL, options: .atomic)
         _ = await runner.run("/bin/launchctl", ["bootout", service], timeout: 15)
         var boot = await runner.run("/bin/launchctl", ["bootstrap", domain, config.plistURL.path], timeout: 15)
         if !boot.ok {
-            // A bootout that is still in flight answers EIO (5); retry once after a moment.
             try? await Task.sleep(for: .seconds(1))
             boot = await runner.run("/bin/launchctl", ["bootstrap", domain, config.plistURL.path], timeout: 15)
         }
         if !boot.ok, !(await isLoaded()) {
             throw InstallError.launchctl(boot.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
         }
-
-        await progress(.command)
-        linkCommand()
     }
 
-    /// Development builds run the daemon sources with bun: clone (APFS copy-on-write, no extra disk) the parts of the
-    /// checkout it needs next to the shim, so the agent never reads the checkout itself.
-    private func cloneDevSources(from bundledDir: URL, into staging: URL) async throws {
-        guard let repo = (try? String(contentsOf: bundledDir.appending(path: "SOURCE"), encoding: .utf8))?
-            .trimmingCharacters(in: .whitespacesAndNewlines), !repo.isEmpty else { return }
-        let src = staging.appending(path: "src")
-        try FileManager.default.createDirectory(at: src.appending(path: "apps"), withIntermediateDirectories: true)
-        for item in ["package.json", "bunfig.toml", "tsconfig.base.json", "node_modules", "packages", "apps/daemon"] {
-            let from = URL(fileURLWithPath: repo).appending(path: item)
-            guard FileManager.default.fileExists(atPath: from.path) else { continue }
-            let to = src.appending(path: item)
-            let r = await runner.run("/bin/cp", ["-c", "-R", from.path, to.path], timeout: 120)
-            if !r.ok { throw InstallError.copyFailed("\(item): \(r.stderr)") }
-        }
+    private func probeHealth() async -> HealthInfo? {
+        var req = URLRequest(url: config.baseURL.appending(path: "v1/health"), timeoutInterval: 3)
+        if let token = config.readToken() { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(HealthInfo.self, from: data)
     }
 
-    /// Start an installed agent that is not running (after a logout, a crash loop, `launchctl bootout`).
+    /// Start an installed agent that is not running.
     func start() async {
         if await isLoaded() {
             _ = await runner.run("/bin/launchctl", ["kickstart", service], timeout: 10)
         } else if isPlistInstalled {
-            _ = await runner.run("/bin/launchctl", ["bootstrap", domain, config.plistURL.path], timeout: 15)
+            let plist = config.isIsolated ? config.plistURL
+                : config.userHome.appending(path: "Library/LaunchAgents/\(DaemonConfig.defaultLabel).plist")
+            _ = await runner.run("/bin/launchctl", ["bootstrap", domain, plist.path], timeout: 15)
         }
     }
 
@@ -336,43 +416,33 @@ struct DaemonInstaller: Sendable {
         _ = await runner.run("/bin/launchctl", ["kickstart", "-k", service], timeout: 15)
     }
 
-    /// `~/.local/bin/ccx` → the installed copy, unless the user already has their own `ccx` there.
-    @discardableResult
-    func linkCommand() -> Bool {
-        let fm = FileManager.default
-        let link = config.cliSymlink
-        if let dest = try? fm.destinationOfSymbolicLink(atPath: link.path) {
-            if dest == config.installedExecutable.path { return true }
-            if !dest.hasPrefix(config.installDir.path) { return false }
-            try? fm.removeItem(at: link)
-        } else if fm.fileExists(atPath: link.path) {
-            return false // a real file: the user's own script, keep it
+    /// "Switch over": stop a daemon that launchd did not start, so the app's managed copy can take the port. Only
+    /// the daemon process is signalled; tmux and the claude sessions in it keep running.
+    func stopForeignDaemon(pid: Int32) async -> Bool {
+        guard pid > 1, kill(pid, SIGTERM) == 0 else { return false }
+        for _ in 0..<40 {
+            if kill(pid, 0) != 0 { return true }
+            try? await Task.sleep(for: .milliseconds(250))
         }
-        do {
-            try fm.createDirectory(at: config.binDir, withIntermediateDirectories: true)
-            try fm.createSymbolicLink(at: link, withDestinationURL: config.installedExecutable)
-            return true
-        } catch {
-            return false
-        }
+        return kill(pid, 0) != 0
     }
 
     // MARK: Uninstall
 
-    /// Stop and remove the agent, the installed copy and the command link. Threads, projects and the token in
-    /// `$CCX_HOME` stay unless `removeData`; tmux sessions keep running either way.
-    func uninstall(removeData: Bool) async throws {
-        let fm = FileManager.default
-        _ = await runner.run("/bin/launchctl", ["bootout", service], timeout: 15)
-        if isManagedByApp || !isPlistInstalled {
-            try? fm.removeItem(at: config.plistURL)
-        } else {
-            // Someone else's plist under our label (e.g. scripts/install-launchd.ts): stopped, but left in place.
+    /// `ccxd setup --uninstall`: removes the agent, the binary copy, the `ccx` link and hook scripts. Keeps
+    /// `$CCX_HOME` data unless `removeData`; never touches tmux or running claude sessions.
+    func uninstall(removeData: Bool, prerequisites: Prerequisites) async throws {
+        if config.isIsolated {
+            _ = await runner.run("/bin/launchctl", ["bootout", service], timeout: 15)
+            try? FileManager.default.removeItem(at: config.plistURL)
         }
-        if let dest = try? fm.destinationOfSymbolicLink(atPath: config.cliSymlink.path), dest.hasPrefix(config.installDir.path) {
-            try? fm.removeItem(at: config.cliSymlink)
+        let exe = bundled?.executable ?? config.installedExecutable
+        var args = ["setup", "--uninstall", "--json"]
+        if let bin = config.binDir { args += ["--bin-dir", bin.path] }
+        let r = await runner.run(exe.path, args, env: setupEnvironment(prerequisites: prerequisites), timeout: 60)
+        if !r.ok, !config.isIsolated {
+            throw InstallError.setupFailed(r.stdout.isEmpty ? r.stderr : r.stdout)
         }
-        try? fm.removeItem(at: config.installedDaemonDir)
-        if removeData { try? fm.removeItem(at: config.home) }
+        if removeData { try? FileManager.default.removeItem(at: config.home) }
     }
 }

@@ -83,7 +83,9 @@ final class MacDaemonClientTests: XCTestCase {
         try await client.renameProject(id: "prj_1", name: "Web")
         XCTAssertEqual(StubProtocol.requests.last?.httpMethod, "PATCH")
         XCTAssertEqual(body(StubProtocol.requests.last!)["name"] as? String, "Web")
-        try await client.takeoverThread(id: "thr_1")
+        StubProtocol.handler = { _ in (200, Fixtures.data(["ok": true, "killedPids": [4], "thread": Fixtures.threadJSON()])) }
+        let t = try await client.takeoverThread(id: "thr_1")
+        XCTAssertEqual(t?.id, "thr_1")
         XCTAssertEqual(StubProtocol.requests.last?.httpMethod, "POST")
         XCTAssertEqual(StubProtocol.requests.last?.url?.path, "/v1/threads/thr_1/takeover")
     }

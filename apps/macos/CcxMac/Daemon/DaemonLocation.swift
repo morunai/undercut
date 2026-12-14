@@ -9,8 +9,8 @@ import Foundation
 /// | `CCX_PORT` | 47800 |
 /// | `CCX_LAUNCHD_LABEL` | `dev.ccx.daemon` |
 /// | `CCX_LAUNCH_AGENTS_DIR` | `~/Library/LaunchAgents` |
-/// | `CCX_INSTALL_DIR` | `~/Library/Application Support/ccx` (installed daemon copy) |
-/// | `CCX_BIN_DIR` | `~/.local/bin` (the `ccx` command symlink) |
+/// | `CCX_INSTALL_DIR` | scratch HOME for `ccx setup` in isolated mode (keeps its plist away from ~/Library) |
+/// | `CCX_BIN_DIR` | where `ccx setup` links the `ccx` command (default: its own choice, ~/.local/bin first) |
 /// | `CCX_TMUX_SOCKET` | passed through to the daemon when set (tests use a private tmux server) |
 struct DaemonConfig: Sendable, Equatable {
     var home: URL
@@ -18,7 +18,8 @@ struct DaemonConfig: Sendable, Equatable {
     var label: String
     var launchAgentsDir: URL
     var installDir: URL
-    var binDir: URL
+    /// Explicit `--bin-dir` for `ccx setup` (nil = setup decides).
+    var binDir: URL?
     var tmuxSocket: String?
     var userHome: URL
 
@@ -38,7 +39,7 @@ struct DaemonConfig: Sendable, Equatable {
             label: env["CCX_LAUNCHD_LABEL"].flatMap { $0.isEmpty ? nil : $0 } ?? defaultLabel,
             launchAgentsDir: dir("CCX_LAUNCH_AGENTS_DIR", userHome.appending(path: "Library/LaunchAgents")),
             installDir: dir("CCX_INSTALL_DIR", userHome.appending(path: "Library/Application Support/ccx")),
-            binDir: dir("CCX_BIN_DIR", userHome.appending(path: ".local/bin")),
+            binDir: env["CCX_BIN_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) },
             tmuxSocket: env["CCX_TMUX_SOCKET"].flatMap { $0.isEmpty ? nil : $0 },
             userHome: userHome
         )
@@ -48,10 +49,8 @@ struct DaemonConfig: Sendable, Equatable {
     var tokenURL: URL { home.appending(path: "token") }
     var logsDir: URL { home.appending(path: "logs") }
     var plistURL: URL { launchAgentsDir.appending(path: "\(label).plist") }
-    /// Installed copy of the bundled daemon folder (bin/ccx, VERSION, …).
-    var installedDaemonDir: URL { installDir.appending(path: "daemon") }
-    var installedExecutable: URL { installedDaemonDir.appending(path: "bin/ccx") }
-    var cliSymlink: URL { binDir.appending(path: "ccx") }
+    /// Where `ccx setup` copies the daemon binary (`$CCX_HOME/bin/ccx`); the LaunchAgent runs it.
+    var installedExecutable: URL { home.appending(path: "bin/ccx") }
     /// Uses a non-default home / port / label: a test or preview instance.
     var isIsolated: Bool { label != Self.defaultLabel || port != Self.defaultPort }
 

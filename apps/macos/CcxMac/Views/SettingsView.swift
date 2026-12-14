@@ -137,8 +137,13 @@ private struct ServicePane: View {
                         Text(model.store.isConnected ? "Running" : "Not running")
                     }
                 }
-                LabeledContent("Version", value: daemon.runningVersion ?? "—")
-                LabeledContent("Included in this app", value: "\(daemon.bundledVersion ?? "none")\(daemon.bundledKind == "dev-shim" ? " (development build)" : "")")
+                LabeledContent("Version", value: daemon.runningVersion.map { v in daemon.runningBuild.map { "\(v) (\($0))" } ?? v } ?? "—")
+                LabeledContent("Included in this app", value: daemon.bundledVersion ?? "none")
+                if let f = daemon.foreign {
+                    LabeledContent("Running outside launchd") {
+                        Button("Switch Over (pid \(f.pid))") { Task { await daemon.switchOver() } }
+                    }
+                }
                 LabeledContent("Data folder", value: Format.shortPath(model.config.home.path))
                 LabeledContent("Port", value: "127.0.0.1:\(model.config.port)")
             } footer: {
@@ -153,7 +158,7 @@ private struct ServicePane: View {
                     }
                     Button("Reinstall") {
                         busy = true
-                        Task { await daemon.install(showOnboarding: false); busy = false }
+                        Task { await daemon.runSetup(showOnboarding: false); busy = false }
                     }
                     Button("Show Logs") { NSWorkspace.shared.open(model.config.logsDir) }
                     Spacer()

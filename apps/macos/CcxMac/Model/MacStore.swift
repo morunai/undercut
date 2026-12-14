@@ -20,7 +20,6 @@ struct Toast: Identifiable, Equatable {
 @Observable
 final class MacStore {
     private(set) var state = DaemonState()
-    private(set) var extras: [String: ThreadExtras] = [:]
     private(set) var activity = ActivityTracker()
     private(set) var connection: ConnectionState = .connecting
     private(set) var hasLoaded = false
@@ -88,66 +87,41 @@ final class MacStore {
 
     // MARK: Reducer
 
-    func load(_ snapshot: MacSnapshot) {
-        state.load(snapshot.state)
-        extras = snapshot.extras
+    func load(_ snapshot: StateSnapshot) {
+        state.load(snapshot)
         activity.seed(threads: state.threads)
         loadedTranscripts.removeAll()
     }
 
-    func apply(_ event: MacEvent, now: Date = .now) {
+    func apply(_ event: DaemonEvent, now: Date = .now) {
         switch event {
-        case .core(let e):
-            switch e {
-            case .threadStatus(let id, let status):
-                activity.observe(threadId: id, from: state.thread(id)?.status, to: status, at: now)
-            case .threadUpserted(let t):
-                activity.observe(threadId: t.id, from: state.thread(t.id)?.status, to: t.status, at: now)
-            case .threadRemoved(let id):
-                activity.forget(id)
-                extras[id] = nil
-            case .snapshot:
-                break
-            default:
-                break
-            }
-            state.apply(e, now: now)
-            if case .snapshot = e { activity.seed(threads: state.threads) }
-        case .extras(let id, let x):
-            var merged = x
-            // A thread object without `activity` keeps the last one from a `thread.activity` event.
-            if merged.activity == nil { merged.activity = extras[id]?.activity }
-            extras[id] = merged
-        case .snapshotExtras(let all):
-            extras = all
-        case .activity(let id, let a):
-            extras[id, default: ThreadExtras()].activity = a
-        case .projectRemoved(let id):
-            removeProjectLocally(id)
+        case .threadStatus(let id, let status):
+            activity.observe(threadId: id, from: state.thread(id)?.status, to: status, at: now)
+        case .threadUpserted(let t):
+            activity.observe(threadId: t.id, from: state.thread(t.id)?.status, to: t.status, at: now)
+        case .threadRemoved(let id):
+            activity.forget(id)
+        default:
+            break
         }
-    }
-
-    private func removeProjectLocally(_ id: String) {
-        let gone = state.threads.filter { $0.projectID == id }.map(\.id)
-        for tid in gone { state.apply(.threadRemoved(id: tid)) }
-        state.projects.removeAll { $0.id == id }
-        state.lanes.removeAll { $0.projectID == id }
+        state.apply(event, now: now)
+        if case .snapshot = event { activity.seed(threads: state.threads) }
     }
 
     // MARK: Queries
 
     func thread(_ id: String) -> CcxThread? { state.thread(id) }
     func project(_ id: String) -> Project? { state.project(id) }
-    func extras(for id: String) -> ThreadExtras { extras[id] ?? ThreadExtras() }
+    func isTerminalThread(_ t: CcxThread) -> Bool { t.kind == .terminal }
 
-    func isTerminalThread(_ t: CcxThread) -> Bool {
-        t.kind.rawValue == PendingRoutes.terminalKind || extras[t.id]?.kind == PendingRoutes.terminalKind
-    }
+    /// A terminal thread with no claude running in it: show it as a plain shell.
+    func isPlainShell(_ t: CcxThread) -> Bool { t.kind == .terminal && t.claudeRunning != true }
 
-    func openElsewhere(_ threadId: String) -> OpenElsewhere? { extras[threadId]?.openElsewhere }
+    func openElsewhere(_ threadId: String) -> OpenElsewhere? { state.thread(threadId)?.openElsewhere }
 
     func indicator(for t: CcxThread, now: Date) -> WorkingIndicator? {
-        WorkingIndicator.make(thread: t, activity: extras[t.id]?.activity, local: activity.turns[t.id], now: now)
+        if isPlainShell(t) && t.status != .working { return nil }
+        return WorkingIndicator.make(thread: t, activity: state.activities[t.id], local: activity.turns[t.id], now: now)
     }
 
     /// Projects: pinned first, then by name.
@@ -231,7 +205,7 @@ final class MacStore {
     func deleteProject(_ id: String, force: Bool) async -> String? {
         do {
             try await api.deleteProject(id: id, force: force)
-            removeProjectLocally(id)
+            state.apply(.projectRemoved(id: id))
             return nil
         } catch let DaemonClientError.http(status, _, message) where status == 409 {
             return message ?? "The project still has running threads."
@@ -241,28 +215,16 @@ final class MacStore {
     }
 
     func newThread(projectId: String, kind: NewThreadChoice, title: String? = nil) async -> CcxThread? {
-        var created: CcxThread?
-        if kind == .terminal {
-            do {
-                let t = try await api.createThread(projectId: projectId, kind: kind, title: title)
-                state.apply(.threadUpserted(t))
-                extras[t.id, default: ThreadExtras()].kind = PendingRoutes.terminalKind
-                return t
-            } catch let DaemonClientError.http(400, _, message?) where message.contains("kind") {
-                toast = Toast(message: "This ccx background service can't open plain terminals yet. Reinstall it from Settings → Background Service, or start a Claude thread (⌘N).")
-                return nil
-            } catch {
-                toast = Toast(message: "Couldn't create the terminal: \(error.localizedDescription)")
-                return nil
-            }
-        }
-        await run("Couldn't create the thread") {
+        do {
             let t = try await api.createThread(projectId: projectId, kind: kind, title: title)
             state.apply(.threadUpserted(t))
-            if kind == .terminal { extras[t.id, default: ThreadExtras()].kind = PendingRoutes.terminalKind }
-            created = t
+            return t
+        } catch let DaemonClientError.http(400, _, message?) where kind == .terminal && message.contains("kind") {
+            toast = Toast(message: "This ccx background service can't open plain terminals yet. Update it in Settings → Background Service, or start a Claude thread (⌘N).")
+        } catch {
+            toast = Toast(message: "Couldn't create the \(kind == .terminal ? "terminal" : "thread"): \(error.localizedDescription)")
         }
-        return created
+        return nil
     }
 
     func renameThread(_ id: String, to title: String) async -> Bool {
@@ -326,9 +288,9 @@ final class MacStore {
     }
 
     func takeover(_ id: String) async -> Bool {
-        let ok = await run("Couldn't open the session here") { try await api.takeoverThread(id: id) }
-        if ok { extras[id, default: ThreadExtras()].openElsewhere = nil }
-        return ok
+        await run("Couldn't open the session here") {
+            if let t = try await api.takeoverThread(id: id) { state.apply(.threadUpserted(t)) }
+        }
     }
 
     func openLaneShell(_ laneId: String) async -> Bool {

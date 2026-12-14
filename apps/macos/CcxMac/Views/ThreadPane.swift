@@ -52,9 +52,13 @@ struct ThreadPane: View {
             VStack(spacing: 6) {
                 if let elsewhere = store.openElsewhere(thread.id), !thread.isUnmanaged {
                     Banner(symbol: "rectangle.on.rectangle", tint: .ccxStatusNeedsInputDot,
-                           title: "This session is open in \(elsewhere.description)",
-                           detail: "Open it here to keep working in ccx. The claude process in the other terminal will be closed.") {
-                        Button("Open Here…") { model.sheet = .takeover(thread.id) }
+                           title: elsewhere.duplicate
+                               ? "This session is open in two places — ccx and \(elsewhere.place)"
+                               : "This session is open in \(elsewhere.place)",
+                           detail: elsewhere.duplicate
+                               ? "Both write to the same conversation. Take it over so only this tab keeps going."
+                               : "Take it over to keep working here. The claude in the other terminal will be closed.") {
+                        Button("Take Over…") { model.sheet = .takeover(thread.id) }
                             .buttonStyle(PrimaryButtonStyle())
                     }
                 }
@@ -178,7 +182,7 @@ private struct ThreadHeader: View {
 
 private extension ThreadHeader {
     func statusText(_ store: MacStore) -> String {
-        if store.isTerminalThread(thread) && thread.activeSessionID == nil { return "Terminal" }
+        if store.isPlainShell(thread) { return "Terminal" }
         if thread.isUnmanaged { return "Outside ccx · read-only" }
         return thread.status.label
     }

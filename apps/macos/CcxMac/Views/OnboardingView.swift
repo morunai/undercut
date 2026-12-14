@@ -32,6 +32,9 @@ struct OnboardingView: View {
                     ForEach(daemon.steps, id: \.0) { step, state in
                         StepRow(title: step.rawValue, state: state)
                     }
+                    if let f = daemon.foreign {
+                        ForeignNotice(foreign: f)
+                    }
                     if let prereq = daemon.prerequisites, !prereq.missing.isEmpty {
                         MissingTools(missing: prereq.missing)
                     }
@@ -48,9 +51,16 @@ struct OnboardingView: View {
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.07)))
 
                 Group {
-                    if daemon.installComplete {
+                    if daemon.installComplete, daemon.foreign != nil {
+                        HStack(spacing: 10) {
+                            Button("Keep Using It") { finish() }.buttonStyle(SecondaryButtonStyle())
+                            Button("Switch Over") { Task { await daemon.switchOver() } }
+                                .buttonStyle(PrimaryButtonStyle())
+                                .keyboardShortcut(.defaultAction)
+                        }
+                    } else if daemon.installComplete {
                         Button {
-                            withAnimation(.easeOut(duration: 0.25)) { daemon.finishOnboarding() }
+                            finish()
                             if model.store.state.projects.isEmpty { model.addProject() }
                         } label: {
                             Text(model.store.state.projects.isEmpty ? "Add Your First Project…" : "Get Started")
@@ -59,7 +69,7 @@ struct OnboardingView: View {
                         .buttonStyle(PrimaryButtonStyle())
                         .keyboardShortcut(.defaultAction)
                     } else if daemon.installError != nil {
-                        Button("Try Again") { Task { await daemon.retryInstall() } }
+                        Button("Try Again") { Task { await daemon.retrySetup() } }
                             .buttonStyle(PrimaryButtonStyle())
                     } else {
                         Text("Setting things up — this takes a few seconds.")
@@ -77,6 +87,31 @@ struct OnboardingView: View {
             }
             .padding(40)
         }
+    }
+}
+
+private extension OnboardingView {
+    func finish() {
+        withAnimation(.easeOut(duration: 0.25)) { model.daemon.finishOnboarding() }
+    }
+}
+
+/// Setup found a ccx daemon that launchd did not start (e.g. `ccx daemon` in a terminal) on the port.
+private struct ForeignNotice: View {
+    var foreign: DaemonManager.ForeignDaemon
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("ccx is already running on this Mac")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.ccxStatusWorkingFg)
+            Text("A ccx daemon\(foreign.version.map { " (version \($0))" } ?? "") was started outside the app (pid \(foreign.pid)). You can keep using it, or switch over to the one that comes with the app — it starts at login and restarts itself. Switching stops only the daemon; your Claude sessions keep running.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Chrome.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.ccxStatusWorkingTint))
     }
 }
 

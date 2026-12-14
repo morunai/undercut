@@ -6,15 +6,15 @@ final class MacStoreTests: XCTestCase {
     func testRunLoadsSnapshotAndAppliesEvents() async {
         let api = FakeAPI()
         api.eventsToSend = [
-            .core(.threadStatus(threadId: "thr_1", status: .working)),
-            .extras(threadId: "thr_1", ThreadExtras(kind: "terminal")),
+            .threadStatus(threadId: "thr_1", status: .working),
+            .threadActivity(threadId: "thr_1", activity: Fixtures.activity()),
         ]
         let store = MacStore(api: api, autoReconnect: false)
         await store.run()
         XCTAssertTrue(store.hasLoaded)
         XCTAssertEqual(store.thread("thr_1")?.status, .working)
-        XCTAssertTrue(store.isTerminalThread(store.thread("thr_1")!))
         XCTAssertNotNil(store.activity.turns["thr_1"])
+        XCTAssertEqual(store.indicator(for: store.thread("thr_1")!, now: .now)?.verb, "Ideating")
         XCTAssertEqual(store.connectionEpoch, 1)
     }
 
@@ -27,13 +27,17 @@ final class MacStoreTests: XCTestCase {
         XCTAssertTrue(store.state.threads.isEmpty)
     }
 
-    func testExtrasKeepActivityFromActivityEvents() {
+    func testPlainShellHasNoIndicatorUntilClaudeRuns() {
         let store = MacStore(api: FakeAPI())
         store.load(FakeAPI().snapshot)
-        store.apply(.activity(threadId: "thr_1", ThreadActivity(startedAt: 1, outputTokens: 5)))
-        store.apply(.extras(threadId: "thr_1", ThreadExtras(openElsewhere: OpenElsewhere(pid: 3))))
-        XCTAssertEqual(store.extras(for: "thr_1").activity?.outputTokens, 5)
-        XCTAssertEqual(store.openElsewhere("thr_1")?.pid, 3)
+        let shell = Fixtures.thread(Fixtures.threadJSON(id: "t", kind: "terminal"))
+        store.apply(.threadUpserted(shell))
+        XCTAssertTrue(store.isPlainShell(store.thread("t")!))
+        XCTAssertNil(store.indicator(for: store.thread("t")!, now: .now))
+        store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(id: "t", status: "working", kind: "terminal",
+                                                                         extra: ["claudeRunning": true]))))
+        XCTAssertFalse(store.isPlainShell(store.thread("t")!))
+        XCTAssertEqual(store.indicator(for: store.thread("t")!, now: .now)?.phase, .working)
     }
 
     func testDeleteThreadReturnsRefusalAndForceWorks() async {
@@ -74,8 +78,9 @@ final class MacStoreTests: XCTestCase {
         XCTAssertTrue(store.toast?.message.contains("can't open plain terminals") == true)
     }
 
-    func testNewTerminalMarksKind() async {
+    func testNewTerminal() async {
         let api = FakeAPI()
+        api.createdThread = Fixtures.thread(Fixtures.threadJSON(id: "thr_new", kind: "terminal"))
         let store = MacStore(api: api)
         let t = await store.newThread(projectId: "prj_1", kind: .terminal)
         XCTAssertEqual(t?.id, "thr_new")
@@ -90,7 +95,10 @@ final class MacStoreTests: XCTestCase {
         let blank = await store.renameThread("thr_1", to: "   ")
         XCTAssertFalse(blank)
         XCTAssertTrue(api.calls.isEmpty)
-        store.apply(.extras(threadId: "thr_1", ThreadExtras(openElsewhere: OpenElsewhere())))
+        store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(extra: ["openElsewhere": [
+            "pid": 5, "pids": [5], "sessionId": "s", "duplicate": false, "since": 1]]))))
+        XCTAssertEqual(store.openElsewhere("thr_1")?.pid, 5)
+        api.takeoverResult = Fixtures.thread()
         let ok = await store.takeover("thr_1")
         XCTAssertTrue(ok)
         XCTAssertNil(store.openElsewhere("thr_1"))

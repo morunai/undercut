@@ -78,8 +78,7 @@ struct WorkingLine: View {
         switch indicator.phase {
         case .working:
             TimelineView(.periodic(from: .now, by: 0.125)) { ctx in
-                let live = WorkingIndicator(phase: .working, verb: indicator.verb,
-                                            elapsed: indicator.elapsed, tokens: indicator.tokens)
+                let live = indicator
                 HStack(spacing: 5) {
                     Text(WorkingIndicator.glyph(at: ctx.date))
                         .foregroundStyle(Chrome.claude)

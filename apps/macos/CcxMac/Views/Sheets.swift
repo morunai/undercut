@@ -235,7 +235,7 @@ private struct TakeoverSheet: View {
         SheetFrame(symbol: "exclamationmark.triangle.fill", tint: .ccxStatusNeedsInputDot,
                    title: "Open “\(t?.title ?? "")” here?") {
             VStack(alignment: .leading, spacing: 8) {
-                Text("This session is open in \(elsewhere?.description ?? "another terminal"). To continue it in ccx, the claude process there will be closed.")
+                Text("This session is open in \(elsewhere?.place ?? "another terminal")\(elsewhere.map { " (pid \($0.pids.map(String.init).joined(separator: ", ")))" } ?? ""). To continue it in ccx, that claude process will be closed. Its terminal window stays open.")
                     .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("Anything it is doing right now stops. The conversation itself is kept and continues here.")
@@ -244,7 +244,7 @@ private struct TakeoverSheet: View {
             }
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button("Close It There and Open Here") {
+            Button("Take Over") {
                 busy = true
                 Task {
                     if await model.store.takeover(threadId) {

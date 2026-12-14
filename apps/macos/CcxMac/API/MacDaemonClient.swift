@@ -51,16 +51,16 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         try JSONDecoder().decode(HealthInfo.self, from: try await send("GET", "v1/health"))
     }
 
-    func fetchState() async throws -> MacSnapshot {
+    func fetchState() async throws -> StateSnapshot {
         try WireCompat.decodeSnapshot(try await send("GET", "v1/state"))
     }
 
-    func events() async -> AsyncStream<MacEvent> {
+    func events() async -> AsyncStream<DaemonEvent> {
         var req = URLRequest(url: endpoint.eventsURL)
         authorize(&req)
         let socket = session.webSocketTask(with: req)
         socket.maximumMessageSize = 64 * 1024 * 1024
-        let (stream, continuation) = AsyncStream.makeStream(of: MacEvent.self)
+        let (stream, continuation) = AsyncStream.makeStream(of: DaemonEvent.self)
         let pump = Task {
             socket.resume()
             defer { continuation.finish() }
@@ -73,7 +73,7 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
                 case .data(let d): data = d
                 @unknown default: continue
                 }
-                for event in WireCompat.decodeEvent(data) { continuation.yield(event) }
+                if let event = WireCompat.decodeEvent(data) { continuation.yield(event) }
             }
         }
         let pinger = Task {
@@ -103,19 +103,24 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
     }
 
     func renameProject(id: String, name: String) async throws {
-        let r = PendingRoutes.updateProject(escape(id))
-        _ = try await send(r.method, r.path, body: ["name": name])
+        _ = try await send("PATCH", "v1/projects/\(escape(id))", body: UpdateProjectRequest(name: name, pinned: nil))
     }
 
     func deleteProject(id: String, force: Bool) async throws {
-        let r = PendingRoutes.deleteProject(escape(id))
-        _ = try await send(r.method, r.path, query: force ? [URLQueryItem(name: "force", value: "true")] : [])
+        _ = try await send("DELETE", "v1/projects/\(escape(id))",
+                           query: force ? [URLQueryItem(name: "force", value: "true")] : [])
     }
 
     func createThread(projectId: String, kind: NewThreadChoice, title: String?) async throws -> CcxThread {
-        let body = CreateThreadBody.make(projectId: projectId, choice: kind, title: title)
-        let data = try await send("POST", "v1/threads", body: body)
+        let data = try await send("POST", "v1/threads", body: Self.createRequest(projectId: projectId, choice: kind, title: title))
         return try Self.decodeThread(from: data)
+    }
+
+    /// The "+" menu items as `POST /v1/threads` bodies (docs/api-changes-2026-12.md §3).
+    static func createRequest(projectId: String, choice: NewThreadChoice, title: String?) -> CreateThreadRequest {
+        CreateThreadRequest(baseRef: nil, branch: nil, kind: choice == .terminal ? .terminal : nil, projectID: projectId,
+                            projectName: nil, prompt: nil, repoPath: nil, title: title,
+                            worktree: choice == .worktree ? true : nil)
     }
 
     func updateThread(id: String, patch: ThreadPatch) async throws {
@@ -146,9 +151,9 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
                            query: force ? [URLQueryItem(name: "force", value: "true")] : [])
     }
 
-    func takeoverThread(id: String) async throws {
-        let r = PendingRoutes.takeover(escape(id))
-        _ = try await send(r.method, r.path)
+    func takeoverThread(id: String) async throws -> CcxThread? {
+        let data = try await send("POST", "v1/threads/\(escape(id))/takeover")
+        return try? Self.decodeThread(from: data)
     }
 
     func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] {
@@ -180,13 +185,11 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
 
     /// Thread from `{thread}` / `{thread, project}` responses, through the wire shim (unknown kinds).
     static func decodeThread(from data: Data) throws -> CcxThread {
-        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              var thread = root["thread"] as? [String: Any] else {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let thread = root["thread"] as? [String: Any] else {
             throw DaemonClientError.http(status: 200, code: nil, message: "Unexpected answer from the daemon.")
         }
-        _ = WireCompat.normalizeThread(&thread)
-        root["thread"] = thread
-        return try JSONDecoder().decode(CcxThread.self, from: JSONSerialization.data(withJSONObject: thread))
+        return try WireCompat.decodeThread(thread)
     }
 
     private func escape(_ segment: String) -> String {

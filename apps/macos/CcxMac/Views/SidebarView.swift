@@ -189,7 +189,7 @@ struct ThreadRow: View {
         let isTerminal = store.isTerminalThread(t)
         HStack(alignment: .top, spacing: 8) {
             Group {
-                if isTerminal && t.activeSessionID == nil {
+                if store.isPlainShell(t) {
                     Image(systemName: "terminal")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(Chrome.textTertiary)
@@ -265,7 +265,7 @@ private struct Subline: View {
         if let note = thread.statusNote, !note.isEmpty { return note }
         if thread.status == .dormant { parts.append("Resumes when opened") }
         else if thread.status == .exited { parts.append("Exited") }
-        else if isTerminal && thread.activeSessionID == nil { parts.append("Terminal") }
+        else if isTerminal && thread.claudeRunning != true { parts.append("Terminal") }
         if let branch = thread.branch, !branch.isEmpty { parts.append(branch) }
         parts.append(Format.ago(thread.updatedDate))
         return parts.joined(separator: " · ")

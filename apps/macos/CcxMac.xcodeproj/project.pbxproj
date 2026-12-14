@@ -8,13 +8,13 @@
 
 /* Begin PBXBuildFile section */
 		048518A33E9B17315AB22EFB /* InspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5794660B9979C43EBC6C44 /* InspectorView.swift */; };
+		0514D129B532E494E1DECB84 /* WireCompat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65A6F87E177277F3476A9BD1 /* WireCompat.swift */; };
 		093D6283DDCA90A7685FC66D /* DaemonManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD22B9EA45110725419F381B /* DaemonManager.swift */; };
 		1453B7C09FE05657F1091723 /* TerminalAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90F8B1E6FA2EF18BB2C63AAC /* TerminalAppearance.swift */; };
 		173837609E5139D959A6CE9C /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC2970DE010194C1247D324 /* OnboardingView.swift */; };
 		1D38556B45A65DB75907A520 /* ProtocolSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52E02028D359C427C69A0ED4 /* ProtocolSupport.swift */; };
 		1D5376CB2905C3C925F09B44 /* InstallerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF8A4FDC1C1278E0E2B2E6E3 /* InstallerTests.swift */; };
 		1EDAD81532CFFDA389AB53DB /* daemon in Resources */ = {isa = PBXBuildFile; fileRef = 0A999AE7A6D5401844260C1C /* daemon */; };
-		22C3EDF215F9F5E7510CB5D6 /* PendingAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF9646E1E1A33C7915A78CB3 /* PendingAPI.swift */; };
 		2592562FC2D539CA289B6A00 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 58A5895D154F9C82804263D1 /* SwiftTerm */; };
 		3177450F93223A51D9CE49CC /* TabBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38DD783C02E7A5CABF5928EC /* TabBarView.swift */; };
 		39165EBEFF54CDBEFCEFE5B4 /* TerminalSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6503FED9458EBFB2793C2EF /* TerminalSession.swift */; };
@@ -30,6 +30,7 @@
 		61BBD81C41F6CBF03EE00153 /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D390AB38129EC8DDEE86711 /* DesignTokens.swift */; };
 		6C72DFDAA4A00BD50564B1AC /* DaemonAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5638DDA1EE49C269122DE3F9 /* DaemonAPI.swift */; };
 		6F447128113D5C49FA6FE28C /* CcxTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 554C52EC48FC30D06CCB8E4A /* CcxTerminalView.swift */; };
+		74A3BE64AC397D167CB61DBC /* WireCompatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A5FBFB0FB62CB98E38DC84D /* WireCompatTests.swift */; };
 		752D79A4E16743673ABE3344 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDDE2E9B878FA712B0BC22A2 /* AppModel.swift */; };
 		77BA502EF1094DA1473F6F0E /* Fixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C447853C1C254C3B58C2A4F /* Fixtures.swift */; };
 		7B7688096DD935244E5AECF6 /* TerminalInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C18DC63E5C36AD1DC14F6B2 /* TerminalInputTests.swift */; };
@@ -48,7 +49,6 @@
 		BABB064A75466FE0B334470C /* DaemonConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75664F41CD49B7D4A29C50A0 /* DaemonConfig.swift */; };
 		BC1373F065835F5BA09BAE8F /* Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0397BA1CF01CCABA16D2D16 /* Protocol.swift */; };
 		C39A026248CCFD15B43D6327 /* TerminalContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10CAA28D823646FBF222B480 /* TerminalContainer.swift */; };
-		C83B4D9FB2C298A452C383F9 /* PendingAPITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FCE600EDD07FA31C70D07B1 /* PendingAPITests.swift */; };
 		CB2EAABD8FFF4D8B5F0D99A2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3FC39ECF59933A687229D162 /* Assets.xcassets */; };
 		DCA7EAB5D2A8B64065F510A6 /* LiveDaemonClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FCD89C304A99B8EB1A2E731 /* LiveDaemonClient.swift */; };
 		EFB1098A322B4131F37EDA9D /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5BC5608AB43AC79A38631FD /* SettingsView.swift */; };
@@ -87,6 +87,7 @@
 		5638DDA1EE49C269122DE3F9 /* DaemonAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonAPI.swift; sourceTree = "<group>"; };
 		5A6CD2AA68984554D0AC2BDB /* PtyConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PtyConnection.swift; path = ../ios/Ccx/Data/PtyConnection.swift; sourceTree = "<group>"; };
 		5D390AB38129EC8DDEE86711 /* DesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DesignTokens.swift; path = ../ios/Ccx/Design/DesignTokens.swift; sourceTree = "<group>"; };
+		65A6F87E177277F3476A9BD1 /* WireCompat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireCompat.swift; sourceTree = "<group>"; };
 		6C18DC63E5C36AD1DC14F6B2 /* TerminalInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalInputTests.swift; sourceTree = "<group>"; };
 		703C248E6EC074AFA038BE0D /* CommandPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPalette.swift; sourceTree = "<group>"; };
 		75664F41CD49B7D4A29C50A0 /* DaemonConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DaemonConfig.swift; path = ../ios/Ccx/Data/DaemonConfig.swift; sourceTree = "<group>"; };
@@ -94,8 +95,8 @@
 		7C447853C1C254C3B58C2A4F /* Fixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fixtures.swift; sourceTree = "<group>"; };
 		7E5794660B9979C43EBC6C44 /* InspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorView.swift; sourceTree = "<group>"; };
 		7F4F13C2029D7D8B58A6395C /* ThreadPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadPane.swift; sourceTree = "<group>"; };
+		8A5FBFB0FB62CB98E38DC84D /* WireCompatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireCompatTests.swift; sourceTree = "<group>"; };
 		8EF775A48A711CF557FF55B4 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
-		8FCE600EDD07FA31C70D07B1 /* PendingAPITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingAPITests.swift; sourceTree = "<group>"; };
 		90F8B1E6FA2EF18BB2C63AAC /* TerminalAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAppearance.swift; sourceTree = "<group>"; };
 		9671738EC996EF2A6946FFDF /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
 		A38A8C93DF27CA435756CBD2 /* MainView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainView.swift; sourceTree = "<group>"; };
@@ -113,7 +114,6 @@
 		EDDE2E9B878FA712B0BC22A2 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		F89555B8BFE898A3469C6730 /* DaemonInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonInstaller.swift; sourceTree = "<group>"; };
 		FF8A4FDC1C1278E0E2B2E6E3 /* InstallerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallerTests.swift; sourceTree = "<group>"; };
-		FF9646E1E1A33C7915A78CB3 /* PendingAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingAPI.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -143,9 +143,9 @@
 				FF8A4FDC1C1278E0E2B2E6E3 /* InstallerTests.swift */,
 				D00F52E9F9A02E27605A2384 /* MacDaemonClientTests.swift */,
 				11F9CFDE23D05100555D7D67 /* ModelTests.swift */,
-				8FCE600EDD07FA31C70D07B1 /* PendingAPITests.swift */,
 				0B48CDF192CD945C28FFD66C /* StoreTests.swift */,
 				6C18DC63E5C36AD1DC14F6B2 /* TerminalInputTests.swift */,
+				8A5FBFB0FB62CB98E38DC84D /* WireCompatTests.swift */,
 			);
 			path = CcxMacTests;
 			sourceTree = "<group>";
@@ -236,7 +236,7 @@
 			children = (
 				5638DDA1EE49C269122DE3F9 /* DaemonAPI.swift */,
 				274578D4896B4C1A09DFF6D4 /* MacDaemonClient.swift */,
-				FF9646E1E1A33C7915A78CB3 /* PendingAPI.swift */,
+				65A6F87E177277F3476A9BD1 /* WireCompat.swift */,
 			);
 			path = API;
 			sourceTree = "<group>";
@@ -430,7 +430,6 @@
 				3CD0B38F96B5C260EAFA27E8 /* MacStore.swift in Sources */,
 				986D2377BBA182B17B5378CC /* MainView.swift in Sources */,
 				173837609E5139D959A6CE9C /* OnboardingView.swift in Sources */,
-				22C3EDF215F9F5E7510CB5D6 /* PendingAPI.swift in Sources */,
 				BC1373F065835F5BA09BAE8F /* Protocol.swift in Sources */,
 				1D38556B45A65DB75907A520 /* ProtocolSupport.swift in Sources */,
 				553ED026BE2E9D6B6655E7F9 /* PtyConnection.swift in Sources */,
@@ -444,6 +443,7 @@
 				39165EBEFF54CDBEFCEFE5B4 /* TerminalSession.swift in Sources */,
 				A5B0E64BBDE1FA86CB37C40B /* ThreadPane.swift in Sources */,
 				A6DA7ABCD37592DAA808D8BC /* ThreadTree.swift in Sources */,
+				0514D129B532E494E1DECB84 /* WireCompat.swift in Sources */,
 				8B452D5D2270708BC54E60E1 /* WorkingIndicator.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -456,9 +456,9 @@
 				1D5376CB2905C3C925F09B44 /* InstallerTests.swift in Sources */,
 				3A5D5B0D82B71E5384B3597B /* MacDaemonClientTests.swift in Sources */,
 				A57746E137B353B175B8D388 /* ModelTests.swift in Sources */,
-				C83B4D9FB2C298A452C383F9 /* PendingAPITests.swift in Sources */,
 				9A3E5069FAF26C6ED8920F57 /* StoreTests.swift in Sources */,
 				7B7688096DD935244E5AECF6 /* TerminalInputTests.swift in Sources */,
+				74A3BE64AC397D167CB61DBC /* WireCompatTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

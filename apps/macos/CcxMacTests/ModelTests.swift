@@ -99,12 +99,18 @@ final class WorkingIndicatorTests: XCTestCase {
         XCTAssertEqual(WorkingIndicator.tokens(1_260_000), "1.3M")
     }
 
-    func testWorkingWithDaemonActivity() {
+    func testWorkingFromDaemonActivityTicksFromStartedAt() {
         let now = Date(epochMs: 20_000)
-        let ind = WorkingIndicator.make(thread: thread("working"), activity: ThreadActivity(startedAt: 3_000, outputTokens: 1532),
-                                        local: nil, now: now)
+        let a = Fixtures.activity(elapsed: 15, startedAt: 3_000, tokens: 1532, updatedAt: 18_000)
+        let ind = WorkingIndicator.make(thread: thread("working"), activity: a, local: nil, now: now)
         XCTAssertEqual(ind?.phase, .working)
-        XCTAssertEqual(ind?.text, "Working… 17s · ↓ 1.5k tokens")
+        XCTAssertEqual(ind?.text, "Ideating… 17s · ↓ 1.5k tokens")
+    }
+
+    func testWorkingWithoutStartedAtAddsTimeSinceCapture() {
+        let a = Fixtures.activity(elapsed: 10, startedAt: nil, updatedAt: 20_000)
+        XCTAssertEqual(WorkingIndicator.make(thread: thread("working"), activity: a, local: nil, now: Date(epochMs: 25_000))?.text,
+                       "Ideating… 15s")
     }
 
     func testWorkingFallsBackToLocalTurn() {
@@ -114,13 +120,11 @@ final class WorkingIndicatorTests: XCTestCase {
         XCTAssertEqual(ind?.text, "Working… 36s")
     }
 
-    func testDoneLineUsesDaemonVerb() {
-        let a = ThreadActivity(startedAt: 0, endedAt: 36_000, verb: "Brewing", working: false)
+    func testDoneLineFromDaemon() {
+        let a = Fixtures.activity(state: "done", verb: "Brewed", elapsed: 36)
         let ind = WorkingIndicator.make(thread: thread("idle"), activity: a, local: nil, now: .now)
         XCTAssertEqual(ind?.phase, .done)
         XCTAssertEqual(ind?.text, "Brewed for 36s")
-        let baked = ThreadActivity(startedAt: 0, endedAt: 5_000, verb: "Baking", working: false)
-        XCTAssertEqual(WorkingIndicator.make(thread: thread("idle"), activity: baked, local: nil, now: .now)?.text, "Baked for 5s")
     }
 
     func testDoneLineFromLocalTurnAndNoiseFilter() {

@@ -47,31 +47,41 @@ struct WorkingIndicator: Equatable, Sendable {
     var verb: String
     var elapsed: TimeInterval
     var tokens: Int?
+    /// ↑ (sent) instead of ↓ (received).
+    var tokensUp: Bool = false
 
     static let spinnerFrames: [String] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"]
     static let doneGlyph = "✻"
 
-    /// Combines the thread status, the daemon's `activity` (preferred) and the local turn timing.
+    /// Combines the thread status, the daemon's `thread.activity` (the TUI's own spinner line, preferred) and the
+    /// local turn timing (older daemons).
     static func make(thread: CcxThread, activity: ThreadActivity?, local: LocalTurn?, now: Date) -> WorkingIndicator? {
-        let working = thread.status == .working || (activity?.isWorking == true && thread.status != .needsInput)
-        let started = activity?.startedAt.map(Date.init(epochMs:)) ?? local?.startedAt
         if thread.status == .needsInput {
             return WorkingIndicator(phase: .waiting, verb: "Waiting for you", elapsed: 0, tokens: nil)
         }
-        if working {
-            let start = started ?? Date(epochMs: thread.updatedAt)
-            // Without the daemon's verb, stay neutral rather than contradict the spinner word in the TUI.
-            let verb = activity?.verb.flatMap(Self.presentVerb) ?? "Working"
-            return WorkingIndicator(phase: .working, verb: verb, elapsed: max(0, now.timeIntervalSince(start)),
-                                    tokens: activity?.outputTokens)
+        if let a = activity, !a.verb.isEmpty {
+            let tokens = a.tokens
+            let up = a.tokensDirection == .up
+            switch a.state {
+            case .working:
+                // Tick locally from startedAt; else from the last captured elapsed time.
+                let elapsed = a.startedAt.map { now.timeIntervalSince(Date(epochMs: $0)) }
+                    ?? Double(a.elapsedSEC ?? 0) + max(0, now.timeIntervalSince(Date(epochMs: a.updatedAt)))
+                return WorkingIndicator(phase: .working, verb: a.verb, elapsed: max(0, elapsed), tokens: tokens, tokensUp: up)
+            case .done:
+                guard let secs = a.elapsedSEC else { return nil }
+                return WorkingIndicator(phase: .done, verb: a.verb, elapsed: Double(secs), tokens: nil)
+            }
         }
-        guard thread.status == .idle || thread.status == .done else { return nil }
-        let ended = activity?.endedAt.map(Date.init(epochMs:)) ?? local?.endedAt
-        guard let start = started, let end = ended, end >= start else { return nil }
-        let duration = end.timeIntervalSince(start)
+        if thread.status == .working {
+            let start = local?.startedAt ?? Date(epochMs: thread.updatedAt)
+            return WorkingIndicator(phase: .working, verb: "Working", elapsed: max(0, now.timeIntervalSince(start)), tokens: nil)
+        }
+        guard thread.status == .idle || thread.status == .done,
+              let turn = local, let end = turn.endedAt, end >= turn.startedAt else { return nil }
+        let duration = end.timeIntervalSince(turn.startedAt)
         guard duration >= 1 else { return nil }
-        let verb = activity?.verb.flatMap(Self.pastVerb) ?? "Worked"
-        return WorkingIndicator(phase: .done, verb: verb, elapsed: duration, tokens: activity?.outputTokens)
+        return WorkingIndicator(phase: .done, verb: "Worked", elapsed: duration, tokens: nil)
     }
 
     /// Spinner glyph for a point in time (cycles ~8 frames per second).
@@ -83,7 +93,7 @@ struct WorkingIndicator: Equatable, Sendable {
         switch phase {
         case .working:
             var s = "\(verb)… \(Self.duration(elapsed))"
-            if let tokens, tokens > 0 { s += " · ↓ \(Self.tokens(tokens)) tokens" }
+            if let tokens, tokens > 0 { s += " · \(tokensUp ? "↑" : "↓") \(Self.tokens(tokens)) tokens" }
             return s
         case .done:
             return "\(verb) for \(Self.duration(elapsed))"
@@ -111,21 +121,6 @@ struct WorkingIndicator: Equatable, Sendable {
         }
     }
 
-    private static func presentVerb(_ v: String) -> String? {
-        let t = v.trimmingCharacters(in: CharacterSet(charactersIn: "…. ")).capitalizedFirst
-        return t.isEmpty ? nil : t
-    }
-
-    private static func pastVerb(_ v: String) -> String? {
-        let t = v.trimmingCharacters(in: CharacterSet(charactersIn: "…. ")).capitalizedFirst
-        guard !t.isEmpty else { return nil }
-        if t.hasSuffix("ed") { return t }
-        if t.hasSuffix("ing") {
-            let stem = String(t.dropLast(3))
-            return stem.hasSuffix("e") ? stem + "d" : stem + "ed"
-        }
-        return t
-    }
 }
 
 extension String {

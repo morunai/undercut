@@ -15,10 +15,13 @@ struct MainView: View {
             } detail: {
                 VStack(spacing: 0) {
                     TabBarView()
-                    if let notice = model.daemon.staleNotice {
+                    if let f = model.daemon.foreign, !model.daemon.showsOnboarding {
                         Banner(symbol: "arrow.triangle.2.circlepath", tint: .ccxStatusWorkingDot,
-                               title: "Daemon update available", detail: notice) { EmptyView() }
-                            .padding(.horizontal, 10).padding(.bottom, 6)
+                               title: "Another ccx daemon is running (pid \(f.pid)\(f.version.map { ", version \($0)" } ?? ""))",
+                               detail: "It was started outside the app, so ccx can't keep it updated or restart it after a crash. Switching over stops it; your Claude sessions keep running.") {
+                            Button("Switch Over") { Task { await model.daemon.switchOver() } }.buttonStyle(PrimaryButtonStyle())
+                        }
+                        .padding(.horizontal, 10).padding(.bottom, 6)
                     }
                     ConnectionBanner()
                     DetailBody()

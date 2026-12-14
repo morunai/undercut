@@ -25,9 +25,16 @@ enum Fixtures {
     static func data(_ obj: Any) -> Data { try! JSONSerialization.data(withJSONObject: obj) }
 
     static func thread(_ json: [String: Any] = threadJSON()) -> CcxThread {
-        var j = json
-        _ = WireCompat.normalizeThread(&j)
-        return try! JSONDecoder().decode(CcxThread.self, from: data(j))
+        try! WireCompat.decodeThread(json)
+    }
+
+    static func activity(_ thread: String = "thr_1", state: String = "working", verb: String = "Ideating", elapsed: Int? = 17,
+                         startedAt: Int? = nil, tokens: Int? = nil, updatedAt: Int = 20_000) -> ThreadActivity {
+        var a: [String: Any] = ["threadId": thread, "state": state, "verb": verb, "text": "\(verb)…", "updatedAt": updatedAt]
+        if let elapsed { a["elapsedSec"] = elapsed }
+        if let startedAt { a["startedAt"] = startedAt }
+        if let tokens { a["tokens"] = tokens; a["tokensDirection"] = "down" }
+        return try! JSONDecoder().decode(ThreadActivity.self, from: data(a))
     }
 
     static func project(_ json: [String: Any] = projectJSON()) -> Project {
@@ -44,11 +51,11 @@ enum Fixtures {
 /// In-memory `DaemonAPI` recording calls.
 final class FakeAPI: DaemonAPI, @unchecked Sendable {
     var label: String { "fake" }
-    var snapshot = MacSnapshot(state: try! JSONDecoder().decode(StateSnapshot.self, from: Fixtures.data(Fixtures.stateJSON())), extras: [:])
+    var snapshot = try! WireCompat.decodeSnapshot(Fixtures.data(Fixtures.stateJSON()))
     var calls: [String] = []
     var error: (any Error)?
     var createdThread = Fixtures.thread(Fixtures.threadJSON(id: "thr_new", title: "New"))
-    var eventsToSend: [MacEvent] = []
+    var eventsToSend: [DaemonEvent] = []
 
     private func record(_ s: String) throws {
         calls.append(s)
@@ -56,8 +63,8 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     }
 
     func health() async throws -> HealthInfo { try record("health"); return HealthInfo(version: "0.1.0") }
-    func fetchState() async throws -> MacSnapshot { try record("state"); return snapshot }
-    func events() async -> AsyncStream<MacEvent> {
+    func fetchState() async throws -> StateSnapshot { try record("state"); return snapshot }
+    func events() async -> AsyncStream<DaemonEvent> {
         let events = eventsToSend
         return AsyncStream { c in
             for e in events { c.yield(e) }
@@ -74,13 +81,14 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     func updateThread(id: String, patch: ThreadPatch) async throws { try record("updateThread \(id) \(patch)") }
     func deleteThread(id: String, force: Bool) async throws -> DeleteThreadResponse {
         try record("deleteThread \(id) force=\(force)")
-        return DeleteThreadResponse(branchDeleted: false, threadID: id, windowKilled: true, worktreeRemoved: false)
+        return DeleteThreadResponse(branchDeleted: false, keptWorktree: nil, threadID: id, windowKilled: true, worktreeRemoved: false)
     }
     func forkThread(id: String) async throws -> CcxThread { try record("fork \(id)"); return createdThread }
     func openThread(id: String) async throws { try record("open \(id)") }
     func trustThread(id: String) async throws { try record("trust \(id)") }
     func adoptThread(id: String, force: Bool) async throws { try record("adopt \(id) force=\(force)") }
-    func takeoverThread(id: String) async throws { try record("takeover \(id)") }
+    var takeoverResult: CcxThread?
+    func takeoverThread(id: String) async throws -> CcxThread? { try record("takeover \(id)"); return takeoverResult }
     func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { try record("transcript"); return [] }
     func openLaneShell(laneId: String) async throws { try record("laneShell \(laneId)") }
     func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? { nil }

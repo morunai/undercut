@@ -50,14 +50,12 @@ enum Automation {
         case "new":
             if parts.count > 1, let kind = NewThreadChoice(rawValue: parts[1]) { model.newThread(kind) }
         case "fake-open-elsewhere":
-            if parts.count > 1 {
-                model.store.apply(.extras(threadId: parts[1], ThreadExtras(openElsewhere: OpenElsewhere(pid: 48213, app: "Warp"))))
-            }
-        case "fake-activity":
-            if parts.count > 1 {
-                let now = Date().epochMs
-                model.store.apply(.activity(threadId: parts[1],
-                                            ThreadActivity(startedAt: now - 17_000, outputTokens: 1532, working: true)))
+            // Screenshot aid only: mark a thread as open in Warp, as the daemon would.
+            if parts.count > 1, let t = model.store.thread(parts[1]), let data = try? JSONEncoder().encode(t),
+               var json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                json["openElsewhere"] = ["pid": 48213, "pids": [48213], "sessionId": t.activeSessionID ?? "s", "tty": "ttys008",
+                                         "app": "Warp", "duplicate": false, "since": Date().epochMs]
+                if let fake = try? WireCompat.decodeThread(json) { model.store.apply(.threadUpserted(fake)) }
             }
         case "stats":
             for s in model.terminals.all {

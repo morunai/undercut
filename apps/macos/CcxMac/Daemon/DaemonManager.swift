@@ -1,33 +1,51 @@
 import Foundation
 import Observation
 
-/// Brings the daemon up without the user running anything: on launch it checks `GET /v1/health`; installs the bundled
-/// daemon as a launchd agent on first launch (with a friendly onboarding), restarts an installed agent that is down, and
-/// upgrades an app-installed daemon that is older than the one inside the app.
+/// Brings the daemon up without the user running anything (docs/api-changes-2026-12.md §5): on launch it checks
+/// `GET /v1/health`; when the daemon is missing or is not the one inside the app (version/build differ) it runs the
+/// bundled `ccxd setup --json`, which installs or upgrades the LaunchAgent and waits until the daemon answers.
+/// First launch shows the onboarding while that runs. A daemon that launchd did not start (e.g. `ccx daemon` in a
+/// terminal) is left alone unless the user chooses "Switch Over".
 @MainActor
 @Observable
 final class DaemonManager {
     enum StepState: Equatable { case pending, running, done, failed }
 
+    enum Step: String, CaseIterable, Sendable {
+        case check = "Checking this Mac"
+        case install = "Installing the background service"
+        case start = "Starting it"
+    }
+
     enum Phase: Equatable {
         case checking
-        /// First launch: the onboarding screen is up and the install runs.
+        /// First launch: onboarding is up while setup runs.
         case onboarding
+        /// Silent install/upgrade/repair.
         case upgrading
         case ready
         /// Could not reach or start the daemon.
         case unavailable(String)
     }
 
+    /// A daemon not started by launchd holds the port.
+    struct ForeignDaemon: Equatable {
+        var pid: Int
+        var version: String?
+        var url: String
+    }
+
     private(set) var phase: Phase = .checking
-    private(set) var steps: [(DaemonInstaller.Step, StepState)] = DaemonInstaller.Step.allCases.map { ($0, .pending) }
+    private(set) var steps: [(Step, StepState)] = Step.allCases.map { ($0, .pending) }
     private(set) var prerequisites: Prerequisites?
     private(set) var installError: String?
-    /// Install finished and the daemon answers: onboarding shows "Get started".
+    /// Setup finished and the daemon answers: onboarding shows "Get started".
     private(set) var installComplete = false
     private(set) var runningVersion: String?
-    /// The running daemon is older than the app's and was not installed by the app (we do not replace it).
-    private(set) var staleNotice: String?
+    private(set) var runningBuild: String?
+    private(set) var capabilities: [String] = []
+    private(set) var foreign: ForeignDaemon?
+    private(set) var lastReport: SetupReport?
 
     @ObservationIgnored let config: DaemonConfig
     @ObservationIgnored let installer: DaemonInstaller
@@ -38,87 +56,104 @@ final class DaemonManager {
          defaults: UserDefaults = .standard) {
         self.config = config
         self.api = api
-        self.installer = DaemonInstaller(config: config, bundled: bundled)
+        installer = DaemonInstaller(config: config, bundled: bundled)
         self.defaults = defaults
     }
 
-    var bundledVersion: String? { installer.bundled?.version }
-    var bundledKind: String? { installer.bundled?.kind }
-
-    /// Onboarding stays up until the user dismisses it after a successful install.
+    var bundledVersion: String? { installer.bundled.map { "\($0.version) (\($0.build))" } }
+    var onboarded: Bool { defaults.bool(forKey: "ccx.onboarded") }
     var showsOnboarding: Bool { phase == .onboarding }
+
+    func supports(_ capability: String) -> Bool { capabilities.contains(capability) }
 
     func start() async {
         phase = .checking
-        if let health = await probe(attempts: 2) {
-            runningVersion = health.version
-            await upgradeIfNeeded(running: health.version)
+        let health = await probe(attempts: 2)
+        if let health { note(health) }
+        if let health, installer.bundled.map({ $0.matches(health) }) ?? true {
+            phase = .ready
+            if !onboarded { defaults.set(true, forKey: "ccx.onboarded") }
             return
         }
-        if installer.isPlistInstalled {
-            await installer.start()
-            if let health = await waitForHealth(seconds: 12) {
-                runningVersion = health.version
-                await upgradeIfNeeded(running: health.version)
-                return
-            }
-            if installer.isManagedByApp {
-                // Broken install (copy deleted, crash loop): reinstall quietly.
-                await install(showOnboarding: false)
-                return
-            }
-            phase = .unavailable("The ccx background service is installed but does not answer. Check its log in \(Format.shortPath(config.logsDir.path)).")
-            return
-        }
-        await install(showOnboarding: true)
+        // Missing, stale or foreign: let setup sort it out. Visible on first launch, silent afterwards.
+        await runSetup(showOnboarding: !onboarded, daemonWasUp: health != nil)
     }
 
-    /// First install (onboarding) or repair.
-    func install(showOnboarding: Bool) async {
+    /// First install, upgrade or repair through `ccxd setup --json`.
+    func runSetup(showOnboarding: Bool, daemonWasUp: Bool = false) async {
         installError = nil
         installComplete = false
-        steps = DaemonInstaller.Step.allCases.map { ($0, .pending) }
+        foreign = nil
+        steps = Step.allCases.map { ($0, .pending) }
         phase = showOnboarding ? .onboarding : .upgrading
+        mark(.check)
         let prereq = await installer.prerequisites()
         prerequisites = prereq
+        mark(.install)
         do {
-            try await installer.install(prerequisites: prereq) { step in
-                await MainActor.run { self.mark(step) }
+            let report = try await installer.setup(prerequisites: prereq)
+            lastReport = report
+            mark(.start)
+            if let f = report.foreignDaemon {
+                // Usable as is: connect to it, and offer to switch over to the managed copy.
+                foreign = ForeignDaemon(pid: f.pid ?? 0, version: f.version, url: f.url)
+                runningVersion = f.version
+                for i in steps.indices { steps[i].1 = .done }
+                installComplete = true
+                if !showOnboarding { phase = .ready }
+                return
             }
+            guard report.ok, let health = await waitForHealth(seconds: 20) else {
+                throw InstallError.setupFailed(
+                    prereq.missing.isEmpty ? report.problem
+                        : "ccx needs \(prereq.missing.joined(separator: ", ")), which this Mac does not have yet.")
+            }
+            note(health)
             for i in steps.indices { steps[i].1 = .done }
-            guard let health = await waitForHealth(seconds: 25) else {
-                throw InstallError.didNotStart(
-                    prereq.missing.isEmpty
-                        ? "The background service did not start. Its log is in \(Format.shortPath(config.logsDir.path))."
-                        : "The background service needs \(prereq.missing.joined(separator: ", ")), which this Mac does not have yet.")
-            }
-            runningVersion = health.version
             installComplete = true
             defaults.set(true, forKey: "ccx.onboarded")
             if !showOnboarding { phase = .ready }
         } catch {
             if let i = steps.firstIndex(where: { $0.1 == .running }) { steps[i].1 = .failed }
             installError = error.localizedDescription
-            if !showOnboarding { phase = .unavailable(error.localizedDescription) }
+            if !showOnboarding {
+                // A stale daemon that still answers is better than none.
+                phase = daemonWasUp ? .ready : .unavailable(error.localizedDescription)
+            }
         }
     }
 
+    /// Stop the foreign daemon (tmux and claude keep running) and let setup start the managed one.
+    func switchOver() async {
+        guard let f = foreign else { return }
+        installError = nil
+        let stopped = await installer.stopForeignDaemon(pid: Int32(f.pid))
+        guard stopped else {
+            installError = "Couldn't stop the other ccx daemon (pid \(f.pid)). Quit it, then try again."
+            return
+        }
+        await runSetup(showOnboarding: phase == .onboarding)
+    }
+
     func finishOnboarding() {
+        defaults.set(true, forKey: "ccx.onboarded")
         phase = .ready
     }
 
-    func retryInstall() async {
-        await install(showOnboarding: phase == .onboarding || phase == .checking)
+    func retrySetup() async {
+        await runSetup(showOnboarding: phase == .onboarding || phase == .checking)
     }
 
     func restartDaemon() async {
         await installer.restart()
-        _ = await waitForHealth(seconds: 10)
+        if let h = await waitForHealth(seconds: 10) { note(h) }
     }
 
     func uninstall(removeData: Bool) async -> String? {
         do {
-            try await installer.uninstall(removeData: removeData)
+            var prereq = prerequisites
+            if prereq == nil { prereq = await installer.prerequisites() }
+            try await installer.uninstall(removeData: removeData, prerequisites: prereq ?? Prerequisites(path: []))
             defaults.set(false, forKey: "ccx.onboarded")
             phase = .unavailable("ccx's background service was removed. Quit ccx, or reinstall it from Settings.")
             runningVersion = nil
@@ -130,22 +165,15 @@ final class DaemonManager {
 
     // MARK: Internals
 
-    private func mark(_ step: DaemonInstaller.Step) {
-        for i in steps.indices {
-            if steps[i].0 == step { steps[i].1 = .running } else if steps[i].1 == .running { steps[i].1 = .done }
-        }
+    private func note(_ h: HealthInfo) {
+        runningVersion = h.version
+        runningBuild = h.build
+        capabilities = h.capabilities
     }
 
-    private func upgradeIfNeeded(running: String) async {
-        guard let bundled = installer.bundled, DaemonVersion.isOlder(running, than: bundled.version) else {
-            phase = .ready
-            return
-        }
-        if installer.isManagedByApp {
-            await install(showOnboarding: false)
-        } else {
-            staleNotice = "The running ccx daemon is version \(running); this app ships \(bundled.version). Quit the old daemon and reopen ccx to update it."
-            phase = .ready
+    private func mark(_ step: Step) {
+        for i in steps.indices {
+            if steps[i].0 == step { steps[i].1 = .running } else if steps[i].1 == .running { steps[i].1 = .done }
         }
     }
 

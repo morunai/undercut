@@ -154,7 +154,7 @@ private struct TabItem: View {
         switch tab {
         case .thread(let id):
             if let t = model.store.thread(id) {
-                if model.store.isTerminalThread(t) && t.activeSessionID == nil {
+                if model.store.isPlainShell(t) {
                     Image(systemName: "terminal").font(.system(size: 10, weight: .semibold)).foregroundStyle(Chrome.textTertiary)
                 } else {
                     StatusDot(status: t.status, size: 6.5, live: model.store.isConnected)

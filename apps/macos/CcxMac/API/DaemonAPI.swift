@@ -9,19 +9,19 @@ protocol DaemonAPI: Sendable {
 
     /// `GET /v1/health` (no state; also tells which daemon version answers).
     func health() async throws -> HealthInfo
-    /// `GET /v1/state` plus the fields the generated types do not know yet.
-    func fetchState() async throws -> MacSnapshot
-    /// `WS /v1/events`, decoded. Finishes when the connection drops.
-    func events() async -> AsyncStream<MacEvent>
+    /// `GET /v1/state`
+    func fetchState() async throws -> StateSnapshot
+    /// `WS /v1/events`, decoded for the shared reducer. Finishes when the connection drops.
+    func events() async -> AsyncStream<DaemonEvent>
 
     /// `POST /v1/projects`: register a git repository or a workspace folder (the daemon picks the kind).
     func createProject(path: String, name: String?) async throws -> Project
-    /// Rename a project (see `PendingAPI.swift`).
+    /// `PATCH /v1/projects/:id {name}` (display name only).
     func renameProject(id: String, name: String) async throws
-    /// Remove a project from ccx (see `PendingAPI.swift`). Files on disk are never touched.
+    /// `DELETE /v1/projects/:id[?force=true]`: 409 while it has threads and no `force`. Files are never touched.
     func deleteProject(id: String, force: Bool) async throws
 
-    /// `POST /v1/threads` (claude / worktree) or a terminal thread (see `PendingAPI.swift`).
+    /// `POST /v1/threads`: a terminal (`kind: terminal`), claude in the project folder, or claude in a worktree.
     func createThread(projectId: String, kind: NewThreadChoice, title: String?) async throws -> CcxThread
     /// `PATCH /v1/threads/:id`
     func updateThread(id: String, patch: ThreadPatch) async throws
@@ -35,9 +35,9 @@ protocol DaemonAPI: Sendable {
     func trustThread(id: String) async throws
     /// `POST /v1/threads/:id/adopt[?force=true]`: "Move into ccx".
     func adoptThread(id: String, force: Bool) async throws
-    /// Close the claude that has this thread's session open in another terminal and continue here
-    /// (see `PendingAPI.swift`).
-    func takeoverThread(id: String) async throws
+    /// `POST /v1/threads/:id/takeover`: end the claude that has this session open in another terminal
+    /// (`Thread.openElsewhere.pids`) and resume it in ccx's window.
+    func takeoverThread(id: String) async throws -> CcxThread?
 
     /// `GET /v1/threads/:id/transcript[?agentId]`
     func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage]
@@ -94,43 +94,32 @@ struct ThreadPatch: Encodable, Equatable, Sendable {
 struct HealthInfo: Decodable, Equatable, Sendable {
     var ok: Bool
     var version: String
+    var build: String?
     var pid: Int?
     var startedAt: Int?
+    var executable: String?
+    var capabilities: [String]
 
-    enum CodingKeys: String, CodingKey { case ok, version, pid, startedAt }
+    enum CodingKeys: String, CodingKey { case ok, version, build, pid, startedAt, executable, capabilities }
 
-    init(ok: Bool = true, version: String, pid: Int? = nil, startedAt: Int? = nil) {
+    init(ok: Bool = true, version: String, build: String? = nil, pid: Int? = nil, capabilities: [String] = []) {
         self.ok = ok
         self.version = version
+        self.build = build
         self.pid = pid
-        self.startedAt = startedAt
+        self.capabilities = capabilities
     }
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         ok = (try? c.decode(Bool.self, forKey: .ok)) ?? true
         version = (try? c.decode(String.self, forKey: .version)) ?? "0.0.0"
+        build = try? c.decode(String.self, forKey: .build)
         pid = try? c.decode(Int.self, forKey: .pid)
         startedAt = try? c.decode(Int.self, forKey: .startedAt)
+        executable = try? c.decode(String.self, forKey: .executable)
+        capabilities = (try? c.decode([String].self, forKey: .capabilities)) ?? []
     }
-}
 
-/// `GET /v1/state` plus per-thread fields the generated protocol types do not have yet.
-struct MacSnapshot: Sendable {
-    var state: StateSnapshot
-    var extras: [String: ThreadExtras]
-}
-
-/// One decoded wire event. A wire event can yield several of these (e.g. `.core` + `.extras`).
-enum MacEvent: Sendable {
-    /// Everything the shared reducer (`DaemonState.apply`) understands.
-    case core(DaemonEvent)
-    /// Extra fields of one thread object (replace that thread's extras).
-    case extras(threadId: String, ThreadExtras)
-    /// Extra fields of every thread in a snapshot (replace all extras).
-    case snapshotExtras([String: ThreadExtras])
-    /// Activity update for a thread (`nil` clears it).
-    case activity(threadId: String, ThreadActivity?)
-    /// A project was removed from ccx (its threads go with it).
-    case projectRemoved(id: String)
+    func supports(_ capability: String) -> Bool { capabilities.contains(capability) }
 }
