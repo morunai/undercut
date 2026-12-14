@@ -68,13 +68,18 @@ Deleting a thread (or a project with `force`) removes a worktree / branch **only
 thread** (`worktree: true` on create or fork). These flags are that evidence, persisted. A folder an outside
 session was adopted into (even a real linked git worktree of the repo), the repository itself, and anything a
 user made are never removed. When the owner is deleted while a fork still uses the same worktree, the fork
-becomes the owner. Store migration v7 marks existing managed threads whose worktree is in ccx's default location
-(`<repo>/../.ccx-worktrees/`); threads in a custom `CCX_WORKTREE_ROOT` from before v7 keep their worktree on
-delete (remove it by hand).
+becomes the owner. Existing rows (store migrations v7/v8): ownership only where the names prove ccx made it: the
+folder is named `<slug>-<last 6 characters of the thread id>` (what ccx creates), and the branch is owned when it
+is `ccx/<that folder name>`. A folder's location alone proves nothing (a user's own checkout under
+`.ccx-worktrees/` stays theirs); v8 re-derives the rows an earlier v7 marked by location. **Changed (Dec 15):**
+deleting removes an owned worktree only while it is still the checkout ccx made: a linked worktree of the
+repository with the recorded branch checked out. Anything else there now (the branch was switched, the folder
+replaced) is kept with its branch, also with `force`, and reported as `keptWorktree`.
 
 ### `DeleteThreadResponse.keptWorktree` (new, optional)
 
-Only set by a project delete (see above).
+Set by a project delete (work kept, see above), and by any delete that kept an owned worktree because it is no
+longer the checkout ccx made.
 
 ### Event `project.deleted` (new)
 
@@ -184,14 +189,15 @@ POST /v1/threads
 
 `terminal` threads only: a claude started in that terminal is running (SessionStart seen, no SessionEnd yet).
 Absent = false. Use it to switch the tab between "shell" and "claude" presentation (e.g. show the chat view /
-composer only while true).
+composer only while true). It stays true while that claude is suspended (`^Z`) or behind another job: it is
+cleared only by SessionEnd, the shell dying, or when no claude process is left on the tab's terminal at all.
 
 ### Behaviour of terminal threads
 
 | | |
 |---|---|
 | Terminal (PTY) | `WS /v1/threads/:id/pty` exactly like other threads |
-| `POST /v1/threads/:id/prompt` | only while `claudeRunning` is true; otherwise **409** (text would run as a shell command) |
+| `POST /v1/threads/:id/prompt` | only while `claudeRunning` is true **and the thread's own claude is the tab's foreground job** (the claude whose hooks reported the thread's active session; without a hook report, the only claude in the foreground). Checked before the paste, again immediately before the text reaches the pane, and before Enter. Otherwise **409**, nothing typed (a suspended claude: "bring it back with `fg`"; the next prompt checks again) |
 | Status | `idle` with no claude; `working`/`needs_input`/`idle` from hooks while claude runs; back to `idle` when claude exits (not `exited`); `exited` only when the shell itself died |
 | `POST /v1/threads/:id/open` | restarts a dead shell; after a tmux crash the shell comes back and resumes the session that was running |
 | Fork | `POST /v1/threads/:id/fork` works once a session exists (the fork is a normal claude thread) |
@@ -228,7 +234,7 @@ so taking over A never ends an independent fork.
 | `app` | string? | `Warp`, `iTerm`, `Terminal`, `VS Code`, `Cursor`, `Ghostty`, `kitty`, `Alacritty`, `WezTerm`, `Zed`, `tmux`, `SSH`, or the `.app` name |
 | `duplicate` | bool | the same session is open in two places at once (ccx's window **and** outside, or two outside terminals): both append to one transcript — warn |
 | `since` | int | epoch ms first seen |
-| `processes` | [`ProcessIdentity`] | `{pid, started}` for every pid; `started` is the process start time as `ps -o lstart` prints it (opaque). **Send these back to take over.** |
+| `processes` | [`ProcessIdentity`] | `{pid, started, sessionId}` for every pid; `started` is the process start time as `ps -o lstart` prints it (opaque, `""` when the process table did not report it: such a process cannot be taken over); `sessionId` (**new, Dec 15**) the session that process writes. **Send these back to take over, unchanged.** |
 
 It arrives with ordinary `thread.updated` events (and in snapshots); absent = not open elsewhere.
 
@@ -249,17 +255,24 @@ view shows the placeholder until the user takes over (or the outside claude exit
 ### `POST /v1/threads/:id/takeover` (new) — body `TakeoverRequest` (required)
 
 ```json
-{"processes": [{"pid": 84423, "started": "Tue Dec 15 01:23:45 2026"}]}
+{"processes": [{"pid": 84423, "started": "Tue Dec 15 01:23:45 2026", "sessionId": "a04413cf-1c16-4f04-8e80-b1ab47ffa1d2"}]}
 ```
-Exactly `openElsewhere.processes` as shown to the user. The daemon re-detects and answers **409** if that set
-changed (a process appeared, exited or a pid was reused; the refreshed `openElsewhere` arrives in a
-`thread.updated` event: show it and ask again). It also checks first that the destination can resume the
-session (a **terminal tab** must be idle at its shell prompt, or have no live shell; a program running in its
-foreground → 409, nothing is signalled). Then: SIGTERM, SIGKILL after 3 s, each signal only after re-checking
-that the pid is still the same process (same start time and command line); waits until they are gone; resumes
-the session: a claude thread's window opens as usual, a terminal tab gets a fresh login shell that runs
-`claude --resume <session>` (verified: claude must become its foreground job), an unmanaged thread is moved into
-ccx like `adopt`. Nothing else is ever signalled. A request without a body is 400.
+Exactly `openElsewhere.processes` as shown to the user, **including each `sessionId`** (Dec 15: a request item
+without `sessionId` or `started` is **400**). The daemon re-detects and answers **409** if that set changed: a
+process appeared, exited, a pid was reused, or a confirmed process now writes another session (claude can switch
+sessions without changing pid, start time or arguments); the refreshed `openElsewhere` arrives in a
+`thread.updated` event: show it and ask again. It also checks first that the destination can resume the session:
+its folder is accessible (else **503** `unavailable`, see §6) and exists, and a **terminal tab** must be idle at its
+shell prompt (its own shell, nothing in the foreground; a program running there, also one the shell `exec`ed,
+→ 409). Nothing is signalled when any of this fails. Right before signalling, every confirmed process is checked
+once more (same process, same session; a change → 409, nothing signalled). Then: SIGTERM, SIGKILL after 3 s
+(re-checked right before); a process that changes while exiting → 409, nothing resumed. Once they are gone every
+writer is detected again: another claude on the session now → 409, nothing resumed, the placeholder stays held.
+Then it resumes the session: a claude thread's window opens as usual, a terminal tab gets a fresh login shell that
+runs `claude --resume <session>` (zsh/bash from ccx's startup files; fish and other shells via a `/bin/sh` wrapper
+that runs claude, then the shell), verified: that claude's `SessionStart` must arrive and it must be the tab's
+foreground job; an unmanaged thread is moved into ccx like `adopt`. Nothing else is ever signalled. One take over
+per thread runs at a time. A request without a body is 400.
 
 ```json
 {"ok": true, "killedPids": [84423],
@@ -283,7 +296,12 @@ ccx thread takeover <thread> [--yes] [--json]   # asks on a TTY, showing pid/app
 
 `scripts/build-daemon-binary.sh [--out <path>] [--target bun-darwin-arm64|bun-darwin-x64]` →
 **`dist/ccxd`** (~100 MB, `bun build --compile`). One file: daemon, CLI, MCP server (`ccxd mcp`), hook
-scripts and JSON schemas embedded. Prints `{"version":"0.2.0","build":"<git describe>"}`. Bundle it as
+scripts and JSON schemas embedded. Prints `{"version":"0.2.0","build":"<git describe>.<fingerprint>"}` and writes
+`dist/ccxd.fingerprint`. **Build id (changed Dec 15):** `<git describe --always --dirty>.<first 12 hex digits of
+scripts/daemon-fingerprint.sh>`, a hash over everything the binary embeds (daemon/packages sources, hook scripts,
+schemas, lock/config files, bun version), so two builds from one dirty revision with different code report
+different builds and the app's version/build comparison restarts the daemon. `apps/macos/scripts/bundle-daemon.sh`
+uses the same fingerprint script. Bundle it as
 `Contents/Resources/ccxd` (sign it with the app).
 
 ### `ccx setup` (new) — what the app runs silently
@@ -340,17 +358,24 @@ too).
 
 Removes only **this** installation: the launchd service is booted out only if `launchctl print` shows it runs
 this `$CCX_HOME`'s daemon, the plist only if its `Label` and `CCX_HOME` match (else `ok: false`,
-`launchAgent: "conflict"`, nothing changed). A bootout that fails stops it before anything is deleted
-(`launchAgent: "failed"`). Then the `ccx` link, the binary and the hook scripts setup recorded in its manifest,
-and the daemon's generated terminal files (recognised by their header); directories only when empty, so a
-user's own script in `~/.ccx/hooks` stays. Hook scripts are kept when the global hooks could not be removed
-(Claude Code's settings still run them). Keeps `~/.ccx` data (database, token, logs) and never touches tmux or
-running claude sessions.
+`launchAgent: "conflict"`, nothing changed). launchd drops a booted-out service asynchronously: uninstall waits
+(≤5 s) until `launchctl print` confirms it is gone, so the first run succeeds. A bootout that fails, a service that
+does not go away, or a `launchctl` that cannot tell whether the service exists (error, timeout) stops it before
+anything is deleted (`launchAgent: "failed"`). Then the `ccx` link, the binary and the hook scripts setup recorded
+in its manifest, and the daemon's generated terminal files (recognised by their header); directories only when
+empty, so a user's own script in `~/.ccx/hooks` stays. A file that cannot be removed is reported in `notes` (its
+step `failed`, `ok: false`) and the manifest is kept, so running uninstall again finishes. Hook scripts are kept
+when the global hooks could not be removed (Claude Code's settings still run them). Keeps `~/.ccx` data
+(database, token, logs) and never touches tmux or running claude sessions.
 
 `--purge` also deletes ccx's data, only in a folder ccx can prove it owns (`.ccx-home` marker, or its database
-and token; never `$HOME`, `/` or a top-level folder): the database, token, audit log, generated config, `logs/*.log`
-and `exports/**/*.md`, then the folder if empty. Anything else stays, and `data: "updated"` plus a note list it;
-`data: "conflict"` when the folder is not provably ccx's.
+and token; never `$HOME`, `/` or a top-level folder), and only files in the exact layout ccx writes: the database,
+token, audit log, generated config, `logs/<name>.log`, `exports/<prj_id>/<thr_id>/<timestamp>.md`, and the
+terminal-tab folder `shell/` (zsh state in ccx's ZDOTDIR), then the folder if empty. A symlinked `logs` or
+`exports` is never followed. The `.ccx-home` marker is written only into a folder ccx created (or an empty one),
+never into a folder that already held files. Anything else stays, and `data: "updated"` plus a note list it;
+`data: "conflict"` when the folder is not provably ccx's; `data: "failed"` when a file could not be removed.
+(Terminal tabs now keep zsh's history in the user's own `$HISTFILE` location, not in ccx's ZDOTDIR.)
 
 ```json
 {"ok": true, "launchAgent": "removed", "executable": "removed", "cli": "removed", "hooksDir": "removed",
@@ -372,7 +397,7 @@ if health fails, or `version`/`build` differ from `ccxd version --json` of the b
 ### Other CLI
 
 ```
-ccx version --json     # {"version":"0.2.0","build":"8740614"}   (plain `ccx version` unchanged)
+ccx version --json     # {"version":"0.2.0","build":"8740614.3f9c2a1b7d0e"}   (plain `ccx version` unchanged)
 ccx mcp                # the stdio MCP server (what mcp.json runs for the binary)
 ```
 
@@ -399,6 +424,11 @@ it) while the prompt sat unanswered behind other windows.
   skips a folder that is not `ok`; user actions (`POST /v1/projects`, `POST /v1/threads`, open, adopt, delete,
   git worktree operations) wait ≤1.5 s for the probe and otherwise answer **503 `unavailable`** with a message
   that says what to allow, e.g. `ccx is waiting for access to your Desktop folder: answer the macOS prompt …`.
+- **One gate before every launch (Dec 15).** Every tmux window or pane ccx starts (new thread, workspace thread,
+  fork, open, respawn, recovery placeholder, lane shell, take over) passes the same check first: a folder that
+  is not accessible answers 503 before tmux is asked for anything. Recovery makes no placeholder in a folder that
+  is not accessible yet: the thread keeps its folder and session, stays `dormant`, and starts when it is opened
+  once access is granted.
 - Folders that are not `ok` are probed again every 30 s (a denied probe returns at once and never prompts again),
   so turning access on in System Settings is picked up without a restart.
 - Not macOS: nothing is protected, `folderAccess` is empty.
@@ -506,6 +536,10 @@ Forks are still nested under the thread they were forked from automatically (app
   the fork is moved (cleared only when that thread is deleted). Show a small "forked from X" hint for a fork
   whose `parentThreadId` differs from it (e.g. at the top level).
 - `userDetached`: true after a manual move to the top level.
+- `forkedFromSessionId` (**new, Dec 15**): forks only, the session the fork was made from, recorded at fork time
+  and never changed (not by a move, not when the source thread is deleted; store migration v9 fills it for
+  existing forks). Re-running a fork whose own transcript never appeared (open, prompt, recovery) uses it, never
+  the thread the fork is nested under now; with no known source the open answers 409 instead.
 
 Existing forks get `forkedFromThreadId = parentThreadId` (store migration v6).
 
@@ -534,6 +568,12 @@ ccx thread move <thread> --under <parent>
   `folderAccess`.
 - `Thread.ownsWorktree`, `Thread.ownsBranch` (§1): show "the worktree and branch are removed" only when set.
 - Take over: `TakeoverRequest` (required body), `ProcessIdentity`, `OpenElsewhere.processes` (§4).
+  **Dec 15:** `ProcessIdentity.sessionId` (Swift `sessionID: String?`): send `openElsewhere.processes` back
+  unchanged, with it; the daemon answers 400 without it. Handle 503 `unavailable` from take over (folder access).
+- `Thread.forkedFromSessionId` (§7, informational).
+- Swift: the generated memberwise initializers changed: `ProcessIdentity(pid:sessionID:started:)` and
+  `Thread(…, forkedFromSessionID:, forkedFromThreadID:, …)`; code that builds these values (mocks, previews, tests)
+  must pass the new argument (`nil` is fine).
 - `UpdateThreadRequest.parentThreadId`: the generated Swift struct has `String?`, whose synthesized encoder
   omits nil, so "top level" needs a hand-written body `{"parentThreadId": null}` (same as `statusNote: null`);
   `Thread.forkedFromThreadId`, `Thread.userDetached` (§7).
