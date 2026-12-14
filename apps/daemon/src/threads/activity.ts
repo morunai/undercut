@@ -121,7 +121,11 @@ export function parseActivity(capture: string): ParsedActivity | undefined {
 
 export interface ActivityMonitorDeps {
   store: Pick<Store, "getThread" | "listThreads">;
-  tmux: { capturePane(paneId: string): Promise<string> };
+  tmux: {
+    capturePane(paneId: string): Promise<string>;
+    /** One tmux call for every working pane (falls back to capturePane per pane when it throws). */
+    capturePanes?(paneIds: readonly string[]): Promise<Map<string, string>>;
+  };
   bus: Pick<EventBus, "publish" | "subscribe">;
   clock: Clock;
   /** Poll period while a thread is working. Default 1000 ms; 0 = no timer (call tick() yourself). */
@@ -184,7 +188,26 @@ export class ActivityMonitor {
   }
 
   private async pass(): Promise<void> {
-    await Promise.all([...this.working].map((id) => this.sample(id, "working")));
+    const ids = [...this.working];
+    const batch = this.deps.tmux.capturePanes;
+    if (batch && ids.length > 1) {
+      const panes = new Map<string, string>();
+      for (const id of ids) {
+        const pane = this.deps.store.getThread(id)?.tmuxPaneId;
+        if (pane) panes.set(id, pane);
+      }
+      try {
+        const screens = await batch.call(this.deps.tmux, [...panes.values()]);
+        for (const [id, pane] of panes) {
+          const screen = screens.get(pane);
+          if (screen !== undefined) this.apply(id, "working", screen);
+        }
+        return;
+      } catch {
+        // A pane vanished: capture one by one below.
+      }
+    }
+    await Promise.all(ids.map((id) => this.sample(id, "working")));
   }
 
   private onEvent(e: BusEvent): void {
@@ -244,9 +267,15 @@ export class ActivityMonitor {
     } catch {
       return false; // pane gone; the pane monitor handles status
     }
+    return this.apply(threadId, want, capture);
+  }
+
+  private apply(threadId: string, want: ThreadActivity["state"], capture: string): boolean {
     if (this.stopped) return false;
     // The status may have moved on while capture-pane ran.
     if (want === "working" && !this.working.has(threadId)) return false;
+    const thread = this.deps.store.getThread(threadId);
+    if (!thread) return false;
     const parsed = parseActivity(capture);
     if (!parsed || parsed.state !== want) return false;
     this.publish(thread, parsed);

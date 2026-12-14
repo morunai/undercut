@@ -216,6 +216,38 @@ describe("ActivityMonitor", () => {
     await s.monitor.stop();
   });
 
+  test("several working threads: one batched capture per tick; a failing batch falls back per pane", async () => {
+    const s = setup({ "%1": pane("working-ideating.txt"), "%2": pane("working-long.txt") });
+    const batches: string[][] = [];
+    let fail = false;
+    const monitor = new ActivityMonitor({
+      store: (s.monitor as unknown as { deps: { store: never } }).deps.store,
+      bus: (s.monitor as unknown as { deps: { bus: never } }).deps.bus,
+      clock: s.clock,
+      intervalMs: 0,
+      tmux: {
+        capturePane: async (id: string) => s.screens[id] as string,
+        capturePanes: async (ids: readonly string[]) => {
+          batches.push([...ids]);
+          if (fail) throw new Error("pane gone");
+          return new Map(ids.map((id) => [id, s.screens[id] as string] as const));
+        },
+      },
+    });
+    monitor.start();
+    s.setStatus("thr_a", "working");
+    s.setStatus("thr_b", "working");
+    await monitor.tick();
+    expect(batches.at(-1)).toEqual(["%1", "%2"]);
+    expect(monitor.get("thr_a")?.verb).toBe("Ideating");
+    expect(monitor.get("thr_b")?.verb).toBe("Spelunking");
+    fail = true;
+    s.screens["%2"] = pane("working-ansi.txt");
+    await monitor.tick();
+    expect(monitor.get("thr_b")?.verb).toBe("Brewing");
+    await monitor.stop();
+  });
+
   test("threads already working at start are polled; a missing pane is skipped", async () => {
     const s = setup({});
     s.setStatus("thr_b", "working");
