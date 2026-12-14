@@ -173,6 +173,15 @@ final class InstallerTests: XCTestCase {
         XCTAssertEqual(BundledDaemon.locate(env: ["CCX_BUNDLED_DAEMON": exe.path])?.build, "8740614")
     }
 
+    /// H8: builds from one dirty revision differ in their content fingerprint (`<git describe>.<fingerprint>`): a
+    /// running daemon with another fingerprint is stale, so startup runs setup again.
+    func testRunningDaemonWithAnotherFingerprintIsStale() {
+        let bundled = BundledDaemon(executable: URL(fileURLWithPath: "/x/ccxd"), version: "0.2.0", build: "bd9e39d-dirty.0123456789ab")
+        XCTAssertTrue(bundled.matches(HealthInfo(version: "0.2.0", build: "bd9e39d-dirty.0123456789ab")))
+        XCTAssertFalse(bundled.matches(HealthInfo(version: "0.2.0", build: "bd9e39d-dirty.ba9876543210")))
+        XCTAssertFalse(bundled.matches(HealthInfo(version: "0.2.0", build: "bd9e39d-dirty")), "a daemon built before fingerprints")
+    }
+
     func testSetupReportParsing() throws {
         let ok = #"{"ok":true,"version":"0.2.0","build":"b1","executable":{"path":"/x","status":"created"},"hooksDir":"/h","cli":{"path":"/l","target":"/x","status":"created","onPath":true},"launchAgent":{"path":"/p","status":"created","action":"bootstrap"},"daemon":{"url":"http://127.0.0.1:47800","healthy":true,"version":"0.2.0","build":"b1","pid":42},"notes":[]}"#
         let r = try XCTUnwrap(DaemonInstaller.parseReport("some log line\n" + ok + "\n"))
