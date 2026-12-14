@@ -72,6 +72,9 @@ describe("server configuration (D27, D29.5)", () => {
     expect(tmuxRaw(socket, "show-hooks", "-g", "-w")).toMatch(/pane-died\[0\] run-shell -b .true #\{window_name\}/);
     const env = tmuxRaw(socket, "show-environment", "-g");
     expect(env).not.toMatch(/^(CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|ORCA_)/m);
+    // Claude Code caps itself to 256 colours inside tmux without this.
+    expect(env).toMatch(/^CLAUDE_CODE_TMUX_TRUECOLOR=1$/m);
+    expect(env).toMatch(/^COLORTERM=truecolor$/m);
   });
 
   test("configureServer is idempotent and refuses a pane-died command that could break out of its quotes", async () => {

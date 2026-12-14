@@ -70,6 +70,17 @@ describe("claude shim", () => {
     expect(runShim(shim, [], { ...env, CCX_REAL_CLAUDE: real })).toContain("real: --settings");
   });
 
+  test("in a ccx terminal: claude gets CLAUDE_CODE_TMUX_TRUECOLOR=1 unless the user set it", () => {
+    const dir = join(home, "tcbin");
+    mkdirSync(dir, { recursive: true });
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell script.
+    writeFileSync(join(dir, "claude"), '#!/bin/sh\necho "tc=${CLAUDE_CODE_TMUX_TRUECOLOR-}"\n');
+    chmodSync(join(dir, "claude"), 0o755);
+    const env = { PATH: `${paths.shimDir}:${dir}:/usr/bin:/bin`, HOME: home, CCX_THREAD_ID: "thr_t" };
+    expect(runShim(shim, [], env)).toBe("tc=1");
+    expect(runShim(shim, [], { ...env, CLAUDE_CODE_TMUX_TRUECOLOR: "0" })).toBe("tc=0");
+  });
+
   test("pass-through: outside ccx, subcommands, print mode", () => {
     expect(runShim(shim, ["hi"], base)).toBe("real: hi hooks= cc=");
     const env = { ...base, CCX_THREAD_ID: "thr_t", CCX_SETTINGS: "/s" };
@@ -110,6 +121,8 @@ describe("terminal launch spec", () => {
       CCX_SETTINGS: "/h/launch-settings.json",
       CCX_MCP_CONFIG: "/h/mcp.json",
       CCX_REAL_CLAUDE: "/opt/claude",
+      COLORTERM: "truecolor",
+      CLAUDE_CODE_TMUX_TRUECOLOR: "1",
       PATH: "/h/shim:/usr/bin:/bin",
     });
     expect(spec.env.CCX_LAUNCH_HOOKS).toBeUndefined();

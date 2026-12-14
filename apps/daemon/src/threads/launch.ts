@@ -12,9 +12,11 @@
 import { LAUNCH_HOOKS_ENV, type Thread } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { LaunchMode, LaunchSpec } from "../interfaces";
-import { scrubbedNames } from "../tmux/env";
+import { scrubbedNames, TRUECOLOR_ENV } from "../tmux/env";
 import { promptText, sanitizePaste } from "../tmux/text";
 import type { TerminalPaths } from "./terminal";
+
+export { TRUECOLOR_ENV } from "../tmux/env";
 
 export interface LaunchContext {
   /** Config.claudeBin (CCX_CLAUDE_BIN). */
@@ -60,7 +62,7 @@ export function launchEnv(ctx: LaunchContext, threadId: string): Record<string, 
     CCX_THREAD_ID: threadId,
     CCX_DAEMON_URL: ctx.daemonUrl,
     CCX_HOME: ctx.home,
-    COLORTERM: "truecolor",
+    ...TRUECOLOR_ENV,
   };
   if (ctx.settingsPath) env[LAUNCH_HOOKS_ENV] = "1";
   return env;

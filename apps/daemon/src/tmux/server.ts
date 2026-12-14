@@ -34,7 +34,7 @@ import {
   tmuxError,
   windowOptions,
 } from "./adapter";
-import { isScrubbedClaudeVar } from "./env";
+import { isScrubbedClaudeVar, TRUECOLOR_ENV } from "./env";
 import { lazyPlaceholderCommand } from "./lazy";
 import { sanitizePaste } from "./text";
 
@@ -107,6 +107,8 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     } else {
       args.push(";", "set-hook", "-g", "-u", "pane-died");
     }
+    // Truecolor for every claude in this server, also panes respawned without ccx's launch env (TRUECOLOR_ENV).
+    for (const [name, value] of Object.entries(TRUECOLOR_ENV)) args.push(";", "set-environment", "-g", name, value);
     const r = await this.run(args);
     if (r.code !== 0) throw tmuxError("configure", r);
     await this.scrubServerEnv();

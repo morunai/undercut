@@ -34,6 +34,16 @@ export const SESSION_MARKERS: readonly string[] = [
   "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
 ];
 
+/**
+ * Colour env for claude inside tmux. Claude Code caps itself to 256 colours when it sees $TMUX, even with
+ * COLORTERM=truecolor (its orange then renders salmon, greys shift); CLAUDE_CODE_TMUX_TRUECOLOR=1 lifts the cap.
+ * Set in every launch command, every terminal-thread shell, and the ccx tmux server's global environment.
+ */
+export const TRUECOLOR_ENV: Readonly<Record<string, string>> = {
+  COLORTERM: "truecolor",
+  CLAUDE_CODE_TMUX_TRUECOLOR: "1",
+};
+
 const MARKER_SET: ReadonlySet<string> = new Set(SESSION_MARKERS);
 
 /** true for variables a ccx-launched claude must never inherit (D27, D34). Backend settings are kept. */

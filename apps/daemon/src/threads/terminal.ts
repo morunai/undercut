@@ -22,7 +22,14 @@ import { basename, isAbsolute, join } from "node:path";
 import type { Thread } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { LaunchMode, LaunchSpec } from "../interfaces";
-import { buildLaunch, type LaunchContext, type LaunchOptions, threadCwd, wrapLaunchCommand } from "./launch";
+import {
+  buildLaunch,
+  type LaunchContext,
+  type LaunchOptions,
+  TRUECOLOR_ENV,
+  threadCwd,
+  wrapLaunchCommand,
+} from "./launch";
 
 export interface TerminalPaths {
   /** Directory holding the `claude` shim (first on PATH in terminal windows). */
@@ -98,6 +105,9 @@ if [ -n "\${CCX_SETTINGS-}" ]; then
   export CCX_LAUNCH_HOOKS
 fi
 unset CLAUDECODE
+# Claude Code caps itself to 256 colours inside tmux unless told otherwise.
+CLAUDE_CODE_TMUX_TRUECOLOR=\${CLAUDE_CODE_TMUX_TRUECOLOR-1}
+export CLAUDE_CODE_TMUX_TRUECOLOR
 exec "$real" "$@"
 `;
 }
@@ -228,7 +238,7 @@ export function buildTerminalLaunch(
     CCX_HOME: ctx.home,
     CCX_TERMINAL: "1",
     CCX_SHIM_DIR: t.shimDir,
-    COLORTERM: "truecolor",
+    ...TRUECOLOR_ENV,
     PATH: [t.shimDir, ...(ctx.basePath ?? process.env.PATH ?? "").split(":").filter((d) => d && d !== t.shimDir)].join(
       ":",
     ),
