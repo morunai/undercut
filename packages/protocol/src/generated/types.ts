@@ -1516,6 +1516,166 @@ export type LaneConflictEventPayload = {
 }
 
 /**
+ * A device presented the pairing code: ask the user on the Mac (approve / deny, showing
+ * `claim.deviceName` and `claim.peer`).
+ */
+export type PairingRequestedEvent = {
+    payload: PairingRequestedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "pairing.requested";
+}
+
+export type PairingRequestedEventPayload = {
+    claim: PairingClaim;
+}
+
+/**
+ * A device that presented the pairing code and waits for the Mac's answer (GET
+ * /v1/pairing/pending, `pairing.requested` / `pairing.resolved` events).
+ */
+export type PairingClaim = {
+    createdAt: number;
+    /**
+     * Set once approved: the Device created for it.
+     */
+    deviceId?:  string;
+    deviceName: string;
+    /**
+     * Unanswered claims expire (5 minutes).
+     */
+    expiresAt: number;
+    /**
+     * `pcl_…`: what approve/deny take. Not the claimant's poll secret.
+     */
+    id:     string;
+    peer:   PairingPeer;
+    status: PairingClaimStatus;
+}
+
+/**
+ * Where a claim came from (show it in the confirmation).
+ */
+export type PairingPeer = {
+    /**
+     * Peer IP address (`127.0.0.1` for a claim made on this Mac).
+     */
+    address: string;
+    /**
+     * The claim came from this Mac itself (loopback or its own Tailscale address): warn, a
+     * phone never does that.
+     */
+    local: boolean;
+    /**
+     * Tailscale login of the peer (whois), when known.
+     */
+    login?: string;
+    /**
+     * Tailscale node name of the peer (whois), when known.
+     */
+    node?: string;
+}
+
+/**
+ * `pending`: waiting for the Mac to approve or deny. `approved`: a device token was issued
+ * (delivered once to the claimant's poll). `denied`: the Mac said no. `expired`: nobody
+ * answered within 5 minutes.
+ */
+export type PairingClaimStatus = "pending" | "approved" | "denied" | "expired";
+
+/**
+ * A claim was approved (`device` set), denied or expired: dismiss its confirmation.
+ */
+export type PairingResolvedEvent = {
+    payload: PairingResolvedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "pairing.resolved";
+}
+
+export type PairingResolvedEventPayload = {
+    claim:   PairingClaim;
+    device?: Device;
+}
+
+/**
+ * A paired device (an iPhone) with its own bearer token (`ccxd_…`, stored hashed; only the
+ * device holds it). Created by pairing (POST /v1/pairing → claim → approve on the Mac);
+ * revoked with DELETE /v1/devices/:id.
+ */
+export type Device = {
+    /**
+     * Unix epoch milliseconds.
+     */
+    createdAt: number;
+    /**
+     * `dev_` + 26 lowercase ULID characters.
+     */
+    id: string;
+    /**
+     * Last authenticated request (updated at most once a minute).
+     */
+    lastSeenAt?: number;
+    /**
+     * Tailscale login of the device's node when the claim came over Tailscale.
+     */
+    login?: string;
+    /**
+     * Name the device gave when it claimed the code (e.g. `Alex's iPhone`).
+     */
+    name: string;
+    /**
+     * Tailscale node name of the device when known.
+     */
+    node?: string;
+}
+
+/**
+ * A paired device was removed (DELETE /v1/devices/:id): its token no longer works and its
+ * sockets were closed (4401).
+ */
+export type DeviceRevokedEvent = {
+    payload: DeviceRevokedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "device.revoked";
+}
+
+export type DeviceRevokedEventPayload = {
+    deviceId: string;
+}
+
+/**
  * Full state; always the first message on a fresh WS /v1/events connection.
  */
 export type SnapshotEvent = {
@@ -1614,6 +1774,12 @@ export type HealthResponse = {
      */
     executable?: string;
     /**
+     * Identity of this daemon (`xxxx-xxxx-xxxx-xxxx`, derived from its token): the same value
+     * is in the pairing QR code and in the claim answers, so a phone can check it reached the
+     * Mac it scanned. Changes with `ccx token rotate`.
+     */
+    fingerprint?: string;
+    /**
      * macOS only: the privacy-protected folders (Desktop, Documents, Downloads, iCloud Drive,
      * other volumes) that hold a registered project or thread folder, and whether the daemon
      * may access them. Empty or absent: nothing to ask for. See docs/api-changes-2026-12.md
@@ -1669,6 +1835,187 @@ export type FolderAccessStatus = "ok" | "denied" | "pending";
  */
 export type FolderAccessResponse = {
     folderAccess: FolderAccess[];
+}
+
+/**
+ * POST /v1/pairing (loopback, the Mac's own token): opens the pairing window. One window at
+ * a time (a new offer replaces the old code). The code is single-use, valid 5 minutes, and
+ * burnt after 5 wrong claims.
+ */
+export type PairingOffer = {
+    /**
+     * `XXXX-XXXX` (Crockford base32): typed by hand when the camera cannot be used.
+     */
+    code:      string;
+    expiresAt: number;
+    pairingId: string;
+    payload:   PairingPayload;
+    /**
+     * Text to render as the QR code: `ccx-pair:v1:<base64url(payload JSON)>`.
+     */
+    qr:           string;
+    reachability: PairingReachability;
+}
+
+/**
+ * What the QR code carries (`PairingOffer.qr` = `ccx-pair:v1:` + base64url(JSON of this)).
+ * The phone tries `hosts` in order on `port`, then POSTs `code` to /v1/pairing/claim.
+ */
+export type PairingPayload = {
+    code:      string;
+    expiresAt: number;
+    /**
+     * HealthResponse.fingerprint of this daemon.
+     */
+    fingerprint: string;
+    /**
+     * Addresses that reach the daemon, best first: the MagicDNS name, then the Tailscale IPs.
+     * Empty when the daemon does not listen on Tailscale (see reachability).
+     */
+    hosts: string[];
+    /**
+     * This Mac's name, for the phone's list.
+     */
+    name?: string;
+    port:  number;
+    v:     number;
+}
+
+/**
+ * Can a phone reach this daemon? `ok` when it listens on a Tailscale address. Show
+ * `problems` (in order) otherwise.
+ */
+export type PairingReachability = {
+    hosts: PairingHost[];
+    /**
+     * Addresses the daemon listens on now (always 127.0.0.1, plus the Tailscale address).
+     */
+    listening: string[];
+    ok:        boolean;
+    problems:  PairingProblem[];
+    tailscale: PairingTailscale;
+}
+
+export type PairingHost = {
+    host: string;
+    kind: PairingHostKind;
+    /**
+     * The daemon accepts connections there right now. LAN addresses are never listened on (SPEC
+     * §0.9: loopback + Tailscale only); they are listed so the app can explain it.
+     */
+    listening: boolean;
+}
+
+export type PairingHostKind = "magicdns" | "tailscale" | "lan" | "loopback";
+
+/**
+ * Why a phone may not reach this Mac, with a sentence to show.
+ */
+export type PairingProblem = {
+    code:    PairingProblemCode;
+    message: string;
+}
+
+export type PairingProblemCode = "tailscale_disabled" | "tailscale_missing" | "tailscale_stopped" | "tailscale_not_listening";
+
+export type PairingTailscale = {
+    /**
+     * MagicDNS name of this Mac, e.g. `mac.tailnet-1234.ts.net`.
+     */
+    dnsName?: string;
+    /**
+     * false when the daemon runs with CCX_TAILSCALE=off.
+     */
+    enabled: boolean;
+    /**
+     * The `tailscale` CLI was found.
+     */
+    installed: boolean;
+    /**
+     * This Mac's Tailscale IPv4 addresses.
+     */
+    ips: string[];
+    /**
+     * The daemon listens on a Tailscale address.
+     */
+    listening: boolean;
+    /**
+     * Tailscale is connected (BackendState Running).
+     */
+    running: boolean;
+}
+
+/**
+ * POST /v1/pairing/claim (no Authorization; Tailscale listener; rate-limited). `code` is
+ * compared in constant time; dashes, spaces and case are ignored.
+ */
+export type PairingClaimRequest = {
+    code:       string;
+    deviceName: string;
+}
+
+/**
+ * 202: the Mac now shows a confirmation. Poll POST /v1/pairing/claim/poll with `pollToken`
+ * (about once a second) until the status is not `pending`.
+ */
+export type PairingClaimResponse = {
+    claimId:   string;
+    expiresAt: number;
+    /**
+     * Compare with the QR code's fingerprint.
+     */
+    fingerprint: string;
+    /**
+     * This Mac's name.
+     */
+    name?: string;
+    /**
+     * Secret of this claim; only the claimant has it.
+     */
+    pollToken: string;
+    status:    PairingClaimStatus;
+}
+
+export type PairingPollRequest = {
+    pollToken: string;
+}
+
+/**
+ * `approved` carries `token` + `deviceId` exactly once (the claim is gone afterwards: a
+ * later poll answers 404). Store the token in the Keychain and use it as `Authorization:
+ * Bearer <token>` on every route.
+ */
+export type PairingPollResponse = {
+    deviceId?:   string;
+    expiresAt:   number;
+    fingerprint: string;
+    status:      PairingClaimStatus;
+    /**
+     * The device token (`ccxd_…`): only in the first `approved` answer.
+     */
+    token?: string;
+}
+
+/**
+ * GET /v1/pairing/pending: claims waiting for the Mac's answer, oldest first.
+ */
+export type PairingPendingResponse = {
+    claims: PairingClaim[];
+}
+
+/**
+ * POST /v1/pairing/:id/approve | deny.
+ */
+export type PairingDecisionResponse = {
+    claim:   PairingClaim;
+    device?: Device;
+}
+
+/**
+ * GET /v1/devices: paired devices, oldest first.
+ */
+export type ListDevicesResponse = {
+    devices: Device[];
 }
 
 /**
@@ -2126,6 +2473,9 @@ export type Event =
   | LaneUpdatedEvent
   | LaneRemovedEvent
   | LaneConflictEvent
+  | PairingRequestedEvent
+  | PairingResolvedEvent
+  | DeviceRevokedEvent
   | SnapshotEvent;
 
 export type EventType = Event["type"];
@@ -2156,5 +2506,8 @@ export const EVENT_TYPES = [
   "lane.updated",
   "lane.removed",
   "lane.conflict",
+  "pairing.requested",
+  "pairing.resolved",
+  "device.revoked",
   "snapshot",
 ] as const satisfies readonly EventType[];

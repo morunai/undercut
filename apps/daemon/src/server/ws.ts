@@ -24,6 +24,8 @@ export interface WsData {
   /** Replay events after this seq instead of sending a snapshot (if the bus still has them). */
   since?: number;
   unsubscribe?: Unsubscribe;
+  /** Set when the client authenticated with a paired device's token (revocation closes it). */
+  deviceId?: string;
 }
 
 export interface EventStreamOptions {
@@ -79,6 +81,15 @@ export class EventStream {
     for (const ws of [...this.sockets]) {
       this.close(ws);
       ws.close(code, reason);
+    }
+  }
+
+  /** Close the clients of one paired device (revoked) with 4401. */
+  disconnectDevice(deviceId: string): void {
+    for (const ws of [...this.sockets]) {
+      if (ws.data.deviceId !== deviceId) continue;
+      this.close(ws);
+      ws.close(WS_CLOSE.revoked, "device revoked");
     }
   }
 

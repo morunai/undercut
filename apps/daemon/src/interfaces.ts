@@ -59,7 +59,7 @@ export interface Clock {
 }
 
 /** Daemon-assigned id kinds. Session ids and agent ids (tool_use_id) come from Claude Code. */
-export type IdKind = "project" | "thread" | "permission";
+export type IdKind = "project" | "thread" | "permission" | "device";
 
 export interface IdProvider {
   /**

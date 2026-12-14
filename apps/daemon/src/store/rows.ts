@@ -3,6 +3,7 @@ import type {
   Agent,
   AgentKind,
   AgentStatus,
+  Device,
   OpenElsewhere,
   PermissionDecidedBy,
   PermissionRequest,
@@ -134,6 +135,24 @@ function opt<T extends object, K extends keyof T>(target: T, key: K, value: T[K]
 }
 
 const bool = (v: number): boolean => v !== 0;
+
+export interface DeviceRow {
+  id: string;
+  name: string;
+  token_sha256: string;
+  created_at: number;
+  last_seen_at: number | null;
+  login: string | null;
+  node: string | null;
+}
+
+export function toDevice(r: DeviceRow): Device {
+  const d: Device = { id: r.id, name: r.name, createdAt: r.created_at };
+  opt(d, "lastSeenAt", r.last_seen_at);
+  opt(d, "login", r.login);
+  opt(d, "node", r.node);
+  return d;
+}
 
 export function toProject(r: ProjectRow): Project {
   return {

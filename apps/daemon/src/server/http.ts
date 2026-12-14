@@ -25,11 +25,12 @@ import { CcxError, notImplemented, toCcxError } from "../errors";
 import { createHookRoutes, HOOK_MAX_BODY_BYTES } from "../hooks/routes";
 import type { Clock, HookIngest, PermissionBroker, SpawnOrigin, ThreadService, TranscriptTailer } from "../interfaces";
 import { LANE_ID_RE } from "../lanes/scan";
+import type { PairingService } from "../pairing/service";
 import { type PtyWsData, ptyUpgradeData } from "../pty/ws";
 import { handleMediaRequest, handleTranscriptRequest } from "../transcripts/route";
-import { isAuthorized } from "./auth";
+import { bearerFromHeader, bearerFromWsProtocol, constantTimeEqual } from "./auth";
 import { AuthFailureLimiter, hasSecretQuery, hostAllowed, originAllowed } from "./guards";
-import { PARAM_RE, Router } from "./router";
+import { type Match, PARAM_RE, Router } from "./router";
 import { DEFAULT_MAX_BODY_BYTES, readJson, validateBody } from "./validate";
 import { parseSince, selectSubprotocol, type WsData } from "./ws";
 
@@ -77,6 +78,11 @@ export interface HttpDeps {
   health: { version: string; startedAt: number; build?: string; capabilities?: string[] };
   /** macOS privacy folders (access/folders.ts): listed in GET /v1/health, probed by POST /v1/folder-access. */
   folderAccess?: FolderAccessRoutes;
+  /**
+   * Pairing and device tokens (pairing/service.ts). Absent → the pairing routes answer 501 and only the Mac's own
+   * token authenticates.
+   */
+  pairing?: PairingRoutes;
   maxBodyBytes?: number;
   /**
    * C15 (remote listener only): Tailscale whois login check of the peer address, before authentication.
@@ -95,6 +101,15 @@ export interface FolderAccessRoutes {
   refresh(): Promise<FolderAccess[]>;
 }
 
+/** What the pairing routes and device-token authentication need (PairingService). */
+export type PairingRoutes = Pick<
+  PairingService,
+  "offer" | "cancel" | "pending" | "approve" | "deny" | "devices" | "revoke" | "claim" | "poll" | "authenticate"
+> & { fingerprint(): string };
+
+/** Who a request authenticated as: the Mac's own token (`$CCX_HOME/token`), or a paired device's token. */
+export type Credential = { kind: "main" } | { kind: "device"; deviceId: string };
+
 /** What the lane routes need (LaneTracker). */
 export interface LaneRoutes {
   list(filter: { threadId?: string; projectId?: string }): Lane[];
@@ -108,6 +123,9 @@ interface Ctx {
   req: Request;
   url: URL;
   server: Server<AnyWsData>;
+  cred: Credential;
+  /** Peer address (remote listener), "" on loopback. */
+  addr: string;
 }
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
@@ -190,6 +208,7 @@ export function createFetchHandler(deps: HttpDeps) {
         ...(deps.health.build ? { build: deps.health.build } : {}),
         ...(deps.health.capabilities ? { capabilities: deps.health.capabilities } : {}),
         ...(deps.folderAccess ? { folderAccess: deps.folderAccess.list() } : {}),
+        ...(deps.pairing ? { fingerprint: deps.pairing.fingerprint() } : {}),
       };
       return json(res);
     })
@@ -198,12 +217,15 @@ export function createFetchHandler(deps: HttpDeps) {
       return json(res);
     })
     .add("GET", ROUTES.state.path, () => json(deps.threads.snapshot()))
-    .add("GET", ROUTES.events.path, ({ req, url, server }) => {
+    .add("GET", ROUTES.events.path, ({ req, url, server, cred }) => {
       if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
         throw new CcxError("bad_request", "websocket upgrade required");
       }
       const protocol = selectSubprotocol(req.headers.get("sec-websocket-protocol"));
-      const data: WsData = { since: parseSince(url.searchParams.get(WS_SINCE_PARAM)) };
+      const data: WsData = {
+        since: parseSince(url.searchParams.get(WS_SINCE_PARAM)),
+        ...(cred.kind === "device" ? { deviceId: cred.deviceId } : {}),
+      };
       const ok = server.upgrade(req, { data, headers: protocol ? { "sec-websocket-protocol": protocol } : {} });
       if (!ok) throw new CcxError("bad_request", "websocket upgrade failed");
       return undefined;
@@ -319,18 +341,92 @@ export function createFetchHandler(deps: HttpDeps) {
       return upgradePty(ctx, checkLaneId(id as string));
     });
 
-  function upgradePty({ req, url, server }: Ctx, target: string): undefined {
+  function upgradePty({ req, url, server, cred }: Ctx, target: string): undefined {
     if (!deps.pty) throw notImplemented("terminal bridge");
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       throw new CcxError("bad_request", "websocket upgrade required");
     }
-    const data = ptyUpgradeData(target, url);
+    const data: PtyWsData = {
+      ...ptyUpgradeData(target, url),
+      ...(cred.kind === "device" ? { deviceId: cred.deviceId } : {}),
+    };
     // The subprotocol is a credential carrier only on loopback (0002 D10); remote clients send the header.
     const protocol = local ? selectSubprotocol(req.headers.get("sec-websocket-protocol")) : undefined;
     const ok = server.upgrade(req, { data, headers: protocol ? { "sec-websocket-protocol": protocol } : {} });
     if (!ok) throw new CcxError("bad_request", "websocket upgrade failed");
     return undefined;
   }
+
+  // Pairing administration: the Mac only (loopback listener, its own token; a device token gets 403).
+  const pairing = (): PairingRoutes => {
+    if (!deps.pairing) throw notImplemented("pairing");
+    return deps.pairing;
+  };
+  const admin =
+    (fn: (ctx: Ctx, params: Record<string, string>) => Promise<Response> | Response) =>
+    (ctx: Ctx, params: Record<string, string>) => {
+      if (ctx.cred.kind !== "main")
+        throw new CcxError("forbidden", "only the Mac itself can manage pairing and devices");
+      return fn(ctx, params);
+    };
+  if (local) {
+    router
+      .add(
+        "POST",
+        ROUTES.pairingOffer.path,
+        admin(async () => json(await pairing().offer())),
+      )
+      .add(
+        "DELETE",
+        ROUTES.pairingCancel.path,
+        admin(() => {
+          pairing().cancel();
+          const res: OkResponse = { ok: true };
+          return json(res);
+        }),
+      )
+      .add(
+        "GET",
+        ROUTES.pairingPending.path,
+        admin(() => json({ claims: pairing().pending() })),
+      )
+      .add(
+        "POST",
+        ROUTES.pairingApprove.path,
+        admin((_ctx, { id }) => json(pairing().approve(id as string))),
+      )
+      .add(
+        "POST",
+        ROUTES.pairingDeny.path,
+        admin((_ctx, { id }) => json(pairing().deny(id as string))),
+      )
+      .add(
+        "GET",
+        ROUTES.devices.path,
+        admin(() => json(pairing().devices())),
+      )
+      .add(
+        "DELETE",
+        ROUTES.revokeDevice.path,
+        admin((_ctx, { id }) => {
+          pairing().revoke(id as string);
+          const res: OkResponse = { ok: true };
+          return json(res);
+        }),
+      );
+  }
+
+  // The only routes without Authorization: a phone that has no token yet claims the pairing code, then polls.
+  const open = new Router<Ctx>()
+    .add("POST", ROUTES.pairingClaim.path, async ({ req, addr }) => {
+      const input = await body(req, "PairingClaimRequest");
+      const res = await pairing().claim(input, { address: addr, listener });
+      return json(res, 202);
+    })
+    .add("POST", ROUTES.pairingPoll.path, async ({ req, addr }) => {
+      const input = await body(req, "PairingPollRequest");
+      return json(pairing().poll(input.pollToken, { address: addr, listener }));
+    });
 
   // ADR 0002 D1/D14: hook ingest and the statusline relay exist on the loopback listener only.
   if (local) {
@@ -377,12 +473,20 @@ export function createFetchHandler(deps: HttpDeps) {
         return errorResponse(new CcxError("unavailable", "cannot verify the Tailscale peer"), { "retry-after": "5" });
       }
     }
-    // Auth gate for every path (incl. unknown ones, the WS upgrades and hook ingest).
+    // Pairing claims: the phone has no token yet. Same Host/Origin/whois guards; rate-limited by the service.
+    const openRoute = deps.pairing ? open.resolve(req.method, url.pathname) : undefined;
+    if (openRoute?.kind === "match") {
+      if (deps.ready && !deps.ready()) {
+        return errorResponse(new CcxError("unavailable", "daemon is starting"), { "retry-after": "1" });
+      }
+      return run(openRoute.match, { req, url, server, cred: { kind: "main" }, addr });
+    }
+    // Auth gate for every other path (incl. unknown ones, the WS upgrades and hook ingest).
     if (authFailures?.blocked(addr)) {
       return errorResponse(new CcxError("rate_limited", "too many failed authentications"), { "retry-after": "600" });
     }
-    const token = typeof deps.token === "function" ? deps.token() : deps.token;
-    if (!isAuthorized(req, token, { wsProtocol: local })) {
+    const cred = authenticate(req);
+    if (!cred) {
       authFailures?.fail(addr);
       return UNAUTHORIZED();
     }
@@ -397,15 +501,36 @@ export function createFetchHandler(deps: HttpDeps) {
         "retry-after": "1",
       });
     }
+    return run(route.match, { req, url, server, cred, addr });
+  };
+
+  async function run(match: Match<Ctx>, ctx: Ctx): Promise<Response | undefined> {
     try {
-      return await route.match.handler({ req, url, server }, route.match.params);
+      return await match.handler(ctx, match.params);
     } catch (err) {
       const e = toCcxError(err);
       if (e.code === "internal") {
-        deps.log?.(`${req.method} ${url.pathname} failed`, err);
+        deps.log?.(`${ctx.req.method} ${ctx.url.pathname} failed`, err);
         return errorResponse(new CcxError("internal", "internal error"));
       }
       return errorResponse(e);
     }
-  };
+  }
+
+  /**
+   * The Mac's own token (Authorization header; on loopback also the WS bearer subprotocol, 0002 D10), else a paired
+   * device's token (pairing/service.ts). Never from the query string.
+   */
+  function authenticate(req: Request): Credential | undefined {
+    const presented =
+      bearerFromHeader(req.headers.get("authorization")) ??
+      (local && req.headers.get("upgrade")?.toLowerCase() === "websocket"
+        ? bearerFromWsProtocol(req.headers.get("sec-websocket-protocol"))
+        : undefined);
+    if (presented === undefined) return undefined;
+    const token = typeof deps.token === "function" ? deps.token() : deps.token;
+    if (token.length > 0 && constantTimeEqual(presented, token)) return { kind: "main" };
+    const deviceId = deps.pairing?.authenticate(presented);
+    return deviceId ? { kind: "device", deviceId } : undefined;
+  }
 }

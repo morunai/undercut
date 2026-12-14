@@ -16,6 +16,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `threads.takeover` | `Thread.openElsewhere`, `POST /v1/threads/:id/takeover` |
 | `setup` | `ccx setup` / `ccx setup --uninstall` |
 | `folderAccess` | `HealthResponse.folderAccess`, `POST /v1/folder-access` (§6) |
+| `pairing` … | see "QA round" below (capabilities added Dec 15) |
 
 ---
 
@@ -549,6 +550,112 @@ Existing forks get `forkedFromThreadId = parentThreadId` (store migration v6).
 ccx thread move <thread> --top-level
 ccx thread move <thread> --under <parent>
 ```
+
+---
+
+## QA round (Dec 15): pairing, ownership, terminal size, honest deletes, history, states, recovery, titles, prerequisites
+
+From the product QA review of Dec 15 (`ccx-QA-2026-12-15/REVIEW.md`). New capabilities in `GET /v1/health`:
+
+| Capability | What it enables |
+|---|---|
+| `pairing` | §Q1: `POST /v1/pairing`, claim/poll, approve/deny, `GET/DELETE /v1/devices`, `HealthResponse.fingerprint` |
+
+### Q1. Pairing without commands (P0 #1)
+
+`ccx token` now prints **the token itself** (what the old iPhone screen asked for); `ccx token --path` prints the
+file's path (`--show` is kept as an alias of the default). The intended path needs no command at all:
+
+```
+Mac app "Pair iPhone"                      iPhone "Scan code"
+POST /v1/pairing ───────────────► QR code (PairingOffer.qr) + the code typed as fallback
+                                  POST /v1/pairing/claim {code, deviceName}   (no Authorization)
+pairing.requested event ◄──────── 202 {claimId, pollToken, fingerprint, …}
+"Pair “Alex's iPhone”?" Allow     POST /v1/pairing/claim/poll {pollToken}  (~1/s) → {status:"pending"}
+POST /v1/pairing/:id/approve ───► next poll → {status:"approved", token:"ccxd_…", deviceId}  (once)
+```
+
+The device stores `token` in its Keychain and sends `Authorization: Bearer <token>` on every route (HTTP, events,
+PTY), on the Tailscale listener like before. The Mac's own token (`$CCX_HOME/token`) keeps working unchanged.
+
+#### `POST /v1/pairing` (loopback, the Mac's own token) → `PairingOffer`
+
+Opens **the** pairing window (one at a time: a new offer replaces the previous code). The code is single use, valid
+5 minutes, and the window closes after 5 wrong codes.
+
+```json
+{
+  "pairingId": "pai_9f2c…", "code": "K7Q2-M9XD", "expiresAt": 1797270300000,
+  "payload": {"v": 1, "hosts": ["mac.tail-1234.ts.net", "100.64.0.7"], "port": 47800, "code": "K7Q2-M9XD",
+              "fingerprint": "3fa1-09bc-77de-1204", "name": "Studio", "expiresAt": 1797270300000},
+  "qr": "ccx-pair:v1:eyJ2IjoxLCJob3N0cyI6…",
+  "reachability": {
+    "ok": true,
+    "tailscale": {"enabled": true, "installed": true, "running": true, "dnsName": "mac.tail-1234.ts.net",
+                  "ips": ["100.64.0.7"], "listening": true},
+    "listening": ["127.0.0.1", "100.64.0.7"],
+    "hosts": [{"host": "mac.tail-1234.ts.net", "kind": "magicdns", "listening": true},
+              {"host": "100.64.0.7", "kind": "tailscale", "listening": true},
+              {"host": "192.168.1.20", "kind": "lan", "listening": false},
+              {"host": "127.0.0.1", "kind": "loopback", "listening": true}],
+    "problems": []
+  }
+}
+```
+
+- Render `qr` as the QR code (`ccx-pair:v1:` + base64url of `payload` JSON; not a URL scheme: only the app's scanner
+  reads it). Show `code` under it for typing by hand.
+- `payload.hosts`: what the phone tries, in order, on `payload.port`: the MagicDNS name, then the Tailscale IPs, only
+  addresses the daemon really listens on. LAN addresses are **not** in it: the daemon never listens on the LAN
+  (SPEC §0.9); they appear in `reachability.hosts` with `listening: false` so the app can say why.
+- `reachability.ok` false → show `problems[].message` before (or instead of) the QR code. `problems[].code`:
+  `tailscale_disabled` (daemon runs with `CCX_TAILSCALE=off`), `tailscale_missing` (no Tailscale CLI on the Mac),
+  `tailscale_stopped` (not connected), `tailscale_not_listening` (connected, the daemon binds it within 30 s).
+- `fingerprint` (`HealthResponse.fingerprint` too): identity of this daemon, derived from its token. The claim and poll
+  answers carry it; the phone compares it with the QR code's to be sure it reached the Mac it scanned.
+
+`DELETE /v1/pairing` closes the window (dialog dismissed). Claims already made stay answerable.
+
+#### `POST /v1/pairing/claim` (no Authorization) — `PairingClaimRequest` `{code, deviceName}`
+
+Answered on the Tailscale listener (behind the usual Host/Origin guards and the Tailscale whois check). Rate-limited
+per address (20 attempts per 10 minutes, right or wrong); the code is compared in constant time, ignoring case,
+dashes and spaces (`O`→`0`, `I`/`L`→`1`). A claim from this Mac itself (loopback or its own Tailscale address) is
+**403** unless the daemon runs with `CCX_PAIRING_ALLOW_LOOPBACK=1` (simulator, tests; it is still marked
+`peer.local: true` and needs approval).
+
+`202` → `PairingClaimResponse` `{claimId, pollToken, status: "pending", expiresAt, fingerprint, name?}`.
+Errors: 400 bad body, 403 wrong code / from this Mac, 404 no window open (the Mac must open a new one), 429.
+
+#### `POST /v1/pairing/claim/poll` (no Authorization) — `PairingPollRequest` `{pollToken}` → `PairingPollResponse`
+
+`{status, expiresAt, fingerprint}` plus, the first time it is `approved`, `token` and `deviceId` (the claim is then
+gone: a later poll is 404). `denied` / `expired` end it too. Unknown `pollToken` → 404 (counted for the rate limit).
+An approved token that is never fetched before the claim expires is removed again (`device.revoked`).
+
+#### Mac side (loopback, the Mac's own token; a device token gets **403**, the Tailscale listener **404**)
+
+| Route | Answer |
+|---|---|
+| `GET /v1/pairing/pending` | `PairingPendingResponse` `{claims: PairingClaim[]}` (pending only, oldest first) |
+| `POST /v1/pairing/:id/approve` | `PairingDecisionResponse` `{claim, device}`; 404 unknown/expired, 409 already answered |
+| `POST /v1/pairing/:id/deny` | `PairingDecisionResponse` `{claim}` |
+| `GET /v1/devices` | `ListDevicesResponse` `{devices: Device[]}` |
+| `DELETE /v1/devices/:id` | `{ok: true}`; its token stops working at once, its event streams and terminals close with **4401** |
+
+`PairingClaim` (`device.schema.json#/$defs/PairingClaim`): `{id, deviceName, status, createdAt, expiresAt, peer:
+{address, local, login?, node?}, deviceId?}`. `peer.login` / `peer.node` come from `tailscale whois` (show "from
+node *iphone*, me@example.com"); `peer.local: true` means the request came from this Mac: warn.
+`Device` (`device.schema.json`): `{id, name, createdAt, lastSeenAt?, login?, node?}`. Tokens are `ccxd_<id>.<secret>`
+and only their SHA-256 is stored (store migration v10, table `devices`).
+
+#### Events
+
+| Event | Payload | Client |
+|---|---|---|
+| `pairing.requested` | `{claim}` | Mac: show the confirmation ("Pair “Alex's iPhone”? Allow / Don't Allow") |
+| `pairing.resolved` | `{claim, device?}` (`claim.status` approved / denied / expired) | dismiss it; refresh devices |
+| `device.revoked` | `{deviceId}` | drop it from the devices list |
 
 ---
 

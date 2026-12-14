@@ -27,6 +27,7 @@ const ENTITY_SOURCES = [
   "statusline.schema.json",
   "permission-request.schema.json",
   "lane.schema.json",
+  "device.schema.json",
   "state.schema.json",
 ];
 const TS_SOURCES = [

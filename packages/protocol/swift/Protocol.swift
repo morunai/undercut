@@ -10,6 +10,7 @@
 //   let statusline = try? JSONDecoder().decode(Statusline.self, from: jsonData)
 //   let permissionRequest = try? JSONDecoder().decode(PermissionRequest.self, from: jsonData)
 //   let lane = try? JSONDecoder().decode(Lane.self, from: jsonData)
+//   let device = try? JSONDecoder().decode(Device.self, from: jsonData)
 //   let stateSnapshot = try? JSONDecoder().decode(StateSnapshot.self, from: jsonData)
 //   let transcriptMessage = try? JSONDecoder().decode(TranscriptMessage.self, from: jsonData)
 //   let event = try? JSONDecoder().decode(Event.self, from: jsonData)
@@ -21,6 +22,20 @@
 //   let folderAccessStatus = try? JSONDecoder().decode(FolderAccessStatus.self, from: jsonData)
 //   let folderAccess = try? JSONDecoder().decode(FolderAccess.self, from: jsonData)
 //   let folderAccessResponse = try? JSONDecoder().decode(FolderAccessResponse.self, from: jsonData)
+//   let pairingProblemCode = try? JSONDecoder().decode(PairingProblemCode.self, from: jsonData)
+//   let pairingProblem = try? JSONDecoder().decode(PairingProblem.self, from: jsonData)
+//   let pairingHost = try? JSONDecoder().decode(PairingHost.self, from: jsonData)
+//   let pairingTailscale = try? JSONDecoder().decode(PairingTailscale.self, from: jsonData)
+//   let pairingReachability = try? JSONDecoder().decode(PairingReachability.self, from: jsonData)
+//   let pairingPayload = try? JSONDecoder().decode(PairingPayload.self, from: jsonData)
+//   let pairingOffer = try? JSONDecoder().decode(PairingOffer.self, from: jsonData)
+//   let pairingClaimRequest = try? JSONDecoder().decode(PairingClaimRequest.self, from: jsonData)
+//   let pairingClaimResponse = try? JSONDecoder().decode(PairingClaimResponse.self, from: jsonData)
+//   let pairingPollRequest = try? JSONDecoder().decode(PairingPollRequest.self, from: jsonData)
+//   let pairingPollResponse = try? JSONDecoder().decode(PairingPollResponse.self, from: jsonData)
+//   let pairingPendingResponse = try? JSONDecoder().decode(PairingPendingResponse.self, from: jsonData)
+//   let pairingDecisionResponse = try? JSONDecoder().decode(PairingDecisionResponse.self, from: jsonData)
+//   let listDevicesResponse = try? JSONDecoder().decode(ListDevicesResponse.self, from: jsonData)
 //   let createProjectRequest = try? JSONDecoder().decode(CreateProjectRequest.self, from: jsonData)
 //   let createProjectResponse = try? JSONDecoder().decode(CreateProjectResponse.self, from: jsonData)
 //   let updateProjectRequest = try? JSONDecoder().decode(UpdateProjectRequest.self, from: jsonData)
@@ -109,6 +124,14 @@ import Foundation
 /// Warning: two or more live threads touched the same lane worktree (ADR 0003).
 /// Informational; nothing is blocked. Emitted once per lane and set of threads.
 ///
+/// A device presented the pairing code: ask the user on the Mac (approve / deny, showing
+/// `claim.deviceName` and `claim.peer`).
+///
+/// A claim was approved (`device` set), denied or expired: dismiss its confirmation.
+///
+/// A paired device was removed (DELETE /v1/devices/:id): its token no longer works and its
+/// sockets were closed (4401).
+///
 /// Full state; always the first message on a fresh WS /v1/events connection.
 // MARK: - Event
 public struct Event: Codable {
@@ -159,6 +182,9 @@ public struct EventPayload: Codable {
     public let laneID: String?
     /// Live threads that touched the lane, in first-touch order.
     public let threadIDS: [String]?
+    public let claim: PairingClaim?
+    public let device: Device?
+    public let deviceID: String?
     public let state: StateSnapshot?
 
     public enum CodingKeys: String, CodingKey {
@@ -179,10 +205,13 @@ public struct EventPayload: Codable {
         case lane = "lane"
         case laneID = "laneId"
         case threadIDS = "threadIds"
+        case claim = "claim"
+        case device = "device"
+        case deviceID = "deviceId"
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, claim: PairingClaim?, device: Device?, deviceID: String?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -200,6 +229,9 @@ public struct EventPayload: Codable {
         self.lane = lane
         self.laneID = laneID
         self.threadIDS = threadIDS
+        self.claim = claim
+        self.device = device
+        self.deviceID = deviceID
         self.state = state
     }
 }
@@ -366,6 +398,117 @@ public enum AgentStatus: String, Codable {
     case running = "running"
     case starting = "starting"
     case stopped = "stopped"
+}
+
+/// A device that presented the pairing code and waits for the Mac's answer (GET
+/// /v1/pairing/pending, `pairing.requested` / `pairing.resolved` events).
+// MARK: - PairingClaim
+public struct PairingClaim: Codable {
+    public let createdAt: Int
+    /// Set once approved: the Device created for it.
+    public let deviceID: String?
+    public let deviceName: String
+    /// Unanswered claims expire (5 minutes).
+    public let expiresAt: Int
+    /// `pcl_…`: what approve/deny take. Not the claimant's poll secret.
+    public let id: String
+    public let peer: PairingPeer
+    public let status: PairingClaimStatus
+
+    public enum CodingKeys: String, CodingKey {
+        case createdAt = "createdAt"
+        case deviceID = "deviceId"
+        case deviceName = "deviceName"
+        case expiresAt = "expiresAt"
+        case id = "id"
+        case peer = "peer"
+        case status = "status"
+    }
+
+    public init(createdAt: Int, deviceID: String?, deviceName: String, expiresAt: Int, id: String, peer: PairingPeer, status: PairingClaimStatus) {
+        self.createdAt = createdAt
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.expiresAt = expiresAt
+        self.id = id
+        self.peer = peer
+        self.status = status
+    }
+}
+
+/// Where a claim came from (show it in the confirmation).
+// MARK: - PairingPeer
+public struct PairingPeer: Codable {
+    /// Peer IP address (`127.0.0.1` for a claim made on this Mac).
+    public let address: String
+    /// The claim came from this Mac itself (loopback or its own Tailscale address): warn, a
+    /// phone never does that.
+    public let local: Bool
+    /// Tailscale login of the peer (whois), when known.
+    public let login: String?
+    /// Tailscale node name of the peer (whois), when known.
+    public let node: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case address = "address"
+        case local = "local"
+        case login = "login"
+        case node = "node"
+    }
+
+    public init(address: String, local: Bool, login: String?, node: String?) {
+        self.address = address
+        self.local = local
+        self.login = login
+        self.node = node
+    }
+}
+
+/// `pending`: waiting for the Mac to approve or deny. `approved`: a device token was issued
+/// (delivered once to the claimant's poll). `denied`: the Mac said no. `expired`: nobody
+/// answered within 5 minutes.
+public enum PairingClaimStatus: String, Codable {
+    case approved = "approved"
+    case denied = "denied"
+    case expired = "expired"
+    case pending = "pending"
+}
+
+/// A paired device (an iPhone) with its own bearer token (`ccxd_…`, stored hashed; only the
+/// device holds it). Created by pairing (POST /v1/pairing → claim → approve on the Mac);
+/// revoked with DELETE /v1/devices/:id.
+// MARK: - Device
+public struct Device: Codable {
+    /// Unix epoch milliseconds.
+    public let createdAt: Int
+    /// `dev_` + 26 lowercase ULID characters.
+    public let id: String
+    /// Last authenticated request (updated at most once a minute).
+    public let lastSeenAt: Int?
+    /// Tailscale login of the device's node when the claim came over Tailscale.
+    public let login: String?
+    /// Name the device gave when it claimed the code (e.g. `Alex's iPhone`).
+    public let name: String
+    /// Tailscale node name of the device when known.
+    public let node: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case createdAt = "createdAt"
+        case id = "id"
+        case lastSeenAt = "lastSeenAt"
+        case login = "login"
+        case name = "name"
+        case node = "node"
+    }
+
+    public init(createdAt: Int, id: String, lastSeenAt: Int?, login: String?, name: String, node: String?) {
+        self.createdAt = createdAt
+        self.id = id
+        self.lastSeenAt = lastSeenAt
+        self.login = login
+        self.name = name
+        self.node = node
+    }
 }
 
 /// A git worktree inside a workspace project, created by the claude session (or its skills),
@@ -1203,9 +1346,12 @@ public enum EventType: String, Codable {
     case agentEnded = "agent.ended"
     case agentStarted = "agent.started"
     case agentUpdated = "agent.updated"
+    case deviceRevoked = "device.revoked"
     case laneConflict = "lane.conflict"
     case laneRemoved = "lane.removed"
     case laneUpdated = "lane.updated"
+    case pairingRequested = "pairing.requested"
+    case pairingResolved = "pairing.resolved"
     case permissionRequested = "permission.requested"
     case permissionResolved = "permission.resolved"
     case permissionUpdated = "permission.updated"
@@ -1301,6 +1447,10 @@ public struct HealthResponse: Codable {
     /// Absolute path of the running daemon executable (the self-contained binary, or bun when
     /// run from source).
     public let executable: String?
+    /// Identity of this daemon (`xxxx-xxxx-xxxx-xxxx`, derived from its token): the same value
+    /// is in the pairing QR code and in the claim answers, so a phone can check it reached the
+    /// Mac it scanned. Changes with `ccx token rotate`.
+    public let fingerprint: String?
     /// macOS only: the privacy-protected folders (Desktop, Documents, Downloads, iCloud Drive,
     /// other volumes) that hold a registered project or thread folder, and whether the daemon
     /// may access them. Empty or absent: nothing to ask for. See docs/api-changes-2026-12.md
@@ -1317,6 +1467,7 @@ public struct HealthResponse: Codable {
         case build = "build"
         case capabilities = "capabilities"
         case executable = "executable"
+        case fingerprint = "fingerprint"
         case folderAccess = "folderAccess"
         case ok = "ok"
         case pid = "pid"
@@ -1324,10 +1475,11 @@ public struct HealthResponse: Codable {
         case version = "version"
     }
 
-    public init(build: String?, capabilities: [String]?, executable: String?, folderAccess: [FolderAccess]?, ok: Bool, pid: Int, startedAt: Int, version: String) {
+    public init(build: String?, capabilities: [String]?, executable: String?, fingerprint: String?, folderAccess: [FolderAccess]?, ok: Bool, pid: Int, startedAt: Int, version: String) {
         self.build = build
         self.capabilities = capabilities
         self.executable = executable
+        self.fingerprint = fingerprint
         self.folderAccess = folderAccess
         self.ok = ok
         self.pid = pid
@@ -1396,6 +1548,328 @@ public struct FolderAccessResponse: Codable {
 
     public init(folderAccess: [FolderAccess]) {
         self.folderAccess = folderAccess
+    }
+}
+
+/// POST /v1/pairing (loopback, the Mac's own token): opens the pairing window. One window at
+/// a time (a new offer replaces the old code). The code is single-use, valid 5 minutes, and
+/// burnt after 5 wrong claims.
+// MARK: - PairingOffer
+public struct PairingOffer: Codable {
+    /// `XXXX-XXXX` (Crockford base32): typed by hand when the camera cannot be used.
+    public let code: String
+    public let expiresAt: Int
+    public let pairingID: String
+    public let payload: PairingPayload
+    /// Text to render as the QR code: `ccx-pair:v1:<base64url(payload JSON)>`.
+    public let qr: String
+    public let reachability: PairingReachability
+
+    public enum CodingKeys: String, CodingKey {
+        case code = "code"
+        case expiresAt = "expiresAt"
+        case pairingID = "pairingId"
+        case payload = "payload"
+        case qr = "qr"
+        case reachability = "reachability"
+    }
+
+    public init(code: String, expiresAt: Int, pairingID: String, payload: PairingPayload, qr: String, reachability: PairingReachability) {
+        self.code = code
+        self.expiresAt = expiresAt
+        self.pairingID = pairingID
+        self.payload = payload
+        self.qr = qr
+        self.reachability = reachability
+    }
+}
+
+/// What the QR code carries (`PairingOffer.qr` = `ccx-pair:v1:` + base64url(JSON of this)).
+/// The phone tries `hosts` in order on `port`, then POSTs `code` to /v1/pairing/claim.
+// MARK: - PairingPayload
+public struct PairingPayload: Codable {
+    public let code: String
+    public let expiresAt: Int
+    /// HealthResponse.fingerprint of this daemon.
+    public let fingerprint: String
+    /// Addresses that reach the daemon, best first: the MagicDNS name, then the Tailscale IPs.
+    /// Empty when the daemon does not listen on Tailscale (see reachability).
+    public let hosts: [String]
+    /// This Mac's name, for the phone's list.
+    public let name: String?
+    public let port: Int
+    public let v: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case code = "code"
+        case expiresAt = "expiresAt"
+        case fingerprint = "fingerprint"
+        case hosts = "hosts"
+        case name = "name"
+        case port = "port"
+        case v = "v"
+    }
+
+    public init(code: String, expiresAt: Int, fingerprint: String, hosts: [String], name: String?, port: Int, v: Int) {
+        self.code = code
+        self.expiresAt = expiresAt
+        self.fingerprint = fingerprint
+        self.hosts = hosts
+        self.name = name
+        self.port = port
+        self.v = v
+    }
+}
+
+/// Can a phone reach this daemon? `ok` when it listens on a Tailscale address. Show
+/// `problems` (in order) otherwise.
+// MARK: - PairingReachability
+public struct PairingReachability: Codable {
+    public let hosts: [PairingHost]
+    /// Addresses the daemon listens on now (always 127.0.0.1, plus the Tailscale address).
+    public let listening: [String]
+    public let ok: Bool
+    public let problems: [PairingProblem]
+    public let tailscale: PairingTailscale
+
+    public enum CodingKeys: String, CodingKey {
+        case hosts = "hosts"
+        case listening = "listening"
+        case ok = "ok"
+        case problems = "problems"
+        case tailscale = "tailscale"
+    }
+
+    public init(hosts: [PairingHost], listening: [String], ok: Bool, problems: [PairingProblem], tailscale: PairingTailscale) {
+        self.hosts = hosts
+        self.listening = listening
+        self.ok = ok
+        self.problems = problems
+        self.tailscale = tailscale
+    }
+}
+
+// MARK: - PairingHost
+public struct PairingHost: Codable {
+    public let host: String
+    public let kind: PairingHostKind
+    /// The daemon accepts connections there right now. LAN addresses are never listened on (SPEC
+    /// §0.9: loopback + Tailscale only); they are listed so the app can explain it.
+    public let listening: Bool
+
+    public enum CodingKeys: String, CodingKey {
+        case host = "host"
+        case kind = "kind"
+        case listening = "listening"
+    }
+
+    public init(host: String, kind: PairingHostKind, listening: Bool) {
+        self.host = host
+        self.kind = kind
+        self.listening = listening
+    }
+}
+
+public enum PairingHostKind: String, Codable {
+    case lan = "lan"
+    case loopback = "loopback"
+    case magicdns = "magicdns"
+    case tailscale = "tailscale"
+}
+
+/// Why a phone may not reach this Mac, with a sentence to show.
+// MARK: - PairingProblem
+public struct PairingProblem: Codable {
+    public let code: PairingProblemCode
+    public let message: String
+
+    public enum CodingKeys: String, CodingKey {
+        case code = "code"
+        case message = "message"
+    }
+
+    public init(code: PairingProblemCode, message: String) {
+        self.code = code
+        self.message = message
+    }
+}
+
+public enum PairingProblemCode: String, Codable {
+    case tailscaleDisabled = "tailscale_disabled"
+    case tailscaleMissing = "tailscale_missing"
+    case tailscaleNotListening = "tailscale_not_listening"
+    case tailscaleStopped = "tailscale_stopped"
+}
+
+// MARK: - PairingTailscale
+public struct PairingTailscale: Codable {
+    /// MagicDNS name of this Mac, e.g. `mac.tailnet-1234.ts.net`.
+    public let dnsName: String?
+    /// false when the daemon runs with CCX_TAILSCALE=off.
+    public let enabled: Bool
+    /// The `tailscale` CLI was found.
+    public let installed: Bool
+    /// This Mac's Tailscale IPv4 addresses.
+    public let ips: [String]
+    /// The daemon listens on a Tailscale address.
+    public let listening: Bool
+    /// Tailscale is connected (BackendState Running).
+    public let running: Bool
+
+    public enum CodingKeys: String, CodingKey {
+        case dnsName = "dnsName"
+        case enabled = "enabled"
+        case installed = "installed"
+        case ips = "ips"
+        case listening = "listening"
+        case running = "running"
+    }
+
+    public init(dnsName: String?, enabled: Bool, installed: Bool, ips: [String], listening: Bool, running: Bool) {
+        self.dnsName = dnsName
+        self.enabled = enabled
+        self.installed = installed
+        self.ips = ips
+        self.listening = listening
+        self.running = running
+    }
+}
+
+/// POST /v1/pairing/claim (no Authorization; Tailscale listener; rate-limited). `code` is
+/// compared in constant time; dashes, spaces and case are ignored.
+// MARK: - PairingClaimRequest
+public struct PairingClaimRequest: Codable {
+    public let code: String
+    public let deviceName: String
+
+    public enum CodingKeys: String, CodingKey {
+        case code = "code"
+        case deviceName = "deviceName"
+    }
+
+    public init(code: String, deviceName: String) {
+        self.code = code
+        self.deviceName = deviceName
+    }
+}
+
+/// 202: the Mac now shows a confirmation. Poll POST /v1/pairing/claim/poll with `pollToken`
+/// (about once a second) until the status is not `pending`.
+// MARK: - PairingClaimResponse
+public struct PairingClaimResponse: Codable {
+    public let claimID: String
+    public let expiresAt: Int
+    /// Compare with the QR code's fingerprint.
+    public let fingerprint: String
+    /// This Mac's name.
+    public let name: String?
+    /// Secret of this claim; only the claimant has it.
+    public let pollToken: String
+    public let status: PairingClaimStatus
+
+    public enum CodingKeys: String, CodingKey {
+        case claimID = "claimId"
+        case expiresAt = "expiresAt"
+        case fingerprint = "fingerprint"
+        case name = "name"
+        case pollToken = "pollToken"
+        case status = "status"
+    }
+
+    public init(claimID: String, expiresAt: Int, fingerprint: String, name: String?, pollToken: String, status: PairingClaimStatus) {
+        self.claimID = claimID
+        self.expiresAt = expiresAt
+        self.fingerprint = fingerprint
+        self.name = name
+        self.pollToken = pollToken
+        self.status = status
+    }
+}
+
+// MARK: - PairingPollRequest
+public struct PairingPollRequest: Codable {
+    public let pollToken: String
+
+    public enum CodingKeys: String, CodingKey {
+        case pollToken = "pollToken"
+    }
+
+    public init(pollToken: String) {
+        self.pollToken = pollToken
+    }
+}
+
+/// `approved` carries `token` + `deviceId` exactly once (the claim is gone afterwards: a
+/// later poll answers 404). Store the token in the Keychain and use it as `Authorization:
+/// Bearer <token>` on every route.
+// MARK: - PairingPollResponse
+public struct PairingPollResponse: Codable {
+    public let deviceID: String?
+    public let expiresAt: Int
+    public let fingerprint: String
+    public let status: PairingClaimStatus
+    /// The device token (`ccxd_…`): only in the first `approved` answer.
+    public let token: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case deviceID = "deviceId"
+        case expiresAt = "expiresAt"
+        case fingerprint = "fingerprint"
+        case status = "status"
+        case token = "token"
+    }
+
+    public init(deviceID: String?, expiresAt: Int, fingerprint: String, status: PairingClaimStatus, token: String?) {
+        self.deviceID = deviceID
+        self.expiresAt = expiresAt
+        self.fingerprint = fingerprint
+        self.status = status
+        self.token = token
+    }
+}
+
+/// GET /v1/pairing/pending: claims waiting for the Mac's answer, oldest first.
+// MARK: - PairingPendingResponse
+public struct PairingPendingResponse: Codable {
+    public let claims: [PairingClaim]
+
+    public enum CodingKeys: String, CodingKey {
+        case claims = "claims"
+    }
+
+    public init(claims: [PairingClaim]) {
+        self.claims = claims
+    }
+}
+
+/// POST /v1/pairing/:id/approve | deny.
+// MARK: - PairingDecisionResponse
+public struct PairingDecisionResponse: Codable {
+    public let claim: PairingClaim
+    public let device: Device?
+
+    public enum CodingKeys: String, CodingKey {
+        case claim = "claim"
+        case device = "device"
+    }
+
+    public init(claim: PairingClaim, device: Device?) {
+        self.claim = claim
+        self.device = device
+    }
+}
+
+/// GET /v1/devices: paired devices, oldest first.
+// MARK: - ListDevicesResponse
+public struct ListDevicesResponse: Codable {
+    public let devices: [Device]
+
+    public enum CodingKeys: String, CodingKey {
+        case devices = "devices"
+    }
+
+    public init(devices: [Device]) {
+        self.devices = devices
     }
 }
 

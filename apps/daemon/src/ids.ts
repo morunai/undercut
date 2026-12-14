@@ -5,6 +5,7 @@ export const ID_PREFIX: Record<IdKind, string> = {
   project: "prj",
   thread: "thr",
   permission: "prm",
+  device: "dev",
 };
 
 /** Crockford base32, lowercase. */

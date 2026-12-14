@@ -8,7 +8,16 @@
 import { Database, SQLiteError } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import type { Agent, PermissionRequest, Project, Session, StateSnapshot, Statusline, Thread } from "@ccx/protocol";
+import type {
+  Agent,
+  Device,
+  PermissionRequest,
+  Project,
+  Session,
+  StateSnapshot,
+  Statusline,
+  Thread,
+} from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type {
   AgentFilter,
@@ -31,6 +40,7 @@ import type {
 import { migrate, schemaVersion } from "./migrations";
 import {
   type AgentRow,
+  type DeviceRow,
   jsonObject,
   n,
   type PermissionRow,
@@ -39,6 +49,7 @@ import {
   type StatuslineRow,
   type ThreadRow,
   toAgent,
+  toDevice,
   toPermission,
   toProject,
   toSession,
@@ -58,7 +69,18 @@ export interface ThreadQueries {
   activateSession(session: Session): Thread;
 }
 
-export type SqliteStore = Store & ThreadQueries & { readonly schemaVersion: number; readonly journalMode: string };
+/** Paired devices (pairing/): the token itself is never stored, only its SHA-256. */
+export interface DeviceQueries {
+  insertDevice(device: Device, tokenSha256: string): Device;
+  getDevice(id: string): { device: Device; tokenSha256: string } | undefined;
+  listDevices(): Device[];
+  touchDevice(id: string, at: number): void;
+  deleteDevice(id: string): boolean;
+}
+
+export type SqliteStore = Store &
+  ThreadQueries &
+  DeviceQueries & { readonly schemaVersion: number; readonly journalMode: string };
 
 type Param = string | number | null;
 
@@ -827,6 +849,38 @@ class SqliteStoreImpl implements SqliteStore {
   }
 
   // -- snapshot -------------------------------------------------------------------------------
+
+  // -- devices --------------------------------------------------------------------------------
+
+  insertDevice(d: Device, tokenSha256: string): Device {
+    try {
+      this.db
+        .query(
+          "INSERT INTO devices (id, name, token_sha256, created_at, last_seen_at, login, node) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(d.id, d.name, tokenSha256, d.createdAt, n(d.lastSeenAt), n(d.login), n(d.node));
+    } catch (err) {
+      mapError(err, `device ${d.id}`);
+    }
+    return this.getDevice(d.id)?.device as Device;
+  }
+
+  getDevice(id: string): { device: Device; tokenSha256: string } | undefined {
+    const row = this.db.query<DeviceRow, [string]>("SELECT * FROM devices WHERE id = ?").get(id);
+    return row ? { device: toDevice(row), tokenSha256: row.token_sha256 } : undefined;
+  }
+
+  listDevices(): Device[] {
+    return this.db.query<DeviceRow, []>("SELECT * FROM devices ORDER BY created_at, id").all().map(toDevice);
+  }
+
+  touchDevice(id: string, at: number): void {
+    this.db.query("UPDATE devices SET last_seen_at = ? WHERE id = ?").run(at, id);
+  }
+
+  deleteDevice(id: string): boolean {
+    return this.db.query("DELETE FROM devices WHERE id = ?").run(id).changes > 0;
+  }
 
   snapshot(seq: number): StateSnapshot {
     // One read transaction so the snapshot is consistent across tables.

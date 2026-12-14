@@ -13,8 +13,16 @@ import type {
   HookIngestRequest,
   HookIngestResponse,
   LaneShellResponse,
+  ListDevicesResponse,
   ListLanesResponse,
   OkResponse,
+  PairingClaimRequest,
+  PairingClaimResponse,
+  PairingDecisionResponse,
+  PairingOffer,
+  PairingPendingResponse,
+  PairingPollRequest,
+  PairingPollResponse,
   PermissionDecisionRequest,
   PermissionDecisionResponse,
   PermissionHookOutput,
@@ -226,6 +234,21 @@ export const ROUTES = {
   /** WS PTY bridge to the lane's shell window (created on demand); same frames as `pty`. */
   lanePty: { method: "GET", path: "/v1/lanes/:id/pty" },
   decidePermission: { method: "POST", path: "/v1/permissions/:id" },
+  /** Pairing (loopback, the Mac's own token): open the pairing window (code + QR payload + reachability). */
+  pairingOffer: { method: "POST", path: "/v1/pairing" },
+  /** Close the pairing window. */
+  pairingCancel: { method: "DELETE", path: "/v1/pairing" },
+  /** NO Authorization (the phone has no token yet); Tailscale listener; rate-limited. */
+  pairingClaim: { method: "POST", path: "/v1/pairing/claim" },
+  /** NO Authorization: the claimant polls with its pollToken until approved / denied / expired. */
+  pairingPoll: { method: "POST", path: "/v1/pairing/claim/poll" },
+  /** Loopback, the Mac's own token: claims waiting for an answer. */
+  pairingPending: { method: "GET", path: "/v1/pairing/pending" },
+  pairingApprove: { method: "POST", path: "/v1/pairing/:id/approve" },
+  pairingDeny: { method: "POST", path: "/v1/pairing/:id/deny" },
+  /** Loopback, the Mac's own token: paired devices; DELETE revokes one (its sockets close with 4401). */
+  devices: { method: "GET", path: "/v1/devices" },
+  revokeDevice: { method: "DELETE", path: "/v1/devices/:id" },
   /** Wrapped hook payload (`HookIngestRequest`). */
   hooks: { method: "POST", path: "/v1/hooks" },
   /** Raw hook stdin + HOOK_HEADERS. PermissionRequest long-polls and answers a `PermissionHookOutput`. */
@@ -264,6 +287,15 @@ export interface RouteBodies {
   laneShell: { request: undefined; response: LaneShellResponse };
   lanePty: { request: undefined; response: undefined };
   decidePermission: { request: PermissionDecisionRequest; response: PermissionDecisionResponse };
+  pairingOffer: { request: undefined; response: PairingOffer };
+  pairingCancel: { request: undefined; response: OkResponse };
+  pairingClaim: { request: PairingClaimRequest; response: PairingClaimResponse };
+  pairingPoll: { request: PairingPollRequest; response: PairingPollResponse };
+  pairingPending: { request: undefined; response: PairingPendingResponse };
+  pairingApprove: { request: undefined; response: PairingDecisionResponse };
+  pairingDeny: { request: undefined; response: PairingDecisionResponse };
+  devices: { request: undefined; response: ListDevicesResponse };
+  revokeDevice: { request: undefined; response: OkResponse };
   hooks: { request: HookIngestRequest; response: HookIngestResponse };
   hookEvent: { request: Record<string, unknown>; response: PermissionHookOutput | undefined };
   statusline: { request: Record<string, unknown>; response: undefined };

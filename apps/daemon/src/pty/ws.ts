@@ -18,6 +18,8 @@ export interface PtyWsData {
   kind: "pty";
   threadId: string;
   size: PtySize;
+  /** Set when the client authenticated with a paired device's token (revocation closes it). */
+  deviceId?: string;
   /** @internal */
   session?: PtySession;
   /** @internal input that arrived before the attach finished */
@@ -189,6 +191,15 @@ export class PtyWsHandler {
   /** Token rotation (ADR 0002 C13): close every PTY socket with `code`; the daemon keeps serving. */
   disconnectAll(code: number, reason: string): void {
     for (const ws of [...this.sockets]) {
+      this.close(ws);
+      ws.close(code, reason);
+    }
+  }
+
+  /** A paired device was revoked: close its terminals with `code`. */
+  disconnectDevice(deviceId: string, code: number, reason: string): void {
+    for (const ws of [...this.sockets]) {
+      if (ws.data.deviceId !== deviceId) continue;
       this.close(ws);
       ws.close(code, reason);
     }

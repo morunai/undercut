@@ -13,6 +13,7 @@
  * claude processes live in tmux, never as children of the daemon: stopping the daemon (SIGTERM, launchd
  * restart, crash) kills nothing. stop() closes terminals, the server, watchers and the database only.
  */
+import { hostname } from "node:os";
 import { dirname } from "node:path";
 import { FolderAccess, type FolderProbe, setFolderGate } from "./access";
 import { agentSignalsFromHook } from "./agents";
@@ -28,6 +29,7 @@ import { createIdProvider } from "./ids";
 import { ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
 import type { Clock, RecoveryReport } from "./interfaces";
 import { LANE_ID_RE, LaneTracker } from "./lanes";
+import { checkReachability, PairingService } from "./pairing";
 import { auditPath, createFileAuditLog, createPermissionBroker, type DaemonPermissionBroker } from "./permissions";
 import { PtyWsHandler, TmuxPtyBridge } from "./pty";
 import { createRecovery } from "./recovery";
@@ -98,6 +100,8 @@ export interface Daemon {
   readonly transcripts: Transcripts;
   readonly lanes: LaneTracker;
   readonly elsewhere: ElsewhereTracker;
+  /** Pairing window, pending claims and paired devices. */
+  readonly pairing: PairingService;
   /** Working indicators; undefined when disabled (activityMs: 0). */
   readonly activity: ActivityMonitor | undefined;
   readonly recovery: RecoveryReport;
@@ -331,6 +335,33 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       clock,
       logins: config.tailscale.logins,
     });
+    let currentToken = config.token;
+    let serverRef: RunningServer | undefined;
+    const listening = () =>
+      (serverRef?.urls ?? []).map((u) => new URL(u).hostname).filter((h) => h !== "" && h !== undefined);
+    const tsRun = tailscaleJsonRunner(config.tailscale.bin);
+    const pairing = new PairingService({
+      store,
+      bus,
+      clock,
+      ids,
+      token: () => currentToken,
+      port: () => serverRef?.port ?? opts.port ?? config.port,
+      reachability: () =>
+        checkReachability({
+          enabled: env.CCX_TAILSCALE !== "off",
+          installed: Bun.which(config.tailscale.bin) !== null,
+          run: tsRun,
+          listening: listening(),
+        }),
+      name: hostname().replace(/\.local$/, ""),
+      ownAddresses: () => listening().filter((h) => h !== LOOPBACK_V4),
+      peerInfo: async (ip) => peerDetails(await tsRun(["whois", "--json", ip])),
+      allowLoopbackClaim: env.CCX_PAIRING_ALLOW_LOOPBACK === "1",
+      onRevoke: (deviceId) => serverRef?.disconnectDevice(deviceId),
+      audit,
+    });
+    cleanups.push(() => pairing.dispose());
     server = startServer({
       hostnames: config.bindAddresses,
       port: opts.port ?? config.port,
@@ -351,8 +382,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       build: DAEMON_BUILD,
       capabilities: [...DAEMON_CAPABILITIES],
       folderAccess: { list: () => folderAccess.list(), refresh: () => folderAccess.refresh() },
+      pairing,
       log,
     });
+    serverRef = server;
     url = `http://${LOOPBACK_V4}:${server.port}`;
 
     // Time-boxed: a prompt left on screen leaves the folder `pending`, and its projects are skipped until answered.
@@ -435,7 +468,6 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
 
     const running = server;
     let stopped = false;
-    let token = config.token;
     return {
       config,
       server: running,
@@ -446,14 +478,15 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       transcripts: tx,
       lanes,
       elsewhere,
+      pairing,
       activity,
       recovery,
       folderAccess,
       url,
       reloadToken() {
         const next = ensureToken(config.tokenPath);
-        if (next === token) return false;
-        token = next;
+        if (next === currentToken) return false;
+        currentToken = next;
         running.setToken(next);
         audit.write({ kind: "token.rotated", actor: { credential: "local" } });
         log("token reloaded; open event streams and terminals were closed (4401)");
@@ -474,6 +507,16 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     store.close();
     throw err;
   }
+}
+
+/** Login and node name of a peer from `tailscale whois --json` (best effort). */
+function peerDetails(whois: unknown): { login?: string; node?: string } | undefined {
+  if (typeof whois !== "object" || whois === null) return undefined;
+  const w = whois as { UserProfile?: { LoginName?: unknown }; Node?: { ComputedName?: unknown; Name?: unknown } };
+  const login = typeof w.UserProfile?.LoginName === "string" ? w.UserProfile.LoginName : undefined;
+  const rawNode = w.Node?.ComputedName ?? w.Node?.Name;
+  const node = typeof rawNode === "string" ? rawNode.replace(/\.$/, "").split(".")[0] : undefined;
+  return { ...(login ? { login } : {}), ...(node ? { node } : {}) };
 }
 
 /** Last registered first; failures are logged, never thrown (shutdown must finish). */

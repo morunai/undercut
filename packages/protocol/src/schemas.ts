@@ -4,6 +4,7 @@
  */
 import agent from "../schema/agent.schema.json";
 import api from "../schema/api.schema.json";
+import device from "../schema/device.schema.json";
 import event from "../schema/event.schema.json";
 import lane from "../schema/lane.schema.json";
 import permissionRequest from "../schema/permission-request.schema.json";
@@ -17,6 +18,7 @@ import transcript from "../schema/transcript.schema.json";
 export const SCHEMAS: Readonly<Record<string, object>> = {
   "agent.schema.json": agent,
   "api.schema.json": api,
+  "device.schema.json": device,
   "event.schema.json": event,
   "lane.schema.json": lane,
   "permission-request.schema.json": permissionRequest,

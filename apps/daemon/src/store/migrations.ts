@@ -251,6 +251,22 @@ UPDATE threads SET forked_from_session_id = COALESCE(
   WHERE kind = 'fork';
 `,
   },
+  {
+    version: 10,
+    name: "paired-devices",
+    // Pairing (docs/api-changes-2026-12.md "QA round"): per-device bearer tokens, stored as SHA-256 only.
+    sql: `
+CREATE TABLE devices (
+  id           TEXT PRIMARY KEY NOT NULL,
+  name         TEXT NOT NULL,
+  token_sha256 TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  last_seen_at INTEGER,
+  login        TEXT,
+  node         TEXT
+) STRICT;
+`,
+  },
 ];
 
 const BOOKKEEPING = `

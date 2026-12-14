@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Device",
+  "description": "A paired device (an iPhone) with its own bearer token (`ccxd_…`, stored hashed; only the device holds it). Created by pairing (POST /v1/pairing → claim → approve on the Mac); revoked with DELETE /v1/devices/:id.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "createdAt"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "`dev_` + 26 lowercase ULID characters."
+    },
+    "name": {
+      "type": "string",
+      "description": "Name the device gave when it claimed the code (e.g. `Alex's iPhone`)."
+    },
+    "createdAt": {
+      "type": "integer",
+      "description": "Unix epoch milliseconds."
+    },
+    "lastSeenAt": {
+      "type": "integer",
+      "description": "Last authenticated request (updated at most once a minute)."
+    },
+    "login": {
+      "type": "string",
+      "description": "Tailscale login of the device's node when the claim came over Tailscale."
+    },
+    "node": {
+      "type": "string",
+      "description": "Tailscale node name of the device when known."
+    }
+  },
+  "$defs": {
+    "PairingClaimStatus": {
+      "title": "PairingClaimStatus",
+      "type": "string",
+      "enum": ["pending", "approved", "denied", "expired"],
+      "description": "`pending`: waiting for the Mac to approve or deny. `approved`: a device token was issued (delivered once to the claimant's poll). `denied`: the Mac said no. `expired`: nobody answered within 5 minutes."
+    },
+    "PairingPeer": {
+      "title": "PairingPeer",
+      "description": "Where a claim came from (show it in the confirmation).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address", "local"],
+      "properties": {
+        "address": {
+          "type": "string",
+          "description": "Peer IP address (`127.0.0.1` for a claim made on this Mac)."
+        },
+        "local": {
+          "type": "boolean",
+          "description": "The claim came from this Mac itself (loopback or its own Tailscale address): warn, a phone never does that."
+        },
+        "login": {
+          "type": "string",
+          "description": "Tailscale login of the peer (whois), when known."
+        },
+        "node": {
+          "type": "string",
+          "description": "Tailscale node name of the peer (whois), when known."
+        }
+      }
+    },
+    "PairingClaim": {
+      "title": "PairingClaim",
+      "description": "A device that presented the pairing code and waits for the Mac's answer (GET /v1/pairing/pending, `pairing.requested` / `pairing.resolved` events).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "deviceName", "status", "createdAt", "expiresAt", "peer"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "`pcl_…`: what approve/deny take. Not the claimant's poll secret."
+        },
+        "deviceName": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/PairingClaimStatus"
+        },
+        "createdAt": {
+          "type": "integer"
+        },
+        "expiresAt": {
+          "type": "integer",
+          "description": "Unanswered claims expire (5 minutes)."
+        },
+        "peer": {
+          "$ref": "#/$defs/PairingPeer"
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "Set once approved: the Device created for it."
+        }
+      }
+    }
+  }
+}

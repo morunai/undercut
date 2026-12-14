@@ -42,9 +42,11 @@ import { EventStream, WS_CLOSE, type WsData } from "./ws";
 export { bearerFromHeader, bearerFromWsProtocol, constantTimeEqual, isAuthorized } from "./auth";
 export {
   type AnyWsData,
+  type Credential,
   createFetchHandler,
   type LaneRoutes,
   type ListenerClass,
+  type PairingRoutes,
   STATUSLINE_PATH,
   THREAD_ID_HEADER,
 } from "./http";
@@ -78,6 +80,8 @@ export interface ServerOptions {
   capabilities?: string[];
   /** GET /v1/health folderAccess, POST /v1/folder-access. */
   folderAccess?: HttpDeps["folderAccess"];
+  /** Pairing routes and device tokens (pairing/service.ts). */
+  pairing?: HttpDeps["pairing"];
   heartbeatMs?: number;
   maxBodyBytes?: number;
   /** Error sink; never receives the token or request headers. Default console.error. */
@@ -94,6 +98,8 @@ export interface RunningServer {
    * authenticated with the old token); requests with the old token answer 401 from now on.
    */
   setToken(token: string): void;
+  /** A paired device was revoked: close its event streams and terminals with 4401. */
+  disconnectDevice(deviceId: string): void;
   /**
    * ADR 0002 C3: Tailscale came up late, changed address or went away. Replaces the non-loopback listener
    * (undefined = loopback only); connections on the old address are closed. A bind failure leaves loopback only.
@@ -133,6 +139,7 @@ export function startServer(opts: ServerOptions): RunningServer {
       ...(opts.lanes ? { lanes: opts.lanes } : {}),
       ...(opts.takeover ? { takeover: opts.takeover } : {}),
       ...(opts.folderAccess ? { folderAccess: opts.folderAccess } : {}),
+      ...(opts.pairing ? { pairing: opts.pairing } : {}),
       ...(opts.ready ? { ready: opts.ready } : {}),
       ...(opts.peerCheck && hostname !== LOOPBACK_V4 ? { peerCheck: opts.peerCheck } : {}),
       clock,
@@ -215,6 +222,10 @@ export function startServer(opts: ServerOptions): RunningServer {
       currentToken = token;
       events.disconnectAll(WS_CLOSE.revoked, "token rotated");
       opts.pty?.disconnectAll(WS_CLOSE.revoked, "token rotated");
+    },
+    disconnectDevice(deviceId: string) {
+      events.disconnectDevice(deviceId);
+      opts.pty?.disconnectDevice(deviceId, WS_CLOSE.revoked, "device revoked");
     },
     async stop() {
       if (stopped) return;

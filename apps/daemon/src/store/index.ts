@@ -18,5 +18,5 @@ export type {
   ThreadPatch,
 } from "../interfaces";
 export { latestVersion, MIGRATIONS, type Migration, migrate, schemaVersion } from "./migrations";
-export { createStore, type SqliteStore, type ThreadQueries } from "./sqlite";
+export { createStore, type DeviceQueries, type SqliteStore, type ThreadQueries } from "./sqlite";
 export { buildThreadTree, flattenThreadTree, type ThreadNode } from "./tree";

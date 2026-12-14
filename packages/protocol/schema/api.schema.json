@@ -102,6 +102,10 @@
             "$ref": "#/$defs/FolderAccess"
           },
           "description": "macOS only: the privacy-protected folders (Desktop, Documents, Downloads, iCloud Drive, other volumes) that hold a registered project or thread folder, and whether the daemon may access them. Empty or absent: nothing to ask for. See docs/api-changes-2026-12.md \"Folder access\"."
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "Identity of this daemon (`xxxx-xxxx-xxxx-xxxx`, derived from its token): the same value is in the pairing QR code and in the claim answers, so a phone can check it reached the Mac it scanned. Changes with `ccx token rotate`."
         }
       }
     },
@@ -151,6 +155,312 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/FolderAccess"
+          }
+        }
+      }
+    },
+    "PairingProblemCode": {
+      "title": "PairingProblemCode",
+      "type": "string",
+      "enum": ["tailscale_disabled", "tailscale_missing", "tailscale_stopped", "tailscale_not_listening"]
+    },
+    "PairingProblem": {
+      "title": "PairingProblem",
+      "description": "Why a phone may not reach this Mac, with a sentence to show.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/PairingProblemCode"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "PairingHost": {
+      "title": "PairingHost",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host", "kind", "listening"],
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["magicdns", "tailscale", "lan", "loopback"]
+        },
+        "listening": {
+          "type": "boolean",
+          "description": "The daemon accepts connections there right now. LAN addresses are never listened on (SPEC §0.9: loopback + Tailscale only); they are listed so the app can explain it."
+        }
+      }
+    },
+    "PairingTailscale": {
+      "title": "PairingTailscale",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "installed", "running", "ips", "listening"],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "false when the daemon runs with CCX_TAILSCALE=off."
+        },
+        "installed": {
+          "type": "boolean",
+          "description": "The `tailscale` CLI was found."
+        },
+        "running": {
+          "type": "boolean",
+          "description": "Tailscale is connected (BackendState Running)."
+        },
+        "dnsName": {
+          "type": "string",
+          "description": "MagicDNS name of this Mac, e.g. `mac.tailnet-1234.ts.net`."
+        },
+        "ips": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "This Mac's Tailscale IPv4 addresses."
+        },
+        "listening": {
+          "type": "boolean",
+          "description": "The daemon listens on a Tailscale address."
+        }
+      }
+    },
+    "PairingReachability": {
+      "title": "PairingReachability",
+      "description": "Can a phone reach this daemon? `ok` when it listens on a Tailscale address. Show `problems` (in order) otherwise.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "tailscale", "listening", "hosts", "problems"],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "tailscale": {
+          "$ref": "#/$defs/PairingTailscale"
+        },
+        "listening": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Addresses the daemon listens on now (always 127.0.0.1, plus the Tailscale address)."
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PairingHost"
+          }
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PairingProblem"
+          }
+        }
+      }
+    },
+    "PairingPayload": {
+      "title": "PairingPayload",
+      "description": "What the QR code carries (`PairingOffer.qr` = `ccx-pair:v1:` + base64url(JSON of this)). The phone tries `hosts` in order on `port`, then POSTs `code` to /v1/pairing/claim.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "hosts", "port", "code", "fingerprint", "expiresAt"],
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Addresses that reach the daemon, best first: the MagicDNS name, then the Tailscale IPs. Empty when the daemon does not listen on Tailscale (see reachability)."
+        },
+        "port": {
+          "type": "integer"
+        },
+        "code": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "HealthResponse.fingerprint of this daemon."
+        },
+        "name": {
+          "type": "string",
+          "description": "This Mac's name, for the phone's list."
+        },
+        "expiresAt": {
+          "type": "integer"
+        }
+      }
+    },
+    "PairingOffer": {
+      "title": "PairingOffer",
+      "description": "POST /v1/pairing (loopback, the Mac's own token): opens the pairing window. One window at a time (a new offer replaces the old code). The code is single-use, valid 5 minutes, and burnt after 5 wrong claims.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pairingId", "code", "expiresAt", "payload", "qr", "reachability"],
+      "properties": {
+        "pairingId": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "description": "`XXXX-XXXX` (Crockford base32): typed by hand when the camera cannot be used."
+        },
+        "expiresAt": {
+          "type": "integer"
+        },
+        "payload": {
+          "$ref": "#/$defs/PairingPayload"
+        },
+        "qr": {
+          "type": "string",
+          "description": "Text to render as the QR code: `ccx-pair:v1:<base64url(payload JSON)>`."
+        },
+        "reachability": {
+          "$ref": "#/$defs/PairingReachability"
+        }
+      }
+    },
+    "PairingClaimRequest": {
+      "title": "PairingClaimRequest",
+      "description": "POST /v1/pairing/claim (no Authorization; Tailscale listener; rate-limited). `code` is compared in constant time; dashes, spaces and case are ignored.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "deviceName"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      }
+    },
+    "PairingClaimResponse": {
+      "title": "PairingClaimResponse",
+      "description": "202: the Mac now shows a confirmation. Poll POST /v1/pairing/claim/poll with `pollToken` (about once a second) until the status is not `pending`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claimId", "pollToken", "status", "expiresAt", "fingerprint"],
+      "properties": {
+        "claimId": {
+          "type": "string"
+        },
+        "pollToken": {
+          "type": "string",
+          "description": "Secret of this claim; only the claimant has it."
+        },
+        "status": {
+          "$ref": "device.schema.json#/$defs/PairingClaimStatus"
+        },
+        "expiresAt": {
+          "type": "integer"
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "Compare with the QR code's fingerprint."
+        },
+        "name": {
+          "type": "string",
+          "description": "This Mac's name."
+        }
+      }
+    },
+    "PairingPollRequest": {
+      "title": "PairingPollRequest",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pollToken"],
+      "properties": {
+        "pollToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "PairingPollResponse": {
+      "title": "PairingPollResponse",
+      "description": "`approved` carries `token` + `deviceId` exactly once (the claim is gone afterwards: a later poll answers 404). Store the token in the Keychain and use it as `Authorization: Bearer <token>` on every route.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "expiresAt", "fingerprint"],
+      "properties": {
+        "status": {
+          "$ref": "device.schema.json#/$defs/PairingClaimStatus"
+        },
+        "expiresAt": {
+          "type": "integer"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "deviceId": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string",
+          "description": "The device token (`ccxd_…`): only in the first `approved` answer."
+        }
+      }
+    },
+    "PairingPendingResponse": {
+      "title": "PairingPendingResponse",
+      "description": "GET /v1/pairing/pending: claims waiting for the Mac's answer, oldest first.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claims"],
+      "properties": {
+        "claims": {
+          "type": "array",
+          "items": {
+            "$ref": "device.schema.json#/$defs/PairingClaim"
+          }
+        }
+      }
+    },
+    "PairingDecisionResponse": {
+      "title": "PairingDecisionResponse",
+      "description": "POST /v1/pairing/:id/approve | deny.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claim"],
+      "properties": {
+        "claim": {
+          "$ref": "device.schema.json#/$defs/PairingClaim"
+        },
+        "device": {
+          "$ref": "device.schema.json"
+        }
+      }
+    },
+    "ListDevicesResponse": {
+      "title": "ListDevicesResponse",
+      "description": "GET /v1/devices: paired devices, oldest first.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["devices"],
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": {
+            "$ref": "device.schema.json"
           }
         }
       }

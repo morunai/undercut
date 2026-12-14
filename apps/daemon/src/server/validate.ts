@@ -3,6 +3,8 @@ import type {
   CreateThreadRequest,
   ForkThreadRequest,
   HookIngestRequest,
+  PairingClaimRequest,
+  PairingPollRequest,
   PermissionDecisionRequest,
   PromptRequest,
   TakeoverRequest,
@@ -28,6 +30,8 @@ export interface RequestBodies {
   PermissionDecisionRequest: PermissionDecisionRequest;
   HookIngestRequest: HookIngestRequest;
   TakeoverRequest: TakeoverRequest;
+  PairingClaimRequest: PairingClaimRequest;
+  PairingPollRequest: PairingPollRequest;
 }
 export type RequestBodyName = keyof RequestBodies;
 
@@ -85,6 +89,8 @@ export function warmValidators(): void {
     "PermissionDecisionRequest",
     "HookIngestRequest",
     "TakeoverRequest",
+    "PairingClaimRequest",
+    "PairingPollRequest",
   ] as const) {
     validator(name);
   }

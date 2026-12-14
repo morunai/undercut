@@ -114,6 +114,12 @@ function eventDetail(e: Event): string {
       return "deleted";
     case "project.deleted":
       return `project ${e.payload.projectId} deleted`;
+    case "pairing.requested":
+      return `pairing request from "${e.payload.claim.deviceName}" (${e.payload.claim.peer.address})`;
+    case "pairing.resolved":
+      return `pairing request from "${e.payload.claim.deviceName}" ${e.payload.claim.status}`;
+    case "device.revoked":
+      return `device ${e.payload.deviceId} revoked`;
     case "thread.activity":
       return e.payload.activity?.text ?? "(cleared)";
     case "thread.status": {

@@ -67,6 +67,15 @@
       "$ref": "#/$defs/LaneConflictEvent"
     },
     {
+      "$ref": "#/$defs/PairingRequestedEvent"
+    },
+    {
+      "$ref": "#/$defs/PairingResolvedEvent"
+    },
+    {
+      "$ref": "#/$defs/DeviceRevokedEvent"
+    },
+    {
       "$ref": "#/$defs/SnapshotEvent"
     }
   ],
@@ -813,6 +822,111 @@
                 "type": "string"
               },
               "description": "Live threads that touched the lane, in first-touch order."
+            }
+          }
+        }
+      }
+    },
+    "PairingRequestedEvent": {
+      "title": "PairingRequestedEvent",
+      "description": "A device presented the pairing code: ask the user on the Mac (approve / deny, showing `claim.deviceName` and `claim.peer`).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "pairing.requested"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["claim"],
+          "properties": {
+            "claim": {
+              "$ref": "device.schema.json#/$defs/PairingClaim"
+            }
+          }
+        }
+      }
+    },
+    "PairingResolvedEvent": {
+      "title": "PairingResolvedEvent",
+      "description": "A claim was approved (`device` set), denied or expired: dismiss its confirmation.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "pairing.resolved"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["claim"],
+          "properties": {
+            "claim": {
+              "$ref": "device.schema.json#/$defs/PairingClaim"
+            },
+            "device": {
+              "$ref": "device.schema.json"
+            }
+          }
+        }
+      }
+    },
+    "DeviceRevokedEvent": {
+      "title": "DeviceRevokedEvent",
+      "description": "A paired device was removed (DELETE /v1/devices/:id): its token no longer works and its sockets were closed (4401).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "device.revoked"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["deviceId"],
+          "properties": {
+            "deviceId": {
+              "type": "string"
             }
           }
         }
