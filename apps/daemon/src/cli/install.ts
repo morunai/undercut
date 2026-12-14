@@ -9,6 +9,7 @@ import {
   type CcxInstallOptions,
   claudeConfigDir,
   defaultHookBins,
+  extractHookBins,
   type InstallResult,
   SettingsInstaller,
 } from "../install";
@@ -82,6 +83,8 @@ export async function installCommand(
   }
   expectPositionals(args, 0, 0, `ccx ${kind} [--apply] [--settings <path>] [--claude-md <path>]`);
   const opts = installOptionsFromArgs(ctx, args.flags);
+  // The compiled binary's hook scripts are written out only when the change is applied (never on a dry run).
+  if (kind === "install" && !opts.dryRun) extractHookBins(opts.ccxHome);
   const installer = new SettingsInstaller();
   let report: InstallResult;
   try {

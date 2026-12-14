@@ -25,7 +25,7 @@ import { InMemoryEventBus } from "./events";
 import { createWorktreeManager } from "./git";
 import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
-import { defaultHookBins, ensureLaunchSettings, ensureMcpConfig } from "./install";
+import { ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
 import type { Clock, RecoveryReport } from "./interfaces";
 import { LANE_ID_RE, LaneTracker } from "./lanes";
 import { auditPath, createFileAuditLog, createPermissionBroker, type DaemonPermissionBroker } from "./permissions";
@@ -165,7 +165,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const settingsPath =
       opts.launchHooks === false
         ? undefined
-        : ensureLaunchSettings(config.home, { binDir: dirname(defaultHookBins(config.home).hookBin) });
+        : ensureLaunchSettings(config.home, { binDir: dirname(extractHookBins(config.home).hookBin) });
     let mcpConfig: string | undefined;
     if (opts.mcp !== false) {
       try {

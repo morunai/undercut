@@ -20,6 +20,7 @@ export {
   describePlan,
   ensureLaunchSettings,
   ensureMcpConfig,
+  extractHookBins,
   hookScriptsDir,
   type InstallResult,
   installStatus,
