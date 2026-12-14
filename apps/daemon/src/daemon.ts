@@ -373,7 +373,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
           run: tsRun,
           listening: listening(),
         }),
-      name: hostname().replace(/\.local$/, ""),
+      name: macName(),
       ownAddresses: () => listening().filter((h) => h !== LOOPBACK_V4),
       peerInfo: async (ip) => peerDetails(await tsRun(["whois", "--json", ip])),
       allowLoopbackClaim: env.CCX_PAIRING_ALLOW_LOOPBACK === "1",
@@ -591,6 +591,20 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     store.close();
     throw err;
   }
+}
+
+/** The name people know this Mac by (System Settings › General › About), else the host name's first label. */
+function macName(): string {
+  if (process.platform === "darwin") {
+    try {
+      const r = Bun.spawnSync(["/usr/sbin/scutil", "--get", "ComputerName"], { stdout: "pipe", stderr: "ignore" });
+      const name = r.stdout.toString().trim();
+      if (r.exitCode === 0 && name) return name.slice(0, 100);
+    } catch {
+      // fall back to the host name
+    }
+  }
+  return hostname().split(".")[0] || "Mac";
 }
 
 /** Mark sessions whose transcript file exists as having messages (Claude Code writes it on the first message). */
