@@ -80,6 +80,8 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HOLD_CMD = ["sleep", "2147483647"];
 /** Argument `$0` of threads/launch.ts dormantCommand: what marks a legacy dormant placeholder. */
 export const DORMANT_MARKER = "ccx-dormant";
+/** What a legacy dormant placeholder runs (`exec sleep …`): pane_current_command while it waits. */
+const DORMANT_PROCESS = "sleep";
 /** Window name last: it is the only free-form field (a user may rename a window). */
 const LIST_FORMAT = [
   "#{window_index}",
@@ -91,8 +93,10 @@ const LIST_FORMAT = [
   "#{pane_dead_status}",
   `#{${LAZY_OPTION}}`,
   `#{${KIND_OPTION}}`,
-  // Positive marker of a legacy dormant placeholder (threads/launch.ts dormantCommand): 1 or 0, never free text.
-  `#{m:*${DORMANT_MARKER}*,#{pane_start_command}}`,
+  // Legacy dormant placeholder (threads/launch.ts dormantCommand), 1 or 0, never free text: the start command must
+  // END with the exact placeholder arguments of this window (`… ccx-dormant. <window name>.`, commandArgv's form).
+  // A marker anywhere in the command is not enough: claude's argv carries the user's first prompt.
+  `#{m:* ${DORMANT_MARKER}. #{window_name}.,#{pane_start_command}}`,
   "#{window_name}",
 ].join("\t");
 
@@ -224,7 +228,9 @@ export class CliTmux implements TmuxAdapter {
         index: Number(index),
         paneDead,
         lazy: Boolean(lazy) && !paneDead,
-        ...(dormant === "1" && !paneDead ? { legacyDormant: true } : {}),
+        // …and the inert process must be what runs now (the placeholder execs `sleep`): a pane running anything
+        // else is never replaced as a placeholder.
+        ...(dormant === "1" && !paneDead && command === DORMANT_PROCESS ? { legacyDormant: true } : {}),
         managed: ccxKind !== undefined,
         ...(ccxKind ? { ccxKind } : {}),
         ...(pid && Number.isInteger(panePid) && panePid > 0 ? { panePid } : {}),

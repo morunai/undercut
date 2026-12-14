@@ -351,8 +351,9 @@ export interface TmuxWindowInfo {
   /** Never use it to detect claude: a running claude reports its version string (D28). */
   currentCommand?: string;
   /**
-   * The pane runs a legacy dormant placeholder (threads/launch.ts dormantCommand), recognised by the positive
-   * `ccx-dormant` marker in its start command, never by the command name (a user's `sleep` is not a placeholder).
+   * The pane runs a legacy dormant placeholder (threads/launch.ts dormantCommand): its start command ends with the
+   * exact placeholder arguments of this window (`ccx-dormant. <name>.`) AND it runs `sleep` now. Neither alone
+   * counts (a user's `sleep` is not a placeholder; a claude prompt may mention the marker).
    */
   legacyDormant?: boolean;
   /** `#{window_id}` (e.g. `@3`). */

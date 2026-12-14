@@ -241,6 +241,32 @@ describe("TmuxAdapter (real tmux, private socket)", () => {
     await tmux.killWindow("thr_usersleep");
   });
 
+  test("`ccx-dormant` inside a running command (a claude prompt, a path) never marks it as a placeholder", async () => {
+    // A claude whose first prompt mentions the marker (its argv), and a sleeping one whose argv carries it mid-way.
+    await tmux.newWindow("thr_prompt", dir, {}, [
+      "/bin/sh",
+      "-c",
+      "read x",
+      "claude",
+      "Investigate the ccx-dormant placeholder.",
+    ]);
+    await tmux.newWindow("thr_mid", dir, {}, ["/bin/sh", "-c", "exec sleep 600", "ccx-dormant", "thr_mid", "x"]);
+    // The exact placeholder arguments of *another* window.
+    await tmux.newWindow("thr_other", dir, {}, dormantCommand("thr_dorm"));
+    const deadline = Date.now() + 5000;
+    let wins = await tmux.listWindows();
+    const ready = () =>
+      ["thr_mid", "thr_other"].every((n) => wins.some((w) => w.name === n && w.currentCommand === "sleep"));
+    while (!ready() && Date.now() < deadline) {
+      await Bun.sleep(25);
+      wins = await tmux.listWindows();
+    }
+    for (const name of ["thr_prompt", "thr_mid", "thr_other"]) {
+      expect(wins.find((w) => w.name === name)?.legacyDormant).toBeUndefined();
+      await tmux.killWindow(name);
+    }
+  });
+
   test("killWindow removes a window and reports absence; the session survives", async () => {
     expect(await tmux.killWindow("thr_cap")).toBe(true);
     expect(await tmux.killWindow("thr_cap")).toBe(false);
