@@ -35,4 +35,7 @@ scripts/run-isolated.sh --clean                                           # laun
 ```
 
 In that mode `ccxd setup` runs with `--no-start` and a scratch HOME, and the app loads its own LaunchAgent under the
-isolated label, so `dev.ccx.daemon` is never touched.
+isolated label, so `dev.ccx.daemon` is never touched. Any non-default `CCX_HOME`, `CCX_PORT`, `CCX_LAUNCHD_LABEL` or
+`CCX_LAUNCH_AGENTS_DIR` makes the app isolated; what is not given is derived under
+`~/Library/Application Support/ccx/isolated/<label>/` (label `dev.ccx.daemon.isolated-<port>`). A setting that still
+collides with the real install (label `dev.ccx.daemon`, port 47800, `~/.ccx`) stops the app before any launchctl call.
