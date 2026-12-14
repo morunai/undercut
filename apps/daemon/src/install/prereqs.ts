@@ -132,7 +132,8 @@ export async function checkPrerequisites(o: PrereqOptions): Promise<Prerequisite
 
 /** Ready to start Claude: tmux and claude usable, and claude not known to be signed out. */
 export function readiness(p: Prerequisites | undefined): Readiness {
-  return { service: true, claude: p !== undefined && p.tmux.ok && p.claude.ok && p.claude.signedIn !== false };
+  const claude = p ? p.tmux.ok && p.claude.ok && p.claude.signedIn !== false : false;
+  return { service: true, claude };
 }
 
 /** Cached check for GET /v1/health (refreshed in the background), POST /v1/prerequisites rechecks now. */
