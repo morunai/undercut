@@ -20,4 +20,6 @@ export const DAEMON_CAPABILITIES = [
   "setup",
   "folderAccess",
   "pairing",
+  "adopt.check",
+  "settings.outsideSessions",
 ] as const;

@@ -323,7 +323,10 @@ export interface ElsewhereDeps {
   /** Resume after a take over: resumeAfterTakeover (else openThread) for managed threads, adoptThread for unmanaged. */
   threads: {
     openThread(threadId: string): Promise<void>;
-    adoptThread?(threadId: string, opts?: { force?: boolean; skipQuietCheck?: boolean }): Promise<Thread>;
+    adoptThread?(
+      threadId: string,
+      opts?: { force?: boolean; skipQuietCheck?: boolean; confirm?: readonly ProcessIdentity[] },
+    ): Promise<Thread>;
     /** Throws (conflict/unavailable) when the thread cannot resume `sessionId` now; called before any signal. */
     prepareTakeover?(threadId: string, sessionId: string): Promise<void>;
     /** Resume `sessionId` in the thread's window once the outside writers are gone. */
@@ -388,6 +391,11 @@ export class ElsewhereTracker {
       if (oldest === undefined) break;
       this.hookPids.delete(oldest);
     }
+  }
+
+  /** The session the hooks of `pid` last reported (undefined: none seen, or the process is gone). */
+  sessionOfPid(pid: number): string | undefined {
+    return this.hookPids.get(pid);
   }
 
   /** Pids whose hooks last reported `sessionId` (the claude processes running it). */

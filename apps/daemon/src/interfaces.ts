@@ -11,6 +11,7 @@
  *   to the module that owns it.
  */
 import type {
+  AdoptCheckResponse,
   Agent,
   AgentKind,
   AgentStatus,
@@ -34,6 +35,7 @@ import type {
   PermissionHookOutput,
   PermissionRequest,
   PermissionStatus,
+  ProcessIdentity,
   Project,
   PromptRequest,
   PromptResponse,
@@ -671,10 +673,16 @@ export interface ThreadService {
   trustThread?(threadId: string): Promise<void>;
   /**
    * POST /v1/threads/:id/adopt ("Move into ccx"): resume an outside (unmanaged) session in a ccx tmux window, in
-   * the folder it ran in, no worktree. CcxError("conflict") while it still looks live (a claude in that folder,
-   * or the transcript written in the last few seconds); `force` skips the process check only.
+   * the folder it ran in, no worktree. CcxError("conflict") while a second writer is possible (threads/adopt.ts): a
+   * claude in that folder writing this session, or one whose session cannot be told unless `confirm`ed (or `force`),
+   * or the transcript written in the last few seconds. Re-checked immediately before launching.
    */
-  adoptThread?(threadId: string, opts?: { force?: boolean; skipQuietCheck?: boolean }): Promise<Thread>;
+  adoptThread?(
+    threadId: string,
+    opts?: { force?: boolean; skipQuietCheck?: boolean; confirm?: readonly ProcessIdentity[] },
+  ): Promise<Thread>;
+  /** GET /v1/threads/:id/adopt: what moving it would do now (writers in the folder); changes nothing. */
+  checkAdopt?(threadId: string): Promise<AdoptCheckResponse>;
   /** PATCH /v1/projects/:id: rename (display name only) / pin. One project.updated event. */
   updateProject?(projectId: string, req: UpdateProjectRequest): Project;
   /**

@@ -1,6 +1,6 @@
 /**
  * Test preload (bunfig.toml). Isolates every test run from the user's real environment:
- * - CCX_HOME and HOME point into a fresh temp dir (never ~/.ccx or ~/.claude);
+ * - CCX_HOME and HOME point into a fresh temp dir (never ~/.ccx or ~/.claude); CLAUDE_CONFIG_DIR is unset;
  * - CCX_TMUX_SOCKET is a private socket `ccx-test-<pid>`, killed on exit (never the default server);
  * - CCX_CLAUDE_BIN is a fake script (never the real `claude`);
  * - Tailscale detection is off (tests bind localhost only).
@@ -33,6 +33,8 @@ Object.assign(process.env, {
 // Running the suite from inside tmux must not leak the outer server into tests.
 delete process.env.TMUX;
 delete process.env.TMUX_PANE;
+// Claude Code's config dir follows HOME (the temp dir), never a CLAUDE_CONFIG_DIR of the developer's shell.
+delete process.env.CLAUDE_CONFIG_DIR;
 
 /**
  * Every tmux server this run started: the shared `ccx-test-<pid>` socket and the private `ccx-test-<pid>-<suffix>`

@@ -1,4 +1,6 @@
 import type {
+  AdoptCheckResponse,
+  AdoptRequest,
   CreateProjectRequest,
   CreateProjectResponse,
   CreateThreadRequest,
@@ -16,6 +18,8 @@ import type {
   ListDevicesResponse,
   ListLanesResponse,
   OkResponse,
+  OutsideSessionsRequest,
+  OutsideSessionsSettings,
   PairingClaimRequest,
   PairingClaimResponse,
   PairingDecisionResponse,
@@ -216,7 +220,13 @@ export const ROUTES = {
   openThread: { method: "POST", path: "/v1/threads/:id/open" },
   /** Human answer "trust this folder" to the dialog on screen (Q12); 409 when no dialog is shown. */
   trustThread: { method: "POST", path: "/v1/threads/:id/trust" },
+  /** Move an outside session into ccx. Body (optional): AdoptRequest. 409 while a second writer is possible. */
   adoptThread: { method: "POST", path: "/v1/threads/:id/adopt" },
+  /** What adoptThread would do now: the claude processes in the folder and the conversation each writes. */
+  adoptCheck: { method: "GET", path: "/v1/threads/:id/adopt" },
+  /** "Outside-session integration": ccx's hooks in Claude Code's user settings (consent in the app's Settings). */
+  outsideSessions: { method: "GET", path: "/v1/settings/outside-sessions" },
+  setOutsideSessions: { method: "PUT", path: "/v1/settings/outside-sessions" },
   /** Kill the outside claude running this thread's session (Thread.openElsewhere) and resume it in ccx. */
   takeoverThread: { method: "POST", path: "/v1/threads/:id/takeover" },
   prompt: { method: "POST", path: "/v1/threads/:id/prompt" },
@@ -255,7 +265,7 @@ export const ROUTES = {
   hookEvent: { method: "POST", path: "/v1/hooks/:event" },
   /** Raw statusline stdin + HOOK_HEADERS (same as POST /v1/hooks/Statusline). */
   statusline: { method: "POST", path: "/v1/statusline" },
-} as const satisfies Record<string, { method: "GET" | "POST" | "PATCH" | "DELETE"; path: `/v1/${string}` }>;
+} as const satisfies Record<string, { method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; path: `/v1/${string}` }>;
 
 export type RouteName = keyof typeof ROUTES;
 
@@ -275,7 +285,10 @@ export interface RouteBodies {
   updateThread: { request: UpdateThreadRequest; response: UpdateThreadResponse };
   openThread: { request: undefined; response: OkResponse };
   trustThread: { request: undefined; response: OkResponse };
-  adoptThread: { request: undefined; response: OkResponse };
+  adoptThread: { request: AdoptRequest | undefined; response: OkResponse };
+  adoptCheck: { request: undefined; response: AdoptCheckResponse };
+  outsideSessions: { request: undefined; response: OutsideSessionsSettings };
+  setOutsideSessions: { request: OutsideSessionsRequest; response: OutsideSessionsSettings };
   takeoverThread: { request: TakeoverRequest; response: TakeoverResponse };
   prompt: { request: PromptRequest; response: PromptResponse };
   fork: { request: ForkThreadRequest; response: ForkThreadResponse };

@@ -52,6 +52,12 @@
 //   let deleteThreadResponse = try? JSONDecoder().decode(DeleteThreadResponse.self, from: jsonData)
 //   let takeoverRequest = try? JSONDecoder().decode(TakeoverRequest.self, from: jsonData)
 //   let takeoverResponse = try? JSONDecoder().decode(TakeoverResponse.self, from: jsonData)
+//   let adoptWriter = try? JSONDecoder().decode(AdoptWriter.self, from: jsonData)
+//   let adoptCheckResponse = try? JSONDecoder().decode(AdoptCheckResponse.self, from: jsonData)
+//   let adoptRequest = try? JSONDecoder().decode(AdoptRequest.self, from: jsonData)
+//   let outsideSessionsChange = try? JSONDecoder().decode(OutsideSessionsChange.self, from: jsonData)
+//   let outsideSessionsSettings = try? JSONDecoder().decode(OutsideSessionsSettings.self, from: jsonData)
+//   let outsideSessionsRequest = try? JSONDecoder().decode(OutsideSessionsRequest.self, from: jsonData)
 //   let listLanesResponse = try? JSONDecoder().decode(ListLanesResponse.self, from: jsonData)
 //   let laneShellResponse = try? JSONDecoder().decode(LaneShellResponse.self, from: jsonData)
 //   let permissionDecision = try? JSONDecoder().decode(PermissionDecision.self, from: jsonData)
@@ -2228,6 +2234,200 @@ public struct TakeoverResponse: Codable {
         self.killedPids = killedPids
         self.ok = ok
         self.thread = thread
+    }
+}
+
+/// GET /v1/threads/:id/adopt: what POST …/adopt would do now, for the confirmation (nothing
+/// changes).
+// MARK: - AdoptCheckResponse
+public struct AdoptCheckResponse: Codable {
+    public let cwd: String
+    /// Only `unknown_session` writers block: ask "Is that a different conversation?" and send
+    /// them as `confirm`.
+    public let needsConfirmation: Bool
+    /// Moving now would succeed without confirmation.
+    public let ok: Bool
+    /// How long ago the transcript was last written; under 8 s the session counts as live.
+    public let quietForMS: Int?
+    /// Why not (the 409 message POST would give).
+    public let reason: String?
+    public let sessionID: String?
+    public let writers: [AdoptWriter]
+
+    public enum CodingKeys: String, CodingKey {
+        case cwd = "cwd"
+        case needsConfirmation = "needsConfirmation"
+        case ok = "ok"
+        case quietForMS = "quietForMs"
+        case reason = "reason"
+        case sessionID = "sessionId"
+        case writers = "writers"
+    }
+
+    public init(cwd: String, needsConfirmation: Bool, ok: Bool, quietForMS: Int?, reason: String?, sessionID: String?, writers: [AdoptWriter]) {
+        self.cwd = cwd
+        self.needsConfirmation = needsConfirmation
+        self.ok = ok
+        self.quietForMS = quietForMS
+        self.reason = reason
+        self.sessionID = sessionID
+        self.writers = writers
+    }
+}
+
+/// A claude process running in the folder of a session about to be moved into ccx, and what
+/// ccx knows about the conversation it writes.
+// MARK: - AdoptWriter
+public struct AdoptWriter: Codable {
+    /// Terminal app (`Warp`, `iTerm`, …) when recognised.
+    public let app: String?
+    /// e.g. `claude -c`, `claude --resume 2f1c…`.
+    public let command: String
+    /// How the session is known: its hooks reported it, its arguments name it, or not at all.
+    public let evidence: Evidence
+    public let pid: Int
+    /// The session it writes, when known.
+    public let sessionID: String?
+    /// Process start time (`ps -o lstart`); send it back in `AdoptRequest.confirm` unchanged.
+    /// Absent: this process cannot be confirmed (quit it instead).
+    public let started: String?
+    public let tty: String?
+    /// `same_session`: it writes this conversation (take over instead). `unknown_session`: bare
+    /// `claude`, `-c`, `--continue`, `-r` picker: it may write it; the move is refused unless
+    /// the user confirms it is a different conversation. `other_session`: provably another
+    /// conversation, no problem.
+    public let verdict: Verdict
+
+    public enum CodingKeys: String, CodingKey {
+        case app = "app"
+        case command = "command"
+        case evidence = "evidence"
+        case pid = "pid"
+        case sessionID = "sessionId"
+        case started = "started"
+        case tty = "tty"
+        case verdict = "verdict"
+    }
+
+    public init(app: String?, command: String, evidence: Evidence, pid: Int, sessionID: String?, started: String?, tty: String?, verdict: Verdict) {
+        self.app = app
+        self.command = command
+        self.evidence = evidence
+        self.pid = pid
+        self.sessionID = sessionID
+        self.started = started
+        self.tty = tty
+        self.verdict = verdict
+    }
+}
+
+/// How the session is known: its hooks reported it, its arguments name it, or not at all.
+public enum Evidence: String, Codable {
+    case args = "args"
+    case hook = "hook"
+    case none = "none"
+}
+
+/// `same_session`: it writes this conversation (take over instead). `unknown_session`: bare
+/// `claude`, `-c`, `--continue`, `-r` picker: it may write it; the move is refused unless
+/// the user confirms it is a different conversation. `other_session`: provably another
+/// conversation, no problem.
+public enum Verdict: String, Codable {
+    case otherSession = "other_session"
+    case sameSession = "same_session"
+    case unknownSession = "unknown_session"
+}
+
+/// POST /v1/threads/:id/adopt (body optional). `confirm`: the `unknown_session` writers the
+/// user confirmed as a different conversation, `{pid, started}` exactly as
+/// AdoptCheckResponse showed them. Any other unknown writer (new, restarted, pid reused) →
+/// 409 again.
+// MARK: - AdoptRequest
+public struct AdoptRequest: Codable {
+    public let confirm: [ProcessIdentity]?
+
+    public enum CodingKeys: String, CodingKey {
+        case confirm = "confirm"
+    }
+
+    public init(confirm: [ProcessIdentity]?) {
+        self.confirm = confirm
+    }
+}
+
+/// GET/PUT /v1/settings/outside-sessions: "outside-session integration" = ccx's hooks in
+/// Claude Code's user settings (`~/.claude/settings.json`), so sessions started in any
+/// terminal show up in ccx and `claude -c` elsewhere is recognised (a safe Move into ccx
+/// needs that evidence). Off by default; turn it on only with the user's consent, showing
+/// `changes`.
+// MARK: - OutsideSessionsSettings
+public struct OutsideSessionsSettings: Codable {
+    /// PUT: the backup of the settings file taken before writing.
+    public let backupPath: String?
+    /// GET: what turning it on (when off) or off (when on) would change. PUT: what was changed.
+    /// The user's own hooks and settings are kept; a backup is written before the first change.
+    public let changes: [OutsideSessionsChange]
+    /// Every ccx hook is installed and current.
+    public let enabled: Bool
+    /// Some ccx hooks are installed (an older or interrupted install).
+    public let partial: Bool
+    /// Claude Code's user settings file that is (or would be) edited.
+    public let settingsPath: String
+
+    public enum CodingKeys: String, CodingKey {
+        case backupPath = "backupPath"
+        case changes = "changes"
+        case enabled = "enabled"
+        case partial = "partial"
+        case settingsPath = "settingsPath"
+    }
+
+    public init(backupPath: String?, changes: [OutsideSessionsChange], enabled: Bool, partial: Bool, settingsPath: String) {
+        self.backupPath = backupPath
+        self.changes = changes
+        self.enabled = enabled
+        self.partial = partial
+        self.settingsPath = settingsPath
+    }
+}
+
+// MARK: - OutsideSessionsChange
+public struct OutsideSessionsChange: Codable {
+    public let action: Action
+    /// e.g. `hook SessionStart (timeout 5)`, `statusLine wrapped by ccx-statusline`.
+    public let description: String
+    public let path: String
+
+    public enum CodingKeys: String, CodingKey {
+        case action = "action"
+        case description = "description"
+        case path = "path"
+    }
+
+    public init(action: Action, description: String, path: String) {
+        self.action = action
+        self.description = description
+        self.path = path
+    }
+}
+
+public enum Action: String, Codable {
+    case add = "add"
+    case remove = "remove"
+    case unchanged = "unchanged"
+    case update = "update"
+}
+
+// MARK: - OutsideSessionsRequest
+public struct OutsideSessionsRequest: Codable {
+    public let enabled: Bool
+
+    public enum CodingKeys: String, CodingKey {
+        case enabled = "enabled"
+    }
+
+    public init(enabled: Bool) {
+        self.enabled = enabled
     }
 }
 

@@ -2248,6 +2248,139 @@ export type TakeoverResponse = {
 }
 
 /**
+ * GET /v1/threads/:id/adopt: what POST …/adopt would do now, for the confirmation (nothing
+ * changes).
+ */
+export type AdoptCheckResponse = {
+    cwd: string;
+    /**
+     * Only `unknown_session` writers block: ask "Is that a different conversation?" and send
+     * them as `confirm`.
+     */
+    needsConfirmation: boolean;
+    /**
+     * Moving now would succeed without confirmation.
+     */
+    ok: boolean;
+    /**
+     * How long ago the transcript was last written; under 8 s the session counts as live.
+     */
+    quietForMs?: number;
+    /**
+     * Why not (the 409 message POST would give).
+     */
+    reason?:    string;
+    sessionId?: string;
+    writers:    AdoptWriter[];
+}
+
+/**
+ * A claude process running in the folder of a session about to be moved into ccx, and what
+ * ccx knows about the conversation it writes.
+ */
+export type AdoptWriter = {
+    /**
+     * Terminal app (`Warp`, `iTerm`, …) when recognised.
+     */
+    app?: string;
+    /**
+     * e.g. `claude -c`, `claude --resume 2f1c…`.
+     */
+    command: string;
+    /**
+     * How the session is known: its hooks reported it, its arguments name it, or not at all.
+     */
+    evidence: Evidence;
+    pid:      number;
+    /**
+     * The session it writes, when known.
+     */
+    sessionId?: string;
+    /**
+     * Process start time (`ps -o lstart`); send it back in `AdoptRequest.confirm` unchanged.
+     * Absent: this process cannot be confirmed (quit it instead).
+     */
+    started?: string;
+    tty?:     string;
+    /**
+     * `same_session`: it writes this conversation (take over instead). `unknown_session`: bare
+     * `claude`, `-c`, `--continue`, `-r` picker: it may write it; the move is refused unless
+     * the user confirms it is a different conversation. `other_session`: provably another
+     * conversation, no problem.
+     */
+    verdict: Verdict;
+}
+
+/**
+ * How the session is known: its hooks reported it, its arguments name it, or not at all.
+ */
+export type Evidence = "hook" | "args" | "none";
+
+/**
+ * `same_session`: it writes this conversation (take over instead). `unknown_session`: bare
+ * `claude`, `-c`, `--continue`, `-r` picker: it may write it; the move is refused unless
+ * the user confirms it is a different conversation. `other_session`: provably another
+ * conversation, no problem.
+ */
+export type Verdict = "same_session" | "unknown_session" | "other_session";
+
+/**
+ * POST /v1/threads/:id/adopt (body optional). `confirm`: the `unknown_session` writers the
+ * user confirmed as a different conversation, `{pid, started}` exactly as
+ * AdoptCheckResponse showed them. Any other unknown writer (new, restarted, pid reused) →
+ * 409 again.
+ */
+export type AdoptRequest = {
+    confirm?: ProcessIdentity[];
+}
+
+/**
+ * GET/PUT /v1/settings/outside-sessions: "outside-session integration" = ccx's hooks in
+ * Claude Code's user settings (`~/.claude/settings.json`), so sessions started in any
+ * terminal show up in ccx and `claude -c` elsewhere is recognised (a safe Move into ccx
+ * needs that evidence). Off by default; turn it on only with the user's consent, showing
+ * `changes`.
+ */
+export type OutsideSessionsSettings = {
+    /**
+     * PUT: the backup of the settings file taken before writing.
+     */
+    backupPath?: string;
+    /**
+     * GET: what turning it on (when off) or off (when on) would change. PUT: what was changed.
+     * The user's own hooks and settings are kept; a backup is written before the first change.
+     */
+    changes: OutsideSessionsChange[];
+    /**
+     * Every ccx hook is installed and current.
+     */
+    enabled: boolean;
+    /**
+     * Some ccx hooks are installed (an older or interrupted install).
+     */
+    partial: boolean;
+    /**
+     * Claude Code's user settings file that is (or would be) edited.
+     */
+    settingsPath: string;
+}
+
+export type OutsideSessionsChange = {
+    action: Action;
+    /**
+     * e.g. `hook SessionStart (timeout 5)`, `statusLine wrapped by ccx-statusline`.
+     */
+    description: string;
+    path:        string;
+}
+
+export type Action = "add" | "update" | "remove" | "unchanged";
+
+export type OutsideSessionsRequest = {
+    enabled: boolean;
+}
+
+/**
  * GET /v1/lanes[?threadId=&projectId=]. Lanes of workspace projects (ADR 0003), oldest
  * first.
  */

@@ -773,6 +773,160 @@
         }
       }
     },
+    "AdoptWriter": {
+      "title": "AdoptWriter",
+      "description": "A claude process running in the folder of a session about to be moved into ccx, and what ccx knows about the conversation it writes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pid", "evidence", "command", "verdict"],
+      "properties": {
+        "pid": {
+          "type": "integer"
+        },
+        "started": {
+          "type": "string",
+          "description": "Process start time (`ps -o lstart`); send it back in `AdoptRequest.confirm` unchanged. Absent: this process cannot be confirmed (quit it instead)."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "The session it writes, when known."
+        },
+        "evidence": {
+          "type": "string",
+          "enum": ["hook", "args", "none"],
+          "description": "How the session is known: its hooks reported it, its arguments name it, or not at all."
+        },
+        "command": {
+          "type": "string",
+          "description": "e.g. `claude -c`, `claude --resume 2f1c…`."
+        },
+        "tty": {
+          "type": "string"
+        },
+        "app": {
+          "type": "string",
+          "description": "Terminal app (`Warp`, `iTerm`, …) when recognised."
+        },
+        "verdict": {
+          "type": "string",
+          "enum": ["same_session", "unknown_session", "other_session"],
+          "description": "`same_session`: it writes this conversation (take over instead). `unknown_session`: bare `claude`, `-c`, `--continue`, `-r` picker: it may write it; the move is refused unless the user confirms it is a different conversation. `other_session`: provably another conversation, no problem."
+        }
+      }
+    },
+    "AdoptCheckResponse": {
+      "title": "AdoptCheckResponse",
+      "description": "GET /v1/threads/:id/adopt: what POST …/adopt would do now, for the confirmation (nothing changes).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "needsConfirmation", "cwd", "writers"],
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "Moving now would succeed without confirmation."
+        },
+        "needsConfirmation": {
+          "type": "boolean",
+          "description": "Only `unknown_session` writers block: ask \"Is that a different conversation?\" and send them as `confirm`."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why not (the 409 message POST would give)."
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "writers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AdoptWriter"
+          }
+        },
+        "quietForMs": {
+          "type": "integer",
+          "description": "How long ago the transcript was last written; under 8 s the session counts as live."
+        }
+      }
+    },
+    "AdoptRequest": {
+      "title": "AdoptRequest",
+      "description": "POST /v1/threads/:id/adopt (body optional). `confirm`: the `unknown_session` writers the user confirmed as a different conversation, `{pid, started}` exactly as AdoptCheckResponse showed them. Any other unknown writer (new, restarted, pid reused) → 409 again.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "confirm": {
+          "type": "array",
+          "items": {
+            "$ref": "thread.schema.json#/$defs/ProcessIdentity"
+          }
+        }
+      }
+    },
+    "OutsideSessionsChange": {
+      "title": "OutsideSessionsChange",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "action", "description"],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": ["add", "update", "remove", "unchanged"]
+        },
+        "description": {
+          "type": "string",
+          "description": "e.g. `hook SessionStart (timeout 5)`, `statusLine wrapped by ccx-statusline`."
+        }
+      }
+    },
+    "OutsideSessionsSettings": {
+      "title": "OutsideSessionsSettings",
+      "description": "GET/PUT /v1/settings/outside-sessions: \"outside-session integration\" = ccx's hooks in Claude Code's user settings (`~/.claude/settings.json`), so sessions started in any terminal show up in ccx and `claude -c` elsewhere is recognised (a safe Move into ccx needs that evidence). Off by default; turn it on only with the user's consent, showing `changes`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "partial", "settingsPath", "changes"],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Every ccx hook is installed and current."
+        },
+        "partial": {
+          "type": "boolean",
+          "description": "Some ccx hooks are installed (an older or interrupted install)."
+        },
+        "settingsPath": {
+          "type": "string",
+          "description": "Claude Code's user settings file that is (or would be) edited."
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OutsideSessionsChange"
+          },
+          "description": "GET: what turning it on (when off) or off (when on) would change. PUT: what was changed. The user's own hooks and settings are kept; a backup is written before the first change."
+        },
+        "backupPath": {
+          "type": "string",
+          "description": "PUT: the backup of the settings file taken before writing."
+        }
+      }
+    },
+    "OutsideSessionsRequest": {
+      "title": "OutsideSessionsRequest",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
     "ListLanesResponse": {
       "title": "ListLanesResponse",
       "description": "GET /v1/lanes[?threadId=&projectId=]. Lanes of workspace projects (ADR 0003), oldest first.",

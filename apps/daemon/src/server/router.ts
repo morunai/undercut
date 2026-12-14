@@ -1,6 +1,6 @@
 /** Minimal method + path router. Paths are fixed segments plus `:param` segments; no wildcards. */
 
-export type Method = "GET" | "POST" | "PATCH" | "DELETE";
+export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export interface Match<C> {
   handler: (ctx: C, params: Record<string, string>) => Promise<Response | undefined> | Response | undefined;

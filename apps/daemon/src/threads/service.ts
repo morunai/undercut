@@ -21,6 +21,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import type {
+  AdoptCheckResponse,
   CreateProjectRequest,
   CreateProjectResponse,
   CreateThreadRequest,
@@ -30,6 +31,7 @@ import type {
   ForkThreadRequest,
   ForkThreadResponse,
   Lane,
+  ProcessIdentity,
   Project,
   ProjectKind,
   PromptRequest,
@@ -70,7 +72,15 @@ import { isThreadWindow } from "../tmux/adapter";
 import { PromptInjector } from "../tmux/inject";
 import { createScreenInspector } from "../tmux/screen";
 import { createStoreForkSink, type DetectedFork, type ForkThreadSink } from "../transcripts/fork-sink";
-import { ADOPT_QUIET_MS, type ClaudeProcessProbe, systemClaudeProbe, transcriptAgeMs } from "./adopt";
+import {
+  ADOPT_QUIET_MS,
+  assertSingleWriter,
+  type ClaudeProcessProbe,
+  systemClaudeProbe,
+  toAdoptWriter,
+  transcriptAgeMs,
+  writerVerdict,
+} from "./adopt";
 import {
   boundClaude,
   foregroundClaudes,
@@ -123,7 +133,10 @@ export interface ThreadServiceDeps {
   /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
   activities?: () => ThreadActivity[];
   log?: (message: string, err?: unknown) => void;
-  /** "Move into ccx": finds claude processes still running in a folder (default: ps + lsof). */
+  /**
+   * "Move into ccx": claude processes running in a folder and the session each writes (default: ps + lsof, session
+   * from arguments only; the daemon adds the sessions hooks reported per pid).
+   */
   claudeProbe?: ClaudeProcessProbe;
   /** Terminal threads: the processes on a pane's terminal (threads/foreground.ts). Default: ps. */
   paneInspector?: PaneInspector;
@@ -705,8 +718,52 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
   }
 
-  /** `skipQuietCheck`: take over just ended the outside writer (threads/elsewhere.ts), so a recent write is fine. */
-  async adoptThread(threadId: string, opts: { force?: boolean; skipQuietCheck?: boolean } = {}): Promise<Thread> {
+  /**
+   * GET /v1/threads/:id/adopt: what moving the session into ccx would do now (nothing changes). Writers are the claude
+   * processes in the session's folder, each with the conversation it writes when known (threads/adopt.ts).
+   */
+  async checkAdopt(threadId: string): Promise<AdoptCheckResponse> {
+    const thread = this.requireThread(threadId);
+    if (!thread.unmanaged) throw new CcxError("conflict", `thread ${threadId} is already managed by ccx`);
+    const sessionId = thread.activeSessionId;
+    const cwd = thread.cwd;
+    if (!sessionId || !cwd) throw new CcxError("conflict", `thread ${threadId} has no session/folder to resume`);
+    await folderGate().require(cwd);
+    const writers = await (this.deps.claudeProbe ?? systemClaudeProbe).claudesIn(cwd);
+    const age = transcriptAgeMs(this.deps.store.getSession(sessionId)?.transcriptPath, this.deps.clock.now());
+    let reason: string | undefined;
+    try {
+      if (age !== undefined && age < ADOPT_QUIET_MS) throw quietError(age);
+      assertSingleWriter(writers, sessionId, cwd);
+    } catch (err) {
+      reason = err instanceof Error ? err.message : String(err);
+    }
+    const verdicts = writers.map((w) => writerVerdict(w, sessionId));
+    return {
+      ok: reason === undefined,
+      needsConfirmation:
+        verdicts.includes("unknown_session") &&
+        !verdicts.includes("same_session") &&
+        (age === undefined || age >= ADOPT_QUIET_MS),
+      ...(reason !== undefined ? { reason } : {}),
+      sessionId,
+      cwd,
+      writers: writers.map((w) => toAdoptWriter(w, sessionId)),
+      ...(age !== undefined ? { quietForMs: Math.max(0, Math.round(age)) } : {}),
+    };
+  }
+
+  /**
+   * POST /v1/threads/:id/adopt. Never a second writer: refused (409) while a claude in the folder writes this session,
+   * or one whose session cannot be told (bare `claude`, `-c`, `--continue`) unless the user confirmed exactly those
+   * processes (`confirm`, pid + start time) as another conversation, or `force` (legacy: skips the unknown ones, never
+   * the same session). Checked again immediately before the window is launched; a change there rolls the move back.
+   * `skipQuietCheck`: take over just ended the outside writer (threads/elsewhere.ts), so a recent write is fine.
+   */
+  async adoptThread(
+    threadId: string,
+    opts: { force?: boolean; skipQuietCheck?: boolean; confirm?: readonly ProcessIdentity[] } = {},
+  ): Promise<Thread> {
     return this.locks.run(threadId, async () => {
       const thread = this.requireThread(threadId);
       if (!thread.unmanaged) throw new CcxError("conflict", `thread ${threadId} is already managed by ccx`);
@@ -717,21 +774,15 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       if (!existsSync(cwd)) throw new CcxError("conflict", `folder ${cwd} no longer exists`);
       const session = this.deps.store.getSession(sessionId);
       const age = transcriptAgeMs(session?.transcriptPath, this.deps.clock.now());
-      if (!opts.skipQuietCheck && age !== undefined && age < ADOPT_QUIET_MS) {
-        throw new CcxError(
-          "conflict",
-          `the session is still being written (${Math.round(age / 1000)}s ago): quit it first (/exit), then move it`,
-        );
-      }
-      if (!opts.force) {
-        const pids = await (this.deps.claudeProbe ?? systemClaudeProbe).claudesIn(cwd);
-        if (pids.length > 0) {
-          throw new CcxError(
-            "conflict",
-            `claude is still running in ${cwd} (pid ${pids.join(", ")}): quit it first (/exit). If that is a different session, move with force.`,
-          );
-        }
-      }
+      if (!opts.skipQuietCheck && age !== undefined && age < ADOPT_QUIET_MS) throw quietError(age);
+      const probe = this.deps.claudeProbe ?? systemClaudeProbe;
+      const writerCheck = async () => {
+        assertSingleWriter(await probe.claudesIn(cwd), sessionId, cwd, {
+          ...(opts.force ? { force: true } : {}),
+          ...(opts.confirm ? { confirm: opts.confirm } : {}),
+        });
+      };
+      await writerCheck();
       // A managed thread now: its own window (named by id), resuming the session in its folder, no worktree.
       const updated = this.deps.store.updateThread(threadId, {
         unmanaged: false,
@@ -739,10 +790,30 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         worktreePath: cwd,
         status: "dormant",
       });
-      this.deps.audit?.write({ kind: "thread.adopt", threadId, sessionId, cwd, force: opts.force === true });
       this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
-      const win = await this.window(updated);
-      if (win.kind !== "running") await this.start(updated, win, undefined, false);
+      try {
+        const win = await this.window(updated);
+        // Immediately before tmux starts claude: the folder's writers once more.
+        if (win.kind !== "running") await this.start(updated, win, undefined, false, writerCheck);
+      } catch (err) {
+        // Not moved: back to the outside session exactly as it was (no window was started).
+        const reverted = this.deps.store.updateThread(threadId, {
+          unmanaged: true,
+          tmuxWindow: thread.tmuxWindow,
+          worktreePath: thread.worktreePath ?? "",
+          status: thread.status,
+        });
+        this.deps.bus.publish("thread.updated", { thread: reverted }, threadId);
+        throw err;
+      }
+      this.deps.audit?.write({
+        kind: "thread.adopt",
+        threadId,
+        sessionId,
+        cwd,
+        force: opts.force === true,
+        confirmed: (opts.confirm ?? []).map((p) => p.pid),
+      });
       return this.requireThread(threadId);
     });
   }
@@ -762,7 +833,14 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   }
 
   /** (Re)start claude in the thread's window: pending fork (D4.5), resume, or a new session. */
-  private async start(thread: Thread, win: WindowState, prompt: string | undefined, asCommand: boolean): Promise<void> {
+  private async start(
+    thread: Thread,
+    win: WindowState,
+    prompt: string | undefined,
+    asCommand: boolean,
+    /** Last check right before tmux starts the process (throws to abort; nothing was started). */
+    beforeLaunch?: () => Promise<void>,
+  ): Promise<void> {
     const mode = await this.launchMode(thread);
     // A missing or placeholder window means tmux lost it: a terminal whose claude was running resumes it.
     const recovering = win.kind === "missing" || win.kind === "lazy" || win.kind === "legacy";
@@ -776,6 +854,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       throw new CcxError("conflict", `worktree ${spec.cwd} of thread ${thread.id} no longer exists`);
     }
     await this.deps.tmux.ensureSession();
+    await beforeLaunch?.();
     if (win.kind === "missing") {
       await this.deps.tmux.newWindow(thread.tmuxWindow, spec.cwd, spec.env, spec.cmd);
     } else {
@@ -1209,6 +1288,13 @@ function promptRefusal(threadId: string, flagged: boolean, snap: PaneSnapshot | 
   if (terminalClaudes(snap).length === 0)
     return `no claude is running in terminal ${threadId}; start one with \`claude\``;
   return `the claude of terminal ${threadId} is not its foreground job (suspended, or another program runs); bring it back with \`fg\``;
+}
+
+function quietError(ageMs: number): CcxError {
+  return new CcxError(
+    "conflict",
+    `the session is still being written (${Math.round(ageMs / 1000)}s ago): quit it first (/exit), then move it`,
+  );
 }
 
 /** Titles/names: single line, no control characters, at most 200 characters. */

@@ -575,7 +575,9 @@ describe("adoptThread (Move into ccx)", () => {
       createdAt: 1,
       updatedAt: 1,
     });
-    const busy = makeService({ claudeProbe: { claudesIn: async () => [4242] } });
+    const busy = makeService({
+      claudeProbe: { claudesIn: async () => [{ pid: 4242, started: "x", evidence: "none", args: "claude -c" }] },
+    });
     await expectCode(busy.adoptThread("thr_adopt1"), "conflict");
     expect(store.getThread("thr_adopt1")?.unmanaged).toBe(true);
 
@@ -585,6 +587,76 @@ describe("adoptThread (Move into ccx)", () => {
     const wins = await tmux.listWindows();
     expect(wins.some((w) => w.name === "thr_adopt1")).toBe(true);
     await expectCode(busy.adoptThread("thr_adopt1"), "conflict"); // already managed
+  });
+
+  function outsideThread(projectId: string, id: string, cwd: string): void {
+    store.insertThread({
+      id,
+      projectId,
+      title: "From Warp",
+      kind: "issue",
+      cwd,
+      worktreePath: "",
+      branch: "",
+      tmuxWindow: "",
+      status: "idle",
+      sessionIds: [],
+      activeSessionId: "11111111-2222-4333-8444-777777777777",
+      pinned: false,
+      unmanaged: true,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+  }
+
+  test("check, confirm and move: only the confirmed unknown writer is accepted", async () => {
+    const { project } = await svc.createProject({ repoPath: repo });
+    outsideThread(project.id, "thr_adopt3", tempDir("svc-adopt3-"));
+    const bare = { pid: 77, started: "Tue Dec 15 01:00:00 2026", evidence: "none" as const, args: "claude" };
+    const service = makeService({ claudeProbe: { claudesIn: async () => [bare] } });
+    const check = await service.checkAdopt("thr_adopt3");
+    expect(check).toMatchObject({
+      ok: false,
+      needsConfirmation: true,
+      writers: [{ pid: 77, verdict: "unknown_session" }],
+    });
+    expect(check.reason).toContain("pid 77");
+    await expectCode(service.adoptThread("thr_adopt3", { confirm: [{ pid: 77, started: "other" }] }), "conflict");
+    const moved = await service.adoptThread("thr_adopt3", { confirm: [{ pid: 77, started: bare.started }] });
+    expect(moved.unmanaged).toBeUndefined();
+    expect((await tmux.listWindows()).some((w) => w.name === "thr_adopt3")).toBe(true);
+  });
+
+  test("a claude that appears between the check and the launch: nothing is started, the thread stays outside", async () => {
+    const { project } = await svc.createProject({ repoPath: repo });
+    outsideThread(project.id, "thr_adopt4", tempDir("svc-adopt4-"));
+    let calls = 0;
+    const service = makeService({
+      claudeProbe: {
+        claudesIn: async () => (++calls === 1 ? [] : [{ pid: 88, started: "t", evidence: "none", args: "claude -c" }]),
+      },
+    });
+    await expectCode(service.adoptThread("thr_adopt4"), "conflict");
+    expect(calls).toBe(2);
+    const after = store.getThread("thr_adopt4");
+    expect(after).toMatchObject({ unmanaged: true, tmuxWindow: "", status: "idle" });
+    expect((await tmux.listWindows()).some((w) => w.name === "thr_adopt4")).toBe(false);
+  });
+
+  test("the same session running elsewhere is refused even with force", async () => {
+    const { project } = await svc.createProject({ repoPath: repo });
+    outsideThread(project.id, "thr_adopt5", tempDir("svc-adopt5-"));
+    const same = {
+      pid: 99,
+      started: "t",
+      evidence: "args" as const,
+      sessionId: "11111111-2222-4333-8444-777777777777",
+      args: "claude --resume 11111111-2222-4333-8444-777777777777",
+    };
+    const service = makeService({ claudeProbe: { claudesIn: async () => [same] } });
+    expect((await service.checkAdopt("thr_adopt5")).needsConfirmation).toBe(false);
+    await expectCode(service.adoptThread("thr_adopt5", { force: true }), "conflict");
+    expect(store.getThread("thr_adopt5")?.unmanaged).toBe(true);
   });
 
   test("a user-made linked worktree adopted into ccx is never removed by thread or project delete", async () => {

@@ -560,6 +560,8 @@ From the product QA review of Dec 15 (`ccx-QA-2026-12-15/REVIEW.md`). New capabi
 | Capability | What it enables |
 |---|---|
 | `pairing` | §Q1: `POST /v1/pairing`, claim/poll, approve/deny, `GET/DELETE /v1/devices`, `HealthResponse.fingerprint` |
+| `adopt.check` | §Q2: `GET /v1/threads/:id/adopt`, `AdoptRequest.confirm`, single-writer checks |
+| `settings.outsideSessions` | §Q2b: `GET/PUT /v1/settings/outside-sessions` |
 
 ### Q1. Pairing without commands (P0 #1)
 
@@ -656,6 +658,72 @@ and only their SHA-256 is stored (store migration v10, table `devices`).
 | `pairing.requested` | `{claim}` | Mac: show the confirmation ("Pair “Alex's iPhone”? Allow / Don't Allow") |
 | `pairing.resolved` | `{claim, device?}` (`claim.status` approved / denied / expired) | dismiss it; refresh devices |
 | `device.revoked` | `{deviceId}` | drop it from the devices list |
+
+### Q2. Move into ccx never starts a second writer (P0 #2)
+
+Before a session started outside ccx is moved into a ccx window, every claude CLI process whose current folder is
+the session's folder (symlinks resolved; also `node …/cli.js` and script wrappers named `claude`) is classified by
+the conversation it writes:
+
+| Evidence | Example | Verdict |
+|---|---|---|
+| its hooks reported the session for that pid (ccx-launched claude, or the global hooks of Q2b) | any | `same_session` / `other_session` |
+| its arguments name it | `claude --resume <id>`, `-r <id>`, `--session-id <id>` | `same_session` / `other_session` |
+| nothing proves it | `claude`, `claude -c`, `claude --continue`, `claude -r` (picker), a fork without `--session-id` | `unknown_session` |
+
+- `same_session` → **409** always (also with `force`): "this conversation is still open (pid 84423, `claude -c` in
+  Warp ttys003): take it over, or quit it there (/exit) first". Use Take over (§4) for that.
+- `unknown_session` → **409** with the pids and commands, unless the user confirmed those exact processes as a
+  different conversation (`confirm`) or the legacy `?force=true` is given.
+- `other_session` → fine.
+- The transcript must have been quiet for 8 s (unchanged). Everything is checked **again immediately before tmux
+  starts claude**; if the writers changed in between, nothing is started, the thread goes back to how it was (an
+  outside session, `thread.updated`), and the answer is 409 ("… changed since you confirmed …").
+
+#### `GET /v1/threads/:id/adopt` (new) → `AdoptCheckResponse`
+
+What a move would do now; changes nothing. Use it for the confirmation sheet.
+
+```json
+{"ok": false, "needsConfirmation": true, "sessionId": "2f1c…", "cwd": "/Users/me/src/shop", "quietForMs": 42000,
+ "reason": "claude is running in /Users/me/src/shop (pid 84423, `claude -c` in Warp ttys003) and ccx cannot tell which conversation it writes. Quit it there (/exit), then move; if it is a different conversation, confirm that in the app",
+ "writers": [{"pid": 84423, "started": "Tue Dec 15 01:23:45 2026", "evidence": "none", "command": "claude -c",
+              "tty": "ttys003", "app": "Warp", "verdict": "unknown_session"}]}
+```
+
+`needsConfirmation` is true only when every blocker is `unknown_session` (and the transcript is quiet): ask "Is the
+claude in Warp (ttys003) working on a different conversation?" With a `same_session` writer offer Take over instead.
+A writer without `started` cannot be confirmed (quit it there).
+
+#### `POST /v1/threads/:id/adopt` (changed) — optional body `AdoptRequest`
+
+```json
+{"confirm": [{"pid": 84423, "started": "Tue Dec 15 01:23:45 2026"}]}
+```
+`confirm`: the `unknown_session` writers exactly as `AdoptCheckResponse.writers` showed them (pid + start time). Any
+other unknown writer (new process, pid reused, restarted) → 409 again: show the fresh check and ask again. No body
+behaves as before minus the second-writer risk. `?force=true` still skips the unknown writers (CLI `ccx thread adopt
+--force`), never a `same_session` one.
+
+#### Q2b. Outside-session integration (`GET/PUT /v1/settings/outside-sessions`, new)
+
+The existing global-hooks opt-in (`ccx setup --global-hooks`) as a setting the app can offer with consent: ccx's hooks
+in Claude Code's user settings (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR`), so sessions started in any
+terminal show up in ccx and report the session each pid writes. With it, a `claude -c` in Warp becomes
+`other_session`/`same_session` instead of `unknown_session`, so Move into ccx rarely needs a confirmation.
+
+`GET` → `OutsideSessionsSettings`:
+```json
+{"enabled": false, "partial": false, "settingsPath": "/Users/me/.claude/settings.json",
+ "changes": [{"path": "/Users/me/.claude/settings.json", "action": "add", "description": "hook SessionStart (timeout 5)"},
+             {"path": "/Users/me/.claude/settings.json", "action": "add", "description": "statusLine wrapped by ccx-statusline"},
+             {"path": "/Users/me/.claude/CLAUDE.md", "action": "add", "description": "CLAUDE.md rename_thread line (Q14)"}]}
+```
+`changes` = what flipping the switch would do (turning on when off, off when on): show it in the consent sheet.
+`PUT {"enabled": true|false}` (loopback, the Mac's own token; a device token or the Tailscale listener → 403) applies
+it and answers the same shape with the changes made and `backupPath` (copy of the settings file before the first
+write). Additive and reversible: the user's own hooks and settings stay; turning it off removes only ccx's entries.
+Never changed implicitly.
 
 ---
 

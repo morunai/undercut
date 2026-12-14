@@ -12,6 +12,7 @@ import {
   type LaneShellResponse,
   type ListLanesResponse,
   type OkResponse,
+  type OutsideSessionsSettings,
   type ProcessIdentity,
   type PromptResponse,
   ROUTES,
@@ -83,6 +84,11 @@ export interface HttpDeps {
    * token authenticates.
    */
   pairing?: PairingRoutes;
+  /** GET/PUT /v1/settings/outside-sessions (install/outside.ts). Absent → 501. */
+  outsideSessions?: {
+    get(): Promise<OutsideSessionsSettings>;
+    set(enabled: boolean): Promise<OutsideSessionsSettings>;
+  };
   maxBodyBytes?: number;
   /**
    * C15 (remote listener only): Tailscale whois login check of the peer address, before authentication.
@@ -285,11 +291,31 @@ export function createFetchHandler(deps: HttpDeps) {
       const res: OkResponse = { ok: true };
       return json(res);
     })
-    .add("POST", ROUTES.adoptThread.path, async ({ url }, { id }) => {
+    .add("POST", ROUTES.adoptThread.path, async ({ req, url }, { id }) => {
       if (!deps.threads.adoptThread) throw notImplemented("adopt");
-      await deps.threads.adoptThread(id as string, { force: parseForce(url) });
+      const input = await body(req, "AdoptRequest");
+      await deps.threads.adoptThread(id as string, {
+        force: parseForce(url),
+        ...(input.confirm ? { confirm: input.confirm } : {}),
+      });
       const res: OkResponse = { ok: true };
       return json(res);
+    })
+    .add("GET", ROUTES.adoptCheck.path, async (_ctx, { id }) => {
+      if (!deps.threads.checkAdopt) throw notImplemented("adopt check");
+      return json(await deps.threads.checkAdopt(id as string));
+    })
+    .add("GET", ROUTES.outsideSessions.path, async () => {
+      if (!deps.outsideSessions) throw notImplemented("outside-session integration");
+      return json(await deps.outsideSessions.get());
+    })
+    .add("PUT", ROUTES.setOutsideSessions.path, async ({ req, cred }) => {
+      if (!deps.outsideSessions) throw notImplemented("outside-session integration");
+      if (!local || cred.kind !== "main") {
+        throw new CcxError("forbidden", "only the Mac itself can change Claude Code's settings");
+      }
+      const input = await body(req, "OutsideSessionsRequest");
+      return json(await deps.outsideSessions.set(input.enabled));
     })
     .add("POST", ROUTES.takeoverThread.path, async ({ req }, { id }) => {
       if (!deps.takeover) throw notImplemented("take over");

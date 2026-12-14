@@ -13,7 +13,7 @@
  * claude processes live in tmux, never as children of the daemon: stopping the daemon (SIGTERM, launchd
  * restart, crash) kills nothing. stop() closes terminals, the server, watchers and the database only.
  */
-import { hostname } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname } from "node:path";
 import { FolderAccess, type FolderProbe, setFolderGate } from "./access";
 import { agentSignalsFromHook } from "./agents";
@@ -27,6 +27,7 @@ import { createWorktreeManager } from "./git";
 import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
 import { ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
+import { OutsideSessions } from "./install/outside";
 import type { Clock, RecoveryReport } from "./interfaces";
 import { LANE_ID_RE, LaneTracker } from "./lanes";
 import { checkReachability, PairingService } from "./pairing";
@@ -37,6 +38,7 @@ import { type RunningServer, startServer } from "./server";
 import { createStore, type SqliteStore } from "./store";
 import { DaemonThreadService, type LaunchContext } from "./threads";
 import { ActivityMonitor } from "./threads/activity";
+import { createClaudeProbe } from "./threads/adopt";
 import { ElsewhereTracker } from "./threads/elsewhere";
 import { PaneMonitor } from "./threads/monitor";
 import { ensureTerminalFiles, type TerminalPaths } from "./threads/terminal";
@@ -229,6 +231,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       sessionExists,
       pendingPermissions: (threadId) => broker?.pendingCount(threadId) ?? 0,
       claudePids: (sessionId) => elsewhereTracker?.pidsOf(sessionId) ?? [],
+      // Move into ccx: claude processes in a folder, with the session their hooks reported per pid.
+      claudeProbe: createClaudeProbe({ sessionOfPid: (pid) => elsewhereTracker?.sessionOfPid(pid) }),
       refreshElsewhere: async () => {
         await elsewhereTracker?.scan();
       },
@@ -383,6 +387,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       capabilities: [...DAEMON_CAPABILITIES],
       folderAccess: { list: () => folderAccess.list(), refresh: () => folderAccess.refresh() },
       pairing,
+      outsideSessions: new OutsideSessions({ home: env.HOME || homedir(), ccxHome: config.home, env }),
       log,
     });
     serverRef = server;

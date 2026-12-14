@@ -467,9 +467,16 @@ export const defaultHealth = async (url: string, token: string | undefined): Pro
   }
 };
 
-function globalHooksOptions(o: SetupOptions): CcxInstallOptions {
+/**
+ * What `--global-hooks` (and the app's "outside-session integration" setting, install/outside.ts) installs into
+ * Claude Code's user settings. `env`: where CLAUDE_CONFIG_DIR is read (default process.env).
+ */
+export function globalHooksOptions(
+  o: Pick<SetupOptions, "home" | "ccxHome">,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): CcxInstallOptions {
   const dir = hookScriptsDir(o.ccxHome);
-  const claudeDir = claudeConfigDir(o.home, process.env);
+  const claudeDir = claudeConfigDir(o.home, env);
   return {
     home: o.home,
     ccxHome: o.ccxHome,
@@ -845,12 +852,7 @@ export async function runUninstall(
   try {
     const installer = deps.installer ?? new SettingsInstaller();
     const res = await installer.uninstall({
-      ...globalHooksOptions({
-        ...o,
-        port: 0,
-        source: { kind: "source", bun: "", entry: "" },
-        expect: { version: "", build: "" },
-      }),
+      ...globalHooksOptions({ home: o.home, ccxHome: o.ccxHome }),
       dryRun: false,
     });
     if (res.changes.some((c) => c.action === "remove")) report.globalHooks = "removed";
