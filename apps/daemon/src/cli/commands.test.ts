@@ -245,6 +245,19 @@ describe("thread fork / rm / prompt", () => {
     expect(out.at(-1)).toContain('"Fix cart"');
   });
 
+  test("move: --top-level un-nests, --under nests; exactly one of them", async () => {
+    expect(await cli(["thread", "move", t.id, "--top-level"])).toBe(0);
+    expect(daemon.requests[0]).toMatchObject({ method: "PATCH", body: { parentThreadId: null } });
+    expect(out.at(-1)).toBe(`${t.id} is now top level`);
+    const other = makeThread(t.projectId, { title: "Other" });
+    daemon.state.threads.push(other);
+    expect(await cli(["thread", "move", t.id, "--under", other.id])).toBe(0);
+    expect(daemon.requests[1]).toMatchObject({ method: "PATCH", body: { parentThreadId: other.id } });
+    expect(out.at(-1)).toBe(`${t.id} is now under ${other.id}`);
+    expect(await cli(["thread", "move", t.id])).toBe(EXIT.usage);
+    expect(await cli(["thread", "move", t.id, "--top-level", "--under", other.id])).toBe(EXIT.usage);
+  });
+
   test("daemon errors are reported with their message", async () => {
     expect(await cli(["thread", "rm", `thr_${"z".repeat(26)}`])).toBe(EXIT.error);
     expect(err.at(-1)).toBe("ccx: unknown thread");

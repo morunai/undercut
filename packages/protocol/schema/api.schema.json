@@ -302,7 +302,7 @@
     },
     "UpdateThreadRequest": {
       "title": "UpdateThreadRequest",
-      "description": "PATCH /v1/threads/:id (MCP rename_thread / set_status_note, app pin and done). Absent keys are unchanged; statusNote null clears the note. title and statusNote are single-line.",
+      "description": "PATCH /v1/threads/:id (MCP rename_thread / set_status_note, app pin and done, move in the tree). Absent keys are unchanged; statusNote null clears the note. title and statusNote are single-line.",
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
@@ -325,6 +325,10 @@
         "done": {
           "type": "boolean",
           "description": "true marks the thread `done` (user-set only, Q8); false reopens it (status recomputed: idle, exited or dormant)."
+        },
+        "parentThreadId": {
+          "type": ["string", "null"],
+          "description": "Move the thread in the tree. null: to the top level (sets `userDetached`, so fork auto-detection never nests it again). A thread id: nest under that thread (same project, not itself, not one of its own descendants; else 400 `bad_request`); clears `userDetached`. kind and fork point are unchanged."
         }
       }
     },

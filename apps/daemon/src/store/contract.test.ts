@@ -31,7 +31,8 @@ describe("threads", () => {
       permissionMode: "auto",
       spawnedBy: "thr_a",
     });
-    expect(store.insertThread(fork)).toEqual(fork);
+    // A fork remembers its origin (forkedFromThreadId defaults to the parent at insert).
+    expect(store.insertThread(fork)).toEqual({ ...fork, forkedFromThreadId: "thr_a" });
     const ext = makeThread({ id: "thr_u", status: "exited", exitCode: 1, unmanaged: true, awaitingTrust: true });
     expect(store.insertThread(ext)).toEqual(ext);
 
@@ -199,7 +200,7 @@ describe("migration v2", () => {
       `INSERT INTO permissions (id, thread_id, tool_name, tool_input, status, reason, created_at)
        VALUES ('x', 't', 'Bash', '{}', 'denied', 'old', 1)`,
     );
-    expect(migrate(db, 2)).toEqual([2, 3, 4, 5]);
+    expect(migrate(db, 2)).toEqual(MIGRATIONS.slice(1).map((m) => m.version));
     expect(
       db.query("SELECT message, input_digest, expires_at, awaiting_trust FROM permissions, threads").get(),
     ).toEqual({ message: "old", input_digest: "", expires_at: 0, awaiting_trust: 0 });
@@ -216,7 +217,7 @@ describe("migration v3 (ADR 0003)", () => {
       `INSERT INTO threads (id, project_id, title, kind, worktree_path, branch, tmux_window, status, pinned,
          created_at, updated_at) VALUES ('t', 'p', 't', 'task', '/w', 'b', 't', 'idle', 0, 1, 1)`,
     );
-    expect(migrate(db, 2)).toEqual([3, 4, 5]);
+    expect(migrate(db, 2)).toEqual(MIGRATIONS.slice(2).map((m) => m.version));
     expect(db.query("SELECT kind FROM projects").get()).toEqual({ kind: "repo" });
     expect(db.query("SELECT cwd, worktree_path FROM threads").get()).toEqual({ cwd: "/w", worktree_path: "/w" });
     db.close();
@@ -232,7 +233,7 @@ describe("migration v4 (terminal threads)", () => {
       `INSERT INTO threads (id, project_id, title, kind, worktree_path, branch, tmux_window, status, pinned,
          created_at, updated_at) VALUES ('t', 'p', 't', 'task', '/w', 'b', 't', 'idle', 0, 1, 1)`,
     );
-    expect(migrate(db, 2)).toEqual([4, 5]);
+    expect(migrate(db, 2)).toEqual(MIGRATIONS.slice(3).map((m) => m.version));
     expect(db.query("SELECT claude_running FROM threads").get()).toEqual({ claude_running: 0 });
     db.close();
     store.insertThread(makeThread({ id: "thr_t", kind: "terminal" }));

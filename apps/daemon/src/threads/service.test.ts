@@ -341,6 +341,74 @@ describe("fork, prompt, status, updates", () => {
   });
 });
 
+describe("moving threads in the tree (un-nest / re-nest)", () => {
+  test("a fork moves to the top level and back; history stays; cycles and other projects are refused", async () => {
+    const { thread: parent } = await svc.createThread({ repoPath: repo, title: "parent" });
+    store.updateThread(parent.id, { activeSessionId: null });
+    ingestFor(svc);
+    await svc.sessionStarted({
+      id: "sess-parent",
+      threadId: parent.id,
+      transcriptPath: "",
+      cwd: repo,
+      startedAt: 1,
+      source: "startup",
+    });
+    const { thread: fork } = await svc.forkThread(parent.id, { title: "fork" });
+    expect(fork).toMatchObject({ kind: "fork", parentThreadId: parent.id, forkedFromThreadId: parent.id });
+    expect(fork.userDetached).toBeUndefined();
+
+    events.length = 0;
+    const top = svc.updateThread(fork.id, { parentThreadId: null });
+    expect(top.parentThreadId).toBeUndefined();
+    expect(top).toMatchObject({ kind: "fork", forkedFromThreadId: parent.id, userDetached: true });
+    expect(events.map((e) => e.type)).toEqual(["thread.updated"]);
+    // Idempotent.
+    expect(() => svc.updateThread(fork.id, { parentThreadId: null })).toThrow(/nothing to update/);
+
+    // Auto-detection never nests it again: the fork point resolving, or the session being reported again.
+    svc.forkPointResolved(fork.id, { uuid: "u-1" });
+    const sid = store.getThread(fork.id)?.pendingSessionId ?? "sess-fork";
+    await svc.sessionStarted({
+      id: sid,
+      threadId: fork.id,
+      transcriptPath: "",
+      cwd: repo,
+      startedAt: 2,
+      source: "resume",
+    });
+    expect(
+      svc.forkDetected({
+        sessionId: sid,
+        transcriptPath: "",
+        parentSessionId: "sess-parent",
+        parentThreadId: parent.id,
+        via: "fork",
+        method: "uuid-overlap",
+        at: 2,
+      } as Parameters<typeof svc.forkDetected>[0]),
+    ).toBeUndefined();
+    expect(store.getThread(fork.id)).toMatchObject({ userDetached: true, forkPointMessageUuid: "u-1" });
+    expect(store.getThread(fork.id)?.parentThreadId).toBeUndefined();
+
+    // Re-nest manually: clears the flag.
+    const back = svc.updateThread(fork.id, { parentThreadId: parent.id });
+    expect(back).toMatchObject({ parentThreadId: parent.id, forkedFromThreadId: parent.id });
+    expect(back.userDetached).toBeUndefined();
+
+    // Refused: itself, a descendant (cycle), unknown, another project.
+    await expectCode(() => svc.updateThread(fork.id, { parentThreadId: fork.id }), "bad_request");
+    await expectCode(() => svc.updateThread(parent.id, { parentThreadId: fork.id }), "bad_request");
+    await expectCode(() => svc.updateThread(fork.id, { parentThreadId: "thr_missing" }), "bad_request");
+    const { thread: other } = await svc.createThread({ repoPath: newRepo("other"), title: "other" });
+    await expectCode(() => svc.updateThread(fork.id, { parentThreadId: other.id }), "bad_request");
+    // Any thread of the project can become a parent (not only the fork's origin).
+    const { thread: sibling } = await svc.createThread({ repoPath: repo, title: "sibling" });
+    expect(svc.updateThread(fork.id, { parentThreadId: sibling.id }).parentThreadId).toBe(sibling.id);
+    expect(store.getThread(fork.id)?.forkedFromThreadId).toBe(parent.id);
+  });
+});
+
 describe("adoptThread (Move into ccx)", () => {
   test("refuses while claude still runs in the folder; force adopts into a resuming window without a worktree", async () => {
     const { project } = await svc.createProject({ repoPath: repo });

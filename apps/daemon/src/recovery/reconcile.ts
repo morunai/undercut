@@ -185,7 +185,8 @@ async function launchMode(deps: RecoveryDeps, thread: Thread, report: RecoveryRe
   const forkSource = () => {
     const pendingId = thread.pendingSessionId ?? thread.activeSessionId;
     const own = pendingId ? deps.store.getSession(pendingId) : undefined;
-    const parent = thread.parentThreadId ? deps.store.getThread(thread.parentThreadId) : undefined;
+    const origin = thread.forkedFromThreadId ?? thread.parentThreadId;
+    const parent = origin ? deps.store.getThread(origin) : undefined;
     return own?.parentSessionId ?? parent?.activeSessionId;
   };
   const pending = thread.pendingSessionId;

@@ -435,6 +435,38 @@ SMAppService (below).
 
 ---
 
+## 7. Moving threads in the tree (un-nest / re-nest)
+
+Forks are still nested under the thread they were forked from automatically (app/MCP fork, `/fork` and
+`/branch` in the TUI). The user can now move a thread:
+
+### `PATCH /v1/threads/:id` — `UpdateThreadRequest.parentThreadId` (new, `string | null`)
+
+- `null`: move to the **top level**. Sets `Thread.userDetached: true`, so fork auto-detection (transcript lineage,
+  fork-point resolution, recovery) never nests it again.
+- a thread id: nest under that thread. It must be in the same project, not the thread itself and not one of its
+  descendants (else **400 `bad_request`**). Clears `userDetached`.
+- `kind` stays `fork` and the fork point is kept. A no-op answers 400 "nothing to update" like any empty
+  update. Publishes `thread.updated`.
+
+### `Thread` (new optional fields)
+
+- `forkedFromThreadId`: forks only, the thread it was forked from. Unlike `parentThreadId` it never changes when
+  the fork is moved (cleared only when that thread is deleted). Show a small "forked from X" hint for a fork
+  whose `parentThreadId` differs from it (e.g. at the top level).
+- `userDetached`: true after a manual move to the top level.
+
+Existing forks get `forkedFromThreadId = parentThreadId` (store migration v6).
+
+### CLI
+
+```
+ccx thread move <thread> --top-level
+ccx thread move <thread> --under <parent>
+```
+
+---
+
 ## Client checklist
 
 - **Swift exhaustive switches**: `EventType` gained `.projectDeleted` and `.threadActivity`; `ThreadKind` gained
@@ -449,5 +481,8 @@ SMAppService (below).
   `build`, `executable`, `capabilities`.
 - Routes (`ROUTES` in `packages/protocol/src/routes.ts`): `updateProject`, `deleteProject`, `takeoverThread`,
   `folderAccess`.
+- `UpdateThreadRequest.parentThreadId`: the generated Swift struct has `String?`, whose synthesized encoder
+  omits nil, so "top level" needs a hand-written body `{"parentThreadId": null}` (same as `statusNote: null`);
+  `Thread.forkedFromThreadId`, `Thread.userDetached` (§7).
 - New types `FolderAccess`, `FolderAccessKind`, `FolderAccessStatus`, `FolderAccessResponse`;
   `HealthResponse.folderAccess` (§6).

@@ -56,6 +56,8 @@ export interface ThreadRow {
   cwd: string | null;
   claude_running: number;
   open_elsewhere: string | null;
+  forked_from_thread_id: string | null;
+  user_detached: number;
 }
 
 export interface SessionRow {
@@ -159,6 +161,8 @@ export function toThread(r: ThreadRow, sessionIds: string[]): Thread {
   if (r.worktree_path) t.worktreePath = r.worktree_path;
   if (r.branch) t.branch = r.branch;
   opt(t, "parentThreadId", r.parent_thread_id);
+  opt(t, "forkedFromThreadId", r.forked_from_thread_id);
+  if (bool(r.user_detached)) t.userDetached = true;
   opt(t, "forkPointMessageUuid", r.fork_point_message_uuid);
   opt(t, "statusNote", r.status_note);
   opt(t, "activeSessionId", r.active_session_id);

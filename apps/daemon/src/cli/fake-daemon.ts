@@ -191,6 +191,13 @@ export function startFakeDaemon(home: string): FakeDaemon {
       if (body.done !== undefined) thread.status = body.done ? "done" : "idle";
       if (body.statusNote === null) delete thread.statusNote;
       else if (body.statusNote !== undefined) thread.statusNote = body.statusNote;
+      if (body.parentThreadId === null) {
+        delete thread.parentThreadId;
+        thread.userDetached = true;
+      } else if (body.parentThreadId !== undefined) {
+        thread.parentThreadId = body.parentThreadId;
+        delete thread.userDetached;
+      }
       return json({ thread });
     }
     if (thread && req.method === "DELETE" && !m?.[2]) {

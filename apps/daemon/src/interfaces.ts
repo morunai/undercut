@@ -121,6 +121,8 @@ export interface ThreadPatch {
   claudeRunning?: boolean;
   /** The session also runs in a terminal outside ccx (threads/elsewhere.ts); null clears. */
   openElsewhere?: OpenElsewhere | null;
+  /** The user moved the thread to the top level: auto-detection never nests it again. */
+  userDetached?: boolean;
 }
 
 export interface ThreadFilter {

@@ -962,6 +962,10 @@ public struct Thread: Codable {
     /// Exit status of the claude process (tmux `pane-died` / `#{pane_dead_status}`) while status
     /// is `exited` (ADR 0001 D28).
     public let exitCode: Int?
+    /// Forks: the thread this one was forked from (history). Kept when the fork is moved, so
+    /// clients can show "forked from X" for a fork at the top level. Absent when that thread was
+    /// deleted.
+    public let forkedFromThreadID: String?
     /// 1-based count of the parent's user + assistant messages up to forkPointMessageUuid, for
     /// the "msg #N" breadcrumb (ADR 0001 D6).
     public let forkPointMessageIndex: Int?
@@ -975,7 +979,9 @@ public struct Thread: Codable {
     /// every ~10 s and on SessionStart/SessionEnd hooks). Offer "Take over" (POST
     /// /v1/threads/:id/takeover). Absent = not open elsewhere.
     public let openElsewhere: OpenElsewhere?
-    /// Set for forks.
+    /// Thread this one is nested under in the tree. Forks start nested under the thread they
+    /// were forked from; the user can move a thread to the top level or under another thread of
+    /// the same project (PATCH /v1/threads/:id `parentThreadId`).
     public let parentThreadID: String?
     /// Session id preassigned with `--session-id` for an app/MCP fork (ADR 0001 D4); cleared
     /// once SessionStart(source=fork) with that id arrives. Recovery re-runs the fork launch
@@ -1010,6 +1016,9 @@ public struct Thread: Codable {
     /// the app: no tmux window, no prompts, no phone permission cards in v1 (Q6). Absent = false.
     public let unmanaged: Bool?
     public let updatedAt: Int
+    /// The user moved this thread to the top level: fork auto-detection never nests it again.
+    /// Cleared when the user nests it under a thread.
+    public let userDetached: Bool?
     /// Git worktree ccx created (or shares with the parent fork) for this thread. Absent for
     /// workspace threads (no ccx worktree, ADR 0003); unmanaged threads record the session cwd.
     public let worktreePath: String?
@@ -1022,6 +1031,7 @@ public struct Thread: Codable {
         case createdAt = "createdAt"
         case cwd = "cwd"
         case exitCode = "exitCode"
+        case forkedFromThreadID = "forkedFromThreadId"
         case forkPointMessageIndex = "forkPointMessageIndex"
         case forkPointMessageUUID = "forkPointMessageUuid"
         case id = "id"
@@ -1042,10 +1052,11 @@ public struct Thread: Codable {
         case tmuxWindowID = "tmuxWindowId"
         case unmanaged = "unmanaged"
         case updatedAt = "updatedAt"
+        case userDetached = "userDetached"
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, openElsewhere: OpenElsewhere?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, openElsewhere: OpenElsewhere?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
@@ -1053,6 +1064,7 @@ public struct Thread: Codable {
         self.createdAt = createdAt
         self.cwd = cwd
         self.exitCode = exitCode
+        self.forkedFromThreadID = forkedFromThreadID
         self.forkPointMessageIndex = forkPointMessageIndex
         self.forkPointMessageUUID = forkPointMessageUUID
         self.id = id
@@ -1073,6 +1085,7 @@ public struct Thread: Codable {
         self.tmuxWindowID = tmuxWindowID
         self.unmanaged = unmanaged
         self.updatedAt = updatedAt
+        self.userDetached = userDetached
         self.worktreePath = worktreePath
     }
 }
@@ -1530,13 +1543,19 @@ public struct CreateThreadResponse: Codable {
     }
 }
 
-/// PATCH /v1/threads/:id (MCP rename_thread / set_status_note, app pin and done). Absent
-/// keys are unchanged; statusNote null clears the note. title and statusNote are single-line.
+/// PATCH /v1/threads/:id (MCP rename_thread / set_status_note, app pin and done, move in the
+/// tree). Absent keys are unchanged; statusNote null clears the note. title and statusNote
+/// are single-line.
 // MARK: - UpdateThreadRequest
 public struct UpdateThreadRequest: Codable {
     /// true marks the thread `done` (user-set only, Q8); false reopens it (status recomputed:
     /// idle, exited or dormant).
     public let done: Bool?
+    /// Move the thread in the tree. null: to the top level (sets `userDetached`, so fork
+    /// auto-detection never nests it again). A thread id: nest under that thread (same project,
+    /// not itself, not one of its own descendants; else 400 `bad_request`); clears
+    /// `userDetached`. kind and fork point are unchanged.
+    public let parentThreadID: String?
     /// Pinned threads are resumed eagerly on recovery (SPEC §4.6).
     public let pinned: Bool?
     public let statusNote: String?
@@ -1544,13 +1563,15 @@ public struct UpdateThreadRequest: Codable {
 
     public enum CodingKeys: String, CodingKey {
         case done = "done"
+        case parentThreadID = "parentThreadId"
         case pinned = "pinned"
         case statusNote = "statusNote"
         case title = "title"
     }
 
-    public init(done: Bool?, pinned: Bool?, statusNote: String?, title: String?) {
+    public init(done: Bool?, parentThreadID: String?, pinned: Bool?, statusNote: String?, title: String?) {
         self.done = done
+        self.parentThreadID = parentThreadID
         self.pinned = pinned
         self.statusNote = statusNote
         self.title = title

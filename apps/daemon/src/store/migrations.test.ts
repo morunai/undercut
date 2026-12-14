@@ -22,6 +22,28 @@ describe("migrations", () => {
     db.close();
   });
 
+  test("v6 fork-nesting: existing forks remember their origin; nothing is detached", () => {
+    const db = new Database(":memory:");
+    migrate(db, 1, MIGRATIONS.slice(0, 5));
+    db.run("INSERT INTO projects (id, name, repo_path, created_at, pinned) VALUES ('prj_1', 'p', '/r', 1, 0)");
+    const insert = (id: string, kind: string, parent: string | null) =>
+      db.run(
+        `INSERT INTO threads (id, project_id, title, kind, parent_thread_id, worktree_path, branch, tmux_window,
+           status, pinned, created_at, updated_at) VALUES (?, 'prj_1', 't', ?, ?, '/r', 'main', ?, 'idle', 0, 1, 1)`,
+        [id, kind, parent, id],
+      );
+    insert("thr_a", "task", null);
+    insert("thr_b", "fork", "thr_a");
+    migrate(db, 2);
+    expect(
+      db.query("SELECT id, forked_from_thread_id AS f, user_detached AS d FROM threads ORDER BY id").all(),
+    ).toEqual([
+      { id: "thr_a", f: null, d: 0 },
+      { id: "thr_b", f: "thr_a", d: 0 },
+    ]);
+    db.close();
+  });
+
   test("applies only pending migrations, in order", () => {
     const db = new Database(":memory:");
     const v2: Migration[] = [

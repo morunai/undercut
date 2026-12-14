@@ -1,4 +1,4 @@
-/** `ccx thread new|list|fork|rm|prompt|open|rename|trust|pin|done|note`. */
+/** `ccx thread new|list|fork|rm|prompt|open|rename|move|trust|pin|done|note`. */
 import type { CreateThreadRequest, ForkThreadRequest, NewThreadKind, PromptRequest, Thread } from "@ccx/protocol";
 import { boolFlag, expectPositionals, parseArgs, stringFlag } from "./args";
 import type { CliContext } from "./context";
@@ -22,6 +22,9 @@ export const THREAD_USAGE = `usage: ccx thread <command>
   adopt <thread> [--force]          move a session started outside ccx into a ccx window (quit it there first;
                                     --force: ignore other claude processes in the same folder)
   rename <thread> <title>           change the thread title
+  move <thread> --top-level | --under <parent>
+                                    un-nest a fork (it stays top level: auto-detection never re-nests it), or
+                                    nest a thread under another thread of the same project
   trust <thread>                    answer "Yes, I trust this folder" on the dialog shown (Q12, never automatic)
   takeover <thread> [--json]        the session is open in another terminal: end that claude, resume it in ccx
   pin <thread> [--off]              pinned threads start right after a daemon restart
@@ -51,6 +54,8 @@ export async function threadCommand(ctx: CliContext, argv: readonly string[]): P
       return threadAdopt(ctx, rest);
     case "rename":
       return threadRename(ctx, rest);
+    case "move":
+      return threadMove(ctx, rest);
     case "trust":
       return threadTrust(ctx, rest);
     case "takeover":
@@ -304,6 +309,23 @@ async function threadAdopt(ctx: CliContext, argv: readonly string[]): Promise<nu
   const id = await threadId(ctx, ref);
   await ctx.client().adopt(id, boolFlag(args, "force"));
   ctx.io.out(`moved ${id} into ccx (tmux window ${id}); attach with: ccx attach ${id}`);
+  return EXIT.ok;
+}
+
+async function threadMove(ctx: CliContext, argv: readonly string[]): Promise<number> {
+  const args = parseArgs(argv, { "top-level": "boolean", under: "string" });
+  if (boolFlag(args, "help")) return help(ctx);
+  const usage = "ccx thread move <thread> --top-level | --under <parent>";
+  const [ref] = expectPositionals(args, 1, 1, usage) as [string];
+  const top = boolFlag(args, "top-level");
+  const under = stringFlag(args, "under");
+  if (top === (under !== undefined)) throw new CliError(`usage: ${usage}`, EXIT.usage);
+  const id = await threadId(ctx, ref);
+  const parentThreadId = under === undefined ? null : await threadId(ctx, under);
+  const { thread } = await ctx.client().updateThread(id, { parentThreadId });
+  ctx.io.out(
+    thread.parentThreadId ? `${thread.id} is now under ${thread.parentThreadId}` : `${thread.id} is now top level`,
+  );
   return EXIT.ok;
 }
 

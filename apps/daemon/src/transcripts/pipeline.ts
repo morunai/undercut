@@ -278,13 +278,14 @@ export class TranscriptPipeline {
     if (
       thread &&
       thread.kind === "fork" &&
-      thread.parentThreadId &&
+      // The fork's origin, not where it is nested now (the user may have moved it).
+      (thread.forkedFromThreadId ?? thread.parentThreadId) &&
       thread.sessionIds[0] === sessionId &&
       res.forkPointMessageUuid &&
       res.via !== "clear" &&
       thread.forkPointMessageUuid !== res.forkPointMessageUuid &&
       res.parentSessionId &&
-      this.d.store.getSession(res.parentSessionId)?.threadId === thread.parentThreadId
+      this.d.store.getSession(res.parentSessionId)?.threadId === (thread.forkedFromThreadId ?? thread.parentThreadId)
     ) {
       const point: { uuid: string; index?: number } = { uuid: res.forkPointMessageUuid };
       if (res.forkPointMessageIndex !== undefined) point.index = res.forkPointMessageIndex;

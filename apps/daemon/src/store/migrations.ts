@@ -191,6 +191,17 @@ ALTER TABLE threads ADD COLUMN claude_running INTEGER NOT NULL DEFAULT 0 CHECK (
 ALTER TABLE threads ADD COLUMN open_elsewhere TEXT;
 `,
   },
+  {
+    version: 6,
+    name: "fork-nesting",
+    // Thread.forkedFromThreadId (fork history, kept when the fork is moved in the tree) and Thread.userDetached
+    // (the user moved it to the top level: auto-detection never nests it again).
+    sql: `
+ALTER TABLE threads ADD COLUMN forked_from_thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL;
+ALTER TABLE threads ADD COLUMN user_detached INTEGER NOT NULL DEFAULT 0;
+UPDATE threads SET forked_from_thread_id = parent_thread_id WHERE kind = 'fork';
+`,
+  },
 ];
 
 const BOOKKEEPING = `

@@ -618,7 +618,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const pending = thread.pendingSessionId;
     if (pending && (!exists || !(await exists(pending).catch(() => false)))) {
       const own = this.deps.store.getSession(pending);
-      const parent = thread.parentThreadId ? this.deps.store.getThread(thread.parentThreadId) : undefined;
+      const origin = thread.forkedFromThreadId ?? thread.parentThreadId;
+      const parent = origin ? this.deps.store.getThread(origin) : undefined;
       const source = own?.parentSessionId ?? parent?.activeSessionId;
       if (source && source !== pending) return { kind: "fork", sessionId: source, newSessionId: pending };
     }
@@ -815,6 +816,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     // monitor corrects dormant/exited from tmux within seconds.
     if (req.done === false && before.status === "done")
       patch.status = before.exitCode !== undefined ? "exited" : "idle";
+    if (req.parentThreadId !== undefined) Object.assign(patch, this.movePatch(before, req.parentThreadId));
     if (Object.keys(patch).length === 0) {
       if (req.done !== undefined) return before;
       throw new CcxError("bad_request", "nothing to update");
@@ -829,6 +831,32 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     }
     this.deps.bus.publish("thread.updated", { thread }, thread.id);
     return thread;
+  }
+
+  /**
+   * Move in the tree (PATCH parentThreadId). null → top level, remembered as `userDetached` so fork auto-detection
+   * never nests the thread again; a thread id → nested under it (same project, no cycle), `userDetached` cleared.
+   * The fork history (kind, forkedFromThreadId, fork point) is unchanged.
+   */
+  private movePatch(thread: Thread, parentId: string | null): ThreadPatch {
+    if (parentId === null) {
+      if (thread.parentThreadId === undefined && thread.userDetached) return {};
+      return { parentThreadId: null, userDetached: true };
+    }
+    if (parentId === thread.id) throw new CcxError("bad_request", "a thread cannot be nested under itself");
+    const parent = this.deps.store.getThread(parentId);
+    if (!parent) throw new CcxError("bad_request", `thread ${parentId} not found`);
+    if (parent.projectId !== thread.projectId) {
+      throw new CcxError("bad_request", `thread ${parentId} belongs to another project`);
+    }
+    for (let p: Thread | undefined = parent, hops = 0; p && hops < 10_000; hops++) {
+      if (p.id === thread.id) {
+        throw new CcxError("bad_request", `thread ${parentId} is nested under ${thread.id}: that would make a cycle`);
+      }
+      p = p.parentThreadId ? this.deps.store.getThread(p.parentThreadId) : undefined;
+    }
+    if (thread.parentThreadId === parentId && !thread.userDetached) return {};
+    return { parentThreadId: parentId, userDetached: false };
   }
 
   setStatus(threadId: string, status: ThreadStatus): Thread {

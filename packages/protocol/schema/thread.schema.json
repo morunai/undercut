@@ -32,7 +32,15 @@
     },
     "parentThreadId": {
       "type": "string",
-      "description": "Set for forks."
+      "description": "Thread this one is nested under in the tree. Forks start nested under the thread they were forked from; the user can move a thread to the top level or under another thread of the same project (PATCH /v1/threads/:id `parentThreadId`)."
+    },
+    "forkedFromThreadId": {
+      "type": "string",
+      "description": "Forks: the thread this one was forked from (history). Kept when the fork is moved, so clients can show \"forked from X\" for a fork at the top level. Absent when that thread was deleted."
+    },
+    "userDetached": {
+      "type": "boolean",
+      "description": "The user moved this thread to the top level: fork auto-detection never nests it again. Cleared when the user nests it under a thread."
     },
     "forkPointMessageUuid": {
       "type": "string",

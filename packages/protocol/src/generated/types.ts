@@ -542,6 +542,12 @@ export type Thread = {
      */
     exitCode?: number;
     /**
+     * Forks: the thread this one was forked from (history). Kept when the fork is moved, so
+     * clients can show "forked from X" for a fork at the top level. Absent when that thread was
+     * deleted.
+     */
+    forkedFromThreadId?: string;
+    /**
      * 1-based count of the parent's user + assistant messages up to forkPointMessageUuid, for
      * the "msg #N" breadcrumb (ADR 0001 D6).
      */
@@ -563,7 +569,9 @@ export type Thread = {
      */
     openElsewhere?: OpenElsewhere;
     /**
-     * Set for forks.
+     * Thread this one is nested under in the tree. Forks start nested under the thread they
+     * were forked from; the user can move a thread to the top level or under another thread of
+     * the same project (PATCH /v1/threads/:id `parentThreadId`).
      */
     parentThreadId?: string;
     /**
@@ -619,6 +627,11 @@ export type Thread = {
      */
     unmanaged?: boolean;
     updatedAt:  number;
+    /**
+     * The user moved this thread to the top level: fork auto-detection never nests it again.
+     * Cleared when the user nests it under a thread.
+     */
+    userDetached?: boolean;
     /**
      * Git worktree ccx created (or shares with the parent fork) for this thread. Absent for
      * workspace threads (no ccx worktree, ADR 0003); unmanaged threads record the session cwd.
@@ -1741,8 +1754,9 @@ export type CreateThreadResponse = {
 }
 
 /**
- * PATCH /v1/threads/:id (MCP rename_thread / set_status_note, app pin and done). Absent
- * keys are unchanged; statusNote null clears the note. title and statusNote are single-line.
+ * PATCH /v1/threads/:id (MCP rename_thread / set_status_note, app pin and done, move in the
+ * tree). Absent keys are unchanged; statusNote null clears the note. title and statusNote
+ * are single-line.
  */
 export type UpdateThreadRequest = {
     /**
@@ -1750,6 +1764,13 @@ export type UpdateThreadRequest = {
      * idle, exited or dormant).
      */
     done?: boolean;
+    /**
+     * Move the thread in the tree. null: to the top level (sets `userDetached`, so fork
+     * auto-detection never nests it again). A thread id: nest under that thread (same project,
+     * not itself, not one of its own descendants; else 400 `bad_request`); clears
+     * `userDetached`. kind and fork point are unchanged.
+     */
+    parentThreadId?: null | string;
     /**
      * Pinned threads are resumed eagerly on recovery (SPEC §4.6).
      */
