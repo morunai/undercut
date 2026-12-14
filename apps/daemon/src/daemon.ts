@@ -32,6 +32,7 @@ import { createRecovery } from "./recovery";
 import { type RunningServer, startServer } from "./server";
 import { createStore, type SqliteStore } from "./store";
 import { DaemonThreadService, type LaunchContext } from "./threads";
+import { ActivityMonitor } from "./threads/activity";
 import { PaneMonitor } from "./threads/monitor";
 import { createTmuxServer } from "./tmux";
 import { createTranscripts, type Transcripts } from "./transcripts";
@@ -47,6 +48,8 @@ export interface DaemonOptions {
   clock?: Clock;
   /** Tmux paste delay override (tests). */
   submitDelayMs?: number;
+  /** Working-indicator poll period while a thread is working (default 1000 ms; 0 = off). */
+  activityMs?: number;
   /** Pane monitor period (default 2000 ms; 0 = off). */
   paneMonitorMs?: number;
   /** ADR 0003 lane scan period (default 30 s; 0 = only hook-triggered scans). */
@@ -73,6 +76,8 @@ export interface Daemon {
   readonly hooks: DaemonHookIngest;
   readonly transcripts: Transcripts;
   readonly lanes: LaneTracker;
+  /** Working indicators; undefined when disabled (activityMs: 0). */
+  readonly activity: ActivityMonitor | undefined;
   readonly recovery: RecoveryReport;
   /** `http://127.0.0.1:<port>` — what claude windows get as CCX_DAEMON_URL. */
   readonly url: string;
@@ -144,11 +149,13 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     });
     cleanups.push(() => lanes.stop());
 
+    let activity: ActivityMonitor | undefined;
     const threads = new DaemonThreadService({
       store,
       tmux,
       worktrees,
       lanes: () => lanes.list(),
+      activities: () => activity?.list() ?? [],
       bus,
       ids,
       clock,
@@ -302,6 +309,19 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     });
     monitor.start();
     cleanups.push(() => monitor.stop());
+    if (opts.activityMs !== 0) {
+      const act = new ActivityMonitor({
+        store,
+        tmux,
+        bus,
+        clock,
+        ...(opts.activityMs !== undefined ? { intervalMs: opts.activityMs } : {}),
+        log,
+      });
+      activity = act;
+      act.start();
+      cleanups.push(() => act.stop());
+    }
     lanes.start();
 
     // C3: Tailscale connected after start-up, changed address, or went away → rebind the remote listener.
@@ -335,6 +355,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       hooks,
       transcripts: tx,
       lanes,
+      activity,
       recovery,
       url,
       reloadToken() {

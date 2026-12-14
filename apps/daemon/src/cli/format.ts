@@ -112,6 +112,10 @@ function eventDetail(e: Event): string {
     }
     case "thread.deleted":
       return "deleted";
+    case "project.deleted":
+      return `project ${e.payload.projectId} deleted`;
+    case "thread.activity":
+      return e.payload.activity?.text ?? "(cleared)";
     case "thread.status": {
       const p = e.payload;
       return `${p.previousStatus ?? "?"} → ${p.status} ${STATUS_GLYPH[p.status] ?? ""}`.trimEnd();

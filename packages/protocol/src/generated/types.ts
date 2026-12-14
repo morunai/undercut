@@ -701,6 +701,85 @@ export type ThreadStatusEventPayload = {
 }
 
 /**
+ * The TUI's working indicator of a thread changed (see ThreadActivity). Sent at most about
+ * once a second per working thread. `activity` absent = nothing to show (cleared).
+ */
+export type ThreadActivityEvent = {
+    payload: ThreadActivityEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "thread.activity";
+}
+
+export type ThreadActivityEventPayload = {
+    activity?: ThreadActivity;
+    threadId:  string;
+}
+
+/**
+ * What Claude Code's TUI shows about the current turn, scraped from the thread's tmux pane
+ * (capture-pane, about once a second while the thread is `working`). `working`: the spinner
+ * line, e.g. `✶ Ideating… (17s · ↓ 1.5k tokens · esc to interrupt)`. `done`: the line
+ * printed when the turn ended, e.g. `✻ Brewed for 36s`; kept until the next turn starts.
+ * Render it like the official Claude app (spinner + verb + timer). Clients may tick the
+ * timer locally from `startedAt`.
+ */
+export type ThreadActivity = {
+    /**
+     * Seconds the turn has run (`working`) or took (`done`), when shown.
+     */
+    elapsedSec?: number;
+    /**
+     * Spinner glyph as shown (`✶`, `✻`, `·`, ...); cosmetic.
+     */
+    glyph?: string;
+    /**
+     * Unix epoch ms the turn started (updatedAt - elapsedSec), when elapsedSec is known.
+     */
+    startedAt?: number;
+    state:      ThreadActivityState;
+    /**
+     * The raw line (ANSI removed), e.g. for a fallback rendering.
+     */
+    text:     string;
+    threadId: string;
+    /**
+     * Token count shown in the spinner line (`↓ 1.5k tokens` → 1500), when shown.
+     */
+    tokens?: number;
+    /**
+     * `down` = ↓ (received), `up` = ↑ (sent).
+     */
+    tokensDirection?: TokensDirection;
+    /**
+     * Unix epoch ms of the capture.
+     */
+    updatedAt: number;
+    /**
+     * Spinner verb as shown, without the ellipsis (`Ideating`, `Brewing`) or the past-tense
+     * verb of a done line (`Brewed`).
+     */
+    verb: string;
+}
+
+export type ThreadActivityState = "working" | "done";
+
+/**
+ * `down` = ↓ (received), `up` = ↑ (sent).
+ */
+export type TokensDirection = "up" | "down";
+
+/**
  * A Claude session started in a thread (startup, resume, /clear, compaction, fork).
  */
 export type SessionStartedEvent = {
@@ -1349,7 +1428,12 @@ export type SnapshotEventPayload = {
  * Full daemon state: body of GET /v1/state and payload of the `snapshot` event.
  */
 export type StateSnapshot = {
-    agents: Agent[];
+    /**
+     * Current working indicators (ThreadActivity) of threads that have one. Absent from daemons
+     * before 2026-12.
+     */
+    activities?: ThreadActivity[];
+    agents:      Agent[];
     /**
      * Observed git worktrees of workspace projects (ADR 0003). Absent from daemons before ADR
      * 0003.
@@ -1807,6 +1891,7 @@ export type Event =
   | ThreadUpdatedEvent
   | ThreadDeletedEvent
   | ThreadStatusEvent
+  | ThreadActivityEvent
   | SessionStartedEvent
   | SessionUpdatedEvent
   | AgentStartedEvent
@@ -1836,6 +1921,7 @@ export const EVENT_TYPES = [
   "thread.updated",
   "thread.deleted",
   "thread.status",
+  "thread.activity",
   "session.started",
   "session.updated",
   "agent.started",

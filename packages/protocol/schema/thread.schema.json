@@ -131,6 +131,61 @@
       "description": "`working`/`needs_input`/`idle` are derived from hooks (ADR 0001 §3.4). `exited` = claude ended (SessionEnd, pane-died) and the window shows the dead pane. `dormant` = lazy window after recovery, claude not started until the tab is opened (SPEC §4.6). `done` is only ever set by the user (Q8). `failed` = ccx could not start the thread (worktree/launch error).",
       "type": "string",
       "enum": ["working", "needs_input", "idle", "exited", "dormant", "done", "failed"]
+    },
+    "ThreadActivity": {
+      "title": "ThreadActivity",
+      "description": "What Claude Code's TUI shows about the current turn, scraped from the thread's tmux pane (capture-pane, about once a second while the thread is `working`). `working`: the spinner line, e.g. `✶ Ideating… (17s · ↓ 1.5k tokens · esc to interrupt)`. `done`: the line printed when the turn ended, e.g. `✻ Brewed for 36s`; kept until the next turn starts. Render it like the official Claude app (spinner + verb + timer). Clients may tick the timer locally from `startedAt`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "state", "verb", "text", "updatedAt"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ThreadActivityState"
+        },
+        "verb": {
+          "type": "string",
+          "description": "Spinner verb as shown, without the ellipsis (`Ideating`, `Brewing`) or the past-tense verb of a done line (`Brewed`)."
+        },
+        "glyph": {
+          "type": "string",
+          "description": "Spinner glyph as shown (`✶`, `✻`, `·`, ...); cosmetic."
+        },
+        "elapsedSec": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds the turn has run (`working`) or took (`done`), when shown."
+        },
+        "startedAt": {
+          "type": "integer",
+          "description": "Unix epoch ms the turn started (updatedAt - elapsedSec), when elapsedSec is known."
+        },
+        "tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Token count shown in the spinner line (`↓ 1.5k tokens` → 1500), when shown."
+        },
+        "tokensDirection": {
+          "type": "string",
+          "enum": ["up", "down"],
+          "description": "`down` = ↓ (received), `up` = ↑ (sent)."
+        },
+        "text": {
+          "type": "string",
+          "description": "The raw line (ANSI removed), e.g. for a fallback rendering."
+        },
+        "updatedAt": {
+          "type": "integer",
+          "description": "Unix epoch ms of the capture."
+        }
+      }
+    },
+    "ThreadActivityState": {
+      "title": "ThreadActivityState",
+      "type": "string",
+      "enum": ["working", "done"]
     }
   }
 }

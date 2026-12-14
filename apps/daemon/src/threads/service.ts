@@ -37,6 +37,7 @@ import type {
   Session,
   StateSnapshot,
   Thread,
+  ThreadActivity,
   ThreadStatus,
   UpdateProjectRequest,
   UpdateThreadRequest,
@@ -108,6 +109,8 @@ export interface ThreadServiceDeps {
   mcpLimits?: Partial<McpSpawnLimits>;
   /** ADR 0003: observed lanes for snapshots (LaneTracker.list). Absent → snapshots carry no `lanes`. */
   lanes?: () => Lane[];
+  /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
+  activities?: () => ThreadActivity[];
   log?: (message: string, err?: unknown) => void;
   /** "Move into ccx": finds claude processes still running in a folder (default: ps + lsof). */
   claudeProbe?: ClaudeProcessProbe;
@@ -839,7 +842,11 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
 
   snapshot(): StateSnapshot {
     const state = this.deps.store.snapshot(this.deps.bus.lastSeq);
-    return this.deps.lanes ? { ...state, lanes: this.deps.lanes() } : state;
+    return {
+      ...state,
+      ...(this.deps.lanes ? { lanes: this.deps.lanes() } : {}),
+      ...(this.deps.activities ? { activities: this.deps.activities() } : {}),
+    };
   }
 
   // -- auto-detected forks (transcripts/pipeline ForkThreadSink, Q2/D10) -----------------------

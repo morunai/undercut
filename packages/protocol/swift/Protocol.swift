@@ -71,6 +71,9 @@ import Foundation
 ///
 /// Thread status changed (hot path; also reflected by a later thread.updated).
 ///
+/// The TUI's working indicator of a thread changed (see ThreadActivity). Sent at most about
+/// once a second per working thread. `activity` absent = nothing to show (cleared).
+///
 /// A Claude session started in a thread (startup, resume, /clear, compaction, fork).
 ///
 /// Session fields changed: transcript located, lineage detected (D5/D6), or SessionEnd.
@@ -138,6 +141,7 @@ public struct EventPayload: Codable {
     public let threadID: String?
     public let previousStatus: ThreadStatus?
     public let status: ThreadStatus?
+    public let activity: ThreadActivity?
     public let session: Session?
     public let agent: Agent?
     public let statusline: Statusline?
@@ -159,6 +163,7 @@ public struct EventPayload: Codable {
         case threadID = "threadId"
         case previousStatus = "previousStatus"
         case status = "status"
+        case activity = "activity"
         case session = "session"
         case agent = "agent"
         case statusline = "statusline"
@@ -172,13 +177,14 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
         self.threadID = threadID
         self.previousStatus = previousStatus
         self.status = status
+        self.activity = activity
         self.session = session
         self.agent = agent
         self.statusline = statusline
@@ -191,6 +197,72 @@ public struct EventPayload: Codable {
         self.threadIDS = threadIDS
         self.state = state
     }
+}
+
+/// What Claude Code's TUI shows about the current turn, scraped from the thread's tmux pane
+/// (capture-pane, about once a second while the thread is `working`). `working`: the spinner
+/// line, e.g. `✶ Ideating… (17s · ↓ 1.5k tokens · esc to interrupt)`. `done`: the line
+/// printed when the turn ended, e.g. `✻ Brewed for 36s`; kept until the next turn starts.
+/// Render it like the official Claude app (spinner + verb + timer). Clients may tick the
+/// timer locally from `startedAt`.
+// MARK: - ThreadActivity
+public struct ThreadActivity: Codable {
+    /// Seconds the turn has run (`working`) or took (`done`), when shown.
+    public let elapsedSEC: Int?
+    /// Spinner glyph as shown (`✶`, `✻`, `·`, ...); cosmetic.
+    public let glyph: String?
+    /// Unix epoch ms the turn started (updatedAt - elapsedSec), when elapsedSec is known.
+    public let startedAt: Int?
+    public let state: ThreadActivityState
+    /// The raw line (ANSI removed), e.g. for a fallback rendering.
+    public let text: String
+    public let threadID: String
+    /// Token count shown in the spinner line (`↓ 1.5k tokens` → 1500), when shown.
+    public let tokens: Int?
+    /// `down` = ↓ (received), `up` = ↑ (sent).
+    public let tokensDirection: TokensDirection?
+    /// Unix epoch ms of the capture.
+    public let updatedAt: Int
+    /// Spinner verb as shown, without the ellipsis (`Ideating`, `Brewing`) or the past-tense
+    /// verb of a done line (`Brewed`).
+    public let verb: String
+
+    public enum CodingKeys: String, CodingKey {
+        case elapsedSEC = "elapsedSec"
+        case glyph = "glyph"
+        case startedAt = "startedAt"
+        case state = "state"
+        case text = "text"
+        case threadID = "threadId"
+        case tokens = "tokens"
+        case tokensDirection = "tokensDirection"
+        case updatedAt = "updatedAt"
+        case verb = "verb"
+    }
+
+    public init(elapsedSEC: Int?, glyph: String?, startedAt: Int?, state: ThreadActivityState, text: String, threadID: String, tokens: Int?, tokensDirection: TokensDirection?, updatedAt: Int, verb: String) {
+        self.elapsedSEC = elapsedSEC
+        self.glyph = glyph
+        self.startedAt = startedAt
+        self.state = state
+        self.text = text
+        self.threadID = threadID
+        self.tokens = tokens
+        self.tokensDirection = tokensDirection
+        self.updatedAt = updatedAt
+        self.verb = verb
+    }
+}
+
+public enum ThreadActivityState: String, Codable {
+    case done = "done"
+    case working = "working"
+}
+
+/// `down` = ↓ (received), `up` = ↑ (sent).
+public enum TokensDirection: String, Codable {
+    case down = "down"
+    case up = "up"
 }
 
 /// A subagent or background shell (SPEC §3, ADR 0001 D19-D21). Timestamps are Unix epoch
@@ -779,6 +851,9 @@ public enum SessionSource: String, Codable {
 /// Full daemon state: body of GET /v1/state and payload of the `snapshot` event.
 // MARK: - StateSnapshot
 public struct StateSnapshot: Codable {
+    /// Current working indicators (ThreadActivity) of threads that have one. Absent from daemons
+    /// before 2026-12.
+    public let activities: [ThreadActivity]?
     public let agents: [Agent]
     /// Observed git worktrees of workspace projects (ADR 0003). Absent from daemons before ADR
     /// 0003.
@@ -793,6 +868,7 @@ public struct StateSnapshot: Codable {
     public let threads: [Thread]
 
     public enum CodingKeys: String, CodingKey {
+        case activities = "activities"
         case agents = "agents"
         case lanes = "lanes"
         case permissions = "permissions"
@@ -803,7 +879,8 @@ public struct StateSnapshot: Codable {
         case threads = "threads"
     }
 
-    public init(agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], seq: Int, sessions: [Session], statuslines: [Statusline], threads: [Thread]) {
+    public init(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], seq: Int, sessions: [Session], statuslines: [Statusline], threads: [Thread]) {
+        self.activities = activities
         self.agents = agents
         self.lanes = lanes
         self.permissions = permissions
@@ -1008,6 +1085,7 @@ public enum EventType: String, Codable {
     case sessionUpdated = "session.updated"
     case snapshot = "snapshot"
     case statusline = "statusline"
+    case threadActivity = "thread.activity"
     case threadCreated = "thread.created"
     case threadDeleted = "thread.deleted"
     case threadStatus = "thread.status"

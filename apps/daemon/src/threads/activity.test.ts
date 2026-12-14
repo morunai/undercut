@@ -1,0 +1,228 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ThreadActivity } from "@ccx/protocol";
+import { ManualClock } from "../clock";
+import type { BusEvent } from "../events";
+import { InMemoryEventBus } from "../events";
+import { createStore } from "../store";
+import { ActivityMonitor, parseActivity, parseActivityLine, parseDuration, parseTokenCount } from "./activity";
+
+const pane = (name: string) => readFileSync(join(import.meta.dir, "../../test/fixtures/panes", name), "utf8");
+
+describe("parseActivity (fixtures)", () => {
+  test("spinner line with timer and tokens", () => {
+    expect(parseActivity(pane("working-ideating.txt"))).toEqual({
+      state: "working",
+      glyph: "✶",
+      verb: "Ideating",
+      elapsedSec: 17,
+      tokens: 1500,
+      tokensDirection: "down",
+      text: "✶ Ideating… (17s · ↓ 1.5k tokens · esc to interrupt)",
+    });
+  });
+
+  test("minutes, thousands separators, ↑ and extra meta parts", () => {
+    expect(parseActivity(pane("working-long.txt"))).toMatchObject({
+      state: "working",
+      verb: "Spelunking",
+      elapsedSec: 72,
+      tokens: 12345,
+      tokensDirection: "up",
+    });
+  });
+
+  test("ANSI-coloured frame without a timer", () => {
+    expect(parseActivity(pane("working-ansi.txt"))).toEqual({
+      state: "working",
+      glyph: "·",
+      verb: "Brewing",
+      text: "· Brewing… (esc to interrupt)",
+    });
+  });
+
+  test("done line", () => {
+    expect(parseActivity(pane("done-brewed.txt"))).toEqual({
+      state: "done",
+      glyph: "✻",
+      verb: "Brewed",
+      elapsedSec: 36,
+      text: "✻ Brewed for 36s",
+    });
+  });
+
+  test("idle screen and spinner-like transcript text far above the input box", () => {
+    expect(parseActivity(pane("idle.txt"))).toBeUndefined();
+    expect(parseActivity(pane("far-above.txt"))).toBeUndefined();
+    expect(parseActivity("")).toBeUndefined();
+  });
+});
+
+describe("parseActivityLine", () => {
+  test("every spinner glyph Claude Code cycles through, and ASCII ellipsis", () => {
+    for (const g of ["·", "✢", "✳", "✶", "✻", "✽", "*", "∗", "⏺"]) {
+      expect(parseActivityLine(`${g} Clauding… (3s · esc to interrupt)`), g).toMatchObject({
+        glyph: g,
+        verb: "Clauding",
+        elapsedSec: 3,
+      });
+    }
+    expect(parseActivityLine("✢ Thinking...")).toMatchObject({ state: "working", verb: "Thinking" });
+    expect(parseActivityLine("✢ Beboppin'… (2s)")).toMatchObject({ verb: "Beboppin'" });
+    expect(parseActivityLine("  ✳ Reticulating splines… (1h 2m 3s · ↓ 2M tokens)")).toMatchObject({
+      verb: "Reticulating splines",
+      elapsedSec: 3723,
+      tokens: 2_000_000,
+    });
+  });
+
+  test("done variants", () => {
+    expect(parseActivityLine("✻ Worked for 1m 5s")).toMatchObject({ state: "done", verb: "Worked", elapsedSec: 65 });
+    expect(parseActivityLine("✻ Cogitated for 2m · 1 shell still running")).toMatchObject({ elapsedSec: 120 });
+  });
+
+  test("not activity", () => {
+    for (const line of [
+      "❯ Brewing… (3s)",
+      "● Read(file.ts)",
+      "⎿  Running…",
+      "  ⎿  Tip: Use /statusline",
+      "· lowercase… (3s)",
+      "✻ Brewed for a while",
+      "✶ Ideating… then some trailing prose without parens",
+      "───────────────",
+      "Brewing… (3s)",
+    ]) {
+      expect(parseActivityLine(line), line).toBeUndefined();
+    }
+  });
+
+  test("durations and token counts", () => {
+    expect(parseDuration("36s")).toBe(36);
+    expect(parseDuration("1m 2s")).toBe(62);
+    expect(parseDuration("2h")).toBe(7200);
+    expect(parseDuration("esc to interrupt")).toBeUndefined();
+    expect(parseDuration("")).toBeUndefined();
+    expect(parseTokenCount("1.5", "k")).toBe(1500);
+    expect(parseTokenCount("12,345", undefined)).toBe(12345);
+  });
+});
+
+describe("ActivityMonitor", () => {
+  function setup(screens: Record<string, string>) {
+    const clock = new ManualClock(1_700_000_000_000);
+    const store = createStore({ path: ":memory:", clock });
+    const bus = new InMemoryEventBus({ clock });
+    const events: BusEvent[] = [];
+    bus.subscribe((e) => {
+      if (e.type === "thread.activity") events.push(e);
+    });
+    store.insertProject({ id: "prj_1", name: "p", repoPath: "/tmp/p", createdAt: 1, pinned: false });
+    const base = {
+      projectId: "prj_1",
+      title: "t",
+      kind: "task" as const,
+      cwd: "/tmp/p",
+      status: "idle" as const,
+      sessionIds: [],
+      pinned: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    store.insertThread({ ...base, id: "thr_a", tmuxWindow: "thr_a", tmuxPaneId: "%1" });
+    store.insertThread({ ...base, id: "thr_b", tmuxWindow: "thr_b", tmuxPaneId: "%2" });
+    let captures = 0;
+    const monitor = new ActivityMonitor({
+      store,
+      bus,
+      clock,
+      intervalMs: 0,
+      settleDelaysMs: [1],
+      tmux: {
+        async capturePane(paneId: string) {
+          captures++;
+          const s = screens[paneId];
+          if (s === undefined) throw new Error("no pane");
+          return s;
+        },
+      },
+    });
+    const setStatus = (id: string, status: "working" | "idle" | "exited") => {
+      const before = store.getThread(id)?.status;
+      store.updateThread(id, { status });
+      bus.publish("thread.status", { threadId: id, status, ...(before ? { previousStatus: before } : {}) }, id);
+    };
+    return { monitor, events, setStatus, clock, screens, captures: () => captures };
+  }
+
+  const payloads = (events: BusEvent[]) =>
+    events.map((e) => (e.payload as { activity?: ThreadActivity }).activity ?? null);
+
+  test("polls only working threads, publishes changes only, picks up the done line, then stops", async () => {
+    const s = setup({ "%1": pane("working-ideating.txt"), "%2": pane("idle.txt") });
+    s.monitor.start();
+    await s.monitor.tick();
+    expect(s.captures()).toBe(0); // nothing working: no capture at all
+    s.setStatus("thr_a", "working");
+    await s.monitor.tick();
+    await s.monitor.tick(); // same screen: no second event
+    expect(payloads(s.events)).toHaveLength(1);
+    expect(payloads(s.events)[0]).toMatchObject({
+      threadId: "thr_a",
+      state: "working",
+      verb: "Ideating",
+      elapsedSec: 17,
+      startedAt: 1_700_000_000_000 - 17_000,
+    });
+    expect(s.monitor.list()).toHaveLength(1);
+
+    s.screens["%1"] = pane("working-long.txt");
+    await s.monitor.tick();
+    expect(payloads(s.events).at(-1)).toMatchObject({ verb: "Spelunking", tokens: 12345 });
+
+    s.screens["%1"] = pane("done-brewed.txt");
+    s.setStatus("thr_a", "idle");
+    expect(s.monitor.polling).toBe(0);
+    await Bun.sleep(20);
+    expect(payloads(s.events).at(-1)).toMatchObject({ state: "done", verb: "Brewed", elapsedSec: 36 });
+    const n = s.captures();
+    await s.monitor.tick();
+    expect(s.captures()).toBe(n); // idle: no polling
+
+    // Next turn: the old done line is cleared at once.
+    s.screens["%1"] = pane("idle.txt");
+    s.setStatus("thr_a", "working");
+    expect(payloads(s.events).at(-1)).toBeNull();
+    expect(s.monitor.get("thr_a")).toBeUndefined();
+    await s.monitor.stop();
+  });
+
+  test("a stale spinner is cleared when no done line shows up; exit clears at once", async () => {
+    const s = setup({ "%1": pane("working-ideating.txt") });
+    s.monitor.start();
+    s.setStatus("thr_a", "working");
+    await s.monitor.tick();
+    s.screens["%1"] = pane("idle.txt");
+    s.setStatus("thr_a", "idle");
+    await Bun.sleep(20);
+    expect(payloads(s.events).at(-1)).toBeNull();
+
+    s.screens["%1"] = pane("working-ideating.txt");
+    s.setStatus("thr_a", "working");
+    await s.monitor.tick();
+    s.setStatus("thr_a", "exited");
+    expect(payloads(s.events).at(-1)).toBeNull();
+    await s.monitor.stop();
+  });
+
+  test("threads already working at start are polled; a missing pane is skipped", async () => {
+    const s = setup({});
+    s.setStatus("thr_b", "working");
+    s.monitor.start();
+    expect(s.monitor.polling).toBe(1);
+    await s.monitor.tick();
+    expect(s.events).toHaveLength(0);
+    await s.monitor.stop();
+  });
+});

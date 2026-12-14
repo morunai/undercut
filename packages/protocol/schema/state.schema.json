@@ -53,6 +53,13 @@
       "items": {
         "$ref": "lane.schema.json"
       }
+    },
+    "activities": {
+      "type": "array",
+      "description": "Current working indicators (ThreadActivity) of threads that have one. Absent from daemons before 2026-12.",
+      "items": {
+        "$ref": "thread.schema.json#/$defs/ThreadActivity"
+      }
     }
   }
 }
