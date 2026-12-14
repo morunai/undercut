@@ -418,9 +418,10 @@ struct DaemonInstaller: Sendable {
     }
 
     /// "Switch over": stop a daemon that launchd did not start, so the app's managed copy can take the port. Only
-    /// the daemon process is signalled; tmux and the claude sessions in it keep running.
+    /// the daemon process is signalled; tmux and the claude sessions in it keep running. `pid` must come from
+    /// `ForeignDaemonCheck.verify` right before this call.
     func stopForeignDaemon(pid: Int32) async -> Bool {
-        guard pid > 1, kill(pid, SIGTERM) == 0 else { return false }
+        guard pid > 1, pid != getpid(), kill(pid, SIGTERM) == 0 else { return false }
         for _ in 0..<40 {
             if kill(pid, 0) != 0 { return true }
             try? await Task.sleep(for: .milliseconds(250))
@@ -430,20 +431,218 @@ struct DaemonInstaller: Sendable {
 
     // MARK: Uninstall
 
+    /// How `uninstall` removes the service for this config. The production label `dev.ccx.daemon` is only ever
+    /// touched by a non-isolated app: an isolated (test / preview) instance passes its own label to a setup that
+    /// understands `--label`, and otherwise never runs `setup --uninstall` at all (older setups hard-code the
+    /// production label and would boot out the user's real agent).
+    enum UninstallPlan: Equatable {
+        /// `ccxd <args>`.
+        case setup([String])
+        /// Isolated instance, setup without `--label`: the app removes its own agent and files itself.
+        case filesOnly
+    }
+
+    func uninstallPlan(setupSupportsLabel: Bool) -> UninstallPlan {
+        var args = ["setup", "--uninstall", "--json"]
+        if let bin = config.binDir { args += ["--bin-dir", bin.path] }
+        guard config.isIsolated else { return .setup(args) }
+        guard setupSupportsLabel, config.label != DaemonConfig.defaultLabel else { return .filesOnly }
+        return .setup(args + ["--label", config.label])
+    }
+
+    /// Last line of defence: arguments that would make setup touch the production agent from an isolated instance.
+    static func isSafe(_ plan: UninstallPlan, for config: DaemonConfig) -> Bool {
+        guard case .setup(let args) = plan, config.isIsolated else { return true }
+        guard let i = args.firstIndex(of: "--label"), i + 1 < args.count else { return false }
+        return args[i + 1] == config.label && config.label != DaemonConfig.defaultLabel
+    }
+
+    /// Whether this `ccxd setup` takes `--label` (its `--help` lists the flag).
+    func setupSupportsLabel(_ exe: URL) async -> Bool {
+        let r = await runner.run(exe.path, ["setup", "--help"], env: ["HOME": config.installDir.path, "PATH": "/usr/bin:/bin"],
+                                 timeout: 10)
+        return (r.stdout + r.stderr).contains("--label")
+    }
+
     /// `ccxd setup --uninstall`: removes the agent, the binary copy, the `ccx` link and hook scripts. Keeps
-    /// `$CCX_HOME` data unless `removeData`; never touches tmux or running claude sessions.
+    /// `$CCX_HOME` data unless `removeData` (then only ccx's own files there, see `CcxDataDirectory`); never touches
+    /// tmux or running claude sessions.
     func uninstall(removeData: Bool, prerequisites: Prerequisites) async throws {
+        // Refuse an unsafe data folder before anything is uninstalled.
+        if removeData { _ = try CcxDataDirectory.plan(config.home, userHome: config.userHome) }
         if config.isIsolated {
             _ = await runner.run("/bin/launchctl", ["bootout", service], timeout: 15)
             try? FileManager.default.removeItem(at: config.plistURL)
         }
         let exe = bundled?.executable ?? config.installedExecutable
-        var args = ["setup", "--uninstall", "--json"]
-        if let bin = config.binDir { args += ["--bin-dir", bin.path] }
-        let r = await runner.run(exe.path, args, env: setupEnvironment(prerequisites: prerequisites), timeout: 60)
-        if !r.ok, !config.isIsolated {
-            throw InstallError.setupFailed(r.stdout.isEmpty ? r.stderr : r.stdout)
+        let plan = uninstallPlan(setupSupportsLabel: config.isIsolated ? await setupSupportsLabel(exe) : false)
+        switch plan {
+        case .setup(let args):
+            guard Self.isSafe(plan, for: config) else {
+                throw InstallError.setupFailed("Refusing to run setup --uninstall for \(config.label): it would remove \(DaemonConfig.defaultLabel).")
+            }
+            let r = await runner.run(exe.path, args, env: setupEnvironment(prerequisites: prerequisites), timeout: 60)
+            if !r.ok, !config.isIsolated {
+                throw InstallError.setupFailed(r.stdout.isEmpty ? r.stderr : r.stdout)
+            }
+        case .filesOnly:
+            removeIsolatedFiles()
         }
-        if removeData { try? FileManager.default.removeItem(at: config.home) }
+        if removeData { _ = try CcxDataDirectory.remove(config.home, userHome: config.userHome) }
+    }
+
+    /// Isolated uninstall without setup: the binary copy, a `ccx` link pointing at it, and the plist setup wrote
+    /// under the scratch HOME (never loaded: isolated setup runs with `--no-start`). No launchctl call.
+    func removeIsolatedFiles() {
+        guard config.isIsolated else { return }
+        let fm = FileManager.default
+        let exe = config.installedExecutable
+        if let bin = config.binDir {
+            let link = bin.appending(path: "ccx")
+            if let dest = try? fm.destinationOfSymbolicLink(atPath: link.path),
+               (dest.hasPrefix("/") ? URL(fileURLWithPath: dest) : bin.appending(path: dest)).standardizedFileURL.path
+                == exe.standardizedFileURL.path {
+                try? fm.removeItem(at: link)
+            }
+        }
+        try? fm.removeItem(at: exe)
+        try? fm.removeItem(at: config.installDir.appending(path: "Library/LaunchAgents/\(DaemonConfig.defaultLabel).plist"))
+    }
+}
+
+/// "Also delete ccx's data": removes only what ccx writes into `$CCX_HOME`, and the folder itself only when that
+/// leaves it empty. A `CCX_HOME` that is not verifiably ccx's (no token / database), a symlink, or a folder like
+/// `~`, `~/Documents` or `/tmp` is refused outright.
+enum CcxDataDirectory {
+    enum Refusal: LocalizedError, Equatable {
+        case unsafeLocation(String)
+        case notCcxData(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .unsafeLocation(let p): "ccx will not delete \(p): it is not a folder of its own."
+            case .notCcxData(let p): "\(p) does not look like ccx's data folder (no token or ccx.db), so nothing was deleted."
+            }
+        }
+    }
+
+    /// Top-level names ccx creates in `$CCX_HOME` (daemon config, setup, hooks, audit log).
+    static let ownedNames: Set<String> = [
+        "ccx.db", "token", "logs", "exports", "audit.jsonl", "launch-settings.json", "mcp.json", "bin", "hooks",
+        "shim", "shell",
+    ]
+
+    static func isOwned(_ name: String) -> Bool {
+        ownedNames.contains(name) || name.hasPrefix("ccx.db-") || name.hasPrefix("token.") || name.hasPrefix("audit.")
+    }
+
+    /// The entries `remove` would delete (throws when the folder must not be touched).
+    static func plan(_ home: URL, userHome: URL) throws -> [URL] {
+        let fm = FileManager.default
+        let path = home.standardizedFileURL.path
+        if (try? fm.destinationOfSymbolicLink(atPath: path)) != nil { throw Refusal.unsafeLocation(path) }
+        let resolved = home.standardizedFileURL.resolvingSymlinksInPath().path
+        let user = userHome.standardizedFileURL.resolvingSymlinksInPath().path
+        for candidate in [path, resolved] where isUnsafe(candidate, userHome: user) {
+            throw Refusal.unsafeLocation(path)
+        }
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDir) else { return [] }
+        guard isDir.boolValue else { throw Refusal.unsafeLocation(path) }
+        let names = try fm.contentsOfDirectory(atPath: path)
+        let marker = ["token", "ccx.db"].contains { name in
+            var d: ObjCBool = false
+            return fm.fileExists(atPath: (path as NSString).appendingPathComponent(name), isDirectory: &d) && !d.boolValue
+        }
+        guard marker else { throw Refusal.notCcxData(path) }
+        return names.filter(isOwned).sorted().map { home.appending(path: $0) }
+    }
+
+    /// Deletes ccx's entries; returns true when the folder itself was removed (nothing else was in it).
+    @discardableResult
+    static func remove(_ home: URL, userHome: URL) throws -> Bool {
+        let fm = FileManager.default
+        for url in try plan(home, userHome: userHome) { try fm.removeItem(at: url) }
+        guard let rest = try? fm.contentsOfDirectory(atPath: home.path) else { return false }
+        if rest.allSatisfy({ $0 == ".DS_Store" }) {
+            try fm.removeItem(at: home)
+            return true
+        }
+        return false
+    }
+
+    /// `/`, top-level system folders, the user's home or anything above it, and the usual personal folders.
+    static func isUnsafe(_ path: String, userHome: String) -> Bool {
+        let p = path.hasSuffix("/") && path.count > 1 ? String(path.dropLast()) : path
+        if p.isEmpty || p == "/" { return true }
+        if userHome == p || userHome.hasPrefix(p + "/") { return true }
+        let comps = p.split(separator: "/")
+        if comps.count < 2 { return true }
+        let system: Set<String> = ["/tmp", "/private/tmp", "/var", "/private/var", "/private/var/tmp", "/var/tmp", "/Users",
+                                   "/Applications", "/System", "/Library", "/Volumes", "/usr", "/opt", "/etc", "/private/etc"]
+        if system.contains(p) { return true }
+        let personal = ["Desktop", "Documents", "Downloads", "Library", "Library/Application Support", "Movies", "Music",
+                        "Pictures", "Public", "Developer", "Projects", "src", "code", ".config", ".local", ".claude", ".codex"]
+        return personal.contains { p == (userHome as NSString).appendingPathComponent($0) }
+    }
+}
+
+/// A running process as the kernel sees it (start time, executable).
+struct ProcessIdentity: Equatable, Sendable {
+    var pid: Int32
+    /// Start time, Unix seconds.
+    var startedAt: TimeInterval
+    var executable: String?
+
+    static func of(_ pid: Int32) -> ProcessIdentity? {
+        guard pid > 0 else { return nil }
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else { return nil }
+        let tv = info.kp_proc.p_starttime
+        var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let n = proc_pidpath(pid, &buf, UInt32(buf.count))
+        let path = n > 0 ? String(cString: buf) : nil
+        return ProcessIdentity(pid: pid, startedAt: TimeInterval(tv.tv_sec) + TimeInterval(tv.tv_usec) / 1_000_000,
+                               executable: path)
+    }
+}
+
+/// "Switch Over" safety: the pid shown in the notice is signalled only if, right now, the daemon answering on the
+/// port still reports that pid and the kernel's process with that pid is the same daemon (start time and executable
+/// match what the daemon reports). Anything else (the daemon exited and the pid was reused, another daemon took the
+/// port, a bogus pid) aborts.
+enum ForeignDaemonCheck {
+    struct Refusal: Error, Equatable { var message: String }
+
+    static func verify(expectedPid: Int, health: HealthInfo?, process: (Int32) -> ProcessIdentity?) -> Result<Int32, Refusal> {
+        guard let pid = Int32(exactly: expectedPid), pid > 1 else {
+            return .failure(Refusal(message: "The other ccx daemon reported an invalid pid (\(expectedPid))."))
+        }
+        guard let health else { return .failure(Refusal(message: "The other ccx daemon no longer answers; nothing was stopped.")) }
+        guard health.pid == expectedPid else {
+            return .failure(Refusal(message: "Another daemon now answers (pid \(health.pid.map(String.init) ?? "unknown")); nothing was stopped. Try again."))
+        }
+        guard let proc = process(pid) else { return .failure(Refusal(message: "Process \(pid) is gone; nothing was stopped.")) }
+        if let started = health.startedAt {
+            // Daemon clock (ms) vs kernel start time: the daemon stamps `startedAt` a moment after exec.
+            let delta = Double(started) / 1000 - proc.startedAt
+            guard delta >= -2, delta <= 120 else {
+                return .failure(Refusal(message: "Process \(pid) is not the daemon that answered (it started at another time); nothing was stopped."))
+            }
+        }
+        if let exe = health.executable, let actual = proc.executable,
+           URL(fileURLWithPath: exe).resolvingSymlinksInPath().path != URL(fileURLWithPath: actual).resolvingSymlinksInPath().path {
+            return .failure(Refusal(message: "Process \(pid) runs \(actual), not the daemon \(exe); nothing was stopped."))
+        }
+        if health.startedAt == nil && health.executable == nil {
+            // Old daemon without identity fields: at least require a daemon-looking executable.
+            let name = proc.executable.map { ($0 as NSString).lastPathComponent } ?? ""
+            guard ["ccx", "ccxd", "bun"].contains(name) else {
+                return .failure(Refusal(message: "Process \(pid) (\(name.isEmpty ? "unknown" : name)) does not look like a ccx daemon; nothing was stopped."))
+            }
+        }
+        return .success(pid)
     }
 }

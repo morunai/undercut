@@ -127,7 +127,17 @@ final class DaemonManager {
     func switchOver() async {
         guard let f = foreign else { return }
         installError = nil
-        let stopped = await installer.stopForeignDaemon(pid: Int32(f.pid))
+        // Re-probe now: the notice may have been up for a while, and its pid may since belong to something else.
+        let health = try? await api.health()
+        let pid: Int32
+        switch ForeignDaemonCheck.verify(expectedPid: f.pid, health: health, process: ProcessIdentity.of) {
+        case .success(let p): pid = p
+        case .failure(let why):
+            installError = why.message
+            if let h = health, let hp = h.pid, hp != f.pid { foreign = ForeignDaemon(pid: hp, version: h.version, url: f.url) }
+            return
+        }
+        let stopped = await installer.stopForeignDaemon(pid: pid)
         guard stopped else {
             installError = "Couldn't stop the other ccx daemon (pid \(f.pid)). Quit it, then try again."
             return

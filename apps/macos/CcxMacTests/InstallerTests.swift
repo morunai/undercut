@@ -105,6 +105,109 @@ final class InstallerTests: XCTestCase {
         XCTAssertEqual(real.setupEnvironment(prerequisites: Prerequisites(path: []))["HOME"], "/Users/me")
     }
 
+    /// A fake `ccxd` that logs its arguments; `setup --help` lists `--label` only when `withLabel`.
+    func fakeDaemon(withLabel: Bool) throws -> (BundledDaemon, URL) {
+        let exe = dir.appending(path: "fake-ccxd")
+        let log = dir.appending(path: "ccxd.log")
+        let help = withLabel ? "--label <label>" : "--bin-dir <dir>"
+        try "#!/bin/sh\necho \"$*\" >> '\(log.path)'\nif [ \"$2\" = --help ]; then echo 'usage: \(help)'; fi\necho '{\"ok\":true}'\n"
+            .write(to: exe, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+        return (BundledDaemon(executable: exe, version: "0.2.0", build: "t"), log)
+    }
+
+    func testIsolatedUninstallNeverTargetsTheProductionAgent() async throws {
+        let c = config()
+        let installer = DaemonInstaller(config: c, bundled: nil)
+        XCTAssertEqual(installer.uninstallPlan(setupSupportsLabel: false), .filesOnly)
+        guard case .setup(let args) = installer.uninstallPlan(setupSupportsLabel: true) else { return XCTFail() }
+        XCTAssertEqual(Array(args.suffix(2)), ["--label", "dev.ccx.daemon.unittest"])
+        XCTAssertTrue(DaemonInstaller.isSafe(.setup(args), for: c))
+        XCTAssertFalse(DaemonInstaller.isSafe(.setup(["setup", "--uninstall", "--json"]), for: c))
+        XCTAssertFalse(DaemonInstaller.isSafe(.setup(["setup", "--uninstall", "--label", DaemonConfig.defaultLabel]), for: c))
+        // An isolated port alone (default label) never gets a setup run either.
+        let portOnly = DaemonInstaller(config: DaemonConfig.fromEnvironment(["CCX_PORT": "47903"], userHome: dir), bundled: nil)
+        XCTAssertEqual(portOnly.uninstallPlan(setupSupportsLabel: true), .filesOnly)
+        // The real app keeps using setup as before.
+        let real = DaemonInstaller(config: DaemonConfig.fromEnvironment([:], userHome: URL(fileURLWithPath: "/Users/me")), bundled: nil)
+        XCTAssertEqual(real.uninstallPlan(setupSupportsLabel: false), .setup(["setup", "--uninstall", "--json"]))
+    }
+
+    func testIsolatedUninstallWithOldSetupRemovesOnlyItsOwnFiles() async throws {
+        let c = config()
+        let (bundled, log) = try fakeDaemon(withLabel: false)
+        let fm = FileManager.default
+        try fm.createDirectory(at: c.installedExecutable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "x".write(to: c.installedExecutable, atomically: true, encoding: .utf8)
+        try fm.createDirectory(at: c.binDir!, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: c.binDir!.appending(path: "ccx"), withDestinationURL: c.installedExecutable)
+        let other = c.binDir!.appending(path: "other")
+        try "keep".write(to: other, atomically: true, encoding: .utf8)
+        try await DaemonInstaller(config: c, bundled: bundled).uninstall(removeData: false, prerequisites: Prerequisites(path: []))
+        let calls = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertFalse(calls.contains("--uninstall"), "old setup hard-codes dev.ccx.daemon: \(calls)")
+        XCTAssertFalse(fm.fileExists(atPath: c.installedExecutable.path))
+        XCTAssertNil(try? fm.destinationOfSymbolicLink(atPath: c.binDir!.appending(path: "ccx").path))
+        XCTAssertTrue(fm.fileExists(atPath: other.path))
+    }
+
+    func testIsolatedUninstallPassesItsLabelWhenSetupSupportsIt() async throws {
+        let (bundled, log) = try fakeDaemon(withLabel: true)
+        try await DaemonInstaller(config: config(), bundled: bundled).uninstall(removeData: false, prerequisites: Prerequisites(path: []))
+        let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+        let uninstall = try XCTUnwrap(calls.first { $0.contains("--uninstall") })
+        XCTAssertTrue(uninstall.hasSuffix("--label dev.ccx.daemon.unittest"), String(uninstall))
+    }
+
+    func testDataRemovalDeletesOnlyCcxFiles() throws {
+        let fm = FileManager.default
+        let home = dir.appending(path: "shared")
+        try fm.createDirectory(at: home.appending(path: "logs"), withIntermediateDirectories: true)
+        for name in ["token", "ccx.db", "ccx.db-wal", "audit.jsonl", "notes.txt"] {
+            try name.write(to: home.appending(path: name), atomically: true, encoding: .utf8)
+        }
+        try fm.createDirectory(at: home.appending(path: "my-project"), withIntermediateDirectories: true)
+        XCTAssertFalse(try CcxDataDirectory.remove(home, userHome: dir))
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: home.path)), ["notes.txt", "my-project"])
+        // Only ccx's files: the folder goes too.
+        let own = dir.appending(path: "own")
+        try fm.createDirectory(at: own.appending(path: "hooks"), withIntermediateDirectories: true)
+        try "t".write(to: own.appending(path: "token"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(try CcxDataDirectory.remove(own, userHome: dir))
+        XCTAssertFalse(fm.fileExists(atPath: own.path))
+    }
+
+    func testDataRemovalRefusesFoldersThatAreNotCcxs() throws {
+        let fm = FileManager.default
+        let plain = dir.appending(path: "plain")
+        try fm.createDirectory(at: plain.appending(path: "logs"), withIntermediateDirectories: true)
+        XCTAssertThrowsError(try CcxDataDirectory.remove(plain, userHome: dir)) {
+            XCTAssertEqual($0 as? CcxDataDirectory.Refusal, .notCcxData(plain.path))
+        }
+        XCTAssertTrue(fm.fileExists(atPath: plain.appending(path: "logs").path))
+        let link = dir.appending(path: "link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: plain)
+        XCTAssertThrowsError(try CcxDataDirectory.remove(link, userHome: dir))
+        let user = "/Users/me"
+        for unsafe in ["/", "/Users", "/Users/me", "/Users/me/Documents", "/tmp", "/private/tmp", "/Users/me/.claude", "/Applications"] {
+            XCTAssertTrue(CcxDataDirectory.isUnsafe(unsafe, userHome: user), unsafe)
+        }
+        for ok in ["/Users/me/.ccx", "/Users/me/Library/Application Support/ccx", "/tmp/ccx-isolated/home"] {
+            XCTAssertFalse(CcxDataDirectory.isUnsafe(ok, userHome: user), ok)
+        }
+    }
+
+    func testUninstallRefusesUnsafeDataFolderBeforeTouchingAnything() async throws {
+        let c = DaemonConfig.fromEnvironment(["CCX_HOME": dir.path, "CCX_LAUNCHD_LABEL": "dev.ccx.daemon.unittest",
+                                              "CCX_INSTALL_DIR": dir.appending(path: "install").path], userHome: dir)
+        let (bundled, log) = try fakeDaemon(withLabel: true)
+        do {
+            try await DaemonInstaller(config: c, bundled: bundled).uninstall(removeData: true, prerequisites: Prerequisites(path: []))
+            XCTFail("CCX_HOME == HOME must be refused")
+        } catch {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: log.path), "setup never ran")
+    }
+
     func testSetupWithoutBundleFailsClearly() async {
         let installer = DaemonInstaller(config: config(), bundled: nil)
         do {
@@ -125,6 +228,46 @@ final class InstallerTests: XCTestCase {
 
     func testPrerequisitesMissingList() {
         XCTAssertEqual(Prerequisites(tmux: nil, git: "/usr/bin/git", claude: nil, bun: nil, path: []).missing, ["tmux", "claude"])
+    }
+}
+
+final class ForeignDaemonCheckTests: XCTestCase {
+    func health(pid: Int?, startedAt: Int? = nil, exe: String? = nil) -> HealthInfo {
+        var h = HealthInfo(version: "0.1.0", pid: pid)
+        h.startedAt = startedAt
+        h.executable = exe
+        return h
+    }
+
+    func testOnlyTheSameLiveDaemonIsSignalled() {
+        let proc = ProcessIdentity(pid: 4242, startedAt: 1_000, executable: "/opt/homebrew/bin/bun")
+        let lookup: (Int32) -> ProcessIdentity? = { $0 == 4242 ? proc : nil }
+        XCTAssertEqual(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242, startedAt: 1_000_400,
+                                                                                         exe: "/opt/homebrew/bin/bun"),
+                                                      process: lookup).get(), 4242)
+        // Gone, replaced, reused pid, wrong binary, out-of-range pid: never signalled.
+        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: nil, process: lookup).get())
+        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 5000), process: lookup).get())
+        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242, startedAt: 9_000_000),
+                                                    process: lookup).get(), "pid reused by a newer process")
+        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242, exe: "/usr/bin/other"),
+                                                    process: lookup).get())
+        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242), process: { _ in nil }).get())
+        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: Int(Int32.max) + 1, health: health(pid: Int(Int32.max) + 1),
+                                                    process: lookup).get(), "no trap on an out-of-range pid")
+        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 1, health: health(pid: 1), process: lookup).get())
+        // An old daemon without identity fields: only a daemon-looking executable.
+        XCTAssertNotNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242), process: lookup).get())
+        let shell = ProcessIdentity(pid: 4242, startedAt: 1_000, executable: "/bin/zsh")
+        XCTAssertNil(try? ForeignDaemonCheck.verify(expectedPid: 4242, health: health(pid: 4242), process: { _ in shell }).get())
+    }
+
+    func testProcessIdentityOfSelf() throws {
+        let me = try XCTUnwrap(ProcessIdentity.of(getpid()))
+        XCTAssertLessThan(me.startedAt, Date().timeIntervalSince1970)
+        XCTAssertGreaterThan(me.startedAt, Date().timeIntervalSince1970 - 3600)
+        XCTAssertNotNil(me.executable)
+        XCTAssertNil(ProcessIdentity.of(-1))
     }
 }
 
