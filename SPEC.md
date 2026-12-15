@@ -201,7 +201,7 @@ packages/mcp     MCP server
 docs/            spec notes, design patterns, ADRs
 ```
 
-## 9. Milestones (each ends with acceptance criteria; stop and wait for human review at each ★)
+## 9. Milestones (each ends with acceptance criteria; stop for review at each ★)
 
 **M0 — Risk PoC ★**
 - Resume a session created in a plain terminal from inside a *different* worktree directory; fork it with `--fork-session`.
@@ -237,17 +237,7 @@ docs/            spec notes, design patterns, ADRs
 
 - One PR per coherent change; small PRs.
 - CI must pass: typecheck, tests, lint, protocol/design codegen up to date.
-- Codex reviews each PR. Codex labels findings `blocker` / `should` / `nit`.
-  Claude must fix `blocker`, should fix `should`, may defer `nit` to a tracking issue.
-- Max 2 review rounds. After that, label `needs-human` and stop.
 - UI PRs must attach screenshots (the running app for macOS, simulator for iOS).
-- Never merge past a ★ milestone without human approval.
+- Never merge past a ★ milestone without review.
 - Never commit secrets, client code, or real session transcripts (use redacted fixtures in `fixtures/`).
 
-## 11. Kickoff prompt
-
-```
-Read SPEC.md fully. Follow its principles strictly.
-Start M0 and M1 in parallel (use subagents for M1 component research).
-Stop at the end of M0 and wait for my review of docs/adr/0001-poc.md.
-```

@@ -1,4 +1,4 @@
-# Decisions — 2026-12-13 (human review of ★ M0)
+# Decisions — 2026-12-13 (review of ★ M0)
 
 Applies to [0001-poc.md](0001-poc.md) and [0002-security.md](0002-security.md). Both move from **Proposed** to **Accepted**
 with the answers below. Where this file and an ADR differ, this file wins.
@@ -23,7 +23,7 @@ SPEC.md amendments implied by these decisions are tracked in the M2 PR (SPEC §4
 
 ## 2026-12-13 (later) — keep it small: backends, tmux views, workspaces, phone terminal
 
-Product principle from the human, which wins over SPEC ambitions where they differ: ccx is a **small personal tool**.
+Product principle, which wins over SPEC ambitions where they differ: ccx is a **small personal tool**.
 The real Claude Code TUI in tmux is the source of truth; the apps are thin windows onto it. The pains it must fix:
 terminal crashes that take every tab with them, manual naming, forks that should open as new tabs, and phone access
 that works on **any** backend (API keys, Bedrock, Vertex, GLM and other Anthropic-compatible endpoints), where Claude

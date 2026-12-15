@@ -8,3 +8,5 @@ dist/
 # local PoC scratch
 docs/poc/scratch/
 .claude/worktrees/
+# screenshots taken by the e2e / QA scripts
+apps/*/screenshots/

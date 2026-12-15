@@ -1,19 +1,187 @@
+<img src="docs/media/icon.svg" width="96" alt="Undercut icon">
+
 # Undercut
 
-A control surface for the real Claude Code CLI running in tmux: daemon + native macOS app + iOS app.
-The command-line tool is `ccx` (bundle ids, `~/.ccx` and `CCX_*` variables keep that name).
-See [docs/USING.md](docs/USING.md) to use it and [SPEC.md](SPEC.md) — it is the source of truth.
+**A native Mac and iPhone home for the real Claude Code CLI.** Sessions live in a private tmux server, so closing
+or crashing a window never kills them.
 
-Unofficial; not affiliated with Anthropic. Claude and Claude Code are trademarks of Anthropic, PBC.
-Unrelated to sendbird/ccx.
+> Personal tool, shared as-is. Unofficial, and not affiliated with or endorsed by Anthropic.
+
+<!-- SCREENSHOT: Mac main window (sidebar + live Claude Code tab). docs/media/mac-main.png, about 1240×780 -->
+<!-- SCREENSHOT: iPhone chat view with a permission card. docs/media/iphone-chat.png, about 590×1280 -->
+<!-- GIF: fork a thread → it opens in a new tab, Claude names it. docs/media/fork.gif -->
+
+## Why
+
+I ran a dozen Claude Code sessions in terminal tabs. When the terminal app ran out of memory and crashed, every tab
+went with it, and so did every session I had not written down. I also named every tab by hand, lost track of which
+fork came from where, and could not glance at a session or answer a permission prompt from my phone.
+
+Undercut keeps each session inside a private tmux server (`tmux -L ccx`). A small daemon watches those sessions, and
+the Mac and iPhone apps are windows onto the **untouched Claude Code TUI**. If any window dies, the sessions keep
+running. Anything started here can still be `claude --resume`d in a plain terminal, and the other way round.
+
+## Features
+
+- **Nothing is lost on a crash.** Kill the app, the daemon, or tmux itself, or reboot. Threads come back, and a
+  dormant one resumes its session with `--resume` when you open it.
+- **Project → thread → fork tree.** A fork opens in a new tab and keeps its place in the tree.
+- **Threads name themselves.** A small MCP server lets Claude rename its own thread (and branch), set a status
+  note, or spawn a fork or a new thread.
+- **Worktrees and workspaces.** A thread in a repo can get its own git worktree and branch. In a folder of repos
+  (a workspace), the `git worktree`s a session creates show up as *lanes* you can open a shell in.
+- **Live status.** Working, needs input, or idle comes from hooks plus the TUI's own spinner line. Context and
+  rate-limit meters come from the statusline. Subagents and background tasks get their own views.
+- **Phone access over Tailscale.** Pair with a QR code and approve on the Mac. Each phone gets its own revocable
+  key. On the phone you get a chat view of the transcript, permission cards (Allow / Deny), and the real TUI in a
+  terminal tab.
+- **Deletes keep your work.** A preview says exactly what will be removed. Dirty worktrees and unmerged branches
+  stay unless you say otherwise.
+- **Works with any Claude Code backend**: subscription, API key, Bedrock, Vertex, or another compatible endpoint.
+  Undercut never logs in on its own and never uses `--remote-control`.
+- **A CLI too**: `ccx attach "fix login"` drops any terminal into the same session.
+
+## How it differs
+
+There are many good tools around Claude Code, and they make different trade-offs. They fall roughly into these
+groups:
+
+- **Web and chat UIs.** A browser or mobile page that shows sessions as chat, for example
+  [Claude Code UI](https://github.com/siteboon/claudecodeui).
+- **Session browsers.** Tools that read `~/.claude/projects` to list, search or resume past conversations.
+- **Electron desktop apps.** Apps that run several sessions side by side, often in git worktrees, with a terminal
+  built on xterm.js.
+- **tmux TUIs.** Terminal managers that start one agent per tmux session and worktree, for example
+  [Claude Squad](https://github.com/smtg-ai/claude-squad), which also supports other agents.
+- **Cloud sandboxes.** Sessions run on a remote machine and you watch them from a browser.
+
+Undercut makes these choices:
+
+| Axis | Undercut | Common alternatives |
+|---|---|---|
+| What runs the session | The real `claude` CLI and its own TUI, unmodified. Every flag, slash command, hook and plugin works as it does in a terminal | Some tools drive the Agent SDK or a `stream-json` process and draw their own chat UI. Those UIs can lag behind new CLI features |
+| UI technology | Native SwiftUI and AppKit, with a native terminal view (SwiftTerm) | An Electron or Tauri shell with xterm.js, or a web page |
+| Crash survival | Sessions live in a private tmux server (`tmux -L ccx`), supervised by a launchd daemon. If the app, the terminal or the daemon dies, the sessions keep running. After a reboot they resume with `--resume` | When the app or terminal process owns the session, the session usually ends with it |
+| Phone | A native iPhone app over your own Tailscale network: chat view, Allow / Deny cards, and the real TUI in a terminal tab. It works with any backend (API key, Bedrock, Vertex, compatible endpoints) | A responsive web page, a hosted relay, or the official Remote Control (subscription accounts only) |
+| Sessions started elsewhere | Sees `claude` sessions started in any terminal, and can take one over into a tab after it confirms which process writes the transcript | Usually only the sessions the tool started itself |
+| Multi-repo work | A folder of repos is a *workspace*. The `git worktree`s that sessions create there show up as *lanes* you can open a shell in | Usually one repo per project, with one worktree per session |
+
+The cost is scope. Undercut is macOS and iPhone only and Claude Code only, and it depends on details of the Claude
+Code TUI, hooks and transcript format that can change.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Mac
+    direction LR
+    app["Mac app<br/>SwiftUI + AppKit + SwiftTerm"]
+    cli["ccx CLI"]
+    d["ccx daemon (Bun / TypeScript)<br/>HTTP + WebSocket, SQLite"]
+    subgraph tmux["tmux -L ccx"]
+      c1["claude (TUI)"]
+      c2["claude (TUI)"]
+      sh["shells / lanes"]
+    end
+    hooks["hooks + statusline relay"]
+    mcp["MCP server<br/>(rename_thread, spawn_fork, …)"]
+    tx[("~/.claude/projects/*.jsonl<br/>transcripts")]
+  end
+  phone["iPhone app<br/>SwiftUI + SwiftTerm"]
+
+  app -- "127.0.0.1:47800<br/>REST, events WS, PTY WS" --> d
+  cli -- loopback --> d
+  d -- "send-keys / attach" --> tmux
+  c1 -- events --> hooks --> d
+  c1 -- stdio --> mcp --> d
+  d -- tails --> tx
+  phone -- "Tailscale only<br/>device token" --> d
+```
 
 | Path | What |
 |---|---|
-| `apps/daemon` | Bun + TypeScript daemon |
-| `apps/macos` | SwiftUI + AppKit (SwiftTerm), bundles the daemon |
-| `apps/ios` | SwiftUI |
-| `packages/protocol` | JSON Schema + codegen (TS, Swift) |
-| `packages/design` | design tokens + codegen (Swift) |
-| `packages/hooks` | hook scripts + statusline wrapper |
-| `packages/mcp` | MCP server |
-| `docs/` | ADRs, design patterns, PoC notes; app icon master `docs/media/icon.svg` (`render-icon.swift`) |
+| `apps/daemon` | Daemon and `ccx` CLI (Bun, TypeScript, `bun:sqlite`). It owns tmux, hooks, transcripts, pairing and permissions |
+| `apps/macos` | Native macOS app (SwiftUI + AppKit, vendored [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)). The daemon ships inside it |
+| `apps/ios` | iPhone app (SwiftUI, iOS 26): QR pairing, chat view, permission cards, terminal |
+| `packages/protocol` | JSON Schema for the wire protocol, with generated TypeScript and Swift types |
+| `packages/hooks` | Claude Code hook and statusline scripts that report to the daemon |
+| `packages/mcp` | MCP server Claude uses to drive the UI around it |
+| `packages/design` | Design tokens (DTCG JSON) → generated Swift colours and asset catalog |
+| `packages/push` | APNs sender (not wired into the apps yet) |
+| `docs/` | Usage guide, architecture, ADRs (security threat model included) and research notes |
+
+## Requirements
+
+- macOS 14 or later (the iPhone app needs iOS 26)
+- [Bun](https://bun.sh) 1.4+, `tmux`, `git`
+- [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude`) on your `PATH`, signed in
+- To build the apps: Xcode 26 and [XcodeGen](https://github.com/yonaskolb/XcodeGen)
+- For the phone: [Tailscale](https://tailscale.com) on the Mac and the iPhone, with the same account
+
+## Build from source
+
+```sh
+git clone https://github.com/<OWNER>/undercut.git && cd undercut
+bun install
+bun run typecheck && bun test        # optional
+```
+
+**Mac app (recommended).** It bundles the daemon and installs it as a LaunchAgent on first launch:
+
+```sh
+cd apps/macos
+xcodegen generate
+xcodebuild -project CcxMac.xcodeproj -scheme Ccx -configuration Release \
+  -derivedDataPath build/DerivedData build
+open build/DerivedData/Build/Products/Release/ccx.app
+```
+
+The build is ad-hoc signed. A copy you built yourself opens normally. To try it without touching an existing
+install, use `apps/macos/scripts/run-isolated.sh` (it uses its own data folder, port and tmux server).
+
+**Daemon and CLI only** (no app):
+
+```sh
+bun apps/daemon/src/cli/main.ts daemon     # foreground; Ctrl-C stops the daemon, sessions keep running
+scripts/build-daemon-binary.sh             # or a single self-contained binary at dist/ccxd
+```
+
+**iPhone app.** Open `apps/ios/Ccx.xcodeproj` (or run `xcodegen generate` in `apps/ios` first). To build for a
+device, create `apps/ios/Config/Local.xcconfig` with your `DEVELOPMENT_TEAM` and a unique `CCX_BUNDLE_ID_PREFIX`.
+A free Personal Team works. Then on the Mac, choose **Pair iPhone…** (⇧⌘P), scan the code, and approve.
+
+[`docs/USING.md`](docs/USING.md) has everything else: hooks for sessions started elsewhere (`ccx install`), launchd,
+backend settings, lanes, and what survives what.
+
+## Security, briefly
+
+The daemon listens on `127.0.0.1` and on the Mac's Tailscale address only, never on `0.0.0.0`. Every request
+needs a bearer token. The Mac's own token is stored in `~/.ccx/token` (mode 0600). Each paired phone gets its own
+token, and the daemon stores only its hash. Remote requests must also come from a device on your own Tailscale
+login, with Host and Origin checks and a limit on failed sign-ins. A paired phone can do anything you can do in a
+terminal on the Mac, so treat pairing like handing someone your keyboard. See
+[`docs/adr/0002-security.md`](docs/adr/0002-security.md).
+
+## Status
+
+A personal tool, built for one person's workflow and shared in case it is useful to someone else. It is **provided as-is**:
+no support, no roadmap, no promise of fixes. Issues and PRs may go unanswered. Fork it freely.
+
+Known limits: no push notifications yet (permission cards reach the phone only while the app is open). The phone
+over a real Tailscale link has had far less testing than the Simulator. Undercut follows Claude Code's TUI, hooks
+and transcript format, so a Claude Code update can break things.
+
+## Naming
+
+**Undercut** is the project name. The command, bundle identifiers (`dev.ccx.*`), environment variables (`CCX_*`),
+data folder (`~/.ccx`), tmux socket (`-L ccx`) and the built app bundle (`ccx.app`, shown as Undercut in Finder
+and the Dock) still use the original working name, `ccx`. Unrelated to [sendbird/ccx](https://github.com/sendbird/ccx).
+
+## Legal
+
+Unofficial. Not affiliated with, endorsed by, or sponsored by Anthropic. Claude and Claude Code are trademarks of
+Anthropic, PBC. Undercut runs the `claude` CLI that you install and sign in to yourself, and it does not include or
+redistribute Claude Code.
+
+Licensed under the [MIT License](LICENSE). `apps/macos/Packages/SwiftTerm` is a vendored copy of SwiftTerm under its
+own MIT license (see the `LICENSE` file there).
