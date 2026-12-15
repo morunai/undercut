@@ -22,6 +22,7 @@ import { CcxError } from "../errors";
 import type {
   AgentFilter,
   AgentPatch,
+  BranchRecord,
   Clock,
   LaneOwner,
   PermissionFilter,
@@ -36,6 +37,7 @@ import type {
   StoreOptions,
   ThreadFilter,
   ThreadPatch,
+  ThreadRecordExtras,
 } from "../interfaces";
 import { migrate, schemaVersion } from "./migrations";
 import {
@@ -109,6 +111,8 @@ const THREAD_PATCH_COLUMNS = {
   userDetached: "user_detached",
   ownsWorktree: "owns_worktree",
   ownsBranch: "owns_branch",
+  ownedBranch: "owned_branch",
+  ownedBranchOrigin: "owned_branch_origin",
   lastExit: "last_exit",
   titleSource: "title_source",
 } as const satisfies Record<keyof ThreadPatch, string>;
@@ -289,14 +293,14 @@ class SqliteStoreImpl implements SqliteStore {
 
   // -- threads --------------------------------------------------------------------------------
 
-  insertThread(t: Thread): Thread {
+  insertThread(t: Thread, record: ThreadRecordExtras = {}): Thread {
     return this.transaction(() => {
-      this.insertThreadRow(t);
+      this.insertThreadRow(t, record);
       return this.mustGetThread(t.id);
     });
   }
 
-  private insertThreadRow(t: Thread): void {
+  private insertThreadRow(t: Thread, record: ThreadRecordExtras = {}): void {
     if (t.parentThreadId === t.id) throw new CcxError("bad_request", `thread ${t.id} cannot be its own parent`);
     if (!this.exists("projects", t.projectId)) throw new CcxError("not_found", `project ${t.projectId} not found`);
     if (t.parentThreadId !== undefined && !this.exists("threads", t.parentThreadId)) {
@@ -310,8 +314,9 @@ class SqliteStoreImpl implements SqliteStore {
              worktree_path, branch, tmux_window, status, status_note, active_session_id, pinned, created_at, updated_at,
              pending_session_id, fork_point_message_index, tmux_window_id, tmux_pane_id, exit_code, permission_mode,
              awaiting_trust, unmanaged, spawned_by, cwd, claude_running, open_elsewhere, forked_from_thread_id,
-             user_detached, owns_worktree, owns_branch, forked_from_session_id, title_source, last_exit)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             user_detached, owns_worktree, owns_branch, forked_from_session_id, title_source, last_exit,
+             owned_branch, owned_branch_origin)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           t.id,
@@ -350,10 +355,22 @@ class SqliteStoreImpl implements SqliteStore {
           n(t.forkedFromSessionId),
           t.titleSource ?? "user",
           t.lastExit ? JSON.stringify(t.lastExit) : null,
+          t.ownsBranch && t.branch ? t.branch : null,
+          t.ownsBranch && t.branch ? (record.ownedBranchOrigin ?? null) : null,
         );
     } catch (err) {
       mapError(err, `thread ${t.id}`);
     }
+  }
+
+  getBranchRecord(threadId: string): BranchRecord | undefined {
+    const row = this.db
+      .query<{ owned_branch: string | null; owned_branch_origin: string | null }, [string]>(
+        "SELECT owned_branch, owned_branch_origin FROM threads WHERE id = ? AND owns_branch = 1",
+      )
+      .get(threadId);
+    if (!row?.owned_branch) return undefined;
+    return { branch: row.owned_branch, ...(row.owned_branch_origin ? { origin: row.owned_branch_origin } : {}) };
   }
 
   getThread(id: string): Thread | undefined {
@@ -473,6 +490,11 @@ class SqliteStoreImpl implements SqliteStore {
   updateThread(id: string, patch: ThreadPatch): Thread {
     if (patch.parentThreadId === id) throw new CcxError("bad_request", `thread ${id} cannot be its own parent`);
     const { sql, params } = setClause(patch, THREAD_PATCH_COLUMNS);
+    // Handing over a branch (ownsBranch: true) without naming it: the branch the row has (after this patch).
+    if (patch.ownsBranch === true && patch.ownedBranch === undefined) {
+      sql.push(patch.branch === undefined ? "owned_branch = branch" : "owned_branch = ?");
+      if (patch.branch !== undefined) params.push(patch.branch);
+    }
     sql.push("updated_at = ?");
     params.push(this.clock.now());
     try {

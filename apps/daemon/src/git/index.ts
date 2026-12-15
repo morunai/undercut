@@ -18,10 +18,21 @@
 
 export type { WorktreeInfo, WorktreeManager } from "../interfaces";
 export {
+  type BranchGit,
+  createBranchGit,
+  FETCH_TIMEOUT_MS,
+  fuzzyScore,
+  type GitBranch,
+  suggestBranchName,
+  type WorktreeHead,
+} from "./branches";
+export {
   type BranchCleanup,
   type CreateWorktreeManagerOptions,
   createWorktreeManager,
   defaultWorktreePath,
   deleteBranchIfMerged,
+  folderNameForBranch,
+  isFolderName,
   slugify,
 } from "./worktrees";

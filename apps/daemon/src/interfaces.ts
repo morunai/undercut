@@ -30,6 +30,8 @@ import type {
   HookIngestRequest,
   HookIngestResponse,
   LastExit,
+  ListBranchesResponse,
+  MoveWorktreeResponse,
   OpenElsewhere,
   PermissionDecidedBy,
   PermissionDecisionRequest,
@@ -95,6 +97,20 @@ export interface ProjectPatch {
 }
 
 /** Fields a thread update may change. `null` clears an optional field. */
+/** Internal ownership details of a thread row (not in the protocol Thread). */
+export interface ThreadRecordExtras {
+  /** Commit the ccx branch was created at (Thread.ownsBranch threads). */
+  ownedBranchOrigin?: string;
+}
+
+/** The branch ccx created for a thread (store migration 13). */
+export interface BranchRecord {
+  /** Current name (renames inside the thread's worktree keep it). */
+  branch: string;
+  /** Commit it was created at; absent for rows from before the record existed. */
+  origin?: string;
+}
+
 export interface ThreadPatch {
   title?: string;
   status?: ThreadStatus;
@@ -132,6 +148,13 @@ export interface ThreadPatch {
   /** ccx created the thread's worktree / branch (deletion may remove only those); handed over on delete. */
   ownsWorktree?: boolean;
   ownsBranch?: boolean;
+  /**
+   * The branch ccx created for the thread, by its current name (a rename inside its worktree moves it); null drops
+   * the record. Thread.ownsBranch is true only while this branch is the one checked out (Thread.branch).
+   */
+  ownedBranch?: string | null;
+  /** Commit the owned branch was created at (rename evidence when the reflog is off). */
+  ownedBranchOrigin?: string | null;
   /** What ended last (shell or claude); null clears it (it started again). */
   lastExit?: LastExit | null;
   /** Where the title comes from (automatic titles never replace a `user` one). */
@@ -263,7 +286,10 @@ export interface Store {
   /** Throws CcxError("conflict") while the project still has threads. */
   deleteProject(id: string): boolean;
 
-  insertThread(thread: Thread): Thread;
+  /** `record`: internal ownership details stored with the row (not part of Thread). */
+  insertThread(thread: Thread, record?: ThreadRecordExtras): Thread;
+  /** The branch ccx created for the thread (current name, creation commit); undefined when it owns none. */
+  getBranchRecord(threadId: string): BranchRecord | undefined;
   getThread(id: string): Thread | undefined;
   listThreads(filter?: ThreadFilter): Thread[];
   updateThread(id: string, patch: ThreadPatch): Thread;
@@ -600,9 +626,18 @@ export interface WorktreeManager {
   defaultBranch(repo: string): Promise<string>;
   /**
    * `git worktree add`. createBranch (default true) creates `branch` from baseRef (default HEAD);
-   * otherwise checks out the existing branch. Throws CcxError("conflict") if path or branch exists.
+   * otherwise checks out the existing branch. Throws CcxError("conflict") if path or branch exists, or (existing
+   * branch) when it is checked out in another worktree. `track`: baseRef names a remote-tracking branch
+   * (`origin/x`) and the new local branch follows it (`--track`).
    */
-  add(repo: string, branch: string, path: string, opts?: { baseRef?: string; createBranch?: boolean }): Promise<void>;
+  add(
+    repo: string,
+    branch: string,
+    path: string,
+    opts?: { baseRef?: string; createBranch?: boolean; track?: boolean },
+  ): Promise<void>;
+  /** `git worktree move`: a linked worktree to a new (absent) path. Never the main worktree. */
+  move(repo: string, from: string, to: string): Promise<void>;
   /** `git worktree remove` (+ prune). force discards local changes. */
   remove(repo: string, path: string, opts?: { force?: boolean }): Promise<void>;
   list(repo: string): Promise<WorktreeInfo[]>;
@@ -660,6 +695,14 @@ export interface SpawnOrigin {
 }
 
 /** Backs the HTTP routes, the CLI and the MCP tools. Publishes events for every change. */
+/** DELETE /v1/threads/:id choices (DeleteThreadRequest); `force` (legacy) sets all three. */
+export interface DeleteThreadChoices {
+  force: boolean;
+  removeWorktree?: boolean;
+  deleteBranch?: boolean;
+  discardChanges?: boolean;
+}
+
 export interface ThreadService {
   /** Register a git repository (idempotent by repoPath: `created` false returns the existing project). */
   createProject(req: CreateProjectRequest): Promise<CreateProjectResponse & { created: boolean }>;
@@ -675,10 +718,11 @@ export interface ThreadService {
   // biome-ignore lint/suspicious/noConfusingVoidType: current implementations resolve void (= submitted).
   sendPrompt(threadId: string, req: PromptRequest): Promise<PromptResponse | void>;
   /**
-   * Without force, an unmerged branch or a dirty worktree throws CcxError("branch_unmerged") and
-   * nothing changes.
+   * DELETE /v1/threads/:id with the user's choices (absent = defaults: an owned clean worktree is removed, an owned
+   * merged branch deleted; threads/delete-plan.ts). Removing a dirty worktree without discardChanges throws
+   * CcxError("worktree_dirty"); asking to remove what ccx did not create, "bad_request". `force`: all choices true.
    */
-  deleteThread(threadId: string, opts: { force: boolean }): Promise<DeleteThreadResponse>;
+  deleteThread(threadId: string, opts: DeleteThreadChoices): Promise<DeleteThreadResponse>;
   renameThread(threadId: string, title: string): Thread;
   setStatusNote(threadId: string, note: string | null): Thread;
   /**
@@ -725,8 +769,17 @@ export interface ThreadService {
   deleteProject?(projectId: string, opts: { force: boolean }): Promise<DeleteProjectResponse>;
   /** UserPromptSubmit with a real prompt: the first one titles a thread that still has its placeholder. */
   promptSubmitted?(threadId: string, prompt: string): void;
-  /** GET /v1/threads/:id/delete-preview: exactly what deleteThread(force) would do now; changes nothing. */
-  previewDeleteThread?(threadId: string, opts: { force: boolean }): Promise<ThreadDeletePreview>;
+  /** GET /v1/threads/:id/delete-preview: exactly what deleteThread(opts) would do now; changes nothing. */
+  previewDeleteThread?(threadId: string, opts: DeleteThreadChoices): Promise<ThreadDeletePreview>;
+  /** GET /v1/projects/:id/branches (docs/api-changes-2026-12.md "Branches"). */
+  listProjectBranches?(
+    projectId: string,
+    query: { q?: string; title?: string; limit?: number },
+  ): Promise<ListBranchesResponse>;
+  /** POST /v1/threads/:id/rename-branch: `git branch -m` in the thread's own worktree. */
+  renameBranch?(threadId: string, name: string): Promise<Thread>;
+  /** POST /v1/threads/:id/move-worktree: rename the worktree folder while nothing runs in it. */
+  moveWorktree?(threadId: string, name?: string): Promise<MoveWorktreeResponse>;
   /** GET /v1/projects/:id/delete-preview: exactly what deleteProject(force: true) would do now. */
   previewDeleteProject?(projectId: string): Promise<ProjectDeletePreview>;
   snapshot(): StateSnapshot;

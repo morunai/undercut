@@ -288,6 +288,19 @@ UPDATE threads SET title_source = 'default'
     OR title GLOB 'Terminal session*' OR title GLOB 'Terminal [0-9]*' OR title GLOB 'New thread [0-9]*');
 `,
   },
+  {
+    version: 13,
+    name: "branch-ownership-record",
+    // The branch ccx created for a thread, by name (kept current through renames inside its worktree, so a
+    // user-chosen name counts too) and the commit it was created at. Thread.branch is what is checked out now;
+    // Thread.ownsBranch = owns_branch AND owned_branch = branch. Existing rows: the owned branch is the recorded one
+    // (owns_branch was only ever set from positive evidence); the creation commit is unknown (NULL).
+    sql: `
+ALTER TABLE threads ADD COLUMN owned_branch TEXT;
+ALTER TABLE threads ADD COLUMN owned_branch_origin TEXT;
+UPDATE threads SET owned_branch = branch WHERE owns_branch = 1 AND branch != '';
+`,
+  },
 ];
 
 const BOOKKEEPING = `

@@ -110,6 +110,30 @@ UPDATE threads SET owns_worktree = 1, owns_branch = CASE WHEN branch != '' THEN 
     db.close();
   });
 
+  test("v13 branch-ownership-record: owned rows record their branch; ownsBranch follows the checked-out branch", () => {
+    const path = join(tempDir("mig13-"), "ccx.db");
+    const db = new Database(path);
+    const expected = v6WithThreads(db);
+    migrate(db, 2, MIGRATIONS.slice(0, 12));
+    migrate(db, 3);
+    expect(
+      db.query("SELECT id, owned_branch AS o, owned_branch_origin AS c FROM threads WHERE owns_branch = 1").all(),
+    ).toEqual([{ id: ID("aaaaaa"), o: "ccx/fix-cart-aaaaaa", c: null }]);
+    expect(expected[0]).toMatchObject({ b: 1 });
+    db.close();
+    const store = createStore({ path, clock: new ManualClock(5) });
+    expect(store.getThread(ID("aaaaaa"))).toMatchObject({ branch: "ccx/fix-cart-aaaaaa", ownsBranch: true });
+    expect(store.getBranchRecord(ID("aaaaaa"))).toEqual({ branch: "ccx/fix-cart-aaaaaa" });
+    expect(store.getBranchRecord(ID("bbbbbb"))).toBeUndefined();
+    // Switched to another branch: not owned while it is checked out; renamed (record moved): owned again.
+    expect(store.updateThread(ID("aaaaaa"), { branch: "other" }).ownsBranch).toBeUndefined();
+    expect(store.updateThread(ID("aaaaaa"), { ownedBranch: "other" }).ownsBranch).toBe(true);
+    // Handing over (ownsBranch: true without a name) records the heir's current branch.
+    expect(store.updateThread(ID("bbbbbb"), { ownsBranch: true }).ownsBranch).toBe(true);
+    expect(store.getBranchRecord(ID("bbbbbb"))).toEqual({ branch: "feature/x" });
+    store.close();
+  });
+
   test("v9 fork-source-session: a fork remembers its own session's parent, else its origin thread's session", () => {
     const db = new Database(":memory:");
     migrate(db, 1, MIGRATIONS.slice(0, 8));

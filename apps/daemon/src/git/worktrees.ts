@@ -68,7 +68,7 @@ class CliWorktreeManager implements WorktreeManager {
     repo: string,
     branch: string,
     path: string,
-    opts: { baseRef?: string; createBranch?: boolean } = {},
+    opts: { baseRef?: string; createBranch?: boolean; track?: boolean } = {},
   ): Promise<void> {
     await this.requireRepo(repo);
     await this.checkBranchName(repo, branch);
@@ -78,14 +78,21 @@ class CliWorktreeManager implements WorktreeManager {
     const exists = await this.branchExists(repo, branch);
     let args: string[];
     if (opts.createBranch ?? true) {
-      if (exists) throw new CcxError("conflict", `branch ${branch} already exists`);
+      if (exists) {
+        throw new CcxError("conflict", `branch ${branch} already exists (choose it as an existing branch instead)`);
+      }
       const base = opts.baseRef ?? "HEAD";
       if (base.startsWith("-")) throw new CcxError("bad_request", `invalid base ref "${base}"`);
       const verify = await this.git(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${base}^{commit}`]);
       if (verify.code !== 0) throw new CcxError("not_found", `base ref ${base} not found`);
-      args = ["worktree", "add", "-b", branch, "--", target, verify.stdout.trim()];
+      // --track: a local branch that follows the remote-tracking branch `base` (its upstream).
+      args = opts.track
+        ? ["worktree", "add", "--track", "-b", branch, "--", target, `refs/remotes/${base}`]
+        : ["worktree", "add", "-b", branch, "--", target, verify.stdout.trim()];
     } else {
       if (!exists) throw new CcxError("not_found", `branch ${branch} not found`);
+      const at = (await this.list(repo)).find((w) => w.branch === branch);
+      if (at) throw new CcxError("conflict", `branch ${branch} is already checked out in ${at.path}`);
       args = ["worktree", "add", "--", target, branch];
     }
     const r = await this.git(repo, args);
@@ -172,6 +179,24 @@ class CliWorktreeManager implements WorktreeManager {
     }
   }
 
+  async move(repo: string, from: string, to: string): Promise<void> {
+    await this.requireRepo(repo);
+    const source = absolutePath(from);
+    const target = absolutePath(to);
+    const known = (await this.list(repo)).findIndex((w) => samePath(w.path, source));
+    if (known === 0) throw new CcxError("bad_request", `refusing to move the main worktree ${source}`);
+    if (known < 0) throw new CcxError("not_found", `${source} is not a worktree of ${repo}`);
+    await folderGate().require(source);
+    await folderGate().require(target);
+    if (existsSync(target)) throw new CcxError("conflict", `a folder ${target} already exists`);
+    const r = await this.git(repo, ["worktree", "move", "--", source, target]);
+    if (r.code !== 0) {
+      const msg = r.stderr.trim();
+      if (/locked|submodule|already exists|not a working tree/i.test(msg)) throw new CcxError("conflict", msg);
+      throw gitError("worktree move", r);
+    }
+  }
+
   async isDirty(path: string): Promise<boolean> {
     await this.requireRepo(path);
     const r = await this.git(path, ["status", "--porcelain", "--untracked-files=normal"]);
@@ -199,11 +224,29 @@ class CliWorktreeManager implements WorktreeManager {
 
   /** git in `repo`; never started in a macOS privacy folder that is not known to be accessible (CcxError 503). */
   private async git(repo: string, args: readonly string[]): Promise<ExecResult> {
-    await folderGate().require(repo);
-    const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
-    for (const key of GIT_REDIRECT_VARS) delete env[key];
-    return exec([this.gitBin, "-C", repo, ...args], { env });
+    return runGit(this.gitBin, repo, args);
   }
+}
+
+/**
+ * `git -C <repo> <args>` with GIT_DIR & co. stripped, no terminal prompts and the C locale; waits for folder access
+ * first (CcxError 503 when a macOS privacy folder is not accessible). Network calls (fetch) never ask for
+ * credentials or an ssh passphrase: they fail instead.
+ */
+export async function runGit(
+  gitBin: string,
+  repo: string,
+  args: readonly string[],
+  opts: { timeoutMs?: number } = {},
+): Promise<ExecResult> {
+  await folderGate().require(repo);
+  const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
+  for (const key of GIT_REDIRECT_VARS) delete env[key];
+  if (!env.GIT_SSH_COMMAND) env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
+  return exec([gitBin, "-C", repo, ...args], {
+    env,
+    ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+  });
 }
 
 /**
@@ -233,10 +276,31 @@ export async function deleteBranchIfMerged(wm: WorktreeManager, repo: string, br
  * `<root>/<repo-name>/<slug>` instead.
  */
 export function defaultWorktreePath(repo: string, slug: string, root?: string): string {
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) throw new CcxError("bad_request", `invalid worktree slug "${slug}"`);
+  if (!isFolderName(slug)) throw new CcxError("bad_request", `invalid worktree slug "${slug}"`);
   const repoPath = resolve(repo);
   const base = root ? resolve(root) : join(dirname(repoPath), ".ccx-worktrees");
   return join(base, basename(repoPath), slug);
+}
+
+/** A worktree folder name ccx makes or accepts: lowercase ASCII letters, digits, `.`, `_`, `-`; no `..`. */
+export function isFolderName(name: string): boolean {
+  return name.length <= 100 && /^[a-z0-9][a-z0-9._-]*$/.test(name) && !name.includes("..");
+}
+
+/**
+ * Worktree folder name for a branch ("feature/Login-Fix" -> "feature-login-fix"): slashes and anything else outside
+ * `[a-z0-9._-]` become `-`, lowercased; "worktree" if nothing is left.
+ */
+export function folderNameForBranch(branch: string): string {
+  const name = branch
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._]+/g, "-")
+    .replace(/\.{2,}/g, ".")
+    .slice(0, 80)
+    .replace(/^[-._]+|[-.]+$/g, "");
+  return name && isFolderName(name) ? name : "worktree";
 }
 
 /** Lowercase ASCII slug for paths/branches ("Fix the cart!" -> "fix-the-cart"); "thread" if empty. */

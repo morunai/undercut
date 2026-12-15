@@ -64,6 +64,8 @@ export interface ThreadRow {
   user_detached: number;
   owns_worktree: number;
   owns_branch: number;
+  owned_branch: string | null;
+  owned_branch_origin: string | null;
   last_exit: string | null;
   title_source: string;
 }
@@ -194,7 +196,8 @@ export function toThread(r: ThreadRow, sessionIds: string[], activeHasMessages =
   opt(t, "forkedFromSessionId", r.forked_from_session_id);
   if (bool(r.user_detached)) t.userDetached = true;
   if (bool(r.owns_worktree)) t.ownsWorktree = true;
-  if (bool(r.owns_branch)) t.ownsBranch = true;
+  // The recorded ccx branch is the one checked out now (not after a switch to another branch, or detached).
+  if (bool(r.owns_branch) && r.owned_branch !== null && r.owned_branch === r.branch) t.ownsBranch = true;
   opt(t, "forkPointMessageUuid", r.fork_point_message_uuid);
   opt(t, "statusNote", r.status_note);
   opt(t, "activeSessionId", r.active_session_id);
