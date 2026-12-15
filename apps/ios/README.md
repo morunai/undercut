@@ -32,6 +32,18 @@ Bedrock, GLM, …): it only talks to the ccx daemon, never to Anthropic, and nev
   their ports (`StateSnapshot.terminals`, `terminal.*` events); New Terminal, open one full screen (`WS
   /v1/terminals/:id/pty`, same viewer / automatic size control), rename, stop. A port chip opens
   `http://<Mac>:<port>` only when it answers over Tailscale; otherwise it says the server listens on the Mac only.
+- **Groups** (api-changes §10): a project's threads under an **Input · Working · All** triage bar, then its groups as
+  sections (coloured chip, count, + for a new thread in the group, "…" for rename, colour, move up/down, new group,
+  delete: its threads go to No group, never deleted). Collapsing is `PATCH /v1/groups/:id {collapsed}`, so the Mac
+  shows the same; it shows at once and is put back if the daemon refuses. A collapsed group still lists the threads
+  that wait for you (amber, "wants Edit") with **Review**, which opens the thread on its permission card; its header
+  counts what is working. Working rows show the TUI's verb and elapsed time (`thread.activity`). Then "No group" and a
+  collapsed **Done** (threads with status `done`; they keep their group). "New group…" (name + one of the 8 palette
+  colours) is in the + sheet and the group menu; "Move to Group…" is in a thread's long-press menu and its leading
+  swipe (`PATCH /v1/threads/:id {groupId}`, `null` to ungroup; the whole tree moves: forks follow their root). Rows
+  show `Thread.ports` as chips (same behaviour as the Terminals sheet). `group.*` and `thread.updated` events keep it
+  live; offline, the last state stays on screen, edits are disabled and collapsing is local until the next snapshot. The
+  group shades follow the sidebar mockups (`Ccx/Design/GroupPalette.swift`; tokens.json has no group palette yet).
 - **Recovery** (QA Q7): the daemon's `recovery` (event or snapshot) is a banner on the lists: what stopped, which
   conversations continue, Resume buttons.
 - **Terminal**: SwiftTerm over the daemon's WebSocket PTY (`WS /v1/threads/:id/pty?role=viewer`): binary frames both
@@ -119,7 +131,8 @@ These are for screenshots, UI tests and debugging (see `Ccx/App/LaunchOptions.sw
 - `-ccxResetConfig YES`: forget the saved daemon.
 - `-ccxMockPairing approve|deny|expire|wait`: the pairing screen against a mock Mac (code `K7Q2-M9XD`), then the
   mock daemon; `-ccxPairingStep code|scan` opens that step; `-ccxScanPayload <qr>`: the scanner reads it (the
-  simulator has no camera). `-ccxMockRecovery YES`: a recovery banner. `-ccxNoNotificationPrompt YES`: never ask for
+  simulator has no camera). `-ccxMockRecovery YES`: a recovery banner. `-ccxMockAcme YES`: adds `acme-ws` (`prj_acme`), a
+  workspace organised in groups like the sidebar mockups; `-ccxFilter input|working|all`: the list's triage filter. `-ccxNoNotificationPrompt YES`: never ask for
   notification permission (UI tests).
 - `-ccxSheet tool|tool2|steps|agent|agentsteps|background|terminals`: open a sheet of the thread; `-ccxChatTop YES`:
   open the chat scrolled to the top. Mock threads: `thr_ci_triage` (shaped like the reference recording),
@@ -130,7 +143,8 @@ These are for screenshots, UI tests and debugging (see `Ccx/App/LaunchOptions.sw
 - Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN`: pre-fill the connect screen. Nothing is saved until Connect
   succeeds.
 
-`screenshots/final/` are the QA-round screens: the mock ones from `QARoundUITests` and `-ccx…` launches, the `live-*`
+`screenshots/final/` are the QA-round screens: the mock ones from `QARoundUITests` and `-ccx…` launches
+(`groups-*.png` from `GroupsUITests`), the `live-*`
 ones from `run-pairing-e2e.ts` against a real sandbox daemon.
 
 `screenshots/compare/` puts the official Claude app (left, frames of the reference recording, 440 pt wide) next to
