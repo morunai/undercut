@@ -11,18 +11,46 @@ Bedrock, GLM, …): it only talks to the ccx daemon, never to Anthropic, and nev
   take-over cards, and the composer (`POST /v1/threads/:id/prompt`). When the daemon's gate refuses a prompt
   (claude busy, a dialog or a permission prompt on screen) the composer keeps the draft and shows the reason. The
   context ring and statusline popover show only the fields the backend reported. Rename / delete are in the "…"
-  menu and on the lists (swipe or long press); "+" on a project opens a terminal tab (long press: Claude thread,
-  worktree variants).
-- **Terminal**: SwiftTerm over the daemon's WebSocket PTY (`WS /v1/threads/:id/pty`): binary frames both ways,
-  `resize` text frames. No SSH. It is the same tmux window as on the Mac, in a view session with the status bar off.
+  menu and on the lists (swipe or long press). "Fork conversation" shows only while `Thread.canFork`. Errors are one
+  plain sentence (no ids) with the daemon's raw answer behind "Details".
+- **"+" on a project** (QA P1 #3): a labeled sheet, Claude first: New Claude thread, New terminal, New worktree…. The
+  worktree step is one searchable branch list (`GET /v1/projects/:id/branches?q=`; local first, remote tagged, branches
+  checked out elsewhere disabled, a worktree made outside ccx opens in place via `worktreePath`); a name that doesn't
+  exist offers "Create new branch" → "Create from" (default branch preselected, chips, "Fetch latest first") →
+  `CreateThreadRequest {branch, baseRef, fetch}` or `{branch, useExistingBranch}`. The thread header shows its
+  worktree's branch, live.
+- **Shell vs Claude**: a terminal tab opens on its terminal. While no claude runs in it the terminal shows **Start
+  Claude** and the chat shows a card with the same button instead of a disabled composer (it types `claude` into the
+  shell over a short viewer PTY). Exit cards follow `lastExit` / `resumable`: Restart Shell, Resume Conversation
+  (`POST …/open`, or `claude --resume <id>` in a terminal tab), Retry Claude.
+- **Honest deletes** (QA Q4): one sheet from `GET …/delete-preview`: what stops, a "Remove worktree folder" switch
+  (off with "N uncommitted files" when dirty; on makes the button "Discard Changes and Delete") and a "Delete branch"
+  switch (off with "N commits not merged"), notes instead of switches for what ccx didn't create, "your project folder
+  is not touched", then a receipt of what was kept. Sent as `DeleteThreadRequest {removeWorktree, deleteBranch,
+  discardChanges}`. Cancel is the default; the destructive button never is.
+- **Recovery** (QA Q7): the daemon's `recovery` (event or snapshot) is a banner on the lists: what stopped, which
+  conversations continue, Resume buttons.
+- **Terminal**: SwiftTerm over the daemon's WebSocket PTY (`WS /v1/threads/:id/pty?role=viewer`): binary frames both
+  ways, `resize` text frames. No SSH. It is the same tmux window as on the Mac, in a view session with the status bar
+  off. The phone attaches as a **viewer** (QA Q3): it never resizes the Mac's window. It renders the window at the
+  controller's columns × rows (`GET …/size-control`, polled every 3 s and on `role` frames), fitted to the phone's
+  width; pinch to zoom, drag to pan. The chip "Mac size · 120×36" explains this and offers "Use This iPhone's Size"
+  (`POST …/size-control` with its own `clientId`) and "Give the Size Back". Lane shells attach as `primary`.
 - **Workspace lanes** (ADR 0003): the thread header's branch menu lists the git worktrees the session created;
   tapping one opens a shell in it (`POST /v1/lanes/:id/shell` + `WS /v1/lanes/:id/pty`).
-- **Connect**: paste the daemon URL and token (`ccx token` on the Mac). They are kept in the Keychain
-  (`WhenUnlockedThisDeviceOnly`). QR pairing is out of scope. The pill in the Projects toolbar reconnects or
-  switches daemons. The event stream reconnects by itself (1, 2, 4, 8, then every 15 s), and transcripts reload
-  after a reconnect.
-
-No push notifications, no APNs, no per-device tokens: the app only does anything while it is open.
+- **Pairing** (QA P0 #1, api-changes §Q1): no commands. On the Mac, ccx → Pair iPhone shows a QR code and an
+  8-character code. The phone scans it (AVFoundation) or takes the typed code plus the Mac's address, sends `POST
+  /v1/pairing/claim` (no Authorization) to the payload's hosts in order, shows "Approve on your Mac" with the Mac's
+  name and fingerprint, and polls until the Mac allows it. The per-device token (`ccxd_…`) goes into the Keychain
+  (`WhenUnlockedThisDeviceOnly`). Failures say what to do: Tailscale off on the phone (checked by its 100.64/10
+  address, only to explain a failure), Mac unreachable (addresses tried), wrong code, code expired, denied, a
+  different Mac (fingerprint). A revoked device (`device.revoked`, a 4401 close, or a 401 to the device token) goes
+  back to pairing with the reason. "Connect with a token instead" keeps the old URL + `ccx token` form.
+  The event stream reconnects by itself (1, 2, 4, 8, then every 15 s), and transcripts reload after a reconnect.
+- **Notifications**: local ones (UNUserNotificationCenter) for a new permission request or `needs_input` while the
+  app is in the background, one per thread; tapping opens the thread. There is no push/APNs: iOS suspends the app
+  about half a minute after it leaves the screen (the app asks for that background time), so alerts arrive only while
+  it is open or just closed. Pairing says so.
 
 ## Build
 
@@ -85,6 +113,10 @@ These are for screenshots, UI tests and debugging (see `Ccx/App/LaunchOptions.sw
 - `-ccxScreen projects|threads|thread|background|permission|terminal`, `-ccxProject <id>`, `-ccxThread <id>`,
   `-ccxAgent <id>`: deep links.
 - `-ccxResetConfig YES`: forget the saved daemon.
+- `-ccxMockPairing approve|deny|expire|wait`: the pairing screen against a mock Mac (code `K7Q2-M9XD`), then the
+  mock daemon; `-ccxPairingStep code|scan` opens that step; `-ccxScanPayload <qr>`: the scanner reads it (the
+  simulator has no camera). `-ccxMockRecovery YES`: a recovery banner. `-ccxNoNotificationPrompt YES`: never ask for
+  notification permission (UI tests).
 - `-ccxSheet tool|tool2|steps|agent|agentsteps|background`: open a chat sheet of the thread; `-ccxChatTop YES`:
   open the chat scrolled to the top. Mock threads: `thr_ci_triage` (shaped like the reference recording),
   `thr_zsh` (open in another terminal: take over), `thr_shell` (terminal tab), `thr_long` (2,000 messages).
@@ -99,6 +131,17 @@ this app on the iPhone 17 Pro simulator (right, 402 pt), both at 1 px per point;
 screen. Older mock screenshots in `screenshots/0*.png` and `10-*.png` were captured on the iPhone 17 Pro simulator with
 `-ccxMockScript none` (`08-offline.png` predates the connect screen). `screenshots/e2e-*.png` come from the live
 end-to-end run; `e2e-04-terminal.png` is the terminal tab.
+
+## Pairing end to end against a real daemon
+
+```sh
+IOS_E2E_ROOT=/path/to/scratch IOS_E2E_SIMULATOR_ID=<udid> bun apps/ios/e2e/run-pairing-e2e.ts
+```
+
+Starts an isolated daemon (temp `CCX_HOME`, tmux `-L ccx-ios-pair`, port 47891, `CCX_TAILSCALE=off`,
+`CCX_PAIRING_ALLOW_LOOPBACK=1` so the simulator may claim), opens the pairing window, approves the phone's claim through
+the loopback API, plays the Mac's terminal at 120×36, waits until the phone takes size control, revokes the device, and
+runs `LivePairingE2ETests` for the phone side. Screenshots: `screenshots/final/live-*.png`.
 
 ## End to end against a real daemon and real claude
 
