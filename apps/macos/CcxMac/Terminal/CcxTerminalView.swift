@@ -77,6 +77,80 @@ final class CcxTerminalView: TerminalView {
         // rewrites the cell as 🇻🇳. With SwiftTerm's default (two columns) the cursor landed inside the first glyph and
         // the flag fragmented until the next redraw. A pair still takes two columns.
         getTerminal().options.regionalIndicatorWidth = .narrow
+        registerForDraggedTypes(TerminalDrop.types)
+    }
+
+    // MARK: Drag and drop (as in Terminal.app: a file types its quoted path, a link its URL, text itself)
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { dropOperation(sender) }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dropOperation(sender) }
+
+    private func dropOperation(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard InputCapture.shared.allowsInput(to: self),
+              sender.draggingPasteboard.availableType(from: TerminalDrop.types) != nil else { return [] }
+        return .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard InputCapture.shared.allowsInput(to: self) else { return false }
+        let pasteboard = sender.draggingPasteboard
+        if let text = TerminalDrop.text(forFiles: TerminalDrop.files(from: pasteboard)) {
+            typeDropped(paths: text)
+            return true
+        }
+        if let promises = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver],
+           !promises.isEmpty {
+            receive(promises)
+            return true
+        }
+        guard let text = TerminalDrop.text(from: pasteboard) else { return false }
+        focusForDrop()
+        pasteText(text)
+        return true
+    }
+
+    /// Paths go in as one paste (Claude Code sees exactly the paths and attaches images), then a typed space, so the
+    /// next word does not join the last path.
+    private func typeDropped(paths: String) {
+        focusForDrop()
+        pasteText(paths)
+        send(txt: " ")
+    }
+
+    /// The drop lands where the pointer is: that terminal takes the keyboard, as a click would.
+    private func focusForDrop() {
+        if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+    }
+
+    /// Promised files are written to a fresh temporary folder, then their paths are typed in drag order.
+    private func receive(_ promises: [NSFilePromiseReceiver]) {
+        guard let destination = try? TerminalDrop.promiseDestination() else { return }
+        let drop = PromisedDrop(expected: promises.reduce(0) { $0 + max($1.fileTypes.count, 1) }) { [weak self] urls in
+            if let text = TerminalDrop.text(forFiles: urls) { self?.typeDropped(paths: text) }
+        }
+        for (index, promise) in promises.enumerated() {
+            promise.receivePromisedFiles(atDestination: destination, options: [:], operationQueue: Self.promiseQueue) { url, error in
+                let file: URL? = error == nil ? url : nil
+                Task { @MainActor in drop.deliver(index, file) }
+            }
+        }
+    }
+
+    private static let promiseQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.qualityOfService = .userInitiated
+        q.name = "dev.ccx.mac.terminal-drop"
+        return q
+    }()
+
+    /// Text as a paste: bracketed when the program asked for it (DECSET 2004, which tmux passes on), so a dropped
+    /// multi-line text never runs line by line and Claude Code takes it as one paste.
+    func pasteText(_ text: String) {
+        let bracketed = getTerminal().bracketedPasteMode
+        if bracketed { send(txt: "\u{1b}[200~") }
+        send(txt: text)
+        if bracketed { send(txt: "\u{1b}[201~") }
     }
 
     /// tmux owns the history (the attached view is an alternate screen), so SwiftTerm's own scroller would only

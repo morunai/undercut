@@ -1,0 +1,82 @@
+import AppKit
+
+/// What a drop onto a terminal types, as in Terminal.app: files become their paths, shell-quoted and separated by
+/// spaces; a link becomes its URL; text is pasted as is. Claude Code turns a pasted image path into an attached image.
+enum TerminalDrop {
+    /// Pasteboard types a terminal accepts: files, file promises (a screenshot's floating thumbnail, a Mail
+    /// attachment, a Photos picture), links and text.
+    static var types: [NSPasteboard.PasteboardType] {
+        [.fileURL, .URL, .string] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+    }
+
+    /// Dropped files (Finder, a file proxy), in drag order.
+    static func files(from pasteboard: NSPasteboard) -> [URL] {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        return (pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL]) ?? []
+    }
+
+    /// A dropped link or text, when the drag carries no files.
+    static func text(from pasteboard: NSPasteboard) -> String? {
+        if pasteboard.availableType(from: [.URL]) != nil,
+           let url = (pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL])?.first {
+            return url.isFileURL ? shellQuoted(url.path) : url.absoluteString
+        }
+        if let string = pasteboard.string(forType: .string), !string.isEmpty { return string }
+        return nil
+    }
+
+    /// "/a/My\ File.png /b/c.txt" for dropped files.
+    static func text(forFiles urls: [URL]) -> String? {
+        let paths = urls.filter(\.isFileURL).map { shellQuoted($0.path) }
+        return paths.isEmpty ? nil : paths.joined(separator: " ")
+    }
+
+    /// A path a shell reads back as one word: every ASCII character outside a safe set gets a backslash (as
+    /// Terminal.app does); letters beyond ASCII (Vietnamese, CJK, emoji) stay as they are. A newline cannot be
+    /// backslash-escaped, so a path with one is single-quoted instead.
+    static func shellQuoted(_ path: String) -> String {
+        if path.contains(where: \.isNewline) {
+            return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+        var out = String.UnicodeScalarView()
+        for scalar in path.unicodeScalars {
+            if scalar.isASCII, !safe.contains(scalar) { out.append("\\") }
+            out.append(scalar)
+        }
+        return String(out)
+    }
+
+    private static let safe: Set<Unicode.Scalar> = Set(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+,:@%=".unicodeScalars)
+
+    /// Where promised files are written before their paths are typed: a fresh folder per drop in the temporary
+    /// directory, so two drops of "Screenshot.png" never overwrite each other.
+    static func promiseDestination() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "Dropped Files", directoryHint: .isDirectory)
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+}
+
+/// Collects the files of one promise drop as they are written, then hands them over once, in drag order.
+@MainActor
+final class PromisedDrop {
+    private let expected: Int
+    private var received: [(index: Int, url: URL)] = []
+    private var finished = 0
+    private let done: @MainActor ([URL]) -> Void
+
+    init(expected: Int, done: @escaping @MainActor ([URL]) -> Void) {
+        self.expected = expected
+        self.done = done
+    }
+
+    /// One promised file arrived (nil: it failed). The last one types them all.
+    func deliver(_ index: Int, _ url: URL?) {
+        if let url { received.append((index, url)) }
+        finished += 1
+        if finished == expected { done(received.sorted { $0.index < $1.index }.map(\.url)) }
+    }
+}
