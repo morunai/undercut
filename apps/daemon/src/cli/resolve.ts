@@ -1,7 +1,7 @@
 /** Resolve user-typed project/thread references (id, unique id prefix, name/title, path). */
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import type { Project, StateSnapshot, Thread } from "@ccx/protocol";
+import type { Project, StateSnapshot, Thread, ThreadGroup } from "@ccx/protocol";
 import { CliError } from "./errors";
 
 /** Full daemon ids: `prj_`/`thr_` + 26-char lowercase ULID (src/ids.ts). */
@@ -68,4 +68,26 @@ export function requireThread(state: StateSnapshot, ref: string): Thread {
     state.threads.filter((t) => t.title === ref),
     (t) => t.title,
   );
+}
+
+/**
+ * Exact id, unique id prefix (`grp_…`), or name ignoring case; within `projectId` when given. Names repeat across
+ * projects: an ambiguous name asks for `--project`.
+ */
+export function requireGroup(state: StateSnapshot, ref: string, projectId?: string): ThreadGroup {
+  const groups = (state.groups ?? []).filter((g) => projectId === undefined || g.projectId === projectId);
+  const byId = groups.find((g) => g.id === ref);
+  if (byId) return byId;
+  const where = (g: ThreadGroup) => state.projects.find((p) => p.id === g.projectId)?.name ?? g.projectId;
+  const byPrefix = isIdPrefix(ref, "grp_") ? groups.filter((g) => g.id.startsWith(ref)) : [];
+  if (byPrefix.length) return pickOne("group", ref, byPrefix, where);
+  const key = ref.toLocaleLowerCase();
+  const byName = groups.filter((g) => g.name.toLocaleLowerCase() === key);
+  if (byName.length > 1) {
+    throw new CliError(
+      `group "${ref}" is ambiguous: ${byName.map((g) => `${g.id} (${where(g)})`).join(", ")}; pass --project`,
+    );
+  }
+  if (byName.length === 1) return byName[0] as ThreadGroup;
+  throw new CliError(`unknown group "${ref}" (see \`ccx group ls\`)`);
 }

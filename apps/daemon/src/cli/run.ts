@@ -5,6 +5,7 @@ import { DaemonClient } from "./client";
 import type { CliContext, CliDeps, CliIO, WsFactory, WsLike } from "./context";
 import { DOCTOR_USAGE, doctorCommand } from "./doctor";
 import { CliError, EXIT } from "./errors";
+import { GROUP_USAGE, groupCommand } from "./group";
 import { INSTALL_USAGE, installCommand } from "./install";
 import { LANES_USAGE, lanesCommand } from "./lanes";
 import { PROJECT_USAGE, projectCommand } from "./project";
@@ -34,6 +35,8 @@ commands:
   thread rename <thread> <title>
   thread takeover <thread>                the session is open in another terminal: end it there, resume in ccx
   thread trust|pin|done|note <thread>     answer the trust dialog, pin, mark done, set a status note
+  thread group <thread> <group> | --none  move a thread (with its forks) into a group / out of it
+  group ls|add|rename|color|rm            thread groups of a project (ccx group --help)
   attach <thread|lane> [--no-open]        attach this terminal to the thread's claude / a lane shell (tmux -L ccx)
   lanes [thread] [--json]                 worktrees observed in workspace projects (ADR 0003)
   ssh-attach                              SSH forced command: attach for SSH_ORIGINAL_COMMAND="attach <id>"
@@ -115,6 +118,8 @@ async function dispatch(ctx: CliContext, cmd: string, rest: string[]): Promise<n
       return projectCommand(ctx, rest);
     case "thread":
       return threadCommand(ctx, rest);
+    case "group":
+      return groupCommand(ctx, rest);
     case "watch":
       return watchCommand(ctx, rest);
     case "token":
@@ -142,6 +147,7 @@ async function dispatch(ctx: CliContext, cmd: string, rest: string[]): Promise<n
 function helpFor(topic: string | undefined): string {
   if (topic === "project") return PROJECT_USAGE;
   if (topic === "thread") return THREAD_USAGE;
+  if (topic === "group") return GROUP_USAGE;
   if (topic === "install" || topic === "uninstall") return INSTALL_USAGE;
   if (topic === "doctor") return DOCTOR_USAGE;
   if (topic === "setup") return SETUP_USAGE;

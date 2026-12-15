@@ -125,6 +125,70 @@ describe("terminal threads and projects", () => {
   });
 });
 
+describe("groups", () => {
+  test("group add / ls / rename / color / rm, by name within a project", async () => {
+    const p = makeProject({ name: "web" });
+    daemon.state.projects.push(p);
+    expect(await cli(["group", "add", "web", "Auth", "--color", "teal"])).toBe(0);
+    expect(daemon.requests.at(-1)).toMatchObject({
+      method: "POST",
+      path: `/v1/projects/${p.id}/groups`,
+      body: { name: "Auth", color: "teal" },
+    });
+    const g = daemon.state.groups?.[0];
+    expect(out.at(-1)).toBe(`added group Auth (${g?.id}) to web`);
+    expect(await cli(["group", "add", "web", "X", "--color", "red"])).toBe(EXIT.usage);
+    expect(await cli(["group", "ls"])).toBe(0);
+    expect(out.slice(-2)).toEqual([`web (${p.id})`, `  ${g?.id}  Auth  [teal]  0 thread(s)`]);
+    expect(await cli(["group", "rename", "auth", "Login"])).toBe(0);
+    expect(daemon.requests.at(-1)).toMatchObject({
+      method: "PATCH",
+      path: `/v1/groups/${g?.id}`,
+      body: { name: "Login" },
+    });
+    expect(await cli(["group", "color", "Login", "pink", "--project", "web"])).toBe(0);
+    expect(daemon.requests.at(-1)).toMatchObject({ body: { color: "pink" } });
+    expect(await cli(["group", "rm", "nope"])).toBe(EXIT.error);
+    expect(err.at(-1)).toContain('unknown group "nope"');
+    expect(await cli(["group", "rm", "Login"])).toBe(0);
+    expect(daemon.requests.at(-1)).toMatchObject({ method: "DELETE", path: `/v1/groups/${g?.id}` });
+    expect(out.at(-1)).toBe("removed group Login (0 thread(s) are ungrouped now)");
+  });
+
+  test("a name used in two projects needs --project", async () => {
+    const a = makeProject({ name: "a", repoPath: "/srv/a" });
+    const b = makeProject({ name: "b", repoPath: "/srv/b" });
+    daemon.state.projects.push(a, b);
+    expect(await cli(["group", "add", "a", "Auth"])).toBe(0);
+    expect(await cli(["group", "add", "b", "Auth"])).toBe(0);
+    expect(await cli(["group", "rename", "Auth", "X"])).toBe(EXIT.error);
+    expect(err.at(-1)).toContain("ambiguous");
+    expect(await cli(["group", "rename", "Auth", "X", "--project", "b"])).toBe(0);
+    expect(daemon.state.groups?.map((g) => g.name)).toEqual(["Auth", "X"]);
+  });
+
+  test("thread group <thread> <group> | --none; thread new --group", async () => {
+    const p = makeProject({ name: "web" });
+    const other = makeProject({ name: "api", repoPath: "/srv/api" });
+    daemon.state.projects.push(p, other);
+    const t = makeThread(p.id, { title: "Fix" });
+    daemon.state.threads.push(t);
+    expect(await cli(["group", "add", "web", "Auth"])).toBe(0);
+    expect(await cli(["group", "add", "api", "Billing"])).toBe(0);
+    const [auth] = daemon.state.groups ?? [];
+    expect(await cli(["thread", "group", "Fix", "auth"])).toBe(0);
+    expect(daemon.requests.at(-1)).toMatchObject({ method: "PATCH", body: { groupId: auth?.id } });
+    expect(out.at(-1)).toBe(`${t.id} is now in group Auth`);
+    // Only groups of the thread's own project are found.
+    expect(await cli(["thread", "group", "Fix", "Billing"])).toBe(EXIT.error);
+    expect(await cli(["thread", "group", "Fix", "--none"])).toBe(0);
+    expect(daemon.requests.at(-1)).toMatchObject({ method: "PATCH", body: { groupId: null } });
+    expect(await cli(["thread", "group", "Fix"])).toBe(EXIT.usage);
+    expect(await cli(["thread", "new", "web", "Next", "--group", "Auth"])).toBe(0);
+    expect(daemon.requests.at(-1)?.body).toEqual({ projectId: p.id, title: "Next", groupId: auth?.id });
+  });
+});
+
 describe("thread list", () => {
   test("tree with ↳ for forks and status glyphs, optionally one project", async () => {
     const p = makeProject({ name: "web" });

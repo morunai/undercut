@@ -1,16 +1,19 @@
 /** HTTP client the CLI uses to talk to a running daemon (bearer token from $CCX_HOME/token). */
 import { readFileSync } from "node:fs";
 import {
+  type CreateGroupRequest,
   type CreateProjectRequest,
   type CreateProjectResponse,
   type CreateThreadRequest,
   type CreateThreadResponse,
   DELETE_FORCE_PARAM,
+  type DeleteGroupResponse,
   type DeleteProjectResponse,
   type DeleteThreadResponse,
   type ErrorResponse,
   type ForkThreadRequest,
   type ForkThreadResponse,
+  type GroupResponse,
   type HealthResponse,
   LANE_PARAMS,
   type LaneShellResponse,
@@ -23,6 +26,7 @@ import {
   type StateSnapshot,
   type TakeoverRequest,
   type TakeoverResponse,
+  type UpdateGroupRequest,
   type UpdateProjectRequest,
   type UpdateProjectResponse,
   type UpdateThreadRequest,
@@ -108,6 +112,18 @@ export class DaemonClient {
   deleteProject(id: string, force: boolean): Promise<DeleteProjectResponse> {
     const query = force ? `?${DELETE_FORCE_PARAM}=true` : "";
     return this.request("DELETE", `${routePath("deleteProject", { id })}${query}`);
+  }
+
+  createGroup(projectId: string, req: CreateGroupRequest): Promise<GroupResponse> {
+    return this.request("POST", routePath("createGroup", { id: projectId }), req);
+  }
+
+  updateGroup(id: string, req: UpdateGroupRequest): Promise<GroupResponse> {
+    return this.request("PATCH", routePath("updateGroup", { id }), req);
+  }
+
+  deleteGroup(id: string): Promise<DeleteGroupResponse> {
+    return this.request("DELETE", routePath("deleteGroup", { id }));
   }
 
   createThread(req: CreateThreadRequest): Promise<CreateThreadResponse> {

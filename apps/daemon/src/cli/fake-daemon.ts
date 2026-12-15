@@ -82,6 +82,7 @@ export function startFakeDaemon(home: string): FakeDaemon {
     agents: [],
     statuslines: [],
     permissions: [],
+    groups: [],
   };
   const requests: RecordedRequest[] = [];
   const lanes: Lane[] = [];
@@ -132,6 +133,37 @@ export function startFakeDaemon(home: string): FakeDaemon {
       state.projects.push(project);
       return json({ project }, 201);
     }
+    const pg = /^\/v1\/projects\/([^/]+)\/groups$/.exec(url.pathname);
+    if (pg && req.method === "POST") {
+      const projectId = decodeURIComponent(pg[1] as string);
+      const groups = state.groups ?? [];
+      const group = {
+        id: `grp_${ulid()}`,
+        projectId,
+        name: body.name,
+        color: body.color ?? "violet",
+        order: groups.filter((g) => g.projectId === projectId).length,
+        collapsed: false,
+        createdAt: 3000,
+      };
+      groups.push(group);
+      return json({ group }, 201);
+    }
+    const gm = /^\/v1\/groups\/([^/]+)$/.exec(url.pathname);
+    if (gm) {
+      const group = state.groups?.find((g) => g.id === decodeURIComponent(gm[1] as string));
+      if (!group) return apiError(404, "not_found", "unknown group");
+      if (req.method === "PATCH") {
+        Object.assign(group, body);
+        return json({ group });
+      }
+      if (req.method === "DELETE") {
+        state.groups = (state.groups ?? []).filter((g) => g !== group);
+        const threadIds = state.threads.filter((t) => t.groupId === group.id).map((t) => t.id);
+        for (const t of state.threads) if (t.groupId === group.id) delete t.groupId;
+        return json({ groupId: group.id, projectId: group.projectId, threadIds });
+      }
+    }
     const pm = /^\/v1\/projects\/([^/]+)$/.exec(url.pathname);
     if (pm) {
       const project = state.projects.find((p) => p.id === decodeURIComponent(pm[1] as string));
@@ -165,7 +197,11 @@ export function startFakeDaemon(home: string): FakeDaemon {
         state.projects.push(project);
       }
       if (!project) return apiError(404, "not_found", "unknown project");
-      const thread = makeThread(project.id, { title: body.title ?? "untitled", kind: body.kind ?? "task" });
+      const thread = makeThread(project.id, {
+        title: body.title ?? "untitled",
+        kind: body.kind ?? "task",
+        ...(body.groupId ? { groupId: body.groupId } : {}),
+      });
       state.threads.push(thread);
       return json({ project, thread });
     }
@@ -196,6 +232,8 @@ export function startFakeDaemon(home: string): FakeDaemon {
       if (body.done !== undefined) thread.status = body.done ? "done" : "idle";
       if (body.statusNote === null) delete thread.statusNote;
       else if (body.statusNote !== undefined) thread.statusNote = body.statusNote;
+      if (body.groupId === null) delete thread.groupId;
+      else if (body.groupId !== undefined) thread.groupId = body.groupId;
       if (body.parentThreadId === null) {
         delete thread.parentThreadId;
         thread.userDetached = true;

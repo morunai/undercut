@@ -1,4 +1,4 @@
-/** `ccx thread new|list|fork|rm|prompt|open|rename|move|trust|pin|done|note`. */
+/** `ccx thread new|list|fork|rm|prompt|open|rename|move|group|trust|pin|done|note`. */
 import type {
   CreateThreadRequest,
   ForkThreadRequest,
@@ -11,12 +11,12 @@ import { boolFlag, expectPositionals, parseArgs, stringFlag } from "./args";
 import type { CliContext } from "./context";
 import { CliError, EXIT } from "./errors";
 import { renderState, STATUS_GLYPH } from "./format";
-import { existingDir, FULL_THREAD_ID, findProject, requireProject, requireThread } from "./resolve";
+import { existingDir, FULL_THREAD_ID, findProject, requireGroup, requireProject, requireThread } from "./resolve";
 
 export const THREAD_USAGE = `usage: ccx thread <command>
 
   new <project> <title> [--prompt <text>] [--kind issue|task|terminal] [--terminal] [--worktree] [--branch <b>]
-      [--base <ref>] [--json]           --terminal: a normal terminal tab (login shell); \`claude\` typed there is tracked
+      [--base <ref>] [--group <group>] [--json]           --terminal: a normal terminal tab (login shell); \`claude\` typed there is tracked
       <project> is a project id, name or repo path (an unknown repo path registers the project)
   list [project] [--json]           fork tree per project (↳ = fork; ◆ needs input, ● working, ○ idle, ✓ done, ✗ failed)
   fork <thread> [--name <title>] [--prompt <text>] [--worktree] [--branch <b>] [--json]
@@ -32,6 +32,8 @@ export const THREAD_USAGE = `usage: ccx thread <command>
   move <thread> --top-level | --under <parent>
                                     un-nest a fork (it stays top level: auto-detection never re-nests it), or
                                     nest a thread under another thread of the same project
+  group <thread> <group> | --none   move the thread's tree (its root and every fork) into a group of its project,
+                                    or out of any group
   trust <thread>                    answer "Yes, I trust this folder" on the dialog shown (Q12, never automatic)
   takeover <thread> [--yes] [--json]
                                     the session is open in another terminal: end that claude, resume it in ccx
@@ -65,6 +67,8 @@ export async function threadCommand(ctx: CliContext, argv: readonly string[]): P
       return threadRename(ctx, rest);
     case "move":
       return threadMove(ctx, rest);
+    case "group":
+      return threadGroup(ctx, rest);
     case "trust":
       return threadTrust(ctx, rest);
     case "takeover":
@@ -113,6 +117,7 @@ async function threadNew(ctx: CliContext, argv: readonly string[]): Promise<numb
     "no-worktree": "boolean",
     worktree: "boolean",
     terminal: "boolean",
+    group: "string",
     json: "boolean",
   });
   if (boolFlag(args, "help")) return help(ctx);
@@ -126,12 +131,18 @@ async function threadNew(ctx: CliContext, argv: readonly string[]): Promise<numb
   }
   const client = ctx.client();
   const req: CreateThreadRequest = { title };
-  const project = findProject(await client.state(), projectRef, ctx.cwd);
+  const state = await client.state();
+  const project = findProject(state, projectRef, ctx.cwd);
   if (project) req.projectId = project.id;
   else {
     const repoPath = existingDir(projectRef, ctx.cwd);
     if (!repoPath) throw new CliError(`unknown project "${projectRef}" (not a project id/name or a directory)`);
     req.repoPath = repoPath;
+  }
+  const groupRef = stringFlag(args, "group");
+  if (groupRef !== undefined) {
+    if (!project) throw new CliError("--group needs a registered project (add it first: ccx project add)", EXIT.usage);
+    req.groupId = requireGroup(state, groupRef, project.id).id;
   }
   if (kind) req.kind = kind as NewThreadKind;
   const prompt = stringFlag(args, "prompt");
@@ -338,6 +349,21 @@ async function threadMove(ctx: CliContext, argv: readonly string[]): Promise<num
   ctx.io.out(
     thread.parentThreadId ? `${thread.id} is now under ${thread.parentThreadId}` : `${thread.id} is now top level`,
   );
+  return EXIT.ok;
+}
+
+async function threadGroup(ctx: CliContext, argv: readonly string[]): Promise<number> {
+  const args = parseArgs(argv, { none: "boolean", json: "boolean" });
+  if (boolFlag(args, "help")) return help(ctx);
+  const usage = "ccx thread group <thread> <group> | ccx thread group <thread> --none";
+  const none = boolFlag(args, "none");
+  const [ref, groupRef] = expectPositionals(args, none ? 1 : 2, none ? 1 : 2, usage) as [string, string | undefined];
+  const state = await ctx.client().state();
+  const target = requireThread(state, ref);
+  const group = groupRef === undefined ? undefined : requireGroup(state, groupRef, target.projectId);
+  const { thread } = await ctx.client().updateThread(target.id, { groupId: group?.id ?? null });
+  if (boolFlag(args, "json")) ctx.io.out(JSON.stringify(thread));
+  else ctx.io.out(group ? `${thread.id} is now in group ${group.name}` : `${thread.id} is not in a group now`);
   return EXIT.ok;
 }
 
