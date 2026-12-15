@@ -136,8 +136,10 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     await this.ensureSession();
     const args: string[] = [
       ...["set-option", "-s", "focus-events", "on", ";"],
-      // Truecolor through tmux (xterm.js/iTerm/Warp all do 24-bit) and no Esc delay for the Claude TUI.
-      ...["set-option", "-s", "terminal-features[90]", "xterm-256color:RGB", ";"],
+      // Truecolor through tmux (xterm.js/iTerm/Warp all do 24-bit) and no Esc delay for the Claude TUI. `usstyle`:
+      // double/curly/dotted/dashed underlines (SGR 4:2…4:5) and underline colour (SGR 58) reach the client; without
+      // it tmux sends every one of them as a plain underline, or drops it.
+      ...["set-option", "-s", "terminal-features[90]", "xterm-256color:RGB:usstyle", ";"],
       ...["set-option", "-s", "escape-time", "10", ";"],
       // Wheel scrolls tmux history (the view is an alternate screen, so a client terminal has no scrollback of its
       // own and would turn the wheel into arrow keys for claude's prompt history). Copies reach the client
