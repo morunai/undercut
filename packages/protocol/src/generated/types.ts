@@ -629,8 +629,9 @@ export type Thread = {
     pinned: boolean;
     /**
      * TCP ports listening (LISTEN) in the thread's main terminal and in its child terminals
-     * (AuxTerminal.ports), ascending, for the sidebar chip. Refreshed about every 3 s. Absent =
-     * none.
+     * (AuxTerminal.ports), ascending, for the sidebar chip. Only the user's processes count:
+     * claude and every process it started (its IDE / MCP listeners, MCP servers) are left out.
+     * Refreshed about every 3 s. Absent = none.
      */
     ports?:    number[];
     projectId: string;
@@ -1839,7 +1840,8 @@ export type AuxTerminal = {
      */
     lastExit?: LastExit;
     /**
-     * TCP ports its processes listen on, ascending (refreshed about every 3 s).
+     * TCP ports its processes listen on, ascending (refreshed about every 3 s). A claude
+     * started there and the processes below it are left out (Claude Code's own listeners).
      */
     ports:    number[];
     threadId: string;

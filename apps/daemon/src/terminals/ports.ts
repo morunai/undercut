@@ -1,12 +1,28 @@
 /**
  * Listening TCP ports of the processes in a tmux pane (child terminals and thread panes): one `ps` for the process
  * tree and one `lsof` restricted to the panes' descendants, per pass.
+ *
+ * Claude Code's own listeners (its IDE / MCP bridge on a loopback port, MCP servers it spawns) are not the user's: a
+ * claude process (recognised by its binary: `claude`, its version as the process name, or `node …/cli.js`) and
+ * everything below it are left out, so only the user's processes count (a shell's jobs, a dev server).
  */
+import { isClaudeCommand } from "../threads/foreground";
 
-/** ppid → child pids. */
-export type ProcessTree = Map<number, number[]>;
+export interface ProcessCommand {
+  /** Process name (`ucomm`: `zsh`, `node`, `2.1.346` for a native claude). */
+  comm: string;
+  /** Full command line. */
+  args: string;
+}
 
-/** Every process's parent (`ps -A -o pid=,ppid=`); undefined when ps cannot run. */
+export interface ProcessTree {
+  /** ppid → child pids. */
+  children: Map<number, number[]>;
+  /** pid → name and command line (absent when ps did not report them). */
+  commands: Map<number, ProcessCommand>;
+}
+
+/** Every process's parent, name and command line (`ps -A -ww -o pid,ppid,ucomm,args`); undefined when ps cannot run. */
 export type ProcessTreeProbe = () => Promise<ProcessTree | undefined>;
 
 /** pid → TCP ports it listens on, for the given pids only. */
@@ -22,27 +38,49 @@ async function run(argv: string[]): Promise<{ code: number; out: string } | unde
   }
 }
 
+/**
+ * Parse `ps -A -ww -o pid=PID,ppid=PPID,ucomm=UCOMM,args=ARGS`. The header gives the width of the UCOMM column
+ * (process names may contain spaces: `Claude Helper`); lines without a header (pid and ppid only) parse too.
+ */
 export function parseProcessTree(out: string): ProcessTree {
-  const tree: ProcessTree = new Map();
-  for (const line of out.split("\n")) {
-    const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+  const tree: ProcessTree = { children: new Map(), commands: new Map() };
+  const lines = out.split("\n");
+  const header = lines.find((l) => /\bUCOMM\b/.test(l) && /\bARGS\b/.test(l));
+  const commWidth = header ? header.indexOf("ARGS") - header.indexOf("UCOMM") - 1 : undefined;
+  for (const line of lines) {
+    if (line === header) continue;
+    const m = /^\s*(\d+)\s+(\d+)(?: (.*))?$/.exec(line);
     if (!m) continue;
     const pid = Number(m[1]);
     const ppid = Number(m[2]);
-    const list = tree.get(ppid) ?? [];
+    const list = tree.children.get(ppid) ?? [];
     list.push(pid);
-    tree.set(ppid, list);
+    tree.children.set(ppid, list);
+    const rest = m[3];
+    if (rest === undefined || rest.trim() === "") continue;
+    const comm = commWidth && commWidth > 0 ? rest.slice(0, commWidth).trim() : (rest.trim().split(/\s+/)[0] ?? "");
+    const args = commWidth && commWidth > 0 ? rest.slice(commWidth + 1).trim() : rest.trim();
+    tree.commands.set(pid, { comm, args });
   }
   return tree;
 }
 
 export const systemProcessTree: ProcessTreeProbe = async () => {
-  const r = await run(["ps", "-A", "-o", "pid=,ppid="]);
+  const r = await run(["ps", "-A", "-ww", "-o", "pid=PID,ppid=PPID,ucomm=UCOMM,args=ARGS"]);
   return r && r.code === 0 ? parseProcessTree(r.out) : undefined;
 };
 
-/** `root` and every process below it (cycles and runaway trees are cut). */
-export function descendants(tree: ProcessTree, root: number): number[] {
+/** A claude process (its binary or `node …/cli.js`); unknown commands are not. */
+export function isClaudeProcess(tree: ProcessTree, pid: number): boolean {
+  const c = tree.commands.get(pid);
+  return c !== undefined && isClaudeCommand(c.comm, c.args);
+}
+
+/**
+ * `root` and every process below it (cycles and runaway trees are cut). `skip`: a process for which it answers true
+ * is left out together with everything below it.
+ */
+export function descendants(tree: ProcessTree, root: number, skip?: (pid: number) => boolean): number[] {
   const out: number[] = [];
   const seen = new Set<number>();
   const stack = [root];
@@ -50,10 +88,16 @@ export function descendants(tree: ProcessTree, root: number): number[] {
     const pid = stack.pop() as number;
     if (seen.has(pid)) continue;
     seen.add(pid);
+    if (skip?.(pid)) continue;
     out.push(pid);
-    for (const child of tree.get(pid) ?? []) stack.push(child);
+    for (const child of tree.children.get(pid) ?? []) stack.push(child);
   }
   return out;
+}
+
+/** The user's processes of a pane: its process tree without claude and what claude started (MCP servers, …). */
+export function userProcesses(tree: ProcessTree, root: number): number[] {
+  return descendants(tree, root, (pid) => isClaudeProcess(tree, pid));
 }
 
 /** Parse `lsof -F pn` output: `p<pid>` starts a process, `n<addr>:<port>` is one listening socket. */

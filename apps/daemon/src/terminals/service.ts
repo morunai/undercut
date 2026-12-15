@@ -34,13 +34,13 @@ import { type PaneInspector, systemPaneInspector } from "../threads/foreground";
 import { jobTitle } from "../threads/titles";
 import { isThreadWindow } from "../tmux/adapter";
 import {
-  descendants,
   type ListenProbe,
   type ProcessTreeProbe,
   portSet,
   samePorts,
   systemListenProbe,
   systemProcessTree,
+  userProcesses,
 } from "./ports";
 
 export const TERMINAL_ID_RE = /^trm_[0-9a-z]{26}$/;
@@ -221,7 +221,7 @@ export class AuxTerminals {
     const byName = new Map(all.map((w) => [w.name, w] as const));
     const auxWindows = new Map(all.filter((w) => w.ccxKind === "aux").map((w) => [w.name, w] as const));
 
-    // Ports: every live pane's process tree, one lsof for all of them.
+    // Ports: every live pane's process tree without claude's own processes (its IDE / MCP listeners), one lsof for all.
     const live = (w: TmuxWindowInfo | undefined) => (w && !w.paneDead && w.panePid !== undefined ? w : undefined);
     const roots = new Map<string, number>(); // window name → pane pid
     for (const t of terminals) {
@@ -235,7 +235,7 @@ export class AuxTerminals {
     const portsOf = new Map<string, number[]>();
     if (roots.size > 0) {
       const tree = await (this.deps.processTree ?? systemProcessTree)();
-      const pidsOf = new Map([...roots].map(([name, pid]) => [name, tree ? descendants(tree, pid) : [pid]] as const));
+      const pidsOf = new Map([...roots].map(([name, pid]) => [name, tree ? userProcesses(tree, pid) : []] as const));
       const listening = await (this.deps.listenPorts ?? systemListenProbe)([...new Set([...pidsOf.values()].flat())]);
       for (const [name, pids] of pidsOf) portsOf.set(name, portSet(pids.map((p) => listening.get(p) ?? [])));
     }

@@ -1328,7 +1328,10 @@ daemon recreates each window as a fresh shell in the same folder and lists it in
 (`RecoveryTerminal {terminalId, threadId, title, command?}`).
 
 `Thread.ports` (new, optional): the ports of the thread's main terminal plus those of its child terminals, for the
-sidebar chip ("⚡ 5173"). Absent = none. Changes arrive as `thread.updated`.
+sidebar chip ("⚡ 5173"). Absent = none. Changes arrive as `thread.updated`. Only the user's processes count: a
+claude process (recognised by its binary: `claude`, its version as the process name, `node …/cli.js`) and every
+process below it (its IDE / MCP bridge listener, MCP servers it spawned) are left out, in the main pane and in child
+terminals, so a plain Claude thread has no port.
 
 ### Routes
 

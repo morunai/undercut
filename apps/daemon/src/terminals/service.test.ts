@@ -14,7 +14,7 @@ import { makeProject, makeThread, T0 } from "../store/fixtures";
 import { tempDir } from "../testing";
 import { type CliTmuxServer, createTmuxServer } from "../tmux/server";
 import { killTestServer, privateSocket, tmuxRaw, waitUntil } from "../tmux/testkit";
-import { parseLsofListen, parseProcessTree } from "./ports";
+import { parseLsofListen, parseProcessTree, userProcesses } from "./ports";
 import { AuxTerminals } from "./service";
 
 setDefaultTimeout(30_000);
@@ -169,15 +169,97 @@ describe("child terminals", () => {
 
 describe("port probes", () => {
   test("parse ps and lsof output", () => {
-    expect([...parseProcessTree(" 10 1\n 11 10\n 12 10\nbad\n")]).toEqual([
+    expect([...parseProcessTree(" 10 1\n 11 10\n 12 10\nbad\n").children]).toEqual([
       [1, [10]],
       [10, [11, 12]],
     ]);
+    // macOS `ps` with headers: UCOMM is a fixed-width column (names with spaces), ARGS the rest of the line.
+    const tree = parseProcessTree(
+      [
+        "  PID  PPID UCOMM            ARGS",
+        "  100     1 zsh              -zsh",
+        "  101   100 2.1.346          claude --resume abc",
+        "  102   101 node             /opt/homebrew/bin/node /x/mcp/server.ts",
+        "  103   100 Claude Helper (R /Applications/Claude Helper (Renderer).app/x --type=renderer",
+      ].join("\n"),
+    );
+    expect(tree.commands.get(101)).toEqual({ comm: "2.1.346", args: "claude --resume abc" });
+    expect(tree.commands.get(103)).toEqual({
+      comm: "Claude Helper (R",
+      args: "/Applications/Claude Helper (Renderer).app/x --type=renderer",
+    });
+    expect(tree.children.get(100)).toEqual([101, 103]);
     expect([
       ...parseLsofListen("p10\nf5\nn*:3000\nf6\nn[::1]:5173\np11\nf3\nn127.0.0.1:5173\nn127.0.0.1:5173\n"),
     ]).toEqual([
       [10, [3000, 5173]],
       [11, [5173]],
     ]);
+  });
+});
+
+/** A fake ps/lsof world: pid → [ppid, ucomm, args, listening ports]. */
+function world(procs: Record<number, [ppid: number, comm: string, args: string, ports?: number[]]>) {
+  const lines = ["  PID  PPID UCOMM            ARGS"];
+  for (const [pid, [ppid, comm, args]] of Object.entries(procs)) {
+    lines.push(`${pid.padStart(5)} ${String(ppid).padStart(5)} ${comm.padEnd(16).slice(0, 16)} ${args}`);
+  }
+  const tree = parseProcessTree(lines.join("\n"));
+  const listen = async (pids: readonly number[]) =>
+    new Map(pids.flatMap((p) => (procs[p]?.[3]?.length ? [[p, procs[p]?.[3] as number[]] as const] : [])));
+  return { tree, listen };
+}
+
+describe("ports exclude Claude Code's own listeners", () => {
+  // Thread pane: zsh (100) → claude (101, native: version as its name) → its MCP server (102) and IDE bridge port;
+  // a dev server the user started in the same shell (103); a npm-installed claude (110) in a child terminal.
+  const w = world({
+    100: [1, "zsh", "-zsh"],
+    101: [100, "2.1.346", "claude --dangerously-skip-permissions", [51701]],
+    102: [101, "node", "/opt/homebrew/bin/node /x/mcp/server.ts", [3845]],
+    103: [100, "node", "node /x/node_modules/.bin/vite", [5173]],
+    104: [103, "esbuild", "/x/esbuild --service", [41000]],
+    200: [1, "zsh", "-zsh"],
+    201: [200, "node", "node server.js", [8080]],
+    202: [200, "node", "node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js", [52000]],
+    203: [202, "uv", "uv run blender-mcp", [9876]],
+  });
+
+  test("userProcesses leaves out the claude process tree, by binary, wherever it runs", () => {
+    expect(userProcesses(w.tree, 100).sort()).toEqual([100, 103, 104]);
+    expect(userProcesses(w.tree, 200).sort()).toEqual([200, 201]);
+    // A pane whose own process is claude (a claude tab) has no user processes.
+    expect(userProcesses(w.tree, 101)).toEqual([]);
+  });
+
+  test("Thread.ports and AuxTerminal.ports count only the user's processes", async () => {
+    const clock = new ManualClock(T0);
+    const s = createStore({ path: ":memory:", clock });
+    s.insertProject(makeProject({ repoPath: "/r" }));
+    s.insertThread(makeThread({ cwd: "/r", worktreePath: "/r" }));
+    s.insertTerminal({ id: "trm_x", threadId: "thr_a", title: "sh", cwd: "/r", ports: [], createdAt: T0 });
+    const aux = new AuxTerminals({
+      store: s,
+      bus: new InMemoryEventBus(),
+      ids: createIdProvider(),
+      clock,
+      tmux: {
+        ensureSession: async () => undefined,
+        newWindow: async () => undefined,
+        respawn: async () => undefined,
+        killWindow: async () => true,
+        listWindows: async () => [
+          { name: "thr_a", index: 0, paneDead: false, panePid: 100, ccxKind: "thread" },
+          { name: "trm_x", index: 1, paneDead: false, panePid: 200, ccxKind: "aux" },
+        ],
+      } as never,
+      processTree: async () => w.tree,
+      listenPorts: w.listen,
+      paneInspector: async () => undefined,
+      intervalMs: 0,
+    });
+    await aux.check();
+    expect(s.getTerminal("trm_x")?.ports).toEqual([8080]);
+    expect(s.getThread("thr_a")?.ports).toEqual([5173, 8080, 41000]);
   });
 });

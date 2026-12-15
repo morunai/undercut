@@ -1397,7 +1397,8 @@ public struct AuxTerminal: Codable {
     /// window tmux had lost (`reason: recovery`; what ran in it was stopped). Compare `at` with
     /// what was already shown.
     public let lastExit: LastExit?
-    /// TCP ports its processes listen on, ascending (refreshed about every 3 s).
+    /// TCP ports its processes listen on, ascending (refreshed about every 3 s). A claude
+    /// started there and the processes below it are left out (Claude Code's own listeners).
     public let ports: [Int]
     public let threadID: String
     /// Follows the foreground job (`pnpm dev`, `zsh — shop`) until the user renames it
@@ -1548,8 +1549,9 @@ public struct Thread: Codable {
     /// Pinned threads are resumed eagerly on recovery (SPEC §4.6).
     public let pinned: Bool
     /// TCP ports listening (LISTEN) in the thread's main terminal and in its child terminals
-    /// (AuxTerminal.ports), ascending, for the sidebar chip. Refreshed about every 3 s. Absent =
-    /// none.
+    /// (AuxTerminal.ports), ascending, for the sidebar chip. Only the user's processes count:
+    /// claude and every process it started (its IDE / MCP listeners, MCP servers) are left out.
+    /// Refreshed about every 3 s. Absent = none.
     public let ports: [Int]?
     public let projectID: String
     /// There is a conversation with messages to continue (the active session's transcript
