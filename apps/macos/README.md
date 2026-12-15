@@ -40,6 +40,23 @@ isolated label, so `dev.ccx.daemon` is never touched. Any non-default `CCX_HOME`
 `~/Library/Application Support/ccx/isolated/<label>/` (label `dev.ccx.daemon.isolated-<port>`). A setting that still
 collides with the real install (label `dev.ccx.daemon`, port 47800, `~/.ccx`) stops the app before any launchctl call.
 
+## Keyboard: overlays own it
+
+While the ⌘K palette, the ⌘F find bar, an inline rename field or a sheet is up, no terminal takes typed input
+(`Terminal/InputCapture.swift`): the terminal view refuses focus and hands every keystroke, text insertion or paste
+that still reaches it to the overlay's field (`Views/CaptureField.swift`, which makes itself first responder), and the
+right pane gets the keyboard back when the overlay closes. Unit tests: `CcxMacTests/InputCaptureTests.swift`. Live UI
+test against an isolated daemon (Debug build, automation hooks in `App/Automation.swift`; keys are routed in-app, so
+the app never takes the keyboard from whoever uses the Mac):
+
+```sh
+CCX_DAEMON_HOME=/tmp/ccx-ui/dhome scripts/run-isolated.sh build/DerivedData/Build/Products/Debug/ccx.app /tmp/ccx-ui &
+xcrun swift scripts/ui-test-focus-leak.swift 10      # ⌘⌫→Esc→⌘K→123→Return, ⌘F, after a tab switch, in a split, a rename
+```
+
+`CCX_DAEMON_HOME` gives the isolated daemon its own HOME (it then never reads your Claude settings or project list,
+whose folders may be in Desktop/Documents and raise privacy prompts).
+
 ## Sidebar, groups and thread terminals
 
 The sidebar follows docs/design/sidebar direction B (plus C's collapsed-group preview and Review action):

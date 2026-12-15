@@ -21,5 +21,7 @@
    mode on but the margins spanning the full width (what tmux sends), take the line-rotation path instead of copying
    every cell of every row per scrolled line. tmux scrolling 2 000 000 lines spent ~90% of the main thread in
    `BufferLine.copyFrom` and kept the screen seconds behind (apps/macos/PERF.md).
+7. `Mac/MacTerminalView.swift`: `acceptsFirstResponder`, `becomeFirstResponder`, `keyUp`, `flagsChanged` are `open` (were `public`) so the
+   app's subclass can refuse focus and drop key events while an overlay owns the keyboard (`InputCapture`).
 
-To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–6, rebuild.
+To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–7, rebuild.

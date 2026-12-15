@@ -105,7 +105,50 @@ final class CcxTerminalView: TerminalView {
 
     // Keep keyboard focus on the terminal when it is clicked inside a SwiftUI hierarchy.
     override func mouseDown(with event: NSEvent) {
-        if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+        if window?.firstResponder !== self, InputCapture.shared.allowsInput(to: self) { window?.makeFirstResponder(self) }
         super.mouseDown(with: event)
+    }
+
+    // MARK: Input gate (InputCapture): while an overlay owns the keyboard nothing typed reaches the PTY.
+
+    /// Refused while captured, so focusing a terminal cannot take the keyboard from the overlay's field.
+    override var acceptsFirstResponder: Bool { InputCapture.shared.allowsInput(to: self) }
+
+    override func becomeFirstResponder() -> Bool {
+        guard InputCapture.shared.allowsInput(to: self) else {
+            // AppKit then makes the window first responder: give the keyboard back to the overlay's field.
+            DispatchQueue.main.async { InputCapture.shared.topField?.takeFocus() }
+            return false
+        }
+        return super.becomeFirstResponder()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if InputCapture.shared.intercept(event, from: self) { return }
+        super.keyDown(with: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        guard InputCapture.shared.allowsInput(to: self) else { return }
+        super.keyUp(with: event)
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        guard InputCapture.shared.allowsInput(to: self) else { return }
+        super.flagsChanged(with: event)
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        if InputCapture.shared.interceptText(text, from: self) { return }
+        super.insertText(string, replacementRange: replacementRange)
+    }
+
+    override func paste(_ sender: Any) {
+        if InputCapture.shared.isCaptured {
+            _ = InputCapture.shared.interceptText(NSPasteboard.general.string(forType: .string) ?? "", from: self)
+            return
+        }
+        super.paste(sender)
     }
 }

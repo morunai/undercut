@@ -95,7 +95,6 @@ private struct DrawerTab: View {
     @State private var hover = false
     @State private var editing = false
     @State private var draft = ""
-    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -103,14 +102,12 @@ private struct DrawerTab: View {
                 .font(.system(size: 10.5))
                 .foregroundStyle(terminal.command != nil ? SB.workingFg : SB.muted)
             if editing {
-                TextField("Name", text: $draft)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .frame(width: 130)
-                    .focused($focused)
-                    .onSubmit(commit)
-                    .onKeyPress(.escape) { editing = false; return .handled }
-                    .onChange(of: focused) { if !focused && editing { commit() } }
+                CaptureField(captureId: "drawer-rename", placeholder: "Name", text: $draft,
+                             font: .systemFont(ofSize: 12), textColor: NSColor(Chrome.textPrimary), selectAll: true,
+                             accessibilityId: "drawer.renameField",
+                             onSubmit: { _ in commit() }, onEscape: { editing = false },
+                             onFocusLost: { if editing { commit() } })
+                    .frame(width: 130, height: 16)
             } else {
                 Text(terminal.title)
                     .font(.system(size: 12, weight: selected ? .medium : .regular))
@@ -164,8 +161,6 @@ private struct DrawerTab: View {
     private func beginRename() {
         draft = terminal.title
         editing = true
-        // After the first click's terminal focus (selectDrawerTerminal focuses on the next run loop turns).
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { if editing { focused = true } }
     }
 
     private func commit() {

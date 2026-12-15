@@ -97,8 +97,8 @@ final class TerminalHostView: NSView {
         if changed { needsLayout = true }
         if focus {
             DispatchQueue.main.async { [weak self] in
-                guard let self, let window = self.window, let view = self.session?.view else { return }
-                window.makeFirstResponder(view)
+                guard let self, self.window != nil, let session = self.session else { return }
+                MainActor.assumeIsolated { session.focus() }
             }
         }
     }
@@ -121,6 +121,6 @@ final class TerminalHostView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if let view = session?.view { window?.makeFirstResponder(view) }
+        if let session { MainActor.assumeIsolated { session.focus() } }
     }
 }

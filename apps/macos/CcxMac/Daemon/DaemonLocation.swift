@@ -29,6 +29,9 @@ struct DaemonConfig: Sendable, Equatable {
     var binDir: URL?
     var tmuxSocket: String?
     var userHome: URL
+    /// Isolated instances only: HOME for the isolated daemon (`CCX_DAEMON_HOME`), so it never reads the account's
+    /// Claude settings or project list (whose folders may sit in Desktop/Documents and raise privacy prompts).
+    var daemonHome: URL?
     /// Daemon settings the app was started with (`persistedSettings` keys, non-empty), forwarded to setup and the
     /// isolated LaunchAgent.
     var settings: [String: String] = [:]
@@ -67,6 +70,7 @@ struct DaemonConfig: Sendable, Equatable {
         c.home = home ?? state.appending(path: "home")
         c.launchAgentsDir = agents ?? state.appending(path: "LaunchAgents")
         c.installDir = dir("CCX_INSTALL_DIR") ?? state.appending(path: "install")
+        c.daemonHome = dir("CCX_DAEMON_HOME")
         return c
     }
 

@@ -5,26 +5,21 @@ import SwiftUI
 struct FindBar: View {
     @Environment(AppModel.self) private var model
     @Bindable var history: ThreadHistory
-    @FocusState private var focused: Bool
     @State private var showList = true
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .medium)).foregroundStyle(Chrome.textTertiary)
-                TextField("Find in terminal history", text: $history.query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
-                    .frame(width: 190)
-                    .focused($focused)
-                    .onSubmit { history.next() }
+                // Owns the keyboard while the bar is open: the query never reaches the shell behind it.
+                CaptureField(captureId: "find-\(history.threadId)", placeholder: "Find in terminal history",
+                             text: $history.query, font: .systemFont(ofSize: 12.5),
+                             textColor: NSColor(Chrome.textPrimary), selectAll: true,
+                             focusRequest: history.focusRequest, accessibilityId: "find.field",
+                             onSubmit: { shift in shift ? history.previous() : history.next() },
+                             onEscape: { close() })
+                    .frame(width: 190, height: 18)
                     .onChange(of: history.query) { history.search() }
-                    .onKeyPress(.escape) { close(); return .handled }
-                    .onKeyPress(.return, phases: .down) { press in
-                        if press.modifiers.contains(.shift) { history.previous(); return .handled }
-                        return .ignored
-                    }
-                    .accessibilityIdentifier("find.field")
                 if history.searching { ProgressView().controlSize(.mini) }
                 Text(history.countText)
                     .font(.system(size: 11)).monospacedDigit()
@@ -62,8 +57,6 @@ struct FindBar: View {
                 MatchList(history: history)
             }
         }
-        .onAppear { focused = true }
-        .onChange(of: history.findOpen) { if history.findOpen { focused = true } }
     }
 
     private func close() {

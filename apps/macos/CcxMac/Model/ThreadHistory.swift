@@ -51,8 +51,12 @@ final class ThreadHistory {
 
     // MARK: Find
 
+    /// Bumped by every ⌘F: the bar's field takes the keyboard again.
+    private(set) var focusRequest = 0
+
     func open() {
         findOpen = true
+        focusRequest += 1
         if !query.isEmpty { search(immediately: true) }
         startPolling()
     }

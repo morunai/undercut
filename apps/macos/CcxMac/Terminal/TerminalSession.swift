@@ -347,7 +347,12 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         view.removeFromSuperview()
     }
 
+    /// Give this terminal the keyboard (while an overlay owns it: once the overlay is gone, `InputCapture`).
     func focus() {
+        guard InputCapture.shared.allowsInput(to: view) else {
+            InputCapture.shared.deferFocus(view)
+            return
+        }
         view.window?.makeFirstResponder(view)
     }
 

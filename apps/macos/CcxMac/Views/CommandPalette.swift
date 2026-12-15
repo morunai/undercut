@@ -55,7 +55,6 @@ struct CommandPalette: View {
     @Environment(\.openSettings) private var openSettings
     @State private var query = ""
     @State private var index = 0
-    @FocusState private var focused: Bool
 
     var body: some View {
         let items = PaletteSearch.rank(allItems, query: query)
@@ -66,15 +65,17 @@ struct CommandPalette: View {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(Chrome.textTertiary)
-                    TextField("Search threads and commands", text: $query)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 15))
-                        .focused($focused)
-                        .onSubmit { run(items) }
-                        .onKeyPress(.downArrow) { index = min(index + 1, max(items.count - 1, 0)); return .handled }
-                        .onKeyPress(.upArrow) { index = max(index - 1, 0); return .handled }
-                        .onKeyPress(.escape) { model.paletteOpen = false; return .handled }
-                        .accessibilityIdentifier("palette-field")
+                    // Owns the keyboard while the palette is up: nothing typed here can reach a terminal.
+                    CaptureField(captureId: "palette", placeholder: "Search threads and commands", text: $query,
+                                 font: .systemFont(ofSize: 15), textColor: NSColor(Chrome.textPrimary),
+                                 accessibilityId: "palette-field",
+                                 onSubmit: { _ in run(items) },
+                                 onEscape: { model.paletteOpen = false },
+                                 onMove: { delta in
+                                     index = delta > 0 ? min(index + 1, max(items.count - 1, 0)) : max(index - 1, 0)
+                                     return true
+                                 })
+                        .frame(height: 22)
                 }
                 .padding(.horizontal, 16)
                 .frame(height: 48)
@@ -105,7 +106,7 @@ struct CommandPalette: View {
             .shadow(color: .black.opacity(0.4), radius: 30, y: 10)
             .padding(.top, 80)
         }
-        .onAppear { focused = true; index = 0 }
+        .onAppear { index = 0 }
         .onChange(of: query) { index = 0 }
     }
 

@@ -103,32 +103,27 @@ private struct TabItem: View {
     @State private var dropTarget = false
     @State private var editing = false
     @State private var draft = ""
-    @FocusState private var fieldFocused: Bool
 
     var body: some View {
         let selected = model.selectedTab == tab
         HStack(spacing: 7) {
             icon
             if editing {
-                TextField("Name", text: $draft)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Chrome.textPrimary)
-                    .frame(width: 150)
-                    .focused($fieldFocused)
-                    .onSubmit(commitRename)
-                    .onKeyPress(.escape) { cancelRename(); return .handled }
-                    .onChange(of: fieldFocused) { if !fieldFocused && editing { commitRename() } }
+                CaptureField(captureId: "tab-rename", placeholder: "Name", text: $draft,
+                             font: .systemFont(ofSize: 12.5, weight: .medium), textColor: NSColor(Chrome.textPrimary),
+                             selectAll: true, accessibilityId: "tab.renameField",
+                             onSubmit: { _ in commitRename() }, onEscape: { cancelRename() },
+                             onFocusLost: { if editing { commitRename() } })
+                    .frame(width: 150, height: 17)
                     .padding(.horizontal, 4)
                     .background(RoundedRectangle(cornerRadius: 4).fill(Color.black.opacity(0.35)))
                     .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.ccxAccentDefault.opacity(0.8)))
-                    .accessibilityIdentifier("tab.renameField")
             } else {
                 Text(title)
                     .font(.system(size: 12.5, weight: selected ? .medium : .regular))
                     .foregroundStyle(selected ? Chrome.textPrimary : Chrome.textSecondary)
                     .lineLimit(1)
-                    .truncationMode(.tail)
+                    .truncationMode(.middle)
                     .frame(minWidth: 24, maxWidth: compact ? 130 : 180, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                 if model.split == tab {
@@ -201,7 +196,6 @@ private struct TabItem: View {
         guard case .thread(let id) = tab, let t = model.store.thread(id) else { return }
         draft = t.title
         editing = true
-        DispatchQueue.main.async { fieldFocused = true }
     }
 
     private func commitRename() {

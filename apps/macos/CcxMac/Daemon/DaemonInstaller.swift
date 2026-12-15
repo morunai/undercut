@@ -100,7 +100,7 @@ enum LaunchAgentPlist {
     /// `settings`: daemon settings (`DaemonConfig.daemonSettings`; default: the ones the app was started with).
     static func render(config: DaemonConfig, executable: URL, path: [String], settings: [String: String]? = nil) -> [String: Any] {
         var env: [String: String] = [
-            "HOME": config.userHome.path,
+            "HOME": (config.isIsolated ? config.daemonHome : nil)?.path ?? config.userHome.path,
             "CCX_HOME": config.home.path,
             "PATH": path.joined(separator: ":"),
         ]

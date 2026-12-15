@@ -11,9 +11,16 @@ enum Automation {
     static let name = Notification.Name("dev.ccx.mac.automation")
 
     static func install(model: AppModel) {
-        DistributedNotificationCenter.default().addObserver(forName: name, object: nil, queue: .main) { note in
+        let center = DistributedNotificationCenter.default()
+        center.addObserver(forName: name, object: nil, queue: .main) { note in
             guard let command = note.object as? String else { return }
             MainActor.assumeIsolated { run(command, model: model) }
+        }
+        // AppKit holds distributed notifications back while the app is in the background and delivers them in a
+        // burst later: commands would run out of step with the test that sends them. Keep delivery on.
+        center.suspended = false
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+            DistributedNotificationCenter.default().suspended = false
         }
     }
 
@@ -24,6 +31,7 @@ enum Automation {
         case "open-thread": if parts.count > 1 { model.open(.thread(parts[1])) }
         case "open-lane": if parts.count > 1 { model.openLane(parts[1]) }
         case "close-tab": model.closeSelectedTab()
+        case "close-other-tabs": if let t = model.selectedTab { model.closeOtherTabs(t) }
         case "palette": model.paletteOpen = true
         case "palette-query":
             model.paletteOpen = true
@@ -91,6 +99,57 @@ enum Automation {
         case "toggle-done": if parts.count > 1 { model.toggleDone(parts[1]) }
         case "sidebar-width": if parts.count > 1, let w = Double(parts[1]) { AppModel.sharedDefaults.set(w, forKey: "ccx.sidebarWidth") }
         case "fake-prereq": model.daemon.debugFakeMissingTools()
+        case "fake-signin-unknown": model.daemon.debugFakeSignInUnknown()
+        case "fake-stalled": model.store.debugMarkStalled()
+        case "fake-job":
+            // `fake-job:<project id>`: the remove-project sheet with a running job (screenshot aid).
+            guard parts.count > 1 else { return }
+            let pid = parts[1]
+            if parts.count > 2, parts[2] == "clear" { model.store.debugShowJob(nil, projectId: pid); return }
+            let j: [String: Any] = ["id": "job_demo", "kind": "project.delete", "state": "running", "projectId": pid, "createdAt": 1,
+                                    "updatedAt": 2, "progress": ["done": 74, "total": 195, "current": "Check settings authentication"]]
+            if let d = try? JSONSerialization.data(withJSONObject: j), let job = try? JSONDecoder().decode(Job.self, from: d) {
+                model.store.debugShowJob(job, projectId: pid)
+            }
+        case "fake-recovery":
+            // `fake-recovery:<running thread>:<ended thread>`: one resumed conversation, one whose claude ended at once.
+            guard parts.count > 2 else { return }
+            let a = parts[1], b = parts[2]
+            let title = { (id: String) in model.store.thread(id)?.title ?? id }
+            let r: [String: Any] = ["reason": "tmux_lost", "at": Date().epochMs, "windowsRecreated": 2, "agentsInterrupted": 0,
+                                    "stopped": [["threadId": a, "title": title(a), "processes": ["claude"]],
+                                                ["threadId": b, "title": title(b), "processes": ["shell", "claude"]]],
+                                    "resumable": [["threadId": a, "title": title(a), "sessionId": "s-a", "resumed": true],
+                                                  ["threadId": b, "title": title(b), "sessionId": "s-b", "resumed": true, "attempted": true]]]
+            // As the daemon would have them: a's claude is back, b's ended at once (its shell at the prompt).
+            func patch(_ id: String, _ fields: [String: Any]) {
+                guard let t = model.store.thread(id), let data = try? JSONEncoder().encode(t),
+                      var json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+                for (k, v) in fields { json[k] = v }
+                if let fake = try? WireCompat.decodeThread(json) { model.store.apply(.threadUpserted(fake)) }
+            }
+            patch(a, ["claudeRunning": true, "status": "idle"])
+            patch(b, ["claudeRunning": false, "resumable": true, "lastExit": ["what": "claude", "at": Date().epochMs, "reason": "other"]])
+            if let d = try? JSONSerialization.data(withJSONObject: r), let info = try? JSONDecoder().decode(RecoveryInfo.self, from: d) {
+                model.store.apply(MacEvent.recovery(info))
+            }
+        case "rename-thread":
+            if parts.count > 2 { let id = parts[1], title = parts[2]; Task { await model.store.renameThread(id, to: title) } }
+        case "fake-pending":
+            // `fake-pending:<thread>:<text>`: needs_input that only the terminal can answer (§12).
+            guard parts.count > 2, let t = model.store.thread(parts[1]), let data = try? JSONEncoder().encode(t),
+                  var json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+            json["status"] = "needs_input"
+            json["pendingInput"] = ["kind": "terminal", "text": parts[2], "since": Date().epochMs]
+            if let fake = try? WireCompat.decodeThread(json) { model.store.apply(.threadUpserted(fake)) }
+        case "fake-thread":
+            // `fake-thread:<thread>:<key>=<json value>`: set one field as the daemon would (screenshot aid).
+            guard parts.count > 2, let t = model.store.thread(parts[1]), let data = try? JSONEncoder().encode(t),
+                  var json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+            let kv = parts[2].split(separator: "=", maxSplits: 1).map(String.init)
+            guard kv.count == 2, let v = try? JSONSerialization.jsonObject(with: Data(kv[1].utf8), options: .fragmentsAllowed) else { return }
+            json[kv[0]] = v
+            if let fake = try? WireCompat.decodeThread(json) { model.store.apply(.threadUpserted(fake)) }
         case "onboarding":
             model.daemon.debugShowOnboarding()
         case "delete-now":
@@ -132,6 +191,35 @@ enum Automation {
         case "settings-window":
             for w in NSApp.windows where w.isVisible { print("WIN \(w.windowNumber) \(Int(w.frame.width))x\(Int(w.frame.height)) \(w.title)") }
             fflush(stdout)
+        case "keys":
+            // `keys:<text>`: real key events through the app's event queue, as if typed (\r Return, \e Esc).
+            let text = String(command.dropFirst("keys:".count))
+                .replacingOccurrences(of: "\\r", with: "\r").replacingOccurrences(of: "\\e", with: "\u{1b}")
+            for c in text { postKey(c, model: model) }
+        case "key-cmd":
+            // `key-cmd:k` ⌘K, `key-cmd:delete` ⌘⌫, `key-cmd:f` ⌘F, `key-cmd:d` ⌘D.
+            guard parts.count > 1 else { return }
+            if parts[1] == "delete" { postKey("\u{7f}", flags: .command, model: model) }
+            else if parts[1] == "backspace" { postKey("\u{8}", flags: .command, model: model) }
+            else if let c = parts[1].first { postKey(c, flags: .command, model: model) }
+        case "key-esc": postKey("\u{1b}", model: model)
+        case "activate":
+            NSApp.activate(ignoringOtherApps: true)
+            mainWindow?.makeKeyAndOrderFront(nil)
+        case "menu-dump":
+            for top in NSApp.mainMenu?.items ?? [] {
+                for item in top.submenu?.items ?? [] where !item.keyEquivalent.isEmpty {
+                    print("MENU \(top.title) / \(item.title) key=\(item.keyEquivalent.unicodeScalars.map { String($0.value, radix: 16) }) mods=\(item.keyEquivalentModifierMask.rawValue) enabled=\(item.isEnabled)")
+                }
+            }
+            fflush(stdout)
+        case "front":
+            // Visible for screenshots without taking the keyboard from the frontmost app.
+            mainWindow?.orderFrontRegardless()
+        case "dump":
+            // `dump:<path>`: focus and screen state as JSON (the focus-leak UI test reads it).
+            guard parts.count > 1 else { return }
+            dump(model: model, to: String(command.dropFirst("dump:".count)))
         case "stats":
             for s in model.terminals.all {
                 let t = s.view.getTerminal()
@@ -140,6 +228,90 @@ enum Automation {
             }
             fflush(stdout)
         default: break
+        }
+    }
+
+    private static var mainWindow: NSWindow? {
+        NSApp.windows.first { $0.isVisible && $0.contentView != nil && $0.frame.width > 600 && !$0.isSheet }
+    }
+
+    private static let keyCodes: [Character: UInt16] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
+        "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26,
+        "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46, " ": 49,
+        "-": 27, "\r": 36, "\u{1b}": 53, "\u{7f}": 51, "\t": 48,
+    ]
+
+    /// A key down + up as if typed, routed the way NSApplication routes keyboard events (without activating the
+    /// app, so a test never takes the keyboard from whoever uses the Mac): to the key window, else the main window's
+    /// sheet, else the main window; first its key equivalents and the main menu, then the window (first responder).
+    /// Each event is handled on its own main-queue turn, in order, like the real event queue.
+    private static func postKey(_ c: Character, flags: NSEvent.ModifierFlags = [], model: AppModel) {
+        let chars = String(c)
+        let code = keyCodes[Character(c.lowercased())] ?? 0
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            DispatchQueue.main.async {
+                guard let target = NSApp.keyWindow ?? mainWindow?.attachedSheet ?? mainWindow,
+                      let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
+                                               timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: target.windowNumber, context: nil, characters: chars,
+                                               charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
+                // Key equivalents first only with ⌘ / ⌃ (as NSApplication does); Esc and Return go to the first
+                // responder and reach a sheet's Cancel / default button only when nothing there handles them.
+                if type == .keyDown, !flags.intersection([.command, .control]).isEmpty {
+                    // SwiftUI refreshes menu items' enabled state only for the active app: in the background a
+                    // conditional command (⌘⌫, ⌘F, ⌘D) stays disabled (and a disabled item still swallows the key),
+                    // so these run what their menu item runs; anything else goes through the menu.
+                    if flags.contains(.command), menuFallback(c, model: model) { return }
+                    if NSApp.mainMenu?.performKeyEquivalent(with: e) == true { return }
+                    if target.performKeyEquivalent(with: e) { return }
+                }
+                target.sendEvent(e)
+            }
+        }
+    }
+
+    private static func menuFallback(_ c: Character, model: AppModel) -> Bool {
+        switch c {
+        case "\u{7f}", "\u{8}":
+            guard let t = model.activeThread else { return false }
+            model.sheet = .deleteThread(t.id)
+        case "f": model.openFind()
+        case "d": model.toggleSplit()
+        case "k": model.paletteOpen.toggle()
+        default: return false
+        }
+        return true
+    }
+
+    private static func dump(model: AppModel, to path: String) {
+        let window = NSApp.keyWindow ?? mainWindow
+        let responder = window?.firstResponder
+        var responderDesc = responder.map { String(describing: type(of: $0)) } ?? "nil"
+        if let text = responder as? NSText, let field = text.delegate as? CaptureTextField { responderDesc = "CaptureTextField:\(field.captureId)" }
+        var screens: [String: [String]] = [:]
+        for s in model.terminals.all {
+            let t = s.view.getTerminal()
+            screens[s.target.id] = (0..<t.rows).compactMap { t.getLine(row: $0)?.translateToString(trimRight: true) }
+        }
+        let field = InputCapture.shared.topField
+        let json: [String: Any] = [
+            "keyWindow": NSApp.keyWindow.map { $0.isSheet ? "sheet" : "main" } ?? "none",
+            "firstResponder": responderDesc,
+            "captured": InputCapture.shared.isCaptured,
+            "blocked": InputCapture.shared.blockedCount,
+            "captureField": field?.captureId ?? "",
+            "captureFieldText": field?.stringValue ?? "",
+            "paletteOpen": model.paletteOpen,
+            "sheet": model.sheet?.id ?? "",
+            "findOpen": model.activeThread.map { model.history($0.id).findOpen } ?? false,
+            "selectedTab": model.selectedTab.map { "\($0)" } ?? "",
+            "activeThread": model.activeThread?.id ?? "",
+            "split": model.split.map { "\($0)" } ?? "",
+            "screens": screens,
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: URL(fileURLWithPath: path))
         }
     }
 }

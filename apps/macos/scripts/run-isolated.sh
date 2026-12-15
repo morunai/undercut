@@ -6,9 +6,12 @@
 #   run-isolated.sh --clean [state-dir]                stop the throwaway daemon + tmux server, delete the state
 set -eu
 STATE="${2:-${TMPDIR:-/tmp}/ccx-isolated}"
-LABEL="dev.ccx.daemon.isolated"
+# CCX_DAEMON_HOME=<dir>: the isolated daemon's HOME (it then never reads your ~/.claude settings or project list;
+# claude started there is signed out). Default: your HOME.
+# Two isolated instances side by side: give each its own CCX_PORT, CCX_ISOLATED_LABEL and CCX_ISOLATED_SOCKET.
+LABEL="${CCX_ISOLATED_LABEL:-dev.ccx.daemon.isolated}"
 PORT="${CCX_PORT:-47911}"
-SOCKET="ccx-isolated"
+SOCKET="${CCX_ISOLATED_SOCKET:-ccx-isolated}"
 
 if [ "${1:-}" = "--clean" ]; then
   STATE="${2:-${TMPDIR:-/tmp}/ccx-isolated}"
