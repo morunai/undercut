@@ -17,6 +17,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `setup` | `ccx setup` / `ccx setup --uninstall` |
 | `folderAccess` | `HealthResponse.folderAccess`, `POST /v1/folder-access` (§6) |
 | `pairing` … | see "QA round" below (capabilities added Dec 15) |
+| `groups` | thread groups (§10) |
 
 ---
 
@@ -1215,6 +1216,85 @@ DELETE /v1/threads/thr_01…
 - Routes: `projectBranches`, `projectWorktrees`, `renameBranch`, `moveWorktree`; `deleteThread` takes a body.
 - `Thread.branch` can change (or disappear: detached) at any time: render it from `thread.updated`.
 - Do not assume the branch name contains `ccx/` or the thread id; do not derive ownership from names.
+
+---
+
+## 10. Groups
+
+Capability `groups`. User-made sections of a project's threads (one level, no nesting): "Auth", "Release 2.3".
+The **"Done" bucket is not a group**: clients derive it from `Thread.status == "done"` (a done thread keeps its
+`groupId`, so reopening it puts it back where it was).
+
+### `ThreadGroup` (`project.schema.json#/$defs/ThreadGroup`, Swift `ThreadGroup`)
+
+```json
+{"id": "grp_01m9…", "projectId": "prj_01m9…", "name": "Auth", "color": "violet", "order": 0, "collapsed": false,
+ "createdAt": 1797269728754}
+```
+
+- `color`: `ThreadGroupColor`, a fixed palette: `violet`, `pink`, `teal`, `blue`, `orange`, `green`, `yellow`,
+  `gray` (clients pick their own shade per name).
+- `order`: position among the project's groups, always `0..n-1` without gaps (the daemon rewrites it on create, move
+  and delete). Sort by it.
+- `collapsed`: stored by the daemon so the Mac and the phone show the same sections collapsed.
+- `name`: single line, 1–100 characters, unique per project ignoring case (409 `conflict` otherwise).
+- The Swift type is `ThreadGroup`, not `Group`: `Protocol.swift` is compiled into the apps, where a `Group` type would
+  shadow SwiftUI's `Group`.
+
+### `Thread.groupId` (new, optional)
+
+Absent = ungrouped. **Forks follow their root:** a thread's `groupId` is always the group of the root of its tree
+(the thread at the top of its `parentThreadId` chain). A new fork (app, MCP, `/fork` in the TUI) is in its root's
+group; nesting a thread under another (`PATCH … {parentThreadId}`) puts it, and everything below it, in that tree's
+group; moving a thread to the top level keeps the group it is in; when a root is deleted its children (now roots)
+keep the group.
+
+### Routes
+
+| Route | Body → answer | Events |
+|---|---|---|
+| `GET /v1/projects/:id/groups` | → `ListGroupsResponse {projectId, groups}` (by `order`) | |
+| `POST /v1/projects/:id/groups` | `CreateGroupRequest {name, color?}` → **201** `GroupResponse {group}`; last in order; default color: the first palette color no other group of the project uses | `group.created` |
+| `PATCH /v1/groups/:id` | `UpdateGroupRequest {name?, color?, order?, collapsed?}` (at least one key) → `GroupResponse`. `order`: move to that index (0 = first; larger = last), the others shift. A no-op publishes nothing | `group.updated` for the group and for every group whose `order` shifted |
+| `DELETE /v1/groups/:id` | → `DeleteGroupResponse {groupId, projectId, threadIds}`: its threads become ungrouped, **never deleted** | `thread.updated` per thread, then `group.deleted`, then `group.updated` for groups that closed the gap |
+| `PATCH /v1/threads/:id` | `UpdateThreadRequest.groupId`: a group id of the **same project** (else **400**, nothing changes) or `null` (ungroup). Moves the thread's whole tree (its root and every thread below it), also when called on a fork. Applied after `parentThreadId` in the same request. Already there: the thread is answered, nothing published | `thread.updated` for every thread whose group changed |
+| `POST /v1/threads` | `CreateThreadRequest.groupId`: the new thread's group (same project, else 400 and nothing is created) | `thread.created` carries it |
+
+Errors: 400 `bad_request` (invalid body, blank name, unknown color, a group of another project, an unknown group in
+a thread request), 404 `not_found` (unknown project/group in the group routes), 409 `conflict` (name taken).
+
+`StateSnapshot.groups` (new, optional): every project's groups. Deleting a project deletes its groups without
+`group.deleted` events (`project.deleted` covers everything keyed by the project). Store migration v14.
+
+```http
+PATCH /v1/groups/grp_01m9…
+{"order": 0, "collapsed": true}
+```
+
+### Events (new) — `group.created` / `group.updated` `{group}`, `group.deleted` `{groupId, projectId}`
+
+Replace the group on created/updated; drop it on deleted (its threads already arrived ungrouped).
+
+### MCP and CLI
+
+- MCP `set_group(name)`: puts the current thread (its tree) into the project's group of that name (ignoring case),
+  creating it when missing; `""` ungroups.
+- CLI: `ccx group ls [project]`, `ccx group add <project> <name> [--color c]`, `ccx group rename <group> <name>`,
+  `ccx group color <group> <color>`, `ccx group rm <group>` (`--project p` when a name exists in several projects);
+  `ccx thread group <thread> <group>|--none`; `ccx thread new … --group <group>`.
+
+### Client checklist (Groups)
+
+- **Swift exhaustive switches**: `EventType` gained `.groupCreated`, `.groupUpdated`, `.groupDeleted`
+  (`apps/ios/Ccx/Data/DaemonClient.swift` `DaemonEvent.init(event:)` will not compile until it handles them). The
+  merged `EventPayload` gained `group` and `groupID`.
+- New types: `ThreadGroup`, `ThreadGroupColor`, `ListGroupsResponse`, `CreateGroupRequest`, `UpdateGroupRequest`,
+  `GroupResponse`, `DeleteGroupResponse`. Changed: `Thread.groupID` (memberwise initializer gained `groupID:`),
+  `StateSnapshot.groups` (initializer gained `groups:`), `CreateThreadRequest.groupID`, `UpdateThreadRequest.groupID`.
+- `UpdateThreadRequest.groupId` is `String?` in Swift, whose synthesized encoder omits nil: "ungroup" needs a
+  hand-written body `{"groupId": null}` (like `parentThreadId: null`).
+- Routes (`ROUTES`): `projectGroups`, `createGroup`, `updateGroup`, `deleteGroup`.
+- Dragging a fork into a group moves its whole tree; render forks under their root, never in another group.
 
 ---
 
