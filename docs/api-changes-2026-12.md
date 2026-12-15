@@ -18,6 +18,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `folderAccess` | `HealthResponse.folderAccess`, `POST /v1/folder-access` (§6) |
 | `pairing` … | see "QA round" below (capabilities added Dec 15) |
 | `groups` | thread groups (§10) |
+| `terminals`, `pty.autoSize` | child terminals, automatic size control (§11) |
 
 ---
 
@@ -1295,6 +1296,82 @@ Replace the group on created/updated; drop it on deleted (its threads already ar
   hand-written body `{"groupId": null}` (like `parentThreadId: null`).
 - Routes (`ROUTES`): `projectGroups`, `createGroup`, `updateGroup`, `deleteGroup`.
 - Dragging a fork into a group moves its whole tree; render forks under their root, never in another group.
+
+---
+
+## 11. Child terminals (bottom drawer) and automatic size control
+
+Capabilities `terminals` and `pty.autoSize`. A thread can own any number of extra shells, shown VS Code-style in a
+drawer under its terminal: `npm run dev`, a test watcher, a scratch shell. Phones can create and use them too.
+
+### `AuxTerminal` (`thread.schema.json#/$defs/AuxTerminal`)
+
+```json
+{"id": "trm_01m9…", "threadId": "thr_01m9…", "title": "pnpm dev", "cwd": "/Users/me/src/shop",
+ "command": "pnpm dev", "ports": [5173], "createdAt": 1797269728754}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | `trm_…`; also its tmux window name (`tmux -L ccx`, session `ccx`, window option `@ccx_kind aux`) |
+| `title` | Follows the foreground job (`pnpm dev`; at the prompt `zsh — shop`) until renamed; `userTitle: true` after a rename |
+| `cwd`, `laneId?` | Where the shell started: the thread's folder, a folder inside it, or a lane (ADR 0003) of the project |
+| `command?` | The foreground job while one runs; absent at the prompt |
+| `ports` | TCP ports its processes listen on (LISTEN), ascending; refreshed about every 3 s |
+| `exited?` | The shell ended (`exit`, Ctrl-D). Opening its PTY starts a fresh shell (`exited` cleared) |
+| `lastExit?` | `LastExit` with `what: "shell"`: the shell's exit (`code`), or `reason: "recovery"` when ccx recreated a window tmux had lost (what ran there stopped). Compare `at` with what you already showed |
+
+The shell is the user's login shell (`$SHELL -l`) with `CCX_TERMINAL_ID` set and **no** `CCX_THREAD_ID` and no ccx
+`claude` shim: it is a plain terminal (a `claude` typed there is an outside session, offered for "Move into ccx" as
+usual). Terminals survive app quits and daemon restarts (tmux keeps them); after a reboot or a lost tmux server the
+daemon recreates each window as a fresh shell in the same folder and lists it in `RecoveryInfo.terminals`
+(`RecoveryTerminal {terminalId, threadId, title, command?}`).
+
+`Thread.ports` (new, optional): the ports of the thread's main terminal plus those of its child terminals, for the
+sidebar chip ("⚡ 5173"). Absent = none. Changes arrive as `thread.updated`.
+
+### Routes
+
+| Route | Body → answer | Events |
+|---|---|---|
+| `GET /v1/threads/:id/terminals` | → `ListTerminalsResponse {threadId, terminals}` (oldest first) | |
+| `POST /v1/threads/:id/terminals` | `CreateTerminalRequest {title?, cwd?}` (body optional) → **201** `TerminalResponse {terminal}`. `cwd`: a lane id (`lane_…`) of the thread's project or an absolute folder inside the thread's folder (else **400**). Unmanaged threads: **409**. The shell starts at once | `terminal.created` |
+| `PATCH /v1/terminals/:id` | `UpdateTerminalRequest {title}` → `TerminalResponse` (stops the automatic title) | `terminal.updated` |
+| `DELETE /v1/terminals/:id` | → `DeleteTerminalResponse {terminalId, threadId, stopped: DeleteTerminalPlan}`: the window is killed, what ran in it stops | `terminal.deleted` |
+| `WS /v1/terminals/:id/pty` | the PTY bridge, same query (`cols`, `rows`, `role`) and frames as `WS /v1/threads/:id/pty` (`threadId` in frames = the terminal id; `size-control` routes take the terminal id too). A dead shell is restarted, a missing window recreated before attaching | `terminal.updated` |
+
+`StateSnapshot.terminals` (new, optional): every thread's terminals. Events: `terminal.created` / `terminal.updated`
+`{terminal}`, `terminal.deleted` `{terminalId, threadId}`. `terminal.updated` also fires when the monitor sees a new
+foreground job, title, port set, or an exit.
+
+### Deleting a thread or project
+
+`ThreadDeletePreview.terminals` and `DeleteThreadResponse.terminals` (new, optional): `DeleteTerminalPlan
+{terminalId, title, running, command?, ports}` per child terminal; show running ones as "stops `pnpm dev` (port
+5173)". Deleting the thread kills them (before its worktree is removed) and publishes `terminal.deleted` for each.
+Project previews list them per thread; a project delete closes them the same way. Store migration v15.
+
+### Automatic size control (every PTY: threads, lanes, child terminals)
+
+A window nobody sizes would stay at tmux's 80×24. So while **no primary** is attached to a window, a viewer showing
+it (the newest) gets size control automatically: its `ready` frame already says `role: "primary"` (or a `role` frame
+when it was attached before), and the window takes its size. When a primary attaches (the Mac), it takes size control
+back: the phone gets `{"type": "role", "role": "viewer"}` and the window takes the Mac's size. When the last primary
+leaves, the phone gets `role: "primary"` again. An explicit hand-over (`POST …/size-control`) is never undone
+automatically. Clients: always follow `role` frames; a phone that is primary should send its real size in `resize`.
+
+### Client checklist (Child terminals)
+
+- **Swift exhaustive switches**: `EventType` gained `.terminalCreated`, `.terminalUpdated`, `.terminalDeleted`
+  (`apps/ios/Ccx/Data/DaemonClient.swift` will not compile until it handles them). The merged `EventPayload` gained
+  `terminal` and `terminalID`.
+- New types: `AuxTerminal` (not `Terminal`: SwiftTerm has one), `ListTerminalsResponse`, `CreateTerminalRequest`,
+  `UpdateTerminalRequest`, `TerminalResponse`, `DeleteTerminalResponse`, `DeleteTerminalPlan`, `RecoveryTerminal`.
+  Changed: `Thread.ports` (memberwise initializer gained `ports:`), `StateSnapshot.terminals`,
+  `RecoveryInfo.terminals`, `ThreadDeletePreview.terminals`, `DeleteThreadResponse.terminals` (initializers changed;
+  `nil` is fine).
+- Routes (`ROUTES`): `threadTerminals`, `createTerminal`, `updateTerminal`, `deleteTerminal`, `terminalPty`.
+- A phone that opens a PTY as `viewer` may be made primary at once (`ready.role`): do not assume viewer.
 
 ---
 
