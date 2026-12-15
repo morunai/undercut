@@ -7,7 +7,9 @@ import { realpathSync } from "node:fs";
 import { sep } from "node:path";
 import type { Project, Thread } from "@ccx/protocol";
 import { folderGate } from "../access";
+import { checkoutOf } from "../git/common-dir";
 import type { Clock, EventBus, IdProvider, Store, UnmanagedSessionInfo, UnmanagedSessions } from "../interfaces";
+import { childRepoPaths } from "../lanes/scan";
 import { singleLine } from "../text";
 
 export interface UnmanagedSessionsDeps {
@@ -82,27 +84,43 @@ export class StoreUnmanagedSessions implements UnmanagedSessions {
     return thread;
   }
 
-  /** Registered project whose repo, or one of whose thread worktrees, contains cwd (deepest match wins). */
+  /**
+   * Registered project whose repo, or one of whose thread worktrees, contains cwd (deepest match wins). Also: a
+   * workspace whose child repo (also a symlinked one, by its realpath) contains cwd, and a project whose repository
+   * (or workspace child repo) is the main checkout of a linked worktree that contains cwd, wherever that worktree is
+   * (`git worktree add ../repo-feature`, `<workspace>/.worktrees/…`).
+   */
   private projectFor(cwd: string): Project | undefined {
-    if (!cwd) return undefined;
-    const paths = [cwd, real(cwd)];
-    let best: { project: Project; depth: number } | undefined;
-    const consider = (project: Project, root: string) => {
-      for (const r of new Set([root, real(root)])) {
-        if (paths.some((p) => within(p, r)) && (!best || r.length > best.depth)) best = { project, depth: r.length };
-      }
-    };
-    const projects = this.deps.store.listProjects();
-    const byId = new Map(projects.map((p) => [p.id, p]));
-    for (const p of projects) consider(p, p.repoPath);
-    for (const t of this.deps.store.listThreads({ unmanaged: false })) {
-      const p = byId.get(t.projectId);
-      if (p && t.worktreePath) consider(p, t.worktreePath);
-    }
-    return best?.project;
+    return projectForCwd(this.deps.store, cwd);
   }
 }
 
 export function createUnmanagedSessions(deps: UnmanagedSessionsDeps): StoreUnmanagedSessions {
   return new StoreUnmanagedSessions(deps);
+}
+
+/** See StoreUnmanagedSessions.projectFor. */
+export function projectForCwd(store: Pick<Store, "listProjects" | "listThreads">, cwd: string): Project | undefined {
+  if (!cwd) return undefined;
+  const paths = [cwd, real(cwd)];
+  const main = checkoutOf(cwd)?.main;
+  let best: { project: Project; depth: number } | undefined;
+  const consider = (project: Project, root: string, depth = root.length) => {
+    for (const r of new Set([root, real(root)])) {
+      const hit = paths.some((p) => within(p, r)) || (main !== undefined && main === r);
+      if (hit && (!best || depth > best.depth)) best = { project, depth };
+    }
+  };
+  const projects = store.listProjects();
+  const byId = new Map(projects.map((p) => [p.id, p]));
+  for (const p of projects) {
+    consider(p, p.repoPath);
+    // A workspace's child repos, where they really live (symlinks), count as the workspace (its depth).
+    if (p.kind === "workspace") for (const c of childRepoPaths(p.repoPath)) consider(p, c.real, p.repoPath.length);
+  }
+  for (const t of store.listThreads({ unmanaged: false })) {
+    const p = byId.get(t.projectId);
+    if (p && t.worktreePath) consider(p, t.worktreePath);
+  }
+  return best?.project;
 }

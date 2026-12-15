@@ -56,6 +56,8 @@ export interface BranchGit {
   fetch(repo: string, remote: string, branch: string): Promise<void>;
   /** The local branch tracks an upstream that no longer exists (`[gone]`: e.g. a merged PR branch deleted on the remote). */
   upstreamGone(repo: string, branch: string): Promise<boolean>;
+  /** The upstream of a local branch (`origin/x`), undefined when it has none. */
+  upstreamOf(repo: string, branch: string): Promise<string | undefined>;
   /** Commits on `branch` not reachable from `into`. */
   aheadBy(repo: string, branch: string, into: string): Promise<number | undefined>;
   /** Uncommitted changes (tracked or untracked, not ignored) as `git status --porcelain` lines. */
@@ -214,6 +216,12 @@ export function createBranchGit(gitBin = "git"): BranchGit {
     async upstreamGone(repo, branch) {
       const r = await git(repo, ["for-each-ref", "--format=%(upstream:track)", `refs/heads/${branch}`]);
       return r.code === 0 && r.stdout.trim() === "[gone]";
+    },
+
+    async upstreamOf(repo, branch) {
+      const r = await git(repo, ["for-each-ref", "--format=%(upstream:short)", `refs/heads/${branch}`]);
+      const up = r.code === 0 ? r.stdout.trim() : "";
+      return up || undefined;
     },
 
     async aheadBy(repo, branch, into) {

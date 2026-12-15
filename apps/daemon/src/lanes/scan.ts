@@ -3,8 +3,8 @@
  * worktrees) git lists for them. Read-only: nothing here creates, removes or prunes a worktree.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { join, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 import type { Lane } from "@ccx/protocol";
 import { folderGate } from "../access";
 import type { WorktreeManager } from "../interfaces";
@@ -34,6 +34,9 @@ export function listChildRepos(root: string): string[] {
   for (const name of names.sort()) {
     const dir = join(root, name);
     try {
+      // A child that is a symlink (e.g. into ~/Desktop): gate on where it points before following it.
+      const target = linkTarget(dir);
+      if (target !== undefined && !folderGate().mayTouch(target)) continue;
       if (!statSync(dir).isDirectory()) continue;
       if (statSync(join(dir, ".git"), { throwIfNoEntry: false })?.isDirectory()) out.push(dir);
     } catch {
@@ -41,6 +44,43 @@ export function listChildRepos(root: string): string[] {
     }
   }
   return out;
+}
+
+/** Where a symlink points (resolved textually, without touching the target); undefined when `path` is no symlink. */
+export function linkTarget(path: string): string | undefined {
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return undefined;
+    return resolve(dirname(path), readlinkSync(path));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Where the children of a workspace that are symlinks point (textually, nothing behind them is touched): the folders
+ * ccx must be allowed to access before it scans them (folder access probes them like registered paths).
+ */
+export function childLinkTargets(root: string): string[] {
+  if (!folderGate().mayTouch(root)) return [];
+  try {
+    return readdirSync(root).flatMap((name) => {
+      const t = linkTarget(join(root, name));
+      return t ? [t] : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** Child repos of a workspace with their realpaths (symlinked children resolve to where they live). */
+export function childRepoPaths(root: string): Array<{ path: string; real: string }> {
+  return listChildRepos(root).map((path) => {
+    try {
+      return { path, real: realpathSync(path) };
+    } catch {
+      return { path, real: path };
+    }
+  });
 }
 
 /** true when `path` is `dir` or inside it. */
