@@ -102,6 +102,7 @@ import {
 import { forkSourceSession, type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
+import { type IngestedTitle, SessionTitleSync, type TitleDelivery } from "./session-title";
 import { buildTerminalLaunch, buildThreadLaunch } from "./terminal";
 import { isPlaceholderTitle, projectTitles, promptTitle, uniqueTitle } from "./titles";
 
@@ -161,7 +162,15 @@ export interface ThreadServiceDeps {
   refreshElsewhere?: () => Promise<void>;
   /** How long take over waits for the resumed claude in a terminal tab (its SessionStart). Default 15 s. */
   takeoverVerifyMs?: number;
+  /**
+   * Session names follow thread titles both ways (threads/session-title.ts; daemon config `syncSessionTitle`).
+   * Absent: off. `locate`: a session's transcript (TranscriptTailer.locate); `retryMs`/`retries` while claude is busy.
+   */
+  sessionTitles?: { locate?: (sessionId: string) => Promise<string | undefined>; retryMs?: number; retries?: number };
 }
+
+/** Thread statuses in which claude sits at its input prompt (PromptInjector accepts a paste). */
+const PROMPT_STATUSES: ReadonlySet<ThreadStatus> = new Set(["idle", "done"]);
 
 const DEFAULT_TITLE = "New thread";
 const TERMINAL_TITLE = "Terminal";
@@ -184,6 +193,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   private readonly forkSink: ForkThreadSink;
   private readonly probes = new Map<string, AbortController>();
   private readonly mcp: McpSpawnGuard;
+  private readonly titleSync: SessionTitleSync | undefined;
   private disposed = false;
 
   constructor(private readonly deps: ThreadServiceDeps) {
@@ -196,6 +206,21 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       ...(deps.audit ? { audit: deps.audit } : {}),
       ...(deps.mcpLimits ? { limits: deps.mcpLimits } : {}),
     });
+    const st = deps.sessionTitles;
+    this.titleSync = st
+      ? new SessionTitleSync({
+          store: deps.store,
+          bus: deps.bus,
+          deliver: (threadId, title) => this.deliverSessionTitle(threadId, title),
+          writerFree: (threadId, sessionId) => this.sessionWriterFree(threadId, sessionId),
+          apply: (threadId, title) => this.applySessionTitle(threadId, title),
+          autoTitle: (threadId, title) => this.autoTitle(threadId, title, "prompt"),
+          ...(st.locate ? { locate: st.locate } : {}),
+          ...(st.retryMs !== undefined ? { retryMs: st.retryMs } : {}),
+          ...(st.retries !== undefined ? { retries: st.retries } : {}),
+          ...(deps.log ? { log: deps.log } : {}),
+        })
+      : undefined;
   }
 
   /** Stop background trust probes (daemon shutdown). tmux and claude are left alone. */
@@ -203,6 +228,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     this.disposed = true;
     for (const c of this.probes.values()) c.abort();
     this.probes.clear();
+    this.titleSync?.stop();
   }
 
   // -- projects ---------------------------------------------------------------------------------
@@ -890,7 +916,13 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const mode = await this.launchMode(thread);
     // A missing or placeholder window means tmux lost it: a terminal whose claude was running resumes it.
     const recovering = win.kind === "missing" || win.kind === "lazy" || win.kind === "legacy";
-    const spec = buildThreadLaunch(this.launchCtx(), thread, mode, prompt, { asCommand, recovering });
+    // Session name: a title queued for the session (or a new session of a thread the user named) goes in as --name.
+    const name = this.titleSync?.launchName(thread, mode.kind !== "resume");
+    const spec = buildThreadLaunch(this.launchCtx(), thread, mode, prompt, {
+      asCommand,
+      recovering,
+      ...(name ? { name } : {}),
+    });
     if (thread.kind === "terminal" && thread.claudeRunning && !recovering) {
       const cleared = this.deps.store.updateThread(thread.id, { claudeRunning: false });
       this.deps.bus.publish("thread.updated", { thread: cleared }, thread.id);
@@ -1332,7 +1364,102 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       );
     }
     this.deps.bus.publish("thread.updated", { thread }, thread.id);
+    // A title set in ccx names the Claude session too (threads/session-title.ts); never for unmanaged threads' panes.
+    if (patch.title !== undefined) void this.titleSync?.request(threadId, thread.title);
     return thread;
+  }
+
+  // -- session names (threads/session-title.ts) --------------------------------------------------
+
+  /** Settles when the session-name work queued for a thread so far has run (tests). */
+  syncSessionTitle(threadId: string): Promise<void> {
+    return this.titleSync?.flush(threadId) ?? Promise.resolve();
+  }
+
+  /** A title line read from a thread's transcript (TranscriptPipeline → SessionTitleSink). */
+  sessionTitled(t: IngestedTitle): void {
+    this.titleSync?.ingest(t);
+  }
+
+  /**
+   * Type `/rename <title>` into the thread's claude, only when it is the thread's own claude, idle at an empty prompt
+   * (PromptInjector gates: status, pending permission, screen, foreground ownership). `busy`: claude runs but cannot
+   * take it now; `absent`: no claude runs for the thread here (no window, placeholder, exited, a terminal tab's
+   * shell). Never types into a shell or another program.
+   */
+  async deliverSessionTitle(threadId: string, title: string): Promise<TitleDelivery> {
+    return this.locks.run(threadId, async () => {
+      const thread = this.deps.store.getThread(threadId);
+      if (!thread || thread.unmanaged) return "absent";
+      const win = await this.window(thread);
+      if (win.kind !== "running") return "absent";
+      let claudeOwnsPane: (() => Promise<boolean>) | undefined;
+      if (thread.kind === "terminal") {
+        const pid = win.panePid;
+        if (!thread.claudeRunning || pid === undefined) return "absent";
+        const inspect = this.deps.paneInspector ?? systemPaneInspector;
+        const snap = await inspect(pid).catch(() => undefined);
+        if (!snap) return "busy";
+        if (terminalClaudes(snap).length === 0) return "absent";
+        const expected = thread.activeSessionId ? this.deps.claudePids?.(thread.activeSessionId) : undefined;
+        const bound = boundClaude(snap, expected);
+        // Suspended, or behind another job: later.
+        if (bound === undefined) return "busy";
+        claudeOwnsPane = async () => {
+          const now = await inspect(pid).catch(() => undefined);
+          return now !== undefined && foregroundClaudes(now).includes(bound);
+        };
+      }
+      const permissionPending = (this.deps.pendingPermissions?.(threadId) ?? 0) > 0;
+      if (!PROMPT_STATUSES.has(thread.status) || permissionPending) return "busy";
+      try {
+        await this.injector.inject(
+          {
+            threadId,
+            paneId: win.paneId,
+            status: thread.status,
+            permissionPending,
+            ...(claudeOwnsPane ? { claudeOwnsPane } : {}),
+          },
+          { text: `/rename ${title}`, asCommand: true },
+        );
+        return "sent";
+      } catch (err) {
+        if (err instanceof CcxError && err.code === "conflict") return "busy";
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * True when no process may be writing the session's transcript: no claude of this thread runs, the session is not
+   * open elsewhere, no live claude reported it through hooks, and no claude in its folder writes it or a session ccx
+   * cannot tell (the same rule as Move into ccx), and it has been quiet for a few seconds.
+   */
+  async sessionWriterFree(threadId: string, sessionId: string): Promise<boolean> {
+    const thread = this.deps.store.getThread(threadId);
+    if (!thread || thread.openElsewhere) return false;
+    if (!thread.unmanaged) {
+      const win = await this.window(thread);
+      if (win.kind === "running" && (thread.kind !== "terminal" || thread.claudeRunning)) return false;
+    }
+    if ((this.deps.claudePids?.(sessionId) ?? []).some(alive)) return false;
+    const session = this.deps.store.getSession(sessionId);
+    const age = transcriptAgeMs(session?.transcriptPath, this.deps.clock.now());
+    if (age !== undefined && age < ADOPT_QUIET_MS) return false;
+    const cwd = session?.cwd || thread.cwd || thread.worktreePath;
+    if (!cwd) return false;
+    const writers = await (this.deps.claudeProbe ?? systemClaudeProbe).claudesIn(cwd);
+    return writers.every((w) => writerVerdict(w, sessionId) === "other_session");
+  }
+
+  /** A name Claude gave the thread's session: the thread's title, as a person's (never synced back). */
+  applySessionTitle(threadId: string, raw: string): void {
+    const thread = this.deps.store.getThread(threadId);
+    const title = label(raw);
+    if (!thread || !title || (thread.title === title && thread.titleSource === "user")) return;
+    const updated = this.deps.store.updateThread(threadId, { title, titleSource: "user" });
+    this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
   }
 
   /**
@@ -1464,7 +1591,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   }
 
   private spec(thread: Thread, mode: LaunchMode, prompt: string | undefined): LaunchSpec {
-    return buildThreadLaunch(this.launchCtx(), thread, mode, prompt);
+    const name = this.titleSync?.launchName(thread, mode.kind !== "resume");
+    return buildThreadLaunch(this.launchCtx(), thread, mode, prompt, name ? { name } : {});
   }
 
   private async currentBranch(repo: string): Promise<string> {
@@ -1557,6 +1685,16 @@ function quietError(ageMs: number): CcxError {
 }
 
 /** Titles/names: single line, no control characters, at most 200 characters. */
+/** A pid that still exists (signal 0). */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 function label(s: string | undefined): string {
   return s === undefined ? "" : singleLine(s).slice(0, 200).trim();
 }

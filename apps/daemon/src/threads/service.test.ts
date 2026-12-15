@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Thread } from "@ccx/protocol";
 import { setFolderGate } from "../access";
@@ -25,6 +25,7 @@ import { killTestServer, privateSocket } from "../tmux/testkit";
 import { ElsewhereTracker } from "./elsewhere";
 import type { LaunchContext } from "./launch";
 import { DaemonThreadService, type ThreadServiceDeps } from "./service";
+import { sessionTitleLines } from "./session-title";
 
 setDefaultTimeout(30_000);
 
@@ -1146,5 +1147,102 @@ describe("project rename and delete", () => {
       keptPaths: [],
     });
     await expectCode(svc.deleteProject(project.id, { force: true }), "not_found");
+  });
+});
+
+describe("session names follow thread titles (syncSessionTitle)", () => {
+  const titled = (over: Partial<ThreadServiceDeps> = {}) =>
+    makeService({ sessionTitles: { retryMs: 0 }, claudeProbe: { claudesIn: async () => [] }, ...over });
+  const started = (service: DaemonThreadService, threadId: string, id: string, transcriptPath = "") =>
+    service.sessionStarted({ id, threadId, transcriptPath, cwd: "", startedAt: 1, source: "startup" });
+  /** A transcript last written a minute ago (quiet: no writer). */
+  const oldTranscript = (sid: string) => {
+    const path = join(tempDir("svc-tx-"), `${sid}.jsonl`);
+    writeFileSync(path, `{"type":"user","sessionId":"${sid}"}\n`);
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(path, past, past);
+    return path;
+  };
+
+  test("idle claude: a ccx rename types /rename; a new session of a thread the user named starts with --name", async () => {
+    const service = titled();
+    const { thread } = await service.createThread({ repoPath: repo, title: "named at birth" });
+    await until(thread.id, "fake-claude args: --name=named at birth");
+    started(service, thread.id, "s-idle");
+    service.updateThread(thread.id, { title: "fix cart" });
+    await service.syncSessionTitle(thread.id);
+    await until(thread.id, "fake-claude got: /rename fix cart");
+    service.dispose();
+  });
+
+  test("busy claude: nothing is typed; the latest title goes in when the thread is idle again", async () => {
+    const service = titled();
+    const { thread } = await service.createThread({ repoPath: repo });
+    await until(thread.id, "fake-claude args:");
+    expect(await screen(thread.id)).not.toContain("--name");
+    started(service, thread.id, "s-busy");
+    service.setStatus(thread.id, "working");
+    service.updateThread(thread.id, { title: "first" });
+    service.updateThread(thread.id, { title: "second" });
+    await service.syncSessionTitle(thread.id);
+    expect(await screen(thread.id)).not.toContain("/rename");
+    service.setStatus(thread.id, "idle");
+    await until(thread.id, "fake-claude got: /rename second");
+    expect(await screen(thread.id)).not.toContain("/rename first");
+    service.dispose();
+  });
+
+  test("no claude for the session: the name is appended to its transcript, only when nothing writes it", async () => {
+    let writers: Awaited<ReturnType<NonNullable<ThreadServiceDeps["claudeProbe"]>["claudesIn"]>> = [
+      { pid: 4242, evidence: "args", sessionId: "s-off", args: "claude --resume s-off" },
+    ];
+    const service = titled({ claudeProbe: { claudesIn: async () => writers } });
+    const { thread } = await service.createThread({ repoPath: repo, title: "a" });
+    const path = oldTranscript("s-off");
+    started(service, thread.id, "s-off", path);
+    await tmux.killWindow(thread.id);
+    const before = readFileSync(path, "utf8");
+    // Another claude writes this session (e.g. in Warp): never touched.
+    service.updateThread(thread.id, { title: "offline name" });
+    await service.syncSessionTitle(thread.id);
+    expect(readFileSync(path, "utf8")).toBe(before);
+    // It quit: the next try appends Claude's own two lines.
+    writers = [];
+    await service.syncSessionTitle(thread.id);
+    expect(readFileSync(path, "utf8")).toBe(before + sessionTitleLines("s-off", "offline name"));
+    service.dispose();
+  });
+
+  test("a name Claude gave the session becomes the thread's (user) title and is not sent back", async () => {
+    const service = titled();
+    const { thread } = await service.createThread({ repoPath: repo });
+    await until(thread.id, "fake-claude args:");
+    started(service, thread.id, "s-in");
+    events.length = 0;
+    service.sessionTitled({
+      threadId: thread.id,
+      sessionId: "s-in",
+      source: "custom-title",
+      title: "renamed in claude",
+      explicit: true,
+      newFile: false,
+    });
+    expect(store.getThread(thread.id)).toMatchObject({ title: "renamed in claude", titleSource: "user" });
+    expect(events.filter((e) => e.type === "thread.updated")).toHaveLength(1);
+    await service.syncSessionTitle(thread.id);
+    await Bun.sleep(400);
+    expect(await screen(thread.id)).not.toContain("/rename");
+    service.dispose();
+  });
+
+  test("off (no sessionTitles): renames stay in ccx", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, title: "plain" });
+    await until(thread.id, "fake-claude args:");
+    expect(await screen(thread.id)).not.toContain("--name");
+    started(svc, thread.id, "s-plain");
+    svc.updateThread(thread.id, { title: "renamed" });
+    await svc.syncSessionTitle(thread.id);
+    await Bun.sleep(400);
+    expect(await screen(thread.id)).not.toContain("/rename");
   });
 });

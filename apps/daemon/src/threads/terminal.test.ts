@@ -4,7 +4,16 @@
  */
 import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { systemClock } from "../clock";
 import { CcxError } from "../errors";
@@ -19,6 +28,7 @@ import { createTmuxServer } from "../tmux";
 import { killTestServer, privateSocket, tmuxRaw } from "../tmux/testkit";
 import type { LaunchContext } from "./launch";
 import { DaemonThreadService } from "./service";
+import { sessionTitleLines } from "./session-title";
 import {
   buildTerminalLaunch,
   buildThreadLaunch,
@@ -569,5 +579,40 @@ describe("terminal threads in tmux", () => {
     expect(await screen(thread.tmuxWindow)).not.toContain("--settings --settings");
     expect((await screen(thread.tmuxWindow)).match(/--mcp-config|--settings/g)?.length).toBe(1);
     await bare.deleteThread(thread.id, { force: false });
+  });
+
+  test("session names: never typed into the tab's shell (the transcript gets the name); typed into its idle claude", async () => {
+    const titled = makeSvc(ctx, { sessionTitles: { retryMs: 0 }, claudeProbe: { claudesIn: async () => [] } });
+    const { thread } = await titled.createThread({ repoPath: repo, kind: "terminal", title: "Terminal" });
+    await untilCommand(thread.tmuxWindow, "zsh");
+    expect(await screen(thread.tmuxWindow)).not.toContain("--name");
+    // The tab's claude quit earlier: its session is the thread's, nothing runs it now (a quiet transcript).
+    const path = join(tempDir("term-tx-"), "s-shell.jsonl");
+    writeFileSync(path, '{"type":"user","sessionId":"s-shell"}\n');
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(path, past, past);
+    titled.sessionStarted({
+      id: "s-shell",
+      threadId: thread.id,
+      transcriptPath: path,
+      cwd: repo,
+      startedAt: 1,
+      source: "startup",
+    });
+    titled.updateThread(thread.id, { title: "shell only" });
+    await titled.syncSessionTitle(thread.id);
+    await Bun.sleep(400);
+    expect(await screen(thread.tmuxWindow)).not.toContain("/rename");
+    expect(readFileSync(path, "utf8")).toEndWith(sessionTitleLines("s-shell", "shell only"));
+
+    // claude runs in the tab, idle at its prompt: the rename is typed into claude.
+    type(thread.tmuxWindow, "claude");
+    await until(thread.tmuxWindow, "fake-claude args:");
+    store.updateThread(thread.id, { claudeRunning: true });
+    titled.updateThread(thread.id, { title: "in claude" });
+    await titled.syncSessionTitle(thread.id);
+    await until(thread.tmuxWindow, "fake-claude got: /rename in claude");
+    titled.dispose();
+    await svc.deleteThread(thread.id, { force: false });
   });
 });
