@@ -54,7 +54,15 @@ final class MacStore {
     struct Membership: Equatable {
         var threads: Set<String> = []
         var lanes: Set<String> = []
+        var terminals: Set<String> = []
     }
+    /// Thread groups of every project (§10), from the snapshot and `group.*` events.
+    private(set) var groups: [GroupInfo] = []
+    /// The sidebar as data. Rebuilt after events that can change it and only assigned when it changed, so the
+    /// sidebar does not re-render for transcript, statusline or other events (hundreds of rows stay cheap).
+    private(set) var sidebar = SidebarModel()
+    /// Thread id → what its turn is doing now ("Edit LoginStep.tsx"), from the newest tool call streamed in.
+    @ObservationIgnored private var toolHints: [String: String] = [:]
     var toast: Toast?
     /// Phones waiting for "Allow" (Q1): `pairing.requested` events and `GET /v1/pairing/pending` on connect.
     private(set) var pairingClaims: [PairingClaim] = []
@@ -141,14 +149,31 @@ final class MacStore {
         state.load(snapshot)
         if let r = snapshot.recovery, (recovery?.at ?? 0) < r.at { recovery = r }
         worktrees = Dictionary(grouping: snapshot.worktrees ?? [], by: \.projectID)
+        groups = (snapshot.groups ?? []).map(GroupInfo.init)
         activity.seed(threads: state.threads)
         loadedTranscripts.removeAll()
         updateMembership()
+        refreshSidebar()
     }
 
     private func updateMembership() {
-        let m = Membership(threads: Set(state.threads.map(\.id)), lanes: Set(state.lanes.map(\.id)))
+        let m = Membership(threads: Set(state.threads.map(\.id)), lanes: Set(state.lanes.map(\.id)),
+                           terminals: Set(state.terminals.map(\.id)))
         if m != membership { membership = m }
+    }
+
+    /// Rebuild the sidebar model; assigned only when something it shows changed.
+    func refreshSidebar() {
+        let next = SidebarModel.build(state: state, groups: groups, worktrees: worktrees, toolHints: toolHints)
+        if next != sidebar { sidebar = next }
+    }
+
+    /// Whether an event can change what the sidebar shows.
+    static func affectsSidebar(_ e: DaemonEvent) -> Bool {
+        switch e {
+        case .statusline, .sessionUpserted, .transcriptAppended, .recovery, .deviceRevoked, .terminalUpserted, .terminalRemoved: false
+        default: true
+        }
     }
 
     /// Pairing / device / recovery events here; everything else through the shared reducer.
@@ -173,6 +198,13 @@ final class MacStore {
             recovery = r
         case .projectWorktrees(let pid, let list):
             worktrees[pid] = list
+            refreshSidebar()
+        case .groupUpserted(let g):
+            if let i = groups.firstIndex(where: { $0.id == g.id }) { groups[i] = g } else { groups.append(g) }
+            refreshSidebar()
+        case .groupRemoved(let id, _):
+            groups.removeAll { $0.id == id }
+            refreshSidebar()
         }
         onEvent?(event, nil)
     }
@@ -194,7 +226,7 @@ final class MacStore {
     func newThread(projectId: String, kind: NewThreadChoice, inWorktree path: String) async -> CcxThread? {
         do {
             let t = try await api.createThread(projectId: projectId, kind: kind, inWorktree: path)
-            state.apply(.threadUpserted(t))
+            apply(.threadUpserted(t))
             return t
         } catch {
             report(error, doing: "Couldn't open a thread in that worktree")
@@ -250,11 +282,33 @@ final class MacStore {
             if let held = transcriptSessions[key], held != active { switchSession(key, to: active) }
         }
         switch event {
-        case .snapshot, .projectRemoved, .threadUpserted, .threadRemoved, .laneUpserted, .laneRemoved, .laneConflict:
+        case .snapshot, .projectRemoved, .threadUpserted, .threadRemoved, .laneUpserted, .laneRemoved, .laneConflict,
+             .terminalUpserted, .terminalRemoved:
             updateMembership()
         default:
             break
         }
+        if case .projectRemoved(let id) = event { groups.removeAll { $0.projectId == id } }
+        if case .threadRemoved(let id) = event { toolHints[id] = nil }
+        if case .transcriptAppended(let tid, .none, let messages, _) = event, let hint = Self.toolHint(messages),
+           toolHints[tid] != hint {
+            toolHints[tid] = hint
+            if state.thread(tid)?.status == .working || state.activities[tid]?.state == .working { refreshSidebar() }
+        }
+        if Self.affectsSidebar(event) { refreshSidebar() }
+    }
+
+    /// "Edit LoginStep.tsx" from the newest tool call among streamed messages.
+    static func toolHint(_ messages: [TranscriptMessage]) -> String? {
+        guard let m = messages.last(where: { $0.kind == .toolUse }), let name = m.name else { return nil }
+        let detail = ToolSummary.summary(toolName: name, input: m.inputValue)
+        let short: String
+        switch name {
+        case "Read", "Write", "Edit", "MultiEdit", "NotebookEdit": short = (detail as NSString).lastPathComponent
+        default: short = detail
+        }
+        let line = short.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? short
+        return line.isEmpty ? name : "\(name) \(line)"
     }
 
     // MARK: Queries
@@ -405,7 +459,7 @@ final class MacStore {
         var project: Project?
         await run("Couldn't add the project") {
             let p = try await api.createProject(path: path, name: nil)
-            state.apply(.projectUpserted(p))
+            apply(.projectUpserted(p))
             project = p
         }
         return project
@@ -421,7 +475,7 @@ final class MacStore {
     func deleteProject(_ id: String, force: Bool) async -> Result<DeleteProjectResponse?, DeleteFailure> {
         do {
             let r = try await api.deleteProject(id: id, force: force)
-            state.apply(.projectRemoved(id: id))
+            apply(.projectRemoved(id: id))
             return .success(r)
         } catch let DaemonClientError.http(status, _, message) where status == 409 {
             return .failure(DeleteFailure(sentence: ErrorText.humanize(message ?? "The project still has running threads.").sentence,
@@ -432,11 +486,11 @@ final class MacStore {
         }
     }
 
-    func newThread(projectId: String, kind: NewThreadChoice, title: String? = nil) async -> CcxThread? {
+    func newThread(projectId: String, kind: NewThreadChoice, title: String? = nil, groupId: String? = nil) async -> CcxThread? {
         do {
             // No title: the daemon names it ("Terminal", the foreground job, the first prompt) until the user renames it.
-            let t = try await api.createThread(projectId: projectId, kind: kind, title: title)
-            state.apply(.threadUpserted(t))
+            let t = try await api.createThread(projectId: projectId, kind: kind, title: title, groupId: groupId)
+            apply(.threadUpserted(t))
             return t
         } catch let DaemonClientError.http(400, _, message?) where kind == .terminal && message.contains("kind") {
             toast = Toast(message: "This ccx background service can't open plain terminals yet. Update it in Settings → Background Service, or start a Claude thread (⌘N).")
@@ -464,7 +518,7 @@ final class MacStore {
             return false
         }
         return await run(parent == nil ? "Couldn't move the thread to the top level" : "Couldn't nest the thread") {
-            if let updated = try await api.moveThread(id: id, parentThreadId: parent) { state.apply(.threadUpserted(updated)) }
+            if let updated = try await api.moveThread(id: id, parentThreadId: parent) { apply(.threadUpserted(updated)) }
         }
     }
 
@@ -502,7 +556,7 @@ final class MacStore {
         let force = choices.force
         do {
             let r = try await api.deleteThread(id: id, choices: choices)
-            state.apply(.threadRemoved(id: id))
+            apply(.threadRemoved(id: id))
             return (.deleted, r)
         } catch let DaemonClientError.http(_, code, message) where (code == "branch_unmerged" || code == "worktree_dirty") && !force {
             return (.needsForce(ErrorText.humanize(message ?? "The branch has work that is not merged.").sentence), nil)
@@ -529,7 +583,7 @@ final class MacStore {
         var created: CcxThread?
         await run("Couldn't fork the thread") {
             let t = try await api.forkThread(id: id)
-            state.apply(.threadUpserted(t))
+            apply(.threadUpserted(t))
             created = t
         }
         return created
@@ -558,7 +612,154 @@ final class MacStore {
     /// `confirmed`: the `openElsewhere` the sheet showed; only those processes are ended.
     func takeover(_ id: String, confirmed: OpenElsewhere) async -> Bool {
         await run("Couldn't open the session here") {
-            if let t = try await api.takeoverThread(id: id, processes: confirmed.confirmedProcesses) { state.apply(.threadUpserted(t)) }
+            if let t = try await api.takeoverThread(id: id, processes: confirmed.confirmedProcesses) { apply(.threadUpserted(t)) }
+        }
+    }
+
+    // MARK: Groups (§10)
+
+    func groups(inProject projectId: String) -> [GroupInfo] {
+        groups.filter { $0.projectId == projectId }.sorted { $0.order < $1.order }
+    }
+
+    func group(_ id: String) -> GroupInfo? { groups.first { $0.id == id } }
+
+    private func upsertGroup(_ g: GroupInfo) {
+        if let i = groups.firstIndex(where: { $0.id == g.id }) { groups[i] = g } else { groups.append(g) }
+        refreshSidebar()
+    }
+
+    @discardableResult
+    func createGroup(projectId: String, name: String, color: GroupColor? = nil) async -> GroupInfo? {
+        guard let clean = GroupRules.cleanName(name) else { return nil }
+        if GroupRules.nameTaken(clean, projectId: projectId, in: groups) {
+            toast = Toast(message: "A group named “\(clean)” already exists in this project.")
+            return nil
+        }
+        do {
+            let g = try await api.createGroup(projectId: projectId, name: clean, color: color)
+            upsertGroup(g)
+            return g
+        } catch {
+            report(error, doing: "Couldn't create the group")
+            return nil
+        }
+    }
+
+    @discardableResult
+    func renameGroup(_ id: String, to name: String) async -> Bool {
+        guard let g = group(id), let clean = GroupRules.cleanName(name), clean != g.name else { return false }
+        if GroupRules.nameTaken(clean, projectId: g.projectId, except: id, in: groups) {
+            toast = Toast(message: "A group named “\(clean)” already exists in this project.")
+            return false
+        }
+        return await patchGroup(id, GroupPatch(name: clean), optimistic: { $0.name = clean }, doing: "Couldn't rename the group")
+    }
+
+    func recolorGroup(_ id: String, _ color: GroupColor) async {
+        await patchGroup(id, GroupPatch(color: color), optimistic: { $0.color = color }, doing: "Couldn't change the colour")
+    }
+
+    /// Collapsed is stored by the daemon (the phone shows the same); applied here at once.
+    func setGroupCollapsed(_ id: String, _ collapsed: Bool) async {
+        await patchGroup(id, GroupPatch(collapsed: collapsed), optimistic: { $0.collapsed = collapsed }, doing: "Couldn't collapse the group")
+    }
+
+    /// Move to `index` among the project's groups (0 = first).
+    func moveGroup(_ id: String, to index: Int) async {
+        guard let g = group(id) else { return }
+        let count = groups(inProject: g.projectId).count
+        let target = max(0, min(index, count - 1))
+        guard target != g.order else { return }
+        let before = groups
+        groups = GroupRules.reordered(groups, moving: id, to: target)
+        refreshSidebar()
+        do {
+            upsertGroup(try await api.updateGroup(id: id, patch: GroupPatch(order: target)))
+        } catch {
+            groups = before
+            refreshSidebar()
+            report(error, doing: "Couldn't move the group")
+        }
+    }
+
+    @discardableResult
+    private func patchGroup(_ id: String, _ patch: GroupPatch, optimistic change: (inout GroupInfo) -> Void, doing what: String) async -> Bool {
+        guard var g = group(id) else { return false }
+        let before = g
+        change(&g)
+        upsertGroup(g)
+        do {
+            upsertGroup(try await api.updateGroup(id: id, patch: patch))
+            return true
+        } catch {
+            upsertGroup(before)
+            report(error, doing: what)
+            return false
+        }
+    }
+
+    /// Its threads become ungrouped (never deleted).
+    func deleteGroup(_ id: String) async {
+        guard let g = group(id) else { return }
+        do {
+            try await api.deleteGroup(id: id)
+            groups.removeAll { $0.id == id }
+            refreshSidebar()
+            info("Deleted the group “\(g.name)”. Its threads are now ungrouped.")
+        } catch {
+            report(error, doing: "Couldn't delete the group")
+        }
+    }
+
+    /// Put a thread's whole tree in a group (`nil`: ungrouped). Forks follow their root.
+    @discardableResult
+    func moveThread(_ id: String, toGroup groupId: String?) async -> Bool {
+        guard let t = state.thread(id) else { return false }
+        if let groupId {
+            guard let g = group(groupId), g.projectId == t.projectID else { return false }
+        }
+        let root = ThreadGroupingRules.root(of: t, in: state.threads)
+        guard root.groupID != groupId else { return false }
+        return await run(groupId == nil ? "Couldn't ungroup the thread" : "Couldn't move the thread to the group") {
+            if let updated = try await api.setThreadGroup(threadId: id, groupId: groupId) { apply(.threadUpserted(updated)) }
+            refreshSidebar()
+        }
+    }
+
+    // MARK: Child terminals (§11)
+
+    func terminals(forThread threadId: String) -> [AuxTerminal] { state.terminals(forThread: threadId) }
+
+    func createTerminal(threadId: String) async -> AuxTerminal? {
+        do {
+            let t = try await api.createTerminal(threadId: threadId, cwd: nil)
+            apply(.terminalUpserted(t))
+            updateMembership()
+            return t
+        } catch let DaemonClientError.http(409, _, _) {
+            toast = Toast(message: "This session runs outside ccx, so it can't have terminals here. Move it into ccx first.")
+        } catch {
+            report(error, doing: "Couldn't open a terminal")
+        }
+        return nil
+    }
+
+    @discardableResult
+    func renameTerminal(_ id: String, to title: String) async -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return await run("Couldn't rename the terminal") {
+            apply(.terminalUpserted(try await api.renameTerminal(id: id, title: trimmed)))
+        }
+    }
+
+    @discardableResult
+    func deleteTerminal(_ id: String) async -> Bool {
+        await run("Couldn't close the terminal") {
+            try await api.deleteTerminal(id: id)
+            apply(.terminalRemoved(terminalId: id))
+            updateMembership()
         }
     }
 

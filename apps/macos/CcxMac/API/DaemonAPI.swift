@@ -23,8 +23,9 @@ protocol DaemonAPI: Sendable {
     /// `GET /v1/projects/:id/delete-preview`: exactly what a forced delete would do now.
     func projectDeletePreview(id: String) async throws -> ProjectDeletePreview
 
-    /// `POST /v1/threads`: a terminal (`kind: terminal`), claude in the project folder, or claude in a worktree.
-    func createThread(projectId: String, kind: NewThreadChoice, title: String?) async throws -> CcxThread
+    /// `POST /v1/threads`: a terminal (`kind: terminal`), claude in the project folder, or claude in a worktree;
+    /// `groupId`: the new thread's group (§10).
+    func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread
     /// `PATCH /v1/threads/:id`
     func updateThread(id: String, patch: ThreadPatch) async throws
     /// `PATCH /v1/threads/:id {parentThreadId}`: nest under that thread, or `nil` = top level (explicit null,
@@ -101,6 +102,26 @@ protocol DaemonAPI: Sendable {
     func setOutsideSessions(enabled: Bool) async throws -> OutsideSessionsSettings
     /// `POST /v1/permissions/:id`: answer a permission request (allow / deny).
     func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool) async throws
+
+    // MARK: Groups (§10)
+
+    /// `POST /v1/projects/:id/groups {name, color?}`: last in order.
+    func createGroup(projectId: String, name: String, color: GroupColor?) async throws -> GroupInfo
+    /// `PATCH /v1/groups/:id {name?, color?, order?, collapsed?}`.
+    func updateGroup(id: String, patch: GroupPatch) async throws -> GroupInfo
+    /// `DELETE /v1/groups/:id`: its threads become ungrouped, never deleted.
+    func deleteGroup(id: String) async throws
+    /// `PATCH /v1/threads/:id {groupId}` (`nil` = ungroup, sent as an explicit null): moves the thread's whole tree.
+    func setThreadGroup(threadId: String, groupId: String?) async throws -> CcxThread?
+
+    // MARK: Child terminals (§11)
+
+    /// `POST /v1/threads/:id/terminals {cwd?}`: a new login shell in the thread's folder (or a lane).
+    func createTerminal(threadId: String, cwd: String?) async throws -> AuxTerminal
+    /// `PATCH /v1/terminals/:id {title}` (stops the automatic title).
+    func renameTerminal(id: String, title: String) async throws -> AuxTerminal
+    /// `DELETE /v1/terminals/:id`: the window is killed, what ran in it stops.
+    func deleteTerminal(id: String) async throws
 }
 
 /// What the "+" menu creates.

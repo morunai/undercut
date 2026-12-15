@@ -60,7 +60,7 @@ final class MacDaemonClientTests: XCTestCase {
         StubProtocol.handler = { _ in
             (201, Fixtures.data(["project": Fixtures.projectJSON(), "thread": Fixtures.threadJSON(id: "thr_t", kind: "terminal")]))
         }
-        let t = try await client.createThread(projectId: "prj_1", kind: .terminal, title: nil)
+        let t = try await client.createThread(projectId: "prj_1", kind: .terminal, title: nil, groupId: nil)
         XCTAssertEqual(t.id, "thr_t")
         let r = try XCTUnwrap(StubProtocol.requests.last)
         XCTAssertEqual(r.httpMethod, "POST")

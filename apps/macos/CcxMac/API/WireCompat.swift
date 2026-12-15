@@ -29,6 +29,13 @@ enum WireCompat {
             }
             state["projects"] = projects
         }
+        // Groups (§10): an unknown palette colour from a newer daemon shows as gray, never fails the snapshot.
+        if var groups = state["groups"] as? [[String: Any]] {
+            for i in groups.indices {
+                if let c = groups[i]["color"] as? String, GroupColor(rawValue: c) == nil { groups[i]["color"] = GroupColor.gray.rawValue }
+            }
+            state["groups"] = groups
+        }
         if let activities = state["activities"] as? [Any] {
             state["activities"] = activities.compactMap(normalizeActivity)
         }

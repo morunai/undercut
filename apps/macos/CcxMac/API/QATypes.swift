@@ -86,6 +86,10 @@ enum MacEvent: Sendable {
     case recovery(RecoveryInfo)
     /// The full list of a repo project's linked worktrees (`project.worktrees`).
     case projectWorktrees(projectId: String, [ProjectWorktree])
+    /// `group.created` / `group.updated` (§10).
+    case groupUpserted(GroupInfo)
+    /// `group.deleted`: its threads already arrived ungrouped.
+    case groupRemoved(groupId: String, projectId: String)
 }
 
 extension WireCompat {
@@ -95,7 +99,7 @@ extension WireCompat {
               let type = root["type"] as? String,
               let payload = root["payload"] as? [String: Any] else { return nil }
         let macOnly = [EventType.pairingRequested, .pairingResolved, .deviceRevoked, .recovery].map(\.rawValue)
-            + ["project.worktrees"]
+            + ["project.worktrees", "group.created", "group.updated", "group.deleted"]
         if !macOnly.contains(type) { return decodeEvent(data).map { .daemon($0) } }
         func decode<T: Decodable>(_ key: String, as: T.Type) -> T? {
             guard let v = payload[key], let d = try? JSONSerialization.data(withJSONObject: v) else { return nil }
@@ -110,6 +114,11 @@ extension WireCompat {
             return (payload["deviceId"] as? String).map { .deviceRevoked($0) }
         case EventType.recovery.rawValue:
             return decode("recovery", as: RecoveryInfo.self).map { .recovery($0) }
+        case "group.created", "group.updated":
+            return decode("group", as: GroupInfo.self).map { .groupUpserted($0) }
+        case "group.deleted":
+            guard let gid = payload["groupId"] as? String else { return nil }
+            return .groupRemoved(groupId: gid, projectId: payload["projectId"] as? String ?? "")
         case "project.worktrees":
             guard let pid = payload["projectId"] as? String else { return nil }
             return .projectWorktrees(projectId: pid, decode("worktrees", as: [ProjectWorktree].self) ?? [])

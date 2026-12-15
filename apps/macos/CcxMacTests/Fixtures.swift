@@ -179,10 +179,38 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool) async throws {
         try record("permission \(id) \(allow ? "allow" : "deny")")
     }
-    func createThread(projectId: String, kind: NewThreadChoice, title: String?) async throws -> CcxThread {
-        try record("createThread \(projectId) \(kind.rawValue)")
+    func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread {
+        try record("createThread \(projectId) \(kind.rawValue)" + (groupId.map { " group=\($0)" } ?? ""))
         return createdThread
     }
+    var groupResult: GroupInfo?
+    func createGroup(projectId: String, name: String, color: GroupColor?) async throws -> GroupInfo {
+        try record("createGroup \(projectId) \(name) \(color?.rawValue ?? "-")")
+        return groupResult ?? GroupInfo(id: "grp_new", projectId: projectId, name: name, color: color ?? .violet, order: 0)
+    }
+    func updateGroup(id: String, patch: GroupPatch) async throws -> GroupInfo {
+        try record("updateGroup \(id) name=\(patch.name ?? "-") color=\(patch.color?.rawValue ?? "-") order=\(patch.order.map(String.init) ?? "-") collapsed=\(patch.collapsed.map(String.init) ?? "-")")
+        guard let groupResult else { throw DaemonClientError.http(status: 404, code: "not_found", message: "Unknown group.") }
+        return groupResult
+    }
+    func deleteGroup(id: String) async throws { try record("deleteGroup \(id)") }
+    var groupedThread: CcxThread?
+    func setThreadGroup(threadId: String, groupId: String?) async throws -> CcxThread? {
+        try record("setThreadGroup \(threadId) \(groupId ?? "null")")
+        return groupedThread
+    }
+    var terminalResult: AuxTerminal?
+    func createTerminal(threadId: String, cwd: String?) async throws -> AuxTerminal {
+        try record("createTerminal \(threadId)")
+        guard let terminalResult else { throw DaemonClientError.http(status: 409, code: "conflict", message: "unmanaged") }
+        return terminalResult
+    }
+    func renameTerminal(id: String, title: String) async throws -> AuxTerminal {
+        try record("renameTerminal \(id) \(title)")
+        guard let terminalResult else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
+        return terminalResult
+    }
+    func deleteTerminal(id: String) async throws { try record("deleteTerminal \(id)") }
     func updateThread(id: String, patch: ThreadPatch) async throws { try record("updateThread \(id) \(patch)") }
     var moveResult: CcxThread?
     func moveThread(id: String, parentThreadId: String?) async throws -> CcxThread? {

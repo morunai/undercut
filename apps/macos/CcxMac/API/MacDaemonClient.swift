@@ -112,19 +112,22 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return try? JSONDecoder().decode(DeleteProjectResponse.self, from: data)
     }
 
-    func createThread(projectId: String, kind: NewThreadChoice, title: String?) async throws -> CcxThread {
-        let data = try await send("POST", "v1/threads", body: Self.createRequest(projectId: projectId, choice: kind, title: title))
+    func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread {
+        let data = try await send("POST", "v1/threads", body: Self.createRequest(projectId: projectId, choice: kind, title: title,
+                                                                                  groupId: groupId))
         return try Self.decodeThread(from: data)
     }
 
     /// The "+" menu items as `POST /v1/threads` bodies (docs/api-changes-2026-12.md §3).
     /// Built as JSON keys rather than the generated memberwise init, which changes whenever the schema gains a field.
-    static func createRequest(projectId: String, choice: NewThreadChoice, title: String?, worktreePath: String? = nil) -> [String: AnyEncodable] {
+    static func createRequest(projectId: String, choice: NewThreadChoice, title: String?, worktreePath: String? = nil,
+                              groupId: String? = nil) -> [String: AnyEncodable] {
         var body: [String: AnyEncodable] = ["projectId": AnyEncodable(projectId)]
         if choice == .terminal { body["kind"] = AnyEncodable("terminal") }
         if choice == .worktree { body["worktree"] = AnyEncodable(true) }
         if let title { body["title"] = AnyEncodable(title) }
         if let worktreePath { body["worktreePath"] = AnyEncodable(worktreePath) }
+        if let groupId { body["groupId"] = AnyEncodable(groupId) }
         return body
     }
 

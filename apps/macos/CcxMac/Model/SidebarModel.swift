@@ -1,0 +1,391 @@
+import Foundation
+
+/// The sidebar's triage filter row: Input N · Working N · All N, across projects.
+enum TriageFilter: String, CaseIterable, Sendable {
+    case input, working, all
+}
+
+/// Linear-style status glyph of a row.
+enum SidebarGlyph: Equatable, Sendable {
+    case working, waiting, idle, dormant, exited, failed, done
+    /// A plain shell (terminal thread without claude): the terminal icon stands in for the status.
+    case shell
+}
+
+/// The small kind icon after the status glyph (Claude in the project folder needs none).
+enum SidebarKindIcon: Equatable, Sendable {
+    case none, claude, terminal, branch
+}
+
+/// Second line of a working or waiting row: "✻ Refactoring… Update LoginStep.tsx" / "Bash · pnpm db:migrate".
+struct SidebarLive: Equatable, Sendable {
+    var verb: String
+    var detail: String
+    var waiting: Bool
+}
+
+struct SidebarLane: Identifiable, Equatable, Sendable {
+    var id: String
+    var repo: String
+    var branch: String
+    var dirty: Bool
+    var path: String
+}
+
+struct SidebarWorktree: Identifiable, Equatable, Sendable {
+    var id: String { path }
+    var path: String
+    var projectId: String
+    var branch: String?
+    var dirty: Bool
+    var owned: Bool
+    var name: String { (path as NSString).lastPathComponent }
+}
+
+/// One thread row, with everything the view draws (the view never reads the daemon state itself).
+struct SidebarRow: Identifiable, Equatable, Sendable {
+    var id: String
+    var projectId: String
+    var groupId: String?
+    var rootId: String
+    var title: String
+    var status: ThreadStatus
+    var glyph: SidebarGlyph
+    var kindIcon: SidebarKindIcon
+    /// 0 for the tree's root, +1 per fork level.
+    var depth: Int
+    var isTerminal: Bool
+    /// Epoch ms the running turn started (working rows show the live elapsed time).
+    var workingSince: Int?
+    var updatedAt: Int
+    var live: SidebarLive?
+    /// "EXIT 1" / "FAILED" on failed rows.
+    var exitTag: String?
+    var ports: [Int]
+    var lanes: [SidebarLane]
+    var runningAgents: Int
+    var pinned: Bool
+    var unmanaged: Bool
+    var openElsewhere: Bool
+    var canFork: Bool
+    var branch: String?
+    var isWorking: Bool { glyph == .working }
+    var isWaiting: Bool { glyph == .waiting }
+    var isFork: Bool { depth > 0 }
+    var dim: Bool { glyph == .exited || glyph == .done || glyph == .dormant }
+}
+
+/// A root thread and its forks (depth-first, oldest fork first). Forks always follow their root's group.
+struct SidebarTree: Identifiable, Equatable, Sendable {
+    var rows: [SidebarRow]
+    var id: String { rows.first?.id ?? "" }
+    var root: SidebarRow? { rows.first }
+    func contains(_ threadId: String?) -> Bool { threadId.map { id in rows.contains { $0.id == id } } ?? false }
+}
+
+struct SidebarGroupSection: Identifiable, Equatable, Sendable {
+    var group: GroupInfo
+    var trees: [SidebarTree]
+    var id: String { group.id }
+    var count: Int { trees.count }
+    var waiting: Int { trees.reduce(0) { $0 + $1.rows.count(where: \.isWaiting) } }
+    var working: Int { trees.reduce(0) { $0 + $1.rows.count(where: \.isWorking) } }
+    /// Shown inline under a collapsed group (rows that need the human), so collapsing never hides a question.
+    var waitingPreview: [SidebarRow] {
+        trees.flatMap { $0.rows.filter(\.isWaiting) }.map { var r = $0; r.depth = 0; return r }
+    }
+}
+
+/// Waiting / working / failed share of a project's open threads, for the header's distribution bar.
+struct SidebarDistribution: Equatable, Sendable {
+    var waiting = 0
+    var working = 0
+    var failed = 0
+    var total = 0
+}
+
+struct SidebarProject: Identifiable, Equatable, Sendable {
+    var id: String
+    var name: String
+    var monogram: String
+    var isWorkspace: Bool
+    var repoPath: String
+    /// "8 repos" / "main".
+    var subtitle: String
+    var distribution: SidebarDistribution
+    var groups: [SidebarGroupSection]
+    var ungrouped: [SidebarTree]
+    /// Threads whose status is `done` (a done thread keeps its group; reopening puts it back).
+    var done: [SidebarTree]
+    /// Lanes no thread claimed (workspaces).
+    var lanes: [SidebarLane]
+    /// Linked worktrees no thread works in (repos).
+    var worktrees: [SidebarWorktree]
+    /// No thread at all (offers "Start Claude or a terminal…").
+    var hasNoThreads: Bool
+    var doneCount: Int { done.reduce(0) { $0 + $1.rows.count } }
+}
+
+struct SidebarCounts: Equatable, Sendable {
+    var input = 0
+    var working = 0
+    var all = 0
+}
+
+/// The sidebar as data: built once per relevant daemon change (MacStore keeps it), filtered cheaply in the view.
+/// Pure and unit-tested: grouping, ordering, the Done bucket, collapsed previews, the triage filter.
+struct SidebarModel: Equatable, Sendable {
+    var projects: [SidebarProject] = []
+    var counts = SidebarCounts()
+    /// Thread id → its group's colour (tabs show it as a square).
+    var threadColors: [String: GroupColor] = [:]
+
+    // MARK: Build
+
+    static func build(state: DaemonState, groups: [GroupInfo], worktrees: [String: [ProjectWorktree]] = [:],
+                      toolHints: [String: String] = [:]) -> SidebarModel {
+        var model = SidebarModel()
+        let projects = state.projects.sorted { a, b in
+            if a.pinned != b.pinned { return a.pinned }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+        let threadsByProject = Dictionary(grouping: state.threads, by: \.projectID)
+        let groupsByProject = Dictionary(grouping: groups, by: \.projectId)
+        let lanesByThread = Dictionary(grouping: state.lanes.filter { $0.threadID != nil }, by: { $0.threadID ?? "" })
+        let permissionByThread = Dictionary(state.permissions.filter { $0.status == .pending }.map { ($0.threadID, $0) },
+                                            uniquingKeysWith: { a, b in a.createdAt <= b.createdAt ? a : b })
+        var agentsByThread: [String: [Agent]] = [:]
+        for a in state.agents where a.isLive { agentsByThread[a.threadID, default: []].append(a) }
+
+        func row(_ t: CcxThread, depth: Int, rootId: String, groupId: String?) -> SidebarRow {
+            let activity = state.activities[t.id]
+            let plainShell = t.kind == .terminal && t.claudeRunning != true
+            let activelyWorking = t.status == .working || (activity?.state == .working && t.status != .needsInput
+                && t.status != .exited && t.status != .failed && t.status != .done)
+            let glyph: SidebarGlyph
+            switch t.status {
+            case .needsInput: glyph = .waiting
+            case .failed: glyph = .failed
+            case .done: glyph = .done
+            case .exited: glyph = .exited
+            case .dormant: glyph = activelyWorking ? .working : .dormant
+            case .working, .idle: glyph = activelyWorking ? .working : (plainShell ? .shell : .idle)
+            }
+            let kindIcon: SidebarKindIcon = if t.kind == .terminal {
+                plainShell ? .none : .terminal
+            } else if t.ownsWorktree == true || (t.worktreePath.map { !$0.isEmpty } ?? false) {
+                .branch
+            } else {
+                .none
+            }
+            var live: SidebarLive?
+            if glyph == .working {
+                let verb = activity?.state == .working ? activity?.verb ?? "Working" : "Working"
+                let agents = agentsByThread[t.id] ?? []
+                let detail = toolHints[t.id] ?? agents.min { $0.startedAt < $1.startedAt }?.label ?? ""
+                live = SidebarLive(verb: verb.isEmpty ? "Working" : verb, detail: detail, waiting: false)
+            } else if glyph == .waiting {
+                if let p = permissionByThread[t.id] {
+                    let summary = ToolSummary.summary(toolName: p.toolName, input: p.input)
+                    let detail = summary.isEmpty ? (p.summary ?? "") : summary
+                    live = SidebarLive(verb: p.toolName, detail: firstLine(detail), waiting: true)
+                } else if t.awaitingTrust == true {
+                    live = SidebarLive(verb: "Trust this folder?", detail: "", waiting: true)
+                } else {
+                    live = SidebarLive(verb: t.statusNote.flatMap { $0.isEmpty ? nil : $0 } ?? "Needs your input", detail: "", waiting: true)
+                }
+            }
+            var exitTag: String?
+            if t.status == .failed {
+                let code = t.exitCode ?? t.lastExit?.code
+                exitTag = code.map { "EXIT \($0)" } ?? "FAILED"
+            }
+            let since: Int? = glyph == .working && activity?.state == .working ? activity?.startedAt : nil
+            let lanes = (lanesByThread[t.id] ?? []).sorted { $0.repoName < $1.repoName }.map(SidebarLane.init)
+            return SidebarRow(id: t.id, projectId: t.projectID, groupId: groupId, rootId: rootId, title: t.title,
+                              status: t.status, glyph: glyph, kindIcon: kindIcon, depth: depth, isTerminal: t.kind == .terminal,
+                              workingSince: since, updatedAt: t.updatedAt, live: live, exitTag: exitTag, ports: userPorts(t.ports),
+                              lanes: lanes, runningAgents: agentsByThread[t.id]?.count ?? 0, pinned: t.pinned,
+                              unmanaged: t.isUnmanaged, openElsewhere: t.openElsewhere != nil, canFork: !t.isUnmanaged && t.canFork != false,
+                              branch: t.branch)
+        }
+
+        for p in projects {
+            let threads = threadsByProject[p.id] ?? []
+            let projectGroups = (groupsByProject[p.id] ?? []).sorted { $0.order != $1.order ? $0.order < $1.order : $0.createdAt < $1.createdAt }
+            let groupIds = Set(projectGroups.map(\.id))
+            let byId = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            var children: [String: [CcxThread]] = [:]
+            var roots: [CcxThread] = []
+            for t in threads {
+                if let parent = t.parentThreadID, parent != t.id, byId[parent] != nil {
+                    children[parent, default: []].append(t)
+                } else {
+                    roots.append(t)
+                }
+            }
+            for k in children.keys { children[k]?.sort { $0.createdAt != $1.createdAt ? $0.createdAt < $1.createdAt : $0.id < $1.id } }
+
+            var emitted = Set<String>()
+            func tree(_ root: CcxThread) -> SidebarTree {
+                let gid = root.groupID.flatMap { groupIds.contains($0) ? $0 : nil }
+                var rows: [SidebarRow] = []
+                func walk(_ t: CcxThread, _ depth: Int) {
+                    guard emitted.insert(t.id).inserted else { return }
+                    rows.append(row(t, depth: depth, rootId: root.id, groupId: gid))
+                    for c in children[t.id] ?? [] { walk(c, depth + 1) }
+                }
+                walk(root, 0)
+                return SidebarTree(rows: rows)
+            }
+            var trees = roots.map(tree)
+            // Threads only reachable through a parent cycle surface as roots.
+            for t in threads where !emitted.contains(t.id) { trees.append(tree(t)) }
+            trees = trees.filter { !$0.rows.isEmpty }
+            trees.sort(by: treeOrder)
+
+            var open: [SidebarTree] = []
+            var done: [SidebarTree] = []
+            for t in trees {
+                if t.rows.allSatisfy({ $0.status == .done }) { done.append(t) } else { open.append(t) }
+            }
+            done.sort { ($0.root?.updatedAt ?? 0) > ($1.root?.updatedAt ?? 0) }
+            let sections = projectGroups.map { g in SidebarGroupSection(group: g, trees: open.filter { $0.root?.groupId == g.id }) }
+            let ungrouped = open.filter { $0.root?.groupId == nil }
+
+            var dist = SidebarDistribution()
+            for t in open {
+                for r in t.rows where r.status != .done {
+                    dist.total += 1
+                    if r.isWaiting { dist.waiting += 1 } else if r.isWorking { dist.working += 1 } else if r.glyph == .failed { dist.failed += 1 }
+                }
+            }
+            model.counts.input += dist.waiting
+            model.counts.working += dist.working
+            model.counts.all += dist.total
+            for t in trees {
+                for r in t.rows {
+                    if let gid = r.groupId, let g = projectGroups.first(where: { $0.id == gid }) { model.threadColors[r.id] = g.color }
+                }
+            }
+
+            let freeLanes = state.lanes.filter { $0.projectID == p.id && $0.threadID == nil }
+                .sorted { $0.repoName != $1.repoName ? $0.repoName < $1.repoName : $0.worktreePath < $1.worktreePath }
+                .map(SidebarLane.init)
+            let idle = p.isWorkspace ? [] : (worktrees[p.id] ?? []).filter { $0.threadIDS.isEmpty }.map {
+                SidebarWorktree(path: $0.path, projectId: $0.projectID, branch: $0.branch, dirty: $0.dirty == true, owned: $0.ownedByCcx)
+            }
+            model.projects.append(SidebarProject(
+                id: p.id, name: p.name, monogram: monogram(p.name), isWorkspace: p.isWorkspace, repoPath: p.repoPath,
+                subtitle: subtitle(p, threads: threads, lanes: state.lanes), distribution: dist, groups: sections,
+                ungrouped: ungrouped, done: done, lanes: freeLanes, worktrees: idle, hasNoThreads: threads.isEmpty))
+        }
+        return model
+    }
+
+    /// Roots: a tree with a question first, then pinned, then newest first (creation time: rows never jump while
+    /// they work), then id.
+    static func treeOrder(_ a: SidebarTree, _ b: SidebarTree) -> Bool {
+        let wa = a.rows.contains(where: \.isWaiting), wb = b.rows.contains(where: \.isWaiting)
+        if wa != wb { return wa }
+        let pa = a.root?.pinned ?? false, pb = b.root?.pinned ?? false
+        if pa != pb { return pa }
+        return a.id > b.id
+    }
+
+    /// Ports worth a chip: a dev server's (5173, 3000, 8080…), not the ephemeral ones Claude Code itself listens on
+    /// (its IDE / MCP bridges get a random port ≥ 49152, which `Thread.ports` includes).
+    static func userPorts(_ ports: [Int]?) -> [Int] {
+        (ports ?? []).filter { $0 > 0 && $0 < 49152 }
+    }
+
+    /// "AC" for acme-ws, "PW" for pit-wall, "SH" for shop.
+    static func monogram(_ name: String) -> String {
+        let words = name.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        guard let first = words.first, !first.isEmpty else { return "?" }
+        if words.count >= 2, words[1].count > 2, let a = first.first, let b = words[1].first {
+            return "\(a)\(b)".uppercased()
+        }
+        return String(first.prefix(2)).uppercased()
+    }
+
+    /// Workspace: how many repositories its lanes span; repo: the branch of the main checkout (from a thread working
+    /// there), else nothing.
+    static func subtitle(_ p: Project, threads: [CcxThread], lanes: [Lane]) -> String {
+        if p.isWorkspace {
+            let repos = Set(lanes.filter { $0.projectID == p.id }.map(\.repoName)).count
+            return repos == 0 ? "workspace" : "\(repos) repo\(repos == 1 ? "" : "s")"
+        }
+        let main = threads.filter { ($0.worktreePath ?? "").isEmpty && !($0.branch ?? "").isEmpty }
+            .max { $0.updatedAt < $1.updatedAt }
+        return main?.branch ?? ""
+    }
+
+    private static func firstLine(_ s: String) -> String {
+        s.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? s
+    }
+
+    // MARK: Filter
+
+    /// Only rows that match (and the forks' ancestors, for context), groups expanded, no Done / lanes / worktrees.
+    func filtered(_ filter: TriageFilter) -> SidebarModel {
+        guard filter != .all else { return self }
+        let match: (SidebarRow) -> Bool = filter == .input ? { $0.isWaiting } : { $0.isWorking }
+        func keep(_ tree: SidebarTree) -> SidebarTree? {
+            var keep = [Bool](repeating: false, count: tree.rows.count)
+            for (i, r) in tree.rows.enumerated() where match(r) {
+                keep[i] = true
+                var depth = r.depth
+                var j = i - 1
+                while depth > 0, j >= 0 {
+                    if tree.rows[j].depth == depth - 1 {
+                        keep[j] = true
+                        depth -= 1
+                    }
+                    j -= 1
+                }
+            }
+            let rows = tree.rows.enumerated().filter { keep[$0.offset] }.map(\.element)
+            return rows.isEmpty ? nil : SidebarTree(rows: rows)
+        }
+        var out = self
+        out.projects = projects.compactMap { p in
+            var q = p
+            q.groups = p.groups.compactMap { s in
+                var s2 = s
+                s2.trees = s.trees.compactMap(keep)
+                s2.group.collapsed = false
+                return s2.trees.isEmpty ? nil : s2
+            }
+            q.ungrouped = p.ungrouped.compactMap(keep)
+            q.done = []
+            q.lanes = []
+            q.worktrees = []
+            q.hasNoThreads = false
+            return q.groups.isEmpty && q.ungrouped.isEmpty ? nil : q
+        }
+        return out
+    }
+
+    func project(_ id: String) -> SidebarProject? { projects.first { $0.id == id } }
+
+    /// Every visible row id in order (keyboard navigation, tests).
+    func rowIds(expandedDone: Set<String> = []) -> [String] {
+        var out: [String] = []
+        for p in projects {
+            for s in p.groups {
+                if s.group.collapsed { out += s.waitingPreview.map(\.id) } else { out += s.trees.flatMap { $0.rows.map(\.id) } }
+            }
+            out += p.ungrouped.flatMap { $0.rows.map(\.id) }
+            if expandedDone.contains(p.id) { out += p.done.flatMap { $0.rows.map(\.id) } }
+        }
+        return out
+    }
+}
+
+extension SidebarLane {
+    init(_ lane: Lane) {
+        self.init(id: lane.id, repo: lane.repoName, branch: lane.isDetached ? String(lane.head.prefix(7)) : lane.branch,
+                  dirty: lane.dirty == true, path: lane.worktreePath)
+    }
+}
