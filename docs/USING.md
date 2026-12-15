@@ -123,6 +123,9 @@ ccx thread list
   sidebar shows; the folder is not touched.
 - **Worktrees no thread works in** (Claude's own, a tool's, made by hand) fold under one **Worktrees** line per
   project; the dot counts those with uncommitted changes. Click one to see it and start Claude or a terminal there.
+- **Meters** in a thread's header: `ctx` (this session's context window), `5h` and `7d` (your account's rate limits,
+  from the newest session that reported them; hover for when they reset). Claude Code sends them through its
+  statusline; Undercut relays them and still runs your own statusline, so nothing changes in the terminal.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **Fork:** "Fork thread" in the thread header (or `/branch` in the TUI, or `ccx thread fork <thread>`). The fork
   opens in a new tab.
