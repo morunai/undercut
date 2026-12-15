@@ -2706,14 +2706,19 @@ public struct DeleteThreadResponse: Codable {
 // MARK: - DeleteBranchPlan
 public struct DeleteBranchPlan: Codable {
     public let action: BranchActionEnum
-    /// Commits on the branch that are not in the default branch (lost from this branch name when
-    /// it is deleted).
+    /// Commits on the branch that are not in the default branch (the smallest count over the
+    /// local default branch and origin/<it>): lost from this branch name when it is deleted.
     public let aheadBy: Int?
-    /// Default of the "Delete the branch" checkbox: owned and merged (into the default branch,
-    /// or its upstream is gone after a merged PR), and its worktree is removed.
+    /// The branch tip this plan was made for. To delete an unmerged branch, send it back as
+    /// DeleteThreadRequest.branchTip (the user saw exactly these commits).
+    public let commit: String?
+    /// Default of the "Delete the branch" checkbox: owned, merged (proven: the default branch,
+    /// local or origin/, contains its tip), and its worktree is removed. A gone upstream is not
+    /// proof: such a branch is never checked by default.
     public let defaultChecked: Bool?
-    /// Merged into the default branch (local or origin/), or its upstream branch was deleted
-    /// (`[gone]`, e.g. a merged and deleted PR branch). Absent when unknown.
+    /// true only with proof: the default branch (local, or origin/<it>) contains the branch tip.
+    /// A branch whose upstream is gone (`[gone]`) but whose tip is not contained is `merged:
+    /// false`. Absent when unknown.
     public let merged: Bool?
     public let name: String
     /// ccx created this branch for the thread (kept through renames): only then can it be
@@ -2730,6 +2735,7 @@ public struct DeleteBranchPlan: Codable {
     public enum CodingKeys: String, CodingKey {
         case action = "action"
         case aheadBy = "aheadBy"
+        case commit = "commit"
         case defaultChecked = "defaultChecked"
         case merged = "merged"
         case name = "name"
@@ -2738,9 +2744,10 @@ public struct DeleteBranchPlan: Codable {
         case reasonText = "reasonText"
     }
 
-    public init(action: BranchActionEnum, aheadBy: Int?, defaultChecked: Bool?, merged: Bool?, name: String, owned: Bool?, reason: DeleteBranchPlanReason?, reasonText: String?) {
+    public init(action: BranchActionEnum, aheadBy: Int?, commit: String?, defaultChecked: Bool?, merged: Bool?, name: String, owned: Bool?, reason: DeleteBranchPlanReason?, reasonText: String?) {
         self.action = action
         self.aheadBy = aheadBy
+        self.commit = commit
         self.defaultChecked = defaultChecked
         self.merged = merged
         self.name = name
@@ -3183,15 +3190,22 @@ public struct ForkThreadResponse: Codable {
 /// DELETE /v1/threads/:id body (optional; the same keys are accepted as query parameters
 /// `?removeWorktree=true…`). Absent keys take the defaults shown by the delete preview
 /// (`defaultChecked`): removeWorktree = owned && clean && not shared; deleteBranch = owned
-/// && merged (or its upstream is gone) && its worktree is removed. `?force=true` (legacy) =
-/// all three true. Asking to remove a folder or delete a branch ccx did not create is 400;
-/// removing a dirty worktree without discardChanges is 409 `worktree_dirty`; deleting an
-/// unmerged owned branch is allowed when asked for (aheadBy commits are dropped from that
-/// name). Workspace threads: `removeLanes` / `deleteLaneBranches` (lanes attributed to the
-/// thread only; 400 otherwise).
+/// && merged (the default branch, local or origin/, contains its tip; a gone upstream is not
+/// proof) && its worktree is removed. `?force=true` (legacy) = all three true. Asking to
+/// remove a folder or delete a branch ccx did not create is 400; removing a dirty worktree
+/// without discardChanges is 409 `worktree_dirty`; deleting an unmerged owned branch needs
+/// `branchTip` equal to its current tip (else 409 `branch_unmerged`). Workspace threads:
+/// `removeLanes` / `deleteLaneBranches` (lanes attributed to the thread only; 400 otherwise).
 // MARK: - DeleteThreadRequest
 public struct DeleteThreadRequest: Codable {
+    /// With deleteBranch: the branch tip the user confirmed (DeleteBranchPlan.commit from the
+    /// preview). Required to delete a branch that is not merged; a tip that moved since the
+    /// preview is 409 `branch_unmerged`.
+    public let branchTip: String?
     /// Delete the thread's branch (only one ccx created; needs its worktree removed too).
+    /// Merged-ness is checked again when the delete runs: a branch that is not merged then is
+    /// deleted only with `branchTip` equal to its current tip (else 409 `branch_unmerged`,
+    /// nothing changes).
     public let deleteBranch: Bool?
     /// Workspace threads: lane ids (also in removeLanes) whose branch is deleted too (also when
     /// unmerged: it is an explicit choice).
@@ -3208,6 +3222,7 @@ public struct DeleteThreadRequest: Codable {
     public let removeWorktree: Bool?
 
     public enum CodingKeys: String, CodingKey {
+        case branchTip = "branchTip"
         case deleteBranch = "deleteBranch"
         case deleteLaneBranches = "deleteLaneBranches"
         case discardChanges = "discardChanges"
@@ -3215,7 +3230,8 @@ public struct DeleteThreadRequest: Codable {
         case removeWorktree = "removeWorktree"
     }
 
-    public init(deleteBranch: Bool?, deleteLaneBranches: [String]?, discardChanges: Bool?, removeLanes: [String]?, removeWorktree: Bool?) {
+    public init(branchTip: String?, deleteBranch: Bool?, deleteLaneBranches: [String]?, discardChanges: Bool?, removeLanes: [String]?, removeWorktree: Bool?) {
+        self.branchTip = branchTip
         self.deleteBranch = deleteBranch
         self.deleteLaneBranches = deleteLaneBranches
         self.discardChanges = discardChanges

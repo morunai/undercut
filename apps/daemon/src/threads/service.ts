@@ -101,7 +101,7 @@ import {
   writerVerdict,
 } from "./adopt";
 import { branchChange, listBranches, planWorktree, siblingPath, type WorktreeRequest } from "./branches";
-import { type DeletePlan, planLaneDeletes, planThreadDelete } from "./delete-plan";
+import { branchStillDeletable, type DeletePlan, planLaneDeletes, planThreadDelete } from "./delete-plan";
 import {
   boundClaude,
   foregroundClaudes,
@@ -1268,10 +1268,23 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         worktreeRemoved = await this.ignoreNotFound(() =>
           wm.remove(project.repoPath, worktree.path, { force: plan.discard }),
         );
-        if (plan.branch?.action === "delete") {
-          // Merged-ness (or the user's explicit choice) was settled by the plan; -D so a merge into a non-HEAD branch counts.
-          const name = plan.branch.name;
-          branchDeleted = await this.ignoreNotFound(() => wm.deleteBranch(project.repoPath, name, { force: true }));
+        const planned = plan.branch;
+        if (planned?.action === "delete") {
+          // Checked again now (the plan may be older than the last commit): merged, or the tip the user confirmed.
+          const deps = { worktrees: wm, git: this.git };
+          if (await branchStillDeletable(deps, project.repoPath, planned, opts)) {
+            // -D so a merge into origin/<default> (or a non-HEAD default branch) counts.
+            branchDeleted = await this.ignoreNotFound(() =>
+              wm.deleteBranch(project.repoPath, planned.name, { force: true }),
+            );
+          } else {
+            plan.branch = {
+              ...planned,
+              action: "keep",
+              reason: "unmerged",
+              reasonText: `Branch ${planned.name} stays: it has commits that are not merged.`,
+            };
+          }
         }
       }
 

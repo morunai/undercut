@@ -158,6 +158,9 @@ export const DELETE_CHOICE_PARAMS = {
   discardChanges: "discardChanges",
 } as const;
 
+/** DELETE /v1/threads/:id query parameter: DeleteThreadRequest.branchTip (the body wins). */
+export const DELETE_BRANCH_TIP_PARAM = "branchTip";
+
 /** GET /v1/lanes query parameters (both optional, combined with AND). */
 export const LANE_PARAMS = { threadId: "threadId", projectId: "projectId" } as const;
 

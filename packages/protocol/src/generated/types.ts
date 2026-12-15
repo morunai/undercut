@@ -2759,18 +2759,25 @@ export type DeleteThreadResponse = {
 export type DeleteBranchPlan = {
     action: BranchActionEnum;
     /**
-     * Commits on the branch that are not in the default branch (lost from this branch name when
-     * it is deleted).
+     * Commits on the branch that are not in the default branch (the smallest count over the
+     * local default branch and origin/<it>): lost from this branch name when it is deleted.
      */
     aheadBy?: number;
     /**
-     * Default of the "Delete the branch" checkbox: owned and merged (into the default branch,
-     * or its upstream is gone after a merged PR), and its worktree is removed.
+     * The branch tip this plan was made for. To delete an unmerged branch, send it back as
+     * DeleteThreadRequest.branchTip (the user saw exactly these commits).
+     */
+    commit?: string;
+    /**
+     * Default of the "Delete the branch" checkbox: owned, merged (proven: the default branch,
+     * local or origin/, contains its tip), and its worktree is removed. A gone upstream is not
+     * proof: such a branch is never checked by default.
      */
     defaultChecked?: boolean;
     /**
-     * Merged into the default branch (local or origin/), or its upstream branch was deleted
-     * (`[gone]`, e.g. a merged and deleted PR branch). Absent when unknown.
+     * true only with proof: the default branch (local, or origin/<it>) contains the branch tip.
+     * A branch whose upstream is gone (`[gone]`) but whose tip is not contained is `merged:
+     * false`. Absent when unknown.
      */
     merged?: boolean;
     name:    string;
@@ -3099,16 +3106,25 @@ export type ForkThreadResponse = {
  * DELETE /v1/threads/:id body (optional; the same keys are accepted as query parameters
  * `?removeWorktree=true…`). Absent keys take the defaults shown by the delete preview
  * (`defaultChecked`): removeWorktree = owned && clean && not shared; deleteBranch = owned
- * && merged (or its upstream is gone) && its worktree is removed. `?force=true` (legacy) =
- * all three true. Asking to remove a folder or delete a branch ccx did not create is 400;
- * removing a dirty worktree without discardChanges is 409 `worktree_dirty`; deleting an
- * unmerged owned branch is allowed when asked for (aheadBy commits are dropped from that
- * name). Workspace threads: `removeLanes` / `deleteLaneBranches` (lanes attributed to the
- * thread only; 400 otherwise).
+ * && merged (the default branch, local or origin/, contains its tip; a gone upstream is not
+ * proof) && its worktree is removed. `?force=true` (legacy) = all three true. Asking to
+ * remove a folder or delete a branch ccx did not create is 400; removing a dirty worktree
+ * without discardChanges is 409 `worktree_dirty`; deleting an unmerged owned branch needs
+ * `branchTip` equal to its current tip (else 409 `branch_unmerged`). Workspace threads:
+ * `removeLanes` / `deleteLaneBranches` (lanes attributed to the thread only; 400 otherwise).
  */
 export type DeleteThreadRequest = {
     /**
+     * With deleteBranch: the branch tip the user confirmed (DeleteBranchPlan.commit from the
+     * preview). Required to delete a branch that is not merged; a tip that moved since the
+     * preview is 409 `branch_unmerged`.
+     */
+    branchTip?: string;
+    /**
      * Delete the thread's branch (only one ccx created; needs its worktree removed too).
+     * Merged-ness is checked again when the delete runs: a branch that is not merged then is
+     * deleted only with `branchTip` equal to its current tip (else 409 `branch_unmerged`,
+     * nothing changes).
      */
     deleteBranch?: boolean;
     /**

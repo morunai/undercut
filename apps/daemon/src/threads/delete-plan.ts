@@ -4,9 +4,12 @@
  * The client shows one confirmation with two checkboxes ("Remove the folder", "Delete the branch"); the daemon takes
  * the explicit choices and fills the absent ones with defaults:
  *   removeWorktree = owned && clean && not shared && still the checkout ccx made
- *   deleteBranch   = owned && merged (into the default branch, or its upstream is gone) && the worktree is removed
+ *   deleteBranch   = owned && merged && the worktree is removed
+ * merged needs proof: the default branch (local, or origin/<it>) contains the branch tip. A gone upstream (`[gone]`)
+ * proves nothing (a PR branch deleted on the remote may still carry local commits nobody merged).
  * Rules: a folder / branch ccx did not create is never removed / deleted (asking for it is 400); removing a dirty
- * worktree needs discardChanges (409 `worktree_dirty`); deleting an unmerged owned branch is allowed when asked for.
+ * worktree needs discardChanges (409 `worktree_dirty`); deleting an unmerged owned branch needs the tip the user saw
+ * (`branchTip`, else 409 `branch_unmerged`), and merged-ness is checked again right before the branch is deleted.
  * `force` (legacy) = all three true, applied to what ccx owns only. Reads git; changes nothing.
  */
 import { existsSync, realpathSync } from "node:fs";
@@ -22,6 +25,8 @@ export interface DeleteChoices {
   removeWorktree?: boolean;
   deleteBranch?: boolean;
   discardChanges?: boolean;
+  /** The branch tip the user confirmed (DeleteBranchPlan.commit): needed to delete a branch that is not merged. */
+  branchTip?: string;
   /** Legacy: all three true (for what ccx owns). */
   force?: boolean;
 }
@@ -165,10 +170,12 @@ export async function planThreadDelete(
   // The branch: only the owned one (Thread.ownsBranch: the ccx branch is the one checked out) can go.
   let merged: boolean | undefined;
   let aheadBy: number | undefined;
-  if (ownsBranch && branchName) ({ merged, aheadBy } = await mergeState(deps, project.repoPath, branchName));
+  let commit: string | undefined;
+  if (ownsBranch && branchName) ({ merged, aheadBy, commit } = await mergeState(deps, project.repoPath, branchName));
   const branchFacts = {
     ...(merged !== undefined ? { merged } : {}),
     ...(aheadBy !== undefined ? { aheadBy } : {}),
+    ...(commit !== undefined ? { commit } : {}),
   };
   const defaultDelete = ownsBranch && merged === true && defaultRemove && branchSharers.length === 0;
   const del = ownsBranch && branchSharers.length === 0 && (wantDelete ?? (merged === true && remove));
@@ -255,6 +262,20 @@ export async function planThreadDelete(
       },
     );
   }
+  // An unmerged branch goes only when the user confirmed exactly these commits (the tip the preview showed).
+  const confirmedTip = commit !== undefined && choices.branchTip === commit;
+  if (!force && del && remove && branch?.action === "delete" && merged !== true && !confirmedTip) {
+    const lost = aheadBy ? `${plural(aheadBy, "commit")} not merged` : "commits that could not be shown to be merged";
+    return refuse(
+      new CcxError(
+        "branch_unmerged",
+        choices.branchTip
+          ? `branch ${branchName} changed since the preview (it has ${lost} now): check the delete again`
+          : `branch ${branchName} has ${lost}: confirm deleting it anyway (branchTip from the preview), or keep it`,
+      ),
+      { worktree, branch: { ...branch, action: "keep", reason: "unmerged", defaultChecked: false } },
+    );
+  }
   if (!force && wantDelete === true && ownsBranch && !remove) {
     return refuse(
       new CcxError(
@@ -267,32 +288,63 @@ export async function planThreadDelete(
   return { ...plan, needsForce: false, discard };
 }
 
+export interface MergeState {
+  /** true only with proof (a base contains the tip); false: every base lacks commits of it; undefined: unknown. */
+  merged?: boolean;
+  /** Smallest count of commits not in a base (local default branch, origin/<it>). */
+  aheadBy?: number;
+  /** The branch tip. */
+  commit?: string;
+}
+
 /**
- * Merged into the default branch (the project folder's branch, or origin/<it>), or its upstream is gone (a merged PR
- * branch deleted on the remote); a missing branch counts as merged (nothing to lose). Unknown → undefined.
+ * Merged = the default branch (the project folder's branch) or origin/<it> contains the branch tip. Nothing else is
+ * proof: an upstream that is gone (`[gone]`, a PR branch deleted on the remote) may still leave local commits nobody
+ * merged. A missing branch counts as merged (nothing to lose). Unknown (no default branch, git fails) → undefined.
  */
-async function mergeState(
-  deps: DeletePlanDeps,
-  repo: string,
-  branch: string,
-): Promise<{ merged?: boolean; aheadBy?: number }> {
+export async function mergeState(deps: DeletePlanDeps, repo: string, branch: string): Promise<MergeState> {
   if (!(await deps.git.localBranchExists(repo, branch))) return { merged: true, aheadBy: 0 };
+  const commit = await deps.git.commitOf(repo, `refs/heads/${branch}`);
+  const tip = commit !== undefined ? { commit } : {};
   let into: string | undefined;
   try {
     into = await deps.worktrees.defaultBranch(repo);
   } catch {
-    into = await deps.git.defaultBranch(repo);
+    into = await deps.git.defaultBranch(repo).catch(() => undefined);
   }
-  const aheadBy = into ? await deps.git.aheadBy(repo, branch, into) : undefined;
-  const facts = aheadBy !== undefined ? { aheadBy } : {};
+  if (!into) return tip;
+  const name = into.startsWith("origin/") ? into.slice("origin/".length) : into;
+  const bases: string[] = [];
+  if (!into.startsWith("origin/") && (await deps.git.localBranchExists(repo, name))) bases.push(`refs/heads/${name}`);
+  if (await deps.git.remoteBranchExists(repo, `origin/${name}`)) bases.push(`refs/remotes/origin/${name}`);
+  if (bases.length === 0) return tip;
+  let aheadBy: number | undefined;
+  let unknown = false;
+  for (const base of bases) {
+    const n = await deps.git.aheadBy(repo, branch, base);
+    if (n === undefined) unknown = true;
+    else aheadBy = aheadBy === undefined ? n : Math.min(aheadBy, n);
+  }
+  const facts = { ...tip, ...(aheadBy !== undefined ? { aheadBy } : {}) };
   if (aheadBy === 0) return { merged: true, ...facts };
-  if (into && !into.startsWith("origin/") && (await deps.git.remoteBranchExists(repo, `origin/${into}`))) {
-    if (await deps.git.isAncestor(repo, `refs/heads/${branch}`, `refs/remotes/origin/${into}`)) {
-      return { merged: true, ...facts };
-    }
-  }
-  if (await deps.git.upstreamGone(repo, branch)) return { merged: true, ...facts };
-  return into ? { merged: false, ...facts } : facts;
+  // Not contained in any base that answered; a base that could not be read leaves it unknown (kept either way).
+  return unknown ? facts : { merged: false, ...facts };
+}
+
+/**
+ * Right before a planned branch delete runs: still safe? Merged now, or exactly the tip the user confirmed
+ * (`branchTip`), or the legacy force. Anything else (new commits since the plan, merged-ness lost) keeps the branch.
+ */
+export async function branchStillDeletable(
+  deps: DeletePlanDeps,
+  repo: string,
+  planned: DeleteBranchPlan,
+  choices: Pick<DeleteChoices, "branchTip" | "force">,
+): Promise<boolean> {
+  if (choices.force === true) return true;
+  const now = await mergeState(deps, repo, planned.name);
+  if (now.merged === true) return true;
+  return choices.branchTip !== undefined && now.commit === choices.branchTip;
 }
 
 /**

@@ -763,6 +763,8 @@ export interface DeleteThreadChoices {
   removeWorktree?: boolean;
   deleteBranch?: boolean;
   discardChanges?: boolean;
+  /** The branch tip the user confirmed (DeleteBranchPlan.commit): needed to delete a branch that is not merged. */
+  branchTip?: string;
 }
 
 export interface ThreadService {

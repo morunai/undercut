@@ -835,14 +835,89 @@ describe("deleteThread", () => {
     expect(existsSync(work.worktreePath as string)).toBe(false);
     expect(git(repo, "branch", "--list", "work")).not.toBe("");
 
-    // Explicitly asked for: an unmerged owned branch is deleted.
+    // Explicitly asked for, with the tip the user saw: an unmerged owned branch is deleted.
     const { thread: drop } = await svc.createThread({ worktree: true, repoPath: repo, title: "drop" });
     git(drop.worktreePath as string, "commit", "-q", "--allow-empty", "-m", "x");
-    expect(await svc.deleteThread(drop.id, { force: false, deleteBranch: true })).toMatchObject({
+    const tip = git(drop.worktreePath as string, "rev-parse", "HEAD");
+    expect(await svc.deleteThread(drop.id, { force: false, deleteBranch: true, branchTip: tip })).toMatchObject({
       worktreeRemoved: true,
       branchDeleted: true,
-      branch: { action: "delete", aheadBy: 1, merged: false },
+      branch: { action: "delete", aheadBy: 1, merged: false, commit: tip },
     });
+  });
+
+  test("QA P0: a gone upstream is not proof of merge; unmerged work keeps its branch (defaults, project removal)", async () => {
+    // A local bare origin; the managed branch is pushed with tracking, deleted on the remote, then committed to.
+    const origin = join(realpathSync(tempDir("svc-origin-")), "origin.git");
+    spawnSync("git", ["clone", "-q", "--bare", repo, origin]);
+    git(repo, "remote", "add", "origin", origin);
+    git(repo, "fetch", "-q", "origin");
+    const gone = async (title: string) => {
+      const { thread } = await svc.createThread({ worktree: true, repoPath: repo, title });
+      const wt = thread.worktreePath as string;
+      const branch = thread.branch as string;
+      git(wt, "push", "-q", "-u", "origin", branch);
+      git(repo, "push", "-q", "origin", "--delete", branch);
+      git(wt, "commit", "-q", "--allow-empty", "-m", "Unique local change");
+      git(repo, "fetch", "-q", "--prune", "origin");
+      expect(git(repo, "for-each-ref", "--format=%(upstream:track)", `refs/heads/${branch}`)).toBe("[gone]");
+      return { thread, branch, sha: git(wt, "rev-parse", "HEAD") };
+    };
+    const a = await gone("gone pr");
+    const preview = await svc.previewDeleteThread(a.thread.id, { force: false });
+    expect(preview.worktree).toMatchObject({ action: "remove", defaultChecked: true });
+    expect(preview.branch).toMatchObject({
+      action: "keep",
+      reason: "unmerged",
+      merged: false,
+      aheadBy: 1,
+      defaultChecked: false,
+      commit: a.sha,
+    });
+    // Accepting the defaults: the clean folder goes, the branch (the last reference to the commit) stays.
+    const res = await svc.deleteThread(a.thread.id, { force: false });
+    expect(res).toMatchObject({ worktreeRemoved: true, branchDeleted: false });
+    expect(git(repo, "for-each-ref", "--contains", a.sha, "--format=%(refname)")).toContain(`refs/heads/${a.branch}`);
+
+    // Project removal applies the same proof.
+    const b = await gone("gone two");
+    const removed = await svc.deleteProject(b.thread.projectId, { force: true });
+    expect(removed.threads[0]?.branch).toMatchObject({ action: "keep", reason: "unmerged", merged: false });
+    expect(git(repo, "for-each-ref", "--contains", b.sha, "--format=%(refname)")).toContain(`refs/heads/${b.branch}`);
+  });
+
+  test("an unmerged branch is deleted only with the tip the user confirmed; merged into origin/main counts", async () => {
+    const origin = join(realpathSync(tempDir("svc-origin-")), "origin.git");
+    spawnSync("git", ["clone", "-q", "--bare", repo, origin]);
+    git(repo, "remote", "add", "origin", origin);
+    git(repo, "fetch", "-q", "origin");
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo, title: "drop" });
+    const wt = thread.worktreePath as string;
+    git(wt, "commit", "-q", "--allow-empty", "-m", "one");
+    // Checked without a tip: refused, nothing changes.
+    const blocked = await svc.previewDeleteThread(thread.id, { force: false, deleteBranch: true });
+    expect(blocked.requiresForce).toBe(true);
+    expect(blocked.blocked).toContain("not merged");
+    await expectCode(svc.deleteThread(thread.id, { force: false, deleteBranch: true }), "branch_unmerged");
+    expect(store.getThread(thread.id)).toBeDefined();
+    expect(existsSync(wt)).toBe(true);
+    // The tip moved after the preview: refused again.
+    const seen = (await svc.previewDeleteThread(thread.id, { force: false })).branch?.commit as string;
+    git(wt, "commit", "-q", "--allow-empty", "-m", "two");
+    await expectCode(
+      svc.deleteThread(thread.id, { force: false, deleteBranch: true, branchTip: seen }),
+      "branch_unmerged",
+    );
+    expect(git(repo, "branch", "--list", thread.branch as string)).not.toBe("");
+
+    // Merged on the remote only (origin/main contains the tip, local main is behind): proof enough.
+    const { thread: up } = await svc.createThread({ worktree: true, repoPath: repo, title: "up" });
+    git(up.worktreePath as string, "commit", "-q", "--allow-empty", "-m", "merged upstream");
+    git(up.worktreePath as string, "push", "-q", "origin", "HEAD:main");
+    git(repo, "fetch", "-q", "origin");
+    const p = await svc.previewDeleteThread(up.id, { force: false });
+    expect(p.branch).toMatchObject({ action: "delete", merged: true, aheadBy: 0, defaultChecked: true });
+    expect(await svc.deleteThread(up.id, { force: false })).toMatchObject({ branchDeleted: true });
   });
 
   test("never removes or deletes what ccx did not create (400), and a kept folder keeps its branch (409)", async () => {

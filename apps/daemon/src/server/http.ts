@@ -2,6 +2,7 @@ import { isAbsolute } from "node:path";
 import {
   BRANCH_LIMIT_MAX,
   BRANCH_PARAMS,
+  DELETE_BRANCH_TIP_PARAM,
   DELETE_CHOICE_PARAMS,
   DELETE_FORCE_PARAM,
   type DeleteThreadRequest,
@@ -206,6 +207,11 @@ function parseDeleteChoices(url: URL, input: DeleteThreadRequest = {}): DeleteTh
       else throw new CcxError("bad_request", `${key} must be true or false`);
     }
     if (value !== undefined) choices[key] = value;
+  }
+  const tip = input.branchTip ?? url.searchParams.get(DELETE_BRANCH_TIP_PARAM) ?? undefined;
+  if (tip !== undefined) {
+    if (!/^[0-9a-f]{4,64}$/.test(tip)) throw new CcxError("bad_request", "branchTip must be a commit id");
+    choices.branchTip = tip;
   }
   if (input.removeLanes) choices.removeLanes = input.removeLanes;
   if (input.deleteLaneBranches) choices.deleteLaneBranches = input.deleteLaneBranches;

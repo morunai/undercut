@@ -1123,12 +1123,19 @@ query parameters `?removeWorktree=true&deleteBranch=false&discardChanges=true`; 
 | Key | Default when absent | Rules |
 |---|---|---|
 | `removeWorktree` | owned && clean && not shared && still a linked worktree of the repo | a folder ccx did not create → **400**; dirty without `discardChanges` → **409 `worktree_dirty`** ("… has 2 uncommitted changes: keep the folder, or discard them (discardChanges)"); shared with another thread / no longer the checkout → 409 |
-| `deleteBranch` | owned && merged && its worktree is removed | merged = contained in the default branch (local or `origin/`), or its upstream is gone (`[gone]`: a merged and deleted PR branch); an unmerged owned branch **is deleted when asked** (preview shows `aheadBy`); a branch ccx did not create (an existing branch the user chose, or one switched to) → **400**; asking while the folder stays → 409 |
+| `deleteBranch` | owned && merged && its worktree is removed | merged needs **proof**: the default branch (local, or `origin/<default>`) contains the branch tip. A gone upstream (`[gone]`) is **not** proof (QA 2026-12-15 P0: a PR branch deleted on the remote can still carry local commits nobody merged), so it is never checked by default. An unmerged owned branch is deleted only with `branchTip` = the tip the preview showed (`branch.commit`), else **409 `branch_unmerged`** and nothing changes; a branch ccx did not create (an existing branch the user chose, or one switched to) → **400**; asking while the folder stays → 409 |
+| `branchTip` (new) | | the commit id from `branch.commit` of the preview; also `?branchTip=` |
 | `discardChanges` | false | removing a dirty worktree discards its changes |
 | `?force=true` (legacy) | | all three true, for what ccx owns only (never an error for the rest) |
 
 So with no choices: a clean worktree goes, a dirty one stays (no question, no 409), a merged ccx branch goes, an
-unmerged one stays. `branch_unmerged` is no longer answered by a thread delete. Closing a tab is client-only.
+unmerged one stays. Closing a tab is client-only.
+
+**Merged-ness is checked again when the delete runs** (and once more right before `git branch -D`, after the folder
+is gone): a branch that gained commits since the preview, or lost its proof, stays (`branch.action: "keep"`,
+`reason: "unmerged"` in the response) unless the request carries exactly its current tip as `branchTip`. With a
+stale `branchTip` the delete answers 409 `branch_unmerged` ("branch x changed since the preview …"): fetch the
+preview again and ask again. Project removal applies the same rule per thread.
 
 `GET /v1/threads/:id/delete-preview` takes the same query parameters and shows exactly that delete:
 
@@ -1145,13 +1152,16 @@ unmerged one stays. `branch_unmerged` is no longer answered by a thread delete. 
 - `worktree.owned` / `branch.owned`: only owned items can be checked; show the others disabled with `reasonText`.
 - `worktree.dirtyFiles`: when > 0 and the user checks "Remove the folder", send `discardChanges: true` (say "2
   uncommitted changes will be lost").
-- `branch.aheadBy` / `merged`: when the user checks "Delete the branch" on an unmerged one, say "2 commits not merged".
+- `branch.aheadBy` / `merged`: when the user checks "Delete the branch" on an unmerged one, say "2 commits not merged"
+  and send `branchTip: branch.commit`. `aheadBy` is the smallest count over the local default branch and
+  `origin/<default>`; `merged: true` only when one of them contains the tip.
 - `requiresForce` / `blocked` now mean: these choices would be refused (never with the defaults).
 - New reason `kept` (the user unchecked it); `changed` now only means the folder was replaced (a branch switch is
   tracked instead).
 
 Project delete (`DELETE /v1/projects/:id?force=true`) applies the defaults per thread: dirty folders and unmerged
-branches stay (`keptPaths`, `branch.reason`), clean folders and merged ccx branches go.
+branches stay (`keptPaths`, `branch.reason`), clean folders and merged ccx branches go (merged with proof, checked
+when each thread's turn comes).
 
 ### Worktrees made outside ccx
 
