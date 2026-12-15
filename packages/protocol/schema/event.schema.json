@@ -79,6 +79,15 @@
       "$ref": "#/$defs/GroupDeletedEvent"
     },
     {
+      "$ref": "#/$defs/TerminalCreatedEvent"
+    },
+    {
+      "$ref": "#/$defs/TerminalUpdatedEvent"
+    },
+    {
+      "$ref": "#/$defs/TerminalDeletedEvent"
+    },
+    {
       "$ref": "#/$defs/PairingRequestedEvent"
     },
     {
@@ -981,6 +990,111 @@
               "type": "string"
             },
             "projectId": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "TerminalCreatedEvent": {
+      "title": "TerminalCreatedEvent",
+      "description": "A child terminal was opened (POST /v1/threads/:id/terminals).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "terminal.created"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["terminal"],
+          "properties": {
+            "terminal": {
+              "$ref": "thread.schema.json#/$defs/AuxTerminal"
+            }
+          }
+        }
+      }
+    },
+    "TerminalUpdatedEvent": {
+      "title": "TerminalUpdatedEvent",
+      "description": "A child terminal changed: title, foreground command, ports, exited / restarted, lastExit. Replace it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "terminal.updated"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["terminal"],
+          "properties": {
+            "terminal": {
+              "$ref": "thread.schema.json#/$defs/AuxTerminal"
+            }
+          }
+        }
+      }
+    },
+    "TerminalDeletedEvent": {
+      "title": "TerminalDeletedEvent",
+      "description": "A child terminal was closed (DELETE /v1/terminals/:id, or its thread was deleted).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "terminal.deleted"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["terminalId", "threadId"],
+          "properties": {
+            "terminalId": {
+              "type": "string"
+            },
+            "threadId": {
               "type": "string"
             }
           }

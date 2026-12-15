@@ -95,7 +95,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Features this daemon serves, for feature detection: `projects.update`, `projects.delete`, `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`, `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree, project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete` (removeLanes), `groups` (ThreadGroup, /v1/projects/:id/groups, /v1/groups/:id, Thread.groupId, group.* events)."
+          "description": "Features this daemon serves, for feature detection: `projects.update`, `projects.delete`, `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`, `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree, project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete` (removeLanes), `groups` (ThreadGroup, /v1/projects/:id/groups, /v1/groups/:id, Thread.groupId, group.* events), `terminals` (AuxTerminal: /v1/threads/:id/terminals, /v1/terminals/:id[/pty], terminal.* events, Thread.ports), `pty.autoSize` (a viewer gets size control while no primary is attached)."
         },
         "folderAccess": {
           "type": "array",
@@ -888,6 +888,13 @@
             "$ref": "#/$defs/DeleteProcess"
           },
           "description": "Processes that ran in the thread's terminal and were stopped with it."
+        },
+        "terminals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeleteTerminalPlan"
+          },
+          "description": "Child terminals that were closed (absent: none)."
         }
       }
     },
@@ -1163,6 +1170,13 @@
         "newWorktreeOwner": {
           "type": "string",
           "description": "A fork that shares the worktree and takes it over (it is removed when that fork is deleted)."
+        },
+        "terminals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeleteTerminalPlan"
+          },
+          "description": "Its child terminals: each window is closed and what runs in it stops (absent: none)."
         }
       }
     },
@@ -1389,6 +1403,120 @@
           "items": {
             "$ref": "project.schema.json#/$defs/ProjectWorktree"
           }
+        }
+      }
+    },
+    "ListTerminalsResponse": {
+      "title": "ListTerminalsResponse",
+      "description": "GET /v1/threads/:id/terminals: the thread's child terminals, oldest first.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "terminals"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "terminals": {
+          "type": "array",
+          "items": {
+            "$ref": "thread.schema.json#/$defs/AuxTerminal"
+          }
+        }
+      }
+    },
+    "CreateTerminalRequest": {
+      "title": "CreateTerminalRequest",
+      "description": "POST /v1/threads/:id/terminals → 201 TerminalResponse. Opens a login shell in a new tmux window right away; attach with WS /v1/terminals/:id/pty (the first client to attach sizes it). Not for unmanaged threads (409).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\r\\n]*$",
+          "description": "Fixed title (as if renamed). Default: follows the foreground job."
+        },
+        "cwd": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "A lane id (`lane_…`) of the thread's project, or an absolute folder inside the thread's folder (its worktree / cwd). Default: the thread's folder."
+        }
+      }
+    },
+    "UpdateTerminalRequest": {
+      "title": "UpdateTerminalRequest",
+      "description": "PATCH /v1/terminals/:id → TerminalResponse. Renaming stops the automatic title.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title"],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\r\\n]*$"
+        }
+      }
+    },
+    "TerminalResponse": {
+      "title": "TerminalResponse",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["terminal"],
+      "properties": {
+        "terminal": {
+          "$ref": "thread.schema.json#/$defs/AuxTerminal"
+        }
+      }
+    },
+    "DeleteTerminalResponse": {
+      "title": "DeleteTerminalResponse",
+      "description": "DELETE /v1/terminals/:id: its window is killed (what runs in it stops).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["terminalId", "threadId", "stopped"],
+      "properties": {
+        "terminalId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "stopped": {
+          "$ref": "#/$defs/DeleteTerminalPlan"
+        }
+      }
+    },
+    "DeleteTerminalPlan": {
+      "title": "DeleteTerminalPlan",
+      "description": "A child terminal closed with its thread (or alone): its window is killed and what runs in it is stopped.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["terminalId", "title", "running", "ports"],
+      "properties": {
+        "terminalId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "running": {
+          "type": "boolean",
+          "description": "Its shell is alive (false: it had already exited or its window is gone)."
+        },
+        "command": {
+          "type": "string",
+          "description": "The foreground job that is stopped (`pnpm dev`); absent when the shell sits at its prompt."
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "description": "Ports that stop listening."
         }
       }
     },
@@ -1954,7 +2082,7 @@
     },
     "PtyServerMessage": {
       "title": "PtyServerMessage",
-      "description": "Text frame from the daemon on WS /v1/threads/:id/pty. Binary frames are raw terminal output. `ready`/`selected` carry threadId, viewSession, clientId and role; `role` (sent when size control moves) carries role and clientId; `exit` carries code (the attach client ended); `error` carries message.",
+      "description": "Text frame from the daemon on WS /v1/threads/:id/pty. Binary frames are raw terminal output. `ready`/`selected` carry threadId, viewSession, clientId and role; `role` (sent when size control moves: POST …/size-control, or automatically: a viewer gets it while no primary is attached, a primary that attaches takes it back) carries role and clientId; `exit` carries code (the attach client ended); `error` carries message.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type"],

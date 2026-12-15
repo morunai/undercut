@@ -67,6 +67,12 @@
 //   let moveWorktreeRequest = try? JSONDecoder().decode(MoveWorktreeRequest.self, from: jsonData)
 //   let moveWorktreeResponse = try? JSONDecoder().decode(MoveWorktreeResponse.self, from: jsonData)
 //   let listWorktreesResponse = try? JSONDecoder().decode(ListWorktreesResponse.self, from: jsonData)
+//   let listTerminalsResponse = try? JSONDecoder().decode(ListTerminalsResponse.self, from: jsonData)
+//   let createTerminalRequest = try? JSONDecoder().decode(CreateTerminalRequest.self, from: jsonData)
+//   let updateTerminalRequest = try? JSONDecoder().decode(UpdateTerminalRequest.self, from: jsonData)
+//   let terminalResponse = try? JSONDecoder().decode(TerminalResponse.self, from: jsonData)
+//   let deleteTerminalResponse = try? JSONDecoder().decode(DeleteTerminalResponse.self, from: jsonData)
+//   let deleteTerminalPlan = try? JSONDecoder().decode(DeleteTerminalPlan.self, from: jsonData)
 //   let listGroupsResponse = try? JSONDecoder().decode(ListGroupsResponse.self, from: jsonData)
 //   let createGroupRequest = try? JSONDecoder().decode(CreateGroupRequest.self, from: jsonData)
 //   let updateGroupRequest = try? JSONDecoder().decode(UpdateGroupRequest.self, from: jsonData)
@@ -174,6 +180,13 @@ import Foundation
 /// each with thread.updated. Not sent when a whole project is deleted (project.deleted
 /// covers its groups).
 ///
+/// A child terminal was opened (POST /v1/threads/:id/terminals).
+///
+/// A child terminal changed: title, foreground command, ports, exited / restarted, lastExit.
+/// Replace it.
+///
+/// A child terminal was closed (DELETE /v1/terminals/:id, or its thread was deleted).
+///
 /// A device presented the pairing code: ask the user on the Mac (approve / deny, showing
 /// `claim.deviceName` and `claim.peer`).
 ///
@@ -239,6 +252,8 @@ public struct EventPayload: Codable {
     public let worktrees: [ProjectWorktree]?
     public let group: ThreadGroup?
     public let groupID: String?
+    public let terminal: AuxTerminal?
+    public let terminalID: String?
     public let claim: PairingClaim?
     public let device: Device?
     public let deviceID: String?
@@ -266,6 +281,8 @@ public struct EventPayload: Codable {
         case worktrees = "worktrees"
         case group = "group"
         case groupID = "groupId"
+        case terminal = "terminal"
+        case terminalID = "terminalId"
         case claim = "claim"
         case device = "device"
         case deviceID = "deviceId"
@@ -273,7 +290,7 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -294,6 +311,8 @@ public struct EventPayload: Codable {
         self.worktrees = worktrees
         self.group = group
         self.groupID = groupID
+        self.terminal = terminal
+        self.terminalID = terminalID
         self.claim = claim
         self.device = device
         self.deviceID = deviceID
@@ -1044,6 +1063,8 @@ public struct RecoveryInfo: Codable {
     public let reason: RecoveryReason
     public let resumable: [RecoveryResumable]
     public let stopped: [RecoveryStopped]
+    /// Child terminals recreated as fresh shells (absent: none).
+    public let terminals: [RecoveryTerminal]?
     public let windowsRecreated: Int
 
     public enum CodingKeys: String, CodingKey {
@@ -1052,15 +1073,17 @@ public struct RecoveryInfo: Codable {
         case reason = "reason"
         case resumable = "resumable"
         case stopped = "stopped"
+        case terminals = "terminals"
         case windowsRecreated = "windowsRecreated"
     }
 
-    public init(agentsInterrupted: Int, at: Int, reason: RecoveryReason, resumable: [RecoveryResumable], stopped: [RecoveryStopped], windowsRecreated: Int) {
+    public init(agentsInterrupted: Int, at: Int, reason: RecoveryReason, resumable: [RecoveryResumable], stopped: [RecoveryStopped], terminals: [RecoveryTerminal]?, windowsRecreated: Int) {
         self.agentsInterrupted = agentsInterrupted
         self.at = at
         self.reason = reason
         self.resumable = resumable
         self.stopped = stopped
+        self.terminals = terminals
         self.windowsRecreated = windowsRecreated
     }
 }
@@ -1124,6 +1147,31 @@ public struct RecoveryStopped: Codable {
 public enum RecoveryProcess: String, Codable {
     case claude = "claude"
     case shell = "shell"
+}
+
+/// A child terminal whose tmux window was lost and recreated as a fresh shell: what ran in
+/// it stopped.
+// MARK: - RecoveryTerminal
+public struct RecoveryTerminal: Codable {
+    /// The job that was running, when one was known.
+    public let command: String?
+    public let terminalID: String
+    public let threadID: String
+    public let title: String
+
+    public enum CodingKeys: String, CodingKey {
+        case command = "command"
+        case terminalID = "terminalId"
+        case threadID = "threadId"
+        case title = "title"
+    }
+
+    public init(command: String?, terminalID: String, threadID: String, title: String) {
+        self.command = command
+        self.terminalID = terminalID
+        self.threadID = threadID
+        self.title = title
+    }
 }
 
 /// One Claude Code session (one .jsonl transcript) belonging to a thread. A thread spans
@@ -1241,6 +1289,9 @@ public struct StateSnapshot: Codable {
     public let seq: Int
     public let sessions: [Session]
     public let statuslines: [Statusline]
+    /// Child terminals of every thread (by thread, then creation). Absent from daemons without
+    /// the `terminals` capability.
+    public let terminals: [AuxTerminal]?
     public let threads: [Thread]
     /// Linked worktrees of repo projects (ccx-made and external). Absent from daemons without
     /// the `worktrees` capability.
@@ -1257,11 +1308,12 @@ public struct StateSnapshot: Codable {
         case seq = "seq"
         case sessions = "sessions"
         case statuslines = "statuslines"
+        case terminals = "terminals"
         case threads = "threads"
         case worktrees = "worktrees"
     }
 
-    public init(activities: [ThreadActivity]?, agents: [Agent], groups: [ThreadGroup]?, lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], threads: [Thread], worktrees: [ProjectWorktree]?) {
+    public init(activities: [ThreadActivity]?, agents: [Agent], groups: [ThreadGroup]?, lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], terminals: [AuxTerminal]?, threads: [Thread], worktrees: [ProjectWorktree]?) {
         self.activities = activities
         self.agents = agents
         self.groups = groups
@@ -1272,6 +1324,7 @@ public struct StateSnapshot: Codable {
         self.seq = seq
         self.sessions = sessions
         self.statuslines = statuslines
+        self.terminals = terminals
         self.threads = threads
         self.worktrees = worktrees
     }
@@ -1318,6 +1371,101 @@ public struct Statusline: Codable {
         self.raw = raw
         self.threadID = threadID
         self.updatedAt = updatedAt
+    }
+}
+
+/// A child terminal of a thread (the apps' bottom drawer): a plain login shell (`$SHELL -l`,
+/// not claude, no ccx shim) in its own tmux window (kind `aux`, named by the id) in the
+/// thread's folder or one of its lanes. Survives app quits and daemon restarts; a recovery
+/// recreates a lost window as a fresh shell (`lastExit.reason` `recovery`). Attach with WS
+/// /v1/terminals/:id/pty.
+// MARK: - AuxTerminal
+public struct AuxTerminal: Codable {
+    /// The foreground job while one runs (`pnpm dev`); absent while the shell sits at its prompt
+    /// (or ended).
+    public let command: String?
+    public let createdAt: Int
+    /// Absolute folder the shell started in.
+    public let cwd: String
+    /// The shell ended (`exit`, Ctrl-D). Opening its PTY starts a fresh shell. Absent = running.
+    public let exited: Bool?
+    /// `trm_` + ULID; also the tmux window name.
+    public let id: String
+    /// The lane (ADR 0003) whose worktree it runs in, when created for a lane.
+    public let laneID: String?
+    /// What ended last (`what: shell`): the shell exited (`code`), or the daemon recreated a
+    /// window tmux had lost (`reason: recovery`; what ran in it was stopped). Compare `at` with
+    /// what was already shown.
+    public let lastExit: LastExit?
+    /// TCP ports its processes listen on, ascending (refreshed about every 3 s).
+    public let ports: [Int]
+    public let threadID: String
+    /// Follows the foreground job (`pnpm dev`, `zsh — shop`) until the user renames it
+    /// (`userTitle`).
+    public let title: String
+    /// Renamed by the user (PATCH): never retitled automatically. Absent = false.
+    public let userTitle: Bool?
+
+    public enum CodingKeys: String, CodingKey {
+        case command = "command"
+        case createdAt = "createdAt"
+        case cwd = "cwd"
+        case exited = "exited"
+        case id = "id"
+        case laneID = "laneId"
+        case lastExit = "lastExit"
+        case ports = "ports"
+        case threadID = "threadId"
+        case title = "title"
+        case userTitle = "userTitle"
+    }
+
+    public init(command: String?, createdAt: Int, cwd: String, exited: Bool?, id: String, laneID: String?, lastExit: LastExit?, ports: [Int], threadID: String, title: String, userTitle: Bool?) {
+        self.command = command
+        self.createdAt = createdAt
+        self.cwd = cwd
+        self.exited = exited
+        self.id = id
+        self.laneID = laneID
+        self.lastExit = lastExit
+        self.ports = ports
+        self.threadID = threadID
+        self.title = title
+        self.userTitle = userTitle
+    }
+}
+
+/// What ended last in this thread's terminal, and how: the tab's `shell` (the pane died) or
+/// `claude` (the session ended; the shell of a terminal tab stays). Cleared when that thing
+/// starts again. Absent: nothing ended since it last started.
+///
+/// What ended last (`what: shell`): the shell exited (`code`), or the daemon recreated a
+/// window tmux had lost (`reason: recovery`; what ran in it was stopped). Compare `at` with
+/// what was already shown.
+// MARK: - LastExit
+public struct LastExit: Codable {
+    /// Unix epoch ms.
+    public let at: Int
+    /// Exit status when known (the pane's process); claude inside a shell reports none.
+    public let code: Int?
+    /// Claude Code's SessionEnd reason when given (`exit`, `logout`, `prompt_input_exit`, …).
+    public let reason: String?
+    /// `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
+    /// terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
+    public let what: RecoveryProcess
+
+    public enum CodingKeys: String, CodingKey {
+        case at = "at"
+        case code = "code"
+        case reason = "reason"
+        case what = "what"
+    }
+
+    public init(at: Int, code: Int?, reason: String?, what: RecoveryProcess) {
+        self.at = at
+        self.code = code
+        self.reason = reason
+        self.what = what
     }
 }
 
@@ -1399,6 +1547,10 @@ public struct Thread: Codable {
     public let permissionMode: String?
     /// Pinned threads are resumed eagerly on recovery (SPEC §4.6).
     public let pinned: Bool
+    /// TCP ports listening (LISTEN) in the thread's main terminal and in its child terminals
+    /// (AuxTerminal.ports), ascending, for the sidebar chip. Refreshed about every 3 s. Absent =
+    /// none.
+    public let ports: [Int]?
     public let projectID: String
     /// There is a conversation with messages to continue (the active session's transcript
     /// exists): offer "Resume conversation". false: nothing to resume (no session yet, or claude
@@ -1465,6 +1617,7 @@ public struct Thread: Codable {
         case pendingSessionID = "pendingSessionId"
         case permissionMode = "permissionMode"
         case pinned = "pinned"
+        case ports = "ports"
         case projectID = "projectId"
         case resumable = "resumable"
         case sessionIDS = "sessionIds"
@@ -1482,7 +1635,7 @@ public struct Thread: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, groupID: String?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, groupID: String?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, ports: [Int]?, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
@@ -1506,6 +1659,7 @@ public struct Thread: Codable {
         self.pendingSessionID = pendingSessionID
         self.permissionMode = permissionMode
         self.pinned = pinned
+        self.ports = ports
         self.projectID = projectID
         self.resumable = resumable
         self.sessionIDS = sessionIDS
@@ -1533,36 +1687,6 @@ public enum ThreadKind: String, Codable {
     case issue = "issue"
     case task = "task"
     case terminal = "terminal"
-}
-
-/// What ended last in this thread's terminal, and how: the tab's `shell` (the pane died) or
-/// `claude` (the session ended; the shell of a terminal tab stays). Cleared when that thing
-/// starts again. Absent: nothing ended since it last started.
-// MARK: - LastExit
-public struct LastExit: Codable {
-    /// Unix epoch ms.
-    public let at: Int
-    /// Exit status when known (the pane's process); claude inside a shell reports none.
-    public let code: Int?
-    /// Claude Code's SessionEnd reason when given (`exit`, `logout`, `prompt_input_exit`, …).
-    public let reason: String?
-    /// `claude`: claude ended (SessionEnd, or the pane of a claude tab died). `shell`: a
-    /// terminal tab's shell ended (Ctrl-D, `exit`): "Restart shell", not "Claude exited".
-    public let what: RecoveryProcess
-
-    public enum CodingKeys: String, CodingKey {
-        case at = "at"
-        case code = "code"
-        case reason = "reason"
-        case what = "what"
-    }
-
-    public init(at: Int, code: Int?, reason: String?, what: RecoveryProcess) {
-        self.at = at
-        self.code = code
-        self.reason = reason
-        self.what = what
-    }
 }
 
 /// The thread's claude session is also open in a terminal outside ccx's tmux (refreshed
@@ -1723,6 +1847,9 @@ public enum EventType: String, Codable {
     case sessionUpdated = "session.updated"
     case snapshot = "snapshot"
     case statusline = "statusline"
+    case terminalCreated = "terminal.created"
+    case terminalDeleted = "terminal.deleted"
+    case terminalUpdated = "terminal.updated"
     case threadActivity = "thread.activity"
     case threadCreated = "thread.created"
     case threadDeleted = "thread.deleted"
@@ -1810,7 +1937,9 @@ public struct HealthResponse: Codable {
     /// tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree,
     /// project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete`
     /// (removeLanes), `groups` (ThreadGroup, /v1/projects/:id/groups, /v1/groups/:id,
-    /// Thread.groupId, group.* events).
+    /// Thread.groupId, group.* events), `terminals` (AuxTerminal: /v1/threads/:id/terminals,
+    /// /v1/terminals/:id[/pty], terminal.* events, Thread.ports), `pty.autoSize` (a viewer gets
+    /// size control while no primary is attached).
     public let capabilities: [String]?
     /// Absolute path of the running daemon executable (the self-contained binary, or bun when
     /// run from source).
@@ -2485,6 +2614,8 @@ public struct DeleteThreadResponse: Codable {
     public let lanes: [DeleteLanePlan]?
     /// Processes that ran in the thread's terminal and were stopped with it.
     public let stopped: [DeleteProcess]?
+    /// Child terminals that were closed (absent: none).
+    public let terminals: [DeleteTerminalPlan]?
     public let threadID: String
     public let windowKilled: Bool
     /// What happened to the thread's folder (`action: remove` = removed). Absent when it has
@@ -2499,18 +2630,20 @@ public struct DeleteThreadResponse: Codable {
         case keptWorktree = "keptWorktree"
         case lanes = "lanes"
         case stopped = "stopped"
+        case terminals = "terminals"
         case threadID = "threadId"
         case windowKilled = "windowKilled"
         case worktree = "worktree"
         case worktreeRemoved = "worktreeRemoved"
     }
 
-    public init(branch: DeleteBranchPlan?, branchDeleted: Bool, keptWorktree: String?, lanes: [DeleteLanePlan]?, stopped: [DeleteProcess]?, threadID: String, windowKilled: Bool, worktree: DeleteWorktreePlan?, worktreeRemoved: Bool) {
+    public init(branch: DeleteBranchPlan?, branchDeleted: Bool, keptWorktree: String?, lanes: [DeleteLanePlan]?, stopped: [DeleteProcess]?, terminals: [DeleteTerminalPlan]?, threadID: String, windowKilled: Bool, worktree: DeleteWorktreePlan?, worktreeRemoved: Bool) {
         self.branch = branch
         self.branchDeleted = branchDeleted
         self.keptWorktree = keptWorktree
         self.lanes = lanes
         self.stopped = stopped
+        self.terminals = terminals
         self.threadID = threadID
         self.windowKilled = windowKilled
         self.worktree = worktree
@@ -2669,6 +2802,36 @@ public enum What: String, Codable {
     case claude = "claude"
     case program = "program"
     case shell = "shell"
+}
+
+/// A child terminal closed with its thread (or alone): its window is killed and what runs in
+/// it is stopped.
+// MARK: - DeleteTerminalPlan
+public struct DeleteTerminalPlan: Codable {
+    /// The foreground job that is stopped (`pnpm dev`); absent when the shell sits at its prompt.
+    public let command: String?
+    /// Ports that stop listening.
+    public let ports: [Int]
+    /// Its shell is alive (false: it had already exited or its window is gone).
+    public let running: Bool
+    public let terminalID: String
+    public let title: String
+
+    public enum CodingKeys: String, CodingKey {
+        case command = "command"
+        case ports = "ports"
+        case running = "running"
+        case terminalID = "terminalId"
+        case title = "title"
+    }
+
+    public init(command: String?, ports: [Int], running: Bool, terminalID: String, title: String) {
+        self.command = command
+        self.ports = ports
+        self.running = running
+        self.terminalID = terminalID
+        self.title = title
+    }
 }
 
 /// What happened to the thread's folder (`action: remove` = removed). Absent when it has
@@ -3090,6 +3253,8 @@ public struct ThreadDeletePreview: Codable {
     /// changes needs `discardChanges` (409 `worktree_dirty`), or a choice is not possible
     /// (`blocked`). Never true with the default choices.
     public let requiresForce: Bool
+    /// Its child terminals: each window is closed and what runs in it stops (absent: none).
+    public let terminals: [DeleteTerminalPlan]?
     public let threadID: String
     public let title: String
     public let worktree: DeleteWorktreePlan?
@@ -3106,12 +3271,13 @@ public struct ThreadDeletePreview: Codable {
         case newWorktreeOwner = "newWorktreeOwner"
         case processes = "processes"
         case requiresForce = "requiresForce"
+        case terminals = "terminals"
         case threadID = "threadId"
         case title = "title"
         case worktree = "worktree"
     }
 
-    public init(blocked: String?, branch: DeleteBranchPlan?, childrenMovedToTopLevel: [String], closesTab: Bool, conversationKept: Bool, kind: ThreadKind, lanes: [DeleteLanePlan]?, mainRepoTouched: Bool, newWorktreeOwner: String?, processes: [DeleteProcess], requiresForce: Bool, threadID: String, title: String, worktree: DeleteWorktreePlan?) {
+    public init(blocked: String?, branch: DeleteBranchPlan?, childrenMovedToTopLevel: [String], closesTab: Bool, conversationKept: Bool, kind: ThreadKind, lanes: [DeleteLanePlan]?, mainRepoTouched: Bool, newWorktreeOwner: String?, processes: [DeleteProcess], requiresForce: Bool, terminals: [DeleteTerminalPlan]?, threadID: String, title: String, worktree: DeleteWorktreePlan?) {
         self.blocked = blocked
         self.branch = branch
         self.childrenMovedToTopLevel = childrenMovedToTopLevel
@@ -3123,6 +3289,7 @@ public struct ThreadDeletePreview: Codable {
         self.newWorktreeOwner = newWorktreeOwner
         self.processes = processes
         self.requiresForce = requiresForce
+        self.terminals = terminals
         self.threadID = threadID
         self.title = title
         self.worktree = worktree
@@ -3303,6 +3470,92 @@ public struct ListWorktreesResponse: Codable {
     public init(projectID: String, worktrees: [ProjectWorktree]) {
         self.projectID = projectID
         self.worktrees = worktrees
+    }
+}
+
+/// GET /v1/threads/:id/terminals: the thread's child terminals, oldest first.
+// MARK: - ListTerminalsResponse
+public struct ListTerminalsResponse: Codable {
+    public let terminals: [AuxTerminal]
+    public let threadID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case terminals = "terminals"
+        case threadID = "threadId"
+    }
+
+    public init(terminals: [AuxTerminal], threadID: String) {
+        self.terminals = terminals
+        self.threadID = threadID
+    }
+}
+
+/// POST /v1/threads/:id/terminals → 201 TerminalResponse. Opens a login shell in a new tmux
+/// window right away; attach with WS /v1/terminals/:id/pty (the first client to attach sizes
+/// it). Not for unmanaged threads (409).
+// MARK: - CreateTerminalRequest
+public struct CreateTerminalRequest: Codable {
+    /// A lane id (`lane_…`) of the thread's project, or an absolute folder inside the thread's
+    /// folder (its worktree / cwd). Default: the thread's folder.
+    public let cwd: String?
+    /// Fixed title (as if renamed). Default: follows the foreground job.
+    public let title: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case cwd = "cwd"
+        case title = "title"
+    }
+
+    public init(cwd: String?, title: String?) {
+        self.cwd = cwd
+        self.title = title
+    }
+}
+
+/// PATCH /v1/terminals/:id → TerminalResponse. Renaming stops the automatic title.
+// MARK: - UpdateTerminalRequest
+public struct UpdateTerminalRequest: Codable {
+    public let title: String
+
+    public enum CodingKeys: String, CodingKey {
+        case title = "title"
+    }
+
+    public init(title: String) {
+        self.title = title
+    }
+}
+
+// MARK: - TerminalResponse
+public struct TerminalResponse: Codable {
+    public let terminal: AuxTerminal
+
+    public enum CodingKeys: String, CodingKey {
+        case terminal = "terminal"
+    }
+
+    public init(terminal: AuxTerminal) {
+        self.terminal = terminal
+    }
+}
+
+/// DELETE /v1/terminals/:id: its window is killed (what runs in it stops).
+// MARK: - DeleteTerminalResponse
+public struct DeleteTerminalResponse: Codable {
+    public let stopped: DeleteTerminalPlan
+    public let terminalID: String
+    public let threadID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case stopped = "stopped"
+        case terminalID = "terminalId"
+        case threadID = "threadId"
+    }
+
+    public init(stopped: DeleteTerminalPlan, terminalID: String, threadID: String) {
+        self.stopped = stopped
+        self.terminalID = terminalID
+        self.threadID = threadID
     }
 }
 
@@ -3955,8 +4208,9 @@ public enum PtyClientMessageType: String, Codable {
 
 /// Text frame from the daemon on WS /v1/threads/:id/pty. Binary frames are raw terminal
 /// output. `ready`/`selected` carry threadId, viewSession, clientId and role; `role` (sent
-/// when size control moves) carries role and clientId; `exit` carries code (the attach
-/// client ended); `error` carries message.
+/// when size control moves: POST …/size-control, or automatically: a viewer gets it while no
+/// primary is attached, a primary that attaches takes it back) carries role and clientId;
+/// `exit` carries code (the attach client ended); `error` carries message.
 // MARK: - PtyServerMessage
 public struct PtyServerMessage: Codable {
     /// This terminal connection's id (`pty-…`): what POST /v1/threads/:id/size-control takes.

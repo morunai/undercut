@@ -626,7 +626,13 @@ export type Thread = {
     /**
      * Pinned threads are resumed eagerly on recovery (SPEC §4.6).
      */
-    pinned:    boolean;
+    pinned: boolean;
+    /**
+     * TCP ports listening (LISTEN) in the thread's main terminal and in its child terminals
+     * (AuxTerminal.ports), ascending, for the sidebar chip. Refreshed about every 3 s. Absent =
+     * none.
+     */
+    ports?:    number[];
     projectId: string;
     /**
      * There is a conversation with messages to continue (the active session's transcript
@@ -704,6 +710,10 @@ export type ThreadKind = "issue" | "fork" | "task" | "terminal";
  * What ended last in this thread's terminal, and how: the tab's `shell` (the pane died) or
  * `claude` (the session ended; the shell of a terminal tab stays). Cleared when that thing
  * starts again. Absent: nothing ended since it last started.
+ *
+ * What ended last (`what: shell`): the shell exited (`code`), or the daemon recreated a
+ * window tmux had lost (`reason: recovery`; what ran in it was stopped). Compare `at` with
+ * what was already shown.
  */
 export type LastExit = {
     /**
@@ -1769,6 +1779,132 @@ export type GroupDeletedEventPayload = {
 }
 
 /**
+ * A child terminal was opened (POST /v1/threads/:id/terminals).
+ */
+export type TerminalCreatedEvent = {
+    payload: TerminalCreatedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "terminal.created";
+}
+
+export type TerminalCreatedEventPayload = {
+    terminal: AuxTerminal;
+}
+
+/**
+ * A child terminal of a thread (the apps' bottom drawer): a plain login shell (`$SHELL -l`,
+ * not claude, no ccx shim) in its own tmux window (kind `aux`, named by the id) in the
+ * thread's folder or one of its lanes. Survives app quits and daemon restarts; a recovery
+ * recreates a lost window as a fresh shell (`lastExit.reason` `recovery`). Attach with WS
+ * /v1/terminals/:id/pty.
+ */
+export type AuxTerminal = {
+    /**
+     * The foreground job while one runs (`pnpm dev`); absent while the shell sits at its prompt
+     * (or ended).
+     */
+    command?:  string;
+    createdAt: number;
+    /**
+     * Absolute folder the shell started in.
+     */
+    cwd: string;
+    /**
+     * The shell ended (`exit`, Ctrl-D). Opening its PTY starts a fresh shell. Absent = running.
+     */
+    exited?: boolean;
+    /**
+     * `trm_` + ULID; also the tmux window name.
+     */
+    id: string;
+    /**
+     * The lane (ADR 0003) whose worktree it runs in, when created for a lane.
+     */
+    laneId?: string;
+    /**
+     * What ended last (`what: shell`): the shell exited (`code`), or the daemon recreated a
+     * window tmux had lost (`reason: recovery`; what ran in it was stopped). Compare `at` with
+     * what was already shown.
+     */
+    lastExit?: LastExit;
+    /**
+     * TCP ports its processes listen on, ascending (refreshed about every 3 s).
+     */
+    ports:    number[];
+    threadId: string;
+    /**
+     * Follows the foreground job (`pnpm dev`, `zsh — shop`) until the user renames it
+     * (`userTitle`).
+     */
+    title: string;
+    /**
+     * Renamed by the user (PATCH): never retitled automatically. Absent = false.
+     */
+    userTitle?: boolean;
+}
+
+/**
+ * A child terminal changed: title, foreground command, ports, exited / restarted, lastExit.
+ * Replace it.
+ */
+export type TerminalUpdatedEvent = {
+    payload: TerminalUpdatedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "terminal.updated";
+}
+
+export type TerminalUpdatedEventPayload = {
+    terminal: AuxTerminal;
+}
+
+/**
+ * A child terminal was closed (DELETE /v1/terminals/:id, or its thread was deleted).
+ */
+export type TerminalDeletedEvent = {
+    payload: TerminalDeletedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "terminal.deleted";
+}
+
+export type TerminalDeletedEventPayload = {
+    terminalId: string;
+    threadId:   string;
+}
+
+/**
  * A device presented the pairing code: ask the user on the Mac (approve / deny, showing
  * `claim.deviceName` and `claim.peer`).
  */
@@ -1972,7 +2108,11 @@ export type RecoveryInfo = {
     reason:            RecoveryReason;
     resumable:         RecoveryResumable[];
     stopped:           RecoveryStopped[];
-    windowsRecreated:  number;
+    /**
+     * Child terminals recreated as fresh shells (absent: none).
+     */
+    terminals?:       RecoveryTerminal[];
+    windowsRecreated: number;
 }
 
 export type RecoveryReason = "startup" | "tmux_lost";
@@ -2000,6 +2140,20 @@ export type RecoveryStopped = {
      * Claude was in the middle of a turn (working / waiting for a permission).
      */
     wasWorking?: boolean;
+}
+
+/**
+ * A child terminal whose tmux window was lost and recreated as a fresh shell: what ran in
+ * it stopped.
+ */
+export type RecoveryTerminal = {
+    /**
+     * The job that was running, when one was known.
+     */
+    command?:   string;
+    terminalId: string;
+    threadId:   string;
+    title:      string;
 }
 
 /**
@@ -2063,7 +2217,12 @@ export type StateSnapshot = {
     seq:         number;
     sessions:    Session[];
     statuslines: Statusline[];
-    threads:     Thread[];
+    /**
+     * Child terminals of every thread (by thread, then creation). Absent from daemons without
+     * the `terminals` capability.
+     */
+    terminals?: AuxTerminal[];
+    threads:    Thread[];
     /**
      * Linked worktrees of repo projects (ccx-made and external). Absent from daemons without
      * the `worktrees` capability.
@@ -2114,7 +2273,9 @@ export type HealthResponse = {
      * tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree,
      * project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete`
      * (removeLanes), `groups` (ThreadGroup, /v1/projects/:id/groups, /v1/groups/:id,
-     * Thread.groupId, group.* events).
+     * Thread.groupId, group.* events), `terminals` (AuxTerminal: /v1/threads/:id/terminals,
+     * /v1/terminals/:id[/pty], terminal.* events, Thread.ports), `pty.autoSize` (a viewer gets
+     * size control while no primary is attached).
      */
     capabilities?: string[];
     /**
@@ -2531,7 +2692,11 @@ export type DeleteThreadResponse = {
     /**
      * Processes that ran in the thread's terminal and were stopped with it.
      */
-    stopped?:     DeleteProcess[];
+    stopped?: DeleteProcess[];
+    /**
+     * Child terminals that were closed (absent: none).
+     */
+    terminals?:   DeleteTerminalPlan[];
     threadId:     string;
     windowKilled: boolean;
     /**
@@ -2646,6 +2811,27 @@ export type DeleteProcess = {
  * `program` running in it.
  */
 export type What = "claude" | "shell" | "program";
+
+/**
+ * A child terminal closed with its thread (or alone): its window is killed and what runs in
+ * it is stopped.
+ */
+export type DeleteTerminalPlan = {
+    /**
+     * The foreground job that is stopped (`pnpm dev`); absent when the shell sits at its prompt.
+     */
+    command?: string;
+    /**
+     * Ports that stop listening.
+     */
+    ports: number[];
+    /**
+     * Its shell is alive (false: it had already exited or its window is gone).
+     */
+    running:    boolean;
+    terminalId: string;
+    title:      string;
+}
 
 /**
  * What happened to the thread's folder (`action: remove` = removed). Absent when it has
@@ -2987,9 +3173,13 @@ export type ThreadDeletePreview = {
      * (`blocked`). Never true with the default choices.
      */
     requiresForce: boolean;
-    threadId:      string;
-    title:         string;
-    worktree?:     DeleteWorktreePlan;
+    /**
+     * Its child terminals: each window is closed and what runs in it stops (absent: none).
+     */
+    terminals?: DeleteTerminalPlan[];
+    threadId:   string;
+    title:      string;
+    worktree?:  DeleteWorktreePlan;
 }
 
 /**
@@ -3115,6 +3305,51 @@ export type MoveWorktreeResponse = {
 export type ListWorktreesResponse = {
     projectId: string;
     worktrees: ProjectWorktree[];
+}
+
+/**
+ * GET /v1/threads/:id/terminals: the thread's child terminals, oldest first.
+ */
+export type ListTerminalsResponse = {
+    terminals: AuxTerminal[];
+    threadId:  string;
+}
+
+/**
+ * POST /v1/threads/:id/terminals → 201 TerminalResponse. Opens a login shell in a new tmux
+ * window right away; attach with WS /v1/terminals/:id/pty (the first client to attach sizes
+ * it). Not for unmanaged threads (409).
+ */
+export type CreateTerminalRequest = {
+    /**
+     * A lane id (`lane_…`) of the thread's project, or an absolute folder inside the thread's
+     * folder (its worktree / cwd). Default: the thread's folder.
+     */
+    cwd?: string;
+    /**
+     * Fixed title (as if renamed). Default: follows the foreground job.
+     */
+    title?: string;
+}
+
+/**
+ * PATCH /v1/terminals/:id → TerminalResponse. Renaming stops the automatic title.
+ */
+export type UpdateTerminalRequest = {
+    title: string;
+}
+
+export type TerminalResponse = {
+    terminal: AuxTerminal;
+}
+
+/**
+ * DELETE /v1/terminals/:id: its window is killed (what runs in it stops).
+ */
+export type DeleteTerminalResponse = {
+    stopped:    DeleteTerminalPlan;
+    terminalId: string;
+    threadId:   string;
 }
 
 /**
@@ -3503,8 +3738,9 @@ export type PtyClientMessageType = "resize" | "select";
 /**
  * Text frame from the daemon on WS /v1/threads/:id/pty. Binary frames are raw terminal
  * output. `ready`/`selected` carry threadId, viewSession, clientId and role; `role` (sent
- * when size control moves) carries role and clientId; `exit` carries code (the attach
- * client ended); `error` carries message.
+ * when size control moves: POST …/size-control, or automatically: a viewer gets it while no
+ * primary is attached, a primary that attaches takes it back) carries role and clientId;
+ * `exit` carries code (the attach client ended); `error` carries message.
  */
 export type PtyServerMessage = {
     /**
@@ -3711,6 +3947,9 @@ export type Event =
   | GroupCreatedEvent
   | GroupUpdatedEvent
   | GroupDeletedEvent
+  | TerminalCreatedEvent
+  | TerminalUpdatedEvent
+  | TerminalDeletedEvent
   | PairingRequestedEvent
   | PairingResolvedEvent
   | DeviceRevokedEvent
@@ -3749,6 +3988,9 @@ export const EVENT_TYPES = [
   "group.created",
   "group.updated",
   "group.deleted",
+  "terminal.created",
+  "terminal.updated",
+  "terminal.deleted",
   "pairing.requested",
   "pairing.resolved",
   "device.revoked",

@@ -1,5 +1,6 @@
 import type {
   Agent,
+  AuxTerminal,
   Lane,
   PermissionRequest,
   Project,
@@ -38,6 +39,17 @@ export const group: ThreadGroup = {
   createdAt: 1_700_000_000_000,
 };
 
+export const auxTerminal: AuxTerminal = {
+  id: "trm_01jexample",
+  threadId: "thr_01jexample",
+  title: "pnpm dev",
+  cwd: "/tmp/wt/thr_01jexample",
+  command: "pnpm dev",
+  ports: [5173],
+  lastExit: { what: "shell", reason: "recovery", at: 1_700_000_000_100 },
+  createdAt: 1_700_000_000_000,
+};
+
 export const thread: Thread = {
   id: "thr_01jexample",
   projectId: project.id,
@@ -51,6 +63,7 @@ export const thread: Thread = {
   sessionIds: ["8f9c0e8e-0000-4000-8000-000000000001"],
   activeSessionId: "8f9c0e8e-0000-4000-8000-000000000001",
   groupId: group.id,
+  ports: [5173],
   pinned: false,
   createdAt: 1_700_000_000_000,
   updatedAt: 1_700_000_000_500,
@@ -257,4 +270,5 @@ export const state: StateSnapshot = {
   permissions: [permission],
   lanes: [lane],
   groups: [group],
+  terminals: [auxTerminal],
 };

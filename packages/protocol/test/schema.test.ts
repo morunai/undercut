@@ -54,6 +54,8 @@ describe("entities", () => {
     ["project.schema.json", fx.project],
     ["project.schema.json", fx.workspace],
     ["project.schema.json#/$defs/ThreadGroup", fx.group],
+    ["thread.schema.json#/$defs/AuxTerminal", fx.auxTerminal],
+    ["thread.schema.json#/$defs/AuxTerminal", { ...fx.auxTerminal, command: undefined, ports: [], exited: true }],
     ["thread.schema.json", fx.workspaceThread],
     ["lane.schema.json", fx.lane],
     ["lane.schema.json", { ...fx.lane, threadId: undefined, dirty: undefined, base: undefined }],
@@ -277,6 +279,9 @@ describe("events", () => {
     { type: "group.created", seq: 21, ts: 21, payload: { group: fx.group } },
     { type: "group.updated", seq: 22, ts: 22, payload: { group: { ...fx.group, collapsed: true, order: 1 } } },
     { type: "group.deleted", seq: 23, ts: 23, payload: { groupId: fx.group.id, projectId: fx.project.id } },
+    { type: "terminal.created", seq: 24, ts: 24, threadId: fx.thread.id, payload: { terminal: fx.auxTerminal } },
+    { type: "terminal.updated", seq: 25, ts: 25, payload: { terminal: { ...fx.auxTerminal, ports: [] } } },
+    { type: "terminal.deleted", seq: 26, ts: 26, payload: { terminalId: fx.auxTerminal.id, threadId: fx.thread.id } },
   );
 
   test("EVENT_TYPES covers the SPEC event set", () => {
@@ -306,6 +311,9 @@ describe("events", () => {
         "session.updated",
         "snapshot",
         "statusline",
+        "terminal.created",
+        "terminal.deleted",
+        "terminal.updated",
         "transcript.appended",
         "thread.created",
         "thread.deleted",
@@ -389,6 +397,19 @@ describe("api bodies", () => {
       validate(def("DeleteGroupResponse"), { groupId: fx.group.id, projectId: fx.project.id, threadIds: [] }),
     ).toBe(true);
     expect(validate(def("UpdateThreadRequest"), { groupId: null })).toBe(true);
+    expect(validate(def("ListTerminalsResponse"), { threadId: "t", terminals: [fx.auxTerminal] })).toBe(true);
+    expect(validate(def("CreateTerminalRequest"), {})).toBe(true);
+    expect(validate(def("CreateTerminalRequest"), { title: "dev", cwd: "lane_0123456789abcdef" })).toBe(true);
+    expect(validate(def("UpdateTerminalRequest"), { title: "server" })).toBe(true);
+    expect(validate(def("TerminalResponse"), { terminal: fx.auxTerminal })).toBe(true);
+    const stopped = {
+      terminalId: fx.auxTerminal.id,
+      title: "pnpm dev",
+      running: true,
+      command: "pnpm dev",
+      ports: [5173],
+    };
+    expect(validate(def("DeleteTerminalResponse"), { terminalId: "x", threadId: "t", stopped })).toBe(true);
     expect(validate(def("CreateThreadRequest"), { projectId: "p", groupId: fx.group.id })).toBe(true);
     expect(
       validate(def("LaneShellResponse"), { ok: true, laneId: fx.lane.id, tmuxWindow: fx.lane.id, created: true }),
@@ -414,6 +435,9 @@ describe("api bodies", () => {
     expect(validate(def("CreateGroupRequest"), { name: "a\nb" })).toBe(false);
     expect(validate(def("CreateGroupRequest"), { name: "x", color: "red" })).toBe(false);
     expect(validate(def("UpdateGroupRequest"), {})).toBe(false);
+    expect(validate(def("UpdateTerminalRequest"), {})).toBe(false);
+    expect(validate(def("UpdateTerminalRequest"), { title: "a\nb" })).toBe(false);
+    expect(validate("thread.schema.json#/$defs/AuxTerminal", { ...fx.auxTerminal, ports: [70000] })).toBe(false);
     expect(validate(def("UpdateGroupRequest"), { order: -1 })).toBe(false);
     expect(
       validate("event.schema.json", {

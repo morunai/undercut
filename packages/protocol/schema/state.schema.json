@@ -54,6 +54,13 @@
         "$ref": "project.schema.json#/$defs/ThreadGroup"
       }
     },
+    "terminals": {
+      "type": "array",
+      "description": "Child terminals of every thread (by thread, then creation). Absent from daemons without the `terminals` capability.",
+      "items": {
+        "$ref": "thread.schema.json#/$defs/AuxTerminal"
+      }
+    },
     "lanes": {
       "type": "array",
       "description": "Observed git worktrees of workspace projects (ADR 0003). Absent from daemons before ADR 0003.",
@@ -166,6 +173,35 @@
           "type": "integer",
           "minimum": 0,
           "description": "Subagents and background shells marked interrupted."
+        },
+        "terminals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecoveryTerminal"
+          },
+          "description": "Child terminals recreated as fresh shells (absent: none)."
+        }
+      }
+    },
+    "RecoveryTerminal": {
+      "title": "RecoveryTerminal",
+      "description": "A child terminal whose tmux window was lost and recreated as a fresh shell: what ran in it stopped.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["terminalId", "threadId", "title"],
+      "properties": {
+        "terminalId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string",
+          "description": "The job that was running, when one was known."
         }
       }
     }

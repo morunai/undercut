@@ -4,10 +4,12 @@ import type {
   CreateGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
+  CreateTerminalRequest,
   CreateThreadRequest,
   CreateThreadResponse,
   DeleteGroupResponse,
   DeleteProjectResponse,
+  DeleteTerminalResponse,
   DeleteThreadRequest,
   DeleteThreadResponse,
   FolderAccessResponse,
@@ -24,6 +26,7 @@ import type {
   ListDevicesResponse,
   ListGroupsResponse,
   ListLanesResponse,
+  ListTerminalsResponse,
   ListWorktreesResponse,
   MoveWorktreeRequest,
   MoveWorktreeResponse,
@@ -52,11 +55,13 @@ import type {
   StateSnapshot,
   TakeoverRequest,
   TakeoverResponse,
+  TerminalResponse,
   ThreadDeletePreview,
   TranscriptPage,
   UpdateGroupRequest,
   UpdateProjectRequest,
   UpdateProjectResponse,
+  UpdateTerminalRequest,
   UpdateThreadRequest,
   UpdateThreadResponse,
 } from "./generated/types";
@@ -117,8 +122,11 @@ export const TRANSCRIPT_PAGE_MAX = 1000;
  * loopback AND the Tailscale listener (DECISIONS-2026-12-13 "PTY over Tailscale": token + Tailscale whois +
  * Host/Origin guards; the bearer subprotocol stays loopback-only, so remote clients send the header).
  * Binary frames carry raw terminal bytes; text frames carry `PtyClientMessage` / `PtyServerMessage` JSON. On a
- * lane PTY the `threadId` fields of those messages carry the lane id. `role` (`PtyRole`): `primary` sets the window
- * size, `viewer` never resizes it (default: primary on loopback with the Mac's token, viewer otherwise).
+ * lane PTY the `threadId` fields of those messages carry the lane id (the terminal id on WS /v1/terminals/:id/pty).
+ * `role` (`PtyRole`): `primary` sets the window size, `viewer` never resizes it (default: primary on loopback with the
+ * Mac's token, viewer otherwise). While no primary is attached to a window, a viewer gets size control automatically
+ * (a `role` frame says so, also in `ready`); a primary that attaches later takes it back (`role: viewer` to the
+ * viewer), and when the last primary leaves a viewer gets it again.
  */
 export const PTY_PARAMS = { cols: "cols", rows: "rows", role: "role" } as const;
 
@@ -314,6 +322,16 @@ export const ROUTES = {
   scroll: { method: "POST", path: "/v1/threads/:id/scroll" },
   /** WS PTY bridge to the thread's tmux window through a grouped view session (loopback + Tailscale). */
   pty: { method: "GET", path: "/v1/threads/:id/pty" },
+  /** Child terminals (AuxTerminal) of a thread: the apps' bottom drawer. */
+  threadTerminals: { method: "GET", path: "/v1/threads/:id/terminals" },
+  /** CreateTerminalRequest {title?, cwd?} → 201 TerminalResponse: a login shell in a new tmux window. */
+  createTerminal: { method: "POST", path: "/v1/threads/:id/terminals" },
+  /** UpdateTerminalRequest {title}: rename (stops the automatic title). */
+  updateTerminal: { method: "PATCH", path: "/v1/terminals/:id" },
+  /** Kill the terminal's window (what runs in it stops). */
+  deleteTerminal: { method: "DELETE", path: "/v1/terminals/:id" },
+  /** WS PTY bridge to a child terminal (a dead shell is restarted first); same frames and roles as `pty`. */
+  terminalPty: { method: "GET", path: "/v1/terminals/:id/pty" },
   /** Terminals showing the thread and which one sets its size. */
   sizeControl: { method: "GET", path: "/v1/threads/:id/size-control" },
   /** Hand size control to one terminal (SizeControlRequest); the other primaries become viewers. */
@@ -391,6 +409,11 @@ export interface RouteBodies {
   scrollPosition: { request: undefined; response: ScrollPosition };
   scroll: { request: ScrollRequest; response: ScrollPosition };
   pty: { request: undefined; response: undefined };
+  threadTerminals: { request: undefined; response: ListTerminalsResponse };
+  createTerminal: { request: CreateTerminalRequest | undefined; response: TerminalResponse };
+  updateTerminal: { request: UpdateTerminalRequest; response: TerminalResponse };
+  deleteTerminal: { request: undefined; response: DeleteTerminalResponse };
+  terminalPty: { request: undefined; response: undefined };
   sizeControl: { request: undefined; response: SizeControlResponse };
   giveSizeControl: { request: SizeControlRequest; response: SizeControlResponse };
   lanes: { request: undefined; response: ListLanesResponse };

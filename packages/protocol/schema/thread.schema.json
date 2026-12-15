@@ -131,6 +131,15 @@
       "type": "boolean",
       "description": "`terminal` threads only: a claude started in this terminal is running (SessionStart seen, no SessionEnd yet). Prompts are accepted only while true. Absent = false."
     },
+    "ports": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535
+      },
+      "description": "TCP ports listening (LISTEN) in the thread's main terminal and in its child terminals (AuxTerminal.ports), ascending, for the sidebar chip. Refreshed about every 3 s. Absent = none."
+    },
     "openElsewhere": {
       "$ref": "#/$defs/OpenElsewhere",
       "description": "The thread's claude session is also open in a terminal outside ccx's tmux (refreshed every ~10 s and on SessionStart/SessionEnd hooks). Offer \"Take over\" (POST /v1/threads/:id/takeover). Absent = not open elsewhere."
@@ -326,6 +335,62 @@
         "at": {
           "type": "integer",
           "description": "Unix epoch ms."
+        }
+      }
+    },
+    "AuxTerminal": {
+      "title": "AuxTerminal",
+      "description": "A child terminal of a thread (the apps' bottom drawer): a plain login shell (`$SHELL -l`, not claude, no ccx shim) in its own tmux window (kind `aux`, named by the id) in the thread's folder or one of its lanes. Survives app quits and daemon restarts; a recovery recreates a lost window as a fresh shell (`lastExit.reason` `recovery`). Attach with WS /v1/terminals/:id/pty.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "threadId", "title", "cwd", "ports", "createdAt"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "`trm_` + ULID; also the tmux window name."
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string",
+          "description": "Follows the foreground job (`pnpm dev`, `zsh — shop`) until the user renames it (`userTitle`)."
+        },
+        "userTitle": {
+          "type": "boolean",
+          "description": "Renamed by the user (PATCH): never retitled automatically. Absent = false."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Absolute folder the shell started in."
+        },
+        "laneId": {
+          "type": "string",
+          "description": "The lane (ADR 0003) whose worktree it runs in, when created for a lane."
+        },
+        "command": {
+          "type": "string",
+          "description": "The foreground job while one runs (`pnpm dev`); absent while the shell sits at its prompt (or ended)."
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "description": "TCP ports its processes listen on, ascending (refreshed about every 3 s)."
+        },
+        "exited": {
+          "type": "boolean",
+          "description": "The shell ended (`exit`, Ctrl-D). Opening its PTY starts a fresh shell. Absent = running."
+        },
+        "lastExit": {
+          "$ref": "#/$defs/LastExit",
+          "description": "What ended last (`what: shell`): the shell exited (`code`), or the daemon recreated a window tmux had lost (`reason: recovery`; what ran in it was stopped). Compare `at` with what was already shown."
+        },
+        "createdAt": {
+          "type": "integer"
         }
       }
     }
