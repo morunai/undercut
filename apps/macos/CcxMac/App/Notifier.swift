@@ -20,7 +20,12 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     var isWindowKey: () -> Bool = { NSApp.isActive && NSApp.keyWindow != nil }
 
     private var notifiedPermissions: Set<String> = []
-    private var center: UNUserNotificationCenter? { AppModel.isUnitTestHost ? nil : UNUserNotificationCenter.current() }
+    private var center: UNUserNotificationCenter? {
+        #if DEBUG
+        if DebugLaunch.background { return nil }
+        #endif
+        return AppModel.isUnitTestHost ? nil : UNUserNotificationCenter.current()
+    }
     /// Notifications that would have been posted (tests, and a record for the debug automation).
     private(set) var posted: [(kind: Kind, title: String, body: String)] = []
 

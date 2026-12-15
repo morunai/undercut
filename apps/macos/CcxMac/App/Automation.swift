@@ -1,6 +1,50 @@
 #if DEBUG
 import AppKit
 import Foundation
+import SwiftUI
+
+/// Screenshot runs opt in before SwiftUI creates its normal, keyable Window.
+@main
+@MainActor
+enum DebugLaunch {
+    static let background = ProcessInfo.processInfo.environment["CCX_AUTOMATION_BACKGROUND"] == "1"
+
+    static func main() {
+        if AppModel.isUnitTestHost {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.prohibited)
+            app.run()
+        } else if background {
+            backgroundWindow()
+        } else {
+            CcxMacApp.main()
+        }
+    }
+
+    private final class PreviewPanel: NSPanel {
+        override var canBecomeKey: Bool { false }
+        override var canBecomeMain: Bool { false }
+    }
+
+    private static func backgroundWindow() {
+        let config = DaemonConfig.fromEnvironment()
+        guard config.isIsolated, config.isolationProblem == nil, config.daemonHome != nil else { return }
+        let app = NSApplication.shared
+        guard app.setActivationPolicy(.accessory) else { return }
+        app.appearance = NSAppearance(named: .darkAqua)
+        let panel = PreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 1420, height: 860),
+                                 styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView, .resizable],
+                                 backing: .buffered, defer: false)
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.hidesOnDeactivate = false
+        panel.ignoresMouseEvents = true
+        panel.contentView = NSHostingView(rootView: MainView().environment(AppModel.live()).environment(TerminalSettings.shared))
+        panel.center()
+        panel.orderBack(nil)
+        withExtendedLifetime(panel) { app.run() }
+    }
+}
 
 /// Debug-build automation for screenshot and perf runs (never compiled into Release):
 ///
@@ -14,7 +58,10 @@ enum Automation {
         let center = DistributedNotificationCenter.default()
         center.addObserver(forName: name, object: nil, queue: .main) { note in
             guard let command = note.object as? String else { return }
-            MainActor.assumeIsolated { run(command, model: model) }
+            MainActor.assumeIsolated {
+                if DebugLaunch.background && !command.hasPrefix("isolated:") { return }
+                run(command, model: model)
+            }
         }
         // AppKit holds distributed notifications back while the app is in the background and delivers them in a
         // burst later: commands would run out of step with the test that sends them. Keep delivery on.
@@ -119,6 +166,7 @@ enum Automation {
         case "recheck": Task { await model.daemon.recheckPrerequisites() }
         case "settings-tab": if parts.count > 1 { AppModel.sharedDefaults.set(parts[1], forKey: "ccx.settingsTab") }
         case "settings":
+            guard !DebugLaunch.background else { return }
             if parts.count > 1 { AppModel.sharedDefaults.set(parts[1], forKey: "ccx.settingsTab") }
             NSApp.activate(ignoringOtherApps: true)
             if let menu = NSApp.mainMenu?.items.first?.submenu,
@@ -286,6 +334,7 @@ enum Automation {
                   let e = NSEvent(cgEvent: cg) else { return }
             view.scrollWheel(with: e)
         case "activate":
+            guard !DebugLaunch.background else { return }
             NSApp.activate(ignoringOtherApps: true)
             mainWindow?.makeKeyAndOrderFront(nil)
         case "menu-dump":
@@ -378,6 +427,8 @@ enum Automation {
         }
         let field = InputCapture.shared.topField
         let json: [String: Any] = [
+            "isActive": NSApp.isActive,
+            "canBecomeKey": window?.canBecomeKey ?? false,
             "keyWindow": NSApp.keyWindow.map { $0.isSheet ? "sheet" : "main" } ?? "none",
             "firstResponder": responderDesc,
             "captured": InputCapture.shared.isCaptured,

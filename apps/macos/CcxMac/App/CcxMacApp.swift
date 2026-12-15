@@ -1,7 +1,9 @@
 import AppKit
 import SwiftUI
 
+#if !DEBUG
 @main
+#endif
 struct CcxMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel.live()
