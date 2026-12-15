@@ -84,14 +84,19 @@ launchd daemon does **not** read `~/.zshrc`. So:
 
 ## 5. The Mac app
 
-Build once (output path below), then drag `ccx.app` to /Applications if you like:
+A native SwiftUI app (`apps/macos`). Build once (needs Xcode and `xcodegen`), then drag `ccx.app` to /Applications
+if you like:
 
 ```sh
-cd <repo>/apps/desktop && bun install && bunx @tauri-apps/cli build
-open src-tauri/target/release/bundle/macos/ccx.app
+cd <repo>/apps/macos && xcodegen generate
+xcodebuild -project CcxMac.xcodeproj -scheme Ccx -configuration Release -derivedDataPath build/DerivedData build
+open build/DerivedData/Build/Products/Release/ccx.app
 ```
 
-- The app talks to the daemon on `127.0.0.1:47800`. It reads the token itself (`~/.ccx/token`); the page never sees it.
+- Zero-command install: the daemon ships inside the app. On first launch (and after an update) the app runs
+  `ccxd setup`, which installs the `ccx` command and the launchd agent, so you can skip sections 2 and 4. Section 3
+  (`ccx install`, hooks for sessions started outside ccx) stays optional.
+- The app talks to the daemon on `127.0.0.1:47800` and reads the token itself (`~/.ccx/token`).
 - It is ad-hoc signed. A copy you built yourself opens normally. A downloaded copy: right-click → Open, once.
 - Daemon not running? The app shows "daemon down" and reconnects by itself when it comes back.
 

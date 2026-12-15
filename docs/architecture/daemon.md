@@ -200,7 +200,7 @@ Every accepted decision and its owning module. "→" names the interface or file
 | D15 permission decisions (H2 baseline) | C33–C35 | permissions/, store/, audit/ |
 | D16 audit log + redaction | C16, C35 | audit/ |
 | D17 MCP controls, sanitizing, argv-only spawning | C21, C22, C25–C28 | threads/, server/ `/v1/mcp/*`, packages/mcp |
-| D18 rendering untrusted content | C29, C31 | apps/desktop, apps/ios |
+| D18 rendering untrusted content | C29, C31 | apps/macos, apps/ios |
 | D19 SSH (`ccx ssh-attach` → grouped view session, Q11/S11) | C32 | cli/, apps/ios |
 | D20 push | C36, C37 | packages/push |
 | D21 exports in `.ccx/exports` (git-ignored via `info/exclude`) | C20 | hooks/ (Stop export writer) |
@@ -383,8 +383,8 @@ token as every other remote route. Permission decisions record the listener clas
 (baseline H1).
 
 Before authentication every request passes `server/guards.ts`: the Host must be loopback on `local` and a Tailscale
-IP / `*.ts.net` / MagicDNS short name on `remote` (421), a foreign `Origin` is refused (403; loopback pages, the Tauri
-webview and same-host are allowed), and credential query parameters (`?token=`) answer 400. On `remote` only: the
+IP / `*.ts.net` / MagicDNS short name on `remote` (421), a foreign `Origin` is refused (403; loopback pages and same-host are
+allowed), and credential query parameters (`?token=`) answer 400. On `remote` only: the
 Tailscale peer must belong to an allowed login (`tailscale whois`; `CCX_TAILSCALE_LOGINS`, default the owner of this
 node; 403, or 503 when it cannot be verified), and more than 10 failed authentications from one address in 10 minutes
 answer 429. The remote address must sit on a `utun`/`tailscale` interface (CGNAT on a LAN interface is ignored), and

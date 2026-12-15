@@ -67,7 +67,10 @@ These apply to every surface. Each surface section lists only its own copy and i
 
 ---
 
-# Desktop (Tauri + React + shadcn/Radix + Tailwind)
+# Desktop (native macOS app)
+
+> Written for the retired Tauri app (2026-12-15, `docs/spec-amendments.md` §13). The layout, states and keyboard
+> rules still apply to the SwiftUI/AppKit app in `apps/macos`; shadcn, Radix, Tailwind and xterm.js specifics do not.
 
 ## 2. App shell
 

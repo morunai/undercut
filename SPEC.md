@@ -1,7 +1,7 @@
 # SPEC — Claude Code control surface (working name: `ccx`)
 
 > "Claude Code Remote, but with more power. Orca, but easy to use."
-> A personal tool: a daemon + desktop app + native iOS app that wraps the **real** Claude Code CLI
+> A personal tool: a daemon + native macOS app + native iOS app that wraps the **real** Claude Code CLI
 > (running in tmux) with a project → thread → fork UI, live subagent views, and a Liquid Glass mobile client.
 
 This file is the source of truth. Read it fully before any work. If something here conflicts with
@@ -47,7 +47,7 @@ your own idea of a simpler approach, the spec wins — raise it as a question in
 ```
 iOS (SwiftUI) ─┐                    ┌─ tmux server ── window per thread ── `claude` TUI (real)
                ├─ WS over Tailscale ─┤
-Desktop (Tauri)┘   + SSH for term   └─ daemon (Bun/TS)
+macOS (SwiftUI)┘   + SSH for term   └─ daemon (Bun/TS)
                                          ├─ SQLite: projects, threads, sessions, agents
                                          ├─ hook receiver (HTTP on localhost)
                                          ├─ jsonl tailer (~/.claude/projects/**)
@@ -58,7 +58,7 @@ Desktop (Tauri)┘   + SSH for term   └─ daemon (Bun/TS)
 
 - Every `claude` process is launched by the daemon inside tmux with env `CCX_THREAD_ID=<id>` and `CCX_DAEMON_URL`.
 - Hooks and the MCP server inherit that env, so they always know which thread they belong to.
-- Terminal tab: desktop uses xterm.js attached via the daemon's PTY bridge to `tmux attach -t ccx:<thread>`;
+- Terminal tab: desktop uses SwiftTerm attached via the daemon's PTY bridge to `tmux attach -t ccx:<thread>`;
   iOS uses SwiftTerm over SSH (Tailscale) running the same attach.
 
 ## 3. Data model (`packages/protocol`, JSON Schema → TS + Swift)
@@ -77,7 +77,7 @@ Event     { type, threadId, payload, ts }   // pushed over WebSocket
 ```
 
 Protocol is defined once as JSON Schema in `packages/protocol/schema/`. Codegen produces
-TypeScript types (daemon, desktop) and Swift `Codable` structs (iOS) via quicktype.
+TypeScript types (daemon, MCP, hooks) and Swift `Codable` structs (iOS, macOS) via quicktype.
 CI fails if generated files are out of date.
 
 ## 4. Daemon
@@ -141,28 +141,32 @@ Add to the global `CLAUDE.md`: "After you understand the task, call `rename_thre
   `POST /v1/threads/:id/fork`, `POST /v1/permissions/:id`, `DELETE /v1/threads/:id`.
 - Bearer token auth on everything. Bind 127.0.0.1 + Tailscale IP only.
 
-## 5. Desktop (Tauri + React + shadcn/ui + Tailwind) — terminal-first
+## 5. Desktop (native macOS app, `apps/macos`) — terminal-first
 
 On desktop the user keeps working in the real Claude Code TUI. The app changes **how sessions are managed**,
-not how they are used. The main view is always the terminal.
+not how they are used. The main view is always the terminal. SwiftUI + AppKit; it replaced the Tauri app on
+2026-12-15 (see `docs/spec-amendments.md` §13).
 
 ```
 ┌ Sidebar ─────────┬ Tabs: [feat-auth] [↳ try Redis] [+] ────────┬ Background ─────────┐
-│ Project A        │ header: model · ctx% · 5h% · 7d% · $         │ ◇ subagent · 2m      │
-│  ├ feat-auth ●   │ agent strip: [● main] [○ e2e] [○ reruns]     │ >_ npm run dev  [■]  │
-│  │ └ ↳ Redis ⏸   │ ─────────────────────────────────────────    │ ✓ finished (32)      │
-│  └ fix-cart ✓    │ real terminal (xterm.js → tmux attach)       │                      │
+│ ▾ Group          │ header: model · ctx% · 5h% · 7d% · $         │ ◇ subagent · 2m      │
+│   Project A      │ agent strip: [● main] [○ e2e] [○ reruns]     │ >_ npm run dev  [■]  │
+│    ├ feat-auth ● │ ─────────────────────────────────────────    │ ✓ finished (32)      │
+│    │ └ ↳ Redis ⏸ │ real terminal (SwiftTerm → tmux attach)      │                      │
+│    └ fix-cart ✓  │ ▸ child terminals (drawer)                   │                      │
 └──────────────────┴──────────────────────────────────────────────┴──────────────────────┘
 ```
-- Main view: xterm.js attached to the thread's tmux window. Switching tabs switches the attached window.
-  Splits show two threads' terminals side by side.
-- Sidebar: Project → Thread tree, forks nested with "↳", status dot, needs-input threads float to top of each project.
+- Main view: SwiftTerm fed by the daemon's PTY WebSocket (`tmux attach` of a grouped view session).
+  One tab = one terminal; switching tabs switches the attached window.
+- Sidebar: groups → Project → Thread tree, forks nested with "↳", status dot, needs-input threads float to top.
 - Tabs: belong to threads; fork tabs show "branched from <parent> · msg #N" breadcrumb.
-- Agent strip: main + each subagent. Selecting a subagent opens a read-only transcript panel (rendered from jsonl)
-  beside the terminal; the terminal stays visible.
-- Background panel: running subagents/shells, finished/failed counts.
+- Child-terminal drawer: plain shells that belong to a thread (dev servers, tests), with their listening ports.
+- Inspector (right panel): agent strip and background panel (subagents, shells); a subagent's transcript opens
+  read-only there, the terminal stays visible.
 - Global command palette (Cmd+K): jump to any thread across projects.
-- No full chat view in v1 (see "Later"). The only rendered transcripts on desktop are the subagent panels.
+- Zero-command install: the daemon ships inside the app and is installed on first launch (`ccxd setup`:
+  binary, hooks, `ccx` on PATH, launchd agent). No terminal steps.
+- No full chat view in v1 (see "Later").
 
 ## 6. iOS (SwiftUI, iOS 26, Liquid Glass)
 
@@ -177,21 +181,21 @@ not how they are used. The main view is always the terminal.
 ## 7. Design system
 
 - **Dark-first.** Base look inspired by knowns-ui's dark base: near-black surfaces, subtle borders, one accent.
-- Tokens live in `packages/design/tokens.json` → generated CSS variables (desktop) and Swift constants (iOS).
+- Tokens live in `packages/design/tokens.json` → generated Swift constants (shared by iOS and macOS).
 - `.refs/knowns/` (gitignored, listed in `.worktreeinclude`): screenshots + raw notes per component.
 - `docs/design/patterns.md` (committed): distilled patterns in our own words — when to use / when not,
   anatomy, states (empty, loading, error, running), mobile behavior.
-- **Never copy source code from knowns-ui** or any paid kit. Learn concepts, reimplement with shadcn/Radix (desktop)
+- **Never copy source code from knowns-ui** or any paid kit. Learn concepts, reimplement with SwiftUI/AppKit (macOS)
   and SwiftUI (iOS).
 
 ## 8. Repo layout
 
 ```
 apps/daemon      Bun + TypeScript
-apps/desktop     Tauri + React + shadcn
-apps/ios         SwiftUI (Xcode project)
+apps/macos       SwiftUI + AppKit (XcodeGen project), bundles the daemon
+apps/ios         SwiftUI (XcodeGen project)
 packages/protocol JSON Schema + codegen (TS, Swift)
-packages/design  tokens + codegen
+packages/design  tokens + codegen (Swift)
 packages/hooks   hook scripts + statusline wrapper
 packages/mcp     MCP server
 docs/            spec notes, design patterns, ADRs
@@ -236,7 +240,7 @@ docs/            spec notes, design patterns, ADRs
 - Codex reviews each PR. Codex labels findings `blocker` / `should` / `nit`.
   Claude must fix `blocker`, should fix `should`, may defer `nit` to a tracking issue.
 - Max 2 review rounds. After that, label `needs-human` and stop.
-- UI PRs must attach screenshots (Playwright for desktop, simulator for iOS).
+- UI PRs must attach screenshots (the running app for macOS, simulator for iOS).
 - Never merge past a ★ milestone without human approval.
 - Never commit secrets, client code, or real session transcripts (use redacted fixtures in `fixtures/`).
 
