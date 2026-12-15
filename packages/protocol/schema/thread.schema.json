@@ -53,7 +53,7 @@
     },
     "ownsBranch": {
       "type": "boolean",
-      "description": "ccx created `branch` for this thread's worktree. Only then can deleting the thread delete the branch (when merged, or with force). Absent = false."
+      "description": "ccx created `branch` for this thread (also after a rename inside its worktree; false while another branch is checked out there, or detached). Only then can deleting the thread delete the branch. Absent = false."
     },
     "userDetached": {
       "type": "boolean",
@@ -78,7 +78,7 @@
     },
     "branch": {
       "type": "string",
-      "description": "Branch of worktreePath. Absent for workspace threads (ADR 0003)."
+      "description": "Branch checked out in worktreePath, kept current (renames, `git switch`, `git checkout -b` in the thread's worktree arrive as thread.updated within seconds). Absent for workspace threads (ADR 0003) and while the worktree's HEAD is detached."
     },
     "tmuxWindow": {
       "type": "string",

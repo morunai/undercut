@@ -6,6 +6,7 @@ import type {
   CreateThreadRequest,
   CreateThreadResponse,
   DeleteProjectResponse,
+  DeleteThreadRequest,
   DeleteThreadResponse,
   FolderAccessResponse,
   ForkThreadRequest,
@@ -16,8 +17,11 @@ import type {
   HookIngestRequest,
   HookIngestResponse,
   LaneShellResponse,
+  ListBranchesResponse,
   ListDevicesResponse,
   ListLanesResponse,
+  MoveWorktreeRequest,
+  MoveWorktreeResponse,
   OkResponse,
   OutsideSessionsRequest,
   OutsideSessionsSettings,
@@ -35,6 +39,7 @@ import type {
   ProjectDeletePreview,
   PromptRequest,
   PromptResponse,
+  RenameBranchRequest,
   ScrollPosition,
   ScrollRequest,
   SizeControlRequest,
@@ -119,6 +124,25 @@ export const PTY_PARAMS = { cols: "cols", rows: "rows", role: "role" } as const;
 export const HISTORY_PARAMS = { q: "q", regex: "regex", case: "case", limit: "limit", context: "context" } as const;
 export const HISTORY_LIMIT_DEFAULT = 200;
 export const HISTORY_LIMIT_MAX = 1000;
+
+/**
+ * GET /v1/projects/:id/branches query parameters (all optional). `q`: fuzzy filter on the name; `title`: also answer
+ * `suggested`, a free new branch name for that title; `limit`: at most this many branches (default
+ * BRANCH_LIMIT_DEFAULT, max BRANCH_LIMIT_MAX).
+ */
+export const BRANCH_PARAMS = { q: "q", title: "title", limit: "limit" } as const;
+export const BRANCH_LIMIT_DEFAULT = 200;
+export const BRANCH_LIMIT_MAX = 1000;
+
+/**
+ * DELETE /v1/threads/:id (and its delete-preview) query parameters, the same as the `DeleteThreadRequest` body keys:
+ * `true` / `false`; absent = the default (`defaultChecked`). DELETE_FORCE_PARAM=true sets all three.
+ */
+export const DELETE_CHOICE_PARAMS = {
+  removeWorktree: "removeWorktree",
+  deleteBranch: "deleteBranch",
+  discardChanges: "discardChanges",
+} as const;
 
 /** GET /v1/lanes query parameters (both optional, combined with AND). */
 export const LANE_PARAMS = { threadId: "threadId", projectId: "projectId" } as const;
@@ -235,6 +259,8 @@ export const ROUTES = {
   deleteProject: { method: "DELETE", path: "/v1/projects/:id" },
   /** Exactly what DELETE /v1/projects/:id?force=true would do now (processes, folders, branches). */
   projectDeletePreview: { method: "GET", path: "/v1/projects/:id/delete-preview" },
+  /** Local + remote branches for the new-worktree picker. Query: BRANCH_PARAMS. */
+  projectBranches: { method: "GET", path: "/v1/projects/:id/branches" },
   createThread: { method: "POST", path: "/v1/threads" },
   /** {title?, statusNote?, pinned?, done?} — MCP rename_thread / set_status_note, app pin / done. */
   updateThread: { method: "PATCH", path: "/v1/threads/:id" },
@@ -253,7 +279,12 @@ export const ROUTES = {
   takeoverThread: { method: "POST", path: "/v1/threads/:id/takeover" },
   prompt: { method: "POST", path: "/v1/threads/:id/prompt" },
   fork: { method: "POST", path: "/v1/threads/:id/fork" },
+  /** Body (optional) DeleteThreadRequest, or DELETE_CHOICE_PARAMS / ?force=true. */
   deleteThread: { method: "DELETE", path: "/v1/threads/:id" },
+  /** `git branch -m` in the thread's own worktree (RenameBranchRequest). */
+  renameBranch: { method: "POST", path: "/v1/threads/:id/rename-branch" },
+  /** Rename the thread's worktree folder (MoveWorktreeRequest); only while nothing runs in it. */
+  moveWorktree: { method: "POST", path: "/v1/threads/:id/move-worktree" },
   /** Exactly what DELETE /v1/threads/:id (same ?force) would do now. */
   threadDeletePreview: { method: "GET", path: "/v1/threads/:id/delete-preview" },
   /** Query: TRANSCRIPT_PARAMS. */
@@ -317,6 +348,7 @@ export interface RouteBodies {
   updateProject: { request: UpdateProjectRequest; response: UpdateProjectResponse };
   deleteProject: { request: undefined; response: DeleteProjectResponse };
   projectDeletePreview: { request: undefined; response: ProjectDeletePreview };
+  projectBranches: { request: undefined; response: ListBranchesResponse };
   createThread: { request: CreateThreadRequest; response: CreateThreadResponse };
   updateThread: { request: UpdateThreadRequest; response: UpdateThreadResponse };
   openThread: { request: undefined; response: OkResponse };
@@ -328,7 +360,9 @@ export interface RouteBodies {
   takeoverThread: { request: TakeoverRequest; response: TakeoverResponse };
   prompt: { request: PromptRequest; response: PromptResponse };
   fork: { request: ForkThreadRequest; response: ForkThreadResponse };
-  deleteThread: { request: undefined; response: DeleteThreadResponse };
+  deleteThread: { request: DeleteThreadRequest | undefined; response: DeleteThreadResponse };
+  renameBranch: { request: RenameBranchRequest; response: UpdateThreadResponse };
+  moveWorktree: { request: MoveWorktreeRequest | undefined; response: MoveWorktreeResponse };
   threadDeletePreview: { request: undefined; response: ThreadDeletePreview };
   transcript: { request: undefined; response: TranscriptPage };
   media: { request: undefined; response: undefined };
