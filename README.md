@@ -154,7 +154,7 @@ flowchart LR
 ```sh
 git clone https://github.com/morunai/undercut.git && cd undercut
 bun install
-bun run typecheck && bun test        # optional
+bun run typecheck && bun run test    # optional
 ```
 
 **Mac app (recommended).** It bundles the daemon and installs it as a LaunchAgent on first launch:
