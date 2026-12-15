@@ -160,6 +160,28 @@ UPDATE threads SET owns_worktree = 1, owns_branch = CASE WHEN branch != '' THEN 
     store.close();
   });
 
+  test("v15 child-terminals: no terminals, no ports; terminals go with their thread", () => {
+    const path = join(tempDir("mig15-"), "ccx.db");
+    const db = new Database(path);
+    v6WithThreads(db);
+    migrate(db, 2, MIGRATIONS.slice(0, 14));
+    migrate(db, 3);
+    db.close();
+    const store = createStore({ path, clock: new ManualClock(5) });
+    expect(store.getThread(ID("aaaaaa"))?.ports).toBeUndefined();
+    store.insertTerminal({ id: "trm_1", threadId: ID("aaaaaa"), title: "sh", cwd: "/r", ports: [3000], createdAt: 5 });
+    expect(store.updateThread(ID("aaaaaa"), { ports: [3000, 5173] }).ports).toEqual([3000, 5173]);
+    expect(store.updateTerminal("trm_1", { command: "pnpm dev", exited: true })).toMatchObject({
+      command: "pnpm dev",
+      exited: true,
+      ports: [3000],
+    });
+    expect(store.snapshot(1).terminals?.map((t) => t.id)).toEqual(["trm_1"]);
+    store.deleteThread(ID("aaaaaa"));
+    expect(store.listTerminals()).toEqual([]);
+    store.close();
+  });
+
   test("v9 fork-source-session: a fork remembers its own session's parent, else its origin thread's session", () => {
     const db = new Database(":memory:");
     migrate(db, 1, MIGRATIONS.slice(0, 8));

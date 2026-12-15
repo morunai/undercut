@@ -3,6 +3,7 @@ import type {
   Agent,
   AgentKind,
   AgentStatus,
+  AuxTerminal,
   Device,
   LastExit,
   OpenElsewhere,
@@ -71,6 +72,54 @@ export interface ThreadRow {
   last_exit: string | null;
   title_source: string;
   group_id: string | null;
+  ports: string | null;
+}
+
+export interface TerminalRow {
+  id: string;
+  thread_id: string;
+  title: string;
+  user_title: number;
+  cwd: string;
+  lane_id: string | null;
+  command: string | null;
+  ports: string;
+  exited: number;
+  last_exit: string | null;
+  created_at: number;
+}
+
+function parsePorts(raw: string | null): number[] {
+  if (!raw) return [];
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return Array.isArray(v) ? v.filter((p): p is number => Number.isInteger(p) && p > 0 && p < 65536) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function toTerminal(r: TerminalRow): AuxTerminal {
+  const t: AuxTerminal = {
+    id: r.id,
+    threadId: r.thread_id,
+    title: r.title,
+    cwd: r.cwd,
+    ports: parsePorts(r.ports),
+    createdAt: r.created_at,
+  };
+  if (r.user_title) t.userTitle = true;
+  opt(t, "laneId", r.lane_id);
+  opt(t, "command", r.command);
+  if (r.exited) t.exited = true;
+  if (r.last_exit) {
+    try {
+      t.lastExit = JSON.parse(r.last_exit) as LastExit;
+    } catch {
+      // A corrupt value is dropped.
+    }
+  }
+  return t;
 }
 
 export interface GroupRow {
@@ -218,6 +267,8 @@ export function toThread(r: ThreadRow, sessionIds: string[], activeHasMessages =
   if (r.branch) t.branch = r.branch;
   opt(t, "parentThreadId", r.parent_thread_id);
   opt(t, "groupId", r.group_id);
+  const ports = parsePorts(r.ports);
+  if (ports.length > 0) t.ports = ports;
   opt(t, "forkedFromThreadId", r.forked_from_thread_id);
   opt(t, "forkedFromSessionId", r.forked_from_session_id);
   if (bool(r.user_detached)) t.userDetached = true;

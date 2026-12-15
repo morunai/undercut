@@ -10,6 +10,7 @@ import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type {
   Agent,
+  AuxTerminal,
   Device,
   PermissionRequest,
   Project,
@@ -37,6 +38,7 @@ import type {
   SessionPatch,
   Store,
   StoreOptions,
+  TerminalPatch,
   ThreadFilter,
   ThreadPatch,
   ThreadRecordExtras,
@@ -52,6 +54,7 @@ import {
   type ProjectRow,
   type SessionRow,
   type StatuslineRow,
+  type TerminalRow,
   type ThreadRow,
   toAgent,
   toDevice,
@@ -60,6 +63,7 @@ import {
   toProject,
   toSession,
   toStatusline,
+  toTerminal,
   toThread,
 } from "./rows";
 
@@ -119,6 +123,7 @@ const THREAD_PATCH_COLUMNS = {
   ownedBranchOrigin: "owned_branch_origin",
   lastExit: "last_exit",
   titleSource: "title_source",
+  ports: "ports",
 } as const satisfies Record<keyof ThreadPatch, string>;
 
 const SESSION_PATCH_COLUMNS = {
@@ -662,6 +667,77 @@ class SqliteStoreImpl implements SqliteStore {
       .all(...ids);
   }
 
+  // -- child terminals ------------------------------------------------------------------------
+
+  insertTerminal(t: AuxTerminal): AuxTerminal {
+    if (!this.exists("threads", t.threadId)) throw new CcxError("not_found", `thread ${t.threadId} not found`);
+    try {
+      this.db
+        .query(
+          `INSERT INTO aux_terminals (id, thread_id, title, user_title, cwd, lane_id, command, ports, exited, last_exit,
+             created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          t.id,
+          t.threadId,
+          t.title,
+          t.userTitle ? 1 : 0,
+          t.cwd,
+          n(t.laneId),
+          n(t.command),
+          JSON.stringify(t.ports ?? []),
+          t.exited ? 1 : 0,
+          t.lastExit ? JSON.stringify(t.lastExit) : null,
+          t.createdAt,
+        );
+    } catch (err) {
+      mapError(err, `terminal ${t.id}`);
+    }
+    return this.getTerminal(t.id) as AuxTerminal;
+  }
+
+  getTerminal(id: string): AuxTerminal | undefined {
+    const row = this.db.query<TerminalRow, [string]>("SELECT * FROM aux_terminals WHERE id = ?").get(id);
+    return row ? toTerminal(row) : undefined;
+  }
+
+  listTerminals(threadId?: string): AuxTerminal[] {
+    const rows =
+      threadId === undefined
+        ? this.db
+            .query<TerminalRow, []>(
+              `SELECT a.* FROM aux_terminals a JOIN threads t ON t.id = a.thread_id
+               ORDER BY t.created_at, t.id, a.created_at, a.id`,
+            )
+            .all()
+        : this.db
+            .query<TerminalRow, [string]>("SELECT * FROM aux_terminals WHERE thread_id = ? ORDER BY created_at, id")
+            .all(threadId);
+    return rows.map(toTerminal);
+  }
+
+  updateTerminal(id: string, patch: TerminalPatch): AuxTerminal {
+    const { sql, params } = setClause(patch, {
+      title: "title",
+      userTitle: "user_title",
+      command: "command",
+      ports: "ports",
+      exited: "exited",
+      lastExit: "last_exit",
+    });
+    if (sql.length > 0) {
+      const res = this.db.query(`UPDATE aux_terminals SET ${sql.join(", ")} WHERE id = ?`).run(...params, id);
+      if (res.changes === 0) throw new CcxError("not_found", `terminal ${id} not found`);
+    }
+    const t = this.getTerminal(id);
+    if (!t) throw new CcxError("not_found", `terminal ${id} not found`);
+    return t;
+  }
+
+  deleteTerminal(id: string): boolean {
+    return this.db.query("DELETE FROM aux_terminals WHERE id = ?").run(id).changes > 0;
+  }
+
   private mustGetGroup(id: string): ThreadGroup {
     const g = this.getGroup(id);
     if (!g) throw new CcxError("not_found", `group ${id} not found`);
@@ -1109,6 +1185,7 @@ class SqliteStoreImpl implements SqliteStore {
         permissions: this.listPermissions({ status: ["pending"] }),
         statuslines: this.listStatuslines(),
         groups: this.listGroups(),
+        terminals: this.listTerminals(),
       }))
       .deferred();
   }

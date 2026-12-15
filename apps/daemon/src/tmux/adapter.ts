@@ -44,7 +44,8 @@ export const LAZY_OPTION = "@ccx_lazy";
 export const HOLD_OPTION = "@ccx_hold";
 
 /**
- * Window user option marking a window ccx created: `thread` (claude) or `lane` (ADR 0003 shell). Windows without
+ * Window user option marking a window ccx created: `thread` (claude), `lane` (ADR 0003 shell) or `aux` (a thread's
+ * child terminal). Windows without
  * it (a shell the user opened inside session `ccx`) are never matched, reported, respawned or killed.
  */
 export const KIND_OPTION = "@ccx_kind";
@@ -54,10 +55,10 @@ const LEGACY_THREAD_WINDOW = /^thr_[A-Za-z0-9]+$/;
 
 /**
  * Windows a thread may be matched to: ccx thread windows only. A user's shell window in session `ccx`
- * (`managed: false`) and lane shells (ADR 0003) are never matched, reported, respawned or killed by thread code.
+ * (`managed: false`), lane shells (ADR 0003) and child terminals (`aux`) are never matched, reported, respawned or killed by thread code.
  */
 export function isThreadWindow(win: TmuxWindowInfo): boolean {
-  return win.managed !== false && win.ccxKind !== "lane";
+  return win.managed !== false && win.ccxKind !== "lane" && win.ccxKind !== "aux";
 }
 
 /** TmuxWindowInfo plus what this implementation knows beyond the interface. */
@@ -233,7 +234,11 @@ export class CliTmux implements TmuxAdapter {
       const status = Number(deadStatus);
       const paneDead = dead === "1";
       const ccxKind: CcxWindowKind | undefined =
-        kind === "thread" || kind === "lane" ? kind : !kind && LEGACY_THREAD_WINDOW.test(name) ? "thread" : undefined;
+        kind === "thread" || kind === "lane" || kind === "aux"
+          ? kind
+          : !kind && LEGACY_THREAD_WINDOW.test(name)
+            ? "thread"
+            : undefined;
       out.push({
         name,
         index: Number(index),

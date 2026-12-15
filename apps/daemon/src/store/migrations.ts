@@ -322,6 +322,29 @@ ALTER TABLE threads ADD COLUMN group_id TEXT REFERENCES thread_groups(id) ON DEL
 CREATE INDEX threads_group ON threads (group_id);
 `,
   },
+  {
+    version: 15,
+    name: "child-terminals",
+    // AuxTerminal: a thread's child shells (tmux windows of kind `aux`), with what the monitor last saw in them
+    // (foreground command, listening ports, exited). Thread.ports: the ports of its main pane and child terminals.
+    sql: `
+CREATE TABLE aux_terminals (
+  id         TEXT PRIMARY KEY NOT NULL,
+  thread_id  TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  title      TEXT NOT NULL,
+  user_title INTEGER NOT NULL DEFAULT 0 CHECK (user_title IN (0, 1)),
+  cwd        TEXT NOT NULL,
+  lane_id    TEXT,
+  command    TEXT,
+  ports      TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(ports)),
+  exited     INTEGER NOT NULL DEFAULT 0 CHECK (exited IN (0, 1)),
+  last_exit  TEXT,
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX aux_terminals_thread ON aux_terminals (thread_id, created_at, id);
+ALTER TABLE threads ADD COLUMN ports TEXT;
+`,
+  },
 ];
 
 const BOOKKEEPING = `

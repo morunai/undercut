@@ -7,6 +7,7 @@ export const ID_PREFIX: Record<IdKind, string> = {
   permission: "prm",
   device: "dev",
   group: "grp",
+  terminal: "trm",
 };
 
 /** Crockford base32, lowercase. */

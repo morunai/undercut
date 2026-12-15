@@ -15,6 +15,7 @@ import type {
   Agent,
   AgentKind,
   AgentStatus,
+  AuxTerminal,
   CreateGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
@@ -74,7 +75,7 @@ export interface Clock {
 }
 
 /** Daemon-assigned id kinds. Session ids and agent ids (tool_use_id) come from Claude Code. */
-export type IdKind = "project" | "thread" | "permission" | "device" | "group";
+export type IdKind = "project" | "thread" | "permission" | "device" | "group" | "terminal";
 
 export interface IdProvider {
   /**
@@ -173,6 +174,18 @@ export interface ThreadPatch {
   lastExit?: LastExit | null;
   /** Where the title comes from (automatic titles never replace a `user` one). */
   titleSource?: TitleSource;
+  /** Listening ports of its main pane and child terminals (terminals/monitor.ts); null / [] clears. */
+  ports?: readonly number[] | null;
+}
+
+/** Fields a child terminal update may change. `null` clears an optional field. */
+export interface TerminalPatch {
+  title?: string;
+  userTitle?: boolean;
+  command?: string | null;
+  ports?: readonly number[];
+  exited?: boolean;
+  lastExit?: LastExit | null;
 }
 
 export interface ThreadFilter {
@@ -363,6 +376,14 @@ export interface Store {
    */
   setThreadGroup(threadId: string, groupId: string | null): Thread[];
 
+  /** Child terminals (AuxTerminal). Deleting a thread deletes its rows (the caller kills the windows). */
+  insertTerminal(terminal: AuxTerminal): AuxTerminal;
+  getTerminal(id: string): AuxTerminal | undefined;
+  /** Oldest first; all threads when `threadId` is omitted. */
+  listTerminals(threadId?: string): AuxTerminal[];
+  updateTerminal(id: string, patch: TerminalPatch): AuxTerminal;
+  deleteTerminal(id: string): boolean;
+
   /** ADR 0003: attribute a lane to a thread unless it already has an owner; true when this call set it. */
   setLaneOwner(worktreePath: string, threadId: string, at: number): boolean;
   listLaneOwners(): LaneOwner[];
@@ -406,7 +427,7 @@ export const TMUX_PLACEHOLDER_WINDOW = "_ccx";
 export type Env = Readonly<Record<string, string>>;
 
 /** What a ccx-created window runs (window option `@ccx_kind`): a thread's claude, or a lane shell (ADR 0003). */
-export type CcxWindowKind = "thread" | "lane";
+export type CcxWindowKind = "thread" | "lane" | "aux";
 
 export interface TmuxWindowInfo {
   name: string;
