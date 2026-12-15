@@ -1,5 +1,6 @@
 import type {
   AdoptRequest,
+  CreateGroupRequest,
   CreateProjectRequest,
   CreateThreadRequest,
   DeleteThreadRequest,
@@ -15,6 +16,7 @@ import type {
   ScrollRequest,
   SizeControlRequest,
   TakeoverRequest,
+  UpdateGroupRequest,
   UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
@@ -46,6 +48,8 @@ export interface RequestBodies {
   DeleteThreadRequest: DeleteThreadRequest;
   RenameBranchRequest: RenameBranchRequest;
   MoveWorktreeRequest: MoveWorktreeRequest;
+  CreateGroupRequest: CreateGroupRequest;
+  UpdateGroupRequest: UpdateGroupRequest;
 }
 export type RequestBodyName = keyof RequestBodies;
 

@@ -22,10 +22,12 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import type {
   AdoptCheckResponse,
+  CreateGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
   CreateThreadRequest,
   CreateThreadResponse,
+  DeleteGroupResponse,
   DeleteProcess,
   DeleteProjectResponse,
   DeleteThreadResponse,
@@ -33,6 +35,7 @@ import type {
   ForkThreadResponse,
   Lane,
   ListBranchesResponse,
+  ListGroupsResponse,
   ListWorktreesResponse,
   MoveWorktreeResponse,
   ProcessIdentity,
@@ -48,8 +51,10 @@ import type {
   Thread,
   ThreadActivity,
   ThreadDeletePreview,
+  ThreadGroup,
   ThreadStatus,
   TitleSource,
+  UpdateGroupRequest,
   UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
@@ -107,6 +112,7 @@ import {
   systemPaneInspector,
   terminalClaudes,
 } from "./foreground";
+import { ThreadGroups } from "./groups";
 import { forkSourceSession, type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
@@ -213,12 +219,14 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   private readonly probes = new Map<string, AbortController>();
   private readonly mcp: McpSpawnGuard;
   private readonly titleSync: SessionTitleSync | undefined;
+  private readonly groups: ThreadGroups;
   private disposed = false;
 
   constructor(private readonly deps: ThreadServiceDeps) {
     this.injector = deps.injector ?? new PromptInjector({ tmux: deps.tmux });
     this.screen = createScreenInspector(deps.tmux);
     this.forkSink = createStoreForkSink({ store: deps.store, bus: deps.bus, ids: deps.ids, clock: deps.clock });
+    this.groups = new ThreadGroups({ store: deps.store, bus: deps.bus, ids: deps.ids, clock: deps.clock });
     this.mcp = new McpSpawnGuard({
       store: deps.store,
       clock: deps.clock,
@@ -283,6 +291,24 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const project = this.deps.store.updateProject(projectId, patch);
     this.deps.bus.publish("project.updated", { project });
     return project;
+  }
+
+  // -- groups (threads/groups.ts) ----------------------------------------------------------------
+
+  listGroups(projectId: string): ListGroupsResponse {
+    return this.groups.list(projectId);
+  }
+
+  createGroup(projectId: string, req: CreateGroupRequest): ThreadGroup {
+    return this.groups.create(projectId, req);
+  }
+
+  updateGroup(groupId: string, req: UpdateGroupRequest): ThreadGroup {
+    return this.groups.update(groupId, req);
+  }
+
+  deleteGroup(groupId: string): DeleteGroupResponse {
+    return this.groups.delete(groupId);
   }
 
   async deleteProject(projectId: string, opts: { force: boolean }): Promise<DeleteProjectResponse> {
@@ -374,6 +400,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       throw new CcxError("bad_request", "terminal threads take no prompt (type `claude` in the terminal)");
     }
     const { project } = await this.resolveProject(req);
+    // Before anything is made (worktree, window): a group of another project is refused.
+    if (req.groupId !== undefined) this.groups.check(req.groupId, project.id);
     const id = this.deps.ids.newId("thread");
     const named = this.initialTitle(project.id, req.kind === "terminal", req.title, req.prompt);
     const title = named.title;
@@ -418,6 +446,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       sessionIds: [],
       pinned: false,
       ...(spawnedBy !== undefined ? { spawnedBy } : {}),
+      ...(req.groupId !== undefined ? { groupId: req.groupId } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -525,6 +554,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       sessionIds: [],
       pinned: false,
       ...(spawnedBy !== undefined ? { spawnedBy } : {}),
+      ...(req.groupId !== undefined ? { groupId: req.groupId } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -568,6 +598,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       sessionIds: [],
       pinned: false,
       ...(spawnedBy !== undefined ? { spawnedBy } : {}),
+      ...(req.groupId !== undefined ? { groupId: req.groupId } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -1628,11 +1659,24 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (req.done === false && before.status === "done")
       patch.status = before.exitCode !== undefined ? "exited" : "idle";
     if (req.parentThreadId !== undefined) Object.assign(patch, this.movePatch(before, req.parentThreadId));
-    if (Object.keys(patch).length === 0) {
+    // Checked before anything changes: a group of the same project (null: ungrouped).
+    if (req.groupId !== undefined && req.groupId !== null) this.groups.check(req.groupId, before.projectId);
+    const patched = Object.keys(patch).length > 0;
+    if (!patched && req.groupId === undefined) {
       if (req.done !== undefined) return before;
       throw new CcxError("bad_request", "nothing to update");
     }
-    const thread = this.deps.store.updateThread(threadId, patch);
+    // A move in the tree or to a group changes the group of other threads too (forks follow their root).
+    const groupsBefore =
+      req.groupId !== undefined || patch.parentThreadId !== undefined
+        ? new Map(this.deps.store.listThreads({ projectId: before.projectId }).map((t) => [t.id, t.groupId]))
+        : undefined;
+    let thread = patched ? this.deps.store.updateThread(threadId, patch) : before;
+    if (req.groupId !== undefined) {
+      const moved = this.groups.move(threadId, req.groupId);
+      thread = moved.find((t) => t.id === threadId) ?? thread;
+      if (!patched && moved.length === 0) return before; // already there: nothing to publish
+    }
     if (patch.status !== undefined) {
       this.deps.bus.publish(
         "thread.status",
@@ -1641,6 +1685,13 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       );
     }
     this.deps.bus.publish("thread.updated", { thread }, thread.id);
+    if (groupsBefore) {
+      for (const other of this.deps.store.listThreads({ projectId: before.projectId })) {
+        if (other.id !== threadId && groupsBefore.get(other.id) !== other.groupId) {
+          this.deps.bus.publish("thread.updated", { thread: other }, other.id);
+        }
+      }
+    }
     // A title set in ccx names the Claude session too (threads/session-title.ts); never for unmanaged threads' panes.
     if (patch.title !== undefined) void this.titleSync?.request(threadId, thread.title);
     return thread;

@@ -15,7 +15,9 @@
  *   window is (re)started with the prompt as its first message (`launched`).
  * - openThread: release a lazy placeholder once (D29.4), respawn a dead pane, recreate a missing window, re-run a
  *   pending fork with the same session id (D4.5). trustThread: the human's trust answer (Q12).
- * - updateThread: title, statusNote, pinned, done (Q8).
+ * - updateThread: title, statusNote, pinned, done (Q8), parentThreadId (move in the tree), groupId (move the tree
+ *   into a group).
+ * - Groups (threads/groups.ts): user-made thread groups per project; forks follow their root's group.
  * - deleteThread: kill window; remove the worktree / delete the branch ccx created, per the user's choices
  *   (threads/delete-plan.ts: defaults remove a clean owned worktree and a merged owned branch; a dirty worktree
  *   needs discardChanges → else CcxError("worktree_dirty")). Never for unmanaged threads or what another thread
@@ -25,6 +27,7 @@
  * - forkDetected / forkPointResolved: the transcript pipeline's ForkThreadSink (Q2, D10).
  */
 export type { LaunchMode, LaunchSpec, ThreadService } from "../interfaces";
+export { GROUP_COLORS, ThreadGroups } from "./groups";
 export {
   buildLaunch,
   DORMANT_PROCESS,

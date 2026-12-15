@@ -33,4 +33,5 @@ export const DAEMON_CAPABILITIES = [
   "worktrees",
   "workspace.laneDelete",
   "prerequisites",
+  "groups",
 ] as const;

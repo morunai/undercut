@@ -355,3 +355,67 @@ test("stopping the daemon never touches tmux: windows and claude survive, a rest
   expect(daemon.recovery.windowsRecreated).toEqual([]);
   expect((await tmux.listWindows()).map((w) => `${w.name}:${w.panePid}`).sort()).toEqual(before);
 });
+
+test("groups: HTTP routes, the CLI, a fork following its root, and the state snapshot", async () => {
+  const repo = newRepo("gamma");
+  const other = newRepo("delta");
+  const p = await ccxJson<Project>("project", "add", repo);
+  const q = await ccxJson<Project>("project", "add", other);
+  const auth = await api<{ group: { id: string; order: number; color: string } }>(
+    "POST",
+    `/v1/projects/${p.id}/groups`,
+    { name: "Auth" },
+  );
+  expect(auth.status).toBe(201);
+  expect(auth.body.group).toMatchObject({ order: 0, color: "violet" });
+  expect((await api("POST", `/v1/projects/${p.id}/groups`, { name: "AUTH" })).status).toBe(409);
+  expect((await api("POST", `/v1/projects/${p.id}/groups`, { name: "x", color: "red" })).status).toBe(400);
+  expect((await ccx("group", "add", "gamma", "Cart", "--color", "teal")).code).toBe(0);
+  const foreign = (await api<{ group: { id: string } }>("POST", `/v1/projects/${q.id}/groups`, { name: "Elsewhere" }))
+    .body.group;
+
+  const t = (await ccxJson<{ thread: Thread }>("thread", "new", "gamma", "Login", "--group", "Auth")).thread;
+  expect(t.groupId).toBe(auth.body.group.id);
+  // A fork made by the TUI and found later is nested: it joins its root's group.
+  daemon?.threads.forkDetected({
+    sessionId: "sess-gamma-fork",
+    parentSessionId: "sess-gamma",
+    parentThreadId: t.id,
+    transcriptPath: join(projectsDir, "x", "sess-gamma-fork.jsonl"),
+    cwd: repo,
+    via: "background",
+    method: "derived-from",
+    at: Date.now(),
+  });
+  const fork = daemon?.store.listThreads({ parentThreadId: t.id })[0];
+  expect(fork?.groupId).toBe(auth.body.group.id);
+
+  expect((await api("PATCH", `/v1/threads/${t.id}`, { groupId: foreign.id })).status).toBe(400);
+  expect((await ccx("thread", "group", t.id, "Cart")).code).toBe(0);
+  const cart = (
+    await api<{ groups: { id: string; name: string; order: number }[] }>("GET", `/v1/projects/${p.id}/groups`)
+  ).body.groups;
+  expect(cart.map((g) => [g.name, g.order])).toEqual([
+    ["Auth", 0],
+    ["Cart", 1],
+  ]);
+  const cartId = cart[1]?.id as string;
+  expect(daemon?.store.getThread(fork?.id as string)?.groupId).toBe(cartId);
+  const moved = await api<{ group: { order: number; collapsed: boolean } }>("PATCH", `/v1/groups/${cartId}`, {
+    order: 0,
+    collapsed: true,
+  });
+  expect(moved.body.group).toEqual(expect.objectContaining({ order: 0, collapsed: true }));
+  const state = (await api<{ groups: { id: string; order: number }[] }>("GET", "/v1/state")).body;
+  expect(state.groups.filter((g) => g.id === cartId || g.id === auth.body.group.id).map((g) => g.order)).toEqual([
+    0, 1,
+  ]);
+
+  const del = await api<{ threadIds: string[] }>("DELETE", `/v1/groups/${cartId}`);
+  expect(del.body.threadIds.sort()).toEqual([t.id, fork?.id as string].sort());
+  expect(daemon?.store.getThread(t.id)?.groupId).toBeUndefined();
+  // Deleting the project (and its threads) removes its groups.
+  expect((await ccx("project", "rm", "gamma", "--force")).code).toBe(0);
+  expect((await api<{ status: number }>("GET", `/v1/projects/${p.id}/groups`)).status).toBe(404);
+  expect(daemon?.store.listGroups(p.id)).toEqual([]);
+});

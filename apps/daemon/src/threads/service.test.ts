@@ -165,6 +165,20 @@ describe("createThread", () => {
     await expectCode(svc.createThread({ projectId: project.id, worktree: false, branch: "x" }), "bad_request");
   });
 
+  test("groupId puts the new thread in a group of its project; another project's group creates nothing", async () => {
+    const { project } = await svc.createProject({ repoPath: repo });
+    const { project: other } = await svc.createProject({ repoPath: newRepo("other") });
+    const group = svc.createGroup(project.id, { name: "Cart" });
+    const foreign = svc.createGroup(other.id, { name: "Elsewhere" });
+    const { thread } = await svc.createThread({ projectId: project.id, groupId: group.id });
+    expect(thread.groupId).toBe(group.id);
+    expect(events.find((e) => e.type === "thread.created")?.payload).toMatchObject({ thread: { groupId: group.id } });
+    const before = store.listThreads().length;
+    await expectCode(svc.createThread({ projectId: project.id, worktree: true, groupId: foreign.id }), "bad_request");
+    expect(store.listThreads()).toHaveLength(before);
+    expect(git(repo, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+
   test("a failed launch rolls back the row, the worktree and the branch", async () => {
     const broken: typeof tmux = Object.create(tmux, {
       newWindow: { value: async () => Promise.reject(new CcxError("internal", "tmux exploded")) },

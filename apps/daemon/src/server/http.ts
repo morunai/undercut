@@ -447,6 +447,24 @@ export function createFetchHandler(deps: HttpDeps) {
       if (!deps.threads.listProjectBranches) throw notImplemented("branches");
       return json(await deps.threads.listProjectBranches(id as string, parseBranchQuery(url)));
     })
+    .add("GET", ROUTES.projectGroups.path, (_ctx, { id }) => {
+      if (!deps.threads.listGroups) throw notImplemented("groups");
+      return json(deps.threads.listGroups(id as string));
+    })
+    .add("POST", ROUTES.createGroup.path, async ({ req }, { id }) => {
+      if (!deps.threads.createGroup) throw notImplemented("groups");
+      const input = await body(req, "CreateGroupRequest");
+      return json({ group: deps.threads.createGroup(id as string, input) }, 201);
+    })
+    .add("PATCH", ROUTES.updateGroup.path, async ({ req }, { id }) => {
+      if (!deps.threads.updateGroup) throw notImplemented("groups");
+      const input = await body(req, "UpdateGroupRequest");
+      return json({ group: deps.threads.updateGroup(id as string, input) });
+    })
+    .add("DELETE", ROUTES.deleteGroup.path, (_ctx, { id }) => {
+      if (!deps.threads.deleteGroup) throw notImplemented("groups");
+      return json(deps.threads.deleteGroup(id as string));
+    })
     .add("GET", ROUTES.projectWorktrees.path, async (_ctx, { id }) => {
       if (!deps.threads.listProjectWorktrees) throw notImplemented("worktrees");
       return json(await deps.threads.listProjectWorktrees(id as string));
