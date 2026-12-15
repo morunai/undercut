@@ -4,6 +4,9 @@ import SwiftUI
 /// Colours and metrics of the sidebar (docs/design/sidebar/b.html).
 enum SB {
     static let background = Color(sbHex: 0x131315)
+    /// How much of `background` lies over the translucent sidebar material: enough that faint text keeps its contrast
+    /// over a bright wallpaper, little enough that the desktop still shows through.
+    static let materialTint = 0.62
     static let edge = Color(sbHex: 0x262629)
     static let field = Color(sbHex: 0x1c1c1f)
     static let fieldStroke = Color(sbHex: 0x2a2a2e)
