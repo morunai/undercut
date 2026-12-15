@@ -1,0 +1,274 @@
+import SwiftUI
+
+/// The main transcript only. Prompts and decisions stay in the terminal.
+struct ThreadChat: View {
+    @Environment(AppModel.self) private var model
+    let thread: CcxThread
+    @State private var position: ChatPosition?
+    @State private var firstShown: String?
+    @State private var loadingOlder = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let store = model.store
+        let messages = store.transcript(threadId: thread.id, agentId: nil)
+        let page = ChatPage(messages: messages, firstShown: firstShown)
+        let shown = page.shown
+        VStack(spacing: 0) {
+            GeometryReader { viewport in
+                let height = viewport.size.height
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        // Measure this page exactly. Lazy height estimates can put the end of a long
+                        // reply offscreen even when the reader is at the bottom.
+                        VStack(alignment: .leading, spacing: 18) {
+                            if page.earlier != nil || store.hasOlderTranscript(threadId: thread.id, agentId: nil) {
+                                Button("Load earlier messages") {
+                                    if let earlier = page.earlier {
+                                        firstShown = earlier
+                                    } else {
+                                        loadingOlder = true
+                                    }
+                                }
+                                .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink)
+                                .frame(maxWidth: .infinity)
+                                .disabled(loadingOlder)
+                                .task(id: loadingOlder) {
+                                    guard loadingOlder else { return }
+                                    await store.loadOlderTranscript(threadId: thread.id, agentId: nil)
+                                    let loaded = store.transcript(threadId: thread.id, agentId: nil)
+                                    let updated = ChatPage(messages: loaded, firstShown: firstShown)
+                                    firstShown = updated.earlier ?? updated.shown.first?.id
+                                    loadingOlder = false
+                                }
+                            }
+                            ForEach(shown) { item in
+                                ChatRow(item: item).id(item.id)
+                            }
+                            Color.clear.frame(height: 1).id("chat-end")
+                        }
+                        .id("chat-start")
+                        .textSelection(.enabled)
+                        .frame(maxWidth: 740, alignment: .leading)
+                        .padding(.horizontal, 24).padding(.top, 20)
+                        .frame(maxWidth: .infinity)
+                        .onGeometryChange(for: ChatPosition.self) { content in
+                            ChatPosition(content: content.frame(in: .scrollView), viewport: height)
+                        } action: { position = $0 }
+                    }
+                    .overlay {
+                        if shown.isEmpty {
+                            Text("No messages yet.").foregroundStyle(Chrome.textTertiary)
+                        }
+                    }
+                    .focusable()
+                    .focusEffectDisabled()
+                    .focused($focused)
+                    .onKeyPress(.home) {
+                        proxy.scrollTo("chat-start", anchor: .top)
+                        return .handled
+                    }
+                    .onKeyPress(.end) {
+                        proxy.scrollTo("chat-end", anchor: .bottom)
+                        return .handled
+                    }
+                    .onAppear {
+                        if model.activeThread?.id == thread.id && !InputCapture.shared.isCaptured { focused = true }
+                        proxy.scrollTo("chat-end", anchor: .bottom)
+                    }
+                    .onChange(of: shown.first?.id, initial: true) { old, new in
+                        firstShown = new
+                        if let old, shown.contains(where: { $0.id == old }) {
+                            proxy.scrollTo(old, anchor: .top)
+                        }
+                    }
+                    .onChange(of: position) { old, new in
+                        if let new, new.shouldFollow(from: old) {
+                            proxy.scrollTo("chat-end", anchor: .bottom)
+                        }
+                    }
+                }
+            }
+            if let message = thread.chatWaitingMessage(hasPermission: store.state.pendingPermission(forThread: thread.id) != nil) {
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.raised").foregroundStyle(Color.ccxStatusNeedsInputDot)
+                    Text(message).font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Button("Show Terminal") { model.toggleChat(thread) }.buttonStyle(SecondaryButtonStyle())
+                }
+                .padding(.horizontal, 14).padding(.vertical, 6)
+                .background(Color.ccxStatusNeedsInputTint)
+            }
+        }
+        .font(.system(size: 14))
+        .foregroundStyle(Chrome.textPrimary)
+        .background(Color.ccxSurfaceTerminal, in: .rect(cornerRadius: 10))
+        .clipShape(.rect(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Chrome.hairline))
+        .padding(.horizontal, 6).padding(.top, 2).padding(.bottom, 6)
+        .task(id: store.connectionEpoch) {
+            await store.loadTranscript(threadId: thread.id, agentId: nil)
+        }
+    }
+}
+
+/// Keep the first row stable as messages arrive. Reveal held rows before asking the store for another page.
+struct ChatPage {
+    let shown: ArraySlice<ChatItem>
+    let earlier: String?
+
+    init(messages: [TranscriptMessage], firstShown: String?) {
+        let items = ChatItem.grouped(from: messages).filter {
+            if case .turnActions = $0 { return false }
+            return true
+        }
+        let limit = 60
+        let start = firstShown.flatMap { id in items.firstIndex { $0.id == id } } ?? max(0, items.count - limit)
+        shown = items[start...]
+        earlier = start > 0 ? items[max(0, start - limit)].id : nil
+    }
+}
+
+/// After an append or resize the bottom may already be offscreen. Use the position before layout
+/// changed to decide whether to follow. Ordinary scrolling only changes the proximity to the end.
+struct ChatPosition: Equatable {
+    let contentHeight: CGFloat
+    let viewport: CGFloat
+    let atBottom: Bool
+
+    init(content: CGRect, viewport: CGFloat) {
+        contentHeight = content.height
+        self.viewport = viewport
+        atBottom = content.maxY <= viewport + 24
+    }
+
+    func shouldFollow(from previous: ChatPosition?) -> Bool {
+        guard !atBottom else { return false }
+        guard let previous else { return true }
+        return previous.atBottom && (previous.contentHeight != contentHeight || previous.viewport != viewport)
+    }
+}
+
+private struct ChatRow: View {
+    let item: ChatItem
+
+    var body: some View {
+        switch item {
+        case .user(let m):
+            Text(m.text ?? ((m.imageCount ?? 0) > 0 ? "Image" : ""))
+                .lineSpacing(3)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Color.ccxChatUserBubble, in: .rect(cornerRadius: 16))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.leading, 36)
+        case .assistant(let m):
+            ChatReply(message: m)
+        case .activity(_, let items):
+            Label(ChatItem.activityTitle(items), systemImage: "wrench.and.screwdriver")
+                .font(.system(size: 12)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
+        case .tool(let m, _), .sentFiles(let m):
+            Label(ToolSummary.title(toolName: m.name ?? "Tool", input: m.inputValue), systemImage: "sparkle")
+                .font(.system(size: 12)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
+        case .boundary:
+            HStack {
+                Rectangle().fill(Chrome.hairline).frame(height: 1)
+                Text("Context compacted").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                Rectangle().fill(Chrome.hairline).frame(height: 1)
+            }
+        case .timestamp(_, let date):
+            Text(date.formatted(date: .abbreviated, time: .shortened))
+                .font(.system(size: 11)).foregroundStyle(Chrome.textTertiary).frame(maxWidth: .infinity)
+        case .note(let m):
+            Text(m.noteText).font(.system(size: 12)).foregroundStyle(Chrome.textTertiary)
+        case .thinking, .orphanResult, .turnActions:
+            // Grouped into activity, or replaced by a copy action per reply.
+            EmptyView()
+        }
+    }
+}
+
+struct ChatReply: View {
+    let message: TranscriptMessage
+    var markdown: String { message.text ?? "" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(MarkdownCache.blocks(for: markdown)) { block in
+                render(block.kind)
+            }
+            ChatCopy(text: markdown, help: "Copy reply as Markdown")
+        }
+        .lineSpacing(3)
+        .tint(Color.ccxTextLink)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func render(_ kind: MarkdownBlock.Kind) -> some View {
+        switch kind {
+        case .paragraph(let text):
+            Text(text)
+        case .heading(let level, let text):
+            Text(text).font(.system(size: level == 1 ? 21 : level == 2 ? 18 : 15, weight: .semibold))
+        case .list(let items):
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(items) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(item.marker).monospacedDigit().frame(minWidth: 14, alignment: .trailing)
+                        Text(item.text)
+                    }
+                    .padding(.leading, CGFloat(item.depth) * 18)
+                }
+            }
+        case .table(let table):
+            MarkdownTableView(table: table)
+        case .quote(let text, let source):
+            HStack(alignment: .top) {
+                Text(text).foregroundStyle(Chrome.textSecondary).frame(maxWidth: .infinity, alignment: .leading)
+                ChatCopy(text: source, help: "Copy quote")
+            }
+            .padding(.leading, 12).padding(.vertical, 4)
+            .overlay(alignment: .leading) { Capsule().fill(Color.ccxBorderStrong).frame(width: 3) }
+        case .code(let language, let code):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(language ?? "Code").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                    Spacer()
+                    ChatCopy(text: code, help: "Copy code")
+                }
+                Text(verbatim: code).font(.system(size: 13, design: .monospaced))
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(Color.ccxChatWell, in: .rect(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Chrome.hairline))
+        case .rule:
+            Divider()
+        }
+    }
+}
+
+private struct ChatCopy: View {
+    let text: String
+    let help: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            copy(text)
+            copied = true
+        } label: {
+            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(copied ? Color.ccxStatusDoneDot : Chrome.textSecondary)
+                .frame(width: 62, height: 18, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(copied ? "Copied" : help)
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
+        }
+    }
+}

@@ -83,6 +83,10 @@ final class AppModel {
     var selectionHintVisible = false
     /// A tab whose title is being edited in place (double-click, or Rename Tab).
     var renamingTab: TabID?
+    /// Claude tabs last viewed as chat, including closed tabs.
+    private var chatThreads: Set<String> = [] {
+        didSet { defaults.set(Array(chatThreads), forKey: "ccx.chatThreads") }
+    }
     /// Sidebar: the triage filter, Done sections opened, projects folded, a group whose name is being edited.
     var sidebarFilter: TriageFilter = .all
     var expandedDone: Set<String> = []
@@ -137,6 +141,7 @@ final class AppModel {
         let w = defaults.double(forKey: "ccx.drawerWidth")
         drawerWidth = w >= 240 && w <= 1200 ? w : 420
         drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
+        chatThreads = Set(defaults.stringArray(forKey: "ccx.chatThreads") ?? [])
         expandedDone = Set(defaults.stringArray(forKey: "ccx.expandedDone") ?? [])
         expandedWorktrees = Set(defaults.stringArray(forKey: "ccx.expandedWorktrees") ?? [])
         let manager = self.daemon
@@ -379,6 +384,29 @@ final class AppModel {
         return nil
     }
 
+    // MARK: Chat
+
+    func showsChat(_ thread: CcxThread) -> Bool {
+        thread.canShowChat && chatThreads.contains(thread.id)
+    }
+
+    func toggleChat(_ thread: CcxThread) {
+        guard thread.canShowChat else { return }
+        splitFocused = split == .thread(thread.id)
+        if showsChat(thread) {
+            chatThreads.remove(thread.id)
+            focusMain(thread.id)
+        } else {
+            // The focused view reports focus-out when detached. If a different control owns
+            // focus, mark this view unfocused too so tmux keeps copy mode on the next focus-in.
+            if let view = terminals.existing(.thread(thread.id))?.view, let window = view.window,
+               window.firstResponder !== view {
+                view.reportFocusLost()
+            }
+            chatThreads.insert(thread.id)
+        }
+    }
+
     // MARK: History / find (⌘F)
 
     func history(_ threadId: String) -> ThreadHistory {
@@ -407,12 +435,12 @@ final class AppModel {
     }
 
     func openFind() {
-        guard let t = activeThread, !t.isUnmanaged else { return }
+        guard let t = activeThread, !t.isUnmanaged, !showsChat(t) else { return }
         history(t.id).open()
     }
 
     func findNext(backwards: Bool) {
-        guard let t = activeThread else { return }
+        guard let t = activeThread, !showsChat(t) else { return }
         let h = history(t.id)
         if !h.findOpen { h.open() }
         backwards ? h.previous() : h.next()
@@ -420,6 +448,7 @@ final class AppModel {
 
     /// "Show Terminal" / Review for a question only the terminal can answer: open the tab, back to live, keyboard in.
     func showTerminal(_ threadId: String) {
+        chatThreads.remove(threadId)
         open(.thread(threadId))
         let h = history(threadId)
         if h.isScrolledBack { Task { await h.jumpToLive() } }
@@ -428,7 +457,7 @@ final class AppModel {
     }
 
     func jumpToLive() {
-        guard let t = activeThread else { return }
+        guard let t = activeThread, !showsChat(t) else { return }
         let h = history(t.id)
         Task { await h.jumpToLive() }
         terminals.existing(.thread(t.id))?.scrolledBack = false
@@ -537,7 +566,10 @@ final class AppModel {
 
     private func focusSelectedTerminal() {
         guard let sel = tabs.selected else { return }
-        DispatchQueue.main.async { [weak self] in self?.terminals.existing(sel.ptyTarget)?.focus() }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.tabs.selected == sel, self.selectedThread.map(self.showsChat) != true else { return }
+            self.terminals.existing(sel.ptyTarget)?.focus()
+        }
     }
 
     private func pruneTabs() {
@@ -547,6 +579,7 @@ final class AppModel {
             if case .terminal(let id) = s.target, !liveTerminals.contains(id) { terminals.close(s.target) }
         }
         let threads = Set(store.state.threads.map(\.id))
+        if !chatThreads.isSubset(of: threads) { chatThreads.formIntersection(threads) }
         let lanes = Set(store.state.lanes.map(\.id))
         let before = tabs.tabs
         tabs.prune { tab in

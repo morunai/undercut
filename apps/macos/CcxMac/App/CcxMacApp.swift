@@ -47,14 +47,15 @@ struct AppCommands: Commands {
                 .keyboardShortcut("p", modifiers: [.command, .shift])
         }
         CommandGroup(after: .textEditing) {
+            let hasTerminal = model.activeThread.map { !model.showsChat($0) } ?? false
             Button("Find in Terminal History…") { model.openFind() }.keyboardShortcut("f")
-                .disabled(model.activeThread == nil)
+                .disabled(!hasTerminal)
             Button("Find Next") { model.findNext(backwards: false) }.keyboardShortcut("g")
-                .disabled(model.activeThread == nil)
+                .disabled(!hasTerminal)
             Button("Find Previous") { model.findNext(backwards: true) }.keyboardShortcut("g", modifiers: [.command, .shift])
-                .disabled(model.activeThread == nil)
+                .disabled(!hasTerminal)
             Button("Jump to Live") { model.jumpToLive() }.keyboardShortcut(.downArrow, modifiers: [.command])
-                .disabled(model.activeThread == nil)
+                .disabled(!hasTerminal)
         }
         CommandGroup(replacing: .newItem) {
             Button("New Terminal") { model.newThread(.terminal) }.keyboardShortcut("t")
@@ -103,6 +104,10 @@ struct AppCommands: Commands {
             .disabled(t == nil)
             Button("Reveal in Finder") { model.revealInFinder(t?.workingDirectory) }.disabled(t == nil)
             Divider()
+            if let t, t.canShowChat {
+                Button(model.showsChat(t) ? "Show Terminal" : "Show Chat") { model.toggleChat(t) }
+                    .keyboardShortcut("t", modifiers: [.command, .option])
+            }
             Button("Toggle Terminals") { model.toggleDrawer() }
                 .keyboardShortcut("`", modifiers: .control)
                 .disabled(t == nil || t?.isUnmanaged == true)
