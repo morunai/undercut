@@ -16,10 +16,23 @@ enum DeleteThreadResult: Equatable, Sendable {
     case failed(String)
 }
 
-/// A failed command, shown as a toast.
+/// A command's outcome, shown as a toast: a failure (a sentence; ids and raw codes only under Details) or a short
+/// confirmation.
 struct Toast: Identifiable, Equatable {
+    enum Kind: Equatable { case error, info }
     let id = UUID()
     var message: String
+    var details: String?
+    var kind: Kind = .error
+    /// Kept work the user may want to see: the toast offers "Reveal in Finder".
+    var revealPath: String?
+
+    init(message: String, details: String? = nil, kind: Kind = .error, revealPath: String? = nil) {
+        self.message = message
+        self.details = details
+        self.kind = kind
+        self.revealPath = revealPath
+    }
 }
 
 /// UI-side projection of daemon state (SPEC §4.6: holds nothing that matters; rebuilt from `GET /v1/state` + the event
@@ -43,6 +56,16 @@ final class MacStore {
         var lanes: Set<String> = []
     }
     var toast: Toast?
+    /// Phones waiting for "Allow" (Q1): `pairing.requested` events and `GET /v1/pairing/pending` on connect.
+    private(set) var pairingClaims: [PairingClaim] = []
+    /// Bumped when the devices list may have changed (approved, revoked).
+    private(set) var devicesEpoch = 0
+    /// The daemon's last recovery (event or snapshot), Q7.
+    private(set) var recovery: RecoveryInfo?
+    /// Linked git worktrees of repo projects (snapshot `worktrees`, `project.worktrees`), by project.
+    private(set) var worktrees: [String: [ProjectWorktree]] = [:]
+    /// Every event after it was applied, with the thread's status before it (notifications).
+    @ObservationIgnored var onEvent: (@MainActor (MacEvent, _ statusBefore: ThreadStatus?) -> Void)?
     /// Called when the daemon answers 503 `unavailable` (e.g. waiting for macOS folder access), so the app can
     /// re-read health and show the folder-access step.
     @ObservationIgnored var onUnavailable: (@MainActor () -> Void)?
@@ -82,6 +105,7 @@ final class MacStore {
                 connection = .connected
                 connectionEpoch += 1
                 attempt = 0
+                Task { await refreshPairingClaims() }
             } catch {
                 connection = .offline(error.localizedDescription)
             }
@@ -115,6 +139,8 @@ final class MacStore {
 
     func load(_ snapshot: StateSnapshot) {
         state.load(snapshot)
+        if let r = snapshot.recovery, (recovery?.at ?? 0) < r.at { recovery = r }
+        worktrees = Dictionary(grouping: snapshot.worktrees ?? [], by: \.projectID)
         activity.seed(threads: state.threads)
         loadedTranscripts.removeAll()
         updateMembership()
@@ -124,6 +150,78 @@ final class MacStore {
         let m = Membership(threads: Set(state.threads.map(\.id)), lanes: Set(state.lanes.map(\.id)))
         if m != membership { membership = m }
     }
+
+    /// Pairing / device / recovery events here; everything else through the shared reducer.
+    func apply(_ event: MacEvent, now: Date = .now) {
+        switch event {
+        case .daemon(let e):
+            let before = Self.threadId(of: e).flatMap { state.thread($0)?.status }
+            apply(e, now: now)
+            onEvent?(event, before)
+            return
+        case .pairingRequested(let claim):
+            if claim.status == .pending {
+                pairingClaims.removeAll { $0.id == claim.id }
+                pairingClaims.append(claim)
+            }
+        case .pairingResolved(let claim, _):
+            pairingClaims.removeAll { $0.id == claim.id }
+            devicesEpoch += 1
+        case .deviceRevoked:
+            devicesEpoch += 1
+        case .recovery(let r):
+            recovery = r
+        case .projectWorktrees(let pid, let list):
+            worktrees[pid] = list
+        }
+        onEvent?(event, nil)
+    }
+
+    private static func threadId(of e: DaemonEvent) -> String? {
+        switch e {
+        case .threadStatus(let id, _): id
+        case .threadUpserted(let t): t.id
+        case .permission(let p): p.threadID
+        default: nil
+        }
+    }
+
+    /// Worktrees of a project that no thread works in (made outside ccx, or left behind): "Open Terminal Here".
+    func idleWorktrees(projectId: String) -> [ProjectWorktree] {
+        (worktrees[projectId] ?? []).filter { $0.threadIDS.isEmpty }
+    }
+
+    func newThread(projectId: String, kind: NewThreadChoice, inWorktree path: String) async -> CcxThread? {
+        do {
+            let t = try await api.createThread(projectId: projectId, kind: kind, inWorktree: path)
+            state.apply(.threadUpserted(t))
+            return t
+        } catch {
+            report(error, doing: "Couldn't open a thread in that worktree")
+            return nil
+        }
+    }
+
+    func refreshPairingClaims() async {
+        guard let claims = try? await api.pendingPairingClaims() else { return }
+        pairingClaims = claims.filter { $0.status == .pending }
+    }
+
+    /// Approve / deny a phone; the claim disappears either way (the `pairing.resolved` event confirms it).
+    func decidePairing(_ claimId: String, approve: Bool) async -> PairingDecisionResponse? {
+        do {
+            let r = try await api.decidePairing(claimId: claimId, approve: approve)
+            pairingClaims.removeAll { $0.id == claimId }
+            devicesEpoch += 1
+            return r
+        } catch {
+            pairingClaims.removeAll { $0.id == claimId }
+            report(error, doing: approve ? "Couldn't allow the device" : "Couldn't deny the device")
+            return nil
+        }
+    }
+
+    func noteDevicesChanged() { devicesEpoch += 1 }
 
     func apply(_ event: DaemonEvent, now: Date = .now) {
         if case .transcriptAppended(let threadId, .none, _, let sessionId?) = event {
@@ -271,7 +369,7 @@ final class MacStore {
             loadedTranscripts.remove(key)
             await loadTranscript(threadId: threadId, agentId: agentId)
         } catch {
-            toast = Toast(message: "Couldn't load earlier messages: \(error.localizedDescription)")
+            report(error, doing: "Couldn't load earlier messages")
         }
     }
 
@@ -283,10 +381,20 @@ final class MacStore {
             try await body()
             return true
         } catch {
-            toast = Toast(message: "\(what): \(error.localizedDescription)")
-            noteUnavailable(error)
+            report(error, doing: what)
             return false
         }
+    }
+
+    /// A failure as a sentence the user can act on; ids and status codes go under Details.
+    func report(_ error: any Error, doing what: String) {
+        let human = ErrorText.humanize(error)
+        toast = Toast(message: "\(what). \(human.sentence)", details: human.details)
+        noteUnavailable(error)
+    }
+
+    func info(_ message: String, revealPath: String? = nil) {
+        toast = Toast(message: message, kind: .info, revealPath: revealPath)
     }
 
     private func noteUnavailable(_ error: any Error) {
@@ -309,29 +417,31 @@ final class MacStore {
         return await run("Couldn't rename the project") { try await api.renameProject(id: id, name: trimmed) }
     }
 
-    /// Returns the daemon's refusal (e.g. live threads) instead of a toast, so the sheet can offer "Delete anyway".
-    func deleteProject(_ id: String, force: Bool) async -> String? {
+    /// The receipt (what was kept on disk), or the daemon's refusal as a sentence.
+    func deleteProject(_ id: String, force: Bool) async -> Result<DeleteProjectResponse?, DeleteFailure> {
         do {
-            try await api.deleteProject(id: id, force: force)
+            let r = try await api.deleteProject(id: id, force: force)
             state.apply(.projectRemoved(id: id))
-            return nil
+            return .success(r)
         } catch let DaemonClientError.http(status, _, message) where status == 409 {
-            return message ?? "The project still has running threads."
+            return .failure(DeleteFailure(sentence: ErrorText.humanize(message ?? "The project still has running threads.").sentence,
+                                          details: message))
         } catch {
-            return error.localizedDescription
+            let h = ErrorText.humanize(error)
+            return .failure(DeleteFailure(sentence: h.sentence, details: h.details))
         }
     }
 
     func newThread(projectId: String, kind: NewThreadChoice, title: String? = nil) async -> CcxThread? {
         do {
-            let t = try await api.createThread(projectId: projectId, kind: kind, title: title ?? (kind == .terminal ? "Terminal" : nil))
+            // No title: the daemon names it ("Terminal", the foreground job, the first prompt) until the user renames it.
+            let t = try await api.createThread(projectId: projectId, kind: kind, title: title)
             state.apply(.threadUpserted(t))
             return t
         } catch let DaemonClientError.http(400, _, message?) where kind == .terminal && message.contains("kind") {
             toast = Toast(message: "This ccx background service can't open plain terminals yet. Update it in Settings → Background Service, or start a Claude thread (⌘N).")
         } catch {
-            toast = Toast(message: "Couldn't create the \(kind == .terminal ? "terminal" : "thread"): \(error.localizedDescription)")
-            noteUnavailable(error)
+            report(error, doing: "Couldn't create the \(kind == .terminal ? "terminal" : "thread")")
         }
         return nil
     }
@@ -380,14 +490,38 @@ final class MacStore {
     /// Only the daemon's explicit `branch_unmerged` refusal may lead to a forced retry (it discards uncommitted
     /// files and an unmerged branch); any other failure (connection, 404, 500) is retried without force.
     func deleteThread(_ id: String, force: Bool) async -> DeleteThreadResult {
+        await deleteThreadWithReceipt(id, force: force).result
+    }
+
+    /// The delete and what the daemon reports it did (stopped processes, folder and branch removed or kept).
+    func deleteThreadWithReceipt(_ id: String, force: Bool) async -> (result: DeleteThreadResult, response: DeleteThreadResponse?) {
+        await deleteThreadWithReceipt(id, choices: force ? .forced : .defaults)
+    }
+
+    func deleteThreadWithReceipt(_ id: String, choices: DeleteRequestChoices) async -> (result: DeleteThreadResult, response: DeleteThreadResponse?) {
+        let force = choices.force
         do {
-            _ = try await api.deleteThread(id: id, force: force)
+            let r = try await api.deleteThread(id: id, choices: choices)
             state.apply(.threadRemoved(id: id))
-            return .deleted
-        } catch let DaemonClientError.http(_, code, message) where code == "branch_unmerged" && !force {
-            return .needsForce(message ?? "The branch has work that is not merged.")
+            return (.deleted, r)
+        } catch let DaemonClientError.http(_, code, message) where (code == "branch_unmerged" || code == "worktree_dirty") && !force {
+            return (.needsForce(ErrorText.humanize(message ?? "The branch has work that is not merged.").sentence), nil)
         } catch {
-            return .failed(error.localizedDescription)
+            return (.failed(ErrorText.humanize(error).sentence), nil)
+        }
+    }
+
+    func threadDeletePreview(_ id: String, choices: DeleteRequestChoices = .defaults) async -> Result<ThreadDeletePreview, DeleteFailure> {
+        do { return .success(try await api.threadDeletePreview(id: id, choices: choices)) } catch {
+            let h = ErrorText.humanize(error)
+            return .failure(DeleteFailure(sentence: h.sentence, details: h.details))
+        }
+    }
+
+    func projectDeletePreview(_ id: String) async -> Result<ProjectDeletePreview, DeleteFailure> {
+        do { return .success(try await api.projectDeletePreview(id: id)) } catch {
+            let h = ErrorText.humanize(error)
+            return .failure(DeleteFailure(sentence: h.sentence, details: h.details))
         }
     }
 
@@ -401,8 +535,9 @@ final class MacStore {
         return created
     }
 
-    func resume(_ id: String) async {
-        await run("Couldn't resume the thread") { try await api.openThread(id: id) }
+    @discardableResult
+    func resume(_ id: String, doing what: String = "Couldn't resume the thread") async -> Bool {
+        await run(what) { try await api.openThread(id: id) }
     }
 
     func trust(_ id: String) async {
@@ -416,7 +551,7 @@ final class MacStore {
         } catch let DaemonClientError.http(_, _, message?) {
             return message
         } catch {
-            return error.localizedDescription
+            return ErrorText.humanize(error).sentence
         }
     }
 

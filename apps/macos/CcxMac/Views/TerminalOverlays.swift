@@ -1,0 +1,320 @@
+import SwiftUI
+
+/// ⌘F: find in the thread's whole tmux history (Q5). A compact bar over the terminal's top-right corner (like
+/// Safari / Warp) with a match count, previous / next, case and regex toggles, and the matches with context below.
+struct FindBar: View {
+    @Environment(AppModel.self) private var model
+    @Bindable var history: ThreadHistory
+    @FocusState private var focused: Bool
+    @State private var showList = true
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .medium)).foregroundStyle(Chrome.textTertiary)
+                TextField("Find in terminal history", text: $history.query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .frame(width: 190)
+                    .focused($focused)
+                    .onSubmit { history.next() }
+                    .onChange(of: history.query) { history.search() }
+                    .onKeyPress(.escape) { close(); return .handled }
+                    .onKeyPress(.return, phases: .down) { press in
+                        if press.modifiers.contains(.shift) { history.previous(); return .handled }
+                        return .ignored
+                    }
+                    .accessibilityIdentifier("find.field")
+                if history.searching { ProgressView().controlSize(.mini) }
+                Text(history.countText)
+                    .font(.system(size: 11)).monospacedDigit()
+                    .foregroundStyle(history.matches.isEmpty && !history.query.isEmpty ? Color.ccxStatusNeedsInputFg : Chrome.textTertiary)
+                    .fixedSize()
+                    .accessibilityIdentifier("find.count")
+                Divider().frame(height: 14)
+                Toggle(isOn: $history.caseSensitive) { Text("Aa").font(.system(size: 11, weight: .semibold)) }
+                    .toggleStyle(FindToggleStyle()).help("Match case")
+                    .onChange(of: history.caseSensitive) { history.search(immediately: true) }
+                Toggle(isOn: $history.regex) { Text(".*").font(.system(size: 11, weight: .semibold, design: .monospaced)) }
+                    .toggleStyle(FindToggleStyle()).help("Regular expression")
+                    .onChange(of: history.regex) { history.search(immediately: true) }
+                FindIconButton(symbol: "chevron.up", help: "Previous Match (⇧⌘G)") { history.previous() }
+                    .disabled(history.matches.isEmpty)
+                FindIconButton(symbol: "chevron.down", help: "Next Match (⌘G)") { history.next() }
+                    .disabled(history.matches.isEmpty)
+                FindIconButton(symbol: showList ? "list.bullet.rectangle.fill" : "list.bullet.rectangle", help: "Show matches with context") {
+                    showList.toggle()
+                }
+                .disabled(history.matches.isEmpty)
+                FindIconButton(symbol: "xmark", help: "Close (Esc)") { close() }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.10)))
+            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+
+            if let problem = history.problem {
+                Text(problem).font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusNeedsInputFg)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else if showList && !history.matches.isEmpty {
+                MatchList(history: history)
+            }
+        }
+        .onAppear { focused = true }
+        .onChange(of: history.findOpen) { if history.findOpen { focused = true } }
+    }
+
+    private func close() {
+        history.close()
+        model.terminals.existing(.thread(history.threadId))?.focus()
+    }
+}
+
+private struct FindToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            configuration.label
+                .foregroundStyle(configuration.isOn ? Chrome.textPrimary : Chrome.textTertiary)
+                .frame(width: 22, height: 20)
+                .background(RoundedRectangle(cornerRadius: 5).fill(configuration.isOn ? Color.ccxAccentDefault.opacity(0.35) : .clear))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct FindIconButton: View {
+    var symbol: String
+    var help: String
+    var action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(enabled ? Chrome.textSecondary : Chrome.textTertiary.opacity(0.5))
+                .frame(width: 20, height: 20).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+/// The matches, newest at the bottom, with a line of context; the current one is highlighted. Click to jump.
+private struct MatchList: View {
+    var history: ThreadHistory
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    ForEach(Array(history.matches.enumerated()), id: \.offset) { i, m in
+                        MatchRow(match: m, current: history.current == i) { history.jump(to: i) }
+                            .id(i)
+                    }
+                }
+                .padding(4)
+            }
+            .frame(width: 420)
+            .frame(maxHeight: 230)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.10)))
+            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+            .onChange(of: history.current) { if let c = history.current { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(c, anchor: .center) } } }
+            .onAppear { proxy.scrollTo(history.current ?? history.matches.count - 1, anchor: .bottom) }
+        }
+        .accessibilityIdentifier("find.matches")
+    }
+}
+
+private struct MatchRow: View {
+    var match: HistoryMatch
+    var current: Bool
+    var action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 1) {
+                if let before = match.before.last, !before.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Text(before).foregroundStyle(Chrome.textTertiary).lineLimit(1)
+                }
+                MatchRow.highlighted(match).lineLimit(1)
+                if let after = match.after.first, !after.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Text(after).foregroundStyle(Chrome.textTertiary).lineLimit(1)
+                }
+            }
+            .font(.system(size: 11, design: .monospaced))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(current ? Color.ccxAccentDefault.opacity(0.28) : hover ? Color.white.opacity(0.06) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+
+    /// The line with its match ranges (UTF-16 offsets) emphasised.
+    static func highlighted(_ m: HistoryMatch) -> Text {
+        let ns = m.text as NSString
+        var out = Text("")
+        var cursor = 0
+        for r in m.ranges.sorted(by: { $0.start < $1.start }) where r.start >= cursor && r.end <= ns.length && r.end > r.start {
+            if r.start > cursor { out = out + Text(ns.substring(with: NSRange(location: cursor, length: r.start - cursor))).foregroundColor(Chrome.textSecondary) }
+            out = out + Text(ns.substring(with: NSRange(location: r.start, length: r.end - r.start)))
+                .foregroundColor(Color.black).bold()
+                .underline(false)
+            cursor = r.end
+        }
+        if cursor < ns.length { out = out + Text(ns.substring(from: cursor)).foregroundColor(Chrome.textSecondary) }
+        return out
+    }
+}
+
+/// While the view is scrolled back: how far, a position track on the right edge, and "Jump to Live".
+struct ScrollPositionOverlay: View {
+    @Environment(AppModel.self) private var model
+    var history: ThreadHistory
+
+    var body: some View {
+        if let p = history.position, !p.live {
+            ZStack(alignment: .bottomTrailing) {
+                // Position track: where the visible rows are in the whole history.
+                GeometryReader { geo in
+                    let h = geo.size.height - 16
+                    let visible = max(18, h * Double(p.paneHeight) / Double(max(1, p.historySize + p.paneHeight)))
+                    let top = (h - visible) * min(1, max(0, Double(p.topLine) / Double(max(1, p.historySize))))
+                    Capsule().fill(Color.white.opacity(0.30))
+                        .frame(width: 4, height: visible)
+                        .offset(x: geo.size.width - 8, y: 8 + top)
+                        .animation(.easeOut(duration: 0.15), value: p.topLine)
+                }
+                .allowsHitTesting(false)
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.up.to.line").font(.system(size: 10, weight: .semibold)).foregroundStyle(Chrome.textTertiary)
+                    Text(ThreadHistory.linesBack(p)).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Chrome.textSecondary)
+                    Button {
+                        model.jumpToLive()
+                    } label: {
+                        Label("Jump to Live", systemImage: "arrow.down.to.line")
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .help("Back to the live terminal (typing jumps there too)")
+                    .accessibilityIdentifier("jumpToLive")
+                }
+                .padding(.leading, 12).padding(.trailing, 5).padding(.vertical, 4)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.10)))
+                .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
+                .padding(.trailing, 16).padding(.bottom, 12)
+            }
+            .transition(.opacity)
+        }
+    }
+}
+
+/// Shown once after the first drag in a terminal: how selecting and copying work while tmux owns the mouse.
+struct SelectionHint: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.selectionHintVisible {
+            HStack(spacing: 10) {
+                Image(systemName: "text.cursor").foregroundStyle(Color.ccxAccentDefault)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Dragging selects and copies when you let go.").font(.system(size: 12, weight: .medium))
+                    Text("Hold ⇧ Shift while dragging for a Mac selection, then ⌘C. ⌘F finds anything in the history.")
+                        .font(.system(size: 11)).foregroundStyle(Chrome.textSecondary)
+                }
+                Button("Got It") { model.selectionHintVisible = false }.buttonStyle(SecondaryButtonStyle())
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.10)))
+            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+            .padding(.bottom, 14)
+            .task {
+                try? await Task.sleep(for: .seconds(12))
+                model.selectionHintVisible = false
+            }
+        }
+    }
+}
+
+/// Another device (a phone) sets this terminal's size (Q3): say who, and offer to take it back.
+struct SizeControlChip: View {
+    @Environment(AppModel.self) private var model
+    var threadId: String
+    var session: TerminalSession
+    @State private var controller: String?
+    @State private var busy = false
+
+    var body: some View {
+        if session.role == .viewer {
+            HStack(spacing: 7) {
+                Image(systemName: "iphone.gen3").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Chrome.textTertiary)
+                Text("Size set by \(controller ?? "another device")").font(.system(size: 11)).foregroundStyle(Chrome.textSecondary)
+                Button("Use This Mac's Size") { take() }
+                    .buttonStyle(.link).font(.system(size: 11, weight: .medium)).disabled(busy || session.clientId == nil)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.10)))
+            .padding(.top, 8)
+            .task(id: session.role) { await loadController() }
+            .accessibilityIdentifier("sizeControl")
+        }
+    }
+
+    private func loadController() async {
+        guard let r = try? await model.api.sizeControl(threadId: threadId) else { return }
+        if let c = r.controller {
+            if let dev = c.deviceID {
+                if !model.pairing.devicesLoaded { await model.pairing.loadDevices() }
+                controller = model.pairing.devices.first { $0.id == dev }?.name ?? "your phone"
+            } else {
+                controller = c.remote ? "another device" : "another window on this Mac"
+            }
+        }
+    }
+
+    private func take() {
+        guard let id = session.clientId else { return }
+        busy = true
+        Task {
+            await model.store.run("Couldn't take back the terminal size") {
+                _ = try await model.api.takeSizeControl(threadId: threadId, clientId: id)
+            }
+            busy = false
+        }
+    }
+}
+
+/// An empty plain shell: the prominent way to start Claude in it (Q6).
+struct StartClaudeCard: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Text("A plain shell in \(thread.workingDirectory.map { ($0 as NSString).lastPathComponent } ?? "the project folder"). Claude isn't running here yet.")
+                .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+            HStack(spacing: 8) {
+                Button { model.startClaude(thread.id) } label: {
+                    Label("Start Claude", systemImage: "sparkle").padding(.horizontal, 6).padding(.vertical, 2)
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .accessibilityIdentifier("startClaude")
+                Text("or just type a command").font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary)
+            }
+        }
+        .padding(.horizontal, 22).padding(.vertical, 16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.10)))
+        .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
+    }
+}

@@ -75,19 +75,12 @@ struct ThreadPane: View {
                     Banner(symbol: "hand.raised", tint: .ccxStatusNeedsInputDot,
                            title: "Claude wants to use \(p.toolName)",
                            detail: p.summary) {
-                        Text("Answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                        Text("or answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                        Button("Deny") { decide(p, allow: false) }.buttonStyle(SecondaryButtonStyle())
+                        Button("Allow") { decide(p, allow: true) }.buttonStyle(PrimaryButtonStyle())
                     }
                 }
-                if thread.status == .exited {
-                    Banner(symbol: "stop.circle", tint: .ccxStatusIdleDot,
-                           title: "Claude exited\(thread.exitCode.map { " (code \($0))" } ?? "")",
-                           detail: "Resume continues the same conversation in this tab.") {
-                        if let sid = thread.activeSessionID {
-                            Button("Copy Command") { copy("claude --resume \(sid)") }.buttonStyle(SecondaryButtonStyle())
-                        }
-                        Button("Resume") { Task { await store.resume(thread.id) } }.buttonStyle(PrimaryButtonStyle())
-                    }
-                }
+                ExitBanner(thread: thread)
             }
             .padding(.horizontal, 10)
             .padding(.top, hasBanner ? 8 : 0)
@@ -98,7 +91,15 @@ struct ThreadPane: View {
             case .openElsewhere(let elsewhere):
                 OpenElsewhereNotice(thread: thread, elsewhere: elsewhere)
             case .terminal:
-                TerminalWell(target: .thread(thread.id))
+                TerminalWell(target: .thread(thread.id), thread: thread)
+            }
+        }
+    }
+
+    private func decide(_ p: PermissionRequest, allow: Bool) {
+        Task {
+            await model.store.run(allow ? "Couldn't allow it" : "Couldn't deny it") {
+                try await model.api.decidePermission(id: p.id, threadId: p.threadID, inputDigest: p.inputDigest, allow: allow)
             }
         }
     }
@@ -106,7 +107,7 @@ struct ThreadPane: View {
     private var hasBanner: Bool {
         (model.store.openElsewhere(thread.id) != nil && { if case .terminal = ThreadPaneContent.of(thread) { true } else { false } }())
             || thread.awaitingTrust == true
-            || model.store.state.pendingPermission(forThread: thread.id) != nil || thread.status == .exited
+            || model.store.state.pendingPermission(forThread: thread.id) != nil || TabExitState.of(thread) != nil
     }
 }
 
@@ -162,16 +163,42 @@ private struct ThreadHeader: View {
                 Chip(text: mode, symbol: "shield.lefthalf.filled")
             }
             if let branch = thread.branch, !branch.isEmpty {
-                Chip(text: branch, symbol: "arrow.triangle.branch").help(thread.worktreePath ?? "")
+                Menu {
+                    Button("Copy Branch Name") { copy(branch) }
+                    Button("Reveal Folder in Finder") { model.revealInFinder(thread.workingDirectory) }
+                    if WorktreeFolder.mismatched(thread) {
+                        Divider()
+                        Button("Rename Folder to Match Branch…") { model.sheet = .moveWorktree(thread.id) }
+                    }
+                } label: {
+                    Chip(text: branch, symbol: "arrow.triangle.branch",
+                         tint: WorktreeFolder.mismatched(thread) ? Color.ccxStatusNeedsInputFg : Chrome.textSecondary)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(WorktreeFolder.mismatched(thread)
+                      ? "The folder “\(((thread.worktreePath ?? "") as NSString).lastPathComponent)” doesn't match the branch name"
+                      : thread.worktreePath ?? "")
             } else if let cwd = thread.workingDirectory {
                 Chip(text: (cwd as NSString).lastPathComponent, symbol: "folder").help(cwd)
             }
             if let s {
                 Meters(statusline: s)
             }
-            if !thread.isUnmanaged {
+            if model.store.isPlainShell(thread) && thread.status != .exited {
+                Button { model.startClaude(thread.id) } label: {
+                    Label("Start Claude", systemImage: "sparkle").font(.system(size: 11.5, weight: .semibold))
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .controlSize(.small)
+                .help("Run claude in this shell")
+            }
+            if !thread.isUnmanaged && thread.canFork != false {
                 BarButton(symbol: "arrow.triangle.branch", help: "Fork into a new tab") { model.fork(thread.id) }
             }
+            BarButton(symbol: "magnifyingglass", help: "Find in History (⌘F)") { model.history(thread.id).open() }
+                .disabled(thread.isUnmanaged)
             Menu {
                 ThreadMenuItems(thread: thread)
             } label: {
@@ -238,20 +265,46 @@ private struct MeterBar: View {
     }
 }
 
-/// The terminal in a rounded well with the theme background.
+/// The terminal in a rounded well with the theme background, and what floats over it: find bar, scroll position,
+/// size control, the Start Claude card, the selection hint.
 struct TerminalWell: View {
     @Environment(AppModel.self) private var model
     @Environment(TerminalSettings.self) private var settings
     var target: PtyTarget
+    var thread: CcxThread? = nil
 
     var body: some View {
-        let session = model.terminals.session(for: target)
+        let session = model.terminalSession(target)
         let theme = settings.theme
+        let history = thread.map { model.history($0.id) }
         ZStack {
             TerminalContainer(session: session, padding: CGFloat(settings.padding),
-                              background: NSColor(hex: theme.background))
+                              background: NSColor(hex: theme.background),
+                              onScroll: { history?.noteScrolled() },
+                              onDrag: { model.noteTerminalDrag() })
             TerminalOverlay(session: session)
+            if let thread, let history {
+                ScrollPositionOverlay(history: history)
+                if model.store.isPlainShell(thread), session.screenLooksEmpty, !session.userTyped, session.phase == .ready,
+                   thread.status != .exited, thread.lastExit == nil {
+                    StartClaudeCard(thread: thread)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, 40)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                }
+                VStack {
+                    SizeControlChip(threadId: thread.id, session: session)
+                    Spacer()
+                }
+                if history.findOpen {
+                    FindBar(history: history)
+                        .padding(.top, 10).padding(.trailing, 12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                }
+            }
+            SelectionHint().frame(maxHeight: .infinity, alignment: .bottom)
         }
+        .animation(.easeOut(duration: 0.18), value: session.screenLooksEmpty)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.07)))
         .shadow(color: .black.opacity(0.25), radius: 8, y: 2)

@@ -44,6 +44,11 @@ struct SidebarView: View {
                             LaneRow(lane: lane, depth: 0)
                                 .tag(TabID.lane(lane.id))
                         }
+                        if !project.isWorkspace {
+                            ForEach(store.idleWorktrees(projectId: project.id), id: \.path) { wt in
+                                WorktreeRow(worktree: wt)
+                            }
+                        }
                     } header: {
                         ProjectHeader(project: project)
                     }
@@ -163,10 +168,13 @@ struct NewThreadMenuItems: View {
             Label("New Claude Thread", systemImage: "sparkle")
         }
         .keyboardShortcut(projectId == nil ? KeyboardShortcut("n", modifiers: .command) : nil)
-        Button { model.newThread(.worktree, projectId: projectId) } label: {
-            Label("New Worktree Thread", systemImage: "arrow.triangle.branch")
+        // Workspace projects (a folder of repositories): the session's own skills create lanes, so no branch picker.
+        if !(model.store.project(projectId ?? model.currentProjectId ?? "")?.isWorkspace ?? false) {
+            Button { model.newThread(.worktree, projectId: projectId) } label: {
+                Label("New Worktree Thread…", systemImage: "arrow.triangle.branch")
+            }
+            .keyboardShortcut(projectId == nil ? KeyboardShortcut("n", modifiers: [.command, .shift]) : nil)
         }
-        .keyboardShortcut(projectId == nil ? KeyboardShortcut("n", modifiers: [.command, .shift]) : nil)
     }
 }
 
@@ -175,8 +183,8 @@ private struct EmptyProjectRow: View {
     var project: Project
 
     var body: some View {
-        Button { model.newThread(.terminal, projectId: project.id) } label: {
-            Label("New terminal", systemImage: "plus")
+        Button { model.projectLanding = project.id; model.focusedProjectId = project.id } label: {
+            Label("Start Claude or a terminal…", systemImage: "plus")
                 .font(.system(size: 12))
                 .foregroundStyle(Chrome.textTertiary)
         }
@@ -259,32 +267,49 @@ struct ThreadRow: View {
     }
 }
 
+/// One short status under the title (details and timers live in the thread header, not here).
 private struct Subline: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
     var isTerminal: Bool
 
     var body: some View {
-        if model.store.indicator(for: thread, now: .now) != nil {
-            LiveWorkingLine(thread: thread, font: .system(size: 11))
-        } else {
-            Text(detail)
-                .font(.system(size: 11))
-                .foregroundStyle(Chrome.textTertiary)
+        let short = SidebarStatus.text(thread, store: model.store)
+        HStack(spacing: 4) {
+            if thread.status == .working, model.store.indicator(for: thread, now: .now) != nil {
+                Text("✻").foregroundStyle(Chrome.claude)
+            }
+            Text(short)
+                .foregroundStyle(thread.status == .needsInput ? Color.ccxStatusNeedsInputFg : Chrome.textTertiary)
                 .lineLimit(1)
         }
+        .font(.system(size: 11))
     }
+}
 
-    private var detail: String {
-        var parts: [String] = []
-        if let note = thread.statusNote, !note.isEmpty { return note }
-        if let hint = model.store.forkedFromHint(thread) { parts.append(hint) }
-        if thread.status == .dormant { parts.append("Resumes when opened") }
-        else if thread.status == .exited { parts.append("Exited") }
-        else if isTerminal && thread.claudeRunning != true { parts.append("Terminal") }
-        if let branch = thread.branch, !branch.isEmpty { parts.append(branch) }
-        parts.append(Format.ago(thread.updatedDate))
-        return parts.joined(separator: " · ")
+enum SidebarStatus {
+    /// "Working", "Needs input", "Shell exited", "from fix login", "feat/auth · 5m"…
+    @MainActor
+    static func text(_ t: CcxThread, store: MacStore) -> String {
+        if let note = t.statusNote, !note.isEmpty { return note }
+        switch t.status {
+        case .working:
+            if let verb = store.state.activities[t.id]?.verb, store.state.activities[t.id]?.state == .working { return "\(verb)…" }
+            return "Working…"
+        case .needsInput:
+            return store.state.pendingPermission(forThread: t.id).map { "Wants to use \($0.toolName)" } ?? "Needs your input"
+        case .failed: return "Failed"
+        case .exited:
+            return t.lastExit?.what == .shell || t.kind == .terminal ? "Shell exited" : "Claude ended"
+        case .dormant: return "Resumes when opened"
+        case .done: return "Done"
+        case .idle:
+            break
+        }
+        if let hint = store.forkedFromHint(t) { return hint }
+        if t.kind == .terminal && t.claudeRunning != true { return t.branch.map { "Shell · \($0)" } ?? "Shell" }
+        if let branch = t.branch, !branch.isEmpty, t.kind != .terminal, t.ownsBranch == true { return "\(branch) · \(Format.ago(t.updatedDate))" }
+        return "Idle · \(Format.ago(t.updatedDate))"
     }
 }
 
@@ -297,8 +322,17 @@ struct ThreadMenuItems: View {
         let t = thread
         Button("Open") { model.open(.thread(t.id)) }
         Button("Rename…") { model.sheet = .renameThread(t.id) }
-        if !t.isUnmanaged {
+        if t.kind == .terminal, t.claudeRunning != true, t.status != .exited {
+            Button("Start Claude") { model.startClaude(t.id) }
+        }
+        if !t.isUnmanaged && t.canFork != false {
             Button("Fork") { model.fork(t.id) }
+        }
+        if model.selectedTab != .thread(t.id) {
+            Button("Open Side by Side") {
+                if !model.tabs.tabs.contains(.thread(t.id)) { model.open(.thread(t.id)); return }
+                model.setSplit(.thread(t.id))
+            }
         }
         Divider()
         if ThreadNesting.isNested(t, in: model.store.state.threads) {
@@ -308,16 +342,23 @@ struct ThreadMenuItems: View {
         Divider()
         Button(t.pinned ? "Unpin" : "Pin") { Task { await model.store.setPinned(t.id, !t.pinned) } }
         Button(t.status == .done ? "Reopen" : "Mark as Done") { Task { await model.store.setDone(t.id, t.status != .done) } }
-        if t.status == .exited {
-            Button("Resume") { Task { await model.store.resume(t.id) } }
+        if let exit = TabExitState.of(t) {
+            switch exit {
+            case .shellExited: Button("Restart Shell") { model.restartShell(t.id) }
+            case .claudeEnded(let sid, _): Button("Resume Conversation") { model.startClaude(t.id, resume: sid) }
+            case .claudeFailed: Button("Retry Claude") { model.startClaude(t.id) }
+            }
         }
         Divider()
         Button("Reveal in Finder") { model.revealInFinder(t.workingDirectory) }
+        if WorktreeFolder.mismatched(t) {
+            Button("Rename Folder to Match Branch…") { model.sheet = .moveWorktree(t.id) }
+        }
         if let sid = t.activeSessionID {
             Button("Copy Resume Command") { copy("claude --resume \(sid)") }
         }
         Divider()
-        Button("Delete…", role: .destructive) { model.sheet = .deleteThread(t.id) }
+        Button(t.kind == .terminal ? "End Shell…" : "Delete Thread…", role: .destructive) { model.sheet = .deleteThread(t.id) }
     }
 }
 
@@ -341,6 +382,54 @@ private struct LaneRow: View {
         }
         .padding(.leading, CGFloat(depth) * 12)
         .help(lane.worktreePath)
+    }
+}
+
+/// A worktree of the repository no thread works in (made by hand or by a tool): open a terminal or Claude there.
+/// ccx never owns these, so deleting a thread opened here never removes the folder.
+private struct WorktreeRow: View {
+    @Environment(AppModel.self) private var model
+    var worktree: ProjectWorktree
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "folder").font(.system(size: 10, weight: .medium)).foregroundStyle(Chrome.textTertiary).frame(width: 12)
+            Text((worktree.path as NSString).lastPathComponent).font(.system(size: 12)).foregroundStyle(Chrome.textSecondary).lineLimit(1)
+            if let b = worktree.branch {
+                Text(b).font(.system(size: 11)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
+            }
+            if worktree.dirty == true {
+                Circle().fill(Color.ccxStatusNeedsInputDot).frame(width: 5, height: 5).help("Uncommitted changes")
+            }
+            Spacer(minLength: 0)
+            if hover {
+                Button { open(.terminal) } label: { Image(systemName: "terminal").font(.system(size: 10.5)) }
+                    .buttonStyle(.plain).foregroundStyle(Chrome.textSecondary).help("Open Terminal Here")
+                Button { open(.claude) } label: { Image(systemName: "sparkle").font(.system(size: 10.5)) }
+                    .buttonStyle(.plain).foregroundStyle(Chrome.textSecondary).help("Start Claude Here")
+            }
+        }
+        .padding(.vertical, 1.5)
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .help("\(worktree.path)\n\(worktree.ownedByCcx ? "Made by ccx" : "A worktree made outside ccx")")
+        .selectionDisabled()
+        .contextMenu {
+            Button("Open Terminal Here") { open(.terminal) }
+            Button("Start Claude Here") { open(.claude) }
+            Divider()
+            Button("Reveal in Finder") { model.revealInFinder(worktree.path) }
+            Button("Copy Path") { copy(worktree.path) }
+        }
+    }
+
+    private func open(_ kind: NewThreadChoice) {
+        Task {
+            if let t = await model.store.newThread(projectId: worktree.projectID, kind: kind, inWorktree: worktree.path) {
+                model.open(.thread(t.id))
+            }
+        }
     }
 }
 

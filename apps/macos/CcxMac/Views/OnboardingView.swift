@@ -21,7 +21,7 @@ struct OnboardingView: View {
                     Text("Welcome to ccx")
                         .font(.system(size: 28, weight: .semibold))
                         .foregroundStyle(Chrome.textPrimary)
-                    Text("Your Claude Code sessions, organised by project and kept alive in the background.\nClose the window, restart the app — nothing is lost.")
+                    Text("Your Claude Code sessions, organised by project and kept running in the background.\nClose the window or restart the app: your conversations and tabs stay.")
                         .font(.system(size: 13.5))
                         .foregroundStyle(Chrome.textSecondary)
                         .multilineTextAlignment(.center)
@@ -35,7 +35,10 @@ struct OnboardingView: View {
                     if let f = daemon.foreign {
                         ForeignNotice(foreign: f)
                     }
-                    if let prereq = daemon.prerequisites, !prereq.missing.isEmpty {
+                    if daemon.installComplete {
+                        Divider().opacity(0.5)
+                        ReadinessRows()
+                    } else if daemon.daemonTools == nil, let prereq = daemon.prerequisites, !prereq.missing.isEmpty {
                         MissingTools(missing: prereq.missing)
                     }
                     if daemon.installComplete, !daemon.foldersNeedingAccess.isEmpty {
@@ -49,7 +52,7 @@ struct OnboardingView: View {
                     }
                 }
                 .padding(18)
-                .frame(width: 400, alignment: .leading)
+                .frame(width: 440, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.04)))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.07)))
 
@@ -118,19 +121,106 @@ private struct ForeignNotice: View {
     }
 }
 
+/// The app icon, still: a stable brand mark while setup runs (no animation to catch mid-frame).
 private struct AppMark: View {
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(LinearGradient(colors: [Color(white: 0.18), Color(white: 0.09)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: 84, height: 84)
-                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.white.opacity(0.12)))
-                .shadow(color: .black.opacity(0.5), radius: 18, y: 8)
-            TimelineView(.periodic(from: .now, by: 0.125)) { ctx in
-                Text(WorkingIndicator.glyph(at: ctx.date))
-                    .font(.system(size: 38, weight: .regular))
-                    .foregroundStyle(Chrome.claude)
+        Image(nsImage: NSApp.applicationIconImage)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: 96, height: 96)
+            .shadow(color: .black.opacity(0.45), radius: 16, y: 8)
+            .accessibilityLabel("ccx")
+    }
+}
+
+/// "Service running" and "Ready to start Claude" as two checks (Q9); what is missing, with the fix.
+private struct ReadinessRows: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let daemon = model.daemon
+        VStack(alignment: .leading, spacing: 10) {
+            StepRow(title: "Service running", state: model.store.isConnected || daemon.readiness?.service == true ? .done : .running)
+            StepRow(title: "Ready to start Claude",
+                    state: daemon.readiness == nil && daemon.daemonTools == nil ? .running : daemon.readyForClaude ? .done : .failed)
+                .accessibilityIdentifier("onboarding.readyForClaude")
+            ForEach(daemon.blockingTools, id: \.name) { tool in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(ToolCopy.title(tool)).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.ccxStatusNeedsInputFg)
+                    Text(ToolCopy.detail(tool)).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if tool.name == .tmux, DaemonManager.brewPath() == nil {
+                        GuidedSteps(steps: ["Open brew.sh and copy its one install line into Terminal (this installs Homebrew).",
+                                            "Come back here: an “Install tmux” button appears.",
+                                            "Or install tmux any other way (MacPorts: sudo port install tmux), then click Recheck."])
+                    }
+                    PrerequisiteActions(tool: tool)
+                    if daemon.installingTool != nil || !daemon.installOutput.isEmpty, tool.name == .tmux {
+                        InstallLog(text: daemon.installOutput, running: daemon.installingTool != nil)
+                    }
+                    if let f = daemon.installFailure, tool.name == .tmux {
+                        Text(f).font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusFailedFg)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.ccxStatusNeedsInputTint))
+                .padding(.leading, 28)
             }
+        }
+    }
+}
+
+enum ToolCopy {
+    static func title(_ t: Prerequisite) -> String {
+        switch t.name {
+        case .tmux: t.path == nil ? "tmux isn't installed" : "tmux is too old (\(t.version ?? "?"); ccx needs \(t.minVersion ?? "3.2") or newer)"
+        case .claude: t.path == nil ? "Claude Code isn't installed" : "Claude Code isn't signed in"
+        case .git: "git isn't installed"
+        }
+    }
+
+    static func detail(_ t: Prerequisite) -> String {
+        switch t.name {
+        case .tmux: "ccx keeps every Claude session in a private tmux server so nothing stops when the window closes."
+        case .claude: t.path == nil
+            ? "ccx runs the real Claude Code. Install it, then click Recheck."
+            : "Sign in once: ccx opens a terminal running claude; follow its steps, then click Recheck."
+        case .git: "Apple's developer tools include git. macOS installs them in a few minutes."
+        }
+    }
+}
+
+private struct GuidedSteps: View {
+    var steps: [String]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("\(i + 1).").font(.system(size: 11, weight: .semibold)).foregroundStyle(Chrome.textTertiary)
+                    Text(step).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+private struct InstallLog: View {
+    var text: String
+    var running: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if running {
+                HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Installing with Homebrew…").font(.system(size: 11)) }
+            }
+            ScrollView {
+                Text(text.isEmpty ? " " : text).font(.system(size: 10, design: .monospaced)).foregroundStyle(Chrome.textTertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .defaultScrollAnchor(.bottom)
+            .frame(height: 70)
+            .padding(6)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.35)))
         }
     }
 }

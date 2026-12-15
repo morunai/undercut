@@ -42,6 +42,20 @@ struct AppCommands: Commands {
     var settings: TerminalSettings
 
     var body: some Commands {
+        CommandGroup(after: .appSettings) {
+            Button("Pair iPhone…") { model.sheet = .pairPhone }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+        }
+        CommandGroup(after: .textEditing) {
+            Button("Find in Terminal History…") { model.openFind() }.keyboardShortcut("f")
+                .disabled(model.activeThread == nil)
+            Button("Find Next") { model.findNext(backwards: false) }.keyboardShortcut("g")
+                .disabled(model.activeThread == nil)
+            Button("Find Previous") { model.findNext(backwards: true) }.keyboardShortcut("g", modifiers: [.command, .shift])
+                .disabled(model.activeThread == nil)
+            Button("Jump to Live") { model.jumpToLive() }.keyboardShortcut(.downArrow, modifiers: [.command])
+                .disabled(model.activeThread == nil)
+        }
         CommandGroup(replacing: .newItem) {
             Button("New Terminal") { model.newThread(.terminal) }.keyboardShortcut("t")
             Button("New Claude Thread") { model.newThread(.claude) }.keyboardShortcut("n")
@@ -50,6 +64,7 @@ struct AppCommands: Commands {
             Button("Add Project…") { model.addProject() }.keyboardShortcut("o")
         }
         CommandGroup(replacing: .saveItem) {
+            // Closes the view only: the shell / claude keep running and the thread stays in the sidebar.
             Button("Close Tab") { model.closeSelectedTab() }.keyboardShortcut("w")
             Button("Close Window") { NSApp.keyWindow?.performClose(nil) }.keyboardShortcut("w", modifiers: [.command, .shift])
         }
@@ -58,6 +73,8 @@ struct AppCommands: Commands {
             Button("Agents Panel") { model.toggleRightPanel(.agents) }.keyboardShortcut("b")
             Button("Transcript") { model.toggleRightPanel(.transcript) }.keyboardShortcut("i", modifiers: [.command, .option])
             Button("Command Palette") { model.paletteOpen.toggle() }.keyboardShortcut("k")
+            Button(model.split == nil ? "Split Side by Side" : "Close Split") { model.toggleSplit() }.keyboardShortcut("d")
+                .disabled(model.selectedTab == nil)
             Divider()
             Button("Bigger Text") { settings.bumpFontSize(1) }.keyboardShortcut("+")
             Button("Bigger Text") { settings.bumpFontSize(1) }.keyboardShortcut("=")
@@ -65,13 +82,16 @@ struct AppCommands: Commands {
             Button("Actual Size") { settings.resetFontSize() }.keyboardShortcut("0")
         }
         CommandMenu("Thread") {
-            let t = model.selectedThread
+            let t = model.activeThread
             Button("Rename…") { if let t { model.sheet = .renameThread(t.id) } }
                 .keyboardShortcut("r")
                 .disabled(t == nil)
             Button("Fork into New Tab") { if let t { model.fork(t.id) } }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
-                .disabled(t == nil || t?.isUnmanaged == true)
+                .disabled(t == nil || t?.isUnmanaged == true || t?.canFork == false)
+            if let t, t.kind == .terminal, t.claudeRunning != true {
+                Button("Start Claude") { model.startClaude(t.id) }
+            }
             Button(t?.pinned == true ? "Unpin" : "Pin") { if let t { Task { await model.store.setPinned(t.id, !t.pinned) } } }
                 .disabled(t == nil)
             Button(t?.status == .done ? "Reopen" : "Mark as Done") {
@@ -86,7 +106,7 @@ struct AppCommands: Commands {
                 Button("Tab \(n)") { model.selectTab(number: n) }.keyboardShortcut(KeyEquivalent(Character("\(n)")))
             }
             Divider()
-            Button("Delete…") { if let t { model.sheet = .deleteThread(t.id) } }
+            Button(t?.kind == .terminal ? "End Shell…" : "Delete Thread…") { if let t { model.sheet = .deleteThread(t.id) } }
                 .keyboardShortcut(.delete, modifiers: [.command])
                 .disabled(t == nil)
         }

@@ -1,0 +1,588 @@
+import SwiftUI
+
+/// One line of a delete preview or receipt.
+struct ConsequenceLine: Hashable, Sendable {
+    enum Tone: Hashable, Sendable { case stop, remove, keep, info }
+    var tone: Tone
+    var text: String
+    /// A folder the user may want to see (kept work): "Reveal in Finder".
+    var revealPath: String?
+
+    var symbol: String {
+        switch tone {
+        case .stop: "stop.circle"
+        case .remove: "trash"
+        case .keep: "checkmark.shield"
+        case .info: "info.circle"
+        }
+    }
+
+    var color: Color {
+        switch tone {
+        case .stop: .ccxStatusNeedsInputDot
+        case .remove: .ccxActionDestructiveText
+        case .keep: .ccxStatusDoneDot
+        case .info: Chrome.textTertiary
+        }
+    }
+}
+
+/// The exact consequences of deleting a thread / removing a project, from the daemon's previews and receipts (Q4).
+enum DeletePreviewText {
+    /// "End Shell" for a terminal tab, "Delete Thread" for a Claude thread.
+    static func verb(kind: ThreadKind?) -> String { kind == .terminal ? "End Shell" : "Delete Thread" }
+
+    static func title(kind: ThreadKind?, name: String) -> String {
+        kind == .terminal ? "End the shell “\(name)”?" : "Delete the thread “\(name)”?"
+    }
+
+    static func processLine(_ p: DeleteProcess) -> String {
+        switch p.what {
+        case .claude: "Quits Claude. A reply in progress is interrupted."
+        case .shell: "Ends the shell (\(p.command))."
+        case .program: "Stops \(p.command)."
+        }
+    }
+
+    static func lines(_ p: ThreadDeletePreview, repoPath: String?) -> [ConsequenceLine] {
+        var out: [ConsequenceLine] = []
+        if p.processes.isEmpty {
+            out.append(ConsequenceLine(tone: .info, text: "Nothing is running in it right now."))
+        } else {
+            out += p.processes.map { ConsequenceLine(tone: .stop, text: processLine($0)) }
+        }
+        if let wt = p.worktree {
+            out.append(worktreeLine(wt, owner: p.newWorktreeOwner))
+        }
+        if let b = p.branch {
+            out.append(branchLine(b))
+        }
+        if p.conversationKept {
+            out.append(ConsequenceLine(tone: .keep, text: "The conversation stays in Claude Code's history; you can resume it later."))
+        }
+        if !p.childrenMovedToTopLevel.isEmpty {
+            let n = p.childrenMovedToTopLevel.count
+            out.append(ConsequenceLine(tone: .info, text: "\(n) fork\(n == 1 ? "" : "s") under it stay\(n == 1 ? "s" : ""), moved to the top level."))
+        }
+        if !p.mainRepoTouched {
+            out.append(ConsequenceLine(tone: .keep, text: "Your main folder\(repoPath.map { " \(Format.shortPath($0))" } ?? "") is not touched."))
+        }
+        return out
+    }
+
+    static func worktreeLine(_ wt: DeleteWorktreePlan, owner: String?) -> ConsequenceLine {
+        let path = Format.shortPath(wt.path)
+        switch wt.action {
+        case .remove:
+            return ConsequenceLine(tone: .remove, text: "Removes the worktree folder \(path) that ccx created for it.")
+        case .keep:
+            let why: String = switch wt.reason {
+            case .mainRepo: "it is your project folder"
+            case .notOwned: "ccx didn't create it"
+            case .shared: "other threads use it too"
+            case .changed: "it is no longer the checkout ccx made"
+            case .dirty: "it has uncommitted changes"
+            case .unmerged: "its branch has commits that aren't merged"
+            default: wt.reasonText ?? "it is kept"
+            }
+            if wt.reason == .mainRepo {
+                return ConsequenceLine(tone: .keep, text: "Keeps the folder \(path): \(why).")
+            }
+            let taker = owner != nil && wt.reason == .shared ? " A fork sharing it takes it over." : ""
+            return ConsequenceLine(tone: .keep, text: "Keeps the folder \(path): \(why).\(taker)", revealPath: wt.path)
+        }
+    }
+
+    static func branchLine(_ b: DeleteBranchPlan) -> ConsequenceLine {
+        switch b.action {
+        case .delete:
+            return ConsequenceLine(tone: .remove, text: "Deletes the branch \(b.name).")
+        case .keep:
+            let why: String = switch b.reason {
+            case .notOwned: "ccx didn't create it"
+            case .shared: "other threads use it"
+            case .unmerged: "it has commits that aren't merged"
+            case .worktreeKept: "its folder is kept"
+            default: b.reasonText ?? "it is kept"
+            }
+            return ConsequenceLine(tone: .keep, text: "Keeps the branch \(b.name): \(why).")
+        }
+    }
+
+    /// After the delete: what happened (stopped processes, folder and branch) with kept folders to reveal.
+    static func receipt(_ r: DeleteThreadResponse, repoPath: String?) -> [ConsequenceLine] {
+        var out: [ConsequenceLine] = (r.stopped ?? []).map { p in
+            let text: String = switch p.what {
+            case .claude: "Claude was stopped."
+            case .shell: "The shell (\(p.command)) was ended."
+            case .program: "\(p.command) was stopped."
+            }
+            return ConsequenceLine(tone: .stop, text: text)
+        }
+        if let wt = r.worktree {
+            switch wt.action {
+            case .remove: out.append(ConsequenceLine(tone: .remove, text: "Removed the worktree folder \(Format.shortPath(wt.path))."))
+            case .keep: out.append(worktreeLine(wt, owner: nil))
+            }
+        } else if let kept = r.keptWorktree {
+            out.append(ConsequenceLine(tone: .keep, text: "Kept the folder \(Format.shortPath(kept)).", revealPath: kept))
+        }
+        if let b = r.branch {
+            out.append(b.action == .delete ? ConsequenceLine(tone: .remove, text: "Deleted the branch \(b.name).") : branchLine(b))
+        }
+        out.append(ConsequenceLine(tone: .keep, text: "Your main folder\(repoPath.map { " \(Format.shortPath($0))" } ?? "") was not touched."))
+        return out
+    }
+
+    /// Worth a receipt sheet: some work was kept outside the project folder.
+    static func hasKeptWork(_ lines: [ConsequenceLine]) -> Bool { lines.contains { $0.revealPath != nil } }
+
+    static func projectLines(_ p: ProjectDeletePreview) -> [ConsequenceLine] {
+        var out: [ConsequenceLine] = []
+        let n = p.threads.count
+        if n > 0 {
+            out.append(ConsequenceLine(tone: .stop, text: "Closes its \(n) thread\(n == 1 ? "" : "s") and tab\(n == 1 ? "" : "s")."))
+        }
+        let procs = p.threads.flatMap(\.processes)
+        let claudes = procs.count { $0.what == .claude }
+        let others = procs.filter { $0.what != .claude }
+        if claudes > 0 {
+            out.append(ConsequenceLine(tone: .stop, text: "Quits \(claudes == 1 ? "the Claude session" : "\(claudes) Claude sessions") running there."))
+        }
+        if !others.isEmpty {
+            let names = others.map(\.command).prefix(3).joined(separator: ", ")
+            out.append(ConsequenceLine(tone: .stop, text: "Ends \(others.count == 1 ? "a shell" : "\(others.count) shells and programs") (\(names)\(others.count > 3 ? ", …" : ""))."))
+        }
+        for path in p.removedPaths {
+            out.append(ConsequenceLine(tone: .remove, text: "Removes the worktree folder \(Format.shortPath(path))."))
+        }
+        if !p.deletedBranches.isEmpty {
+            out.append(ConsequenceLine(tone: .remove, text: "Deletes the branch\(p.deletedBranches.count == 1 ? "" : "es") \(p.deletedBranches.joined(separator: ", "))."))
+        }
+        for path in p.keptPaths {
+            let reason = p.threads.first { $0.worktree?.path == path }?.worktree.map { worktreeLine($0, owner: nil).text }
+            out.append(ConsequenceLine(tone: .keep, text: reason ?? "Keeps \(Format.shortPath(path)) (it has work in it).", revealPath: path))
+        }
+        if !p.lanes.isEmpty {
+            out.append(ConsequenceLine(tone: .info, text: "Closes \(p.lanes.count) lane shell\(p.lanes.count == 1 ? "" : "s"); their folders stay."))
+        }
+        if p.threads.contains(where: \.conversationKept) {
+            out.append(ConsequenceLine(tone: .keep, text: "Conversations stay in Claude Code's history."))
+        }
+        out.append(ConsequenceLine(tone: .keep, text: "Your project folder \(Format.shortPath(p.repoPath)) and its files are not touched. You can add it again any time."))
+        return out
+    }
+}
+
+/// A list of consequence lines; kept folders get "Reveal in Finder".
+struct ConsequenceList: View {
+    @Environment(AppModel.self) private var model
+    var lines: [ConsequenceLine]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach(lines, id: \.self) { line in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: line.symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(line.color)
+                        .frame(width: 14)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(line.text).font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let path = line.revealPath {
+                            Button("Reveal in Finder") { model.revealInFinder(path) }
+                                .buttonStyle(.link).font(.system(size: 11.5))
+                        }
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("delete.consequences")
+    }
+}
+
+struct DeleteSheetFrame<Content: View, Buttons: View>: View {
+    var symbol: String
+    var tint: Color
+    var title: String
+    @ViewBuilder var content: Content
+    @ViewBuilder var buttons: Buttons
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(tint)
+                    .frame(width: 30, height: 30).background(Circle().fill(tint.opacity(0.14)))
+                Text(title).font(.system(size: 15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+            }
+            content
+            HStack(spacing: 8) {
+                Spacer()
+                buttons
+            }
+            .padding(.top, 4)
+        }
+        .padding(20)
+    }
+}
+
+private struct Notice: View {
+    var text: String
+    var details: String?
+    @State private var showDetails = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(text).font(.system(size: 12)).foregroundStyle(Color.ccxStatusNeedsInputFg)
+                .fixedSize(horizontal: false, vertical: true)
+            if let details {
+                DisclosureGroup("Details", isExpanded: $showDetails) {
+                    Text(details).font(.system(size: 11, design: .monospaced)).foregroundStyle(Chrome.textTertiary)
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.system(size: 11))
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.ccxStatusNeedsInputTint))
+        .accessibilityIdentifier("delete.refusal")
+    }
+}
+
+/// Delete Thread / End Shell: one compact sheet from the daemon's preview — what stops, then a checkbox for each
+/// thing ccx created (worktree folder, branch) with the preview's defaults, and plain lines for what it keeps.
+/// Cancel is the only keyboard default; the destructive button must be clicked. Afterwards a receipt toast with
+/// Reveal in Finder for kept folders.
+struct DeleteThreadSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    var threadId: String
+    @State private var preview: ThreadDeletePreview?
+    @State private var failure: DeleteFailure?
+    @State private var refusal: String?
+    @State private var busy = false
+    @State private var removeWorktree = false
+    @State private var deleteBranch = false
+    @State private var choicesSeeded = false
+    @State private var laneRemove: Set<String> = []
+    @State private var laneBranch: Set<String> = []
+    /// Snapshot for the receipt (the thread is gone afterwards).
+    @State private var title = ""
+    @State private var kind: ThreadKind?
+
+    var body: some View {
+        let t = model.store.thread(threadId)
+        let repo = t.flatMap { model.store.project($0.projectID)?.repoPath }
+        let plan = preview.map { DeleteChoicesPlan(preview: $0) }
+        let discards = plan?.discardsChanges(removeWorktree: removeWorktree, lanes: laneRemove) ?? false
+        DeleteSheetFrame(symbol: (t?.kind ?? kind) == .terminal ? "stop.circle" : "trash", tint: .ccxActionDestructiveText,
+                         title: "Delete “\(t?.title ?? title)”?") {
+            VStack(alignment: .leading, spacing: 10) {
+                if let preview, let plan {
+                    ConsequenceList(lines: plan.stopLines)
+                    if let wt = preview.worktree {
+                        if plan.worktreeChoice {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Toggle(isOn: $removeWorktree) {
+                                    Text("Remove worktree folder ").font(.system(size: 12.5))
+                                        + Text(Format.shortPath(wt.path)).font(.system(size: 12, design: .monospaced))
+                                }
+                                .toggleStyle(.checkbox)
+                                .accessibilityIdentifier("delete.removeWorktree")
+                                if let n = wt.dirtyFiles, n > 0 {
+                                    Label("\(n) uncommitted file\(n == 1 ? "" : "s")\(removeWorktree ? " will be discarded" : " — kept unless you check this")",
+                                          systemImage: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusNeedsInputFg).padding(.leading, 20)
+                                }
+                            }
+                        } else {
+                            ConsequenceList(lines: [plan.keptFolderLine(wt)])
+                        }
+                    }
+                    if let b = preview.branch {
+                        if plan.branchChoice {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Toggle(isOn: $deleteBranch) {
+                                    Text("Delete branch ").font(.system(size: 12.5))
+                                        + Text(b.name).font(.system(size: 12, design: .monospaced))
+                                }
+                                .toggleStyle(.checkbox)
+                                .disabled(plan.worktreeChoice && !removeWorktree)
+                                .accessibilityIdentifier("delete.deleteBranch")
+                                if let note = plan.branchNote(removeWorktree: removeWorktree) {
+                                    Text(note).font(.system(size: 11.5))
+                                        .foregroundStyle(b.merged == false ? Color.ccxStatusNeedsInputFg : Chrome.textTertiary)
+                                        .padding(.leading, 20)
+                                }
+                            }
+                        } else {
+                            ConsequenceList(lines: [plan.keptBranchLine(b)])
+                        }
+                    }
+                    if let lanes = preview.lanes, !lanes.isEmpty {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Worktrees Claude made for this thread").font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Chrome.textTertiary)
+                            ForEach(lanes, id: \.laneID) { lane in
+                                LaneChoice(lane: lane, remove: laneBinding($laneRemove, lane.laneID),
+                                           deleteBranch: laneBinding($laneBranch, lane.laneID))
+                            }
+                        }
+                    }
+                    ConsequenceList(lines: plan.footerLines(repoPath: repo))
+                } else if failure != nil, let t {
+                    // Older daemon (no preview): the general description.
+                    ConsequenceList(lines: DeleteThreadSheetText.lines(t, result: nil).map { ConsequenceLine(tone: .info, text: $0) })
+                } else {
+                    HStack { Spacer(); ProgressView().controlSize(.small); Spacer() }.frame(height: 60)
+                }
+                if let refusal { Notice(text: refusal, details: nil) }
+            }
+        } buttons: {
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button(discards ? "Discard Changes and Delete" : (t?.kind ?? kind) == .terminal && preview?.worktree?.owned != true
+                   ? "End Shell" : "Delete Thread", role: .destructive) { delete(plan: plan) }
+                .buttonStyle(.borderedProminent)
+                .tint(.ccxActionDestructiveBg)
+                .disabled(busy || t == nil || (preview == nil && failure == nil))
+                .accessibilityIdentifier("delete.confirm")
+        }
+        .onChange(of: removeWorktree) { if !removeWorktree { deleteBranch = false } }
+        .task {
+            title = t?.title ?? ""
+            kind = t?.kind
+            switch await model.store.threadDeletePreview(threadId) {
+            case .success(let p):
+                preview = p
+                if !choicesSeeded {
+                    choicesSeeded = true
+                    removeWorktree = p.worktree?.defaultChecked ?? (p.worktree?.action == .remove)
+                    deleteBranch = p.branch?.defaultChecked ?? (p.branch?.action == .delete)
+                }
+            case .failure(let f): failure = f
+            }
+        }
+    }
+
+    private func laneBinding(_ set: Binding<Set<String>>, _ id: String) -> Binding<Bool> {
+        Binding(get: { set.wrappedValue.contains(id) }, set: { on in
+            if on { set.wrappedValue.insert(id) } else { set.wrappedValue.remove(id) }
+            if !on, set.wrappedValue == laneRemove { laneBranch.remove(id) }
+        })
+    }
+
+    private func delete(plan: DeleteChoicesPlan?) {
+        busy = true
+        refusal = nil
+        let repo = model.store.thread(threadId).flatMap { model.store.project($0.projectID)?.repoPath }
+        var choices = plan?.choices(removeWorktree: removeWorktree, deleteBranch: deleteBranch) ?? .defaults
+        choices.removeLanes = laneRemove.sorted()
+        choices.deleteLaneBranches = laneBranch.intersection(laneRemove).sorted()
+        if plan?.discardsChanges(removeWorktree: removeWorktree, lanes: laneRemove) == true { choices.discardChanges = true }
+        Task {
+            let (r, response) = await model.store.deleteThreadWithReceipt(threadId, choices: choices)
+            busy = false
+            switch r {
+            case .deleted:
+                model.close(.thread(threadId))
+                // A compact receipt: what was kept, with Reveal in Finder.
+                let lines = response.map { DeletePreviewText.receipt($0, repoPath: repo) } ?? []
+                let kept = lines.filter { $0.tone == .keep && !$0.text.hasPrefix("Your main folder") }.map(\.text)
+                let head = kind == .terminal && preview?.worktree?.owned != true ? "Ended “\(title)”." : "Deleted “\(title)”."
+                model.store.info(([head] + kept).joined(separator: " "), revealPath: lines.first { $0.revealPath != nil }?.revealPath)
+                dismiss()
+            case .needsForce(let why):
+                refusal = "Nothing was deleted. \(why)"
+            case .failed(let why):
+                refusal = "Nothing was deleted. \(why)"
+            }
+        }
+    }
+}
+
+/// One workspace lane: "Also remove worktree <repo>/<branch>" (off by default), and its branch.
+private struct LaneChoice: View {
+    var lane: DeleteLanePlan
+    @Binding var remove: Bool
+    @Binding var deleteBranch: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle(isOn: $remove) {
+                Text("Also remove worktree ").font(.system(size: 12.5))
+                    + Text("\(lane.repo)/\(lane.branch ?? (lane.path as NSString).lastPathComponent)").font(.system(size: 12, design: .monospaced))
+            }
+            .toggleStyle(.checkbox)
+            if let n = lane.dirtyFiles, n > 0 {
+                Label("\(n) uncommitted file\(n == 1 ? "" : "s")\(remove ? " will be discarded" : "")", systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusNeedsInputFg).padding(.leading, 20)
+            }
+            if remove, let b = lane.branch {
+                Toggle(isOn: $deleteBranch) {
+                    Text("and its branch \(b)").font(.system(size: 12))
+                        + Text(lane.merged == false ? "  \(lane.aheadBy.map { "\($0) commits not merged" } ?? "not merged")\(lane.pushed == true ? ", pushed" : "")" : "")
+                            .font(.system(size: 11)).foregroundColor(Color.ccxStatusNeedsInputFg)
+                }
+                .toggleStyle(.checkbox)
+                .padding(.leading, 20)
+            }
+        }
+    }
+}
+
+/// The checkboxes a thread preview offers and what each choice sends (pure; unit-tested).
+struct DeleteChoicesPlan {
+    var preview: ThreadDeletePreview
+
+    /// Only a folder ccx created can be removed (older daemons: `action == remove` means it would be).
+    var worktreeChoice: Bool {
+        guard let wt = preview.worktree else { return false }
+        if let owned = wt.owned { return owned && wt.reason != .mainRepo && wt.reason != .shared && wt.reason != .changed }
+        return wt.action == .remove || wt.reason == .dirty || wt.reason == .unmerged
+    }
+
+    var branchChoice: Bool {
+        guard let b = preview.branch else { return false }
+        if let owned = b.owned { return owned && b.reason != .shared }
+        return b.action == .delete || b.reason == .unmerged || b.reason == .worktreeKept
+    }
+
+    func discardsChanges(removeWorktree: Bool, lanes: Set<String> = []) -> Bool {
+        let lane = (preview.lanes ?? []).contains { lanes.contains($0.laneID) && ($0.dirtyFiles ?? 0) > 0 }
+        return lane || (worktreeChoice && removeWorktree && (preview.worktree?.dirtyFiles ?? 0) > 0)
+    }
+
+    func choices(removeWorktree: Bool, deleteBranch: Bool) -> DeleteRequestChoices {
+        DeleteRequestChoices(removeWorktree: worktreeChoice ? removeWorktree : nil,
+                      deleteBranch: branchChoice ? (deleteBranch && (removeWorktree || !worktreeChoice)) : nil,
+                      discardChanges: discardsChanges(removeWorktree: removeWorktree) ? true : nil)
+    }
+
+    var stopLines: [ConsequenceLine] {
+        preview.processes.isEmpty
+            ? [ConsequenceLine(tone: .info, text: "Nothing is running in it right now.")]
+            : preview.processes.map { ConsequenceLine(tone: .stop, text: DeletePreviewText.processLine($0)) }
+    }
+
+    func keptFolderLine(_ wt: DeleteWorktreePlan) -> ConsequenceLine {
+        if wt.reason == .notOwned, let text = wt.reasonText {
+            return ConsequenceLine(tone: .keep, text: "Folder kept — not created by ccx. \(text)".replacingOccurrences(of: ". .", with: "."), revealPath: wt.path)
+        }
+        let why: String = switch wt.reason {
+        case .mainRepo: "it's your project folder"
+        case .shared: "other threads use it"
+        case .changed: "it's no longer the checkout ccx made"
+        default: "not created by ccx"
+        }
+        return ConsequenceLine(tone: .keep, text: "Folder kept — \(why).", revealPath: wt.reason == .mainRepo ? nil : wt.path)
+    }
+
+    func keptBranchLine(_ b: DeleteBranchPlan) -> ConsequenceLine {
+        let why = b.reason == .shared ? "another thread is on it" : "existing branch, not created by ccx"
+        return ConsequenceLine(tone: .keep, text: "Branch \(b.name) kept — \(why).")
+    }
+
+    func branchNote(removeWorktree: Bool) -> String? {
+        guard let b = preview.branch else { return nil }
+        if worktreeChoice && !removeWorktree { return "Kept with its folder." }
+        if b.merged == false {
+            let n = b.aheadBy ?? 0
+            return n > 0 ? "\(n) commit\(n == 1 ? "" : "s") not merged" : "Not merged into the default branch"
+        }
+        if b.merged == true { return "Merged" }
+        return nil
+    }
+
+    func footerLines(repoPath: String?) -> [ConsequenceLine] {
+        var out: [ConsequenceLine] = []
+        if preview.conversationKept {
+            out.append(ConsequenceLine(tone: .keep, text: "The conversation stays in Claude Code's history."))
+        }
+        if !preview.childrenMovedToTopLevel.isEmpty {
+            let n = preview.childrenMovedToTopLevel.count
+            out.append(ConsequenceLine(tone: .info, text: "\(n) fork\(n == 1 ? "" : "s") under it move\(n == 1 ? "s" : "") to the top level."))
+        }
+        out.append(ConsequenceLine(tone: .keep, text: "Your main folder\(repoPath.map { " \(Format.shortPath($0))" } ?? "") is not touched."))
+        return out
+    }
+}
+
+/// Remove Project: what closes, what is removed, what stays (never the project folder), then a receipt of kept folders.
+struct DeleteProjectSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    var projectId: String
+    @State private var preview: ProjectDeletePreview?
+    @State private var failure: DeleteFailure?
+    @State private var receipt: [ConsequenceLine]?
+    @State private var busy = false
+    @State private var name = ""
+
+    var body: some View {
+        let p = model.store.project(projectId)
+        Group {
+            if let receipt {
+                DeleteSheetFrame(symbol: "checkmark.circle", tint: .ccxStatusDoneDot, title: "Removed “\(name)” from ccx") {
+                    ConsequenceList(lines: receipt)
+                } buttons: {
+                    Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                }
+            } else {
+                DeleteSheetFrame(symbol: "folder.badge.minus", tint: .ccxActionDestructiveText,
+                                 title: "Remove the project “\(p?.name ?? name)”?") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if let preview {
+                            ConsequenceList(lines: DeletePreviewText.projectLines(preview))
+                        } else if let failure {
+                            Text("ccx forgets this project and closes its threads. The folder \(p.map { Format.shortPath($0.repoPath) } ?? "") is not touched.")
+                                .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Notice(text: failure.sentence, details: failure.details)
+                        } else {
+                            HStack { Spacer(); ProgressView().controlSize(.small); Spacer() }.frame(height: 60)
+                        }
+                    }
+                } buttons: {
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Remove Project", role: .destructive) { remove() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.ccxActionDestructiveBg)
+                        .disabled(busy || p == nil || (preview == nil && failure == nil))
+                        .accessibilityIdentifier("delete.confirm")
+                }
+            }
+        }
+        .task {
+            name = p?.name ?? ""
+            switch await model.store.projectDeletePreview(projectId) {
+            case .success(let pr): preview = pr
+            case .failure(let f): failure = f
+            }
+        }
+    }
+
+    private func remove() {
+        busy = true
+        let threadIds = model.store.state.threads(inProject: projectId).map(\.id)
+        let force = !threadIds.isEmpty || preview?.requiresForce == true
+        Task {
+            let r = await model.store.deleteProject(projectId, force: force)
+            busy = false
+            switch r {
+            case .success(let response):
+                for id in threadIds { model.close(.thread(id)) }
+                let kept = response?.keptPaths ?? []
+                if kept.isEmpty {
+                    model.store.info("Removed “\(name)” from ccx. Its folder is untouched.")
+                    dismiss()
+                } else {
+                    receipt = kept.map { ConsequenceLine(tone: .keep, text: "Kept \(Format.shortPath($0)) (it has work in it).", revealPath: $0) }
+                        + [ConsequenceLine(tone: .keep, text: "Your project folder \(Format.shortPath(response?.repoPath ?? "")) was not touched.")]
+                }
+            case .failure(let f):
+                failure = f
+            }
+        }
+    }
+}

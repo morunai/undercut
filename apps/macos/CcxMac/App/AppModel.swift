@@ -21,6 +21,12 @@ enum SheetRequest: Identifiable, Equatable {
     case deleteProject(String)
     case takeover(String)
     case nestThread(String)
+    /// Pair iPhone: QR code, then the Allow / Don't Allow confirmation for phones that claimed it.
+    case pairPhone
+    /// New worktree thread: pick or create its branch.
+    case newWorktree(String)
+    /// Rename a worktree folder to match its branch.
+    case moveWorktree(String)
 
     var id: String {
         switch self {
@@ -30,6 +36,9 @@ enum SheetRequest: Identifiable, Equatable {
         case .deleteProject(let id): "dp-\(id)"
         case .takeover(let id): "to-\(id)"
         case .nestThread(let id): "nt-\(id)"
+        case .pairPhone: "pair"
+        case .newWorktree(let id): "nw-\(id)"
+        case .moveWorktree(let id): "mw-\(id)"
         }
     }
 }
@@ -53,6 +62,23 @@ final class AppModel {
     var columnVisibility: NavigationSplitViewVisibility = .all
     /// Project the "+" menu targets when no tab is selected.
     var focusedProjectId: String?
+    /// A project just added with nothing in it: the detail shows its "Start Claude / Open Terminal" landing.
+    var projectLanding: String?
+    /// Side-by-side split (⌘D): this tab is shown to the right of the selected one.
+    private(set) var split: TabID?
+    /// The pane of the split that has keyboard focus (find, shortcuts act on it).
+    var splitFocused = false
+    /// Shown once: how to select text while tmux owns the mouse.
+    var selectionHintVisible = false
+    /// A tab whose title is being edited in place (double-click, or Rename Tab).
+    var renamingTab: TabID?
+    /// Debug automation hooks for the branch picker (screenshots).
+    var automationBranchQuery: String?
+    var automationBranchCreate = 0
+    let pairing: PairingModel
+    @ObservationIgnored let notifier = Notifier()
+    @ObservationIgnored private var histories: [String: ThreadHistory] = [:]
+    @ObservationIgnored let api: any DaemonAPI
 
     @ObservationIgnored private var started = false
     @ObservationIgnored private let defaults: UserDefaults
@@ -63,6 +89,8 @@ final class AppModel {
         self.config = config
         self.defaults = defaults
         store = MacStore(api: api)
+        self.api = api
+        pairing = PairingModel(api: api)
         self.daemon = daemon ?? DaemonManager(config: config, api: api)
         terminals = TerminalPool(api: api)
         tabs = Self.loadTabs(defaults: defaults, key: "ccx.tabs.\(config.port)")
@@ -73,13 +101,17 @@ final class AppModel {
     /// The unit tests run inside the app: never touch a daemon or launchd from there.
     static var isUnitTestHost: Bool { ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil }
 
+    /// A test/preview instance (own port or launchd label) keeps its UI state apart from the real one.
+    nonisolated static func defaults(for config: DaemonConfig) -> UserDefaults {
+        config.isIsolated ? (UserDefaults(suiteName: "dev.ccx.mac.\(config.label).\(config.port)") ?? .standard) : .standard
+    }
+
     static func live() -> AppModel {
         let config = DaemonConfig.fromEnvironment()
-        // A test/preview instance (own port or launchd label) keeps its UI state apart from the real one.
-        let defaults = config.isIsolated ? (UserDefaults(suiteName: "dev.ccx.mac.\(config.label).\(config.port)") ?? .standard) : .standard
+        let suite = Self.defaults(for: config)
         let api = MacDaemonClient(config: config)
-        return AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, defaults: defaults),
-                        defaults: defaults)
+        return AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, defaults: suite),
+                        defaults: suite)
     }
 
     func start() {
@@ -88,11 +120,30 @@ final class AppModel {
         #if DEBUG
         Automation.install(model: self)
         #endif
+        installNotifier()
         Task {
             await daemon.start()
             await store.run()
         }
         observeStore()
+    }
+
+    private func installNotifier() {
+        notifier.install()
+        notifier.openThread = { [weak self] id in self?.open(.thread(id)) }
+        notifier.openPairing = { [weak self] in self?.sheet = .pairPhone }
+        notifier.decide = { [weak self] pid, tid, digest, allow in
+            guard let self else { return }
+            await self.store.run(allow ? "Couldn't allow it" : "Couldn't deny it") {
+                try await self.api.decidePermission(id: pid, threadId: tid, inputDigest: digest, allow: allow)
+            }
+        }
+        store.onEvent = { [weak self] event, before in
+            guard let self else { return }
+            self.notifier.handle(event, statusBefore: before, store: self.store)
+            if case .pairingRequested = event, self.sheet == nil { self.sheet = .pairPhone }
+            if case .pairingResolved(let claim, let device) = event, claim.status == .approved { self.pairing.noteApproved(device) }
+        }
     }
 
     /// Daemon reconnects reattach terminals that lost their socket; thread/lane membership changes prune tabs.
@@ -146,6 +197,8 @@ final class AppModel {
     }
 
     func open(_ tab: TabID) {
+        projectLanding = nil
+        if split == tab { split = nil }
         tabs.open(tab)
         if case .thread(let id) = tab, let t = store.thread(id) {
             focusedProjectId = t.projectID
@@ -155,11 +208,15 @@ final class AppModel {
     }
 
     func select(_ tab: TabID) {
+        projectLanding = nil
+        if split == tab { split = tabs.selected }
         tabs.select(tab)
+        splitFocused = false
         focusSelectedTerminal()
     }
 
     func close(_ tab: TabID) {
+        if split == tab { split = nil }
         tabs.close(tab)
         terminals.close(tab.ptyTarget)
         focusSelectedTerminal()
@@ -178,6 +235,168 @@ final class AppModel {
     func selectNextTab() { tabs.selectNext(); focusSelectedTerminal() }
     func selectPreviousTab() { tabs.selectPrevious(); focusSelectedTerminal() }
     func selectTab(number: Int) { tabs.select(number: number); focusSelectedTerminal() }
+
+    // MARK: Sidebar width (kept across launches)
+
+    @ObservationIgnored lazy var initialSidebarWidth: CGFloat = {
+        let w = defaults.double(forKey: "ccx.sidebarWidth")
+        return w >= 200 && w <= 480 ? w : 270
+    }()
+    @ObservationIgnored private var sidebarSave: DispatchWorkItem?
+
+    func noteSidebarWidth(_ width: CGFloat) {
+        guard width >= 200, width <= 480 else { return }
+        sidebarSave?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.defaults.set(Double(width), forKey: "ccx.sidebarWidth") }
+        sidebarSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    // MARK: Split (⌘D)
+
+    /// ⌘D: show the next open tab beside the selected one (a new terminal when there is none); again: unsplit.
+    func toggleSplit() {
+        if split != nil {
+            split = nil
+            splitFocused = false
+            focusSelectedTerminal()
+            return
+        }
+        guard let sel = tabs.selected else { return }
+        let others = tabs.tabs.filter { $0 != sel }
+        if let i = tabs.tabs.firstIndex(of: sel), !others.isEmpty {
+            let after = tabs.tabs[(i + 1)...].first ?? others[0]
+            split = after
+            return
+        }
+        guard let pid = currentProjectId else { return }
+        Task {
+            if let t = await store.newThread(projectId: pid, kind: .terminal) {
+                tabs.open(.thread(t.id))
+                tabs.select(sel)
+                split = .thread(t.id)
+            }
+        }
+    }
+
+    func setSplit(_ tab: TabID?) {
+        split = tab == tabs.selected ? nil : tab
+    }
+
+    /// The tab keyboard commands act on (the focused pane of a split).
+    var activeTab: TabID? { splitFocused ? (split ?? tabs.selected) : tabs.selected }
+
+    var activeThread: CcxThread? {
+        if case .thread(let id) = activeTab { return store.thread(id) }
+        return nil
+    }
+
+    // MARK: History / find (⌘F)
+
+    func history(_ threadId: String) -> ThreadHistory {
+        if let h = histories[threadId] { return h }
+        let h = ThreadHistory(threadId: threadId, api: api)
+        histories[threadId] = h
+        if let s = terminals.existing(.thread(threadId)) { wire(s, to: h) }
+        return h
+    }
+
+    /// Typing while scrolled back jumps to live first; the wheel refreshes the position indicator.
+    func wire(_ session: TerminalSession, to history: ThreadHistory) {
+        session.jumpToLive = { [weak history] in await history?.jumpToLive() }
+    }
+
+    func terminalSession(_ target: PtyTarget) -> TerminalSession {
+        let s = terminals.session(for: target)
+        if case .thread(let id) = target, s.jumpToLive == nil { wire(s, to: history(id)) }
+        return s
+    }
+
+    func openFind() {
+        guard let t = activeThread, !t.isUnmanaged else { return }
+        history(t.id).open()
+    }
+
+    func findNext(backwards: Bool) {
+        guard let t = activeThread else { return }
+        let h = history(t.id)
+        if !h.findOpen { h.open() }
+        backwards ? h.previous() : h.next()
+    }
+
+    func jumpToLive() {
+        guard let t = activeThread else { return }
+        let h = history(t.id)
+        Task { await h.jumpToLive() }
+        terminals.existing(.thread(t.id))?.scrolledBack = false
+    }
+
+    // MARK: Shell vs Claude (Q6)
+
+    /// Start claude in a terminal tab's shell (typed at its prompt), or reopen a claude thread.
+    func startClaude(_ threadId: String, resume sessionId: String? = nil) {
+        guard let t = store.thread(threadId) else { return }
+        Task {
+            if t.kind == .terminal {
+                if t.status == .exited || t.lastExit?.what == .shell {
+                    guard await store.resume(threadId, doing: "Couldn't restart the shell") else { return }
+                }
+                open(.thread(threadId))
+                let session = terminalSession(.thread(threadId))
+                let command = sessionId.map { "claude --resume \($0)\r" } ?? "claude\r"
+                await session.whenReady { session.sendText(command) }
+            } else {
+                await store.resume(threadId, doing: sessionId == nil ? "Couldn't start Claude" : "Couldn't resume the conversation")
+                open(.thread(threadId))
+            }
+        }
+    }
+
+    func restartShell(_ threadId: String) {
+        Task {
+            if await store.resume(threadId, doing: "Couldn't restart the shell") {
+                terminals.existing(.thread(threadId))?.reconnectIfNeeded()
+            }
+        }
+    }
+
+    /// A new terminal tab running `claude` (sign-in, first run).
+    func openClaudeTerminal(projectId: String? = nil) {
+        guard let pid = projectId ?? currentProjectId else { return }
+        Task {
+            if let t = await store.newThread(projectId: pid, kind: .terminal) {
+                open(.thread(t.id))
+                let session = terminalSession(.thread(t.id))
+                await session.whenReady { session.sendText("claude\r") }
+            }
+        }
+    }
+
+    /// First drag in a terminal: show the selection hint once.
+    func noteTerminalDrag() {
+        guard !defaults.bool(forKey: "ccx.selectionHintShown") else { return }
+        defaults.set(true, forKey: "ccx.selectionHintShown")
+        selectionHintVisible = true
+    }
+
+    // MARK: Recovery (Q7)
+
+    /// The recovery notice: shown once per recovery (`at`).
+    var recoveryToShow: RecoveryInfo? {
+        _ = recoveryDismissals
+        guard let r = store.recovery, r.at > defaults.integer(forKey: "ccx.recoveryShownAt.\(config.port)") else { return nil }
+        guard !r.stopped.isEmpty || !r.resumable.isEmpty else { return nil }
+        return r
+    }
+
+    func dismissRecovery() {
+        guard let r = store.recovery else { return }
+        defaults.set(r.at, forKey: "ccx.recoveryShownAt.\(config.port)")
+        recoveryDismissals += 1
+    }
+
+    /// Observation hook for `recoveryToShow` (defaults are not observed).
+    private(set) var recoveryDismissals = 0
 
     private func focusSelectedTerminal() {
         guard let sel = tabs.selected else { return }
@@ -216,12 +435,26 @@ final class AppModel {
             addProject()
             return
         }
+        if kind == .worktree, store.project(pid)?.isWorkspace == true {
+            store.info("In a workspace, Claude's skills create a worktree per repository when needed. Start a Claude thread instead.")
+            return
+        }
+        if kind == .worktree, daemon.supports("branches") {
+            sheet = .newWorktree(pid)
+            return
+        }
         Task {
             if let t = await store.newThread(projectId: pid, kind: kind) { open(.thread(t.id)) }
         }
     }
 
     func addProject() {
+        #if DEBUG
+        if let path = ProcessInfo.processInfo.environment["CCX_AUTOMATION_ADD_PROJECT"] {
+            Task { await addProject(path: path) }
+            return
+        }
+        #endif
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -230,16 +463,16 @@ final class AppModel {
         panel.prompt = "Add Project"
         panel.message = "Choose a git repository, or a folder of repositories."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task {
-            if let p = await store.addProject(path: url.path) {
-                focusedProjectId = p.id
-                // A project in Desktop/Documents/… may need the macOS folder permission: show the prompt step.
-                await daemon.refreshHealth()
-                // A new project gets a terminal right away, so there is something to type into.
-                if store.state.threads(inProject: p.id).isEmpty {
-                    if let t = await store.newThread(projectId: p.id, kind: .terminal) { open(.thread(t.id)) }
-                }
-            }
+        Task { await addProject(path: url.path) }
+    }
+
+    func addProject(path: String) async {
+        if let p = await store.addProject(path: path) {
+            focusedProjectId = p.id
+            // A project in Desktop/Documents/… may need the macOS folder permission: show the prompt step.
+            await daemon.refreshHealth()
+            // A new project offers Start Claude / Open Terminal instead of guessing.
+            if store.state.threads(inProject: p.id).isEmpty { projectLanding = p.id }
         }
     }
 

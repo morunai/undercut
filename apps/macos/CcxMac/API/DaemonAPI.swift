@@ -11,15 +11,17 @@ protocol DaemonAPI: Sendable {
     func health() async throws -> HealthInfo
     /// `GET /v1/state`
     func fetchState() async throws -> StateSnapshot
-    /// `WS /v1/events`, decoded for the shared reducer. Finishes when the connection drops.
-    func events() async -> AsyncStream<DaemonEvent>
+    /// `WS /v1/events`: the shared reducer's events plus pairing / device / recovery. Finishes when the connection drops.
+    func events() async -> AsyncStream<MacEvent>
 
     /// `POST /v1/projects`: register a git repository or a workspace folder (the daemon picks the kind).
     func createProject(path: String, name: String?) async throws -> Project
     /// `PATCH /v1/projects/:id {name}` (display name only).
     func renameProject(id: String, name: String) async throws
     /// `DELETE /v1/projects/:id[?force=true]`: 409 while it has threads and no `force`. Files are never touched.
-    func deleteProject(id: String, force: Bool) async throws
+    func deleteProject(id: String, force: Bool) async throws -> DeleteProjectResponse?
+    /// `GET /v1/projects/:id/delete-preview`: exactly what a forced delete would do now.
+    func projectDeletePreview(id: String) async throws -> ProjectDeletePreview
 
     /// `POST /v1/threads`: a terminal (`kind: terminal`), claude in the project folder, or claude in a worktree.
     func createThread(projectId: String, kind: NewThreadChoice, title: String?) async throws -> CcxThread
@@ -28,8 +30,10 @@ protocol DaemonAPI: Sendable {
     /// `PATCH /v1/threads/:id {parentThreadId}`: nest under that thread, or `nil` = top level (explicit null,
     /// remembered so fork detection does not nest it again). Returns the updated thread.
     func moveThread(id: String, parentThreadId: String?) async throws -> CcxThread?
-    /// `DELETE /v1/threads/:id[?force=true]`
-    func deleteThread(id: String, force: Bool) async throws -> DeleteThreadResponse
+    /// `DELETE /v1/threads/:id` with the user's choices (absent: the preview's defaults); `.force` = all three.
+    func deleteThread(id: String, choices: DeleteRequestChoices) async throws -> DeleteThreadResponse
+    /// `GET /v1/threads/:id/delete-preview[?force=true]`: exactly what `DELETE` with the same `force` would do now.
+    func threadDeletePreview(id: String, choices: DeleteRequestChoices) async throws -> ThreadDeletePreview
     /// `POST /v1/threads/:id/fork`
     func forkThread(id: String) async throws -> CcxThread
     /// `POST /v1/threads/:id/open`: restart an exited claude / release a dormant window.
@@ -53,6 +57,50 @@ protocol DaemonAPI: Sendable {
     func openLaneShell(laneId: String) async throws
     /// Upgrade request for `WS /v1/threads/:id/pty` / `WS /v1/lanes/:id/pty` (bearer header set).
     func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest?
+
+    // MARK: QA round
+
+    /// `GET /v1/threads/:id/history?q=…`: matches in the tab's tmux history, oldest first.
+    func searchHistory(threadId: String, query: HistoryQuery) async throws -> HistorySearchResponse
+    /// `POST /v1/threads/:id/scroll`: scroll every view of the thread (tmux copy mode) or back to live.
+    func scroll(threadId: String, to target: ScrollTarget) async throws -> ScrollPosition
+    /// `GET /v1/threads/:id/scroll`
+    func scrollPosition(threadId: String) async throws -> ScrollPosition
+    /// `GET /v1/threads/:id/size-control`: who sets the terminal size.
+    func sizeControl(threadId: String) async throws -> SizeControlResponse
+    /// `POST /v1/threads/:id/size-control {clientId}`: hand size control to that terminal connection.
+    func takeSizeControl(threadId: String, clientId: String) async throws -> SizeControlResponse
+
+    /// `POST /v1/pairing`: open the pairing window (replaces an earlier code).
+    func createPairingOffer() async throws -> PairingOffer
+    /// `DELETE /v1/pairing`: close it (sheet dismissed).
+    func cancelPairing() async throws
+    /// `GET /v1/pairing/pending`
+    func pendingPairingClaims() async throws -> [PairingClaim]
+    /// `POST /v1/pairing/:id/approve` / `deny`
+    func decidePairing(claimId: String, approve: Bool) async throws -> PairingDecisionResponse
+    /// `GET /v1/devices`
+    func listDevices() async throws -> [Device]
+    /// `DELETE /v1/devices/:id`
+    func revokeDevice(id: String) async throws
+
+    /// `GET /v1/projects/:id/branches?q=&title=`: local then remote branches, fuzzy-filtered.
+    func listBranches(projectId: String, query: String?, title: String?) async throws -> ListBranchesResponse
+    /// `POST /v1/threads/:id/move-worktree {name?}`: rename the worktree folder (default: after its branch).
+    func moveWorktree(threadId: String, name: String?) async throws -> MoveWorktreeResponse
+    /// `POST /v1/threads {worktreePath}`: a thread in an existing worktree (made outside ccx); never owned by ccx.
+    func createThread(projectId: String, kind: NewThreadChoice, inWorktree path: String) async throws -> CcxThread
+    /// `POST /v1/threads` for a worktree thread on a picked branch.
+    func createWorktreeThread(projectId: String, branch: BranchPick) async throws -> CcxThread
+
+    /// `POST /v1/prerequisites`: check tmux / claude / git again now.
+    func recheckPrerequisites() async throws -> PrerequisitesResponse
+    /// `GET /v1/settings/outside-sessions`
+    func outsideSessions() async throws -> OutsideSessionsSettings
+    /// `PUT /v1/settings/outside-sessions {enabled}`
+    func setOutsideSessions(enabled: Bool) async throws -> OutsideSessionsSettings
+    /// `POST /v1/permissions/:id`: answer a permission request (allow / deny).
+    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool) async throws
 }
 
 /// What the "+" menu creates.
@@ -99,7 +147,7 @@ struct ThreadPatch: Encodable, Equatable, Sendable {
 }
 
 /// `GET /v1/health`, decoded leniently (older daemons answer fewer fields).
-struct HealthInfo: Decodable, Equatable, Sendable {
+struct HealthInfo: Decodable, Equatable, @unchecked Sendable {
     var ok: Bool
     var version: String
     var build: String?
@@ -109,8 +157,15 @@ struct HealthInfo: Decodable, Equatable, Sendable {
     var capabilities: [String]
     /// Protected macOS folders (Desktop, Documents, …) that hold projects, and whether the daemon may read them.
     var folderAccess: [FolderAccess] = []
+    /// "Service running" / "Ready to start Claude" (Q9); absent from older daemons.
+    var ready: Readiness?
+    /// tmux / claude / git as the daemon runs them; absent until its first check finished.
+    var prerequisites: Prerequisites?
+    var fingerprint: String?
 
-    enum CodingKeys: String, CodingKey { case ok, version, build, pid, startedAt, executable, capabilities, folderAccess }
+    enum CodingKeys: String, CodingKey {
+        case ok, version, build, pid, startedAt, executable, capabilities, folderAccess, ready, prerequisites, fingerprint
+    }
 
     init(ok: Bool = true, version: String, build: String? = nil, pid: Int? = nil, capabilities: [String] = []) {
         self.ok = ok
@@ -130,9 +185,19 @@ struct HealthInfo: Decodable, Equatable, Sendable {
         executable = try? c.decode(String.self, forKey: .executable)
         folderAccess = FolderAccess.lenientList(try? c.decode([JSONValue].self, forKey: .folderAccess))
         capabilities = (try? c.decode([String].self, forKey: .capabilities)) ?? []
+        ready = try? c.decode(Readiness.self, forKey: .ready)
+        prerequisites = try? c.decode(Prerequisites.self, forKey: .prerequisites)
+        fingerprint = try? c.decode(String.self, forKey: .fingerprint)
     }
 
     func supports(_ capability: String) -> Bool { capabilities.contains(capability) }
+
+    static func == (a: HealthInfo, b: HealthInfo) -> Bool {
+        a.ok == b.ok && a.version == b.version && a.build == b.build && a.pid == b.pid && a.startedAt == b.startedAt
+            && a.executable == b.executable && a.capabilities == b.capabilities && a.folderAccess == b.folderAccess
+            && a.ready?.claude == b.ready?.claude && a.ready?.service == b.ready?.service
+            && a.prerequisites?.checkedAt == b.prerequisites?.checkedAt && a.fingerprint == b.fingerprint
+    }
 }
 
 extension FolderAccess: Equatable, @unchecked Sendable {

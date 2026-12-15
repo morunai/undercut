@@ -59,6 +59,14 @@ final class DaemonManager {
     private(set) var requestingFolderAccess = false
     @ObservationIgnored private var folderPoll: Task<Void, Never>?
     private(set) var lastReport: SetupReport?
+    /// "Service running" / "Ready to start Claude" and the tools as the daemon runs them (Q9).
+    private(set) var readiness: Readiness?
+    private(set) var daemonTools: Prerequisites?
+    private(set) var rechecking = false
+    /// In-app tool install (Homebrew): which tool, its live output, and how it ended.
+    private(set) var installingTool: String?
+    private(set) var installOutput = ""
+    private(set) var installFailure: String?
 
     @ObservationIgnored let config: DaemonConfig
     @ObservationIgnored let installer: DaemonInstaller
@@ -172,6 +180,15 @@ final class DaemonManager {
         await runSetup(showOnboarding: phase == .onboarding, inherited: inherited)
     }
 
+    #if DEBUG
+    /// Screenshot aid: show the onboarding over a running app.
+    func debugShowOnboarding() {
+        installComplete = true
+        for i in steps.indices { steps[i].1 = .done }
+        phase = .onboarding
+    }
+    #endif
+
     func finishOnboarding() {
         defaults.set(true, forKey: "ccx.onboarded")
         phase = .ready
@@ -214,10 +231,104 @@ final class DaemonManager {
     // MARK: Internals
 
     private func note(_ h: HealthInfo) {
+        if let r = h.ready, readiness?.claude != r.claude || readiness?.service != r.service { readiness = r }
+        if let p = h.prerequisites, p.checkedAt != daemonTools?.checkedAt { daemonTools = p }
         runningVersion = h.version
         runningBuild = h.build
         capabilities = h.capabilities
         if folderAccess != h.folderAccess { folderAccess = h.folderAccess }
+    }
+
+    // MARK: Prerequisites (Q9)
+
+    /// The tools that keep new Claude threads from starting (or claude signed out), as the daemon sees them.
+    var blockingTools: [Prerequisite] { daemonTools?.all.filter { !$0.usable } ?? [] }
+
+    /// Ready to start Claude: the daemon says so (older daemons: no missing local tools).
+    var readyForClaude: Bool {
+        if let readiness { return readiness.claude }
+        return prerequisites.map { $0.missing.isEmpty } ?? true
+    }
+
+    /// Recheck: the daemon looks at tmux / claude / git again now.
+    func recheckPrerequisites() async {
+        rechecking = true
+        defer { rechecking = false }
+        if let r = try? await api.recheckPrerequisites() {
+            readiness = r.ready
+            daemonTools = r.prerequisites
+        } else if let h = try? await api.health() {
+            note(h)
+        }
+    }
+
+    /// Homebrew, if this Mac has it.
+    nonisolated static func brewPath(fileExists: (String) -> Bool = FileManager.default.isExecutableFile(atPath:)) -> String? {
+        ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].first(where: fileExists)
+    }
+
+    /// `brew install <formula>` with its output shown live, then Recheck.
+    func installWithHomebrew(_ formula: String) async {
+        guard installingTool == nil, let brew = Self.brewPath() else { return }
+        installingTool = formula
+        installOutput = ""
+        installFailure = nil
+        let status = await Self.runStreaming(brew, ["install", formula]) { [weak self] chunk in
+            guard let self else { return }
+            self.installOutput = String((self.installOutput + chunk).suffix(4000))
+        }
+        installingTool = nil
+        if status != 0 {
+            installFailure = "Homebrew couldn't install \(formula) (exit \(status)). The output above says why."
+        }
+        await recheckPrerequisites()
+    }
+
+    /// git comes with Apple's Command Line Tools: this opens the system installer.
+    func installCommandLineTools() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        p.arguments = ["--install"]
+        try? p.run()
+    }
+
+    /// Runs a program, handing its output to `onOutput` on the main actor as it arrives. Returns the exit status.
+    nonisolated static func runStreaming(_ exe: String, _ args: [String],
+                                         onOutput: @escaping @MainActor (String) -> Void) async -> Int32 {
+        await withCheckedContinuation { (c: CheckedContinuation<Int32, Never>) in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: exe)
+            p.arguments = args
+            var env = ProcessInfo.processInfo.environment
+            env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
+            env["NONINTERACTIVE"] = "1"
+            p.environment = env
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = pipe
+            pipe.fileHandleForReading.readabilityHandler = { h in
+                let data = h.availableData
+                guard !data.isEmpty, let s = String(data: data, encoding: .utf8) else { return }
+                Task { @MainActor in onOutput(s) }
+            }
+            p.terminationHandler = { proc in
+                pipe.fileHandleForReading.readabilityHandler = nil
+                c.resume(returning: proc.terminationStatus)
+            }
+            do { try p.run() } catch {
+                pipe.fileHandleForReading.readabilityHandler = nil
+                c.resume(returning: -1)
+            }
+        }
+    }
+
+    /// Without a project to open a ccx terminal in: Terminal.app runs `claude` (sign in there).
+    func signInInTerminalApp() {
+        let script = FileManager.default.temporaryDirectory.appending(path: "ccx-sign-in.command")
+        let body = "#!/bin/zsh -l\nclear\necho 'Sign in to Claude Code, then come back to ccx and click Recheck.'\nclaude\n"
+        try? body.write(to: script, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        NSWorkspace.shared.open(script)
     }
 
     // MARK: Folder access (docs/api-changes-2026-12.md §6)

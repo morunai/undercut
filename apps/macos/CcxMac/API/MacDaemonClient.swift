@@ -55,12 +55,12 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         try WireCompat.decodeSnapshot(try await send("GET", "v1/state"))
     }
 
-    func events() async -> AsyncStream<DaemonEvent> {
+    func events() async -> AsyncStream<MacEvent> {
         var req = URLRequest(url: endpoint.eventsURL)
         authorize(&req)
         let socket = session.webSocketTask(with: req)
         socket.maximumMessageSize = 64 * 1024 * 1024
-        let (stream, continuation) = AsyncStream.makeStream(of: DaemonEvent.self)
+        let (stream, continuation) = AsyncStream.makeStream(of: MacEvent.self)
         let pump = Task {
             socket.resume()
             defer { continuation.finish() }
@@ -73,7 +73,7 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
                 case .data(let d): data = d
                 @unknown default: continue
                 }
-                if let event = WireCompat.decodeEvent(data) { continuation.yield(event) }
+                if let event = WireCompat.decodeMacEvent(data) { continuation.yield(event) }
             }
         }
         let pinger = Task {
@@ -106,9 +106,10 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         _ = try await send("PATCH", "v1/projects/\(escape(id))", body: UpdateProjectRequest(name: name, pinned: nil))
     }
 
-    func deleteProject(id: String, force: Bool) async throws {
-        _ = try await send("DELETE", "v1/projects/\(escape(id))",
-                           query: force ? [URLQueryItem(name: "force", value: "true")] : [])
+    func deleteProject(id: String, force: Bool) async throws -> DeleteProjectResponse? {
+        let data = try await send("DELETE", "v1/projects/\(escape(id))",
+                                  query: force ? [URLQueryItem(name: "force", value: "true")] : [])
+        return try? JSONDecoder().decode(DeleteProjectResponse.self, from: data)
     }
 
     func createThread(projectId: String, kind: NewThreadChoice, title: String?) async throws -> CcxThread {
@@ -117,10 +118,14 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
     }
 
     /// The "+" menu items as `POST /v1/threads` bodies (docs/api-changes-2026-12.md §3).
-    static func createRequest(projectId: String, choice: NewThreadChoice, title: String?) -> CreateThreadRequest {
-        CreateThreadRequest(baseRef: nil, branch: nil, kind: choice == .terminal ? .terminal : nil, projectID: projectId,
-                            projectName: nil, prompt: nil, repoPath: nil, title: title,
-                            worktree: choice == .worktree ? true : nil)
+    /// Built as JSON keys rather than the generated memberwise init, which changes whenever the schema gains a field.
+    static func createRequest(projectId: String, choice: NewThreadChoice, title: String?, worktreePath: String? = nil) -> [String: AnyEncodable] {
+        var body: [String: AnyEncodable] = ["projectId": AnyEncodable(projectId)]
+        if choice == .terminal { body["kind"] = AnyEncodable("terminal") }
+        if choice == .worktree { body["worktree"] = AnyEncodable(true) }
+        if let title { body["title"] = AnyEncodable(title) }
+        if let worktreePath { body["worktreePath"] = AnyEncodable(worktreePath) }
+        return body
     }
 
     func updateThread(id: String, patch: ThreadPatch) async throws {
@@ -132,9 +137,9 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return try? Self.decodeThread(from: data)
     }
 
-    func deleteThread(id: String, force: Bool) async throws -> DeleteThreadResponse {
-        let data = try await send("DELETE", "v1/threads/\(escape(id))",
-                                  query: force ? [URLQueryItem(name: "force", value: "true")] : [])
+    func deleteThread(id: String, choices: DeleteRequestChoices) async throws -> DeleteThreadResponse {
+        // Choices go as query parameters (older daemons read those) and, with lanes, as the JSON body.
+        let data = try await send("DELETE", "v1/threads/\(escape(id))", query: choices.items, body: choices.removeLanes.isEmpty ? nil : choices.body)
         return try JSONDecoder().decode(DeleteThreadResponse.self, from: data)
     }
 
@@ -184,9 +189,11 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         case .thread(let id): "v1/threads/\(escape(id))/pty"
         case .lane(let id): "v1/lanes/\(escape(id))/pty"
         }
+        // The desktop is the primary terminal: it sets the window size; a phone attaches as a viewer (Q3).
         let url = endpoint.webSocketURL(path: path, query: [
             URLQueryItem(name: "cols", value: String(LiveDaemonClient.clamp(cols))),
             URLQueryItem(name: "rows", value: String(LiveDaemonClient.clamp(rows))),
+            URLQueryItem(name: "role", value: "primary"),
         ])
         var req = URLRequest(url: url)
         authorize(&req)
@@ -204,7 +211,7 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return try WireCompat.decodeThread(thread)
     }
 
-    private func escape(_ segment: String) -> String {
+    func escape(_ segment: String) -> String {
         segment.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) ?? segment
     }
 
@@ -224,7 +231,7 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return req
     }
 
-    private func send(_ method: String, _ path: String, query: [URLQueryItem] = [], body: (any Encodable)? = nil,
+    func send(_ method: String, _ path: String, query: [URLQueryItem] = [], body: (any Encodable)? = nil,
                       retryOn401: Bool = true) async throws -> Data {
         let req = try makeRequest(method, path, query: query, body: body)
         let (data, response) = try await session.data(for: req)

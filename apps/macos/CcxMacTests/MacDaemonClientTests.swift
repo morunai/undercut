@@ -72,7 +72,7 @@ final class MacDaemonClientTests: XCTestCase {
     }
 
     func testDeleteProjectUsesForceQuery() async throws {
-        try await client.deleteProject(id: "prj 1", force: true)
+        _ = try await client.deleteProject(id: "prj 1", force: true)
         let r = try XCTUnwrap(StubProtocol.requests.last)
         XCTAssertEqual(r.httpMethod, "DELETE")
         XCTAssertEqual(r.url?.path, "/v1/projects/prj 1")
@@ -107,7 +107,7 @@ final class MacDaemonClientTests: XCTestCase {
     func testErrorMessageSurvivesUnknownErrorCode() async {
         StubProtocol.handler = { _ in (409, Fixtures.data(["error": ["code": "brand_new_code", "message": "branch has unmerged work"]])) }
         do {
-            _ = try await client.deleteThread(id: "thr_1", force: false)
+            _ = try await client.deleteThread(id: "thr_1", choices: .defaults)
             XCTFail("expected an error")
         } catch let DaemonClientError.http(status, code, message) {
             XCTAssertEqual(status, 409)
@@ -143,7 +143,7 @@ final class MacDaemonClientTests: XCTestCase {
         let req = try XCTUnwrap(client.ptyRequest(.lane("lane_1"), cols: 5000, rows: 40))
         XCTAssertEqual(req.url?.scheme, "ws")
         XCTAssertEqual(req.url?.path, "/v1/lanes/lane_1/pty")
-        XCTAssertEqual(req.url?.query, "cols=1000&rows=40")
+        XCTAssertEqual(req.url?.query, "cols=1000&rows=40&role=primary")
         XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer tok-1")
     }
 }

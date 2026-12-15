@@ -46,7 +46,7 @@ final class MacStoreTests: XCTestCase {
         store.load(api.snapshot)
         api.error = DaemonClientError.http(status: 409, code: "branch_unmerged", message: "branch ccx/fix is not merged")
         let refusal = await store.deleteThread("thr_1", force: false)
-        XCTAssertEqual(refusal, .needsForce("branch ccx/fix is not merged"))
+        XCTAssertEqual(refusal, .needsForce("Branch ccx/fix is not merged."))
         XCTAssertNotNil(store.thread("thr_1"))
         api.error = nil
         let ok = await store.deleteThread("thr_1", force: true)
@@ -89,11 +89,11 @@ final class MacStoreTests: XCTestCase {
         store.load(api.snapshot)
         api.error = DaemonClientError.http(status: 409, code: nil, message: nil)
         let refusal = await store.deleteProject("prj_1", force: false)
-        XCTAssertNotNil(refusal)
+        guard case .failure = refusal else { return XCTFail("a 409 is a refusal") }
         XCTAssertNotNil(store.project("prj_1"))
         api.error = nil
         let ok = await store.deleteProject("prj_1", force: true)
-        XCTAssertNil(ok)
+        guard case .success = ok else { return XCTFail("deleted") }
         XCTAssertNil(store.project("prj_1"))
     }
 
@@ -140,7 +140,7 @@ final class MacStoreTests: XCTestCase {
         api.error = DaemonClientError.http(status: 500, code: "internal", message: "boom")
         let store = MacStore(api: api)
         await store.resume("thr_1")
-        XCTAssertEqual(store.toast?.message, "Couldn't resume the thread: boom")
+        XCTAssertEqual(store.toast?.message, "Couldn't resume the thread. Boom.")
     }
 }
 

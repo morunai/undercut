@@ -41,6 +41,14 @@ enum Fixtures {
         try! JSONDecoder().decode(Project.self, from: data(json))
     }
 
+    static func position(live: Bool, offset: Int = 0, history: Int = 1000, pane: Int = 40) -> ScrollPosition {
+        ScrollPosition(historySize: history, live: live, offset: offset, paneHeight: pane, threadID: "thr_1", topLine: history - offset)
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, _ json: [String: Any]) -> T {
+        try! JSONDecoder().decode(T.self, from: data(json))
+    }
+
     static func event(_ type: String, payload: [String: Any], threadId: String? = nil) -> Data {
         var e: [String: Any] = ["type": type, "seq": 2, "ts": 3_000, "payload": payload]
         if let threadId { e["threadId"] = threadId }
@@ -56,6 +64,7 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     var error: (any Error)?
     var createdThread = Fixtures.thread(Fixtures.threadJSON(id: "thr_new", title: "New"))
     var eventsToSend: [DaemonEvent] = []
+    var macEventsToSend: [MacEvent] = []
 
     private func record(_ s: String) throws {
         calls.append(s)
@@ -64,8 +73,8 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
 
     func health() async throws -> HealthInfo { try record("health"); return healthResult }
     func fetchState() async throws -> StateSnapshot { try record("state"); return snapshot }
-    func events() async -> AsyncStream<DaemonEvent> {
-        let events = eventsToSend
+    func events() async -> AsyncStream<MacEvent> {
+        let events = eventsToSend.map { MacEvent.daemon($0) } + macEventsToSend
         return AsyncStream { c in
             for e in events { c.yield(e) }
             c.finish()
@@ -73,7 +82,103 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     }
     func createProject(path: String, name: String?) async throws -> Project { try record("createProject \(path)"); return Fixtures.project() }
     func renameProject(id: String, name: String) async throws { try record("renameProject \(id) \(name)") }
-    func deleteProject(id: String, force: Bool) async throws { try record("deleteProject \(id) force=\(force)") }
+    var deleteProjectResult: DeleteProjectResponse?
+    func deleteProject(id: String, force: Bool) async throws -> DeleteProjectResponse? {
+        try record("deleteProject \(id) force=\(force)")
+        return deleteProjectResult
+    }
+    var projectPreview: ProjectDeletePreview?
+    func projectDeletePreview(id: String) async throws -> ProjectDeletePreview {
+        try record("projectPreview \(id)")
+        guard let projectPreview else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
+        return projectPreview
+    }
+    var threadPreview: ThreadDeletePreview?
+    func threadDeletePreview(id: String, choices: DeleteRequestChoices) async throws -> ThreadDeletePreview {
+        try record("threadPreview \(id)" + choices.items.map { " \($0.name)=\($0.value ?? "")" }.joined())
+        guard let threadPreview else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
+        return threadPreview
+    }
+    var historyResult: HistorySearchResponse?
+    var historyError: (any Error)?
+    func searchHistory(threadId: String, query: HistoryQuery) async throws -> HistorySearchResponse {
+        try record("history \(threadId) q=\(query.text) regex=\(query.regex) case=\(query.caseSensitive)")
+        if let historyError { throw historyError }
+        guard let historyResult else { throw DaemonClientError.http(status: 409, code: nil, message: nil) }
+        return historyResult
+    }
+    var scrollResult = Fixtures.position(live: true)
+    func scroll(threadId: String, to target: ScrollTarget) async throws -> ScrollPosition {
+        try record("scroll \(threadId) \(target)")
+        return scrollResult
+    }
+    func scrollPosition(threadId: String) async throws -> ScrollPosition { try record("scrollPosition \(threadId)"); return scrollResult }
+    func sizeControl(threadId: String) async throws -> SizeControlResponse {
+        try record("sizeControl \(threadId)")
+        return SizeControlResponse(clients: [], controller: nil, threadID: threadId)
+    }
+    func takeSizeControl(threadId: String, clientId: String) async throws -> SizeControlResponse {
+        try record("takeSizeControl \(threadId) \(clientId)")
+        return SizeControlResponse(clients: [], controller: nil, threadID: threadId)
+    }
+    var offer: PairingOffer?
+    func createPairingOffer() async throws -> PairingOffer {
+        try record("pairingOffer")
+        guard let offer else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
+        return offer
+    }
+    func cancelPairing() async throws { try record("pairingCancel") }
+    var pendingClaims: [PairingClaim] = []
+    func pendingPairingClaims() async throws -> [PairingClaim] { try record("pairingPending"); return pendingClaims }
+    var decision: PairingDecisionResponse?
+    func decidePairing(claimId: String, approve: Bool) async throws -> PairingDecisionResponse {
+        try record("pairing \(approve ? "approve" : "deny") \(claimId)")
+        guard let decision else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
+        return decision
+    }
+    var devices: [Device] = []
+    func listDevices() async throws -> [Device] { try record("devices"); return devices }
+    func revokeDevice(id: String) async throws { try record("revoke \(id)") }
+    var prerequisitesResult: PrerequisitesResponse?
+    func recheckPrerequisites() async throws -> PrerequisitesResponse {
+        try record("prerequisites")
+        guard let prerequisitesResult else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
+        return prerequisitesResult
+    }
+    var outside: OutsideSessionsSettings?
+    func outsideSessions() async throws -> OutsideSessionsSettings {
+        try record("outsideSessions")
+        guard let outside else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
+        return outside
+    }
+    func setOutsideSessions(enabled: Bool) async throws -> OutsideSessionsSettings {
+        try record("setOutsideSessions \(enabled)")
+        guard let outside else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
+        return outside
+    }
+    var branches: ListBranchesResponse?
+    func listBranches(projectId: String, query: String?, title: String?) async throws -> ListBranchesResponse {
+        try record("branches \(projectId) q=\(query ?? "")")
+        guard let branches else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
+        return branches
+    }
+    var moveResponse: MoveWorktreeResponse?
+    func moveWorktree(threadId: String, name: String?) async throws -> MoveWorktreeResponse {
+        try record("moveWorktree \(threadId)")
+        guard let moveResponse else { throw DaemonClientError.http(status: 409, code: nil, message: "claude is running in it") }
+        return moveResponse
+    }
+    func createThread(projectId: String, kind: NewThreadChoice, inWorktree path: String) async throws -> CcxThread {
+        try record("createThread \(projectId) \(kind.rawValue) in \(path)")
+        return createdThread
+    }
+    func createWorktreeThread(projectId: String, branch: BranchPick) async throws -> CcxThread {
+        try record("createWorktree \(projectId) \(branch)")
+        return createdThread
+    }
+    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool) async throws {
+        try record("permission \(id) \(allow ? "allow" : "deny")")
+    }
     func createThread(projectId: String, kind: NewThreadChoice, title: String?) async throws -> CcxThread {
         try record("createThread \(projectId) \(kind.rawValue)")
         return createdThread
@@ -84,10 +189,11 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         try record("move \(id) under \(parentThreadId ?? "top")")
         return moveResult
     }
-    func deleteThread(id: String, force: Bool) async throws -> DeleteThreadResponse {
-        try record("deleteThread \(id) force=\(force)")
-        return DeleteThreadResponse(branch: nil, branchDeleted: false, keptWorktree: nil, stopped: nil, threadID: id, windowKilled: true,
-                                    worktree: nil, worktreeRemoved: false)
+    var deleteResult: DeleteThreadResponse?
+    func deleteThread(id: String, choices: DeleteRequestChoices) async throws -> DeleteThreadResponse {
+        try record("deleteThread \(id) force=\(choices.force)" + (choices.force ? "" : choices.items.map { " \($0.name)=\($0.value ?? "")" }.joined()))
+        return deleteResult ?? Fixtures.decode(DeleteThreadResponse.self, ["threadId": id, "windowKilled": true,
+                                                                            "worktreeRemoved": false, "branchDeleted": false])
     }
     func forkThread(id: String) async throws -> CcxThread { try record("fork \(id)"); return createdThread }
     func openThread(id: String) async throws { try record("open \(id)") }

@@ -24,10 +24,27 @@ struct SheetHost: View {
                 TakeoverSheet(threadId: id)
             case .nestThread(let id):
                 NestThreadSheet(threadId: id)
+            case .pairPhone:
+                PairPhoneSheet()
+            case .newWorktree(let projectId):
+                NewWorktreeSheet(projectId: projectId)
+            case .moveWorktree(let id):
+                MoveWorktreeSheet(threadId: id)
             }
         }
-        .frame(width: 420)
+        .frame(width: request.width)
         .preferredColorScheme(.dark)
+    }
+}
+
+extension SheetRequest {
+    var width: CGFloat {
+        switch self {
+        case .pairPhone: 460
+        case .newWorktree: 480
+        case .deleteThread, .deleteProject, .moveWorktree: 440
+        default: 420
+        }
     }
 }
 
@@ -96,68 +113,6 @@ private struct RenameSheet: View {
     }
 }
 
-private struct DeleteThreadSheet: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    var threadId: String
-    @State private var result: DeleteThreadResult?
-    @State private var busy = false
-
-    var body: some View {
-        let t = model.store.thread(threadId)
-        let isTerminal = t.map { model.store.isTerminalThread($0) } ?? false
-        SheetFrame(symbol: "trash", tint: .ccxActionDestructiveText,
-                   title: "Delete \(isTerminal ? "terminal" : "thread") “\(t?.title ?? "")”?") {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(DeleteThreadSheetText.lines(t, result: result), id: \.self) { line in
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Image(systemName: "circle.fill").font(.system(size: 4)).foregroundStyle(Chrome.textTertiary)
-                        Text(line).font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                if let message = result?.message {
-                    Text(message)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.ccxStatusNeedsInputFg)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.ccxStatusNeedsInputTint))
-                        .accessibilityIdentifier("delete.refusal")
-                }
-            }
-        } buttons: {
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            if case .needsForce = result {
-                Button("Discard Work and Delete", role: .destructive) { delete(force: true) }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.ccxActionDestructiveBg)
-                    .disabled(busy)
-            } else {
-                Button(result == nil ? "Delete" : "Try Again", role: .destructive) { delete(force: false) }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .tint(.ccxActionDestructiveBg)
-                    .disabled(busy || t == nil)
-            }
-        }
-    }
-
-    private func delete(force: Bool) {
-        busy = true
-        Task {
-            let r = await model.store.deleteThread(threadId, force: force)
-            if r == .deleted {
-                model.close(.thread(threadId))
-                dismiss()
-            } else {
-                result = r
-            }
-            busy = false
-        }
-    }
-}
-
 enum DeleteThreadSheetText {
     /// What deleting does. After a `branch_unmerged` refusal the lines say exactly what "Discard Work and Delete"
     /// throws away instead of the default "the branch is kept unless merged".
@@ -192,62 +147,6 @@ extension DeleteThreadResult {
         case .deleted: nil
         case .needsForce(let m): m
         case .failed(let m): "Nothing was deleted: \(m)"
-        }
-    }
-}
-
-private struct DeleteProjectSheet: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    var projectId: String
-    @State private var refusal: String?
-    @State private var busy = false
-
-    var body: some View {
-        let p = model.store.project(projectId)
-        let threads = model.store.state.threads(inProject: projectId)
-        SheetFrame(symbol: "folder.badge.minus", tint: .ccxActionDestructiveText,
-                   title: "Remove project “\(p?.name ?? "")”?") {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(threads.isEmpty
-                     ? "ccx forgets this project."
-                     : "ccx forgets this project and closes its \(threads.count) thread\(threads.count == 1 ? "" : "s"), quitting the claude sessions running in them.")
-                    .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("The folder \(p.map { Format.shortPath($0.repoPath) } ?? "") and its files are not touched. You can add it again any time.")
-                    .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let refusal {
-                    Text(refusal)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.ccxStatusNeedsInputFg)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.ccxStatusNeedsInputTint))
-                }
-            }
-        } buttons: {
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            // The sheet already says the threads go too, so confirming is the "force" the daemon asks for.
-            Button(refusal == nil ? "Remove" : "Remove Anyway", role: .destructive) { remove(force: refusal != nil || !threads.isEmpty) }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .tint(.ccxActionDestructiveBg)
-                .disabled(busy || p == nil)
-        }
-    }
-
-    private func remove(force: Bool) {
-        busy = true
-        let threadIds = model.store.state.threads(inProject: projectId).map(\.id)
-        Task {
-            if let message = await model.store.deleteProject(projectId, force: force) {
-                refusal = message
-            } else {
-                for id in threadIds { model.close(.thread(id)) }
-                dismiss()
-            }
-            busy = false
         }
     }
 }
@@ -290,7 +189,6 @@ private struct TakeoverSheet: View {
                     busy = false
                 }
             }
-            .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
             .tint(.ccxActionDestructiveBg)
             .disabled(busy || elsewhere == nil || elsewhere?.takeoverBlocker != nil)

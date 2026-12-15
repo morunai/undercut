@@ -1,0 +1,283 @@
+import SwiftUI
+
+/// What ended in a tab and what can be recovered (Q6), from `lastExit` / `resumable` (older daemons: `status`).
+enum TabExitState: Equatable {
+    /// A terminal tab's shell ended: Restart Shell.
+    case shellExited(code: Int?)
+    /// Claude ended and its conversation has messages: Resume Conversation.
+    case claudeEnded(sessionId: String?, reason: String?)
+    /// Claude stopped before a conversation started (or failed to start): Retry.
+    case claudeFailed(reason: String?)
+
+    static func of(_ t: CcxThread) -> TabExitState? {
+        if let e = t.lastExit {
+            switch e.what {
+            case .shell:
+                return .shellExited(code: e.code)
+            case .claude:
+                // In a terminal tab claude quitting normally leaves the shell: only worth a banner when resumable.
+                if t.resumable == true {
+                    return .claudeEnded(sessionId: t.activeSessionID, reason: e.reason)
+                }
+                return .claudeFailed(reason: reason(e))
+            }
+        }
+        // Older daemons: only the thread status.
+        guard t.status == .exited else { return nil }
+        if t.kind == .terminal { return .shellExited(code: t.exitCode) }
+        if t.resumable == false || t.activeSessionID == nil { return .claudeFailed(reason: t.exitCode.map { "exit code \($0)" }) }
+        return .claudeEnded(sessionId: t.activeSessionID, reason: nil)
+    }
+
+    static func reason(_ e: LastExit) -> String? {
+        if let r = e.reason, !r.isEmpty {
+            switch r {
+            case "prompt_input_exit", "logout", "clear": return nil
+            default: return r.replacingOccurrences(of: "_", with: " ")
+            }
+        }
+        return e.code.flatMap { $0 == 0 ? nil : "exit code \($0)" }
+    }
+}
+
+/// The banner for an ended tab, with the one action that actually recovers it.
+struct ExitBanner: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+    /// Dismissed for this exit (`lastExit.at`): a terminal tab whose claude ended normally is still a working shell.
+    @State private var dismissedAt: Int?
+
+    var body: some View {
+        if let state = TabExitState.of(thread), dismissedAt == nil || dismissedAt != thread.lastExit?.at {
+            switch state {
+            case .shellExited(let code):
+                Banner(symbol: "terminal", tint: .ccxStatusIdleDot,
+                       title: "Shell exited\(code.map { $0 == 0 ? "" : " (code \($0))" } ?? "")",
+                       detail: "Restart opens a fresh shell in \(thread.workingDirectory.map(Format.shortPath) ?? "the same folder").") {
+                    Button("Restart Shell") { model.restartShell(thread.id) }.buttonStyle(PrimaryButtonStyle())
+                        .accessibilityIdentifier("exit.restartShell")
+                }
+                .accessibilityIdentifier("banner.exit")
+            case .claudeEnded(let sid, _):
+                Banner(symbol: "sparkle", tint: .ccxStatusIdleDot,
+                       title: "Claude ended",
+                       detail: "The conversation is saved. Resume picks it up where it stopped.") {
+                    if thread.kind == .terminal {
+                        Button("Not Now") { dismissedAt = thread.lastExit?.at }.buttonStyle(SecondaryButtonStyle())
+                    }
+                    Button("Resume Conversation") { model.startClaude(thread.id, resume: sid) }.buttonStyle(PrimaryButtonStyle())
+                        .accessibilityIdentifier("exit.resume")
+                }
+                .accessibilityIdentifier("banner.exit")
+            case .claudeFailed(let reason):
+                Banner(symbol: "exclamationmark.triangle", tint: .ccxStatusFailedDot,
+                       title: thread.lastExit?.what == .claude && thread.resumable == false && reason == nil
+                           ? "Claude stopped before the conversation started"
+                           : "Claude failed to start",
+                       detail: reason.map { "Reason: \($0). Retry starts a new conversation." } ?? "Retry starts a new conversation in this tab.") {
+                    if thread.kind == .terminal {
+                        Button("Not Now") { dismissedAt = thread.lastExit?.at }.buttonStyle(SecondaryButtonStyle())
+                    }
+                    Button("Retry") { model.startClaude(thread.id) }.buttonStyle(PrimaryButtonStyle())
+                        .accessibilityIdentifier("exit.retry")
+                }
+                .accessibilityIdentifier("banner.exit")
+            }
+        }
+    }
+}
+
+/// After tmux was lost or the Mac restarted (Q7): what stopped, said plainly, and Resume for conversations that
+/// wait for their tab to open.
+struct RecoveryBanner: View {
+    @Environment(AppModel.self) private var model
+    var recovery: RecoveryInfo
+
+    var body: some View {
+        let waiting = recovery.resumable.filter { !$0.resumed }
+        let resumed = recovery.resumable.filter(\.resumed)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "arrow.clockwise.circle").font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.ccxStatusNeedsInputDot)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(recovery.reason == .tmuxLost
+                         ? "ccx's terminal server stopped and was restarted"
+                         : "ccx restored your tabs after a restart")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text(Self.summary(recovery))
+                        .font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !resumed.isEmpty {
+                        Text("Already running again: \(resumed.map(\.title).joined(separator: ", ")).")
+                            .font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary)
+                    }
+                }
+                Spacer(minLength: 8)
+                Button("Dismiss") { model.dismissRecovery() }.buttonStyle(SecondaryButtonStyle())
+            }
+            if !waiting.isEmpty {
+                HStack(spacing: 6) {
+                    Text("Resume:").font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary)
+                    ForEach(waiting, id: \.threadID) { r in
+                        Button(r.title) { model.open(.thread(r.threadID)) }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .help("Open the tab; the conversation continues there")
+                    }
+                }
+                .padding(.leading, 24)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.ccxStatusNeedsInputDot.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.ccxStatusNeedsInputDot.opacity(0.28)))
+        .accessibilityIdentifier("banner.recovery")
+    }
+
+    /// "These stopped: fix cart (Claude, mid-reply), npm run dev (shell and what ran in it)."
+    static func summary(_ r: RecoveryInfo) -> String {
+        guard !r.stopped.isEmpty else { return "Your conversations and tabs are all here." }
+        let items = r.stopped.prefix(4).map { s -> String in
+            let what: String
+            if s.processes.contains(.claude) {
+                what = s.wasWorking == true ? "Claude, mid-reply" : "Claude"
+            } else {
+                what = "the shell and what ran in it"
+            }
+            return "\(s.title) (\(what))"
+        }
+        let more = r.stopped.count > 4 ? " and \(r.stopped.count - 4) more" : ""
+        return "These stopped: \(items.joined(separator: ", "))\(more). Conversations are kept; programs that were running in shells need to be started again."
+    }
+}
+
+/// A project just added with nothing in it: how to start.
+struct ProjectLanding: View {
+    @Environment(AppModel.self) private var model
+    var project: Project
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: project.isWorkspace ? "square.stack.3d.up" : "folder")
+                .font(.system(size: 24, weight: .light)).foregroundStyle(Chrome.textTertiary)
+                .frame(width: 56, height: 56)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.05)))
+            Text("\(project.name) is ready").font(.system(size: 17, weight: .semibold))
+            Text(Format.shortPath(project.repoPath)).font(.system(size: 12, design: .monospaced)).foregroundStyle(Chrome.textTertiary)
+            HStack(spacing: 10) {
+                LandingChoice(symbol: "sparkle", title: "Start Claude", subtitle: "Claude Code in this folder", primary: true) {
+                    model.newThread(.claude, projectId: project.id)
+                }
+                .accessibilityIdentifier("landing.claude")
+                LandingChoice(symbol: "terminal", title: "Open Terminal", subtitle: "A shell; type claude any time") {
+                    model.newThread(.terminal, projectId: project.id)
+                }
+                if !project.isWorkspace {
+                    LandingChoice(symbol: "arrow.triangle.branch", title: "New Worktree", subtitle: "Claude on its own branch") {
+                        model.newThread(.worktree, projectId: project.id)
+                    }
+                }
+            }
+            .padding(.top, 6)
+            if project.isWorkspace {
+                Text("A workspace holds several repositories. Claude's skills create a worktree (a lane) per repository as it needs one; they appear under the thread.")
+                    .font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary).multilineTextAlignment(.center).frame(maxWidth: 440)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct LandingChoice: View {
+    var symbol: String
+    var title: String
+    var subtitle: String
+    var primary = false
+    var action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(primary ? Chrome.claude : Chrome.textSecondary)
+                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
+                Text(subtitle).font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary)
+            }
+            .frame(width: 160, alignment: .leading)
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white.opacity(hover ? 0.08 : 0.04)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(primary ? Chrome.claude.opacity(0.5) : Color.white.opacity(0.08)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+/// Claude can't start on this Mac (tmux missing, claude signed out…): said once above the tabs, with the fix.
+struct ReadinessBanner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let daemon = model.daemon
+        if !daemon.readyForClaude, let first = daemon.blockingTools.first {
+            Banner(symbol: "exclamationmark.circle", tint: .ccxStatusNeedsInputDot,
+                   title: first.name == .claude && first.ok ? "Claude Code isn't signed in" : "\(first.displayName) is needed to start Claude",
+                   detail: first.problem.map { ErrorText.humanize($0).sentence }) {
+                PrerequisiteActions(tool: first, compact: true)
+            }
+            .padding(.horizontal, 10).padding(.bottom, 6)
+            .accessibilityIdentifier("banner.readiness")
+        }
+    }
+}
+
+/// The action that fixes one prerequisite: install with Homebrew, sign in, open the download page; then Recheck.
+struct PrerequisiteActions: View {
+    @Environment(AppModel.self) private var model
+    var tool: Prerequisite
+    var compact = false
+
+    var body: some View {
+        let daemon = model.daemon
+        HStack(spacing: 8) {
+            switch tool.name {
+            case .tmux:
+                if DaemonManager.brewPath() != nil {
+                    Button(daemon.installingTool == "tmux" ? "Installing…" : tool.ok ? "Update tmux" : "Install tmux") {
+                        Task { await daemon.installWithHomebrew(tool.ok ? "tmux" : "tmux") }
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(daemon.installingTool != nil)
+                } else {
+                    Button("How to Install") { NSWorkspace.shared.open(URL(string: "https://brew.sh")!) }
+                        .buttonStyle(PrimaryButtonStyle())
+                }
+            case .claude:
+                if tool.ok || tool.path != nil {
+                    Button("Sign In…") { signIn() }.buttonStyle(PrimaryButtonStyle())
+                } else {
+                    Button("Get Claude Code") { NSWorkspace.shared.open(URL(string: "https://claude.com/product/claude-code")!) }
+                        .buttonStyle(PrimaryButtonStyle())
+                }
+            case .git:
+                Button("Install Developer Tools") { daemon.installCommandLineTools() }.buttonStyle(PrimaryButtonStyle())
+            }
+            Button(daemon.rechecking ? "Checking…" : "Recheck") { Task { await daemon.recheckPrerequisites() } }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(daemon.rechecking)
+        }
+    }
+
+    private func signIn() {
+        if model.store.isConnected, model.currentProjectId != nil, model.daemon.blockingTools.allSatisfy({ $0.name != .tmux }) {
+            if model.daemon.showsOnboarding { model.daemon.finishOnboarding() }
+            model.openClaudeTerminal()
+        } else {
+            model.daemon.signInInTerminalApp()
+        }
+    }
+}

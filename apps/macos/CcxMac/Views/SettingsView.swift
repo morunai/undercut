@@ -2,16 +2,27 @@ import SwiftUI
 
 /// Settings window: Terminal look, background service, shortcuts.
 struct SettingsView: View {
+    @AppStorage("ccx.settingsTab") private var tab = "terminal"
+
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             TerminalSettingsPane()
                 .tabItem { Label("Terminal", systemImage: "terminal") }
+                .tag("terminal")
+            DevicesPane()
+                .tabItem { Label("Devices", systemImage: "iphone.gen3") }
+                .tag("devices")
+            IntegrationPane()
+                .tabItem { Label("Outside Sessions", systemImage: "rectangle.connected.to.line.below") }
+                .tag("outside")
             ServicePane()
                 .tabItem { Label("Background Service", systemImage: "server.rack") }
+                .tag("service")
             ShortcutsPane()
                 .tabItem { Label("Shortcuts", systemImage: "command") }
+                .tag("shortcuts")
         }
-        .frame(width: 580, height: 640)
+        .frame(width: 640, height: 640)
         .preferredColorScheme(.dark)
     }
 }
@@ -126,7 +137,6 @@ private struct Preview: View {
 private struct ServicePane: View {
     @Environment(AppModel.self) private var model
     @State private var confirmUninstall = false
-    @State private var removeData = false
     @State private var busy = false
     @State private var message: String?
 
@@ -176,22 +186,15 @@ private struct ServicePane: View {
             }
         }
         .formStyle(.grouped)
-        .confirmationDialog("Uninstall ccx's background service?", isPresented: $confirmUninstall) {
-            Button("Uninstall", role: .destructive) {
+        .sheet(isPresented: $confirmUninstall) {
+            UninstallSheet { removeData in
                 busy = true
                 Task {
                     message = await daemon.uninstall(removeData: removeData)
                     busy = false
                 }
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Stops the service and removes it and the ccx command. Your projects and threads stay in \(Format.shortPath(model.config.home.path)) unless you remove them too. Running claude sessions are not stopped.")
-        }
-        .safeAreaInset(edge: .bottom) {
-            Toggle("Also delete projects and threads data", isOn: $removeData)
-                .font(.system(size: 11.5))
-                .padding(.horizontal, 20).padding(.bottom, 12)
+            .environment(model)
         }
     }
 }
@@ -203,7 +206,10 @@ private struct ShortcutsPane: View {
         ("Next / Previous Tab", "⇧⌘] / ⇧⌘["), ("Go to Tab 1–9", "⌘1 … ⌘9"),
         ("Rename Thread", "⌘R"), ("Toggle Sidebar", "⌃⌘S"), ("Agents Panel", "⌘B"),
         ("Bigger / Smaller Text", "⌘+ / ⌘−"), ("Copy / Paste", "⌘C / ⌘V"),
-        ("Select locally (while tmux owns the mouse)", "⇧ drag"),
+        ("Find in Terminal History", "⌘F"), ("Next / Previous Match", "⌘G / ⇧⌘G"), ("Jump to Live", "⌘↓"),
+        ("Split Side by Side", "⌘D"), ("Rename Tab", "double-click the tab"), ("Pair iPhone", "⇧⌘P"),
+        ("Select and copy (tmux)", "drag, copied on release"),
+        ("Mac selection (while tmux owns the mouse)", "⇧ drag, then ⌘C"),
     ]
 
     var body: some View {

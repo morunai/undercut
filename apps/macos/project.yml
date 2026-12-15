@@ -49,6 +49,12 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Data/PtyConnection.swift
         group: Shared
+      - path: ../ios/Ccx/Data/Branches.swift
+        group: Shared
+      - path: ../ios/Ccx/Model/DeletePlan.swift
+        group: Shared
+      - path: ../ios/Ccx/Model/HumanError.swift
+        group: Shared
       - path: ../ios/Ccx/Model/ThreadTree.swift
         group: Shared
       - path: ../ios/Ccx/Model/Formatting.swift

@@ -86,18 +86,41 @@ private struct TabItem: View {
     var index: Int
     @State private var hover = false
     @State private var dropTarget = false
+    @State private var editing = false
+    @State private var draft = ""
+    @FocusState private var fieldFocused: Bool
 
     var body: some View {
         let selected = model.selectedTab == tab
         HStack(spacing: 7) {
             icon
-            Text(title)
-                .font(.system(size: 12.5, weight: selected ? .medium : .regular))
-                .foregroundStyle(selected ? Chrome.textPrimary : Chrome.textSecondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(minWidth: 24, maxWidth: 180, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
+            if editing {
+                TextField("Name", text: $draft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Chrome.textPrimary)
+                    .frame(width: 150)
+                    .focused($fieldFocused)
+                    .onSubmit(commitRename)
+                    .onKeyPress(.escape) { cancelRename(); return .handled }
+                    .onChange(of: fieldFocused) { if !fieldFocused && editing { commitRename() } }
+                    .padding(.horizontal, 4)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.black.opacity(0.35)))
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.ccxAccentDefault.opacity(0.8)))
+                    .accessibilityIdentifier("tab.renameField")
+            } else {
+                Text(title)
+                    .font(.system(size: 12.5, weight: selected ? .medium : .regular))
+                    .foregroundStyle(selected ? Chrome.textPrimary : Chrome.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(minWidth: 24, maxWidth: 180, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if model.split == tab {
+                    Image(systemName: "rectangle.split.2x1").font(.system(size: 9.5)).foregroundStyle(Chrome.textTertiary)
+                        .help("Shown side by side")
+                }
+            }
             Button { model.close(tab) } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 8.5, weight: .bold))
@@ -128,7 +151,9 @@ private struct TabItem: View {
         }
         .overlay(MiddleClickCatcher { model.close(tab) })
         .contentShape(Rectangle())
-        .onTapGesture { model.select(tab) }
+        .gesture(TapGesture().onEnded { model.select(tab) })
+        // Double-click renames in place (Enter commits, Esc cancels).
+        .simultaneousGesture(TapGesture(count: 2).onEnded { beginRename() })
         .onHover { hover = $0 }
         .draggable(TabDrag.encode(tab)) {
             Text(title).font(.system(size: 12.5)).padding(6).background(.regularMaterial, in: .rect(cornerRadius: 6))
@@ -142,12 +167,42 @@ private struct TabItem: View {
             Button("Close Tab") { model.close(tab) }
             Button("Close Other Tabs") { model.closeOtherTabs(tab) }
             if case .thread(let id) = tab, let t = model.store.thread(id) {
+                Button("Rename Tab") { beginRename() }
                 Divider()
                 ThreadMenuItems(thread: t)
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+        .onChange(of: model.renamingTab) {
+            if model.renamingTab == tab {
+                model.renamingTab = nil
+                beginRename()
+            }
+        }
+    }
+
+    private func beginRename() {
+        guard case .thread(let id) = tab, let t = model.store.thread(id) else { return }
+        draft = t.title
+        editing = true
+        DispatchQueue.main.async { fieldFocused = true }
+    }
+
+    private func commitRename() {
+        guard editing else { return }
+        editing = false
+        guard case .thread(let id) = tab else { return }
+        let name = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty, name != model.store.thread(id)?.title {
+            Task { await model.store.renameThread(id, to: name) }
+        }
+        model.terminals.existing(tab.ptyTarget)?.focus()
+    }
+
+    private func cancelRename() {
+        editing = false
+        model.terminals.existing(tab.ptyTarget)?.focus()
     }
 
     @ViewBuilder private var icon: some View {

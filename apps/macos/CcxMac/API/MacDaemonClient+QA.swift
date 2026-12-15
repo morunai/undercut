@@ -1,0 +1,115 @@
+import Foundation
+
+/// QA-round routes (docs/api-changes-2026-12.md "QA round", packages/protocol ROUTES).
+extension MacDaemonClient {
+    private func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
+        try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func threadDeletePreview(id: String, choices: DeleteRequestChoices) async throws -> ThreadDeletePreview {
+        try decode(ThreadDeletePreview.self, try await send("GET", "v1/threads/\(escape(id))/delete-preview", query: choices.items))
+    }
+
+    func listBranches(projectId: String, query: String?, title: String?) async throws -> ListBranchesResponse {
+        var q = [URLQueryItem(name: "limit", value: "200")]
+        if let query, !query.isEmpty { q.append(URLQueryItem(name: "q", value: query)) }
+        if let title, !title.isEmpty { q.append(URLQueryItem(name: "title", value: title)) }
+        return try decode(ListBranchesResponse.self, try await send("GET", "v1/projects/\(escape(projectId))/branches", query: q))
+    }
+
+    func moveWorktree(threadId: String, name: String?) async throws -> MoveWorktreeResponse {
+        let data = try await send("POST", "v1/threads/\(escape(threadId))/move-worktree", body: MoveWorktreeRequest(name: name))
+        // Through the wire shim (unknown thread kinds / statuses from a newer daemon).
+        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return try decode(MoveWorktreeResponse.self, data)
+        }
+        if var t = root["thread"] as? [String: Any] {
+            WireCompat.normalizeThread(&t)
+            root["thread"] = t
+        }
+        return try decode(MoveWorktreeResponse.self, try JSONSerialization.data(withJSONObject: root))
+    }
+
+    func createThread(projectId: String, kind: NewThreadChoice, inWorktree path: String) async throws -> CcxThread {
+        let body = Self.createRequest(projectId: projectId, choice: kind == .worktree ? .claude : kind, title: nil, worktreePath: path)
+        return try Self.decodeThread(from: try await send("POST", "v1/threads", body: body))
+    }
+
+    func createWorktreeThread(projectId: String, branch: BranchPick) async throws -> CcxThread {
+        let r = branch.request
+        var body: [String: AnyEncodable] = ["projectId": AnyEncodable(projectId), "worktree": AnyEncodable(true),
+                                             "branch": AnyEncodable(r.branch)]
+        if let base = r.baseRef { body["baseRef"] = AnyEncodable(base) }
+        if r.fetch == true { body["fetch"] = AnyEncodable(true) }
+        if r.useExisting == true { body["useExistingBranch"] = AnyEncodable(true) }
+        return try Self.decodeThread(from: try await send("POST", "v1/threads", body: body))
+    }
+
+    func projectDeletePreview(id: String) async throws -> ProjectDeletePreview {
+        try decode(ProjectDeletePreview.self, try await send("GET", "v1/projects/\(escape(id))/delete-preview"))
+    }
+
+    func searchHistory(threadId: String, query: HistoryQuery) async throws -> HistorySearchResponse {
+        try decode(HistorySearchResponse.self, try await send("GET", "v1/threads/\(escape(threadId))/history", query: query.items))
+    }
+
+    func scroll(threadId: String, to target: ScrollTarget) async throws -> ScrollPosition {
+        try decode(ScrollPosition.self, try await send("POST", "v1/threads/\(escape(threadId))/scroll", body: target.body))
+    }
+
+    func scrollPosition(threadId: String) async throws -> ScrollPosition {
+        try decode(ScrollPosition.self, try await send("GET", "v1/threads/\(escape(threadId))/scroll"))
+    }
+
+    func sizeControl(threadId: String) async throws -> SizeControlResponse {
+        try decode(SizeControlResponse.self, try await send("GET", "v1/threads/\(escape(threadId))/size-control"))
+    }
+
+    func takeSizeControl(threadId: String, clientId: String) async throws -> SizeControlResponse {
+        try decode(SizeControlResponse.self, try await send("POST", "v1/threads/\(escape(threadId))/size-control",
+                                                            body: SizeControlRequest(clientID: clientId)))
+    }
+
+    func createPairingOffer() async throws -> PairingOffer {
+        try decode(PairingOffer.self, try await send("POST", "v1/pairing", body: [String: String]()))
+    }
+
+    func cancelPairing() async throws {
+        _ = try await send("DELETE", "v1/pairing")
+    }
+
+    func pendingPairingClaims() async throws -> [PairingClaim] {
+        try decode(PairingPendingResponse.self, try await send("GET", "v1/pairing/pending")).claims
+    }
+
+    func decidePairing(claimId: String, approve: Bool) async throws -> PairingDecisionResponse {
+        try decode(PairingDecisionResponse.self,
+                   try await send("POST", "v1/pairing/\(escape(claimId))/\(approve ? "approve" : "deny")", body: [String: String]()))
+    }
+
+    func listDevices() async throws -> [Device] {
+        try decode(ListDevicesResponse.self, try await send("GET", "v1/devices")).devices
+    }
+
+    func revokeDevice(id: String) async throws {
+        _ = try await send("DELETE", "v1/devices/\(escape(id))")
+    }
+
+    func recheckPrerequisites() async throws -> PrerequisitesResponse {
+        try decode(PrerequisitesResponse.self, try await send("POST", "v1/prerequisites"))
+    }
+
+    func outsideSessions() async throws -> OutsideSessionsSettings {
+        try decode(OutsideSessionsSettings.self, try await send("GET", "v1/settings/outside-sessions"))
+    }
+
+    func setOutsideSessions(enabled: Bool) async throws -> OutsideSessionsSettings {
+        try decode(OutsideSessionsSettings.self, try await send("PUT", "v1/settings/outside-sessions", body: ["enabled": enabled]))
+    }
+
+    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool) async throws {
+        let body = PermissionDecisionRequest(decision: allow ? .allow : .deny, inputDigest: inputDigest,
+                                             message: allow ? nil : "Denied from the ccx notification.", threadID: threadId)
+        _ = try await send("POST", "v1/permissions/\(escape(id))", body: body)
+    }
+}

@@ -40,6 +40,49 @@ enum Automation {
             default: break
             }
         case "dismiss-sheet": model.sheet = nil; model.paletteOpen = false
+        case "pair": model.sheet = .pairPhone
+        case "worktree-sheet": if parts.count > 1 { model.sheet = .newWorktree(parts[1]) }
+        case "move-worktree": if parts.count > 1 { model.sheet = .moveWorktree(parts[1]) }
+        case "branch-query": model.automationBranchQuery = parts.count > 1 ? String(command.dropFirst("branch-query:".count)) : ""
+        case "branch-create": model.automationBranchCreate += 1
+        case "find":
+            model.openFind()
+            if let t = model.activeThread {
+                let h = model.history(t.id)
+                h.query = String(command.dropFirst("find:".count))
+                h.search(immediately: true)
+            }
+        case "find-next": model.findNext(backwards: false)
+        case "find-close": if let t = model.activeThread { model.history(t.id).close() }
+        case "live": model.jumpToLive()
+        case "split": model.toggleSplit()
+        case "rename-tab": model.renamingTab = model.selectedTab
+        case "landing": if parts.count > 1 { model.projectLanding = parts[1] }
+        case "add-project": if parts.count > 1 { Task { await model.addProject(path: String(command.dropFirst("add-project:".count))) } }
+        case "selection-hint": model.selectionHintVisible = true
+        case "recheck": Task { await model.daemon.recheckPrerequisites() }
+        case "settings-tab": if parts.count > 1 { UserDefaults.standard.set(parts[1], forKey: "ccx.settingsTab") }
+        case "start-claude": if parts.count > 1 { model.startClaude(parts[1]) }
+        case "fork": if parts.count > 1 { model.fork(parts[1]) }
+        case "unnest": if parts.count > 1 { Task { await model.store.moveThread(parts[1], under: nil) } }
+        case "onboarding":
+            model.daemon.debugShowOnboarding()
+        case "delete-now":
+            // `delete-now:<thread>:<removeWorktree 0/1>`: what the sheet's button does, for the receipt screenshot.
+            guard parts.count > 1 else { return }
+            let sub = parts[1].split(separator: ":").map(String.init)
+            let id = sub[0]
+            let remove = parts.count > 2 ? parts[2] == "1" : (sub.count > 1 && sub[1] == "1")
+            let title = model.store.thread(id)?.title ?? ""
+            let repo = model.store.thread(id).flatMap { model.store.project($0.projectID)?.repoPath }
+            Task {
+                let (r, response) = await model.store.deleteThreadWithReceipt(id, choices: DeleteRequestChoices(removeWorktree: remove, deleteBranch: remove ? nil : false))
+                guard r == .deleted else { model.store.info("Not deleted: \(r.message ?? "")"); return }
+                model.close(.thread(id))
+                let lines = response.map { DeletePreviewText.receipt($0, repoPath: repo) } ?? []
+                let kept = lines.filter { $0.tone == .keep && !$0.text.hasPrefix("Your main folder") }.map(\.text)
+                model.store.info((["Deleted “\(title)”."] + kept).joined(separator: " "), revealPath: lines.first { $0.revealPath != nil }?.revealPath)
+            }
         case "type":
             guard parts.count > 1, let tab = model.selectedTab else { return }
             let text = command.dropFirst("type:".count)
@@ -56,6 +99,15 @@ enum Automation {
                                          "app": "Warp", "duplicate": false, "since": Date().epochMs]
                 if let fake = try? WireCompat.decodeThread(json) { model.store.apply(.threadUpserted(fake)) }
             }
+        case "window":
+            // Print the main window's number (for screencapture -l).
+            if let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil && $0.frame.width > 600 }) {
+                print("WINDOW \(w.windowNumber)")
+                fflush(stdout)
+            }
+        case "settings-window":
+            for w in NSApp.windows where w.isVisible { print("WIN \(w.windowNumber) \(Int(w.frame.width))x\(Int(w.frame.height)) \(w.title)") }
+            fflush(stdout)
         case "stats":
             for s in model.terminals.all {
                 let t = s.view.getTerminal()

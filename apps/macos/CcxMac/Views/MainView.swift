@@ -9,8 +9,11 @@ struct MainView: View {
         ZStack {
             NavigationSplitView(columnVisibility: $model.columnVisibility) {
                 SidebarView()
-                    .frame(minWidth: 220)
-                    .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 380)
+                    .frame(minWidth: 200)
+                    .background(GeometryReader { geo in
+                        Color.clear.onChange(of: geo.size.width) { model.noteSidebarWidth(geo.size.width) }
+                    })
+                    .navigationSplitViewColumnWidth(min: 200, ideal: model.initialSidebarWidth, max: 480)
                     .toolbar(removing: .sidebarToggle)
             } detail: {
                 VStack(spacing: 0) {
@@ -34,6 +37,12 @@ struct MainView: View {
                         .accessibilityIdentifier("banner.folderAccess")
                     }
                     ConnectionBanner()
+                    if model.daemon.installComplete || model.daemon.phase == .ready, !model.daemon.showsOnboarding {
+                        ReadinessBanner()
+                    }
+                    if let r = model.recoveryToShow, !model.daemon.showsOnboarding {
+                        RecoveryBanner(recovery: r).padding(.horizontal, 10).padding(.bottom, 6)
+                    }
                     DetailBody()
                 }
                 .background(Color.ccxSurfaceBase)
@@ -85,8 +94,19 @@ private struct DetailBody: View {
                        text: "Pick a git repository, or a folder of repositories. Threads you start there — and claude sessions in any terminal — show up here.") {
                 Button("Add Project…") { model.addProject() }.buttonStyle(PrimaryButtonStyle())
             }
+        } else if let pid = model.projectLanding, let project = store.project(pid) {
+            ProjectLanding(project: project)
         } else if let tab = model.selectedTab {
-            TabContent(tab: tab)
+            if let split = model.split {
+                HSplitView {
+                    SplitPane(tab: tab, focused: !model.splitFocused, isSplit: false)
+                        .frame(minWidth: 320)
+                    SplitPane(tab: split, focused: model.splitFocused, isSplit: true)
+                        .frame(minWidth: 320)
+                }
+            } else {
+                TabContent(tab: tab)
+            }
         } else {
             EmptyState(symbol: "terminal", title: "Nothing open",
                        text: "Pick a thread in the sidebar, or start something new.") {
@@ -142,14 +162,56 @@ private struct ConnectionBanner: View {
     }
 }
 
+/// One side of a ⌘D split: a thin bar with the tab's title (click focuses it) and the tab itself.
+private struct SplitPane: View {
+    @Environment(AppModel.self) private var model
+    var tab: TabID
+    var focused: Bool
+    var isSplit: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TabContent(tab: tab)
+        }
+        .overlay(alignment: .top) {
+            Rectangle().fill(focused ? Color.ccxAccentDefault : .clear).frame(height: 2)
+        }
+        .overlay(alignment: .topTrailing) {
+            if isSplit {
+                BarButton(symbol: "xmark", help: "Close Split (⌘D)") { model.toggleSplit() }
+                    .padding(.top, 5).padding(.trailing, 6)
+            }
+        }
+        .simultaneousGesture(TapGesture().onEnded { model.splitFocused = isSplit })
+    }
+}
+
 private struct ToastView: View {
     @Environment(AppModel.self) private var model
+    @State private var showDetails = false
 
     var body: some View {
         if let toast = model.store.toast {
-            HStack(spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.ccxStatusFailedDot)
-                Text(toast.message).font(.system(size: 12.5)).foregroundStyle(Chrome.textPrimary).lineLimit(3)
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: toast.kind == .error ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(toast.kind == .error ? Color.ccxStatusFailedDot : Color.ccxStatusDoneDot)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(toast.message).font(.system(size: 12.5)).foregroundStyle(Chrome.textPrimary).lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 12) {
+                        if let path = toast.revealPath {
+                            Button("Reveal in Finder") { model.revealInFinder(path) }.buttonStyle(.link).font(.system(size: 11.5))
+                        }
+                        if toast.details != nil {
+                            Button(showDetails ? "Hide Details" : "Details") { showDetails.toggle() }
+                                .buttonStyle(.link).font(.system(size: 11.5))
+                        }
+                    }
+                    if showDetails, let d = toast.details {
+                        Text(d).font(.system(size: 11, design: .monospaced)).foregroundStyle(Chrome.textTertiary)
+                            .textSelection(.enabled).lineLimit(6)
+                    }
+                }
                 Button { model.store.toast = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)) }
                     .buttonStyle(.plain).foregroundStyle(Chrome.textSecondary)
             }
@@ -161,8 +223,9 @@ private struct ToastView: View {
             .padding(.bottom, 22)
             .frame(maxWidth: 520)
             .task(id: toast.id) {
-                try? await Task.sleep(for: .seconds(6))
-                if model.store.toast?.id == toast.id { model.store.toast = nil }
+                showDetails = false
+                try? await Task.sleep(for: .seconds(toast.revealPath != nil || toast.details != nil ? 12 : 6))
+                if model.store.toast?.id == toast.id, !showDetails { model.store.toast = nil }
             }
         }
     }
