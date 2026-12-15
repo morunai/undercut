@@ -2,17 +2,19 @@ import { readFile } from "node:fs/promises";
 import { HOOK_HEADERS, routePath } from "@ccx/protocol";
 import type { McpConfig } from "./config";
 import type {
+  CreateGroupRequest,
   CreateThreadRequest,
   ForkThreadRequest,
   Project,
   RenameBranchRequest,
   StateSnapshot,
   Thread,
+  ThreadGroup,
   UpdateThreadRequest,
 } from "./types";
 
 /** The part of `GET /v1/state` this package reads. */
-export type StateView = Pick<StateSnapshot, "projects" | "threads">;
+export type StateView = Pick<StateSnapshot, "projects" | "threads" | "groups">;
 
 export type CcxErrorCode =
   | "no_daemon_url"
@@ -79,7 +81,11 @@ function unwrapState(body: unknown): StateView {
   if (!isObject(s) || !Array.isArray(s.projects) || !Array.isArray(s.threads)) {
     throw new CcxError("bad_response", "The ccx daemon returned an unexpected /v1/state response.");
   }
-  return { projects: s.projects as Project[], threads: s.threads as Thread[] };
+  return {
+    projects: s.projects as Project[],
+    threads: s.threads as Thread[],
+    groups: Array.isArray(s.groups) ? (s.groups as ThreadGroup[]) : [],
+  };
 }
 
 function causeCode(err: unknown): string | undefined {
@@ -117,13 +123,20 @@ export class DaemonApi {
     );
   }
 
-  /** `PATCH /v1/threads/:id` (rename_thread, set_status_note). */
+  /** `POST /v1/projects/:id/groups` (set_group when the group does not exist yet). */
+  async createGroup(projectId: string, body: CreateGroupRequest): Promise<ThreadGroup | undefined> {
+    const res = await this.request("POST", routePath("createGroup", { id: projectId }), body, this.config.timeoutMs);
+    return isObject(res) && isObject(res.group) ? (res.group as unknown as ThreadGroup) : undefined;
+  }
+
+  /** `POST /v1/threads/:id/rename-branch`. */
   renameBranch(threadId: string, body: RenameBranchRequest): Promise<Thread | undefined> {
     return this.request("POST", routePath("renameBranch", { id: threadId }), body, this.config.timeoutMs).then(
       unwrapThread,
     );
   }
 
+  /** `PATCH /v1/threads/:id` (rename_thread, set_status_note, set_group). */
   updateThread(threadId: string, body: UpdateThreadRequest): Promise<Thread | undefined> {
     return this.request("PATCH", routePath("updateThread", { id: threadId }), body, this.config.timeoutMs).then(
       unwrapThread,

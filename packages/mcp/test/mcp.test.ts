@@ -92,7 +92,15 @@ describe("tool listing", () => {
     const { tools } = await s.client.listTools();
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
     expect(Object.keys(byName).sort()).toEqual(
-      ["list_threads", "rename_branch", "rename_thread", "set_status_note", "spawn_fork", "spawn_thread"].sort(),
+      [
+        "list_threads",
+        "rename_branch",
+        "rename_thread",
+        "set_group",
+        "set_status_note",
+        "spawn_fork",
+        "spawn_thread",
+      ].sort(),
     );
     for (const t of tools) {
       expect(t.description?.length ?? 0).toBeGreaterThan(80);
@@ -127,6 +135,36 @@ describe("rename_branch", () => {
     expect(req.body).toEqual({ name: "fix/login-redirect" });
     expect((await call(s, "rename_branch", { name: "a b" })).isError).toBe(true);
     expect(daemon.requests).toHaveLength(1);
+  });
+});
+
+describe("set_group", () => {
+  test("an existing group of the thread's project (ignoring case): one PATCH, no new group", async () => {
+    const s = await connect(ccxEnv());
+    const r = await call(s, "set_group", { name: " auth " });
+    expect(r.isError).toBe(false);
+    expect(r.text).toBe('Moved this thread to group "Auth".');
+    expect(daemon.requests.map((q) => `${q.method} ${q.path}`)).toEqual(["GET /v1/state", "PATCH /v1/threads/t1"]);
+    expect(daemon.requests[1]?.body).toEqual({ groupId: "g1" });
+  });
+
+  test("a name only another project has: created in this project, then the thread moves", async () => {
+    const s = await connect(ccxEnv());
+    const r = await call(s, "set_group", { name: "Cart" });
+    expect(r.text).toBe('Created group "Cart" and moved this thread into it.');
+    expect(daemon.requests.map((q) => `${q.method} ${q.path}`)).toEqual([
+      "GET /v1/state",
+      "POST /v1/projects/p1/groups",
+      "PATCH /v1/threads/t1",
+    ]);
+    expect(daemon.requests[1]?.body).toEqual({ name: "Cart" });
+    expect(daemon.state.threads.find((t) => t.id === "t1")?.groupId).toBe(must(daemon.state.groups.at(-1)).id);
+  });
+
+  test('"" takes the thread out of its group', async () => {
+    const s = await connect(ccxEnv());
+    expect((await call(s, "set_group", { name: "" })).text).toBe("This thread is not in a group now.");
+    expect(daemon.requests.map((q) => q.body)).toEqual([{ groupId: null }]);
   });
 });
 

@@ -3,14 +3,17 @@
  * package only names the subset it uses.
  */
 export type {
+  CreateGroupRequest,
   CreateThreadRequest,
   CreateThreadResponse,
   ForkThreadRequest,
   ForkThreadResponse,
+  GroupResponse,
   Project,
   RenameBranchRequest,
   StateSnapshot,
   Thread,
+  ThreadGroup,
   ThreadKind,
   ThreadStatus,
   UpdateThreadRequest,

@@ -1,5 +1,5 @@
 import type { Server } from "bun";
-import type { Project, Thread } from "../src/types";
+import type { Project, Thread, ThreadGroup } from "../src/types";
 
 export interface RecordedRequest {
   method: string;
@@ -33,8 +33,12 @@ export function makeThread(partial: Partial<Thread> & Pick<Thread, "id" | "proje
 
 const T0 = 1_796_000_000_000;
 
-export function seedState(): { projects: Project[]; threads: Thread[] } {
+export function seedState(): { projects: Project[]; threads: Thread[]; groups: ThreadGroup[] } {
   return {
+    groups: [
+      { id: "g1", projectId: "p1", name: "Auth", color: "violet", order: 0, collapsed: false, createdAt: T0 },
+      { id: "g2", projectId: "p2", name: "Cart", color: "violet", order: 0, collapsed: false, createdAt: T0 },
+    ],
     projects: [
       { id: "p1", name: "my-app", repoPath: "/src/my-app", createdAt: T0, pinned: true },
       { id: "p2", name: "Billing", repoPath: "/src/billing-svc", createdAt: T0, pinned: false },
@@ -129,6 +133,19 @@ export class FakeDaemon {
       const project = this.state.projects.find((p) => p.id === t.projectId);
       return Response.json({ project, thread: t }, { status: 201 }); // CreateThreadResponse
     }
+    if (req.method === "POST" && parts[1] === "projects" && parts[3] === "groups") {
+      const group: ThreadGroup = {
+        id: `g${this.state.groups.length + 1}`,
+        projectId: decodeURIComponent(String(parts[2])),
+        name: String(body.name),
+        color: "pink",
+        order: 1,
+        collapsed: false,
+        createdAt: T0,
+      };
+      this.state.groups.push(group);
+      return Response.json({ group }, { status: 201 }); // GroupResponse
+    }
     if (parts[0] === "v1" && parts[1] === "threads" && parts[2]) {
       const id = decodeURIComponent(parts[2]);
       const existing = this.state.threads.find((t) => t.id === id);
@@ -153,6 +170,8 @@ export class FakeDaemon {
       }
       if (req.method === "PATCH" && parts.length === 3) {
         if ("title" in body) existing.title = String(body.title);
+        if (body.groupId === null) delete existing.groupId;
+        else if (typeof body.groupId === "string") existing.groupId = body.groupId;
         if ("statusNote" in body) {
           if (body.statusNote === null) delete existing.statusNote;
           else existing.statusNote = String(body.statusNote);

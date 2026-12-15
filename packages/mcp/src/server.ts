@@ -11,6 +11,7 @@ export const SERVER_VERSION = "0.1.0";
 
 export const TITLE_MAX = 80;
 export const STATUS_NOTE_MAX = 80;
+export const GROUP_NAME_MAX = 100;
 /**
  * Prompts are passed to the new claude as its first argument, capped by the daemon at 8 KiB
  * (MAX_LAUNCH_PROMPT_BYTES; ADR 0002 D17 MCP prompt limit).
@@ -153,6 +154,47 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
       return run(async () => {
         await api.updateThread(threadId, { statusNote: clean ? clean : null });
         return clean ? `Status note set: "${clean}".` : "Status note cleared.";
+      }, threadId);
+    },
+  );
+
+  server.registerTool(
+    "set_group",
+    {
+      title: "Put this thread in a group",
+      description:
+        "Put the current ccx thread (with its forks) into a named group of its project, shown as a section in the " +
+        'ccx sidebar, e.g. "Auth", "Release 2.3". The group is created if the project has none of that name ' +
+        "(names match ignoring case). Pass an empty string to take the thread out of its group. Use it only when " +
+        "the user asks for grouping or a group clearly fits; groups are the user's organization.",
+      inputSchema: {
+        name: z
+          .string()
+          .max(GROUP_NAME_MAX)
+          .describe(`Group name, at most ${GROUP_NAME_MAX} characters; "" removes the thread from its group.`),
+      },
+      annotations: { idempotentHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    async ({ name }) => {
+      if (!threadId) return fail(NOT_IN_CCX);
+      const clean = singleLine(name);
+      return run(async () => {
+        if (!clean) {
+          await api.updateThread(threadId, { groupId: null });
+          return "This thread is not in a group now.";
+        }
+        const state = await api.getState();
+        const me = state.threads.find((t) => t.id === threadId);
+        if (!me) throw new CcxError("not_found", `The current thread ${threadId} is unknown to the ccx daemon.`);
+        const key = clean.toLocaleLowerCase();
+        let group = (state.groups ?? []).find(
+          (g) => g.projectId === me.projectId && g.name.toLocaleLowerCase() === key,
+        );
+        const created = !group;
+        group ??= await api.createGroup(me.projectId, { name: clean });
+        if (!group) throw new CcxError("bad_response", "The ccx daemon did not return the new group.");
+        await api.updateThread(threadId, { groupId: group.id });
+        return `${created ? "Created group" : "Moved this thread to group"} "${group.name}"${created ? " and moved this thread into it" : ""}.`;
       }, threadId);
     },
   );
