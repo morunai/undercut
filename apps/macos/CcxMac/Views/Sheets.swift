@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Rename / delete / take-over sheets. Destructive ones say exactly what happens and what does not.
@@ -105,11 +106,36 @@ private struct RenameSheet: View {
     }
 
     private func commit() {
+        // A click on Rename while an input method still composes (Telex keeps a word marked until a space) would
+        // save the name without that word: take it first.
+        if let typed = TextComposition.commit() { text = typed }
+        let name = text
         busy = true
         Task {
-            if await save(text) { dismiss() }
+            if await save(name) { dismiss() }
             busy = false
         }
+    }
+}
+
+/// Input-method composition in a SwiftUI text field: the marked (still composing) text is not in the field's binding
+/// yet, so a button that reads the binding would miss it.
+@MainActor
+enum TextComposition {
+    /// Commits the composition of a focused field as typed text (as a click elsewhere does) and returns the field's
+    /// whole text; nil when nothing is composing.
+    @discardableResult
+    static func commit() -> String? {
+        for window in [NSApp.keyWindow].compactMap({ $0 }) + NSApp.windows where window.isVisible {
+            guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.hasMarkedText() else {
+                continue
+            }
+            editor.unmarkText()
+            editor.inputContext?.discardMarkedText()
+            editor.didChangeText()
+            return editor.string
+        }
+        return nil
     }
 }
 
