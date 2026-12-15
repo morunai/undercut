@@ -251,12 +251,14 @@ struct ReadinessBanner: View {
             SignInUnverifiedNote()
                 .padding(.horizontal, 10).padding(.bottom, 4)
         } else if !daemon.readyForClaude, let first = daemon.blockingTools.first {
+            // One slim row, and the detail only when it says more than the title (QA 2026-12-15 P2: two lines saying
+            // "isn't signed in" twice took a terminal row and a half).
             Banner(symbol: "exclamationmark.circle", tint: .ccxStatusNeedsInputDot,
                    title: first.name == .claude && first.ok ? "Claude Code isn't signed in" : "\(first.displayName) is needed to start Claude",
-                   detail: first.problem.map { ErrorText.humanize($0).sentence }) {
+                   detail: first.problem.map { ErrorText.humanize($0).sentence }, compact: true) {
                 PrerequisiteActions(tool: first, compact: true)
             }
-            .padding(.horizontal, 10).padding(.bottom, 6)
+            .padding(.horizontal, 8).padding(.bottom, 4)
             .accessibilityIdentifier("banner.readiness")
         }
     }

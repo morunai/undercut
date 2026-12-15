@@ -150,8 +150,8 @@ struct PaneHeader<Leading: View, Trailing: View>: View {
                     .accessibilityIdentifier("split.close")
             }
         }
-        .padding(.horizontal, 14)
-        .frame(height: 34)
+        .padding(.horizontal, 12)
+        .frame(height: 30)
     }
 }
 
@@ -360,9 +360,9 @@ struct TerminalWell: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.07)))
         .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
-        .padding(.horizontal, 8)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 6)
+        .padding(.top, 2)
+        .padding(.bottom, 6)
         .id(target)
     }
 }

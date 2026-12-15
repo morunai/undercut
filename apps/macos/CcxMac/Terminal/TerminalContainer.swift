@@ -34,7 +34,7 @@ struct TerminalContainer: NSViewRepresentable {
 
 final class TerminalHostView: NSView {
     private weak var session: TerminalSession?
-    private var padding: CGFloat = 12
+    private var padding: CGFloat = 8
     var onScroll: () -> Void = {}
     var onDrag: () -> Void = {}
     nonisolated(unsafe) private var monitor: Any?
@@ -112,7 +112,7 @@ final class TerminalHostView: NSView {
     override func layout() {
         super.layout()
         guard let session else { return }
-        let r = bounds.insetBy(dx: padding, dy: max(6, padding * 0.6))
+        let r = bounds.insetBy(dx: padding, dy: max(4, padding * 0.6))
         // Keep whole cells: SwiftTerm computes cols/rows from the frame.
         if session.view.frame != r { session.view.frame = r }
         if r.width > 40, r.height > 20 {

@@ -221,9 +221,36 @@ struct Banner<Actions: View>: View {
     var tint: Color
     var title: String
     var detail: String?
+    /// One slim row (title and detail side by side): for a standing notice above every terminal.
+    var compact = false
     @ViewBuilder var actions: Actions
 
     var body: some View {
+        if compact { compactBody } else { fullBody }
+    }
+
+    private var compactBody: some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(tint)
+            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
+                .lineLimit(1).layoutPriority(1)
+            if let detail = bannerDetail(detail, unlike: title) {
+                Text(detail).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary).lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(detail)
+            }
+            Spacer(minLength: 8)
+            actions.controlSize(.small)
+        }
+        .padding(.leading, 10).padding(.trailing, 4)
+        .padding(.vertical, 3)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(tint.opacity(0.28)))
+    }
+
+    private var fullBody: some View {
         HStack(spacing: 10) {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .semibold))
@@ -242,6 +269,16 @@ struct Banner<Actions: View>: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(tint.opacity(0.10)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(tint.opacity(0.28)))
     }
+}
+
+/// A banner's detail, unless it only repeats the title ("Claude Code isn't signed in" / "Claude Code is not signed in.").
+func bannerDetail(_ detail: String?, unlike title: String) -> String? {
+    guard let detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    func key(_ s: String) -> String {
+        s.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").replacingOccurrences(of: "n't", with: " not")
+            .filter { $0.isLetter || $0.isNumber }
+    }
+    return key(detail) == key(title) ? nil : detail
 }
 
 /// Prominent pill button (white on dark, like the official apps).

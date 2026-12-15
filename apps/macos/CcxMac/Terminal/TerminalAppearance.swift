@@ -107,7 +107,7 @@ final class TerminalSettings {
     /// Font family name; `systemMono` = SF Mono (the system monospaced font).
     var fontFamily: String { didSet { save() } }
     var fontSize: Double { didSet { save() } }
-    /// Cell height multiplier (1.0 = font metrics).
+    /// Cell height multiplier (1.0 = font metrics: SF Mono's own line height, about 1.2× the size, as in Terminal).
     var lineSpacing: Double { didSet { save() } }
     var themeId: String { didSet { save() } }
     var cursorShape: CursorShape { didSet { save() } }
@@ -122,18 +122,23 @@ final class TerminalSettings {
     var boldIsBright: Bool { didSet { save() } }
 
     static let systemMono = "SF Mono"
+    static let defaultFontSize = 12.0
+    static let defaultLineSpacing = 1.0
+    static let defaultPadding = 8.0
     @ObservationIgnored private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         fontFamily = defaults.string(forKey: "term.fontFamily") ?? Self.systemMono
-        fontSize = defaults.object(forKey: "term.fontSize") as? Double ?? 13
-        lineSpacing = defaults.object(forKey: "term.lineSpacing") as? Double ?? 1.12
+        // Defaults sized like Terminal.app's (QA 2026-12-15 P2: 13 pt × 1.12 gave 62×22 cells where Terminal fits
+        // 80×24): 12 pt SF Mono on its own line height. A size or spacing the user chose is kept.
+        fontSize = defaults.object(forKey: "term.fontSize") as? Double ?? Self.defaultFontSize
+        lineSpacing = defaults.object(forKey: "term.lineSpacing") as? Double ?? Self.defaultLineSpacing
         themeId = defaults.string(forKey: "term.theme") ?? TerminalTheme.ccxDark.id
         cursorShape = defaults.string(forKey: "term.cursorShape").flatMap(CursorShape.init) ?? .bar
         cursorBlink = defaults.object(forKey: "term.cursorBlink") as? Bool ?? true
         optionAsMeta = defaults.object(forKey: "term.optionAsMeta") as? Bool ?? true
-        padding = defaults.object(forKey: "term.padding") as? Double ?? 12
+        padding = defaults.object(forKey: "term.padding") as? Double ?? Self.defaultPadding
         boldIsBright = defaults.object(forKey: "term.boldIsBright") as? Bool ?? false
     }
 
@@ -179,7 +184,7 @@ final class TerminalSettings {
     }
 
     func bumpFontSize(_ delta: Double) { fontSize = min(max(fontSize + delta, 9), 28) }
-    func resetFontSize() { fontSize = 13 }
+    func resetFontSize() { fontSize = Self.defaultFontSize }
 
     /// Installed fixed-pitch families, SF Mono first.
     static func monospacedFamilies() -> [String] {
