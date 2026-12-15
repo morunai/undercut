@@ -321,6 +321,27 @@ describe("ElsewhereTracker", () => {
     await expect(s.tracker.takeover("thr_a", confirm(proc.pid))).rejects.toBeInstanceOf(CcxError);
   });
 
+  test("QA P0: a process list that cannot be read is unknown: openElsewhere stays, take over ends nothing", async () => {
+    const { proc, info } = ourSleep();
+    let failing = false;
+    const s = setup(() => {
+      if (failing) throw new Error("ps failed (exit 1)");
+      return table([info]);
+    });
+    expect(await s.tracker.scan()).toBe(true);
+    expect(s.store.getThread("thr_a")?.openElsewhere?.pids).toEqual([proc.pid]);
+    failing = true;
+    expect(await s.tracker.scan()).toBe(false);
+    // Not cleared: "could not look" is not "closed elsewhere".
+    expect(s.store.getThread("thr_a")?.openElsewhere?.pids).toEqual([proc.pid]);
+    const err = await s.tracker.takeover("thr_a", confirm(proc.pid)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CcxError);
+    expect((err as CcxError).code).toBe("writers_unknown");
+    expect(systemKiller.alive(proc.pid)).toBe(true);
+    expect(s.calls).toEqual([]);
+    proc.kill();
+  });
+
   test("a confirmation must name the start time and session of every process (400)", async () => {
     const { proc, info } = ourSleep();
     const s = setup(() => table([info]));

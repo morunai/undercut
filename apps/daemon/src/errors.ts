@@ -8,6 +8,7 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   conflict: 409,
   branch_unmerged: 409,
   worktree_dirty: 409,
+  writers_unknown: 409,
   gone: 410,
   payload_too_large: 413,
   misdirected: 421,

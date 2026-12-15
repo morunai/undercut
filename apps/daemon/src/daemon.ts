@@ -289,9 +289,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       claudePids: (sessionId) => elsewhereTracker?.pidsOf(sessionId) ?? [],
       // Move into ccx: claude processes in a folder, with the session their hooks reported per pid.
       claudeProbe: createClaudeProbe({ sessionOfPid: (pid) => elsewhereTracker?.sessionOfPid(pid) }),
-      refreshElsewhere: async () => {
-        await elsewhereTracker?.scan();
-      },
+      refreshElsewhere: async () => (elsewhereTracker ? elsewhereTracker.scan() : true),
       audit,
       ...(opts.trustProbe !== undefined ? { trustProbe: opts.trustProbe } : {}),
       ...(config.worktreeRoot ? { worktreeRoot: config.worktreeRoot } : {}),

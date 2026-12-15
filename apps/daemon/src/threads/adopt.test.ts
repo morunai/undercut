@@ -107,6 +107,61 @@ describe("which session a claude process writes", () => {
   });
 });
 
+describe("probe failures are unknown, not empty (QA 2026-12-15 P0)", () => {
+  const ps = [proc(201, "claude -c"), proc(202, "zsh", { comm: "zsh" })];
+  const unknown = async (p: Promise<unknown>) => {
+    const err = await p.then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(CcxError);
+    expect((err as CcxError).code).toBe("writers_unknown");
+    return (err as CcxError).message;
+  };
+
+  test("a live claude whose folder could not be read, a failed lookup, a failed or empty process list", async () => {
+    const dir = realpathSync(tempDir("adopt-unknown-"));
+    const missing = createClaudeProbe({
+      processes: { list: async () => ps },
+      cwdOf: async () => new Map(),
+      alive: () => true,
+    });
+    expect(await unknown(missing.claudesIn(dir))).toContain("pid 201");
+    const throws = createClaudeProbe({
+      processes: { list: async () => ps },
+      cwdOf: async () => {
+        throw new Error("lsof did not answer within 5s");
+      },
+    });
+    expect(await unknown(throws.claudesIn(dir))).toContain("did not answer");
+    const noPs = createClaudeProbe({
+      processes: {
+        list: async () => {
+          throw new Error("ps failed (exit 1)");
+        },
+      },
+    });
+    await unknown(noPs.claudesIn(dir));
+    await unknown(createClaudeProbe({ processes: { list: async () => [] } }).claudesIn(dir));
+  });
+
+  test("a claude that exited before the lookup is simply gone; one in another folder does not count", async () => {
+    const dir = realpathSync(tempDir("adopt-gone-"));
+    const gone = createClaudeProbe({
+      processes: { list: async () => ps },
+      cwdOf: async () => new Map(),
+      alive: () => false,
+    });
+    expect(await gone.claudesIn(dir)).toEqual([]);
+    const elsewhere = createClaudeProbe({
+      processes: { list: async () => ps },
+      cwdOf: async (pids) => new Map(pids.map((p) => [p, "/somewhere/else"] as const)),
+      alive: () => true,
+    });
+    expect(await elsewhere.claudesIn(dir)).toEqual([]);
+  });
+});
+
 describe("assertSingleWriter", () => {
   test("bare claude: refused with the pid; force or a matching confirmation allows it", () => {
     const w = [writer(4242, "claude")];

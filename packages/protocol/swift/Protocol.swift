@@ -1939,9 +1939,10 @@ public struct ErrorBody: Codable {
 }
 
 /// HTTP status: bad_request 400, unauthorized 401, forbidden 403, not_found 404, conflict
-/// 409, branch_unmerged 409, worktree_dirty 409, gone 410, payload_too_large 413,
-/// misdirected 421, rate_limited 429, internal 500, not_implemented 501, unavailable 503
-/// (ADR 0002 §9).
+/// 409, branch_unmerged 409, worktree_dirty 409, writers_unknown 409 (ccx could not check
+/// which claude processes write a session: nothing was started), gone 410, payload_too_large
+/// 413, misdirected 421, rate_limited 429, internal 500, not_implemented 501, unavailable
+/// 503 (ADR 0002 §9).
 public enum ErrorCode: String, Codable {
     case badRequest = "bad_request"
     case branchUnmerged = "branch_unmerged"
@@ -1957,6 +1958,7 @@ public enum ErrorCode: String, Codable {
     case unauthorized = "unauthorized"
     case unavailable = "unavailable"
     case worktreeDirty = "worktree_dirty"
+    case writersUnknown = "writers_unknown"
 }
 
 // MARK: - OkResponse
@@ -3794,6 +3796,11 @@ public struct AdoptCheckResponse: Codable {
     public let reason: String?
     public let sessionID: String?
     public let writers: [AdoptWriter]
+    /// true: ccx could not check which claude processes run in the folder (the process list or a
+    /// process's folder could not be read). Not the same as "no writers": moving is refused
+    /// (POST answers 409 `writers_unknown`, also with force) until a check succeeds. Show
+    /// `reason` and offer Check Again.
+    public let writersUnknown: Bool?
 
     public enum CodingKeys: String, CodingKey {
         case cwd = "cwd"
@@ -3803,9 +3810,10 @@ public struct AdoptCheckResponse: Codable {
         case reason = "reason"
         case sessionID = "sessionId"
         case writers = "writers"
+        case writersUnknown = "writersUnknown"
     }
 
-    public init(cwd: String, needsConfirmation: Bool, ok: Bool, quietForMS: Int?, reason: String?, sessionID: String?, writers: [AdoptWriter]) {
+    public init(cwd: String, needsConfirmation: Bool, ok: Bool, quietForMS: Int?, reason: String?, sessionID: String?, writers: [AdoptWriter], writersUnknown: Bool?) {
         self.cwd = cwd
         self.needsConfirmation = needsConfirmation
         self.ok = ok
@@ -3813,6 +3821,7 @@ public struct AdoptCheckResponse: Codable {
         self.reason = reason
         self.sessionID = sessionID
         self.writers = writers
+        self.writersUnknown = writersUnknown
     }
 }
 

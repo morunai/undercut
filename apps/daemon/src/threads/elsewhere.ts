@@ -64,7 +64,14 @@ export const systemKiller: ProcessKiller = {
   },
 };
 
-async function run(argv: string[]): Promise<string> {
+/** ps deadline: a hung listing is a failed one (callers treat it as "unknown", never as "no processes"). */
+const PS_TIMEOUT_MS = 5_000;
+
+/**
+ * Run ps; throws when it cannot run, times out, or fails. `missingOk`: `ps -p` exits 1 when a listed pid is gone,
+ * which is an answer (that pid is simply absent), not a failure.
+ */
+async function run(argv: string[], missingOk = false): Promise<string> {
   // LC_ALL=C: `lstart` in its fixed English form.
   const proc = Bun.spawn(argv, {
     stdout: "pipe",
@@ -72,8 +79,19 @@ async function run(argv: string[]): Promise<string> {
     stdin: "ignore",
     env: { ...process.env, LC_ALL: "C" },
   });
-  const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-  return out;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    proc.kill("SIGKILL");
+  }, PS_TIMEOUT_MS);
+  try {
+    const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    if (timedOut) throw new Error(`${argv[0]} did not answer within ${PS_TIMEOUT_MS / 1000}s`);
+    if (code !== 0 && !(missingOk && code === 1)) throw new Error(`${argv[0]} failed (exit ${code})`);
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** `ps -o lstart`: `Tue Dec 15 01:23:45 2026` (fixed five words). */
@@ -128,8 +146,8 @@ export const systemProcessLister: ProcessLister = {
     if (ids.length === 0) return [];
     const list = ids.join(",");
     const [args, comm] = await Promise.all([
-      run(["ps", "-o", "pid=,ppid=,tty=,args=", "-p", list]),
-      run(["ps", "-o", "pid=,lstart=,ucomm=", "-p", list]),
+      run(["ps", "-o", "pid=,ppid=,tty=,args=", "-p", list], true),
+      run(["ps", "-o", "pid=,lstart=,ucomm=", "-p", list], true),
     ]);
     return parsePs(args, comm);
   },
@@ -351,7 +369,7 @@ export class ElsewhereTracker {
   private readonly takeovers = new KeyedLock();
   private timer: ReturnType<typeof setInterval> | undefined;
   private debounce: ReturnType<typeof setTimeout> | undefined;
-  private running: Promise<void> | undefined;
+  private running: Promise<boolean> | undefined;
   private unsubscribe: Unsubscribe | undefined;
   private stopped = false;
 
@@ -416,11 +434,18 @@ export class ElsewhereTracker {
     (this.debounce as { unref?: () => void }).unref?.();
   }
 
-  /** One detection pass; publishes thread.updated where openElsewhere changed. Serialised; never throws. */
-  scan(): Promise<void> {
+  /**
+   * One detection pass; publishes thread.updated where openElsewhere changed. Serialised; never throws. Resolves
+   * false when the process list could not be read (nothing changed: unknown is not "closed elsewhere").
+   */
+  scan(): Promise<boolean> {
     if (this.running) return this.running;
     this.running = this.scanOnce()
-      .catch((err) => this.deps.log?.("open-elsewhere scan failed", err))
+      .then(() => true)
+      .catch((err) => {
+        this.deps.log?.("open-elsewhere scan failed", err);
+        return false;
+      })
       .finally(() => {
         this.running = undefined;
       });
@@ -431,6 +456,8 @@ export class ElsewhereTracker {
     const threads = this.deps.store.listThreads().filter((t) => t.sessionIds.length > 0 || t.activeSessionId);
     if (threads.length === 0) return { found: new Map(), threads, processes: [] };
     const processes = await (this.deps.processes ?? systemProcessLister).list();
+    // ps lists at least itself and the daemon: an empty table is a failed read, never "no claude anywhere".
+    if (processes.length === 0) throw new Error("the process list came back empty");
     const panes = new Map<number, string>();
     if (await this.deps.tmux.serverRunning().catch(() => false)) {
       for (const w of await this.deps.tmux.listWindows()) {
@@ -493,7 +520,7 @@ export class ElsewhereTracker {
         "every confirmed process needs its start time and session (send openElsewhere.processes as shown)",
       );
     }
-    const { found, processes } = await this.detect();
+    const { found, processes } = await this.detectOrUnknown(before);
     const away = found.get(threadId);
     if (!away) {
       if (before.openElsewhere) this.publishElsewhere(threadId, undefined);
@@ -519,7 +546,9 @@ export class ElsewhereTracker {
 
     // Right before signalling: every target is still that process, writing the confirmed session (one listing).
     const byPid = new Map(processes.map((p) => [p.pid, p] as const));
-    const now = await this.snapshot(targets.map((t) => t.pid));
+    const now = await this.snapshot(targets.map((t) => t.pid)).catch((err: unknown) => {
+      throw unknownWriters(before, err);
+    });
     const changed = targets.filter((t) => {
       const seen = byPid.get(t.pid);
       return !seen || !this.sameProcess(seen, now.get(t.pid)) || !this.writes(now.get(t.pid), t.sessionId);
@@ -545,8 +574,9 @@ export class ElsewhereTracker {
     await this.waitGone(killed, killer);
     for (const p of killed) this.hookPids.delete(p.pid);
 
-    // Every writer again: a claude that took over the session meanwhile (outside) means no resume here.
-    const after = (await this.detect()).found.get(threadId);
+    // Every writer again: a claude that took over the session meanwhile (outside) means no resume here; a check that
+    // fails resumes nothing either.
+    const after = (await this.detectOrUnknown(before)).found.get(threadId);
     if (after) {
       this.publishElsewhere(threadId, after);
       throw new CcxError(
@@ -568,6 +598,15 @@ export class ElsewhereTracker {
     }
     const thread = this.deps.store.getThread(threadId) ?? cleared;
     return { killedPids: killed.map((p) => p.pid), thread };
+  }
+
+  /** detect(), with a failed process listing as 409 `writers_unknown` (take over never acts on an unknown). */
+  private async detectOrUnknown(thread: Thread): ReturnType<ElsewhereTracker["detect"]> {
+    try {
+      return await this.detect();
+    } catch (err) {
+      throw unknownWriters(thread, err);
+    }
   }
 
   /** Set or clear Thread.openElsewhere and publish thread.updated. */
@@ -647,6 +686,15 @@ export class ElsewhereTracker {
       throw new CcxError("conflict", `claude (pid ${rest.map((p) => p.pid).join(", ")}) did not exit`);
     }
   }
+}
+
+function unknownWriters(thread: Thread, err: unknown): CcxError {
+  const why = err instanceof Error ? err.message : String(err);
+  return new CcxError(
+    "writers_unknown",
+    `ccx could not check which claude processes run the session of ${thread.id} (${why}): nothing was ended or ` +
+      "started. Try again in a moment",
+  );
 }
 
 function sameElsewhere(a: OpenElsewhere | undefined, b: OpenElsewhere | undefined): boolean {

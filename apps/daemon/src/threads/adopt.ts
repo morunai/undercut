@@ -16,6 +16,14 @@
  * processes (pid + start time) as a different conversation, or `force` (legacy). A provably different session is
  * fine. The check runs again immediately before the window is launched. The transcript must also have been quiet for
  * a few seconds (skipped by take over, which just ended the writer).
+ *
+ * "Could not check" is never "no writers" (QA 2026-12-15 P0): when the process list cannot be read, or the folder of a
+ * live claude process cannot be read (lsof failed, timed out, or left it out), the probe throws CcxError
+ * `writers_unknown` (409) and nothing is started, also with force.
+ *
+ * No synchronous file system call ever touches another process's folder (it may be a macOS privacy folder whose
+ * first access blocks on a permission prompt): lsof reports resolved paths, and only the session's own folder is
+ * resolved here, through the folder gate.
  */
 import { realpathSync, statSync } from "node:fs";
 import type { AdoptWriter, ProcessIdentity } from "@ccx/protocol";
@@ -45,29 +53,62 @@ export interface ClaudeProcessProbe {
   claudesIn(cwd: string): Promise<FolderClaude[]>;
 }
 
-/** pid → current directory (`lsof -a -d cwd -Fpn -p …`). */
+/**
+ * pid → current directory (`lsof -a -d cwd -Fpn -p …`). A pid missing from the map: its folder is not known (it
+ * exited, or lsof could not read it). Throws when the lookup itself failed (lsof missing, timed out).
+ */
 export type CwdLookup = (pids: readonly number[]) => Promise<Map<number, string>>;
+
+/** lsof deadline: a hung lookup is an unknown answer, never an empty one. */
+export const CWD_LOOKUP_TIMEOUT_MS = 5_000;
 
 export const lsofCwds: CwdLookup = async (pids) => {
   const out = new Map<number, string>();
   if (pids.length === 0) return out;
+  const proc = Bun.spawn(["lsof", "-a", "-d", "cwd", "-Fpn", "-p", pids.join(",")], {
+    stdout: "pipe",
+    stderr: "ignore",
+    stdin: "ignore",
+  });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    proc.kill("SIGKILL");
+  }, CWD_LOOKUP_TIMEOUT_MS);
   try {
-    const proc = Bun.spawn(["lsof", "-a", "-d", "cwd", "-Fpn", "-p", pids.join(",")], {
-      stdout: "pipe",
-      stderr: "ignore",
-      stdin: "ignore",
-    });
-    const [text] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    const [text, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    if (timedOut) throw new Error(`lsof did not answer within ${CWD_LOOKUP_TIMEOUT_MS / 1000}s`);
+    // Exit 1 with output: some pids were gone (callers check the missing ones). Exit 1 and nothing: unknown.
+    if (code !== 0 && code !== 1) throw new Error(`lsof failed (exit ${code})`);
     let pid = 0;
     for (const line of text.split("\n")) {
       if (line.startsWith("p")) pid = Number(line.slice(1));
       else if (line.startsWith("n") && pid > 0) out.set(pid, line.slice(1));
     }
-  } catch {
-    // lsof missing: nothing known (callers treat "no process seen" as no process, so the quiet check still guards).
+  } finally {
+    clearTimeout(timer);
   }
   return out;
 };
+
+/** Live process of this user? `kill(pid, 0)`: ESRCH → gone; EPERM → another user's (it cannot write our sessions). */
+export function ownProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 409 `writers_unknown`: the folder's claude processes could not be checked; nothing is started. */
+export function writersUnknown(cwd: string, why: string): CcxError {
+  return new CcxError(
+    "writers_unknown",
+    `ccx could not check which claude processes run in ${cwd} (${why}), so nothing was started: another claude may ` +
+      "be writing this conversation. Try again in a moment, or quit claude there (/exit) first",
+  );
+}
 
 /** A claude CLI process (also run by an interpreter, e.g. `node …/cli.js`, `/bin/sh …/claude`), not a helper. */
 export function isFolderClaude(p: Pick<ProcessInfo, "comm" | "args">): boolean {
@@ -88,6 +129,8 @@ export interface ClaudeProbeOptions {
   cwdOf?: CwdLookup;
   /** The session a process's hooks reported (ElsewhereTracker). */
   sessionOfPid?: (pid: number) => string | undefined;
+  /** A pid whose folder is unknown: still running (as this user)? Default: kill(pid, 0). */
+  alive?: (pid: number) => boolean;
 }
 
 function resolved(path: string): string {
@@ -102,16 +145,34 @@ function resolved(path: string): string {
 export function createClaudeProbe(opts: ClaudeProbeOptions = {}): ClaudeProcessProbe {
   return {
     async claudesIn(cwd: string): Promise<FolderClaude[]> {
-      const all = await (opts.processes ?? systemProcessLister).list();
+      let all: ProcessInfo[];
+      try {
+        all = await (opts.processes ?? systemProcessLister).list();
+      } catch (err) {
+        throw writersUnknown(cwd, `the process list could not be read: ${errText(err)}`);
+      }
+      // ps always lists at least itself and the daemon: an empty table is a failed read, not "no claude".
+      if (all.length === 0) throw writersUnknown(cwd, "the process list came back empty");
       const claudes = all.filter(isFolderClaude);
       if (claudes.length === 0) return [];
-      const cwds = await (opts.cwdOf ?? lsofCwds)(claudes.map((p) => p.pid));
+      let cwds: Map<number, string>;
+      try {
+        cwds = await (opts.cwdOf ?? lsofCwds)(claudes.map((p) => p.pid));
+      } catch (err) {
+        throw writersUnknown(cwd, `the folders of claude processes could not be read: ${errText(err)}`);
+      }
+      const alive = opts.alive ?? ownProcessAlive;
+      const unread = claudes.filter((p) => !cwds.has(p.pid) && alive(p.pid)).map((p) => p.pid);
+      if (unread.length > 0) {
+        throw writersUnknown(cwd, `the folder of claude (pid ${unread.join(", ")}) could not be read`);
+      }
+      // Only the session's own folder is resolved (gated); lsof already reports resolved folders.
       const want = new Set([cwd, resolved(cwd)]);
       const byPid = new Map(all.map((p) => [p.pid, p] as const));
       const out: FolderClaude[] = [];
       for (const p of claudes) {
         const dir = cwds.get(p.pid);
-        if (dir === undefined || !(want.has(dir) || want.has(resolved(dir)))) continue;
+        if (dir === undefined || !want.has(dir)) continue;
         const hooked = opts.sessionOfPid?.(p.pid);
         const fromArgs = hooked ? undefined : sessionFromArgs(p.args);
         const sessionId = hooked ?? fromArgs;
@@ -132,6 +193,10 @@ export function createClaudeProbe(opts: ClaudeProbeOptions = {}): ClaudeProcessP
 }
 
 export const systemClaudeProbe: ClaudeProcessProbe = createClaudeProbe();
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 /** What a writer means for moving `sessionId`. */
 export function writerVerdict(w: FolderClaude, sessionId: string): AdoptWriter["verdict"] {

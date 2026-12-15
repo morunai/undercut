@@ -692,6 +692,12 @@ the conversation it writes:
 - The transcript must have been quiet for 8 s (unchanged). Everything is checked **again immediately before tmux
   starts claude**; if the writers changed in between, nothing is started, the thread goes back to how it was (an
   outside session, `thread.updated`), and the answer is 409 ("… changed since you confirmed …").
+- **Could not check is not "no writers"** (QA 2026-12-15 P0): when the process list cannot be read, or the folder
+  of a live claude process cannot be read (lsof failed, timed out or left it out), the answer is **409
+  `writers_unknown`** ("ccx could not check which claude processes run in … so nothing was started …"), also with
+  `force` or `confirm`, at the preflight, the POST and the final check right before the launch. The same rule holds
+  for take over (nothing is ended or resumed), for opening or prompting a stopped thread right after a failed
+  open-elsewhere scan (409 `writers_unknown`, nothing starts), and a failed scan never clears `openElsewhere`.
 
 #### `GET /v1/threads/:id/adopt` (new) → `AdoptCheckResponse`
 
@@ -703,6 +709,9 @@ What a move would do now; changes nothing. Use it for the confirmation sheet.
  "writers": [{"pid": 84423, "started": "Tue Dec 15 01:23:45 2026", "evidence": "none", "command": "claude -c",
               "tty": "ttys003", "app": "Warp", "verdict": "unknown_session"}]}
 ```
+
+`writersUnknown: true` (new): the check itself failed; `ok` and `needsConfirmation` are false, `writers` is empty and
+`reason` says why. Show the reason with **Check Again** (GET again); never offer Move or a confirmation then.
 
 `needsConfirmation` is true only when every blocker is `unknown_session` (and the transcript is quiet): ask "Is the
 claude in Warp (ttys003) working on a different conversation?" With a `same_session` writer offer Take over instead.

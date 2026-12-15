@@ -22,6 +22,7 @@ import { makeAgent } from "../store/fixtures";
 import { fakeClaudeBin, tempDir } from "../testing";
 import { createTmuxServer } from "../tmux";
 import { killTestServer, privateSocket } from "../tmux/testkit";
+import { createClaudeProbe, writersUnknown } from "./adopt";
 import { ElsewhereTracker } from "./elsewhere";
 import type { LaunchContext } from "./launch";
 import { DaemonThreadService, type ThreadServiceDeps } from "./service";
@@ -569,6 +570,23 @@ describe("open elsewhere (no second writer)", () => {
     expect(await tmux.hasWindow(thread.tmuxWindow)).toBe(false);
   });
 
+  test("a scan for outside writers that failed refuses to start (409 writers_unknown), never starts claude", async () => {
+    const service = makeService({ refreshElsewhere: async () => false });
+    const { thread } = await service.createThread({ repoPath: repo, title: "unknown" });
+    service.sessionStarted({
+      id: "s9",
+      threadId: thread.id,
+      transcriptPath: "",
+      cwd: "",
+      startedAt: 1,
+      source: "startup",
+    });
+    await tmux.killWindow(thread.tmuxWindow);
+    await expectCode(service.openThread(thread.id), "writers_unknown");
+    await expectCode(service.sendPrompt(thread.id, { text: "hi" }), "writers_unknown");
+    expect(await tmux.hasWindow(thread.tmuxWindow)).toBe(false);
+  });
+
   test("start-up: an outside writer found by the first scan keeps recovery from releasing a pinned thread", async () => {
     const { thread } = await svc.createThread({ repoPath: repo, title: "pinned" });
     svc.sessionStarted({
@@ -691,6 +709,58 @@ describe("adoptThread (Move into ccx)", () => {
     const after = store.getThread("thr_adopt4");
     expect(after).toMatchObject({ unmanaged: true, tmuxWindow: "", status: "idle" });
     expect((await tmux.listWindows()).some((w) => w.name === "thr_adopt4")).toBe(false);
+  });
+
+  test('QA P0: a failed cwd lookup is unknown, never "no writers": preflight, POST (also forced) and the final check refuse', async () => {
+    const { project } = await svc.createProject({ repoPath: repo });
+    const folder = realpathSync(tempDir("svc-adopt6-"));
+    outsideThread(project.id, "thr_adopt6", folder);
+    // A controlled `claude -c` in the folder (fake process table); the cwd lookup can be made to fail.
+    const ps = [
+      { pid: 18503, ppid: 1, comm: "claude", args: "claude -c", started: "Tue Dec 15 09:20:02 2026" },
+      { pid: 1, ppid: 0, comm: "launchd", args: "/sbin/launchd" },
+    ];
+    let lookup: "ok" | "empty" | "throws" = "ok";
+    const probe = createClaudeProbe({
+      processes: { list: async () => ps },
+      cwdOf: async (pids) => {
+        if (lookup === "throws") throw new Error("lsof failed (exit 2)");
+        return new Map(lookup === "ok" ? pids.map((p) => [p, folder] as const) : []);
+      },
+      alive: () => true,
+    });
+    const service = makeService({ claudeProbe: probe });
+    expect(await service.checkAdopt("thr_adopt6")).toMatchObject({ ok: false, needsConfirmation: true });
+
+    for (const failure of ["empty", "throws"] as const) {
+      lookup = failure;
+      const check = await service.checkAdopt("thr_adopt6");
+      expect(check).toMatchObject({ ok: false, needsConfirmation: false, writersUnknown: true, writers: [] });
+      expect(check.reason).toContain("could not check");
+      await expectCode(service.adoptThread("thr_adopt6"), "writers_unknown");
+      await expectCode(service.adoptThread("thr_adopt6", { force: true }), "writers_unknown");
+      await expectCode(
+        service.adoptThread("thr_adopt6", { confirm: [{ pid: 18503, started: "Tue Dec 15 09:20:02 2026" }] }),
+        "writers_unknown",
+      );
+    }
+    expect(store.getThread("thr_adopt6")).toMatchObject({ unmanaged: true, tmuxWindow: "" });
+    expect((await tmux.listWindows()).some((w) => w.name === "thr_adopt6")).toBe(false);
+
+    // The final check right before the launch: the first lookup works (no claude there), the second fails.
+    let calls = 0;
+    const flaky = makeService({
+      claudeProbe: {
+        claudesIn: async (cwd) => {
+          if (++calls === 1) return [];
+          throw writersUnknown(cwd, "lsof did not answer within 5s");
+        },
+      },
+    });
+    await expectCode(flaky.adoptThread("thr_adopt6"), "writers_unknown");
+    expect(calls).toBe(2);
+    expect(store.getThread("thr_adopt6")).toMatchObject({ unmanaged: true, tmuxWindow: "" });
+    expect((await tmux.listWindows()).some((w) => w.name === "thr_adopt6")).toBe(false);
   });
 
   test("the same session running elsewhere is refused even with force", async () => {

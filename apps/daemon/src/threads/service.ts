@@ -95,9 +95,11 @@ import {
   ADOPT_QUIET_MS,
   assertSingleWriter,
   type ClaudeProcessProbe,
+  type FolderClaude,
   systemClaudeProbe,
   toAdoptWriter,
   transcriptAgeMs,
+  writersUnknown,
   writerVerdict,
 } from "./adopt";
 import { branchChange, listBranches, planWorktree, siblingPath, type WorktreeRequest } from "./branches";
@@ -174,9 +176,10 @@ export interface ThreadServiceDeps {
   claudePids?: (sessionId: string) => number[];
   /**
    * Re-detect claude processes outside ccx (ElsewhereTracker.scan) right before a stopped thread is started, so a
-   * session resumed elsewhere meanwhile is never started a second time. Default: none (the last scan counts).
+   * session resumed elsewhere meanwhile is never started a second time. Resolves false (or throws) when the scan
+   * could not run: the start is refused (409 `writers_unknown`). Default: none (the last scan counts).
    */
-  refreshElsewhere?: () => Promise<void>;
+  refreshElsewhere?: () => Promise<boolean | undefined>;
   /** How long take over waits for the resumed claude in a terminal tab (its SessionStart). Default 15 s. */
   takeoverVerifyMs?: number;
   /**
@@ -840,13 +843,24 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     });
   }
 
-  /** The thread after a fresh outside-process scan (when wired): openElsewhere as of now, not the last scan. */
+  /**
+   * The thread after a fresh outside-process scan (when wired): openElsewhere as of now, not the last scan. A scan
+   * that failed proves nothing: 409 `writers_unknown`, nothing is started.
+   */
   private async freshOwnership(thread: Thread): Promise<Thread> {
     if (!this.deps.refreshElsewhere || !thread.activeSessionId) return thread;
+    let ok: boolean | undefined;
     try {
-      await this.deps.refreshElsewhere();
+      ok = (await this.deps.refreshElsewhere()) !== false;
     } catch (err) {
       this.deps.log?.("open-elsewhere refresh failed", err);
+      ok = false;
+    }
+    if (!ok) {
+      throw writersUnknown(
+        threadCwd(thread),
+        "the process list could not be read, so it is unknown whether the conversation is open in another terminal",
+      );
     }
     return this.deps.store.getThread(thread.id) ?? thread;
   }
@@ -988,8 +1002,24 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const cwd = thread.cwd;
     if (!sessionId || !cwd) throw new CcxError("conflict", `thread ${threadId} has no session/folder to resume`);
     await folderGate().require(cwd);
-    const writers = await (this.deps.claudeProbe ?? systemClaudeProbe).claudesIn(cwd);
     const age = transcriptAgeMs(this.deps.store.getSession(sessionId)?.transcriptPath, this.deps.clock.now());
+    let writers: FolderClaude[];
+    try {
+      writers = await (this.deps.claudeProbe ?? systemClaudeProbe).claudesIn(cwd);
+    } catch (err) {
+      if (!(err instanceof CcxError && err.code === "writers_unknown")) throw err;
+      // Could not check is not "no writers": refused until a check succeeds (no confirmation can stand in for it).
+      return {
+        ok: false,
+        needsConfirmation: false,
+        reason: err.message,
+        writersUnknown: true,
+        sessionId,
+        cwd,
+        writers: [],
+        ...(age !== undefined ? { quietForMs: Math.max(0, Math.round(age)) } : {}),
+      };
+    }
     let reason: string | undefined;
     try {
       if (age !== undefined && age < ADOPT_QUIET_MS) throw quietError(age);
@@ -1017,6 +1047,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
    * or one whose session cannot be told (bare `claude`, `-c`, `--continue`) unless the user confirmed exactly those
    * processes (`confirm`, pid + start time) as another conversation, or `force` (legacy: skips the unknown ones, never
    * the same session). Checked again immediately before the window is launched; a change there rolls the move back.
+   * A probe that could not check (process list or a process's folder unreadable) is 409 `writers_unknown`, also with
+   * force: never a launch.
    * `skipQuietCheck`: take over just ended the outside writer (threads/elsewhere.ts), so a recent write is fine.
    */
   async adoptThread(
@@ -1804,8 +1836,9 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (age !== undefined && age < ADOPT_QUIET_MS) return false;
     const cwd = session?.cwd || thread.cwd || thread.worktreePath;
     if (!cwd) return false;
-    const writers = await (this.deps.claudeProbe ?? systemClaudeProbe).claudesIn(cwd);
-    return writers.every((w) => writerVerdict(w, sessionId) === "other_session");
+    // Unknown (the probe failed) is never "free".
+    const writers = await (this.deps.claudeProbe ?? systemClaudeProbe).claudesIn(cwd).catch(() => undefined);
+    return writers?.every((w) => writerVerdict(w, sessionId) === "other_session") === true;
   }
 
   /** A name Claude gave the thread's session: the thread's title, as a person's (never synced back). */
