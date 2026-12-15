@@ -16,9 +16,12 @@
  * - openThread: release a lazy placeholder once (D29.4), respawn a dead pane, recreate a missing window, re-run a
  *   pending fork with the same session id (D4.5). trustThread: the human's trust answer (Q12).
  * - updateThread: title, statusNote, pinned, done (Q8).
- * - deleteThread: kill window; remove worktree/branch only when no other thread uses them (never for unmanaged
- *   threads); without force, an unmerged branch or dirty worktree → CcxError("branch_unmerged") and nothing
- *   changes. Child forks are kept (they become top-level; thread.updated is published for each).
+ * - deleteThread: kill window; remove the worktree / delete the branch ccx created, per the user's choices
+ *   (threads/delete-plan.ts: defaults remove a clean owned worktree and a merged owned branch; a dirty worktree
+ *   needs discardChanges → else CcxError("worktree_dirty")). Never for unmanaged threads or what another thread
+ *   uses. Child forks are kept (they become top-level; thread.updated is published for each).
+ * - Branches (threads/branches.ts): new worktrees on a new / existing / remote branch, the branch list, Thread.branch
+ *   tracking (BranchTracker), rename-branch, move-worktree; linked worktrees of repo projects (WorktreeTracker).
  * - forkDetected / forkPointResolved: the transcript pipeline's ForkThreadSink (Q2, D10).
  */
 export type { LaunchMode, LaunchSpec, ThreadService } from "../interfaces";
