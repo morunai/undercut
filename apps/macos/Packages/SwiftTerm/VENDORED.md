@@ -23,5 +23,12 @@
    `BufferLine.copyFrom` and kept the screen seconds behind (apps/macos/PERF.md).
 7. `Mac/MacTerminalView.swift`: `acceptsFirstResponder`, `becomeFirstResponder`, `keyUp`, `flagsChanged` are `open` (were `public`) so the
    app's subclass can refuse focus and drop key events while an overlay owns the keyboard (`InputCapture`).
+8. `Terminal.swift` (`combiningTarget`): a character only combines with the glyph that ends right at the cursor. With
+   the cursor on the trailing half of a wide glyph (tmux prints a lone regional indicator, backspaces one column and
+   rewrites the cell as the flag) it combined anyway: `🇻 BS 🇻🇳` became the cluster `🇻🇻` and a stray `🇳`.
+   `Buffer.swift` (`clearSplitWideGlyph`, called from `insertCharacter` and `insertAsciiRun`): writing over one half
+   of a wide glyph turns its other half into an empty cell, as xterm does, instead of leaving a fragment. The app
+   also sets `regionalIndicatorWidth = .narrow` (tmux's width for a lone indicator). Tests:
+   `CcxMacTests/TerminalGraphemeTests.swift`.
 
-To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–7, rebuild.
+To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–8, rebuild.

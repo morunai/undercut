@@ -41,6 +41,10 @@ final class CcxTerminalView: TerminalView {
         // Colours 16–255 are the standard xterm cube and grey ramp (what Claude Code and every TUI assume), not
         // SwiftTerm's default of re-deriving them from the theme in LAB space (38;5;173 would not be #d7875f).
         getTerminal().ansi256PaletteStrategy = .xterm
+        // A lone regional indicator is one column, as for tmux (wcwidth): tmux prints 🇻, backspaces one column and
+        // rewrites the cell as 🇻🇳. With SwiftTerm's default (two columns) the cursor landed inside the first glyph and
+        // the flag fragmented until the next redraw. A pair still takes two columns.
+        getTerminal().options.regionalIndicatorWidth = .narrow
     }
 
     /// tmux owns the history (the attached view is an alternate screen), so SwiftTerm's own scroller would only

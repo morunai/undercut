@@ -1587,6 +1587,28 @@ public final class Buffer {
     
     /// Bulk-inserts ASCII characters (all width-1, non-combining).
     /// Returns number of bytes consumed. Returns 0 if insert mode is active.
+    /// Writing cells `from..<to` must not leave half of a wide glyph behind: a lead cell whose trailing cell is
+    /// overwritten, or a trailing (width 0) cell whose lead is overwritten, would draw a fragment (the lead's glyph
+    /// over the new text, or nothing where a cell should be). Like xterm, the orphaned half becomes an empty cell.
+    /// tmux relies on this when it redraws one cell of an emoji sequence with backspaces or `CHA`.
+    @inline(__always)
+    private func clearSplitWideGlyph(_ row: BufferLine, from: Int, to: Int) {
+        if from > 0, from < _cols, row[from].width == 0 {
+            var lead = from - 1
+            while lead > 0 && row[lead].width == 0 { lead -= 1 }
+            if row[lead].width > 1 {
+                for x in lead..<from {
+                    row[x] = CharData(attribute: row[x].attribute)
+                }
+            }
+        }
+        var tail = to
+        while tail < _cols && row[tail].width == 0 && row[tail].code == 0 {
+            row[tail] = CharData(attribute: row[tail].attribute)
+            tail += 1
+        }
+    }
+
     func insertAsciiRun(
         _ bytes: ArraySlice<UInt8>,
         attribute: Attribute,
@@ -1618,6 +1640,9 @@ public final class Buffer {
             if !didResolvePayload {
                 payload = resolvePayload()
                 didResolvePayload = true
+            }
+            if runLen > 0 {
+                clearSplitWideGlyph(row, from: _x, to: _x + runLen)
             }
             for i in 0..<runLen {
                 var cell = CharData(attribute: attribute, code: Int32(bytes[idx + i]), size: 1)
@@ -1704,6 +1729,7 @@ public final class Buffer {
             _x = _cols-1
         }
         charData.setPayload(atom: resolvePayload() ?? TinyAtom.empty)
+        clearSplitWideGlyph(bufferRow, from: _x, to: min(_x + max(chWidth, 1), _cols))
         bufferRow[_x] = charData
         _x += 1
 

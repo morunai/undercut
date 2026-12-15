@@ -1356,6 +1356,10 @@ open class Terminal {
 
         let cell = line[x]
         guard cell.width > 0 && cell.code != 0 else { return nil }
+        // Only the glyph that ends right at the cursor can be extended. With the cursor on the trailing half of a
+        // wide glyph (tmux backspaces over one cell to rewrite it) the new text overwrites, it does not combine:
+        // combining there turned 🇻 BS 🇻🇳 into the two-letter cluster 🇻🇻 followed by a stray 🇳.
+        guard x + Int(cell.width) == buffer.x else { return nil }
         return (y, x)
     }
     
