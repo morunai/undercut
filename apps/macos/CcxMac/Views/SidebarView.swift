@@ -382,6 +382,10 @@ private struct ProjectHeader: View {
                 .foregroundStyle(SB.textStrong)
                 .lineLimit(1)
                 .layoutPriority(1)
+                // As a group's name: double-click renames, a click still folds.
+                .onTapGesture(count: 2) { model.sheet = .renameProject(project.id) }
+                .onTapGesture { toggleCollapsed() }
+                .help("\(project.repoPath)\nDouble-click to rename")
             if !project.subtitle.isEmpty {
                 Text(project.subtitle).font(SB.mono).foregroundStyle(SB.faint).lineLimit(1)
             }
@@ -411,10 +415,7 @@ private struct ProjectHeader: View {
         .background(RoundedRectangle(cornerRadius: 5).fill(dropTarget ? SB.working.opacity(0.12) : .clear))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .onTapGesture {
-            if model.collapsedProjects.contains(project.id) { model.collapsedProjects.remove(project.id) }
-            else { model.collapsedProjects.insert(project.id) }
-        }
+        .onTapGesture { toggleCollapsed() }
         .help(project.repoPath)
         .dropDestination(for: String.self) { items, _ in
             guard let id = items.first.flatMap(ThreadDrag.threadId), let t = model.store.thread(id),
@@ -426,10 +427,13 @@ private struct ProjectHeader: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Project \(project.name)\(project.subtitle.isEmpty ? "" : ", \(project.subtitle)"), \(collapsed ? "collapsed" : "expanded")")
         .accessibilityAddTraits(.isHeader)
-        .accessibilityAction {
-            if model.collapsedProjects.contains(project.id) { model.collapsedProjects.remove(project.id) }
-            else { model.collapsedProjects.insert(project.id) }
-        }
+        .accessibilityAction { toggleCollapsed() }
+        .accessibilityAction(named: "Rename") { model.sheet = .renameProject(project.id) }
+    }
+
+    private func toggleCollapsed() {
+        if model.collapsedProjects.contains(project.id) { model.collapsedProjects.remove(project.id) }
+        else { model.collapsedProjects.insert(project.id) }
     }
 }
 

@@ -119,6 +119,9 @@ ccx thread new my-repo "fix login"     # or use the app
 ccx thread list
 ```
 
+- **Rename:** double-click a project, group or tab name (or right-click → Rename). A project's name is only what the
+  sidebar shows; the folder is not touched.
+- **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **Fork:** "Fork thread" in the thread header (or `/branch` in the TUI, or `ccx thread fork <thread>`). The fork
   opens in a new tab.
 - **Lanes** (workspaces only): when a session runs `git worktree add` in a child repo, the worktree shows up under
