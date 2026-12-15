@@ -27,6 +27,54 @@ enum Automation {
     static func run(_ command: String, model: AppModel) {
         let parts = command.split(separator: ":", maxSplits: 2).map(String.init)
         switch parts.first ?? "" {
+        case "isolated":
+            // Address just this background instance when several Debug builds are listening.
+            guard model.config.isIsolated, parts.count == 3,
+                  parts[1] == String(ProcessInfo.processInfo.processIdentifier) else { return }
+            run(parts[2], model: model)
+        case "toggle-chat":
+            if model.config.isIsolated, let t = model.activeThread { model.toggleChat(t) }
+        case "fake-transcript":
+            // fake-transcript:<thread>: append another sample turn each time.
+            guard model.config.isIsolated, parts.count > 1, let thread = model.store.thread(parts[1]) else { return }
+            let session = thread.activeSessionID ?? "demo"
+            let turn = UUID().uuidString
+            let reply = """
+            ## Checkout update
+            The new flow is ready for **review**. See the [release notes](https://example.com/checkout).
+
+            - Added a retry button for failed payments.
+            - Kept the cart intact after a timeout.
+
+            | Area | Change | Tests |
+            | :--- | :--- | ---: |
+            | Cart | Restore items | 8 |
+            | Payment | Retry on timeout | 12 |
+
+            Run the `checkout` suite locally:
+
+            ```sh
+            bun test checkout
+            ```
+
+            > Checkout now keeps your cart if a payment times out.
+            > You can retry without entering your details again.
+            """
+            var rows: [[String: Any]] = [
+                ["kind": "user", "text": "Summarize the checkout changes and draft a release note."],
+                ["kind": "tool_use", "name": "Read", "toolUseId": turn, "input": ["file_path": "checkout.ts"]],
+                ["kind": "tool_result", "toolUseId": turn, "content": "OK"],
+                ["kind": "assistant_text", "text": reply],
+            ]
+            for i in rows.indices {
+                rows[i]["uuid"] = "\(turn)-\(i)"
+                rows[i]["sessionId"] = session
+                rows[i]["ts"] = Date().epochMs + i
+            }
+            if let data = try? JSONSerialization.data(withJSONObject: rows),
+               let messages = try? JSONDecoder().decode([TranscriptMessage].self, from: data) {
+                model.store.apply(.transcriptAppended(threadId: thread.id, agentId: nil, messages: messages))
+            }
         case "finish-onboarding": model.daemon.finishOnboarding()
         case "open-thread": if parts.count > 1 { model.open(.thread(parts[1])) }
         case "open-lane": if parts.count > 1 { model.openLane(parts[1]) }
