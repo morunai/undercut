@@ -28,6 +28,10 @@ Bedrock, GLM, …): it only talks to the ccx daemon, never to Anthropic, and nev
   switch (off with "N commits not merged"), notes instead of switches for what ccx didn't create, "your project folder
   is not touched", then a receipt of what was kept. Sent as `DeleteThreadRequest {removeWorktree, deleteBranch,
   discardChanges}`. Cancel is the default; the destructive button never is.
+- **Child terminals** (api-changes §11): "Terminals" in the thread's "…" menu lists the thread's extra shells with
+  their ports (`StateSnapshot.terminals`, `terminal.*` events); New Terminal, open one full screen (`WS
+  /v1/terminals/:id/pty`, same viewer / automatic size control), rename, stop. A port chip opens
+  `http://<Mac>:<port>` only when it answers over Tailscale; otherwise it says the server listens on the Mac only.
 - **Recovery** (QA Q7): the daemon's `recovery` (event or snapshot) is a banner on the lists: what stopped, which
   conversations continue, Resume buttons.
 - **Terminal**: SwiftTerm over the daemon's WebSocket PTY (`WS /v1/threads/:id/pty?role=viewer`): binary frames both
@@ -117,7 +121,7 @@ These are for screenshots, UI tests and debugging (see `Ccx/App/LaunchOptions.sw
   mock daemon; `-ccxPairingStep code|scan` opens that step; `-ccxScanPayload <qr>`: the scanner reads it (the
   simulator has no camera). `-ccxMockRecovery YES`: a recovery banner. `-ccxNoNotificationPrompt YES`: never ask for
   notification permission (UI tests).
-- `-ccxSheet tool|tool2|steps|agent|agentsteps|background`: open a chat sheet of the thread; `-ccxChatTop YES`:
+- `-ccxSheet tool|tool2|steps|agent|agentsteps|background|terminals`: open a sheet of the thread; `-ccxChatTop YES`:
   open the chat scrolled to the top. Mock threads: `thr_ci_triage` (shaped like the reference recording),
   `thr_zsh` (open in another terminal: take over), `thr_shell` (terminal tab), `thr_long` (2,000 messages).
 - `-ccxHitchLog YES`: log frame gaps every 2 s (`log show --predicate 'subsystem == "dev.ccx.ios"'`);
@@ -125,6 +129,9 @@ These are for screenshots, UI tests and debugging (see `Ccx/App/LaunchOptions.sw
   XCTest, so this is how long-transcript scrolling is checked there.
 - Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN`: pre-fill the connect screen. Nothing is saved until Connect
   succeeds.
+
+`screenshots/final/` are the QA-round screens: the mock ones from `QARoundUITests` and `-ccx…` launches, the `live-*`
+ones from `run-pairing-e2e.ts` against a real sandbox daemon.
 
 `screenshots/compare/` puts the official Claude app (left, frames of the reference recording, 440 pt wide) next to
 this app on the iPhone 17 Pro simulator (right, 402 pt), both at 1 px per point; `07`–`10` have no reference
