@@ -121,7 +121,7 @@ flowchart LR
 ## Build from source
 
 ```sh
-git clone https://github.com/<OWNER>/undercut.git && cd undercut
+git clone https://github.com/morunai/undercut.git && cd undercut
 bun install
 bun run typecheck && bun test        # optional
 ```
