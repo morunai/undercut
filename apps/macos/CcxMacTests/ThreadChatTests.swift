@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Ccx
 
@@ -94,5 +95,11 @@ final class ThreadChatTests: XCTestCase {
             return ChatReply(message: message).markdown
         }
         XCTAssertEqual(copied, texts)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        for text in copied {
+            Ccx.copy(text, to: pasteboard)
+            XCTAssertEqual(pasteboard.string(forType: .string), text)
+        }
     }
 }
