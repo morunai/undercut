@@ -11,10 +11,13 @@
  * - Roles (QA P1 #4): a `viewer` attaches with tmux's `ignore-size` client flag, so a phone watching never shrinks the
  *   Mac's terminal; a `primary` client's size sets the window size (tmux `window-size latest` among primaries).
  *   setRole() flips the flag live (`refresh-client -f [!]ignore-size`): size control handed over.
+ * - Output goes through an OutputPacer (pacing.ts): chunks are joined into frames and a flood suspends the client
+ *   tty's output frame by frame (`tcflow` through bun:ffi, libSystem only), so tmux skips redraws it can't deliver.
  */
 import { randomBytes } from "node:crypto";
 import { CcxError } from "../errors";
 import type { PtyBridge, PtyRole, PtySession, PtySize, TmuxViewSessions } from "../interfaces";
+import { OutputPacer, type TtyFlow, ttyFlow } from "./pacing";
 
 /** What the bridge needs from the tmux track (CliTmuxServer provides all of it). */
 export interface PtyTmux
@@ -26,6 +29,8 @@ export interface PtyTmux
   viewClients?(view: string): Promise<number>;
   /** Env for the attach client; default process.env minus TMUX/TMUX_PANE, TERM=xterm-256color. */
   attachEnv?(): Record<string, string>;
+  /** The tty of the client attached to a view (`/dev/ttysNNN`), for output pacing. Without it: no pacing. */
+  viewClientTty?(view: string): Promise<string | undefined>;
 }
 
 /** Minimal process surface (Bun.Subprocess with a terminal). */
@@ -57,6 +62,8 @@ export interface PtyBridgeDeps {
   spawn?: PtySpawn;
   /** How long to wait for tmux to list the attached client. Default 5000 ms. */
   attachTimeoutMs?: number;
+  /** Output flow control of a client tty (flood pacing). Default: `tcflow` on macOS; tests inject a fake. */
+  ttyFlow?(path: string): TtyFlow | undefined;
   log?(message: string, err?: unknown): void;
 }
 
@@ -113,22 +120,26 @@ export class TmuxPtyBridge implements PtyBridge {
     await this.notifyOpen(threadId);
     const clientId = `pty-${randomBytes(6).toString("hex")}`;
     const view = await tmux.createView(clientId, window);
+    const pacer = new OutputPacer(onData);
     let proc: PtyProcess;
     try {
       proc = (this.deps.spawn ?? bunSpawn)(tmux.attachArgv(view, { ignoreSize: role === "viewer" }), {
         env: tmux.attachEnv?.() ?? defaultAttachEnv(),
         size,
-        onData,
+        onData: (chunk) => pacer.data(chunk),
       });
     } catch (err) {
+      pacer.close();
       await tmux.killView(view).catch(() => false);
       throw new CcxError("internal", `could not start tmux attach: ${(err as Error).message}`, { cause: err });
     }
-    const session = new TmuxPtySession(clientId, view, threadId, proc, this, role, size);
+    const session = new TmuxPtySession(clientId, view, threadId, proc, this, role, size, pacer);
     this.sessions.add(session);
     try {
       await this.awaitAttached(view, proc);
       await tmux.markAttached(view);
+      const tty = await tmux.viewClientTty?.(view).catch(() => undefined);
+      if (tty) pacer.setFlow((this.deps.ttyFlow ?? ttyFlow)(tty));
     } catch (err) {
       await session.close();
       throw err;
@@ -200,6 +211,7 @@ class TmuxPtySession implements PtySession {
     private readonly bridge: TmuxPtyBridge,
     role: PtyRole,
     size: PtySize,
+    private readonly pacer: OutputPacer,
   ) {
     this._threadId = threadId;
     this._role = role;
@@ -234,6 +246,7 @@ class TmuxPtySession implements PtySession {
 
   write(data: Uint8Array | string): void {
     if (this.closing) return;
+    this.pacer.noteInput();
     this.proc.terminal?.write(data);
   }
 
@@ -254,6 +267,8 @@ class TmuxPtySession implements PtySession {
 
   close(): Promise<void> {
     this.closing ??= (async () => {
+      // Output already read still goes out; a suspended tty is released before the client is killed.
+      this.pacer.close();
       try {
         this.proc.kill("SIGHUP");
       } catch {

@@ -482,6 +482,14 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     return r.stdout.split("\n").filter(Boolean).length;
   }
 
+  /** The tty of the (first) client attached to `view`, e.g. `/dev/ttys012`. */
+  async viewClientTty(view: string): Promise<string | undefined> {
+    checkView(view);
+    const r = await this.run(["list-clients", "-t", `=${view}`, "-F", "#{client_tty}"]);
+    if (r.code !== 0) return undefined;
+    return r.stdout.split("\n").find(Boolean);
+  }
+
   async selectWindow(view: string, threadName: string): Promise<void> {
     checkView(view);
     checkWindowName(threadName);

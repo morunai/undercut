@@ -12,6 +12,7 @@ import { wrapLaunchCommand } from "../threads/launch";
 import { type CliTmuxServer, createTmuxServer } from "../tmux/server";
 import { killTestServer, privateSocket, tmuxRaw, waitUntil, writeFakeTui } from "../tmux/testkit";
 import { TmuxPtyBridge } from "./bridge";
+import { ttyFlow } from "./pacing";
 import { type PtyWsData, PtyWsHandler, parsePtyClientMessage, parsePtySize, ptyUpgradeData } from "./ws";
 
 setDefaultTimeout(30_000);
@@ -128,6 +129,56 @@ describe("TmuxPtyBridge (D31, D32)", () => {
     expect(await Promise.race([s.exited, Bun.sleep(5000).then(() => "timeout")])).not.toBe("timeout");
     await waitUntil(async () => !(await tmux.listViews()).includes(s.viewSession));
     await waitUntil(() => b.size === 0);
+  });
+});
+
+describe("output pacing (QA 2026-12-15 P1)", () => {
+  test("a flood suspends the client tty frame by frame, arrives in few frames and ends on the final screen", async () => {
+    tmuxRaw(
+      socket,
+      "new-window",
+      "-d",
+      "-t",
+      "=ccx:",
+      "-n",
+      "thr_flood",
+      "sh -c 'sleep 1; seq 400000; echo FLOOD-DONE; sleep 600'",
+    );
+    const ttys: string[] = [];
+    let stops = 0;
+    let resumes = 0;
+    const b = new TmuxPtyBridge({
+      tmux,
+      resolveWindow: (id) => id,
+      ttyFlow: (path) => {
+        ttys.push(path);
+        const real = ttyFlow(path);
+        return {
+          stop: () => {
+            stops++;
+            real?.stop();
+          },
+          resume: () => {
+            resumes++;
+            real?.resume();
+          },
+          close: () => real?.close(),
+        };
+      },
+    });
+    const frames: Uint8Array[] = [];
+    const session = await b.open("thr_flood", { cols: 80, rows: 24 }, (c) => frames.push(c));
+    const text = () => Buffer.concat(frames).toString("utf8");
+    await waitUntil(() => text().includes("FLOOD-DONE"), 20_000);
+    expect(ttys).toHaveLength(1);
+    expect(ttys[0]).toMatch(/^\/dev\/tty/);
+    expect(stops).toBeGreaterThan(0);
+    // Every suspension was lifted (the screen kept updating to the end).
+    await waitUntil(() => resumes >= stops);
+    const bytes = frames.reduce((n, f) => n + f.length, 0);
+    expect(bytes / frames.length).toBeGreaterThan(100); // joined, not ~10-byte pieces
+    await session.close();
+    tmuxRaw(socket, "kill-window", "-t", "=ccx:=thr_flood");
   });
 });
 
