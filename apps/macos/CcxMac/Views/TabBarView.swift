@@ -223,6 +223,11 @@ private struct TabItem: View {
     @ViewBuilder private var icon: some View {
         switch tab {
         case .thread(let id):
+            if let color = model.groupColor(forThread: id) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous).fill(color.base).frame(width: 7, height: 7)
+                    .help("In a group")
+                    .padding(.trailing, -2)
+            }
             if let t = model.store.thread(id) {
                 if model.store.isPlainShell(t) {
                     Image(systemName: "terminal").font(.system(size: 10, weight: .semibold)).foregroundStyle(Chrome.textTertiary)

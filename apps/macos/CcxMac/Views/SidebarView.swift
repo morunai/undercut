@@ -1,65 +1,62 @@
 import SwiftUI
 
-/// Projects → threads (forks nested, needs-input first), lanes under their threads, status dots and the working line.
+/// Projects → groups → threads (direction B of docs/design/sidebar): search, triage filter, project headers with a
+/// status bar, coloured group chips with guide lines, one-line rows with a second line only while Claude works or
+/// waits, the selected thread boxed with its lanes and forks, "No group" and a collapsed "Done" per project.
+///
+/// Fast with hundreds of threads: the store keeps the sidebar as a memoised value (`MacStore.sidebar`, rebuilt only
+/// for events that change it); here it is filtered and flattened (O(n)) and drawn in a lazy stack; rows never read
+/// the daemon state themselves.
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
-    @State private var collapsed: Set<String> = []
 
-    static var topInset: CGFloat {
-        if #available(macOS 26, *) { return 10 }
-        return 38
-    }
+    static let topBarHeight: CGFloat = 40
 
     var body: some View {
-        let store = model.store
         VStack(spacing: 0) {
-            // Room for the traffic lights (hidden title bar). macOS 26 floats the sidebar below them.
-            WindowDragArea().frame(height: Self.topInset)
+            SidebarTopBar()
             SearchButton { model.paletteOpen = true }
                 .padding(.horizontal, 10)
-                .padding(.bottom, 6)
-
-            List(selection: Binding<TabID?>(
-                get: { model.selectedTab },
-                set: { if let t = $0 { model.open(t) } }
-            )) {
-                ForEach(store.sortedProjects, id: \.id) { project in
-                    Section(isExpanded: Binding(
-                        get: { !collapsed.contains(project.id) },
-                        set: { open in if open { collapsed.remove(project.id) } else { collapsed.insert(project.id) } }
-                    )) {
-                        let rows = store.treeRows(projectId: project.id)
-                        if rows.isEmpty {
-                            EmptyProjectRow(project: project)
-                        }
-                        ForEach(rows) { row in
-                            ThreadRow(row: row)
-                                .tag(TabID.thread(row.thread.id))
-                            ForEach(store.state.lanes.filter { $0.threadID == row.thread.id }, id: \.id) { lane in
-                                LaneRow(lane: lane, depth: row.depth + 1)
-                                    .tag(TabID.lane(lane.id))
-                            }
-                        }
-                        ForEach(store.state.lanes.filter { $0.projectID == project.id && $0.threadID == nil }, id: \.id) { lane in
-                            LaneRow(lane: lane, depth: 0)
-                                .tag(TabID.lane(lane.id))
-                        }
-                        if !project.isWorkspace {
-                            ForEach(store.idleWorktrees(projectId: project.id), id: \.path) { wt in
-                                WorktreeRow(worktree: wt)
-                            }
-                        }
-                    } header: {
-                        ProjectHeader(project: project)
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .environment(\.defaultMinListRowHeight, 26)
-
+                .padding(.bottom, 8)
+            TriageBar()
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+            SidebarList()
             SidebarFooter()
         }
+        .background(SB.background)
+        .overlay(alignment: .trailing) { Rectangle().fill(SB.edge).frame(width: 1) }
+    }
+}
+
+/// Room for the traffic lights; "+" (new thread / group / project) and the sidebar toggle on the right.
+private struct SidebarTopBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 2) {
+            WindowDragArea().frame(maxWidth: .infinity, maxHeight: .infinity)
+            Menu {
+                Section(model.currentProjectId.flatMap { model.store.project($0)?.name }.map { "In \($0)" } ?? "New") {
+                    NewThreadMenuItems(projectId: nil)
+                }
+                Button { model.newGroup() } label: { Label("New Group", systemImage: "square.grid.2x2") }
+                    .disabled(model.currentProjectId == nil)
+                Divider()
+                Button { model.addProject() } label: { Label("Add Project…", systemImage: "folder.badge.plus") }
+            } label: {
+                Image(systemName: "plus").font(.system(size: 12.5, weight: .medium)).foregroundStyle(SB.muted)
+                    .frame(width: 26, height: 24).contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("New…")
+            BarButton(symbol: "sidebar.left", help: "Hide Sidebar (⌃⌘S)") { model.toggleSidebar() }
+        }
+        .padding(.leading, 78)
+        .padding(.trailing, 8)
+        .frame(height: SidebarView.topBarHeight)
     }
 }
 
@@ -70,80 +67,308 @@ private struct SearchButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass").font(.system(size: 11.5, weight: .medium))
-                Text("Search threads").font(.system(size: 12.5))
-                Spacer()
-                Text("⌘K").font(.system(size: 11, weight: .medium)).foregroundStyle(Chrome.textTertiary)
+                Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .medium))
+                Text("Jump to thread, group, branch").font(.system(size: 12.5)).lineLimit(1)
+                Spacer(minLength: 4)
+                Text("⌘K").font(.system(size: 10.5, weight: .medium)).foregroundStyle(SB.muted)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(SB.kbd))
+                    .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.05)).frame(height: 1).padding(.horizontal, 2) }
             }
-            .foregroundStyle(Chrome.textTertiary)
-            .padding(.horizontal, 9)
-            .frame(height: 27)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.white.opacity(hover ? 0.08 : 0.05)))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.white.opacity(0.06)))
+            .foregroundStyle(SB.faint2)
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hover ? Color(sbHex: 0x202024) : SB.field))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(SB.fieldStroke))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .accessibilityLabel("Search threads")
+        .accessibilityLabel("Jump to thread, group, branch")
     }
 }
 
-private struct ProjectHeader: View {
+/// Input N · Working N · All N: filters every project at once.
+private struct TriageBar: View {
     @Environment(AppModel.self) private var model
-    var project: Project
+
+    var body: some View {
+        let c = model.store.sidebar.counts
+        HStack(spacing: 4) {
+            TriageButton(filter: .input, label: "Input", count: c.input)
+            TriageButton(filter: .working, label: "Working", count: c.working)
+            TriageButton(filter: .all, label: "All", count: c.all)
+        }
+    }
+}
+
+private struct TriageButton: View {
+    @Environment(AppModel.self) private var model
+    var filter: TriageFilter
+    var label: String
+    var count: Int
     @State private var hover = false
 
     var body: some View {
-        let working = model.store.workingCount(projectId: project.id)
-        let needs = model.store.needsInputCount(projectId: project.id)
-        HStack(spacing: 6) {
-            Image(systemName: project.isWorkspace ? "square.stack.3d.up" : "folder")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Chrome.textTertiary)
-            Text(project.name)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Chrome.textSecondary)
-                .lineLimit(1)
-                .help(project.repoPath)
-            if needs > 0 {
-                Text("\(needs)")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Color.black.opacity(0.85))
-                    .padding(.horizontal, 5)
-                    .background(Capsule().fill(Color.ccxStatusNeedsInputDot))
-                    .help("\(needs) need input")
+        let on = model.sidebarFilter == filter
+        let attention = filter == .input && count > 0
+        let tint: Color = filter == .input ? (attention ? SB.waitingText : Color(sbHex: 0x9a9aa3))
+            : filter == .working ? SB.workingFg : Color(sbHex: 0x9a9aa3)
+        Button {
+            model.sidebarFilter = on && filter != .all ? .all : filter
+        } label: {
+            HStack(spacing: 6) {
+                if filter != .all {
+                    Circle().fill(filter == .input ? SB.waiting : SB.working).frame(width: 6, height: 6)
+                        .opacity(count > 0 ? 1 : 0.45)
+                }
+                Text(label)
+                Text("\(count)").fontWeight(.bold).monospacedDigit()
+                    .foregroundStyle(filter == .all ? Color(sbHex: 0xc4c4cc) : tint)
             }
-            if working > 0 {
-                ProgressView().controlSize(.mini).scaleEffect(0.8).help("\(working) working")
-            }
-            Spacer(minLength: 0)
-            Menu {
-                NewThreadMenuItems(projectId: project.id)
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Chrome.textSecondary)
-                    .frame(width: 20, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .opacity(hover ? 1 : 0)
-            .help("New in \(project.name)")
-            .accessibilityLabel("New in \(project.name)")
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(maxWidth: .infinity)
+            .frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(fill(on: on, attention: attention)))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(stroke(on: on, attention: attention)))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(filter == .all ? "Show every thread" : filter == .input ? "Only threads waiting for you" : "Only threads Claude is working in")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func fill(on: Bool, attention: Bool) -> Color {
+        if attention { return SB.waiting.opacity(on ? 0.22 : 0.12) }
+        if on { return Color(sbHex: 0x26262b) }
+        return hover ? Color(sbHex: 0x1f1f23) : Color(sbHex: 0x1a1a1d)
+    }
+
+    private func stroke(on: Bool, attention: Bool) -> Color {
+        if attention { return SB.waiting.opacity(on ? 0.7 : 0.38) }
+        if on { return filter == .working ? SB.working.opacity(0.5) : Color(sbHex: 0x3a3a40) }
+        return Color(sbHex: 0x26262a)
+    }
+}
+
+/// The flattened, filtered sidebar in a lazy stack.
+private struct SidebarList: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let filter = model.sidebarFilter
+        let base = model.store.sidebar
+        let shown = base.filtered(filter)
+        let selected: String? = if case .thread(let id) = model.selectedTab { id } else { nil }
+        let items = SidebarLayout.items(shown, selected: selected, expandedDone: model.expandedDone,
+                                        collapsedProjects: model.collapsedProjects, filtering: filter != .all)
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                // One clock for every "8m ago" (rows with a running turn tick on their own).
+                TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(items) { item in
+                            SidebarItemView(item: item, now: ctx.date).id(item.id)
+                        }
+                        if items.isEmpty, filter != .all {
+                            Text(filter == .input ? "Nothing is waiting for you." : "Claude isn't working anywhere right now.")
+                                .font(.system(size: 12)).foregroundStyle(SB.faint)
+                                .frame(maxWidth: .infinity).padding(.top, 24)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 12)
+                }
+            }
+            .scrollIndicators(.never)
+            .onChange(of: model.revealGroup) {
+                guard let g = model.revealGroup else { return }
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("g-\(g)", anchor: .center) }
+                model.revealGroup = nil
+            }
+        }
+    }
+}
+
+/// One item with its chrome: the group's indent and guide line, the selection box and bar, fork connectors.
+private struct SidebarItemView: View {
+    var item: SidebarItem
+    var now: Date
+
+    var body: some View {
+        content
+            .modifier(ItemChrome(item: item))
+    }
+
+    @ViewBuilder private var content: some View {
+        switch item.kind {
+        case .project(let p, let collapsed): ProjectHeader(project: p, collapsed: collapsed)
+        case .group(let s, let pid): GroupHeader(section: s, projectId: pid)
+        case .groupEmpty: GroupEmptyHint()
+        case .row(let r, let preview): ThreadRow(row: r, preview: preview, selected: item.selected, boxed: item.box, now: now)
+        case .lane(let l, _): LaneRow(lane: l)
+        case .noGroup(let pid): NoGroupLabel(projectId: pid)
+        case .done(let pid, let count, let expanded): DoneHeader(projectId: pid, count: count, expanded: expanded)
+        case .freeLane(let l): FreeLaneRow(lane: l)
+        case .worktree(let w): WorktreeRow(worktree: w)
+        case .empty(let pid): EmptyProjectRow(projectId: pid)
+        case .gap(let h): Color.clear.frame(height: h)
+        }
+    }
+}
+
+/// Indent, guide line, box segment, selection bar and fork / lane connectors of one item.
+private struct ItemChrome: ViewModifier {
+    var item: SidebarItem
+
+    private var depth: Int {
+        switch item.kind {
+        case .row(let r, let preview): preview ? 0 : r.depth
+        case .lane(_, let d): d
+        default: 0
+        }
+    }
+
+    func body(content: Content) -> some View {
+        let d = depth
+        content
+            .padding(.leading, CGFloat(d) * SB.nestIndent)
+            .overlay(alignment: .topLeading) {
+                if d > 0 { Connector(depth: d, last: item.lastInNest, lane: { if case .lane = item.kind { true } else { false } }()) }
+            }
+            .background { if let box = item.box { BoxSegment(position: box) } }
+            .overlay(alignment: .topLeading) {
+                if item.selected {
+                    Capsule().fill(item.groupColor?.base ?? SB.working)
+                        .frame(width: 3, height: 15)
+                        .offset(x: item.inGroupBody ? -(SB.groupIndent - SB.guideX) - 1.5 : -6.5, y: 5.5)
+                }
+            }
+            .padding(.leading, item.inGroupBody ? SB.groupIndent : 0)
+            .background(alignment: .leading) {
+                if item.inGroupBody {
+                    Rectangle().fill(SB.guide).frame(width: 1).padding(.leading, SB.guideX)
+                }
+            }
+    }
+}
+
+/// "├─" / "└─" from the parent row down to a lane or fork.
+private struct Connector: View {
+    var depth: Int
+    var last: Bool
+    var lane: Bool
+
+    var body: some View {
+        let x = CGFloat(depth - 1) * SB.nestIndent + 12
+        let mid: CGFloat = lane ? 10.5 : 12
+        Canvas { ctx, size in
+            var v = Path()
+            v.move(to: CGPoint(x: x + 0.5, y: 0))
+            v.addLine(to: CGPoint(x: x + 0.5, y: last ? mid : size.height))
+            var h = Path()
+            h.move(to: CGPoint(x: x, y: mid + 0.5))
+            h.addLine(to: CGPoint(x: x + 9, y: mid + 0.5))
+            ctx.stroke(v, with: .color(SB.nest), lineWidth: 1)
+            ctx.stroke(h, with: .color(SB.nest), lineWidth: 1)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// One segment of the rounded box around the selected tree (its top, middle or bottom item, or all of it).
+private struct BoxSegment: View {
+    var position: SidebarBox
+
+    var body: some View {
+        let r: CGFloat = 6
+        let top: CGFloat = position == .top || position == .single ? r : 0
+        let bottom: CGFloat = position == .bottom || position == .single ? r : 0
+        let shape = UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
+                                           bottomTrailingRadius: bottom, topTrailingRadius: top, style: .continuous)
+        ZStack {
+            shape.fill(SB.boxFill)
+            shape.strokeBorder(SB.boxStroke, lineWidth: 1)
+                // Hide the edge shared with the next / previous segment.
+                .padding(.top, position == .middle || position == .bottom ? -2 : 0)
+                .padding(.bottom, position == .middle || position == .top ? -2 : 0)
+        }
+        .clipped()
+        .padding(.bottom, position == .bottom || position == .single ? -3 : 0)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Project: monogram tile, name, "8 repos" / branch, and the waiting / working / failed bar.
+private struct ProjectHeader: View {
+    @Environment(AppModel.self) private var model
+    var project: SidebarProject
+    var collapsed: Bool
+    @State private var hover = false
+    @State private var dropTarget = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Monogram(text: project.monogram, seed: project.name)
+            Text(project.name)
+                .font(.system(size: 12.5, weight: .bold))
+                .foregroundStyle(SB.textStrong)
+                .lineLimit(1)
+                .layoutPriority(1)
+            if !project.subtitle.isEmpty {
+                Text(project.subtitle).font(SB.mono).foregroundStyle(SB.faint).lineLimit(1)
+            }
+            if collapsed {
+                Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)).foregroundStyle(SB.faint)
+            }
+            Spacer(minLength: 4)
+            if hover {
+                Menu {
+                    NewThreadMenuItems(projectId: project.id)
+                    Divider()
+                    Button { model.newGroup(projectId: project.id) } label: { Label("New Group", systemImage: "square.grid.2x2") }
+                } label: {
+                    Image(systemName: "plus").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(SB.muted)
+                        .frame(width: 20, height: 20).contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("New in \(project.name)")
+            }
+            DistributionBar(d: project.distribution)
+        }
+        .padding(.leading, 4)
+        .padding(.trailing, 6)
+        .frame(height: 30)
+        .background(RoundedRectangle(cornerRadius: 5).fill(dropTarget ? SB.working.opacity(0.12) : .clear))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
+        .onTapGesture {
+            if model.collapsedProjects.contains(project.id) { model.collapsedProjects.remove(project.id) }
+            else { model.collapsedProjects.insert(project.id) }
+        }
+        .help(project.repoPath)
         .dropDestination(for: String.self) { items, _ in
             guard let id = items.first.flatMap(ThreadDrag.threadId), let t = model.store.thread(id),
                   t.projectID == project.id, ThreadNesting.isNested(t, in: model.store.state.threads) else { return false }
             Task { await model.store.moveThread(id, under: nil) }
             return true
-        }
-        .contextMenu {
+        } isTargeted: { dropTarget = $0 }
+        .contextMenu { ProjectMenuItems(projectId: project.id) }
+    }
+}
+
+private struct ProjectMenuItems: View {
+    @Environment(AppModel.self) private var model
+    var projectId: String
+
+    var body: some View {
+        if let project = model.store.project(projectId) {
             NewThreadMenuItems(projectId: project.id)
+            Button("New Group") { model.newGroup(projectId: project.id) }
             Divider()
             Button("Rename Project…") { model.sheet = .renameProject(project.id) }
             Button("Reveal in Finder") { model.revealInFinder(project.repoPath) }
@@ -154,136 +379,94 @@ private struct ProjectHeader: View {
     }
 }
 
-/// The three ways to start something in a project (+ menu, project header, context menus).
-struct NewThreadMenuItems: View {
-    @Environment(AppModel.self) private var model
-    var projectId: String?
+/// Two letters on a gradient tile, colour picked from the name.
+private struct Monogram: View {
+    var text: String
+    var seed: String
+
+    private static let gradients: [(UInt32, UInt32)] = [
+        (0x7da7ff, 0x4b78ea), (0xffa07a, 0xe0603f), (0xb39dff, 0x7b5ce6), (0x6fdcc4, 0x2aa58b),
+        (0xf7a3cb, 0xd65a95), (0xf5d68f, 0xd9a432), (0x9fd36f, 0x5fa33a),
+    ]
 
     var body: some View {
-        Button { model.newThread(.terminal, projectId: projectId) } label: {
-            Label("New Terminal", systemImage: "terminal")
+        let g = Self.gradients[abs(seed.unicodeScalars.reduce(7) { ($0 &* 31 &+ Int($1.value)) % 9973 }) % Self.gradients.count]
+        Text(text)
+            .font(.system(size: 9.5, weight: .heavy))
+            .tracking(-0.2)
+            .foregroundStyle(Color(sbHex: 0x0e0e10))
+            .frame(width: 18, height: 18)
+            .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(LinearGradient(colors: [Color(sbHex: g.0), Color(sbHex: g.1)], startPoint: .topLeading, endPoint: .bottomTrailing)))
+    }
+}
+
+/// 46 × 5: waiting (amber), working (blue), failed (red), the rest (gray).
+private struct DistributionBar: View {
+    var d: SidebarDistribution
+
+    var body: some View {
+        let total = max(d.total, 1)
+        HStack(spacing: 1) {
+            if d.waiting > 0 { seg(SB.waiting, d.waiting, total) }
+            if d.working > 0 { seg(SB.working, d.working, total) }
+            if d.failed > 0 { seg(SB.failed, d.failed, total) }
+            Rectangle().fill(Color(sbHex: 0x3a3a40))
         }
-        .keyboardShortcut(projectId == nil ? KeyboardShortcut("t", modifiers: .command) : nil)
-        Button { model.newThread(.claude, projectId: projectId) } label: {
-            Label("New Claude Thread", systemImage: "sparkle")
-        }
-        .keyboardShortcut(projectId == nil ? KeyboardShortcut("n", modifiers: .command) : nil)
-        // Workspace projects (a folder of repositories): the session's own skills create lanes, so no branch picker.
-        if !(model.store.project(projectId ?? model.currentProjectId ?? "")?.isWorkspace ?? false) {
-            Button { model.newThread(.worktree, projectId: projectId) } label: {
-                Label("New Worktree Thread…", systemImage: "arrow.triangle.branch")
-            }
-            .keyboardShortcut(projectId == nil ? KeyboardShortcut("n", modifiers: [.command, .shift]) : nil)
-        }
+        .frame(width: 46, height: 5)
+        .background(Color(sbHex: 0x222222))
+        .clipShape(RoundedRectangle(cornerRadius: 3))
+        .help("\(d.waiting) waiting · \(d.working) working · \(d.failed) failed · \(d.total) open")
+    }
+
+    private func seg(_ c: Color, _ n: Int, _ total: Int) -> some View {
+        Rectangle().fill(c).frame(width: max(3, 46 * CGFloat(n) / CGFloat(total)))
     }
 }
 
 private struct EmptyProjectRow: View {
     @Environment(AppModel.self) private var model
-    var project: Project
+    var projectId: String
 
     var body: some View {
-        Button { model.projectLanding = project.id; model.focusedProjectId = project.id } label: {
-            Label("Start Claude or a terminal…", systemImage: "plus")
-                .font(.system(size: 12))
-                .foregroundStyle(Chrome.textTertiary)
+        Button { model.projectLanding = projectId; model.focusedProjectId = projectId } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "plus").font(.system(size: 10, weight: .semibold)).frame(width: 14)
+                Text("Start Claude or a terminal…").font(.system(size: 12))
+            }
+            .foregroundStyle(SB.faint)
+            .padding(.horizontal, 6)
+            .frame(height: SB.rowHeight)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .selectionDisabled()
     }
 }
 
-struct ThreadRow: View {
+/// The three ways to start something in a project (+ menu, project header, context menus).
+struct NewThreadMenuItems: View {
     @Environment(AppModel.self) private var model
-    var row: ThreadTreeRow
-    @State private var dropTarget = false
+    var projectId: String?
+    /// New threads go into this group (the group header's "+").
+    var groupId: String? = nil
 
     var body: some View {
-        let t = row.thread
-        let store = model.store
-        let isTerminal = store.isTerminalThread(t)
-        HStack(alignment: .top, spacing: 8) {
-            Group {
-                if store.isPlainShell(t) {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Chrome.textTertiary)
-                        .frame(width: 12, height: 12)
-                } else {
-                    StatusDot(status: t.status, live: store.isConnected)
-                        .frame(width: 12, height: 12)
-                }
-            }
-            .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 1.5) {
-                HStack(spacing: 4) {
-                    if row.isFork {
-                        Image(systemName: "arrow.turn.down.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Chrome.textTertiary)
-                    }
-                    Text(t.title)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(t.status == .done ? Chrome.textTertiary : Chrome.textPrimary)
-                        .lineLimit(1)
-                    if t.pinned {
-                        Image(systemName: "pin.fill").font(.system(size: 8.5)).foregroundStyle(Chrome.textTertiary)
-                    }
-                    if t.isUnmanaged {
-                        Image(systemName: "eye").font(.system(size: 9)).foregroundStyle(Chrome.textTertiary)
-                            .help("Started outside ccx")
-                    }
-                    if store.openElsewhere(t.id) != nil {
-                        Image(systemName: "rectangle.on.rectangle").font(.system(size: 9)).foregroundStyle(Color.ccxStatusNeedsInputDot)
-                            .help("Open in another terminal")
-                    }
-                }
-                Subline(thread: t, isTerminal: isTerminal)
-            }
-            Spacer(minLength: 0)
-            let running = store.runningAgents(threadId: t.id).count
-            if running > 0 {
-                Text("\(running)")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.ccxStatusWorkingFg)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Capsule().fill(Color.ccxStatusWorkingTint))
-                    .help("\(running) running in background")
-            }
+        let shortcuts = projectId == nil && groupId == nil
+        Button { model.newThread(.terminal, projectId: projectId, groupId: groupId) } label: {
+            Label("New Terminal", systemImage: "terminal")
         }
-        .padding(.leading, CGFloat(row.depth) * 12)
-        .padding(.vertical, 2.5)
-        .contentShape(Rectangle())
-        .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.ccxAccentDefault, lineWidth: dropTarget ? 1.5 : 0))
-        .contextMenu { ThreadMenuItems(thread: t) }
-        // Drag a thread onto another to nest it there (onto the project header: back to the top level).
-        .draggable(ThreadDrag.payload(t.id))
-        .dropDestination(for: String.self) { items, _ in
-            guard let id = items.first.flatMap(ThreadDrag.threadId), store.canNest(id, under: t.id) else { return false }
-            Task { await store.moveThread(id, under: t.id) }
-            return true
-        } isTargeted: { dropTarget = $0 }
-    }
-}
-
-/// One short status under the title (details and timers live in the thread header, not here).
-private struct Subline: View {
-    @Environment(AppModel.self) private var model
-    var thread: CcxThread
-    var isTerminal: Bool
-
-    var body: some View {
-        let short = SidebarStatus.text(thread, store: model.store)
-        HStack(spacing: 4) {
-            if model.store.state.activities[thread.id]?.state == .working {
-                Text("✻").foregroundStyle(Chrome.claude)
-            }
-            Text(short)
-                .foregroundStyle(thread.status == .needsInput ? Color.ccxStatusNeedsInputFg : Chrome.textTertiary)
-                .lineLimit(1)
+        .keyboardShortcut(shortcuts ? KeyboardShortcut("t", modifiers: .command) : nil)
+        Button { model.newThread(.claude, projectId: projectId, groupId: groupId) } label: {
+            Label("New Claude Thread", systemImage: "sparkle")
         }
-        .font(.system(size: 11))
+        .keyboardShortcut(shortcuts ? KeyboardShortcut("n", modifiers: .command) : nil)
+        // Workspace projects (a folder of repositories): the session's own skills create lanes, so no branch picker.
+        if !(model.store.project(projectId ?? model.currentProjectId ?? "")?.isWorkspace ?? false) {
+            Button { model.newThread(.worktree, projectId: projectId, groupId: groupId) } label: {
+                Label("New Worktree Thread…", systemImage: "arrow.triangle.branch")
+            }
+            .keyboardShortcut(shortcuts ? KeyboardShortcut("n", modifiers: [.command, .shift]) : nil)
+        }
     }
 }
 
@@ -340,6 +523,7 @@ struct ThreadMenuItems: View {
             Button("Move to Top Level") { Task { await model.store.moveThread(t.id, under: nil) } }
         }
         Button("Nest Under…") { model.sheet = .nestThread(t.id) }
+        MoveToGroupMenu(thread: t)
         Divider()
         Button(t.pinned ? "Unpin" : "Pin") { Task { await model.store.setPinned(t.id, !t.pinned) } }
         Button(t.status == .done ? "Reopen" : "Mark as Done") { Task { await model.store.setDone(t.id, t.status != .done) } }
@@ -363,72 +547,34 @@ struct ThreadMenuItems: View {
     }
 }
 
-private struct LaneRow: View {
-    var lane: Lane
-    var depth: Int
-
-    var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "arrow.triangle.branch")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(Chrome.textTertiary)
-                .frame(width: 12)
-            Text("\(lane.repoName) · \(lane.isDetached ? String(lane.head.prefix(7)) : lane.branch)")
-                .font(.system(size: 12))
-                .foregroundStyle(Chrome.textSecondary)
-                .lineLimit(1)
-            if lane.dirty == true {
-                Circle().fill(Color.ccxStatusNeedsInputDot).frame(width: 5, height: 5).help("Uncommitted changes")
-            }
-        }
-        .padding(.leading, CGFloat(depth) * 12)
-        .help(lane.worktreePath)
-    }
-}
-
-/// A worktree of the repository no thread works in (made by hand or by a tool): open a terminal or Claude there.
-/// ccx never owns these, so deleting a thread opened here never removes the folder.
-private struct WorktreeRow: View {
+/// "Move to Group ▸": the project's groups (✓ current), No Group, New Group.
+struct MoveToGroupMenu: View {
     @Environment(AppModel.self) private var model
-    var worktree: ProjectWorktree
-    @State private var hover = false
+    var thread: CcxThread
 
     var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "folder").font(.system(size: 10, weight: .medium)).foregroundStyle(Chrome.textTertiary).frame(width: 12)
-            Text((worktree.path as NSString).lastPathComponent).font(.system(size: 12)).foregroundStyle(Chrome.textSecondary).lineLimit(1)
-            if let b = worktree.branch, WorktreeFolder.name(for: b) != (worktree.path as NSString).lastPathComponent {
-                Text(b).font(.system(size: 11)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
+        let current = ThreadGroupingRules.root(of: thread, in: model.store.state.threads).groupID
+        Menu("Move to Group") {
+            ForEach(model.store.groups(inProject: thread.projectID)) { g in
+                Button {
+                    Task { await model.store.moveThread(thread.id, toGroup: g.id) }
+                } label: {
+                    Label { Text(g.name) } icon: { Image(nsImage: g.color.menuImage) }
+                }
+                .disabled(current == g.id)
             }
-            if worktree.dirty == true {
-                Circle().fill(Color.ccxStatusNeedsInputDot).frame(width: 5, height: 5).help("Uncommitted changes")
-            }
-            Spacer(minLength: 0)
-            if hover {
-                Button { open(.terminal) } label: { Image(systemName: "terminal").font(.system(size: 10.5)) }
-                    .buttonStyle(.plain).foregroundStyle(Chrome.textSecondary).help("Open Terminal Here")
-                Button { open(.claude) } label: { Image(systemName: "sparkle").font(.system(size: 10.5)) }
-                    .buttonStyle(.plain).foregroundStyle(Chrome.textSecondary).help("Start Claude Here")
-            }
-        }
-        .padding(.vertical, 1.5)
-        .contentShape(Rectangle())
-        .onHover { hover = $0 }
-        .help("\(worktree.path)\n\(worktree.ownedByCcx ? "Made by ccx" : "A worktree made outside ccx")")
-        .selectionDisabled()
-        .contextMenu {
-            Button("Open Terminal Here") { open(.terminal) }
-            Button("Start Claude Here") { open(.claude) }
             Divider()
-            Button("Reveal in Finder") { model.revealInFinder(worktree.path) }
-            Button("Copy Path") { copy(worktree.path) }
-        }
-    }
-
-    private func open(_ kind: NewThreadChoice) {
-        Task {
-            if let t = await model.store.newThread(projectId: worktree.projectID, kind: kind, inWorktree: worktree.path) {
-                model.open(.thread(t.id))
+            Button("No Group") { Task { await model.store.moveThread(thread.id, toGroup: nil) } }
+                .disabled(current == nil)
+            Button("New Group…") {
+                let pid = thread.projectID, tid = thread.id
+                Task {
+                    if let g = await model.store.createGroup(projectId: pid, name: GroupRules.nextName(projectId: pid, in: model.store.groups)) {
+                        await model.store.moveThread(tid, toGroup: g.id)
+                        model.revealGroup = g.id
+                        model.renamingGroup = g.id
+                    }
+                }
             }
         }
     }
@@ -441,29 +587,31 @@ private struct SidebarFooter: View {
         HStack(spacing: 8) {
             Circle().fill(dotColor).frame(width: 6, height: 6)
             Text(statusText)
-                .font(.system(size: 11))
-                .foregroundStyle(Chrome.textTertiary)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(SB.faint2)
                 .lineLimit(1)
             Spacer()
             Button { model.addProject() } label: {
                 Image(systemName: "folder.badge.plus")
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Chrome.textSecondary)
+                    .foregroundStyle(Color(sbHex: 0x9a9aa3))
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Add Project… (⌘O)")
             .accessibilityLabel("Add Project")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .frame(height: 34)
-        .overlay(alignment: .top) { Rectangle().fill(Chrome.hairline).frame(height: 1) }
+        .overlay(alignment: .top) { Rectangle().fill(Color(sbHex: 0x232326)).frame(height: 1) }
     }
 
     private var statusText: String {
         switch model.store.connection {
-        case .connected: model.daemon.runningVersion.map { "Daemon \($0)" } ?? "Connected"
-        case .connecting: "Connecting…"
-        case .offline: "Daemon offline"
+        case .connected: model.daemon.runningVersion.map { "daemon \($0)" } ?? "connected"
+        case .connecting: "connecting…"
+        case .offline: "daemon offline"
         }
     }
 
@@ -479,6 +627,15 @@ private struct SidebarFooter: View {
 func copy(_ text: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
+}
+
+/// Group chip drag payload (reorder groups).
+enum GroupDrag {
+    static let prefix = "ccx-group:"
+    static func payload(_ id: String) -> String { prefix + id }
+    static func groupId(_ payload: String) -> String? {
+        payload.hasPrefix(prefix) ? String(payload.dropFirst(prefix.count)) : nil
+    }
 }
 
 /// Sidebar drag payload: a thread id, prefixed so plain text dropped from elsewhere is never taken for one.

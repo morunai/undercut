@@ -246,6 +246,9 @@ struct NewWorktreeSheet: View {
             do {
                 let t = try await model.api.createWorktreeThread(projectId: projectId, branch: pick)
                 model.store.apply(.threadUpserted(t))
+                if let gid = model.pendingWorktreeGroup.removeValue(forKey: projectId) {
+                    await model.store.moveThread(t.id, toGroup: gid)
+                }
                 dismiss()
                 model.open(.thread(t.id))
             } catch {

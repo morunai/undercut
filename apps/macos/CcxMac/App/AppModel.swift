@@ -72,6 +72,28 @@ final class AppModel {
     var selectionHintVisible = false
     /// A tab whose title is being edited in place (double-click, or Rename Tab).
     var renamingTab: TabID?
+    /// Sidebar: the triage filter, Done sections opened, projects folded, a group whose name is being edited.
+    var sidebarFilter: TriageFilter = .all
+    var expandedDone: Set<String> = []
+    var collapsedProjects: Set<String> = []
+    var renamingGroup: String?
+    /// A group to bring into view (palette "Jump to group").
+    var revealGroup: String?
+    /// Group a worktree thread made from the branch sheet goes into (project id → group id).
+    @ObservationIgnored var pendingWorktreeGroup: [String: String] = [:]
+    /// Child terminals drawer (§11): threads whose drawer is open, the terminal shown in each, its height.
+    var drawerOpen: Set<String> = []
+    var drawerSelection: [String: String] = [:]
+    var drawerHeight: CGFloat {
+        didSet { defaults.set(Double(drawerHeight), forKey: "ccx.drawerHeight") }
+    }
+    var drawerWidth: CGFloat {
+        didSet { defaults.set(Double(drawerWidth), forKey: "ccx.drawerWidth") }
+    }
+    /// Settings → "Show terminals on the right" (beside the main terminal instead of under it).
+    var drawerOnRight: Bool {
+        didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") }
+    }
     /// Debug automation hooks for the branch picker (screenshots).
     var automationBranchQuery: String?
     var automationBranchCreate = 0
@@ -94,6 +116,12 @@ final class AppModel {
         self.daemon = daemon ?? DaemonManager(config: config, api: api)
         terminals = TerminalPool(api: api)
         tabs = Self.loadTabs(defaults: defaults, key: "ccx.tabs.\(config.port)")
+        let h = defaults.double(forKey: "ccx.drawerHeight")
+        drawerHeight = h >= 80 && h <= 2000 ? h : 220
+        let w = defaults.double(forKey: "ccx.drawerWidth")
+        drawerWidth = w >= 240 && w <= 1200 ? w : 420
+        drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
+        expandedDone = Set(defaults.stringArray(forKey: "ccx.expandedDone") ?? [])
         let manager = self.daemon
         store.onUnavailable = { Task { await manager.refreshHealth() } }
     }
@@ -243,12 +271,12 @@ final class AppModel {
 
     @ObservationIgnored lazy var initialSidebarWidth: CGFloat = {
         let w = defaults.double(forKey: "ccx.sidebarWidth")
-        return w >= 200 && w <= 480 ? w : 270
+        return w >= 220 && w <= 480 ? w : 284
     }()
     @ObservationIgnored private var sidebarSave: DispatchWorkItem?
 
     func noteSidebarWidth(_ width: CGFloat) {
-        guard width >= 200, width <= 480 else { return }
+        guard width >= 220, width <= 480 else { return }
         sidebarSave?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.defaults.set(Double(width), forKey: "ccx.sidebarWidth") }
         sidebarSave = work
@@ -426,6 +454,10 @@ final class AppModel {
 
     private func pruneTabs() {
         guard store.hasLoaded, store.isConnected else { return }
+        let liveTerminals = store.membership.terminals
+        for s in terminals.all {
+            if case .terminal(let id) = s.target, !liveTerminals.contains(id) { terminals.close(s.target) }
+        }
         let threads = Set(store.state.threads.map(\.id))
         let lanes = Set(store.state.lanes.map(\.id))
         let before = tabs.tabs
@@ -451,7 +483,7 @@ final class AppModel {
 
     // MARK: Actions
 
-    func newThread(_ kind: NewThreadChoice, projectId: String? = nil) {
+    func newThread(_ kind: NewThreadChoice, projectId: String? = nil, groupId: String? = nil) {
         guard let pid = projectId ?? currentProjectId else {
             addProject()
             return
@@ -461,12 +493,141 @@ final class AppModel {
             return
         }
         if kind == .worktree, daemon.supports("branches") {
+            pendingWorktreeGroup[pid] = groupId
             sheet = .newWorktree(pid)
             return
         }
         Task {
-            if let t = await store.newThread(projectId: pid, kind: kind) { open(.thread(t.id)) }
+            if let t = await store.newThread(projectId: pid, kind: kind, groupId: groupId) {
+                if let groupId, t.groupID != groupId { await store.moveThread(t.id, toGroup: groupId) }
+                open(.thread(t.id))
+            }
         }
+    }
+
+    // MARK: Groups (§10)
+
+    /// The group the selected thread is in (new threads from the palette go there).
+    var currentGroupId: String? {
+        guard let t = selectedThread else { return nil }
+        return ThreadGroupingRules.root(of: t, in: store.state.threads).groupID
+    }
+
+    /// New Group (⌥⌘N, project menu): made with the next free name, then renamed in place.
+    func newGroup(projectId: String? = nil) {
+        guard let pid = projectId ?? currentProjectId else { return }
+        Task {
+            if let g = await store.createGroup(projectId: pid, name: GroupRules.nextName(projectId: pid, in: store.groups)) {
+                collapsedProjects.remove(pid)
+                sidebarFilter = .all
+                revealGroup = g.id
+                renamingGroup = g.id
+            }
+        }
+    }
+
+    func toggleGroup(_ id: String) {
+        guard let g = store.group(id) else { return }
+        Task { await store.setGroupCollapsed(id, !g.collapsed) }
+    }
+
+    func toggleDone(_ projectId: String) {
+        if expandedDone.contains(projectId) { expandedDone.remove(projectId) } else { expandedDone.insert(projectId) }
+        defaults.set(Array(expandedDone), forKey: "ccx.expandedDone")
+    }
+
+    func groupColor(forThread id: String) -> GroupColor? { store.sidebar.threadColors[id] }
+
+    // MARK: Child terminals drawer (§11)
+
+    func isDrawerOpen(_ threadId: String) -> Bool { drawerOpen.contains(threadId) }
+
+    /// The terminal shown in a thread's drawer (the remembered one if it still exists, else the first).
+    func drawerTerminal(_ threadId: String) -> AuxTerminal? {
+        let list = store.terminals(forThread: threadId)
+        if let id = drawerSelection[threadId], let t = list.first(where: { $0.id == id }) { return t }
+        return list.first
+    }
+
+    func selectDrawerTerminal(_ threadId: String, _ terminalId: String) {
+        drawerSelection[threadId] = terminalId
+        focusDrawer(threadId)
+    }
+
+    /// ⌃`: hidden → show (a first terminal is made when there is none) and focus it; shown and focused → hide and
+    /// focus the main terminal; shown, focus elsewhere → focus it.
+    func toggleDrawer() {
+        guard let t = activeThread, !t.isUnmanaged else { return }
+        if !drawerOpen.contains(t.id) {
+            openDrawer(t.id)
+        } else if drawerHasFocus(t.id) {
+            drawerOpen.remove(t.id)
+            focusMain(t.id)
+        } else {
+            focusDrawer(t.id)
+        }
+    }
+
+    func openDrawer(_ threadId: String) {
+        drawerOpen.insert(threadId)
+        if store.terminals(forThread: threadId).isEmpty {
+            newDrawerTerminal(threadId)
+        } else {
+            focusDrawer(threadId)
+        }
+    }
+
+    func hideDrawer(_ threadId: String) {
+        drawerOpen.remove(threadId)
+        focusMain(threadId)
+    }
+
+    func newDrawerTerminal(_ threadId: String) {
+        drawerOpen.insert(threadId)
+        Task {
+            if let term = await store.createTerminal(threadId: threadId) {
+                drawerSelection[threadId] = term.id
+                focusDrawer(threadId)
+            } else if store.terminals(forThread: threadId).isEmpty {
+                drawerOpen.remove(threadId)
+            }
+        }
+    }
+
+    /// Close = DELETE (what runs in it stops); the caller confirmed when a job was running.
+    func closeDrawerTerminal(_ terminal: AuxTerminal) {
+        let threadId = terminal.threadID
+        let list = store.terminals(forThread: threadId)
+        if drawerSelection[threadId] == terminal.id, let i = list.firstIndex(where: { $0.id == terminal.id }) {
+            let next = list.indices.contains(i + 1) ? list[i + 1] : (i > 0 ? list[i - 1] : nil)
+            drawerSelection[threadId] = next?.id
+        }
+        Task {
+            if await store.deleteTerminal(terminal.id) {
+                terminals.close(.terminal(terminal.id))
+                if store.terminals(forThread: threadId).isEmpty { hideDrawer(threadId) }
+            }
+        }
+    }
+
+    func drawerHasFocus(_ threadId: String) -> Bool {
+        guard let term = drawerTerminal(threadId), let s = terminals.existing(.terminal(term.id)) else { return false }
+        return s.view.window?.firstResponder === s.view
+    }
+
+    func focusDrawer(_ threadId: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let term = self.drawerTerminal(threadId) else { return }
+            self.terminals.existing(.terminal(term.id))?.focus()
+        }
+    }
+
+    func focusMain(_ threadId: String) {
+        DispatchQueue.main.async { [weak self] in self?.terminals.existing(.thread(threadId))?.focus() }
+    }
+
+    func openPort(_ port: Int) {
+        if let url = URL(string: "http://localhost:\(port)") { NSWorkspace.shared.open(url) }
     }
 
     func addProject() {
@@ -515,6 +676,8 @@ final class AppModel {
     }
 
     func toggleSidebar() {
-        columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+        withAnimation(.easeOut(duration: 0.18)) {
+            columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+        }
     }
 }

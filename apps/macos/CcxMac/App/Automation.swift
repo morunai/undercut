@@ -73,6 +73,23 @@ enum Automation {
         case "fork": if parts.count > 1 { model.fork(parts[1]) }
         case "unnest": if parts.count > 1 { Task { await model.store.moveThread(parts[1], under: nil) } }
         case "dismiss-recovery": model.dismissRecovery()
+        case "filter": if parts.count > 1, let f = TriageFilter(rawValue: parts[1]) { model.sidebarFilter = f }
+        case "drawer": model.toggleDrawer()
+        case "drawer-open": if parts.count > 1 { model.openDrawer(parts[1]) }
+        case "drawer-hide": if parts.count > 1 { model.hideDrawer(parts[1]) }
+        case "drawer-new": if parts.count > 1 { model.newDrawerTerminal(parts[1]) }
+        case "drawer-right": model.drawerOnRight = parts.count > 1 && parts[1] == "1"
+        case "drawer-height": if parts.count > 1, let h = Double(parts[1]) { model.drawerHeight = h }
+        case "drawer-type":
+            // `drawer-type:<terminal id>:<text>`: type into a child terminal.
+            guard parts.count > 2 else { return }
+            let text = parts[2].replacingOccurrences(of: "\\r", with: "\r")
+            model.terminals.existing(.terminal(parts[1]))?.view.send(txt: text)
+        case "new-group": model.newGroup()
+        case "toggle-group": if parts.count > 1 { model.toggleGroup(parts[1]) }
+        case "rename-group": if parts.count > 1 { model.renamingGroup = parts[1] }
+        case "toggle-done": if parts.count > 1 { model.toggleDone(parts[1]) }
+        case "sidebar-width": if parts.count > 1, let w = Double(parts[1]) { AppModel.sharedDefaults.set(w, forKey: "ccx.sidebarWidth") }
         case "fake-prereq": model.daemon.debugFakeMissingTools()
         case "onboarding":
             model.daemon.debugShowOnboarding()

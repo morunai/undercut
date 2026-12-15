@@ -1,0 +1,597 @@
+import AppKit
+import SwiftUI
+
+// Rows of the sidebar (docs/design/sidebar/b.html). Each draws from its `SidebarRow` value only; anything that needs
+// the daemon state (menus, drops) reads it lazily in a closure or a menu view, so a row re-renders only when its
+// own value changes.
+
+/// A thread: status glyph, kind icon, title, mono elapsed / ago / port / Review; a second line only while Claude
+/// works ("✻ Refactoring… Update LoginStep.tsx") or waits ("Bash · pnpm db:migrate"). Hover: fork and more.
+struct ThreadRow: View {
+    @Environment(AppModel.self) private var model
+    var row: SidebarRow
+    var preview: Bool
+    var selected: Bool
+    var boxed: SidebarBox?
+    var now: Date
+    @State private var hover = false
+    @State private var dropTarget = false
+
+    var body: some View {
+        let live = model.store.isConnected
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                if row.glyph == .working {
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        StatusGlyph(glyph: .working, size: glyphSize, progress: progress(at: ctx.date), live: live)
+                    }
+                    .frame(width: glyphSize, height: glyphSize)
+                } else {
+                    StatusGlyph(glyph: row.glyph, size: glyphSize, live: live)
+                }
+                if let icon = kindSymbol {
+                    Image(systemName: icon).font(.system(size: 10.5, weight: .medium)).foregroundStyle(SB.faint)
+                        .frame(width: 13).padding(.trailing, -3)
+                }
+                HStack(spacing: 4) {
+                    if row.isFork && !preview {
+                        Text("↳").foregroundStyle(SB.faint)
+                    }
+                    Text(row.title)
+                        .foregroundStyle(titleColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if row.pinned {
+                        Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(SB.faint)
+                    }
+                    if row.unmanaged {
+                        Image(systemName: "eye").font(.system(size: 9)).foregroundStyle(SB.faint).help("Started outside ccx")
+                    }
+                    if row.openElsewhere {
+                        Image(systemName: "rectangle.on.rectangle").font(.system(size: 9)).foregroundStyle(SB.waiting)
+                            .help("Open in another terminal")
+                    }
+                }
+                .font(.system(size: row.isFork ? 12 : 12.5, weight: row.dim ? .regular : .medium))
+                .layoutPriority(1)
+                Spacer(minLength: 2)
+                trailing
+            }
+            .padding(.horizontal, 6)
+            .frame(height: row.isFork && !preview ? 24 : SB.rowHeight)
+            if let l = row.live {
+                LiveLine(live: l)
+                    .padding(.leading, 6 + glyphSize + 8)
+                    .padding(.trailing, 10)
+                    .frame(height: 18)
+                    .padding(.top, -3)
+                    .padding(.bottom, 2)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(rowFill))
+        // A waiting row shown under its collapsed group (direction C): amber accent so it reads as "needs you".
+        .overlay {
+            if preview {
+                RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(SB.waiting.opacity(0.28), lineWidth: 1)
+            }
+        }
+        .overlay(alignment: .leading) {
+            if preview {
+                UnevenRoundedRectangle(topLeadingRadius: 5, bottomLeadingRadius: 5, style: .continuous)
+                    .fill(SB.waiting).frame(width: 2.5)
+            }
+        }
+        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(SB.working, lineWidth: dropTarget ? 1.5 : 0))
+        .contentShape(Rectangle())
+        .onTapGesture { model.open(.thread(row.id)) }
+        .onHover { hover = $0 }
+        .contextMenu { ThreadRowMenu(threadId: row.id) }
+        .draggable(ThreadDrag.payload(row.id)) {
+            HStack(spacing: 6) {
+                StatusGlyph(glyph: row.glyph, size: 12)
+                Text(row.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(.regularMaterial, in: .rect(cornerRadius: 6))
+        }
+        // Onto another thread: nest it there (same project, no cycles).
+        .dropDestination(for: String.self) { items, _ in
+            guard let id = items.first.flatMap(ThreadDrag.threadId), model.store.canNest(id, under: row.id) else { return false }
+            Task { await model.store.moveThread(id, under: row.id) }
+            return true
+        } isTargeted: { dropTarget = $0 }
+        .help(row.live.map { "\(row.title)\n\($0.verb) \($0.detail)" } ?? row.title)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+    }
+
+    private var glyphSize: CGFloat { row.isFork && !preview ? 12 : 14 }
+
+    private var kindSymbol: String? {
+        switch row.kindIcon {
+        case .none: nil
+        case .claude: "sparkle"
+        case .terminal: "apple.terminal"
+        case .branch: "arrow.triangle.branch"
+        }
+    }
+
+    private var titleColor: Color {
+        if row.dim { return SB.muted }
+        if selected { return .white }
+        return SB.text
+    }
+
+    private var rowFill: Color {
+        if preview { return SB.waiting.opacity(hover ? 0.12 : 0.07) }
+        if selected && (boxed == nil || boxed != .single) && !(boxed == .top && row.depth == 0) { return SB.selFill }
+        if hover { return boxed != nil ? Color(sbHex: 0x222226) : SB.hover }
+        return .clear
+    }
+
+    /// The working pie fills as the turn runs (half at two minutes).
+    private func progress(at date: Date) -> Double {
+        guard let since = row.workingSince else { return 0.38 }
+        let s = max(0, date.timeIntervalSince1970 - Double(since) / 1000)
+        return s / (s + 120)
+    }
+
+    @ViewBuilder private var trailing: some View {
+        if hover && !preview {
+            HStack(spacing: 1) {
+                if row.canFork {
+                    RowAction(symbol: "arrow.turn.down.right", help: "Fork") { model.fork(row.id) }
+                }
+                Menu {
+                    ThreadRowMenu(threadId: row.id)
+                } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(sbHex: 0xa6a6ae))
+                        .frame(width: 20, height: 20).contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More")
+            }
+        } else if row.isWaiting {
+            ReviewButton { model.open(.thread(row.id)) }
+        } else if let tag = row.exitTag {
+            Text(tag).font(.system(size: 9.5, weight: .heavy)).tracking(0.4).fixedSize()
+                .foregroundStyle(SB.failedText)
+                .padding(.horizontal, 5).frame(height: 16)
+                .background(RoundedRectangle(cornerRadius: 4).fill(SB.failed.opacity(0.16)))
+        } else {
+            HStack(spacing: 5) {
+                if !row.ports.isEmpty { PortChip(ports: row.ports) }
+                if row.runningAgents > 0 {
+                    Text("◇\(row.runningAgents)").font(SB.mono).foregroundStyle(SB.workingFg).fixedSize()
+                        .help("\(row.runningAgents) running in the background")
+                }
+                if row.glyph == .working, let since = row.workingSince {
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        Text(SidebarTime.elapsed(Int(ctx.date.timeIntervalSince1970) - since / 1000))
+                            .font(SB.mono).monospacedDigit().foregroundStyle(SB.workingText).fixedSize()
+                    }
+                } else if row.ports.isEmpty && row.glyph != .working {
+                    Text(SidebarTime.ago(row.updatedAt, now: now)).font(SB.mono).foregroundStyle(SB.faint).fixedSize()
+                }
+            }
+        }
+    }
+}
+
+/// "✻ Refactoring… Update LoginStep.tsx" (terracotta verb) or the waiting request in amber.
+private struct LiveLine: View {
+    var live: SidebarLive
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if live.waiting {
+                Text(live.detail.isEmpty ? live.verb : "\(live.verb) · \(live.detail)")
+                    .foregroundStyle(SB.waitingLine)
+                    .lineLimit(1).truncationMode(.tail)
+            } else {
+                Text("✻ \(live.verb)…").foregroundStyle(SB.verb).fixedSize()
+                if !live.detail.isEmpty {
+                    Text(live.detail).foregroundStyle(SB.faint2).lineLimit(1).truncationMode(.tail)
+                }
+            }
+        }
+        .font(SB.mono)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Amber "Review": opens the thread on its permission / question.
+private struct ReviewButton: View {
+    var action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Text("Review")
+                .font(.system(size: 10.5, weight: .bold))
+                .fixedSize()
+                .foregroundStyle(SB.waitingInk)
+                .padding(.horizontal, 7)
+                .frame(height: 18)
+                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(hover ? Color(sbHex: 0xffb94a) : SB.waiting))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help("Open the request Claude is waiting on")
+        .accessibilityLabel("Review")
+    }
+}
+
+private struct RowAction: View {
+    var symbol: String
+    var help: String
+    var action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color(sbHex: 0xa6a6ae))
+                .frame(width: 20, height: 20)
+                .background(RoundedRectangle(cornerRadius: 4).fill(hover ? Color.white.opacity(0.08) : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(help)
+    }
+}
+
+/// The thread's context menu, built when it opens (reads the store then, not while the row renders).
+struct ThreadRowMenu: View {
+    @Environment(AppModel.self) private var model
+    var threadId: String
+
+    var body: some View {
+        if let t = model.store.thread(threadId) { ThreadMenuItems(thread: t) }
+    }
+}
+
+/// A lane under its thread: repo, branch, dirty dot. Click opens a shell in it.
+struct LaneRow: View {
+    @Environment(AppModel.self) private var model
+    var lane: SidebarLane
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrow.triangle.branch").font(.system(size: 10, weight: .medium)).foregroundStyle(SB.faint)
+                .frame(width: 11)
+            Text(lane.repo).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(sbHex: 0xc4c4cc)).lineLimit(1)
+                .fixedSize()
+            Text(lane.branch).font(SB.mono).foregroundStyle(SB.faint2).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 2)
+            if lane.dirty {
+                Text("●").font(.system(size: 8)).foregroundStyle(SB.waiting).help("Uncommitted changes")
+                    .padding(.trailing, 6)
+            }
+        }
+        .padding(.leading, 8)
+        .frame(height: 21)
+        .background(RoundedRectangle(cornerRadius: 4).fill(hover ? Color.white.opacity(0.04) : .clear))
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .onTapGesture { model.openLane(lane.id) }
+        .help("\(lane.path)\nClick to open a shell in this lane")
+        .contextMenu {
+            Button("Open Shell in Lane") { model.openLane(lane.id) }
+            Button("Reveal in Finder") { model.revealInFinder(lane.path) }
+            Button("Copy Branch Name") { copy(lane.branch) }
+        }
+    }
+}
+
+/// A lane no thread claimed (workspace projects).
+struct FreeLaneRow: View {
+    var lane: SidebarLane
+
+    var body: some View {
+        LaneRow(lane: lane).padding(.leading, -2)
+    }
+}
+
+/// A worktree of the repository no thread works in (made by hand or by a tool): open a terminal or Claude there.
+/// ccx never owns these, so deleting a thread opened here never removes the folder.
+struct WorktreeRow: View {
+    @Environment(AppModel.self) private var model
+    var worktree: SidebarWorktree
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "folder").font(.system(size: 11, weight: .regular)).foregroundStyle(SB.faint).frame(width: 14)
+            Text(worktree.name).font(.system(size: 12)).foregroundStyle(SB.muted).lineLimit(1)
+            if let b = worktree.branch, WorktreeFolder.name(for: b) != worktree.name {
+                Text(b).font(SB.mono).foregroundStyle(SB.faint).lineLimit(1)
+            }
+            if worktree.dirty {
+                Text("●").font(.system(size: 8)).foregroundStyle(SB.waiting).help("Uncommitted changes")
+            }
+            Spacer(minLength: 0)
+            if hover {
+                RowAction(symbol: "apple.terminal", help: "Open Terminal Here") { open(.terminal) }
+                RowAction(symbol: "sparkle", help: "Start Claude Here") { open(.claude) }
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(height: SB.rowHeight)
+        .background(RoundedRectangle(cornerRadius: 5).fill(hover ? SB.hover : .clear))
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .help("\(worktree.path)\n\(worktree.owned ? "Made by ccx" : "A worktree made outside ccx")")
+        .contextMenu {
+            Button("Open Terminal Here") { open(.terminal) }
+            Button("Start Claude Here") { open(.claude) }
+            Divider()
+            Button("Reveal in Finder") { model.revealInFinder(worktree.path) }
+            Button("Copy Path") { copy(worktree.path) }
+        }
+    }
+
+    private func open(_ kind: NewThreadChoice) {
+        Task {
+            if let t = await model.store.newThread(projectId: worktree.projectId, kind: kind, inWorktree: worktree.path) {
+                model.open(.thread(t.id))
+            }
+        }
+    }
+}
+
+// MARK: Groups
+
+/// Chevron, coloured chip (drag to reorder, double-click to rename), count, rule; collapsed: ! / ◌ badges; hover: +.
+struct GroupHeader: View {
+    @Environment(AppModel.self) private var model
+    var section: SidebarGroupSection
+    var projectId: String
+    @State private var hover = false
+    @State private var dropTarget = false
+    @State private var draft = ""
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        let g = section.group
+        let renaming = model.renamingGroup == g.id
+        HStack(spacing: 6) {
+            Image(systemName: g.collapsed ? "chevron.right" : "chevron.down")
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(SB.faint)
+                .frame(width: 14, height: 14)
+                .contentShape(Rectangle())
+                .onTapGesture { model.toggleGroup(g.id) }
+            if renaming {
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 2).fill(g.color.base).frame(width: 7, height: 7)
+                    TextField("Group name", text: $draft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(g.color.text)
+                        .focused($fieldFocused)
+                        .onSubmit { commit() }
+                        .onKeyPress(.escape) { model.renamingGroup = nil; return .handled }
+                        .onChange(of: fieldFocused) { if !fieldFocused && model.renamingGroup == g.id { commit() } }
+                        .frame(minWidth: 60, maxWidth: 160)
+                        .fixedSize()
+                }
+                .padding(.leading, 7).padding(.trailing, 8).frame(height: 20)
+                .background(RoundedRectangle(cornerRadius: 5).fill(g.color.base.opacity(0.22)))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(g.color.base.opacity(0.7)))
+                .onAppear {
+                    draft = g.name
+                    DispatchQueue.main.async { fieldFocused = true }
+                }
+            } else {
+                GroupChipLabel(name: g.name, color: g.color)
+                    .onTapGesture(count: 2) { model.renamingGroup = g.id }
+                    .onTapGesture { model.toggleGroup(g.id) }
+                    .draggable(GroupDrag.payload(g.id)) { GroupChipLabel(name: g.name, color: g.color) }
+                    .help("Double-click to rename · drag to reorder")
+            }
+            Text("\(section.count)").font(SB.mono).foregroundStyle(SB.faint).fixedSize()
+            LinearGradient(colors: [Color(sbHex: 0x2a2a2e), .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(height: 1)
+                .frame(maxWidth: .infinity)
+            if g.collapsed {
+                HStack(spacing: 4) {
+                    if section.waiting > 0 {
+                        HStack(spacing: 4) {
+                            Text("!").font(.system(size: 10, weight: .heavy))
+                            Text("\(section.waiting)").font(.system(size: 10.5, weight: .bold)).monospacedDigit()
+                        }
+                        .foregroundStyle(SB.waitingInk)
+                        .padding(.horizontal, 6).frame(height: 18)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(SB.waiting))
+                        .help("\(section.waiting) waiting for you")
+                    }
+                    if section.working > 0 {
+                        HStack(spacing: 4) {
+                            StatusGlyph(glyph: .working, size: 10, progress: 0.4)
+                            Text("\(section.working)").font(.system(size: 10.5, weight: .bold)).monospacedDigit()
+                        }
+                        .foregroundStyle(SB.workingFg)
+                        .padding(.horizontal, 6).frame(height: 18)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(SB.working.opacity(0.14)))
+                        .help("\(section.working) working")
+                    }
+                }
+            }
+            Menu {
+                NewThreadMenuItems(projectId: projectId, groupId: g.id)
+            } label: {
+                Image(systemName: "plus").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(SB.muted)
+                    .frame(width: 20, height: 20).contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .opacity(hover ? 1 : 0)
+            .help("New thread in \(g.name)")
+        }
+        .padding(.leading, 2)
+        .padding(.trailing, 6)
+        .frame(height: 28)
+        .background(RoundedRectangle(cornerRadius: 5).fill(dropTarget ? g.color.base.opacity(0.14) : .clear))
+        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(g.color.base.opacity(dropTarget ? 0.6 : 0)))
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .contextMenu { GroupMenuItems(groupId: g.id, projectId: projectId) }
+        // A thread (its whole tree) onto the group, or another group's chip: move that group here.
+        .dropDestination(for: String.self) { items, _ in
+            guard let payload = items.first else { return false }
+            if let tid = ThreadDrag.threadId(payload) {
+                guard model.store.thread(tid)?.projectID == projectId else { return false }
+                Task { await model.store.moveThread(tid, toGroup: g.id) }
+                return true
+            }
+            if let gid = GroupDrag.groupId(payload), gid != g.id, model.store.group(gid)?.projectId == projectId {
+                Task { await model.store.moveGroup(gid, to: g.order) }
+                return true
+            }
+            return false
+        } isTargeted: { dropTarget = $0 }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Group \(g.name), \(section.count) threads\(g.collapsed ? ", collapsed" : "")")
+    }
+
+    private func commit() {
+        let id = section.group.id
+        guard model.renamingGroup == id else { return }
+        model.renamingGroup = nil
+        let name = draft
+        Task { await model.store.renameGroup(id, to: name) }
+    }
+}
+
+/// Rename, colour, order, new thread, delete.
+struct GroupMenuItems: View {
+    @Environment(AppModel.self) private var model
+    var groupId: String
+    var projectId: String
+
+    var body: some View {
+        if let g = model.store.group(groupId) {
+            let count = model.store.groups(inProject: projectId).count
+            NewThreadMenuItems(projectId: projectId, groupId: g.id)
+            Divider()
+            Button("Rename Group") { model.renamingGroup = g.id }
+            Menu("Color") {
+                ForEach(GroupColor.allCases, id: \.self) { c in
+                    Button {
+                        Task { await model.store.recolorGroup(g.id, c) }
+                    } label: {
+                        Label { Text(c.label + (c == g.color ? "  ✓" : "")) } icon: { Image(nsImage: c.menuImage) }
+                    }
+                }
+            }
+            Button(g.collapsed ? "Expand" : "Collapse") { model.toggleGroup(g.id) }
+            Divider()
+            Button("Move Up") { Task { await model.store.moveGroup(g.id, to: g.order - 1) } }.disabled(g.order == 0)
+            Button("Move Down") { Task { await model.store.moveGroup(g.id, to: g.order + 1) } }.disabled(g.order >= count - 1)
+            Divider()
+            Button("New Group") { model.newGroup(projectId: projectId) }
+            Button("Delete Group…", role: .destructive) { confirmDelete(g) }
+        }
+    }
+
+    private func confirmDelete(_ g: GroupInfo) {
+        let threads = model.store.sidebar.project(projectId)?.groups.first { $0.id == g.id }?.trees.reduce(0) { $0 + $1.rows.count } ?? 0
+        let ok = confirmAlert(title: "Delete the group “\(g.name)”?",
+                              message: threads == 0 ? "It has no threads." : "Its \(threads) thread\(threads == 1 ? "" : "s") stay\(threads == 1 ? "s" : ""), ungrouped. Nothing is stopped or deleted.",
+                              button: "Delete Group")
+        if ok { Task { await model.store.deleteGroup(g.id) } }
+    }
+}
+
+/// An expanded group with no thread yet.
+struct GroupEmptyHint: View {
+    var body: some View {
+        Text("Drag threads here, or use +")
+            .font(.system(size: 11)).foregroundStyle(SB.faint)
+            .padding(.leading, 6)
+            .frame(height: 22)
+    }
+}
+
+/// "No group": drop a thread here to take it out of its group.
+struct NoGroupLabel: View {
+    @Environment(AppModel.self) private var model
+    var projectId: String
+    @State private var dropTarget = false
+
+    var body: some View {
+        Text("No group")
+            .font(.system(size: 10.5, weight: .semibold))
+            .tracking(0.2)
+            .foregroundStyle(dropTarget ? SB.text : SB.faint)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 22)
+            .background(RoundedRectangle(cornerRadius: 5).fill(dropTarget ? Color.white.opacity(0.06) : .clear))
+            .padding(.top, 2)
+            .contentShape(Rectangle())
+            .dropDestination(for: String.self) { items, _ in
+                guard let tid = items.first.flatMap(ThreadDrag.threadId), model.store.thread(tid)?.projectID == projectId else { return false }
+                Task { await model.store.moveThread(tid, toGroup: nil) }
+                return true
+            } isTargeted: { dropTarget = $0 }
+    }
+}
+
+/// "✓ Done 6": done threads, collapsed by default. Dropping a thread here marks it done.
+struct DoneHeader: View {
+    @Environment(AppModel.self) private var model
+    var projectId: String
+    var count: Int
+    var expanded: Bool
+    @State private var dropTarget = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                .font(.system(size: 8.5, weight: .bold)).foregroundStyle(SB.faint).frame(width: 14, height: 14)
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle").font(.system(size: 11, weight: .medium))
+                Text("Done").font(.system(size: 11.5, weight: .semibold))
+            }
+            .foregroundStyle(SB.doneText)
+            .padding(.leading, 2)
+            Text("\(count)").font(SB.mono).foregroundStyle(SB.faint)
+            LinearGradient(colors: [Color(sbHex: 0x2a2a2e), .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(height: 1).frame(maxWidth: .infinity)
+        }
+        .padding(.leading, 2)
+        .padding(.trailing, 6)
+        .frame(height: 28)
+        .padding(.top, 2)
+        .background(RoundedRectangle(cornerRadius: 5).fill(dropTarget ? SB.done.opacity(0.12) : .clear))
+        .contentShape(Rectangle())
+        .onTapGesture { model.toggleDone(projectId) }
+        .dropDestination(for: String.self) { items, _ in
+            guard let tid = items.first.flatMap(ThreadDrag.threadId), let t = model.store.thread(tid),
+                  t.projectID == projectId, t.status != .done else { return false }
+            Task { await model.store.setDone(tid, true) }
+            return true
+        } isTargeted: { dropTarget = $0 }
+        .help(expanded ? "Hide done threads" : "Show done threads")
+    }
+}
+
+/// A modal yes / no (destructive confirmations from menus).
+@MainActor
+func confirmAlert(title: String, message: String, button: String) -> Bool {
+    let alert = NSAlert()
+    alert.messageText = title
+    alert.informativeText = message
+    alert.alertStyle = .warning
+    alert.addButton(withTitle: button)
+    alert.addButton(withTitle: "Cancel")
+    alert.buttons.first?.hasDestructiveAction = true
+    return alert.runModal() == .alertFirstButtonReturn
+}

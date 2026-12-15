@@ -60,6 +60,8 @@ struct AppCommands: Commands {
             Button("New Terminal") { model.newThread(.terminal) }.keyboardShortcut("t")
             Button("New Claude Thread") { model.newThread(.claude) }.keyboardShortcut("n")
             Button("New Worktree Thread") { model.newThread(.worktree) }.keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("New Group") { model.newGroup() }.keyboardShortcut("n", modifiers: [.command, .option])
+                .disabled(model.currentProjectId == nil)
             Divider()
             Button("Add Project…") { model.addProject() }.keyboardShortcut("o")
         }
@@ -99,6 +101,13 @@ struct AppCommands: Commands {
             }
             .disabled(t == nil)
             Button("Reveal in Finder") { model.revealInFinder(t?.workingDirectory) }.disabled(t == nil)
+            Divider()
+            Button("Toggle Terminals") { model.toggleDrawer() }
+                .keyboardShortcut("`", modifiers: .control)
+                .disabled(t == nil || t?.isUnmanaged == true)
+            Button("New Terminal in Drawer") { if let t { model.newDrawerTerminal(t.id) } }
+                .keyboardShortcut("`", modifiers: [.control, .shift])
+                .disabled(t == nil || t?.isUnmanaged == true)
             Divider()
             Button("Show Next Tab") { model.selectNextTab() }.keyboardShortcut("]", modifiers: [.command, .shift])
             Button("Show Previous Tab") { model.selectPreviousTab() }.keyboardShortcut("[", modifiers: [.command, .shift])

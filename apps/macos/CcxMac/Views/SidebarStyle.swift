@@ -1,0 +1,225 @@
+import AppKit
+import SwiftUI
+
+/// Colours and metrics of the sidebar (docs/design/sidebar/b.html).
+enum SB {
+    static let background = Color(sbHex: 0x131315)
+    static let edge = Color(sbHex: 0x262629)
+    static let field = Color(sbHex: 0x1c1c1f)
+    static let fieldStroke = Color(sbHex: 0x2a2a2e)
+    static let kbd = Color(sbHex: 0x26262a)
+    static let text = Color(sbHex: 0xdedee3)
+    static let textStrong = Color(sbHex: 0xf2f2f5)
+    static let muted = Color(sbHex: 0x8b8b94)
+    static let faint = Color(sbHex: 0x6e6e78)
+    static let faint2 = Color(sbHex: 0x7d7d86)
+    static let guide = Color(sbHex: 0x28282c)
+    static let nest = Color(sbHex: 0x333338)
+    static let hover = Color(sbHex: 0x1c1c1f)
+    static let boxFill = Color(sbHex: 0x1d1d21)
+    static let boxStroke = Color(sbHex: 0x2c2c31)
+    static let selFill = Color(sbHex: 0x26262b)
+    static let working = Color(sbHex: 0x5b94ff)
+    static let workingText = Color(sbHex: 0x8fb4ff)
+    static let workingFg = Color(sbHex: 0x9cc0ff)
+    static let waiting = Color(sbHex: 0xf5a524)
+    static let waitingText = Color(sbHex: 0xfcc96a)
+    static let waitingLine = Color(sbHex: 0xd8b06a)
+    static let waitingInk = Color(sbHex: 0x1d1200)
+    static let failed = Color(sbHex: 0xf0524f)
+    static let failedText = Color(sbHex: 0xf58784)
+    static let done = Color(sbHex: 0x2fbf7f)
+    static let doneText = Color(sbHex: 0x71dcaa)
+    static let idle = Color(sbHex: 0x6c6c76)
+    static let exited = Color(sbHex: 0x8a8072)
+    static let verb = Color(sbHex: 0xe09a7e)
+    static let mono = Font.system(size: 10.5, design: .monospaced)
+    static let rowHeight: CGFloat = 26
+    /// Indent of an expanded group's body; its guide line runs at `guideX`.
+    static let groupIndent: CGFloat = 20
+    static let guideX: CGFloat = 9
+    static let nestIndent: CGFloat = 20
+}
+
+extension GroupColor {
+    var base: Color {
+        switch self {
+        case .violet: Color(sbHex: 0xa184f6)
+        case .pink: Color(sbHex: 0xee6aa7)
+        case .teal: Color(sbHex: 0x2fc3c3)
+        case .blue: Color(sbHex: 0x5b94ff)
+        case .orange: Color(sbHex: 0xf08a4b)
+        case .green: Color(sbHex: 0x3fbf7f)
+        case .yellow: Color(sbHex: 0xe8b84a)
+        case .gray: Color(sbHex: 0x6c6c76)
+        }
+    }
+
+    var text: Color {
+        switch self {
+        case .violet: Color(sbHex: 0xc3b0ff)
+        case .pink: Color(sbHex: 0xf7a3cb)
+        case .teal: Color(sbHex: 0x8fe0e0)
+        case .blue: Color(sbHex: 0x9cc0ff)
+        case .orange: Color(sbHex: 0xffb98f)
+        case .green: Color(sbHex: 0x8fe3b8)
+        case .yellow: Color(sbHex: 0xf5d68f)
+        case .gray: Color(sbHex: 0x9a9aa3)
+        }
+    }
+
+    var chipFill: Color { self == .gray ? .clear : base.opacity(0.15) }
+
+    /// A coloured dot for menus (template images would be drawn monochrome).
+    var menuImage: NSImage {
+        let img = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { r in
+            NSColor(self.base).setFill()
+            NSBezierPath(roundedRect: r.insetBy(dx: 1.5, dy: 1.5), xRadius: 2.5, yRadius: 2.5).fill()
+            return true
+        }
+        img.isTemplate = false
+        return img
+    }
+}
+
+/// Compact times for the sidebar's mono column.
+enum SidebarTime {
+    /// "48s", "2m14s", "1h05m".
+    static func elapsed(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        if s < 60 { return "\(s)s" }
+        if s < 3600 { return String(format: "%dm%02ds", s / 60, s % 60) }
+        return String(format: "%dh%02dm", s / 3600, (s % 3600) / 60)
+    }
+
+    /// "now", "8m", "2h", "3d", "5w".
+    static func ago(_ epochMs: Int, now: Date) -> String {
+        let s = Int(now.timeIntervalSince1970) - epochMs / 1000
+        if s < 60 { return "now" }
+        if s < 3600 { return "\(s / 60)m" }
+        if s < 86_400 { return "\(s / 3600)h" }
+        if s < 86_400 * 14 { return "\(s / 86_400)d" }
+        return "\(s / (86_400 * 7))w"
+    }
+}
+
+/// Linear-style status glyph: working ring with a pie that fills as the turn runs, amber "!", dashed exited ring,
+/// red ×, green check, idle ring, terminal icon for a plain shell.
+struct StatusGlyph: View {
+    var glyph: SidebarGlyph
+    var size: CGFloat = 14
+    /// 0…1 pie inside the working ring.
+    var progress: Double = 0.38
+    var live = true
+
+    var body: some View {
+        let lw: CGFloat = size >= 13 ? 1.6 : 1.35
+        ZStack {
+            switch glyph {
+            case .working:
+                Circle().strokeBorder(SB.working, lineWidth: lw)
+                Pie(fraction: progress).fill(SB.working).padding(lw * 2)
+            case .waiting:
+                Circle().fill(SB.waiting)
+                Text("!").font(.system(size: size * 0.72, weight: .heavy)).foregroundStyle(SB.waitingInk).offset(y: -0.3)
+            case .idle:
+                Circle().strokeBorder(SB.idle, lineWidth: lw)
+            case .dormant:
+                Circle().strokeBorder(SB.idle, style: StrokeStyle(lineWidth: lw, dash: [1.2, 2.2]))
+            case .exited:
+                Circle().strokeBorder(SB.exited, style: StrokeStyle(lineWidth: lw, dash: [2.2, 1.8]))
+            case .failed:
+                Circle().fill(SB.failed)
+                Image(systemName: "xmark").font(.system(size: size * 0.5, weight: .heavy)).foregroundStyle(Color(sbHex: 0x1a0606))
+            case .done:
+                Circle().fill(SB.done)
+                Image(systemName: "checkmark").font(.system(size: size * 0.52, weight: .heavy)).foregroundStyle(Color(sbHex: 0x06190f))
+            case .shell:
+                Image(systemName: "apple.terminal").font(.system(size: size * 0.86, weight: .regular)).foregroundStyle(SB.muted)
+            }
+        }
+        .frame(width: size, height: size)
+        .opacity(live ? 1 : 0.55)
+    }
+}
+
+/// A pie slice from 12 o'clock, clockwise.
+struct Pie: Shape {
+    var fraction: Double
+
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        let c = CGPoint(x: rect.midX, y: rect.midY)
+        let f = min(max(fraction, 0.04), 1)
+        p.move(to: c)
+        p.addArc(center: c, radius: min(rect.width, rect.height) / 2, startAngle: .degrees(-90),
+                 endAngle: .degrees(-90 + 360 * f), clockwise: false)
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// The group's chip: coloured square + name on a tinted pill.
+struct GroupChipLabel: View {
+    var name: String
+    var color: GroupColor
+
+    var body: some View {
+        HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous).fill(color.base).frame(width: 7, height: 7)
+            Text(name).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(color.text).lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .frame(maxWidth: 170, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.leading, 7)
+        .padding(.trailing, 8)
+        .frame(height: 20)
+        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(color.chipFill))
+        .overlay {
+            if color == .gray { RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color(sbHex: 0x2e2e33)) }
+        }
+    }
+}
+
+/// ":5173" — opens http://localhost:5173.
+struct PortChip: View {
+    @Environment(AppModel.self) private var model
+    var ports: [Int]
+    @State private var hover = false
+
+    var body: some View {
+        if let first = ports.first {
+            Button { model.openPort(first) } label: {
+                HStack(spacing: 2) {
+                    Text(":\(String(first))")
+                    if ports.count > 1 { Text("+\(ports.count - 1)").foregroundStyle(SB.faint) }
+                }
+                .font(SB.mono)
+                .fixedSize()
+                .foregroundStyle(hover ? SB.workingFg : SB.muted)
+                .padding(.horizontal, 4)
+                .frame(height: 16)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(hover ? 0.08 : 0.04)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hover = $0 }
+            .help(ports.map { "http://localhost:\($0)" }.joined(separator: "\n"))
+            .contextMenu {
+                ForEach(ports, id: \.self) { p in
+                    Button("Open localhost:\(String(p))") { model.openPort(p) }
+                }
+                Button("Copy URL") { copy("http://localhost:\(String(first))") }
+            }
+        }
+    }
+}
+
+extension Color {
+    /// `0xRRGGBB` (the design tokens' own initializer is file-private to the shared file).
+    init(sbHex hex: UInt32, opacity: Double = 1) {
+        self.init(.sRGB, red: Double((hex >> 16) & 0xff) / 255, green: Double((hex >> 8) & 0xff) / 255,
+                  blue: Double(hex & 0xff) / 255, opacity: opacity)
+    }
+}

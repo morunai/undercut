@@ -2,7 +2,7 @@ import SwiftUI
 
 /// One palette entry: a thread to jump to or an action.
 struct PaletteItem: Identifiable, Equatable {
-    enum Kind: Equatable { case thread(String), action(String) }
+    enum Kind: Equatable { case thread(String), action(String), lane(String) }
     var id: String
     var kind: Kind
     var title: String
@@ -113,12 +113,19 @@ struct CommandPalette: View {
         let store = model.store
         var out: [PaletteItem] = []
         let threads = store.state.threads.sorted { $0.updatedAt > $1.updatedAt }
+        let groupNames = Dictionary(store.groups.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         for t in threads {
             let project = store.project(t.projectID)?.name ?? ""
-            let sub = [project, t.branch].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            let group = t.groupID.flatMap { groupNames[$0] }
+            let sub = [project, group, t.branch].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
             out.append(PaletteItem(id: "t-\(t.id)", kind: .thread(t.id), title: t.title, subtitle: sub,
                                    symbol: store.isTerminalThread(t) ? "terminal" : "sparkle", status: t.status))
         }
+        for l in store.state.lanes {
+            out.append(PaletteItem(id: "l-\(l.id)", kind: .lane(l.id), title: "\(l.repoName) · \(l.branch)",
+                                   subtitle: "Lane · " + (store.project(l.projectID)?.name ?? ""), symbol: "arrow.triangle.branch"))
+        }
+        out += groupItems
         let actions: [(String, String, String, String?)] = [
             ("new-terminal", "New Terminal", "terminal", "⌘T"),
             ("new-claude", "New Claude Thread", "sparkle", "⌘N"),
@@ -153,8 +160,86 @@ struct CommandPalette: View {
             case "rename": if let t = model.selectedThread { model.sheet = .renameThread(t.id) }
             case "panel": model.toggleRightPanel()
             case "settings": openSettings()
-            default: break
+            case "new-group": model.newGroup()
+            case "drawer": model.toggleDrawer()
+            case "drawer-new": if let t = model.activeThread { model.newDrawerTerminal(t.id) }
+            case "ungroup": if let t = model.selectedThread { Task { await model.store.moveThread(t.id, toGroup: nil) } }
+            default: runGroupAction(a)
             }
+        case .lane(let id): model.openLane(id)
+        }
+    }
+
+    /// Group commands of the current project: jump, new thread in, move the thread to, rename, collapse, colour,
+    /// delete. Ids: `g:<verb>:<group id>[:<colour>]`.
+    private var groupItems: [PaletteItem] {
+        let store = model.store
+        guard let pid = model.currentProjectId else { return [] }
+        let project = store.project(pid)?.name ?? ""
+        var out = [PaletteItem(id: "a-new-group", kind: .action("new-group"), title: "New Group", subtitle: project,
+                               symbol: "square.grid.2x2", shortcut: "⌥⌘N")]
+        let current = model.selectedThread
+        let currentGroup = model.currentGroupId
+        if current != nil, currentGroup != nil {
+            out.append(PaletteItem(id: "a-ungroup", kind: .action("ungroup"), title: "Remove Thread from Group",
+                                   subtitle: current?.title ?? "", symbol: "square.dashed"))
+        }
+        for g in store.groups(inProject: pid) {
+            func item(_ verb: String, _ title: String, _ symbol: String, extra: String = "") -> PaletteItem {
+                PaletteItem(id: "a-g:\(verb):\(g.id)\(extra)", kind: .action("g:\(verb):\(g.id)\(extra)"), title: title,
+                            subtitle: "Group · \(project)", symbol: symbol)
+            }
+            out.append(item("jump", "Go to Group “\(g.name)”", "square.grid.2x2"))
+            out.append(item("new", "New Claude Thread in “\(g.name)”", "sparkle"))
+            out.append(item("term", "New Terminal in “\(g.name)”", "terminal"))
+            if let current, current.projectID == pid, currentGroup != g.id {
+                out.append(item("move", "Move Thread to “\(g.name)”", "arrow.right.square"))
+            }
+            out.append(item("rename", "Rename Group “\(g.name)”", "pencil"))
+            if g.order > 0 { out.append(item("up", "Move Group “\(g.name)” Up", "arrow.up")) }
+            if g.order < store.groups(inProject: pid).count - 1 { out.append(item("down", "Move Group “\(g.name)” Down", "arrow.down")) }
+            out.append(item("toggle", g.collapsed ? "Expand Group “\(g.name)”" : "Collapse Group “\(g.name)”",
+                            g.collapsed ? "chevron.down" : "chevron.right"))
+            for c in GroupColor.allCases where c != g.color {
+                out.append(item("color", "Color Group “\(g.name)” \(c.label)", "paintpalette", extra: ":\(c.rawValue)"))
+            }
+            out.append(item("delete", "Delete Group “\(g.name)”…", "trash"))
+        }
+        if let t = model.activeThread, !t.isUnmanaged {
+            out.append(PaletteItem(id: "a-drawer", kind: .action("drawer"), title: "Toggle Terminals", subtitle: t.title,
+                                   symbol: "rectangle.bottomthird.inset.filled", shortcut: "⌃`"))
+            out.append(PaletteItem(id: "a-drawer-new", kind: .action("drawer-new"), title: "New Terminal in Drawer",
+                                   subtitle: t.title, symbol: "plus.rectangle", shortcut: "⌃⇧`"))
+        }
+        return out
+    }
+
+    private func runGroupAction(_ action: String) {
+        let parts = action.split(separator: ":").map(String.init)
+        guard parts.count >= 3, parts[0] == "g", let g = model.store.group(parts[2]) else { return }
+        switch parts[1] {
+        case "jump":
+            if g.collapsed { model.toggleGroup(g.id) }
+            model.sidebarFilter = .all
+            model.collapsedProjects.remove(g.projectId)
+            model.revealGroup = g.id
+        case "new": model.newThread(.claude, projectId: g.projectId, groupId: g.id)
+        case "term": model.newThread(.terminal, projectId: g.projectId, groupId: g.id)
+        case "move": if let t = model.selectedThread { Task { await model.store.moveThread(t.id, toGroup: g.id) } }
+        case "rename":
+            model.sidebarFilter = .all
+            model.revealGroup = g.id
+            model.renamingGroup = g.id
+        case "toggle": model.toggleGroup(g.id)
+        case "up": Task { await model.store.moveGroup(g.id, to: g.order - 1) }
+        case "down": Task { await model.store.moveGroup(g.id, to: g.order + 1) }
+        case "color": if parts.count > 3, let c = GroupColor(rawValue: parts[3]) { Task { await model.store.recolorGroup(g.id, c) } }
+        case "delete":
+            if confirmAlert(title: "Delete the group “\(g.name)”?", message: "Its threads stay, ungrouped. Nothing is stopped or deleted.",
+                            button: "Delete Group") {
+                Task { await model.store.deleteGroup(g.id) }
+            }
+        default: break
         }
     }
 }

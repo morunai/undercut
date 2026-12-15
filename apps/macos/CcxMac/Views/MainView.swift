@@ -3,19 +3,25 @@ import SwiftUI
 /// The main window: translucent sidebar, tab bar in the title-bar row, the selected tab, optional inspector.
 struct MainView: View {
     @Environment(AppModel.self) private var model
+    @State private var sidebarWidth: CGFloat = 284
+    @State private var widthLoaded = false
 
     var body: some View {
         @Bindable var model = model
         ZStack {
-            NavigationSplitView(columnVisibility: $model.columnVisibility) {
-                SidebarView()
-                    .frame(minWidth: 200)
-                    .background(GeometryReader { geo in
-                        Color.clear.onChange(of: geo.size.width) { model.noteSidebarWidth(geo.size.width) }
-                    })
-                    .navigationSplitViewColumnWidth(min: 200, ideal: model.initialSidebarWidth, max: 480)
-                    .toolbar(removing: .sidebarToggle)
-            } detail: {
+            // A plain split (not NavigationSplitView): the sidebar is a full-height dark column under the traffic
+            // lights, as in docs/design/sidebar/b.png, and the tab bar shares its top row.
+            HStack(spacing: 0) {
+                if model.columnVisibility != .detailOnly {
+                    SidebarView()
+                        .frame(width: sidebarWidth)
+                        .overlay(alignment: .trailing) {
+                            ColumnResizeHandle(width: $sidebarWidth, range: 220...480) { model.noteSidebarWidth($0) }
+                                .offset(x: 3)
+                        }
+                        .zIndex(1)
+                        .transition(.move(edge: .leading))
+                }
                 VStack(spacing: 0) {
                     TabBarView()
                     if let f = model.daemon.foreign, !model.daemon.showsOnboarding {
@@ -46,13 +52,15 @@ struct MainView: View {
                     DetailBody()
                 }
                 .background(Color.ccxSurfaceBase)
+                .ignoresSafeArea(.container, edges: .top)
                 .inspector(isPresented: Binding(get: { model.rightPanel != nil },
                                                 set: { if !$0 { model.rightPanel = nil } })) {
                     InspectorView()
                         .inspectorColumnWidth(min: 260, ideal: 320, max: 480)
                 }
+                .ignoresSafeArea(.container, edges: .top)
             }
-            .navigationSplitViewStyle(.balanced)
+            .ignoresSafeArea(.container, edges: .top)
 
             if model.daemon.showsOnboarding {
                 OnboardingView()
@@ -62,13 +70,15 @@ struct MainView: View {
                 CommandPalette()
             }
         }
-        .toolbarBackground(.hidden, for: .windowToolbar)
         .sheet(item: $model.sheet) { req in
             SheetHost(request: req)
         }
         .overlay(alignment: .bottom) { ToastView() }
         .frame(minWidth: 820, minHeight: 480)
-        .onAppear { model.start() }
+        .onAppear {
+            if !widthLoaded { sidebarWidth = model.initialSidebarWidth; widthLoaded = true }
+            model.start()
+        }
         .preferredColorScheme(.dark)
     }
 }
@@ -229,5 +239,30 @@ private struct ToastView: View {
                 if model.store.toast?.id == toast.id, !showDetails { model.store.toast = nil }
             }
         }
+    }
+}
+
+/// A thin vertical drag handle that resizes the column to its left.
+struct ColumnResizeHandle: View {
+    @Binding var width: CGFloat
+    var range: ClosedRange<CGFloat>
+    var onEnd: (CGFloat) -> Void = { _ in }
+    @State private var start: CGFloat?
+
+    var body: some View {
+        Color.clear
+            .frame(width: 6)
+            .contentShape(Rectangle())
+            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { v in
+                    let base = start ?? width
+                    if start == nil { start = width }
+                    width = min(max(base + v.translation.width, range.lowerBound), range.upperBound)
+                }
+                .onEnded { _ in
+                    start = nil
+                    onEnd(width)
+                })
     }
 }
