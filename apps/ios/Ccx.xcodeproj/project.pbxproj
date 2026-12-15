@@ -61,6 +61,7 @@
 		D57BE9444D9864871DFD2249 /* LaunchOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 585801DE63B3A31E21AF21DC /* LaunchOptions.swift */; };
 		D58A731928B75FCED5AEDF5F /* Notifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = E767C60FC2469BC195CEDC7C /* Notifier.swift */; };
 		D7DB40C3ADBF5D24724ED665 /* MockDaemonClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E6FDCB671A8BBE5DDD24EDD /* MockDaemonClientTests.swift */; };
+		E1B82019208FCD75727DD2D0 /* TerminalsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C7C4F373999C228684BA34 /* TerminalsSheet.swift */; };
 		E851882865AA311C71705B81 /* MarkdownText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15F6031B93B497E5678BB294 /* MarkdownText.swift */; };
 		F1F635994652897C8D1903B5 /* ManageActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F3528D5F5C347AB934697ED /* ManageActions.swift */; };
 		F30B1F1A04677E052CB2CF1F /* DesignTokens.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F2BF5A28C3F7F125F61DC0C1 /* DesignTokens.xcassets */; };
@@ -155,6 +156,7 @@
 		E8854907984E88C87CB0DE3B /* ThreadTree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadTree.swift; sourceTree = "<group>"; };
 		E95208DA8122A4761049348B /* DaemonClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonClient.swift; sourceTree = "<group>"; };
 		EF2665D62E44844BD8334D7A /* PtyConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PtyConnection.swift; sourceTree = "<group>"; };
+		F0C7C4F373999C228684BA34 /* TerminalsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalsSheet.swift; sourceTree = "<group>"; };
 		F2BF5A28C3F7F125F61DC0C1 /* DesignTokens.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = DesignTokens.xcassets; sourceTree = "<group>"; };
 		F60EDF02CC6E0286144A4D0D /* PairingFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingFlow.swift; sourceTree = "<group>"; };
 		FC32BF7B042AC0C86E84889D /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
@@ -293,6 +295,7 @@
 				15F6031B93B497E5678BB294 /* MarkdownText.swift */,
 				B76B6E525C5A64B659C77327 /* MediaViews.swift */,
 				9A87ACF32ED2CBD7C5B76371 /* TerminalPane.swift */,
+				F0C7C4F373999C228684BA34 /* TerminalsSheet.swift */,
 				49080357470B07B76D1A6168 /* ThreadScreen.swift */,
 			);
 			path = Thread;
@@ -547,6 +550,7 @@
 				2D56830DA85CD9EAA411522E /* StatusIndicator.swift in Sources */,
 				1E1B4B4AF72B7A0308CF8453 /* TerminalPane.swift in Sources */,
 				707470CCA9A734FC1F3CD604 /* TerminalSizing.swift in Sources */,
+				E1B82019208FCD75727DD2D0 /* TerminalsSheet.swift in Sources */,
 				247945D49A70D51E68373463 /* ThreadListView.swift in Sources */,
 				505C4BA38C8A7A7489BE3552 /* ThreadScreen.swift in Sources */,
 				7362A003C9945F13F24341E6 /* ThreadTree.swift in Sources */,

@@ -451,6 +451,37 @@ final class AppStore {
         }
     }
 
+    /// A new child terminal of the thread; returns it (the sheet opens it).
+    func createTerminal(threadId: String) async -> AuxTerminal? {
+        do {
+            let t = try await client.createTerminal(threadId: threadId)
+            apply(.terminalUpserted(t))
+            return t
+        } catch {
+            lastError = AppError("Couldn't open a terminal", error)
+            return nil
+        }
+    }
+
+    func renameTerminal(_ terminalId: String, to title: String) async {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        do {
+            apply(.terminalUpserted(try await client.renameTerminal(terminalId: terminalId, title: title)))
+        } catch {
+            lastError = AppError("Couldn't rename the terminal", error)
+        }
+    }
+
+    func deleteTerminal(_ terminalId: String) async {
+        do {
+            try await client.deleteTerminal(terminalId: terminalId)
+            apply(.terminalRemoved(terminalId: terminalId))
+        } catch {
+            lastError = AppError("Couldn't stop the terminal", error)
+        }
+    }
+
     /// Run an exit card's action (`ExitState`).
     @discardableResult
     func perform(_ exit: ExitState, on threadId: String) async -> Bool {

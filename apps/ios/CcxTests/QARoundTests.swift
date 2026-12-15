@@ -335,3 +335,39 @@ struct AttentionTests {
         #expect(Attention.detect(.threadStatus(threadId: I.iosShell, status: .idle), in: state) == nil)
     }
 }
+
+@Suite("Child terminals")
+struct ChildTerminalTests {
+    @Test func eventsAddUpdateAndRemoveTerminals() throws {
+        var state = MockFixture.standard().state
+        #expect(state.terminals(forThread: I.recovery).map(\.id) == ["trm_dev", "trm_test", "trm_scratch"])
+        #expect(state.terminals(forThread: I.recovery).first?.ports == [5173, 47811])
+
+        let created = #"{"type":"terminal.created","seq":9,"ts":1,"threadId":"\#(I.recovery)","payload":{"terminal":{"id":"trm_x","threadId":"\#(I.recovery)","title":"pnpm dev","cwd":"/r","ports":[3000],"createdAt":9999999999999}}}"#
+        let e1 = try #require(DaemonEvent(event: JSONDecoder().decode(Event.self, from: Data(created.utf8))))
+        state.apply(e1)
+        #expect(state.terminals(forThread: I.recovery).last?.ports == [3000])
+
+        let deleted = #"{"type":"terminal.deleted","seq":10,"ts":2,"payload":{"terminalId":"trm_x","threadId":"\#(I.recovery)"}}"#
+        let e2 = try #require(DaemonEvent(event: JSONDecoder().decode(Event.self, from: Data(deleted.utf8))))
+        state.apply(e2)
+        #expect(!state.terminals.contains { $0.id == "trm_x" })
+
+        state.apply(.threadRemoved(id: I.recovery))
+        #expect(state.terminals(forThread: I.recovery).isEmpty)
+    }
+
+    @Test func terminalPtyAndSizeControlTargets() throws {
+        let client = LiveDaemonClient(endpoint: DaemonEndpoint(baseURL: URL(string: "http://mac.tail1.ts.net:47800")!, token: "t"))
+        let req = try #require(client.ptyRequest(.terminal("trm_1"), cols: 80, rows: 24, role: .viewer))
+        #expect(req.url?.path() == "/v1/terminals/trm_1/pty")
+        #expect(PtyTarget.terminal("trm_1").sizeControlId == "trm_1")
+        #expect(PtyTarget.lane("lane_1").sizeControlId == nil)
+        #expect(client.macHost == "mac.tail1.ts.net")
+    }
+
+    @Test func aPortOnlyOpensWhenTheMacAnswers() async {
+        #expect(await PortProbe.reachableURL(host: nil, port: 5173) == nil)
+        #expect(await PortProbe.reachableURL(host: "192.168.1.20", port: 5173) == nil) // never plain http to a LAN host
+    }
+}

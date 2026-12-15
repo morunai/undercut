@@ -25,6 +25,7 @@ struct ThreadScreen: View {
     @State private var renaming: ManagedObject?
     @State private var deleting: ManagedObject?
     @State private var defaultTabApplied = false
+    @State private var showTerminals = false
 
     var body: some View {
         Group {
@@ -118,6 +119,16 @@ struct ThreadScreen: View {
                     }
                     .accessibilityIdentifier("thread.toggleTerminal")
                     Button("Background tasks", systemImage: "square.stack.3d.up") { sheet = .background(threadId: thread.id) }
+                    if !thread.isUnmanaged {
+                        let terminals = store.state.terminals(forThread: thread.id)
+                        let ports = terminals.flatMap(\.ports)
+                        Button(terminals.isEmpty ? "Terminals" : "Terminals (\(terminals.count))",
+                               systemImage: "apple.terminal.on.rectangle") { showTerminals = true }
+                            .accessibilityIdentifier("thread.terminals")
+                        if !ports.isEmpty {
+                            Text("Listening on \(ports.map(String.init).joined(separator: ", "))")
+                        }
+                    }
                     if !agents.isEmpty {
                         Section("Subagents") {
                             ForEach(agents) { agent in
@@ -169,6 +180,7 @@ struct ThreadScreen: View {
         .fullScreenCover(item: $laneTerminal) { lane in
             LaneTerminalScreen(lane: lane)
         }
+        .sheet(isPresented: $showTerminals) { TerminalsSheet(threadId: thread.id) }
     }
 
     /// The branch of a thread that has its own worktree (not the project folder), else nil.
@@ -200,6 +212,10 @@ struct ThreadScreen: View {
     }
 
     private func consumeDeepLink() {
+        if router.pendingSheet == "terminals" {
+            router.pendingSheet = nil
+            showTerminals = true
+        }
         if router.pendingBackgroundSheet {
             router.pendingBackgroundSheet = false
             sheet = .background(threadId: threadId)
@@ -241,17 +257,9 @@ private struct ChatTab: View {
     var body: some View {
         ChatTranscriptView(threadId: thread.id, agentId: nil)
             .background(Color.ccxSurfaceBase)
-            // Messages fade out well before they reach the translucent title (QA P2: text competed with it).
-            .overlay(alignment: .top) {
-                LinearGradient(stops: [.init(color: Color.ccxSurfaceBase, location: 0),
-                                       .init(color: Color.ccxSurfaceBase.opacity(0.96), location: 0.6),
-                                       .init(color: Color.ccxSurfaceBase.opacity(0.6), location: 0.82),
-                                       .init(color: Color.ccxSurfaceBase.opacity(0), location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-                    .frame(height: CCXSpace.s24)
-                    .ignoresSafeArea(edges: .top)
-                    .allowsHitTesting(false)
-            }
+            // Messages fade out well before they reach the translucent title (QA P2: text competed with it): the
+            // hard edge keeps a solid backing under the bar, which the soft default let text show through.
+            .scrollEdgeEffectStyle(.hard, for: .top)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 ComposerArea(thread: thread, selection: .main, showTerminal: showTerminal)
             }

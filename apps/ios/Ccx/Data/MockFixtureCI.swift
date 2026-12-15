@@ -161,6 +161,30 @@ extension MockFixture {
             "resumable": .bool(false), "canFork": .bool(false)]))
     }
 
+    /// A child terminal (decoded from its wire shape: the generated initializer grows with the protocol).
+    static func auxTerminal(id: String, thread: String, title: String, cwd: String, command: String?, ports: [Int],
+                            createdAt: Int, exited: Bool = false) -> AuxTerminal {
+        var o: [String: JSONValue] = ["id": .string(id), "threadId": .string(thread), "title": .string(title),
+                                      "cwd": .string(cwd), "ports": .array(ports.map { .number(Double($0)) }),
+                                      "createdAt": .number(Double(createdAt))]
+        if let command { o["command"] = .string(command) }
+        if exited { o["exited"] = .bool(true) }
+        return try! JSONValue.object(o).decode(AuxTerminal.self)
+    }
+
+    /// Child terminals of the main demo thread: a dev server with a port, a test watcher, a shell that exited.
+    static func addAuxTerminals(to state: inout DaemonState, now: Date) {
+        let cwd = state.thread(IDs.recovery)?.workingDirectory ?? "/Users/me/code/undercut"
+        state.terminals = [
+            auxTerminal(id: "trm_dev", thread: IDs.recovery, title: "bun run dev", cwd: cwd, command: "bun run dev",
+                        ports: [5173, 47811], createdAt: now.epochMs - 3_600_000),
+            auxTerminal(id: "trm_test", thread: IDs.recovery, title: "bun test --watch", cwd: cwd + "/apps/daemon",
+                        command: "bun test --watch", ports: [], createdAt: now.epochMs - 1_800_000),
+            auxTerminal(id: "trm_scratch", thread: IDs.recovery, title: "zsh — undercut", cwd: cwd, command: nil, ports: [],
+                        createdAt: now.epochMs - 600_000, exited: true),
+        ]
+    }
+
     /// The daemon rebuilt lost terminals (`-ccxMockRecovery YES`, QA Q7).
     static func recovery(now: Date) -> RecoveryInfo {
         // Decoded from the wire shape (the generated initializers grow with every daemon release).

@@ -67,6 +67,8 @@ enum PairingCode {
     /// As typed: grouped `XXXX-XXXX`, upper case, at most 8 characters, letters the code never uses dropped.
     static func format(_ text: String) -> String {
         let n = String(normalize(text).filter(alphabet.contains).prefix(length))
+        // A dash typed after the first group stays (removing it under the cursor would eat the next keystroke).
+        if n.count == 4 && text.trimmingCharacters(in: .whitespaces).hasSuffix("-") { return n + "-" }
         guard n.count > 4 else { return n }
         return "\(n.prefix(4))-\(n.dropFirst(4))"
     }

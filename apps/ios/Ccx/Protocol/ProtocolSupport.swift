@@ -68,6 +68,7 @@ extension ListBranchesResponse: @unchecked Sendable, Equatable {
     }
 }
 extension BranchInfo: @unchecked Sendable {}
+extension AuxTerminal: Identifiable, @unchecked Sendable, JSONPatchable {}
 extension CreateThreadRequest: @unchecked Sendable {}
 extension EventPayload: @unchecked Sendable {}
 extension JSONAny: @unchecked Sendable {}
@@ -311,9 +312,9 @@ extension StateSnapshot {
     /// The fields the app uses; newer optional fields (worktrees, groups, …) stay absent.
     static func make(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest],
                      projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline],
-                     threads: [Thread]) -> StateSnapshot {
+                     threads: [Thread], terminals: [AuxTerminal]? = nil) -> StateSnapshot {
         StateSnapshot(activities: activities, agents: agents, groups: nil, lanes: lanes, permissions: permissions,
                       projects: projects, recovery: recovery, seq: seq, sessions: sessions, statuslines: statuslines,
-                      terminals: nil, threads: threads, worktrees: nil)
+                      terminals: terminals, threads: threads, worktrees: nil)
     }
 }

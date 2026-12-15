@@ -351,6 +351,7 @@ struct MockFixture: Sendable {
         addCITriage(to: &state, project: I.undercut, now: now)
         addOpenElsewhere(to: &state, now: now)
         addTerminalThread(to: &state, project: I.undercut, now: now)
+        addAuxTerminals(to: &state, now: now)
         if longTranscript { addLongThread(to: &state, project: I.undercut, now: now) }
         return MockFixture(state: state)
     }

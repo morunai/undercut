@@ -266,6 +266,28 @@ actor MockDaemonClient: DaemonClient {
                                              "updatedAt": .number(Double(Date.now.epochMs))])))
     }
 
+    func createTerminal(threadId: String) async throws -> AuxTerminal {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        let n = state.terminals(forThread: threadId).count + 1
+        let t = MockFixture.auxTerminal(id: "trm_new_\(UUID().uuidString.prefix(6).lowercased())", thread: thread.id,
+                                        title: "zsh — \(n)", cwd: thread.workingDirectory ?? "/", command: nil, ports: [],
+                                        createdAt: Date.now.epochMs)
+        emit(.terminalUpserted(t))
+        return t
+    }
+
+    func renameTerminal(terminalId: String, title: String) async throws -> AuxTerminal {
+        guard let t = state.terminals.first(where: { $0.id == terminalId }) else { throw MockError.unknownThread(terminalId) }
+        let renamed = t.patched(["title": .string(title), "userTitle": .bool(true)])
+        emit(.terminalUpserted(renamed))
+        return renamed
+    }
+
+    func deleteTerminal(terminalId: String) async throws {
+        guard state.terminals.contains(where: { $0.id == terminalId }) else { throw MockError.unknownThread(terminalId) }
+        emit(.terminalRemoved(terminalId: terminalId))
+    }
+
     func sizeControl(threadId: String) async throws -> SizeControlResponse {
         let mac = TerminalClient(clientID: "pty-mock-mac", cols: 119, deviceID: nil, remote: false, role: .primary, rows: 35)
         return SizeControlResponse(clients: [mac], controller: mac, threadID: threadId)

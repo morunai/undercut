@@ -30,6 +30,8 @@ final class LiveDaemonClient: DaemonClient {
 
     var deviceId: String? { endpoint.deviceId }
 
+    var macHost: String? { endpoint.baseURL.host(percentEncoded: false) }
+
     /// WebSocket close code the daemon uses when this device's token was revoked (`DELETE /v1/devices/:id`).
     static let revokedCloseCode = 4401
 
@@ -167,6 +169,20 @@ final class LiveDaemonClient: DaemonClient {
         try await PtyConnection.type(command + "\r", request: req)
     }
 
+    func createTerminal(threadId: String) async throws -> AuxTerminal {
+        let data = try await send(request("v1/threads/\(escape(threadId))/terminals", method: "POST", body: [String: String]()))
+        return try JSONDecoder().decode(TerminalResponse.self, from: data).terminal
+    }
+
+    func renameTerminal(terminalId: String, title: String) async throws -> AuxTerminal {
+        let data = try await send(request("v1/terminals/\(escape(terminalId))", method: "PATCH", body: ["title": title]))
+        return try JSONDecoder().decode(TerminalResponse.self, from: data).terminal
+    }
+
+    func deleteTerminal(terminalId: String) async throws {
+        _ = try await send(request("v1/terminals/\(escape(terminalId))", method: "DELETE"))
+    }
+
     func sizeControl(threadId: String) async throws -> SizeControlResponse {
         try JSONDecoder().decode(SizeControlResponse.self,
                                  from: try await send(request("v1/threads/\(escape(threadId))/size-control")))
@@ -230,6 +246,7 @@ final class LiveDaemonClient: DaemonClient {
         let path = switch target {
         case .thread(let id): "v1/threads/\(escape(id))/pty"
         case .lane(let id): "v1/lanes/\(escape(id))/pty"
+        case .terminal(let id): "v1/terminals/\(escape(id))/pty"
         }
         let url = endpoint.webSocketURL(path: path, query: [
             URLQueryItem(name: "cols", value: String(Self.clamp(cols))),

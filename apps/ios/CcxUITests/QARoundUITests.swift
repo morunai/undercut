@@ -269,3 +269,25 @@ final class QARoundUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["Stop (not available yet)"].exists)
     }
 }
+
+extension QARoundUITests {
+    @MainActor
+    func testTerminalsListPortsAndOpensANewOne() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_recovery",
+                               "-ccxSheet", "terminals", "-ccxNoNotificationPrompt", "YES"]
+        app.launch()
+        let dev = app.element("terminals.row.trm_dev")
+        XCTAssertTrue(dev.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.element("terminals.port.5173").exists)
+        screenshot(app, "terminals-sheet")
+        app.element("terminals.port.5173").tap()
+        XCTAssertTrue(app.alerts["Running on your Mac"].waitForExistence(timeout: 5))
+        app.alerts.buttons["OK"].tap()
+        app.element("terminals.new").tap()
+        let close = app.element("auxterminal.close")
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "terminals.row.trm_new_")).firstMatch.waitForExistence(timeout: 5))
+    }
+}

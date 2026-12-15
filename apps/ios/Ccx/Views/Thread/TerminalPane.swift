@@ -80,7 +80,7 @@ struct TerminalPane: View {
     /// A thin bar above the terminal (never over it): who sets the size; tap for the explanation and
     /// "Use This iPhone's Size".
     @ViewBuilder private var sizeBar: some View {
-        if case .thread = target, state == .ready, bridge.info.role != nil {
+        if target.sizeControlId != nil, state == .ready, bridge.info.role != nil {
             Button { showSizeInfo = true } label: {
                 HStack(spacing: CCXSpace.s6) {
                     Image(systemName: bridge.info.role == .primary ? "iphone" : "laptopcomputer")
@@ -326,9 +326,11 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
         self.onState = onState
     }
 
+    /// Threads and child terminals attach as viewers (the daemon makes a phone-only one primary by itself); a lane
+    /// shell is opened from the phone.
     private var role: PtyRole {
-        if case .thread = target { return .viewer }
-        return .primary // a lane shell is opened from the phone
+        if case .lane = target { return .primary }
+        return .viewer
     }
 
     func connect() {
@@ -385,8 +387,7 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
 
     /// Render at the controller's grid (a viewer) and size the tmux client to match, so tmux draws the whole window.
     func refreshSize() async {
-        guard case .thread(let threadId) = target,
-              let answer = try? await client.sizeControl(threadId: threadId) else { return }
+        guard let id = target.sizeControlId, let answer = try? await client.sizeControl(threadId: id) else { return }
         apply(answer)
     }
 
@@ -399,9 +400,9 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
     }
 
     func giveSizeControl(to clientId: String?) async {
-        guard case .thread(let threadId) = target, let clientId else { return }
+        guard let id = target.sizeControlId, let clientId else { return }
         do {
-            let answer = try await client.giveSizeControl(threadId: threadId, clientId: clientId)
+            let answer = try await client.giveSizeControl(threadId: id, clientId: clientId)
             bridge.info.controller = answer.controller
             // The `role` frame follows and switches the layout.
         } catch {

@@ -199,6 +199,8 @@ struct PairingCodecTests {
         #expect(PairingCode.format("k7q2m") == "K7Q2-M")
         #expect(PairingCode.format("k7q2m9xd99") == "K7Q2-M9XD")
         #expect(PairingCode.format("k7q") == "K7Q")
+        #expect(PairingCode.format("K7Q2-") == "K7Q2-") // typed dash kept
+        #expect(PairingCode.format("K7Q2-M") == "K7Q2-M")
     }
 
     @Test func manualAddressesTakeAPort() {

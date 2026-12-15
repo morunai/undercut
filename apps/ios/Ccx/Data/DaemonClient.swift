@@ -70,8 +70,20 @@ protocol DaemonClient: Sendable {
     /// `GET /v1/projects/:id/delete-preview`: what removing the project (with its threads) would do now.
     func projectDeletePreview(projectId: String) async throws -> ProjectDeletePreview
 
+    /// `POST /v1/threads/:id/terminals`: a new child terminal (a login shell in the thread's folder).
+    func createTerminal(threadId: String) async throws -> AuxTerminal
+
+    /// `PATCH /v1/terminals/:id {title}`.
+    func renameTerminal(terminalId: String, title: String) async throws -> AuxTerminal
+
+    /// `DELETE /v1/terminals/:id`: what runs in it stops.
+    func deleteTerminal(terminalId: String) async throws
+
     /// This client's paired device id (`DaemonEndpoint.deviceId`), nil for the Mac's own token and the mock.
     var deviceId: String? { get }
+
+    /// The Mac's address as this iPhone reaches it (MagicDNS name or Tailscale IP), for a child terminal's ports.
+    var macHost: String? { get }
 
     /// `PATCH /v1/threads/:id {title}`.
     func renameThread(threadId: String, title: String) async throws
@@ -138,15 +150,29 @@ extension DaemonClient {
         throw DaemonClientError.unsupported
     }
     var deviceId: String? { nil }
+    var macHost: String? { nil }
+    func createTerminal(threadId: String) async throws -> AuxTerminal { throw DaemonClientError.unsupported }
+    func renameTerminal(terminalId: String, title: String) async throws -> AuxTerminal { throw DaemonClientError.unsupported }
+    func deleteTerminal(terminalId: String) async throws { throw DaemonClientError.unsupported }
 }
 
 enum PtyTarget: Hashable, Sendable {
     case thread(String)
     case lane(String)
+    /// A thread's child terminal (`AuxTerminal`, `WS /v1/terminals/:id/pty`).
+    case terminal(String)
 
     var id: String {
         switch self {
-        case .thread(let id), .lane(let id): id
+        case .thread(let id), .lane(let id), .terminal(let id): id
+        }
+    }
+
+    /// What `…/size-control` takes: a thread id or a child terminal id (lanes have none).
+    var sizeControlId: String? {
+        switch self {
+        case .thread(let id), .terminal(let id): id
+        case .lane: nil
         }
     }
 }
@@ -202,6 +228,9 @@ enum DaemonEvent: Sendable {
     case laneConflict(Lane, threadIds: [String])
     /// The daemon rebuilt lost terminals (QA Q7): what stopped and which conversations continue.
     case recovery(RecoveryInfo)
+    /// A child terminal opened or changed (title, foreground command, ports, exit).
+    case terminalUpserted(AuxTerminal)
+    case terminalRemoved(terminalId: String)
     /// A paired device was revoked on the Mac. `deviceId` empty: this connection was closed with 4401 (this
     /// iPhone's own token stopped working).
     case deviceRevoked(deviceId: String)
@@ -261,6 +290,12 @@ extension DaemonEvent {
         case .recovery:
             guard let info = p.recovery else { return nil }
             self = .recovery(info)
+        case .terminalCreated, .terminalUpdated:
+            guard let terminal = p.terminal else { return nil }
+            self = .terminalUpserted(terminal)
+        case .terminalDeleted:
+            guard let id = p.terminalID ?? p.terminal?.id else { return nil }
+            self = .terminalRemoved(terminalId: id)
         case .deviceRevoked:
             guard let id = p.deviceID else { return nil }
             self = .deviceRevoked(deviceId: id)
@@ -296,6 +331,8 @@ struct DaemonState: Sendable {
     var transcripts: [TranscriptKey: [TranscriptMessage]] = [:]
     /// The daemon's last recovery (snapshot `recovery`), kept as received.
     var recovery: RecoveryInfo?
+    /// Child terminals of every thread (`StateSnapshot.terminals`, daemons with the `terminals` capability).
+    var terminals: [AuxTerminal] = []
     var seq = 0
 
     init() {}
@@ -314,6 +351,7 @@ struct DaemonState: Sendable {
         permissions = s.permissions.filter { $0.status == .pending }
         lanes = s.lanes ?? []
         recovery = s.recovery
+        terminals = s.terminals ?? []
         let laneIds = Set(lanes.map(\.id))
         laneConflicts = laneConflicts.filter { laneIds.contains($0.key) }
         seq = s.seq
@@ -330,7 +368,8 @@ struct DaemonState: Sendable {
             seq: seq,
             sessions: sessions,
             statuslines: statuslines.values.sorted { $0.threadID < $1.threadID },
-            threads: threads
+            threads: threads,
+            terminals: terminals.isEmpty ? nil : terminals
         )
     }
 
@@ -353,6 +392,7 @@ struct DaemonState: Sendable {
             agents.removeAll { $0.threadID == id }
             permissions.removeAll { $0.threadID == id }
             statuslines[id] = nil
+            terminals.removeAll { $0.threadID == id }
             transcripts = transcripts.filter { $0.key.threadId != id }
         case .threadStatus(let tid, let status):
             if let i = threads.firstIndex(where: { $0.id == tid }) {
@@ -385,6 +425,10 @@ struct DaemonState: Sendable {
             laneConflicts[lane.id] = threadIds
         case .recovery(let info):
             recovery = info
+        case .terminalUpserted(let t):
+            Self.upsert(&terminals, t)
+        case .terminalRemoved(let id):
+            terminals.removeAll { $0.id == id }
         case .deviceRevoked:
             break
         }
@@ -431,6 +475,11 @@ extension DaemonState {
 
     func threads(inProject projectId: String) -> [CcxThread] {
         threads.filter { $0.projectID == projectId }
+    }
+
+    /// A thread's child terminals, oldest first.
+    func terminals(forThread threadId: String) -> [AuxTerminal] {
+        terminals.filter { $0.threadID == threadId }.sorted { $0.createdAt < $1.createdAt }
     }
 
     func agents(forThread threadId: String) -> [Agent] {
