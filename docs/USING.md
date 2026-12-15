@@ -123,8 +123,9 @@ ccx thread list
   sidebar shows; the folder is not touched.
 - **Worktrees no thread works in** (Claude's own, a tool's, made by hand) fold under one **Worktrees** line per
   project; the dot counts those with uncommitted changes. Click one to see it and start Claude or a terminal there.
-- **Chat** (⌥⌘T) switches a Claude thread between its terminal and a read-only chat. Copy a reply, code block or
-  quote, then switch back to answer prompts. Each thread remembers its view. In **Agents** (⌘B), select a
+- **Chat** (⌥⌘T) switches a Claude thread between its terminal and chat. Copy a reply, code block or quote.
+  In Main, Return sends, Shift-Return adds a line, and dropping files inserts their quoted paths.
+  Answer questions and permissions in the terminal. Each thread remembers its view. In **Agents** (⌘B), select a
   subagent to read its chat or **Main** to return to the session.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **Fork:** "Fork thread" in the thread header (or `/branch` in the TUI, or `ccx thread fork <thread>`). The fork

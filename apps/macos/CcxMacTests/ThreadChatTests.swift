@@ -4,9 +4,9 @@ import XCTest
 
 @MainActor
 final class ThreadChatTests: XCTestCase {
-    private func makeModel(defaults: UserDefaults? = nil) -> AppModel {
+    private func makeModel(defaults: UserDefaults? = nil, api: FakeAPI = FakeAPI()) -> AppModel {
         let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
-        return AppModel(config: config, api: FakeAPI(), defaults: defaults ?? scratchDefaults())
+        return AppModel(config: config, api: api, defaults: defaults ?? scratchDefaults())
     }
 
     private func agent(_ id: String, thread: CcxThread, claudeId: String? = nil, kind: String = "subagent") -> Agent {
@@ -191,5 +191,141 @@ final class ThreadChatTests: XCTestCase {
             Ccx.copy(text, to: pasteboard)
             XCTAssertEqual(pasteboard.string(forType: .string), text)
         }
+    }
+
+    private func composer(_ api: FakeAPI) -> (AppModel, ChatDraft) {
+        let model = makeModel(api: api)
+        model.store.load(api.snapshot)
+        model.showChat(Fixtures.thread())
+        let draft = model.chatDraft(for: "thr_1")
+        draft.text = "Dự án mới"
+        return (model, draft)
+    }
+
+    func testOnlySubmittedClearsTheDraft() async {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        for delivery: PromptDelivery? in [.pending, .launched, nil] {
+            api.promptResult = PromptResponse(delivery: delivery, ok: true)
+            await draft.send(in: model)?.value
+            XCTAssertEqual(draft.text, "Dự án mới")
+            XCTAssertNotNil(draft.notice)
+            if delivery == .pending { XCTAssertTrue(draft.notice?.contains("waiting in the terminal") == true) }
+        }
+        api.promptResult = PromptResponse(delivery: .submitted, ok: true)
+        await draft.send(in: model)?.value
+        XCTAssertEqual(draft.text, "")
+        XCTAssertNil(draft.notice)
+        XCTAssertFalse(draft.sending)
+        XCTAssertEqual(api.calls, Array(repeating: "prompt thr_1 Dự án mới", count: 4))
+    }
+
+    func testRefusalAndConnectionFailureKeepDraft() async {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        api.error = DaemonClientError.http(status: 409, code: "conflict", message: "input pending\nin the terminal")
+        await draft.send(in: model)?.value
+        XCTAssertEqual(draft.text, "Dự án mới")
+        XCTAssertEqual(draft.notice, "Input pending in the terminal.")
+        draft.text += "!"
+        XCTAssertNil(draft.notice)
+        api.error = URLError(.timedOut)
+        await draft.send(in: model)?.value
+        XCTAssertNotNil(draft.notice)
+        XCTAssertEqual(draft.text, "Dự án mới!")
+    }
+
+    func testInFlightPromptBlocksDoubleReturnAndKeepsLaterEdits() async {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        let task = draft.send(in: model)
+        XCTAssertTrue(draft.sending)
+        XCTAssertNil(draft.send(in: model))
+        draft.text = "Next question"
+        await task?.value
+        XCTAssertEqual(api.calls, ["prompt thr_1 Dự án mới"])
+        XCTAssertEqual(draft.text, "Next question")
+    }
+
+    func testDraftFollowsMainOnlyAndSurvivesViewChanges() {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        let thread = Fixtures.thread()
+        let a = agent("tool", thread: thread, claudeId: "agent")
+        model.store.apply(.agentUpserted(a))
+        model.showChat(thread, agent: a)
+        XCTAssertNil(draft.send(in: model))
+        model.toggleChat(thread)
+        XCTAssertNil(draft.send(in: model))
+        model.showChat(thread)
+        XCTAssertTrue(draft.canSend(in: model))
+        XCTAssertEqual(model.chatDraft(for: thread.id).text, "Dự án mới")
+        XCTAssertEqual(model.chatDraft(for: "other").text, "")
+        XCTAssertTrue(api.calls.isEmpty)
+    }
+
+    func testCannotSendWhileWorkingWaitingOrEmpty() {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        for status in ["working", "needs_input"] {
+            model.store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(status: status))))
+            XCTAssertNil(draft.send(in: model))
+        }
+        model.store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(extra: ["awaitingTrust": true]))))
+        XCTAssertNil(draft.send(in: model))
+        model.store.apply(.threadUpserted(Fixtures.thread()))
+        model.store.apply(.threadActivity(threadId: "thr_1", activity: Fixtures.activity()))
+        XCTAssertNil(draft.send(in: model))
+        model.store.apply(.threadActivity(threadId: "thr_1", activity: nil))
+        XCTAssertTrue(draft.canSend(in: model))
+        draft.text = "  \n"
+        XCTAssertNil(draft.send(in: model))
+        draft.text = "Next"
+        let permission = Fixtures.decode(PermissionRequest.self, ["id": "prm_1", "threadId": "thr_1", "toolName": "Bash",
+            "toolInput": [:], "inputDigest": "d", "status": "pending", "createdAt": 1, "expiresAt": 2])
+        model.store.apply(.permission(permission))
+        XCTAssertNil(draft.send(in: model))
+        XCTAssertTrue(api.calls.isEmpty)
+    }
+
+    func testShiftReturnInsertsNewlineAndReturnSendsMarkedWord() throws {
+        let editor = ChatEditor()
+        var draft = "", prompts: [String] = []
+        editor.edit = { draft = $0 }
+        editor.send = { prompts.append(draft) }
+        func pressReturn(_ flags: NSEvent.ModifierFlags) throws {
+            editor.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: false, keyCode: 36)))
+        }
+        editor.insertText("Check", replacementRange: editor.selectedRange())
+        try pressReturn(.shift)
+        XCTAssertEqual(draft, "Check\n")
+        XCTAssertTrue(prompts.isEmpty)
+        editor.setMarkedText("mới", selectedRange: NSRange(location: 3, length: 0), replacementRange: editor.selectedRange())
+        XCTAssertTrue(editor.hasMarkedText())
+        try pressReturn([])
+        XCTAssertEqual(prompts, ["Check\nmới"])
+        XCTAssertFalse(editor.hasMarkedText())
+    }
+
+    func testSendButtonIncludesEntirelyMarkedDraft() {
+        let editor = ChatEditor()
+        var draft = "", prompt = ""
+        editor.edit = { draft = $0 }
+        editor.send = { prompt = draft }
+        editor.setMarkedText("mới", selectedRange: NSRange(location: 3, length: 0), replacementRange: editor.selectedRange())
+        XCTAssertEqual(draft, "mới")
+        editor.submit()
+        XCTAssertEqual(prompt, "mới")
+        XCTAssertFalse(editor.hasMarkedText())
+    }
+
+    func testDroppedPathsReplaceSelectionInOrder() {
+        let editor = ChatEditor()
+        editor.string = "Review these please"
+        editor.setSelectedRange(NSRange(location: 7, length: 5))
+        editor.insertFiles([URL(fileURLWithPath: "/tmp/acme cart"), URL(fileURLWithPath: "/tmp/a&b")])
+        XCTAssertEqual(editor.string, "Review /tmp/acme\\ cart /tmp/a\\&b please")
     }
 }

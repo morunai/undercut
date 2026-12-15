@@ -1,0 +1,211 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+@Observable
+final class ChatDraft {
+    var text = "" {
+        didSet {
+            if oldValue != text { notice = nil }
+        }
+    }
+    private(set) var sending = false
+    private(set) var notice: String?
+
+    private let threadId: String
+
+    init(threadId: String) { self.threadId = threadId }
+
+    func canSend(in model: AppModel) -> Bool {
+        let store = model.store
+        guard !sending, let thread = store.thread(threadId), model.showsChat(thread),
+              model.chatAgent(for: thread) == nil, thread.status != .working,
+              store.state.activities[threadId]?.state != .working,
+              thread.status != .needsInput, thread.awaitingTrust != true,
+              store.state.pendingPermission(forThread: threadId) == nil else { return false }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Take the snapshot before yielding. Another Return cannot submit it twice, and the
+    /// response must not erase a new draft typed while the daemon was checking the terminal.
+    @discardableResult
+    func send(in model: AppModel) -> Task<Void, Never>? {
+        guard canSend(in: model) else { return nil }
+        let prompt = text
+        sending = true
+        notice = nil
+        return Task {
+            defer { sending = false }
+            do {
+                let response = try await model.api.sendPrompt(threadId: threadId, text: prompt)
+                switch response.ok ? response.delivery : nil {
+                case .submitted:
+                    if text == prompt { text = "" }
+                case .pending:
+                    notice = "Your message is waiting in the terminal."
+                case .launched:
+                    notice = "Claude started with your message. Check the terminal before resending."
+                case nil:
+                    notice = "Delivery unconfirmed. Check the terminal before resending."
+                }
+            } catch {
+                notice = ErrorText.humanize(error).sentence.split(whereSeparator: \.isNewline).joined(separator: " ")
+            }
+        }
+    }
+}
+
+struct ChatComposer: View {
+    @Environment(AppModel.self) private var model
+    let draft: ChatDraft
+    @StateObject private var editor = ChatEditor()
+
+    var body: some View {
+        let enabled = draft.canSend(in: model)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .bottom, spacing: 8) {
+                PromptField(editor: editor, text: draft.text, edit: { [draft] in draft.text = $0 },
+                            send: { [model, draft] in draft.send(in: model) })
+                    .overlay(alignment: .topLeading) {
+                        if draft.text.isEmpty {
+                            Text("Message Claude").foregroundStyle(Chrome.textTertiary).allowsHitTesting(false)
+                        }
+                    }
+                    .padding(.vertical, 5)
+                Button { editor.submit() } label: {
+                    Image(systemName: draft.sending ? "ellipsis" : "arrow.up")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(enabled ? Color.ccxActionPrimaryFg : Chrome.textTertiary)
+                        .frame(width: 28, height: 28)
+                        .background(enabled ? Color.ccxActionPrimaryBg : Chrome.tabHover, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!enabled)
+                .accessibilityLabel("Send")
+                .help("Send (Return) · New line (Shift-Return)")
+            }
+            .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 8)
+            .background(Color.ccxChatWell, in: .rect(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Chrome.hairline))
+            .dropDestination(for: URL.self) { urls, _ in
+                guard urls.contains(where: \.isFileURL) else { return false }
+                editor.insertFiles(urls)
+                return true
+            }
+            if let notice = draft.notice {
+                Text(notice).font(.system(size: 12)).foregroundStyle(Color.ccxStatusNeedsInputDot)
+                    .lineLimit(1).help(notice)
+            }
+        }
+        .frame(maxWidth: 740)
+        .padding(.horizontal, 24).padding(.vertical, 12)
+    }
+}
+
+/// Keep the marked word visible to the Send button without replacing the editor's composition.
+final class ChatEditor: NSTextView, ObservableObject {
+    var edit: (String) -> Void = { _ in }
+    var send: () -> Void = {}
+
+    override func didChangeText() {
+        super.didChangeText()
+        edit(string)
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        edit(self.string)
+    }
+
+    func submit() {
+        edit(TextComposition.commit(in: self))
+        send()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard event.keyCode == 36 || event.keyCode == 76,
+              event.modifierFlags.isDisjoint(with: [.control, .option, .command]) else {
+            return super.keyDown(with: event)
+        }
+        if event.modifierFlags.contains(.shift) {
+            TextComposition.commit(in: self)
+            insertNewline(nil)
+        } else if !event.isARepeat {
+            submit()
+        }
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingPasteboard.availableType(from: [.fileURL]) != nil { return .copy }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingPasteboard.availableType(from: [.fileURL]) != nil { return .copy }
+        return super.draggingUpdated(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        sender.draggingPasteboard.availableType(from: [.fileURL]) != nil || super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let files = TerminalDrop.files(from: sender.draggingPasteboard)
+        guard !files.isEmpty else { return super.performDragOperation(sender) }
+        insertFiles(files)
+        return true
+    }
+
+    func insertFiles(_ files: [URL]) {
+        guard let paths = TerminalDrop.text(forFiles: files) else { return }
+        TextComposition.commit(in: self)
+        insertText(paths, replacementRange: selectedRange())
+    }
+}
+
+private struct PromptField: NSViewRepresentable {
+    let editor: ChatEditor
+    let text: String
+    let edit: (String) -> Void
+    let send: () -> Void
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        editor.isRichText = false
+        editor.drawsBackground = false
+        editor.font = .systemFont(ofSize: 14)
+        editor.textColor = .labelColor
+        editor.isAutomaticQuoteSubstitutionEnabled = false
+        editor.isAutomaticDashSubstitutionEnabled = false
+        editor.allowsUndo = true
+        editor.isVerticallyResizable = true
+        editor.autoresizingMask = [.width]
+        editor.textContainer?.widthTracksTextView = true
+        editor.textContainer?.lineFragmentPadding = 0
+        editor.registerForDraggedTypes([.fileURL])
+        editor.setAccessibilityLabel("Message Claude")
+        scroll.documentView = editor
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        editor.edit = edit
+        editor.send = send
+        if editor.string != text && !editor.hasMarkedText() { editor.string = text }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0, let font = editor.font else { return nil }
+        // Include the empty line after Shift-Return.
+        let sample = (text + "\u{200B}") as NSString
+        let line = editor.layoutManager?.defaultLineHeight(for: font) ?? 17
+        let limit = 5 * line
+        let bounds = sample.boundingRect(with: NSSize(width: width, height: limit),
+                                         options: .usesLineFragmentOrigin, attributes: [.font: font])
+        let height = min(limit, max(18, ceil(bounds.height) + 1))
+        return CGSize(width: width, height: height)
+    }
+}

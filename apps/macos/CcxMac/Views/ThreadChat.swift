@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The thread's terminal owns all prompts and decisions, including while reading a subagent.
+/// Only Main accepts replies. Questions and permission decisions still belong to the terminal.
 struct ThreadChat: View {
     @Environment(AppModel.self) private var model
     let thread: CcxThread
@@ -29,7 +29,11 @@ struct ThreadChat: View {
                     .foregroundStyle(Chrome.textTertiary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if let message = thread.chatWaitingMessage(hasPermission: store.state.pendingPermission(forThread: thread.id) != nil) {
+            let hasPermission = store.state.pendingPermission(forThread: thread.id) != nil
+            if agent == nil {
+                ChatComposer(draft: model.chatDraft(for: thread.id))
+            }
+            if let message = thread.chatWaitingMessage(hasPermission: hasPermission) {
                 HStack(spacing: 8) {
                     Image(systemName: "hand.raised").foregroundStyle(Color.ccxStatusNeedsInputDot)
                     Text(message).font(.system(size: 12, weight: .medium))

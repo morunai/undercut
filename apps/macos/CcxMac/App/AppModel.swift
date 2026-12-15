@@ -53,6 +53,7 @@ final class AppModel {
     var agentsPanelOpen = false
     /// Per-thread tool call id. The Claude transcript id can arrive later, on SubagentStart.
     private var chatAgentIds: [String: String] = [:]
+    @ObservationIgnored private var chatDrafts: [String: ChatDraft] = [:]
     var columnVisibility: NavigationSplitViewVisibility = .all
     /// Project the "+" menu targets when no tab is selected.
     var focusedProjectId: String?
@@ -380,6 +381,14 @@ final class AppModel {
         thread.canShowChat && chatThreads.contains(thread.id)
     }
 
+    /// Keep unsent text across tab, agent and terminal switches, in memory only.
+    func chatDraft(for threadId: String) -> ChatDraft {
+        if let draft = chatDrafts[threadId] { return draft }
+        let draft = ChatDraft(threadId: threadId)
+        chatDrafts[threadId] = draft
+        return draft
+    }
+
     func chatAgent(for thread: CcxThread) -> Agent? {
         guard showsChat(thread), let id = chatAgentIds[thread.id] else { return nil }
         return store.state.agents.first { $0.threadID == thread.id && $0.id == id && $0.kind == .subagent }
@@ -589,6 +598,7 @@ final class AppModel {
             if case .terminal(let id) = s.target, !liveTerminals.contains(id) { terminals.close(s.target) }
         }
         let threads = Set(store.state.threads.map(\.id))
+        chatDrafts = chatDrafts.filter { threads.contains($0.key) }
         for id in chatThreads.subtracting(threads) { leaveChat(id) }
         let lanes = Set(store.state.lanes.map(\.id))
         let before = tabs.tabs
