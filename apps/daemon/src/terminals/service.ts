@@ -65,6 +65,9 @@ export interface AuxTerminalsDeps {
   log?: (message: string, err?: unknown) => void;
 }
 
+/** How long a delete preview waits for fresh jobs and ports. */
+const PLAN_REFRESH_MS = 3_000;
+
 export class AuxTerminals {
   private timer: ReturnType<typeof setInterval> | undefined;
   private running: Promise<void> | undefined;
@@ -144,10 +147,14 @@ export class AuxTerminals {
     this.update(terminal, { exited: false, command: null, ports: [] });
   }
 
-  /** Thread delete preview: what closing its terminals stops. */
+  /**
+   * Thread delete preview: what closing its terminals stops. Jobs and ports are read again first (a server that
+   * started listening since the last pass must be named; QA 2026-12-15), bounded so a preview never hangs.
+   */
   async plan(threadId: string): Promise<DeleteTerminalPlan[]> {
+    if (this.deps.store.listTerminals(threadId).length === 0) return [];
+    await this.freshPass(PLAN_REFRESH_MS);
     const terminals = this.deps.store.listTerminals(threadId);
-    if (terminals.length === 0) return [];
     const windows = await this.windows();
     return terminals.map((t) => this.planOf(t, windows.get(t.id)));
   }
@@ -203,6 +210,20 @@ export class AuxTerminals {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     await this.running?.catch(() => undefined);
+  }
+
+  /** A pass that starts now (after one in flight, which may have read the processes earlier), at most `ms`. */
+  async freshPass(ms: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+    });
+    const run = (async () => {
+      await this.running?.catch(() => undefined);
+      await this.check();
+    })();
+    await Promise.race([run, late]);
+    if (timer) clearTimeout(timer);
   }
 
   /** One monitor pass (coalesced while one runs). */
