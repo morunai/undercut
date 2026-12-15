@@ -2,17 +2,6 @@ import AppKit
 import Observation
 import SwiftUI
 
-enum RightPanel: String, CaseIterable, Identifiable {
-    case agents, transcript
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .agents: "Agents"
-        case .transcript: "Transcript"
-        }
-    }
-}
-
 /// Confirmation and edit sheets.
 enum SheetRequest: Identifiable, Equatable {
     case renameThread(String)
@@ -61,8 +50,9 @@ final class AppModel {
     var sheet: SheetRequest? {
         didSet { if sheet != oldValue { InputCapture.shared.refresh() } }
     }
-    var rightPanel: RightPanel?
-    var selectedAgentId: String?
+    var agentsPanelOpen = false
+    /// Per-thread tool call id. The Claude transcript id can arrive later, on SubagentStart.
+    private var chatAgentIds: [String: String] = [:]
     var columnVisibility: NavigationSplitViewVisibility = .all
     /// Project the "+" menu targets when no tab is selected.
     var focusedProjectId: String?
@@ -390,21 +380,41 @@ final class AppModel {
         thread.canShowChat && chatThreads.contains(thread.id)
     }
 
-    func toggleChat(_ thread: CcxThread) {
+    func chatAgent(for thread: CcxThread) -> Agent? {
+        guard showsChat(thread), let id = chatAgentIds[thread.id] else { return nil }
+        return store.state.agents.first { $0.threadID == thread.id && $0.id == id && $0.kind == .subagent }
+    }
+
+    func showChat(_ thread: CcxThread, agent: Agent? = nil) {
         guard thread.canShowChat else { return }
+        if let agent, agent.threadID != thread.id || agent.kind != .subagent { return }
+        projectLanding = nil
+        worktreeLanding = nil
         splitFocused = split == .thread(thread.id)
+        chatAgentIds[thread.id] = agent?.id
+        guard !showsChat(thread) else { return }
+        // The focused view reports focus-out when detached. If a different control owns
+        // focus, mark this view unfocused too so tmux keeps copy mode on the next focus-in.
+        if let view = terminals.existing(.thread(thread.id))?.view, let window = view.window,
+           window.firstResponder !== view {
+            view.reportFocusLost()
+        }
+        chatThreads.insert(thread.id)
+    }
+
+    func toggleChat(_ thread: CcxThread) {
         if showsChat(thread) {
-            chatThreads.remove(thread.id)
+            splitFocused = split == .thread(thread.id)
+            leaveChat(thread.id)
             focusMain(thread.id)
         } else {
-            // The focused view reports focus-out when detached. If a different control owns
-            // focus, mark this view unfocused too so tmux keeps copy mode on the next focus-in.
-            if let view = terminals.existing(.thread(thread.id))?.view, let window = view.window,
-               window.firstResponder !== view {
-                view.reportFocusLost()
-            }
-            chatThreads.insert(thread.id)
+            showChat(thread)
         }
+    }
+
+    private func leaveChat(_ threadId: String) {
+        chatAgentIds[threadId] = nil
+        chatThreads.remove(threadId)
     }
 
     // MARK: History / find (⌘F)
@@ -448,7 +458,7 @@ final class AppModel {
 
     /// "Show Terminal" / Review for a question only the terminal can answer: open the tab, back to live, keyboard in.
     func showTerminal(_ threadId: String) {
-        chatThreads.remove(threadId)
+        leaveChat(threadId)
         open(.thread(threadId))
         let h = history(threadId)
         if h.isScrolledBack { Task { await h.jumpToLive() } }
@@ -579,7 +589,7 @@ final class AppModel {
             if case .terminal(let id) = s.target, !liveTerminals.contains(id) { terminals.close(s.target) }
         }
         let threads = Set(store.state.threads.map(\.id))
-        if !chatThreads.isSubset(of: threads) { chatThreads.formIntersection(threads) }
+        for id in chatThreads.subtracting(threads) { leaveChat(id) }
         let lanes = Set(store.state.lanes.map(\.id))
         let before = tabs.tabs
         tabs.prune { tab in
@@ -843,8 +853,8 @@ final class AppModel {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
-    func toggleRightPanel(_ panel: RightPanel = .agents) {
-        rightPanel = rightPanel == panel ? nil : panel
+    func toggleAgentsPanel() {
+        agentsPanelOpen.toggle()
     }
 
     func toggleSidebar() {

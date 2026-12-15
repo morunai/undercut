@@ -81,10 +81,25 @@ enum Automation {
             run(parts[2], model: model)
         case "toggle-chat":
             if model.config.isIsolated, let t = model.activeThread { model.toggleChat(t) }
+        case "chat-agent":
+            guard model.config.isIsolated, let thread = model.activeThread else { return }
+            if parts.count == 1 {
+                model.showChat(thread)
+            } else if let agent = model.store.state.agents(forThread: thread.id).first(where: { $0.id == parts[1] }) {
+                model.showChat(thread, agent: agent)
+            }
         case "fake-transcript":
-            // fake-transcript:<thread>: append another sample turn each time.
+            // fake-transcript:<thread>[:<agent id>]: append a sample turn to Main or a subagent.
             guard model.config.isIsolated, parts.count > 1, let thread = model.store.thread(parts[1]) else { return }
             let session = thread.activeSessionID ?? "demo"
+            let agentId = parts.count > 2 ? parts[2] : nil
+            if let agentId {
+                let agent = Agent(agentID: agentId, agentType: nil, backgroundTaskID: nil, endedAt: nil, exitCode: nil,
+                                  id: "tool-\(agentId)", kind: .subagent, label: "Review payment retries", outputPath: nil,
+                                  parentAgentID: nil, sessionID: session, startedAt: Date().epochMs, status: .running,
+                                  summary: nil, threadID: thread.id, transcriptPath: nil, turnEndedAt: nil)
+                model.store.apply(.agentUpserted(agent))
+            }
             let turn = UUID().uuidString
             let reply = """
             ## Checkout update
@@ -113,14 +128,19 @@ enum Automation {
                 ["kind": "tool_result", "toolUseId": turn, "content": "OK"],
                 ["kind": "assistant_text", "text": reply],
             ]
+            if agentId != nil {
+                rows[0]["text"] = "Check retry behavior after a timeout."
+                rows[3]["text"] = "## Retry review\nThe cart stays intact. The retry reuses the original `paymentId`."
+            }
             for i in rows.indices {
+                rows[i]["agentId"] = agentId
                 rows[i]["uuid"] = "\(turn)-\(i)"
                 rows[i]["sessionId"] = session
                 rows[i]["ts"] = Date().epochMs + i
             }
             if let data = try? JSONSerialization.data(withJSONObject: rows),
                let messages = try? JSONDecoder().decode([TranscriptMessage].self, from: data) {
-                model.store.apply(.transcriptAppended(threadId: thread.id, agentId: nil, messages: messages))
+                model.store.apply(.transcriptAppended(threadId: thread.id, agentId: agentId, messages: messages))
             }
         case "finish-onboarding": model.daemon.finishOnboarding()
         case "open-thread": if parts.count > 1 { model.open(.thread(parts[1])) }
@@ -130,7 +150,7 @@ enum Automation {
         case "palette": model.paletteOpen = true
         case "palette-query":
             model.paletteOpen = true
-        case "panel": model.rightPanel = parts.count > 1 ? RightPanel(rawValue: parts[1]) : nil
+        case "panel": model.agentsPanelOpen = parts.count > 1 && parts[1] == "agents"
         case "sheet":
             guard parts.count > 2 else { return }
             let id = parts[2]
@@ -429,6 +449,8 @@ enum Automation {
         let json: [String: Any] = [
             "isActive": NSApp.isActive,
             "canBecomeKey": window?.canBecomeKey ?? false,
+            "agentsPanelOpen": model.agentsPanelOpen,
+            "chatAgent": model.activeThread.flatMap { model.chatAgent(for: $0)?.agentID } ?? "",
             "keyWindow": NSApp.keyWindow.map { $0.isSheet ? "sheet" : "main" } ?? "none",
             "firstResponder": responderDesc,
             "captured": InputCapture.shared.isCaptured,

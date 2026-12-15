@@ -53,8 +53,7 @@ struct MainView: View {
                 }
                 .background(Color.ccxSurfaceBase)
                 .ignoresSafeArea(.container, edges: .top)
-                .inspector(isPresented: Binding(get: { model.rightPanel != nil },
-                                                set: { if !$0 { model.rightPanel = nil } })) {
+                .inspector(isPresented: $model.agentsPanelOpen) {
                     InspectorView()
                         .inspectorColumnWidth(min: 260, ideal: 320, max: 480)
                 }

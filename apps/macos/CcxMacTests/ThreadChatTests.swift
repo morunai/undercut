@@ -4,12 +4,104 @@ import XCTest
 
 @MainActor
 final class ThreadChatTests: XCTestCase {
+    private func makeModel(defaults: UserDefaults? = nil) -> AppModel {
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
+        return AppModel(config: config, api: FakeAPI(), defaults: defaults ?? scratchDefaults())
+    }
+
+    private func agent(_ id: String, thread: CcxThread, claudeId: String? = nil, kind: String = "subagent") -> Agent {
+        var json: [String: Any] = ["id": id, "threadId": thread.id, "sessionId": "session", "kind": kind,
+                                   "label": "Check checkout", "startedAt": 1000, "status": "running"]
+        json["agentId"] = claudeId
+        return Fixtures.decode(Agent.self, json)
+    }
+
+    func testOnlyAgentsOpensThePanel() {
+        let defaults = scratchDefaults()
+        defaults.set("transcript", forKey: "ccx.rightPanel")
+        let model = makeModel(defaults: defaults)
+        XCTAssertFalse(model.agentsPanelOpen)
+        model.toggleAgentsPanel()
+        XCTAssertTrue(model.agentsPanelOpen)
+        model.toggleAgentsPanel()
+        XCTAssertFalse(model.agentsPanelOpen)
+        #if DEBUG
+        Automation.run("panel:agents", model: model)
+        XCTAssertTrue(model.agentsPanelOpen)
+        Automation.run("panel:transcript", model: model)
+        XCTAssertFalse(model.agentsPanelOpen)
+        #endif
+    }
+
+    func testAgentOpensChatAndBackToMainKeepsPanelAndChatOpen() {
+        let model = makeModel(), thread = Fixtures.thread()
+        let a = agent("tool", thread: thread, claudeId: "agent")
+        model.store.apply(.agentUpserted(a))
+        model.toggleAgentsPanel()
+        model.showChat(thread, agent: a)
+        XCTAssertTrue(model.showsChat(thread))
+        XCTAssertTrue(model.agentsPanelOpen)
+        XCTAssertEqual(TranscriptKey(thread: thread, agent: model.chatAgent(for: thread)),
+                       TranscriptKey(threadId: thread.id, agentId: "agent"))
+        model.showChat(thread)
+        XCTAssertTrue(model.agentsPanelOpen)
+        XCTAssertTrue(model.showsChat(thread))
+        XCTAssertEqual(TranscriptKey(thread: thread, agent: model.chatAgent(for: thread)),
+                       TranscriptKey(threadId: thread.id, agentId: nil))
+    }
+
+    func testPendingAgentWaitsForItsOwnTranscriptId() {
+        let model = makeModel(), thread = Fixtures.thread()
+        let pending = agent("tool", thread: thread)
+        model.store.apply(.agentUpserted(pending))
+        model.showChat(thread, agent: pending)
+        XCTAssertNil(TranscriptKey(thread: thread, agent: model.chatAgent(for: thread)))
+        model.store.apply(.agentUpserted(agent("tool", thread: thread, claudeId: "ready")))
+        XCTAssertEqual(TranscriptKey(thread: thread, agent: model.chatAgent(for: thread))?.agentId, "ready")
+    }
+
+    func testSelectionsStayWithTheirThreadsAndClearOnReturnToTerminal() {
+        let model = makeModel(), a = Fixtures.thread(), b = Fixtures.thread(Fixtures.threadJSON(id: "b"))
+        let first = agent("first", thread: a, claudeId: "one")
+        let second = agent("second", thread: b, claudeId: "two")
+        model.store.apply(.agentUpserted(first))
+        model.store.apply(.agentUpserted(second))
+        model.showChat(a, agent: second)
+        model.showChat(a, agent: agent("job", thread: a, kind: "shell"))
+        XCTAssertFalse(model.showsChat(a))
+        model.showChat(a, agent: first)
+        model.showChat(b, agent: second)
+        XCTAssertEqual(model.chatAgent(for: a)?.id, first.id)
+        XCTAssertEqual(model.chatAgent(for: b)?.id, second.id)
+        model.toggleChat(a)
+        model.toggleChat(a)
+        XCTAssertNil(model.chatAgent(for: a))
+        XCTAssertEqual(model.chatAgent(for: b)?.id, second.id)
+    }
+
+    func testAgentLiveMessagesAndPagingStaySeparateFromMain() async {
+        let api = FakeAPI(), thread = Fixtures.thread()
+        func message(_ id: String) -> TranscriptMessage {
+            Fixtures.decode(TranscriptMessage.self, ["kind": "assistant_text", "uuid": id, "sessionId": "s", "ts": 1, "text": id])
+        }
+        func page(_ id: String, next: String? = nil) -> TranscriptPage {
+            TranscriptPage(agentID: "agent", messages: [message(id)], nextCursor: next, sessionID: "s", threadID: thread.id)
+        }
+        api.transcriptPages = [nil: page("recent", next: "older"), "older": page("early")]
+        let store = MacStore(api: api)
+        store.apply(.transcriptAppended(threadId: thread.id, agentId: nil, messages: [message("main")]))
+        await store.loadTranscript(threadId: thread.id, agentId: "agent")
+        XCTAssertTrue(store.hasOlderTranscript(threadId: thread.id, agentId: "agent"))
+        XCTAssertFalse(store.hasOlderTranscript(threadId: thread.id, agentId: nil))
+        store.apply(.transcriptAppended(threadId: thread.id, agentId: "agent", messages: [message("live")]))
+        await store.loadOlderTranscript(threadId: thread.id, agentId: "agent")
+        XCTAssertEqual(store.transcript(threadId: thread.id, agentId: "agent").map(\.uuid), ["early", "recent", "live"])
+        XCTAssertEqual(store.transcript(threadId: thread.id, agentId: nil).map(\.uuid), ["main"])
+    }
+
     func testViewChoicePersistsPerClaudeThread() {
         let defaults = scratchDefaults()
-        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
-        func model() -> AppModel {
-            AppModel(config: config, api: FakeAPI(), defaults: defaults)
-        }
+        func model() -> AppModel { makeModel(defaults: defaults) }
         let a = Fixtures.thread(), b = Fixtures.thread(Fixtures.threadJSON(id: "b", kind: "fork"))
         let first = model()
         XCTAssertFalse(first.showsChat(a))
@@ -24,8 +116,7 @@ final class ThreadChatTests: XCTestCase {
     }
 
     func testTerminalThreadsStayInTerminal() {
-        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
-        let model = AppModel(config: config, api: FakeAPI(), defaults: scratchDefaults())
+        let model = makeModel()
         for running in [true, false] {
             let shell = Fixtures.thread(Fixtures.threadJSON(kind: "terminal", extra: ["claudeRunning": running]))
             XCTAssertFalse(shell.canShowChat)
@@ -35,8 +126,7 @@ final class ThreadChatTests: XCTestCase {
     }
 
     func testReviewReturnsToTerminal() {
-        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
-        let model = AppModel(config: config, api: FakeAPI(), defaults: scratchDefaults())
+        let model = makeModel()
         let thread = Fixtures.thread()
         model.toggleChat(thread)
         model.showTerminal(thread.id)

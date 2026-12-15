@@ -1,93 +1,33 @@
 import SwiftUI
 
-/// The main transcript only. Prompts and decisions stay in the terminal.
+/// The thread's terminal owns all prompts and decisions, including while reading a subagent.
 struct ThreadChat: View {
     @Environment(AppModel.self) private var model
     let thread: CcxThread
-    @State private var position: ChatPosition?
-    @State private var firstShown: String?
-    @State private var loadingOlder = false
-    @FocusState private var focused: Bool
 
     var body: some View {
         let store = model.store
-        let messages = store.transcript(threadId: thread.id, agentId: nil)
-        let page = ChatPage(messages: messages, firstShown: firstShown)
-        let shown = page.shown
+        let agent = model.chatAgent(for: thread)
         VStack(spacing: 0) {
-            GeometryReader { viewport in
-                let height = viewport.size.height
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        // Measure this page exactly. Lazy height estimates can put the end of a long
-                        // reply offscreen even when the reader is at the bottom.
-                        VStack(alignment: .leading, spacing: 18) {
-                            if page.earlier != nil || store.hasOlderTranscript(threadId: thread.id, agentId: nil) {
-                                Button("Load earlier messages") {
-                                    if let earlier = page.earlier {
-                                        firstShown = earlier
-                                    } else {
-                                        loadingOlder = true
-                                    }
-                                }
-                                .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink)
-                                .frame(maxWidth: .infinity)
-                                .disabled(loadingOlder)
-                                .task(id: loadingOlder) {
-                                    guard loadingOlder else { return }
-                                    await store.loadOlderTranscript(threadId: thread.id, agentId: nil)
-                                    let loaded = store.transcript(threadId: thread.id, agentId: nil)
-                                    let updated = ChatPage(messages: loaded, firstShown: firstShown)
-                                    firstShown = updated.earlier ?? updated.shown.first?.id
-                                    loadingOlder = false
-                                }
-                            }
-                            ForEach(shown) { item in
-                                ChatRow(item: item).id(item.id)
-                            }
-                            Color.clear.frame(height: 1).id("chat-end")
-                        }
-                        .id("chat-start")
-                        .textSelection(.enabled)
-                        .frame(maxWidth: 740, alignment: .leading)
-                        .padding(.horizontal, 24).padding(.top, 20)
-                        .frame(maxWidth: .infinity)
-                        .onGeometryChange(for: ChatPosition.self) { content in
-                            ChatPosition(content: content.frame(in: .scrollView), viewport: height)
-                        } action: { position = $0 }
+            if let agent {
+                HStack(spacing: 10) {
+                    Button { model.showChat(thread) } label: {
+                        Label("Back to Main", systemImage: "chevron.left")
                     }
-                    .overlay {
-                        if shown.isEmpty {
-                            Text("No messages yet.").foregroundStyle(Chrome.textTertiary)
-                        }
-                    }
-                    .focusable()
-                    .focusEffectDisabled()
-                    .focused($focused)
-                    .onKeyPress(.home) {
-                        proxy.scrollTo("chat-start", anchor: .top)
-                        return .handled
-                    }
-                    .onKeyPress(.end) {
-                        proxy.scrollTo("chat-end", anchor: .bottom)
-                        return .handled
-                    }
-                    .onAppear {
-                        if model.activeThread?.id == thread.id && !InputCapture.shared.isCaptured { focused = true }
-                        proxy.scrollTo("chat-end", anchor: .bottom)
-                    }
-                    .onChange(of: shown.first?.id, initial: true) { old, new in
-                        firstShown = new
-                        if let old, shown.contains(where: { $0.id == old }) {
-                            proxy.scrollTo(old, anchor: .top)
-                        }
-                    }
-                    .onChange(of: position) { old, new in
-                        if let new, new.shouldFollow(from: old) {
-                            proxy.scrollTo("chat-end", anchor: .bottom)
-                        }
-                    }
+                    .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink)
+                    Divider().frame(height: 14)
+                    Text("Agent: \(agent.label)").fontWeight(.medium).lineLimit(1).help(agent.label)
+                    Spacer(minLength: 0)
                 }
+                .font(.system(size: 12)).padding(.horizontal, 14).frame(height: 34)
+                .background(Chrome.tabHover)
+            }
+            if let key = TranscriptKey(thread: thread, agent: agent) {
+                ChatMessages(key: key).id(key)
+            } else {
+                Text("Waiting for the agent’s transcript…")
+                    .foregroundStyle(Chrome.textTertiary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if let message = thread.chatWaitingMessage(hasPermission: store.state.pendingPermission(forThread: thread.id) != nil) {
                 HStack(spacing: 8) {
@@ -106,8 +46,106 @@ struct ThreadChat: View {
         .clipShape(.rect(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Chrome.hairline))
         .padding(.horizontal, 6).padding(.top, 2).padding(.bottom, 6)
+    }
+}
+
+extension TranscriptKey {
+    /// A pending subagent has a tool call id but no transcript id yet. Never fetch Main on its behalf.
+    init?(thread: CcxThread, agent: Agent?) {
+        if let agent, agent.agentID?.isEmpty ?? true { return nil }
+        self.init(threadId: thread.id, agentId: agent?.agentID)
+    }
+}
+
+private struct ChatMessages: View {
+    @Environment(AppModel.self) private var model
+    let key: TranscriptKey
+    @State private var position: ChatPosition?
+    @State private var firstShown: String?
+    @State private var loadingOlder = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let store = model.store
+        let messages = store.transcript(threadId: key.threadId, agentId: key.agentId)
+        let page = ChatPage(messages: messages, firstShown: firstShown)
+        let shown = page.shown
+        GeometryReader { viewport in
+            let height = viewport.size.height
+            ScrollViewReader { proxy in
+                ScrollView {
+                    // Measure this page exactly. Lazy height estimates can put the end of a long
+                    // reply offscreen even when the reader is at the bottom.
+                    VStack(alignment: .leading, spacing: 18) {
+                        if page.earlier != nil || store.hasOlderTranscript(threadId: key.threadId, agentId: key.agentId) {
+                            Button("Load earlier messages") {
+                                if let earlier = page.earlier {
+                                    firstShown = earlier
+                                } else {
+                                    loadingOlder = true
+                                }
+                            }
+                            .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink)
+                            .frame(maxWidth: .infinity)
+                            .disabled(loadingOlder)
+                            .task(id: loadingOlder) {
+                                guard loadingOlder else { return }
+                                await store.loadOlderTranscript(threadId: key.threadId, agentId: key.agentId)
+                                let loaded = store.transcript(threadId: key.threadId, agentId: key.agentId)
+                                let updated = ChatPage(messages: loaded, firstShown: firstShown)
+                                firstShown = updated.earlier ?? updated.shown.first?.id
+                                loadingOlder = false
+                            }
+                        }
+                        ForEach(shown) { item in
+                            ChatRow(item: item).id(item.id)
+                        }
+                        Color.clear.frame(height: 1).id("chat-end")
+                    }
+                    .id("chat-start")
+                    .textSelection(.enabled)
+                    .frame(maxWidth: 740, alignment: .leading)
+                    .padding(.horizontal, 24).padding(.top, 20)
+                    .frame(maxWidth: .infinity)
+                    .onGeometryChange(for: ChatPosition.self) { content in
+                        ChatPosition(content: content.frame(in: .scrollView), viewport: height)
+                    } action: { position = $0 }
+                }
+                .overlay {
+                    if shown.isEmpty {
+                        Text("No messages yet.").foregroundStyle(Chrome.textTertiary)
+                    }
+                }
+                .focusable()
+                .focusEffectDisabled()
+                .focused($focused)
+                .onKeyPress(.home) {
+                    proxy.scrollTo("chat-start", anchor: .top)
+                    return .handled
+                }
+                .onKeyPress(.end) {
+                    proxy.scrollTo("chat-end", anchor: .bottom)
+                    return .handled
+                }
+                .onAppear {
+                    if model.activeThread?.id == key.threadId && !InputCapture.shared.isCaptured { focused = true }
+                    proxy.scrollTo("chat-end", anchor: .bottom)
+                }
+                .onChange(of: shown.first?.id, initial: true) { old, new in
+                    firstShown = new
+                    if let old, shown.contains(where: { $0.id == old }) {
+                        proxy.scrollTo(old, anchor: .top)
+                    }
+                }
+                .onChange(of: position) { old, new in
+                    if let new, new.shouldFollow(from: old) {
+                        proxy.scrollTo("chat-end", anchor: .bottom)
+                    }
+                }
+            }
+        }
         .task(id: store.connectionEpoch) {
-            await store.loadTranscript(threadId: thread.id, agentId: nil)
+            await store.loadTranscript(threadId: key.threadId, agentId: key.agentId)
         }
     }
 }
