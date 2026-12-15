@@ -39,6 +39,10 @@
       "type": "string",
       "description": "Thread this one is nested under in the tree. Forks start nested under the thread they were forked from; the user can move a thread to the top level or under another thread of the same project (PATCH /v1/threads/:id `parentThreadId`)."
     },
+    "groupId": {
+      "type": "string",
+      "description": "ThreadGroup the thread is in (project.schema.json#/$defs/ThreadGroup); absent = ungrouped. Always the group of the root of the thread's tree: forks and other nested threads follow their root (moving a root moves its whole tree, nesting a thread under another puts it in that tree's group)."
+    },
     "forkedFromThreadId": {
       "type": "string",
       "description": "Forks: the thread this one was forked from (history). Kept when the fork is moved, so clients can show \"forked from X\" for a fork at the top level. Absent when that thread was deleted."

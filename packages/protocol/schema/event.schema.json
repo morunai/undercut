@@ -70,6 +70,15 @@
       "$ref": "#/$defs/ProjectWorktreesEvent"
     },
     {
+      "$ref": "#/$defs/GroupCreatedEvent"
+    },
+    {
+      "$ref": "#/$defs/GroupUpdatedEvent"
+    },
+    {
+      "$ref": "#/$defs/GroupDeletedEvent"
+    },
+    {
       "$ref": "#/$defs/PairingRequestedEvent"
     },
     {
@@ -868,6 +877,111 @@
               "items": {
                 "$ref": "project.schema.json#/$defs/ProjectWorktree"
               }
+            }
+          }
+        }
+      }
+    },
+    "GroupCreatedEvent": {
+      "title": "GroupCreatedEvent",
+      "description": "A thread group was created (POST /v1/projects/:id/groups).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "group.created"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["group"],
+          "properties": {
+            "group": {
+              "$ref": "project.schema.json#/$defs/ThreadGroup"
+            }
+          }
+        }
+      }
+    },
+    "GroupUpdatedEvent": {
+      "title": "GroupUpdatedEvent",
+      "description": "A thread group changed: name, color, collapsed, or its `order` (a move, or another group created or deleted). Replace it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "group.updated"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["group"],
+          "properties": {
+            "group": {
+              "$ref": "project.schema.json#/$defs/ThreadGroup"
+            }
+          }
+        }
+      }
+    },
+    "GroupDeletedEvent": {
+      "title": "GroupDeletedEvent",
+      "description": "A thread group was deleted (DELETE /v1/groups/:id). Its threads were ungrouped first, each with thread.updated. Not sent when a whole project is deleted (project.deleted covers its groups).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "group.deleted"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["groupId", "projectId"],
+          "properties": {
+            "groupId": {
+              "type": "string"
+            },
+            "projectId": {
+              "type": "string"
             }
           }
         }

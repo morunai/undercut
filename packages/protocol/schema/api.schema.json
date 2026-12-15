@@ -95,7 +95,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Features this daemon serves, for feature detection: `projects.update`, `projects.delete`, `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`, `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree, project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete` (removeLanes)."
+          "description": "Features this daemon serves, for feature detection: `projects.update`, `projects.delete`, `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`, `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree, project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete` (removeLanes), `groups` (ThreadGroup, /v1/projects/:id/groups, /v1/groups/:id, Thread.groupId, group.* events)."
         },
         "folderAccess": {
           "type": "array",
@@ -719,6 +719,10 @@
         "prompt": {
           "type": "string",
           "description": "Initial prompt sent once claude is ready."
+        },
+        "groupId": {
+          "type": "string",
+          "description": "Put the new thread in this ThreadGroup (must belong to the thread's project, else 400 and nothing is created). Default: ungrouped."
         }
       }
     },
@@ -765,6 +769,10 @@
         "parentThreadId": {
           "type": ["string", "null"],
           "description": "Move the thread in the tree. null: to the top level (sets `userDetached`, so fork auto-detection never nests it again). A thread id: nest under that thread (same project, not itself, not one of its own descendants; else 400 `bad_request`); clears `userDetached`. kind and fork point are unchanged."
+        },
+        "groupId": {
+          "type": ["string", "null"],
+          "description": "Move the thread's whole tree (its root and every thread below it) into this ThreadGroup of the same project (else 400 `bad_request`); null: ungrouped. Applied after `parentThreadId`. Each thread whose group changed gets thread.updated."
         }
       }
     },
@@ -1381,6 +1389,105 @@
           "items": {
             "$ref": "project.schema.json#/$defs/ProjectWorktree"
           }
+        }
+      }
+    },
+    "ListGroupsResponse": {
+      "title": "ListGroupsResponse",
+      "description": "GET /v1/projects/:id/groups: the project's thread groups, by `order`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectId", "groups"],
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "project.schema.json#/$defs/ThreadGroup"
+          }
+        }
+      }
+    },
+    "CreateGroupRequest": {
+      "title": "CreateGroupRequest",
+      "description": "POST /v1/projects/:id/groups → 201 GroupResponse. The new group goes last (`order` = number of groups before it), expanded. 409 `conflict` when the project already has a group of that name (ignoring case).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[^\\r\\n]*$",
+          "description": "Single line; control characters become spaces, trimmed (blank → 400)."
+        },
+        "color": {
+          "$ref": "project.schema.json#/$defs/ThreadGroupColor",
+          "description": "Default: the first palette color no other group of the project uses (palette order), cycling when all are taken."
+        }
+      }
+    },
+    "UpdateGroupRequest": {
+      "title": "UpdateGroupRequest",
+      "description": "PATCH /v1/groups/:id → GroupResponse. Absent keys are unchanged; at least one key. A no-op answers the current group and publishes nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[^\\r\\n]*$",
+          "description": "Rename (409 `conflict` when another group of the project has that name, ignoring case)."
+        },
+        "color": {
+          "$ref": "project.schema.json#/$defs/ThreadGroupColor"
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Move to this position (0 = first) among the project's groups; larger values mean last. The others shift and every group's `order` is rewritten 0..n-1; each group whose `order` changed gets group.updated."
+        },
+        "collapsed": {
+          "type": "boolean",
+          "description": "Collapsed in the sidebar (shared by every client)."
+        }
+      }
+    },
+    "GroupResponse": {
+      "title": "GroupResponse",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["group"],
+      "properties": {
+        "group": {
+          "$ref": "project.schema.json#/$defs/ThreadGroup"
+        }
+      }
+    },
+    "DeleteGroupResponse": {
+      "title": "DeleteGroupResponse",
+      "description": "DELETE /v1/groups/:id. The group's threads become ungrouped (never deleted): `threadIds`, each with thread.updated; then group.deleted, and group.updated for the groups whose `order` closed the gap.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["groupId", "projectId", "threadIds"],
+      "properties": {
+        "groupId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "threadIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Threads that were in the group and are ungrouped now."
         }
       }
     },

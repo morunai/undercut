@@ -47,6 +47,13 @@
         "$ref": "permission-request.schema.json"
       }
     },
+    "groups": {
+      "type": "array",
+      "description": "Thread groups of every project (ordered by project, then `order`). Absent from daemons without the `groups` capability.",
+      "items": {
+        "$ref": "project.schema.json#/$defs/ThreadGroup"
+      }
+    },
     "lanes": {
       "type": "array",
       "description": "Observed git worktrees of workspace projects (ADR 0003). Absent from daemons before ADR 0003.",

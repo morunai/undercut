@@ -73,6 +73,47 @@
           "description": "Threads that run in it (empty: none; open one with CreateThreadRequest.worktreePath)."
         }
       }
+    },
+    "ThreadGroupColor": {
+      "title": "ThreadGroupColor",
+      "description": "Fixed palette of thread group colors; clients map each name to their own shade.",
+      "type": "string",
+      "enum": ["violet", "pink", "teal", "blue", "orange", "green", "yellow", "gray"]
+    },
+    "ThreadGroup": {
+      "title": "ThreadGroup",
+      "description": "A user-made group of threads inside one project (one level, no nesting). A thread is in at most one group (Thread.groupId); forks are always in the group of the root thread of their tree. A \"Done\" section is not a group: clients derive it from Thread.status `done`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "projectId", "name", "color", "order", "collapsed", "createdAt"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Daemon-assigned id, e.g. grp_01j..."
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name, single line, 1–100 characters. Unique per project, ignoring case."
+        },
+        "color": {
+          "$ref": "#/$defs/ThreadGroupColor"
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Position among the project's groups: 0..n-1 without gaps, rewritten when a group is created, moved or deleted."
+        },
+        "collapsed": {
+          "type": "boolean",
+          "description": "Shown collapsed in the sidebar. Stored by the daemon so the Mac and the phone agree."
+        },
+        "createdAt": {
+          "type": "integer"
+        }
+      }
     }
   }
 }

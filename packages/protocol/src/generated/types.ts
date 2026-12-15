@@ -571,6 +571,13 @@ export type Thread = {
      */
     forkPointMessageUuid?: string;
     /**
+     * ThreadGroup the thread is in (project.schema.json#/$defs/ThreadGroup); absent =
+     * ungrouped. Always the group of the root of the thread's tree: forks and other nested
+     * threads follow their root (moving a root moves its whole tree, nesting a thread under
+     * another puts it in that tree's group).
+     */
+    groupId?: string;
+    /**
      * Daemon-assigned id, e.g. thr_01j...; also the tmux window name.
      */
     id:   string;
@@ -1650,6 +1657,118 @@ export type ProjectWorktree = {
 }
 
 /**
+ * A thread group was created (POST /v1/projects/:id/groups).
+ */
+export type GroupCreatedEvent = {
+    payload: GroupCreatedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "group.created";
+}
+
+export type GroupCreatedEventPayload = {
+    group: ThreadGroup;
+}
+
+/**
+ * A user-made group of threads inside one project (one level, no nesting). A thread is in
+ * at most one group (Thread.groupId); forks are always in the group of the root thread of
+ * their tree. A "Done" section is not a group: clients derive it from Thread.status `done`.
+ */
+export type ThreadGroup = {
+    /**
+     * Shown collapsed in the sidebar. Stored by the daemon so the Mac and the phone agree.
+     */
+    collapsed: boolean;
+    color:     ThreadGroupColor;
+    createdAt: number;
+    /**
+     * Daemon-assigned id, e.g. grp_01j...
+     */
+    id: string;
+    /**
+     * Display name, single line, 1–100 characters. Unique per project, ignoring case.
+     */
+    name: string;
+    /**
+     * Position among the project's groups: 0..n-1 without gaps, rewritten when a group is
+     * created, moved or deleted.
+     */
+    order:     number;
+    projectId: string;
+}
+
+/**
+ * Fixed palette of thread group colors; clients map each name to their own shade.
+ *
+ * Default: the first palette color no other group of the project uses (palette order),
+ * cycling when all are taken.
+ */
+export type ThreadGroupColor = "violet" | "pink" | "teal" | "blue" | "orange" | "green" | "yellow" | "gray";
+
+/**
+ * A thread group changed: name, color, collapsed, or its `order` (a move, or another group
+ * created or deleted). Replace it.
+ */
+export type GroupUpdatedEvent = {
+    payload: GroupUpdatedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "group.updated";
+}
+
+export type GroupUpdatedEventPayload = {
+    group: ThreadGroup;
+}
+
+/**
+ * A thread group was deleted (DELETE /v1/groups/:id). Its threads were ungrouped first,
+ * each with thread.updated. Not sent when a whole project is deleted (project.deleted
+ * covers its groups).
+ */
+export type GroupDeletedEvent = {
+    payload: GroupDeletedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "group.deleted";
+}
+
+export type GroupDeletedEventPayload = {
+    groupId:   string;
+    projectId: string;
+}
+
+/**
  * A device presented the pairing code: ask the user on the Mac (approve / deny, showing
  * `claim.deviceName` and `claim.peer`).
  */
@@ -1918,6 +2037,11 @@ export type StateSnapshot = {
     activities?: ThreadActivity[];
     agents:      Agent[];
     /**
+     * Thread groups of every project (ordered by project, then `order`). Absent from daemons
+     * without the `groups` capability.
+     */
+    groups?: ThreadGroup[];
+    /**
      * Observed git worktrees of workspace projects (ADR 0003). Absent from daemons before ADR
      * 0003.
      */
@@ -1989,7 +2113,8 @@ export type HealthResponse = {
      * `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch
      * tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree,
      * project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete`
-     * (removeLanes).
+     * (removeLanes), `groups` (ThreadGroup, /v1/projects/:id/groups, /v1/groups/:id,
+     * Thread.groupId, group.* events).
      */
     capabilities?: string[];
     /**
@@ -2596,6 +2721,11 @@ export type CreateThreadRequest = {
      */
     fetch?: boolean;
     /**
+     * Put the new thread in this ThreadGroup (must belong to the thread's project, else 400 and
+     * nothing is created). Default: ungrouped.
+     */
+    groupId?: string;
+    /**
      * Default `task`.
      */
     kind?:      NewThreadKind;
@@ -2666,6 +2796,12 @@ export type UpdateThreadRequest = {
      * idle, exited or dormant).
      */
     done?: boolean;
+    /**
+     * Move the thread's whole tree (its root and every thread below it) into this ThreadGroup
+     * of the same project (else 400 `bad_request`); null: ungrouped. Applied after
+     * `parentThreadId`. Each thread whose group changed gets thread.updated.
+     */
+    groupId?: null | string;
     /**
      * Move the thread in the tree. null: to the top level (sets `userDetached`, so fork
      * auto-detection never nests it again). A thread id: nest under that thread (same project,
@@ -2979,6 +3115,71 @@ export type MoveWorktreeResponse = {
 export type ListWorktreesResponse = {
     projectId: string;
     worktrees: ProjectWorktree[];
+}
+
+/**
+ * GET /v1/projects/:id/groups: the project's thread groups, by `order`.
+ */
+export type ListGroupsResponse = {
+    groups:    ThreadGroup[];
+    projectId: string;
+}
+
+/**
+ * POST /v1/projects/:id/groups → 201 GroupResponse. The new group goes last (`order` =
+ * number of groups before it), expanded. 409 `conflict` when the project already has a
+ * group of that name (ignoring case).
+ */
+export type CreateGroupRequest = {
+    /**
+     * Default: the first palette color no other group of the project uses (palette order),
+     * cycling when all are taken.
+     */
+    color?: ThreadGroupColor;
+    /**
+     * Single line; control characters become spaces, trimmed (blank → 400).
+     */
+    name: string;
+}
+
+/**
+ * PATCH /v1/groups/:id → GroupResponse. Absent keys are unchanged; at least one key. A
+ * no-op answers the current group and publishes nothing.
+ */
+export type UpdateGroupRequest = {
+    /**
+     * Collapsed in the sidebar (shared by every client).
+     */
+    collapsed?: boolean;
+    color?:     ThreadGroupColor;
+    /**
+     * Rename (409 `conflict` when another group of the project has that name, ignoring case).
+     */
+    name?: string;
+    /**
+     * Move to this position (0 = first) among the project's groups; larger values mean last.
+     * The others shift and every group's `order` is rewritten 0..n-1; each group whose `order`
+     * changed gets group.updated.
+     */
+    order?: number;
+}
+
+export type GroupResponse = {
+    group: ThreadGroup;
+}
+
+/**
+ * DELETE /v1/groups/:id. The group's threads become ungrouped (never deleted): `threadIds`,
+ * each with thread.updated; then group.deleted, and group.updated for the groups whose
+ * `order` closed the gap.
+ */
+export type DeleteGroupResponse = {
+    groupId:   string;
+    projectId: string;
+    /**
+     * Threads that were in the group and are ungrouped now.
+     */
+    threadIds: string[];
 }
 
 /**
@@ -3507,6 +3708,9 @@ export type Event =
   | LaneRemovedEvent
   | LaneConflictEvent
   | ProjectWorktreesEvent
+  | GroupCreatedEvent
+  | GroupUpdatedEvent
+  | GroupDeletedEvent
   | PairingRequestedEvent
   | PairingResolvedEvent
   | DeviceRevokedEvent
@@ -3542,6 +3746,9 @@ export const EVENT_TYPES = [
   "lane.removed",
   "lane.conflict",
   "project.worktrees",
+  "group.created",
+  "group.updated",
+  "group.deleted",
   "pairing.requested",
   "pairing.resolved",
   "device.revoked",

@@ -67,6 +67,11 @@
 //   let moveWorktreeRequest = try? JSONDecoder().decode(MoveWorktreeRequest.self, from: jsonData)
 //   let moveWorktreeResponse = try? JSONDecoder().decode(MoveWorktreeResponse.self, from: jsonData)
 //   let listWorktreesResponse = try? JSONDecoder().decode(ListWorktreesResponse.self, from: jsonData)
+//   let listGroupsResponse = try? JSONDecoder().decode(ListGroupsResponse.self, from: jsonData)
+//   let createGroupRequest = try? JSONDecoder().decode(CreateGroupRequest.self, from: jsonData)
+//   let updateGroupRequest = try? JSONDecoder().decode(UpdateGroupRequest.self, from: jsonData)
+//   let groupResponse = try? JSONDecoder().decode(GroupResponse.self, from: jsonData)
+//   let deleteGroupResponse = try? JSONDecoder().decode(DeleteGroupResponse.self, from: jsonData)
 //   let takeoverRequest = try? JSONDecoder().decode(TakeoverRequest.self, from: jsonData)
 //   let takeoverResponse = try? JSONDecoder().decode(TakeoverResponse.self, from: jsonData)
 //   let adoptWriter = try? JSONDecoder().decode(AdoptWriter.self, from: jsonData)
@@ -160,6 +165,15 @@ import Foundation
 /// dirty/clean, a thread started or stopped using it): the full new list for that project.
 /// Replace the project's list.
 ///
+/// A thread group was created (POST /v1/projects/:id/groups).
+///
+/// A thread group changed: name, color, collapsed, or its `order` (a move, or another group
+/// created or deleted). Replace it.
+///
+/// A thread group was deleted (DELETE /v1/groups/:id). Its threads were ungrouped first,
+/// each with thread.updated. Not sent when a whole project is deleted (project.deleted
+/// covers its groups).
+///
 /// A device presented the pairing code: ask the user on the Mac (approve / deny, showing
 /// `claim.deviceName` and `claim.peer`).
 ///
@@ -223,6 +237,8 @@ public struct EventPayload: Codable {
     /// Live threads that touched the lane, in first-touch order.
     public let threadIDS: [String]?
     public let worktrees: [ProjectWorktree]?
+    public let group: ThreadGroup?
+    public let groupID: String?
     public let claim: PairingClaim?
     public let device: Device?
     public let deviceID: String?
@@ -248,6 +264,8 @@ public struct EventPayload: Codable {
         case laneID = "laneId"
         case threadIDS = "threadIds"
         case worktrees = "worktrees"
+        case group = "group"
+        case groupID = "groupId"
         case claim = "claim"
         case device = "device"
         case deviceID = "deviceId"
@@ -255,7 +273,7 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -274,6 +292,8 @@ public struct EventPayload: Codable {
         self.laneID = laneID
         self.threadIDS = threadIDS
         self.worktrees = worktrees
+        self.group = group
+        self.groupID = groupID
         self.claim = claim
         self.device = device
         self.deviceID = deviceID
@@ -555,6 +575,60 @@ public struct Device: Codable {
         self.name = name
         self.node = node
     }
+}
+
+/// A user-made group of threads inside one project (one level, no nesting). A thread is in
+/// at most one group (Thread.groupId); forks are always in the group of the root thread of
+/// their tree. A "Done" section is not a group: clients derive it from Thread.status `done`.
+// MARK: - ThreadGroup
+public struct ThreadGroup: Codable {
+    /// Shown collapsed in the sidebar. Stored by the daemon so the Mac and the phone agree.
+    public let collapsed: Bool
+    public let color: ThreadGroupColor
+    public let createdAt: Int
+    /// Daemon-assigned id, e.g. grp_01j...
+    public let id: String
+    /// Display name, single line, 1–100 characters. Unique per project, ignoring case.
+    public let name: String
+    /// Position among the project's groups: 0..n-1 without gaps, rewritten when a group is
+    /// created, moved or deleted.
+    public let order: Int
+    public let projectID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case collapsed = "collapsed"
+        case color = "color"
+        case createdAt = "createdAt"
+        case id = "id"
+        case name = "name"
+        case order = "order"
+        case projectID = "projectId"
+    }
+
+    public init(collapsed: Bool, color: ThreadGroupColor, createdAt: Int, id: String, name: String, order: Int, projectID: String) {
+        self.collapsed = collapsed
+        self.color = color
+        self.createdAt = createdAt
+        self.id = id
+        self.name = name
+        self.order = order
+        self.projectID = projectID
+    }
+}
+
+/// Fixed palette of thread group colors; clients map each name to their own shade.
+///
+/// Default: the first palette color no other group of the project uses (palette order),
+/// cycling when all are taken.
+public enum ThreadGroupColor: String, Codable {
+    case blue = "blue"
+    case gray = "gray"
+    case green = "green"
+    case orange = "orange"
+    case pink = "pink"
+    case teal = "teal"
+    case violet = "violet"
+    case yellow = "yellow"
 }
 
 /// A git worktree inside a workspace project, created by the claude session (or its skills),
@@ -1150,6 +1224,9 @@ public struct StateSnapshot: Codable {
     /// before 2026-12.
     public let activities: [ThreadActivity]?
     public let agents: [Agent]
+    /// Thread groups of every project (ordered by project, then `order`). Absent from daemons
+    /// without the `groups` capability.
+    public let groups: [ThreadGroup]?
     /// Observed git worktrees of workspace projects (ADR 0003). Absent from daemons before ADR
     /// 0003.
     public let lanes: [Lane]?
@@ -1172,6 +1249,7 @@ public struct StateSnapshot: Codable {
     public enum CodingKeys: String, CodingKey {
         case activities = "activities"
         case agents = "agents"
+        case groups = "groups"
         case lanes = "lanes"
         case permissions = "permissions"
         case projects = "projects"
@@ -1183,9 +1261,10 @@ public struct StateSnapshot: Codable {
         case worktrees = "worktrees"
     }
 
-    public init(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], threads: [Thread], worktrees: [ProjectWorktree]?) {
+    public init(activities: [ThreadActivity]?, agents: [Agent], groups: [ThreadGroup]?, lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], threads: [Thread], worktrees: [ProjectWorktree]?) {
         self.activities = activities
         self.agents = agents
+        self.groups = groups
         self.lanes = lanes
         self.permissions = permissions
         self.projects = projects
@@ -1283,6 +1362,11 @@ public struct Thread: Codable {
     /// Last message uuid shared with the parent session (ADR 0001 D6: parentUuid of the first
     /// child line not in the parent). Forks only; absent until the fork's transcript exists.
     public let forkPointMessageUUID: String?
+    /// ThreadGroup the thread is in (project.schema.json#/$defs/ThreadGroup); absent =
+    /// ungrouped. Always the group of the root of the thread's tree: forks and other nested
+    /// threads follow their root (moving a root moves its whole tree, nesting a thread under
+    /// another puts it in that tree's group).
+    public let groupID: String?
     /// Daemon-assigned id, e.g. thr_01j...; also the tmux window name.
     public let id: String
     public let kind: ThreadKind
@@ -1370,6 +1454,7 @@ public struct Thread: Codable {
         case forkedFromThreadID = "forkedFromThreadId"
         case forkPointMessageIndex = "forkPointMessageIndex"
         case forkPointMessageUUID = "forkPointMessageUuid"
+        case groupID = "groupId"
         case id = "id"
         case kind = "kind"
         case lastExit = "lastExit"
@@ -1397,7 +1482,7 @@ public struct Thread: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, groupID: String?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
@@ -1410,6 +1495,7 @@ public struct Thread: Codable {
         self.forkedFromThreadID = forkedFromThreadID
         self.forkPointMessageIndex = forkPointMessageIndex
         self.forkPointMessageUUID = forkPointMessageUUID
+        self.groupID = groupID
         self.id = id
         self.kind = kind
         self.lastExit = lastExit
@@ -1617,6 +1703,9 @@ public enum EventType: String, Codable {
     case agentStarted = "agent.started"
     case agentUpdated = "agent.updated"
     case deviceRevoked = "device.revoked"
+    case groupCreated = "group.created"
+    case groupDeleted = "group.deleted"
+    case groupUpdated = "group.updated"
     case laneConflict = "lane.conflict"
     case laneRemoved = "lane.removed"
     case laneUpdated = "lane.updated"
@@ -1720,7 +1809,8 @@ public struct HealthResponse: Codable {
     /// `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch
     /// tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree,
     /// project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete`
-    /// (removeLanes).
+    /// (removeLanes), `groups` (ThreadGroup, /v1/projects/:id/groups, /v1/groups/:id,
+    /// Thread.groupId, group.* events).
     public let capabilities: [String]?
     /// Absolute path of the running daemon executable (the self-contained binary, or bun when
     /// run from source).
@@ -2662,6 +2752,9 @@ public struct CreateThreadRequest: Codable {
     /// 404) and nothing is created. Without `baseRef` the new branch starts from the freshly
     /// fetched `origin/<default branch>`.
     public let fetch: Bool?
+    /// Put the new thread in this ThreadGroup (must belong to the thread's project, else 400 and
+    /// nothing is created). Default: ungrouped.
+    public let groupID: String?
     /// Default `task`.
     public let kind: NewThreadKind?
     public let projectID: String?
@@ -2696,6 +2789,7 @@ public struct CreateThreadRequest: Codable {
         case baseRef = "baseRef"
         case branch = "branch"
         case fetch = "fetch"
+        case groupID = "groupId"
         case kind = "kind"
         case projectID = "projectId"
         case projectName = "projectName"
@@ -2707,10 +2801,11 @@ public struct CreateThreadRequest: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(baseRef: String?, branch: String?, fetch: Bool?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, title: String?, useExistingBranch: Bool?, worktree: Bool?, worktreePath: String?) {
+    public init(baseRef: String?, branch: String?, fetch: Bool?, groupID: String?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, title: String?, useExistingBranch: Bool?, worktree: Bool?, worktreePath: String?) {
         self.baseRef = baseRef
         self.branch = branch
         self.fetch = fetch
+        self.groupID = groupID
         self.kind = kind
         self.projectID = projectID
         self.projectName = projectName
@@ -2757,6 +2852,10 @@ public struct UpdateThreadRequest: Codable {
     /// true marks the thread `done` (user-set only, Q8); false reopens it (status recomputed:
     /// idle, exited or dormant).
     public let done: Bool?
+    /// Move the thread's whole tree (its root and every thread below it) into this ThreadGroup
+    /// of the same project (else 400 `bad_request`); null: ungrouped. Applied after
+    /// `parentThreadId`. Each thread whose group changed gets thread.updated.
+    public let groupID: String?
     /// Move the thread in the tree. null: to the top level (sets `userDetached`, so fork
     /// auto-detection never nests it again). A thread id: nest under that thread (same project,
     /// not itself, not one of its own descendants; else 400 `bad_request`); clears
@@ -2769,14 +2868,16 @@ public struct UpdateThreadRequest: Codable {
 
     public enum CodingKeys: String, CodingKey {
         case done = "done"
+        case groupID = "groupId"
         case parentThreadID = "parentThreadId"
         case pinned = "pinned"
         case statusNote = "statusNote"
         case title = "title"
     }
 
-    public init(done: Bool?, parentThreadID: String?, pinned: Bool?, statusNote: String?, title: String?) {
+    public init(done: Bool?, groupID: String?, parentThreadID: String?, pinned: Bool?, statusNote: String?, title: String?) {
         self.done = done
+        self.groupID = groupID
         self.parentThreadID = parentThreadID
         self.pinned = pinned
         self.statusNote = statusNote
@@ -3202,6 +3303,110 @@ public struct ListWorktreesResponse: Codable {
     public init(projectID: String, worktrees: [ProjectWorktree]) {
         self.projectID = projectID
         self.worktrees = worktrees
+    }
+}
+
+/// GET /v1/projects/:id/groups: the project's thread groups, by `order`.
+// MARK: - ListGroupsResponse
+public struct ListGroupsResponse: Codable {
+    public let groups: [ThreadGroup]
+    public let projectID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case groups = "groups"
+        case projectID = "projectId"
+    }
+
+    public init(groups: [ThreadGroup], projectID: String) {
+        self.groups = groups
+        self.projectID = projectID
+    }
+}
+
+/// POST /v1/projects/:id/groups → 201 GroupResponse. The new group goes last (`order` =
+/// number of groups before it), expanded. 409 `conflict` when the project already has a
+/// group of that name (ignoring case).
+// MARK: - CreateGroupRequest
+public struct CreateGroupRequest: Codable {
+    /// Default: the first palette color no other group of the project uses (palette order),
+    /// cycling when all are taken.
+    public let color: ThreadGroupColor?
+    /// Single line; control characters become spaces, trimmed (blank → 400).
+    public let name: String
+
+    public enum CodingKeys: String, CodingKey {
+        case color = "color"
+        case name = "name"
+    }
+
+    public init(color: ThreadGroupColor?, name: String) {
+        self.color = color
+        self.name = name
+    }
+}
+
+/// PATCH /v1/groups/:id → GroupResponse. Absent keys are unchanged; at least one key. A
+/// no-op answers the current group and publishes nothing.
+// MARK: - UpdateGroupRequest
+public struct UpdateGroupRequest: Codable {
+    /// Collapsed in the sidebar (shared by every client).
+    public let collapsed: Bool?
+    public let color: ThreadGroupColor?
+    /// Rename (409 `conflict` when another group of the project has that name, ignoring case).
+    public let name: String?
+    /// Move to this position (0 = first) among the project's groups; larger values mean last.
+    /// The others shift and every group's `order` is rewritten 0..n-1; each group whose `order`
+    /// changed gets group.updated.
+    public let order: Int?
+
+    public enum CodingKeys: String, CodingKey {
+        case collapsed = "collapsed"
+        case color = "color"
+        case name = "name"
+        case order = "order"
+    }
+
+    public init(collapsed: Bool?, color: ThreadGroupColor?, name: String?, order: Int?) {
+        self.collapsed = collapsed
+        self.color = color
+        self.name = name
+        self.order = order
+    }
+}
+
+// MARK: - GroupResponse
+public struct GroupResponse: Codable {
+    public let group: ThreadGroup
+
+    public enum CodingKeys: String, CodingKey {
+        case group = "group"
+    }
+
+    public init(group: ThreadGroup) {
+        self.group = group
+    }
+}
+
+/// DELETE /v1/groups/:id. The group's threads become ungrouped (never deleted): `threadIds`,
+/// each with thread.updated; then group.deleted, and group.updated for the groups whose
+/// `order` closed the gap.
+// MARK: - DeleteGroupResponse
+public struct DeleteGroupResponse: Codable {
+    public let groupID: String
+    public let projectID: String
+    /// Threads that were in the group and are ungrouped now.
+    public let threadIDS: [String]
+
+    public enum CodingKeys: String, CodingKey {
+        case groupID = "groupId"
+        case projectID = "projectId"
+        case threadIDS = "threadIds"
+    }
+
+    public init(groupID: String, projectID: String, threadIDS: [String]) {
+        self.groupID = groupID
+        self.projectID = projectID
+        self.threadIDS = threadIDS
     }
 }
 

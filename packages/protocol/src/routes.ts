@@ -1,16 +1,19 @@
 import type {
   AdoptCheckResponse,
   AdoptRequest,
+  CreateGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
   CreateThreadRequest,
   CreateThreadResponse,
+  DeleteGroupResponse,
   DeleteProjectResponse,
   DeleteThreadRequest,
   DeleteThreadResponse,
   FolderAccessResponse,
   ForkThreadRequest,
   ForkThreadResponse,
+  GroupResponse,
   HealthResponse,
   HistorySearchResponse,
   HookEventName,
@@ -19,6 +22,7 @@ import type {
   LaneShellResponse,
   ListBranchesResponse,
   ListDevicesResponse,
+  ListGroupsResponse,
   ListLanesResponse,
   ListWorktreesResponse,
   MoveWorktreeRequest,
@@ -50,6 +54,7 @@ import type {
   TakeoverResponse,
   ThreadDeletePreview,
   TranscriptPage,
+  UpdateGroupRequest,
   UpdateProjectRequest,
   UpdateProjectResponse,
   UpdateThreadRequest,
@@ -264,8 +269,16 @@ export const ROUTES = {
   projectBranches: { method: "GET", path: "/v1/projects/:id/branches" },
   /** Linked worktrees of a repo project (ccx-made and external), read from git now. */
   projectWorktrees: { method: "GET", path: "/v1/projects/:id/worktrees" },
+  /** Thread groups of a project, by `order` (also StateSnapshot.groups). */
+  projectGroups: { method: "GET", path: "/v1/projects/:id/groups" },
+  /** CreateGroupRequest {name, color?} → 201 GroupResponse; the group goes last. */
+  createGroup: { method: "POST", path: "/v1/projects/:id/groups" },
+  /** UpdateGroupRequest {name?, color?, order?, collapsed?}: rename, recolor, move, collapse. */
+  updateGroup: { method: "PATCH", path: "/v1/groups/:id" },
+  /** Its threads become ungrouped (never deleted). */
+  deleteGroup: { method: "DELETE", path: "/v1/groups/:id" },
   createThread: { method: "POST", path: "/v1/threads" },
-  /** {title?, statusNote?, pinned?, done?} — MCP rename_thread / set_status_note, app pin / done. */
+  /** {title?, statusNote?, pinned?, done?, parentThreadId?, groupId?} — rename, note, pin, done, move in the tree / to a group. */
   updateThread: { method: "PATCH", path: "/v1/threads/:id" },
   /** Tab opened: release the dormant window (lazy resume) or restart an exited claude. */
   openThread: { method: "POST", path: "/v1/threads/:id/open" },
@@ -353,6 +366,10 @@ export interface RouteBodies {
   projectDeletePreview: { request: undefined; response: ProjectDeletePreview };
   projectBranches: { request: undefined; response: ListBranchesResponse };
   projectWorktrees: { request: undefined; response: ListWorktreesResponse };
+  projectGroups: { request: undefined; response: ListGroupsResponse };
+  createGroup: { request: CreateGroupRequest; response: GroupResponse };
+  updateGroup: { request: UpdateGroupRequest; response: GroupResponse };
+  deleteGroup: { request: undefined; response: DeleteGroupResponse };
   createThread: { request: CreateThreadRequest; response: CreateThreadResponse };
   updateThread: { request: UpdateThreadRequest; response: UpdateThreadResponse };
   openThread: { request: undefined; response: OkResponse };

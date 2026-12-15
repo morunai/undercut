@@ -53,6 +53,7 @@ describe("entities", () => {
   test.each([
     ["project.schema.json", fx.project],
     ["project.schema.json", fx.workspace],
+    ["project.schema.json#/$defs/ThreadGroup", fx.group],
     ["thread.schema.json", fx.workspaceThread],
     ["lane.schema.json", fx.lane],
     ["lane.schema.json", { ...fx.lane, threadId: undefined, dirty: undefined, base: undefined }],
@@ -272,6 +273,12 @@ describe("events", () => {
     },
   ];
 
+  events.push(
+    { type: "group.created", seq: 21, ts: 21, payload: { group: fx.group } },
+    { type: "group.updated", seq: 22, ts: 22, payload: { group: { ...fx.group, collapsed: true, order: 1 } } },
+    { type: "group.deleted", seq: 23, ts: 23, payload: { groupId: fx.group.id, projectId: fx.project.id } },
+  );
+
   test("EVENT_TYPES covers the SPEC event set", () => {
     expect([...EVENT_TYPES].sort() as string[]).toEqual(
       [
@@ -279,6 +286,9 @@ describe("events", () => {
         "agent.started",
         "agent.updated",
         "device.revoked",
+        "group.created",
+        "group.deleted",
+        "group.updated",
         "lane.conflict",
         "lane.removed",
         "lane.updated",
@@ -370,6 +380,16 @@ describe("api bodies", () => {
     expect(validate(def("ErrorResponse"), { error: { code: "branch_unmerged", message: "m" } })).toBe(true);
     expect(validate(def("HealthResponse"), { ok: true, version: "0", pid: 1, startedAt: 1 })).toBe(true);
     expect(validate(def("ListLanesResponse"), { lanes: [fx.lane] })).toBe(true);
+    expect(validate(def("ListGroupsResponse"), { projectId: fx.project.id, groups: [fx.group] })).toBe(true);
+    expect(validate(def("CreateGroupRequest"), { name: "Auth" })).toBe(true);
+    expect(validate(def("CreateGroupRequest"), { name: "Auth", color: "teal" })).toBe(true);
+    expect(validate(def("UpdateGroupRequest"), { order: 3, collapsed: true })).toBe(true);
+    expect(validate(def("GroupResponse"), { group: fx.group })).toBe(true);
+    expect(
+      validate(def("DeleteGroupResponse"), { groupId: fx.group.id, projectId: fx.project.id, threadIds: [] }),
+    ).toBe(true);
+    expect(validate(def("UpdateThreadRequest"), { groupId: null })).toBe(true);
+    expect(validate(def("CreateThreadRequest"), { projectId: "p", groupId: fx.group.id })).toBe(true);
     expect(
       validate(def("LaneShellResponse"), { ok: true, laneId: fx.lane.id, tmuxWindow: fx.lane.id, created: true }),
     ).toBe(true);
@@ -390,6 +410,11 @@ describe("api bodies", () => {
       }),
     ).toBe(false);
     expect(validate(def("UpdateThreadRequest"), {})).toBe(false);
+    expect(validate(def("CreateGroupRequest"), { name: "" })).toBe(false);
+    expect(validate(def("CreateGroupRequest"), { name: "a\nb" })).toBe(false);
+    expect(validate(def("CreateGroupRequest"), { name: "x", color: "red" })).toBe(false);
+    expect(validate(def("UpdateGroupRequest"), {})).toBe(false);
+    expect(validate(def("UpdateGroupRequest"), { order: -1 })).toBe(false);
     expect(
       validate("event.schema.json", {
         type: "lane.conflict",

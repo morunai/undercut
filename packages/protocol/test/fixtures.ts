@@ -7,6 +7,7 @@ import type {
   StateSnapshot,
   Statusline,
   Thread,
+  ThreadGroup,
   TranscriptMessage,
 } from "../src";
 
@@ -27,6 +28,16 @@ export const workspace: Project = {
   pinned: false,
 };
 
+export const group: ThreadGroup = {
+  id: "grp_01jexample",
+  projectId: "prj_01jexample",
+  name: "Auth",
+  color: "violet",
+  order: 0,
+  collapsed: false,
+  createdAt: 1_700_000_000_000,
+};
+
 export const thread: Thread = {
   id: "thr_01jexample",
   projectId: project.id,
@@ -39,6 +50,7 @@ export const thread: Thread = {
   status: "idle",
   sessionIds: ["8f9c0e8e-0000-4000-8000-000000000001"],
   activeSessionId: "8f9c0e8e-0000-4000-8000-000000000001",
+  groupId: group.id,
   pinned: false,
   createdAt: 1_700_000_000_000,
   updatedAt: 1_700_000_000_500,
@@ -244,4 +256,5 @@ export const state: StateSnapshot = {
   statuslines: [statusline],
   permissions: [permission],
   lanes: [lane],
+  groups: [group],
 };
