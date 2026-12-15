@@ -822,6 +822,17 @@ order, where dirty / unmerged work is **kept** instead of refusing), plus totals
 folders that stay on disk, not counting the project folder), `deletedBranches`, `lanes` (workspace lane shells that
 close; their worktrees stay), `mainRepoTouched: false`, `requiresForce` (it has threads).
 
+#### Deleted conversations stay deleted (QA 2026-12-15 P1)
+
+Deleting a thread records each of its session ids as dismissed (store v17, durable, independent of the transcripts,
+which Claude Code keeps). Outside-session discovery (transcripts read at start-up or later, and hook events of
+sessions ccx does not know) skips a dismissed session unless it shows **new activity after the delete**: a
+transcript written later than 5 s after it, or a hook event other than SessionEnd (someone resumed it in another
+terminal). Then it is listed again as an outside session and the dismissal is lifted.
+
+Delete previews count an outside session (`unmanaged`) in the same folder as a user of the folder (`shared`) only
+while a claude runs it (`openElsewhere`); a dormant transcript does not keep a folder.
+
 #### Delete responses (changed, additive)
 
 - `DeleteThreadResponse` gains `worktree` (`DeleteWorktreePlan`: what happened to the folder, with the reason it was

@@ -84,7 +84,8 @@ export async function planThreadDelete(
 
   const ownsWorktree = !thread.unmanaged && thread.ownsWorktree === true && path !== project.repoPath;
   const ownsBranch = ownsWorktree && thread.ownsBranch === true && branchName !== undefined;
-  const sharers = others.filter((t) => t.worktreePath === path);
+  // A session outside ccx counts only while a claude runs it (openElsewhere); an old transcript uses nothing.
+  const sharers = others.filter((t) => t.worktreePath === path && (!t.unmanaged || t.openElsewhere !== undefined));
   const branchSharers = branchName ? others.filter((t) => t.branch === branchName && t.worktreePath !== path) : [];
 
   const keepWorktree = (reason: DeleteWorktreePlan["reason"], reasonText: string, extra = {}): DeleteWorktreePlan => ({

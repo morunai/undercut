@@ -414,6 +414,27 @@ class SqliteStoreImpl implements SqliteStore {
     return (other?.has_messages ?? 0) !== 0;
   }
 
+  dismissSessions(ids: readonly string[], at: number): void {
+    if (ids.length === 0) return;
+    this.transaction(() => {
+      const q = this.db.query(
+        "INSERT INTO dismissed_sessions (session_id, dismissed_at) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET dismissed_at = excluded.dismissed_at",
+      );
+      for (const id of ids) q.run(id, at);
+    });
+  }
+
+  sessionDismissedAt(id: string): number | undefined {
+    const row = this.db
+      .query<{ dismissed_at: number }, [string]>("SELECT dismissed_at FROM dismissed_sessions WHERE session_id = ?")
+      .get(id);
+    return row?.dismissed_at;
+  }
+
+  undismissSession(id: string): void {
+    this.db.query("DELETE FROM dismissed_sessions WHERE session_id = ?").run(id);
+  }
+
   markSessionHasMessages(id: string): boolean {
     return this.db.query("UPDATE sessions SET has_messages = 1 WHERE id = ? AND has_messages = 0").run(id).changes > 0;
   }

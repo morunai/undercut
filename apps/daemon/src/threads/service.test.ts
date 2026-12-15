@@ -14,7 +14,7 @@ import { CcxError } from "../errors";
 import type { BusEvent } from "../events";
 import { InMemoryEventBus } from "../events";
 import { createWorktreeManager } from "../git";
-import { createHookIngestService, type DaemonHookIngest } from "../hooks";
+import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest } from "../hooks";
 import { createIdProvider } from "../ids";
 import { createRecovery } from "../recovery";
 import { createStore, type SqliteStore } from "../store";
@@ -913,6 +913,46 @@ describe("deleteThread", () => {
       worktreeRemoved: true,
       branchDeleted: true,
       branch: { action: "delete", aheadBy: 1, merged: false, commit: tip },
+    });
+  });
+
+  test("QA P1: a deleted conversation stays dismissed; an old transcript is not a live user of the checkout", async () => {
+    const { thread: parent } = await svc.createThread({ worktree: true, repoPath: repo, title: "parent" });
+    const wt = parent.worktreePath as string;
+    const P = "9815bb04-0000-4000-8000-000000000001";
+    svc.sessionStarted({ id: P, threadId: parent.id, transcriptPath: "", cwd: wt, startedAt: 1, source: "startup" });
+    store.markSessionHasMessages(P);
+    const { thread: fork } = await svc.forkThread(parent.id, {});
+    expect(fork.worktreePath).toBe(wt);
+    // Deleting the parent: the fork takes the folder over.
+    expect(await svc.deleteThread(parent.id, { force: false })).toMatchObject({ worktreeRemoved: false });
+    const deletedAt = Date.now();
+    expect(store.sessionDismissedAt(P)).toBeGreaterThanOrEqual(deletedAt - 5000);
+
+    // "Restart": the transcript is found again (written before the delete), its dying SessionEnd hook arrives.
+    const unmanaged = createUnmanagedSessions({ store, bus, ids: createIdProvider(), clock: systemClock });
+    expect(unmanaged.adopt({ sessionId: P, cwd: wt, at: Date.now(), activityAt: deletedAt - 60_000 })).toBeUndefined();
+    expect(unmanaged.adopt({ sessionId: P, cwd: wt, at: Date.now() })).toBeUndefined();
+    await ingestFor(svc).ingest({
+      hookEvent: "SessionEnd",
+      payload: { session_id: P, cwd: wt, reason: "other" },
+    });
+    expect(store.listThreads({ unmanaged: true })).toEqual([]);
+    const preview = await svc.previewDeleteThread(fork.id, { force: false });
+    expect(preview.worktree).toMatchObject({ action: "remove", defaultChecked: true });
+
+    // Resumed in another terminal after the delete (new writes): it shows up again, as history only.
+    const back = unmanaged.adopt({ sessionId: P, cwd: wt, at: Date.now(), activityAt: Date.now() + 60_000 });
+    expect(back).toMatchObject({ unmanaged: true, activeSessionId: P });
+    expect(store.sessionDismissedAt(P)).toBeUndefined();
+    // A dormant outside transcript does not make the fork's folder "shared"; a live claude on it does.
+    expect((await svc.previewDeleteThread(fork.id, { force: false })).worktree).toMatchObject({ action: "remove" });
+    store.updateThread(back?.id as string, {
+      openElsewhere: { pid: 4242, pids: [4242], sessionId: P, duplicate: false, since: 1 },
+    });
+    expect((await svc.previewDeleteThread(fork.id, { force: false })).worktree).toMatchObject({
+      action: "keep",
+      reason: "shared",
     });
   });
 

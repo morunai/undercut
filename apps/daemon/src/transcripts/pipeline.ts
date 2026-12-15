@@ -16,10 +16,13 @@
  *   periodic sweep interrupts open rows of sessions whose process is gone (session ended, thread
  *   exited/dormant/failed/deleted).
  */
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Agent, SessionLineageVia, TranscriptMessage } from "@ccx/protocol";
+import { folderGate } from "../access";
 import { agentKindForTool, OPEN_AGENT_STATUSES } from "../agents/tracker";
 import { systemClock } from "../clock";
+import { dismissalLifted } from "../hooks/unmanaged";
 import type {
   AgentSignal,
   AgentTracker,
@@ -52,7 +55,7 @@ export type PipelineStore = Pick<
   Store,
   "getSession" | "getThread" | "updateSession" | "getAgent" | "listAgents" | "listSessions"
 > &
-  Partial<Pick<Store, "markSessionHasMessages">>;
+  Partial<Pick<Store, "markSessionHasMessages" | "sessionDismissedAt" | "undismissSession">>;
 
 /** Receives session names read from a thread's main transcript (DaemonThreadService.sessionTitled). */
 export interface SessionTitleSink {
@@ -358,6 +361,9 @@ export class TranscriptPipeline {
 
   private async onDiscovered(sessionId: string, path: string, cwd: string | undefined): Promise<void> {
     if (this.d.store.getSession(sessionId)) return;
+    // Deleted by the user: shown again only after new writes (resumed elsewhere), never from old history.
+    const activityAt = await lastWrite(path);
+    if (!dismissalLifted(this.d.store, sessionId, activityAt)) return;
     let res: LineageResult = { method: "none" };
     try {
       res = await this.d.forks.detect(sessionId);
@@ -409,6 +415,7 @@ export class TranscriptPipeline {
       cwd: parsed?.cwd ?? cwd ?? "",
       transcriptPath: path,
       at,
+      ...(activityAt !== undefined ? { activityAt } : {}),
     };
     if (parsed?.title) info.title = parsed.title;
     try {
@@ -508,5 +515,15 @@ export class TranscriptPipeline {
     const wrapped = p.catch((err) => this.log("transcript pipeline task failed", err));
     this.inflight.add(wrapped);
     void wrapped.finally(() => this.inflight.delete(wrapped));
+  }
+}
+
+/** The transcript's last write (mtime), without blocking the loop; undefined when unknown. */
+async function lastWrite(path: string): Promise<number | undefined> {
+  if (!folderGate().mayTouch(path)) return undefined;
+  try {
+    return (await stat(path)).mtimeMs;
+  } catch {
+    return undefined;
   }
 }

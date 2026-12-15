@@ -313,6 +313,8 @@ export class DaemonHookIngest implements HookIngest {
       ...(transcriptPath ? { transcriptPath } : {}),
       ...(title ? { title } : {}),
       at: now,
+      // A live claude reporting the session is activity; its SessionEnd (e.g. dying with a deleted thread) is not.
+      ...(event !== "SessionEnd" ? { activityAt: now } : {}),
     });
   }
 

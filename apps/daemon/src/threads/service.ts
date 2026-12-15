@@ -1390,6 +1390,11 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       if (lanes.some((l) => l.action === "remove")) void this.deps.laneScan?.();
 
       const children = this.deps.store.listThreads({ parentThreadId: threadId });
+      // The user deleted these conversations: never rediscovered from their transcripts (only new activity).
+      const sessions = [thread.activeSessionId, thread.pendingSessionId, ...thread.sessionIds].filter(
+        (s): s is string => !!s,
+      );
+      this.deps.store.dismissSessions([...new Set(sessions)], this.deps.clock.now());
       this.deps.store.deleteThread(threadId);
       this.probes.get(threadId)?.abort();
       this.deps.bus.publish("thread.deleted", { threadId }, threadId);

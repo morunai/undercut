@@ -347,3 +347,19 @@ describe("file database", () => {
     raw.close();
   });
 });
+
+test("dismissed sessions survive a restart and are lifted explicitly", () => {
+  const path = join(tempDir("store-dismiss-"), "ccx.db");
+  const clock = new ManualClock(T0);
+  const a = createStore({ path, clock });
+  a.dismissSessions(["s-1", "s-2"], 100);
+  a.dismissSessions(["s-1"], 200);
+  a.close();
+  const b = createStore({ path, clock });
+  expect(b.sessionDismissedAt("s-1")).toBe(200);
+  expect(b.sessionDismissedAt("s-2")).toBe(100);
+  b.undismissSession("s-2");
+  expect(b.sessionDismissedAt("s-2")).toBeUndefined();
+  expect(b.sessionDismissedAt("never")).toBeUndefined();
+  b.close();
+});

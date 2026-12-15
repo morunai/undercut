@@ -353,6 +353,18 @@ ALTER TABLE threads ADD COLUMN ports TEXT;
 ALTER TABLE threads ADD COLUMN pending_input TEXT;
 `,
   },
+  {
+    version: 17,
+    name: "dismissed-sessions",
+    // Sessions the user deleted (with their thread): never rediscovered from transcripts unless new activity
+    // appears after the dismissal (QA 2026-12-15 P1). Kept independently of transcripts and threads.
+    sql: `
+CREATE TABLE dismissed_sessions (
+  session_id   TEXT PRIMARY KEY NOT NULL,
+  dismissed_at INTEGER NOT NULL
+) STRICT;
+`,
+  },
 ];
 
 const BOOKKEEPING = `

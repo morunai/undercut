@@ -48,6 +48,7 @@ export class StoreUnmanagedSessions implements UnmanagedSessions {
     const { store } = this.deps;
     const known = store.getSession(info.sessionId);
     if (known) return store.getThread(known.threadId);
+    if (!dismissalLifted(store, info.sessionId, info.activityAt)) return undefined;
     const project = this.projectFor(info.cwd);
     if (!project) return undefined;
     const now = this.deps.clock.now();
@@ -93,6 +94,25 @@ export class StoreUnmanagedSessions implements UnmanagedSessions {
   private projectFor(cwd: string): Project | undefined {
     return projectForCwd(this.deps.store, cwd);
   }
+}
+
+/** Activity this close after a delete is the deleted claude dying (its last writes), not someone resuming it. */
+export const DISMISS_GRACE_MS = 5_000;
+
+/**
+ * A session the user deleted stays hidden unless it showed activity after the deletion (resumed in another
+ * terminal); then the dismissal is lifted. True when the session may be shown.
+ */
+export function dismissalLifted(
+  store: Partial<Pick<Store, "sessionDismissedAt" | "undismissSession">>,
+  sessionId: string,
+  activityAt: number | undefined,
+): boolean {
+  const dismissedAt = store.sessionDismissedAt?.(sessionId);
+  if (dismissedAt === undefined) return true;
+  if (activityAt === undefined || activityAt <= dismissedAt + DISMISS_GRACE_MS) return false;
+  store.undismissSession?.(sessionId);
+  return true;
 }
 
 export function createUnmanagedSessions(deps: UnmanagedSessionsDeps): StoreUnmanagedSessions {

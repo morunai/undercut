@@ -333,6 +333,13 @@ export interface Store {
   /** The session's transcript has a user/assistant message (Thread.resumable); true when this call set it. */
   markSessionHasMessages(id: string): boolean;
 
+  /** The user deleted these sessions (with their thread): remembered durably, apart from transcripts. */
+  dismissSessions(ids: readonly string[], at: number): void;
+  /** When the user dismissed the session; undefined when never (or no longer). */
+  sessionDismissedAt(id: string): number | undefined;
+  /** New activity or an explicit import: the session may show up again. */
+  undismissSession(id: string): void;
+
   upsertAgent(agent: Agent): Agent;
   getAgent(id: string): Agent | undefined;
   listAgents(filter?: AgentFilter): Agent[];
@@ -907,6 +914,11 @@ export interface UnmanagedSessionInfo {
   /** ai-title / custom-title / session_name hint. */
   title?: string;
   at: number;
+  /**
+   * When the session last showed activity (a hook event, the transcript's last write). A session the user deleted
+   * shows up again only with activity after the deletion; absent = no such evidence.
+   */
+  activityAt?: number;
 }
 
 export interface UnmanagedSessions {
