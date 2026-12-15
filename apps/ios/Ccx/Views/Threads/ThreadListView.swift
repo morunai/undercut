@@ -1,67 +1,100 @@
 import SwiftUI
 
-/// Project → Thread → Fork tree. Forks are indented with "↳"; threads whose
-/// subtree needs input float to the top (see `ThreadTree`).
+/// A project's threads (api-changes §10): the Input · Working · All triage bar, then its groups as sections (shared
+/// fold state, a folded group still lists what waits for you), the threads in no group, and a folded Done bucket.
+/// Inside a section forks are indented with "↳" under their root; threads whose subtree needs input float to the
+/// top (see `ThreadTree`).
 struct ThreadListView: View {
     @Environment(AppStore.self) private var store
     @Environment(Router.self) private var router
     var projectId: String
     @State private var renaming: ManagedObject?
     @State private var deleting: ManagedObject?
-    @State private var choosing = false
+    @State private var creating: NewThreadTarget?
     @State private var nesting: CcxThread?
+    @State private var regrouping: CcxThread?
+    @State private var newGroup = false
+    @State private var deletingGroup: ThreadGroup?
+    @State private var filter: ThreadFilter = .all
+    @State private var doneExpanded = false
+
+    /// "+" on the project or on a group's header (then the new thread goes into that group).
+    struct NewThreadTarget: Identifiable {
+        var groupId: String?
+        var id: String { groupId ?? "project" }
+    }
 
     var body: some View {
-        let rows = store.treeRows(projectId: projectId)
+        let threads = store.state.threads(inProject: projectId)
+        let groups = store.state.groups(inProject: projectId)
+        let counts = ThreadSections.counts(threads)
+        let sections = store.sections(projectId: projectId, filter: filter, doneExpanded: doneExpanded)
         List {
             RecoveryBanner()
-            ForEach(rows) { row in
-                NavigationLink(value: Route.thread(row.id)) {
-                    ThreadRow(row: row)
+            if !threads.isEmpty {
+                Section {
+                    TriageBar(filter: $filter, counts: counts)
+                        .padding(Metrics.hairline)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                 }
-                .listRowBackground(Color.ccxSurfacePanel)
-                .listRowSeparatorTint(Color.ccxBorderSubtle)
-                .listRowInsets(EdgeInsets(top: 0, leading: CCXSpace.s16 + CGFloat(row.depth) * Metrics.treeIndent,
-                                          bottom: 0, trailing: CCXSpace.s16))
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    Button("Delete", systemImage: "trash") {
-                        deleting = .thread(id: row.id, title: row.thread.title)
+                .listSectionSpacing(CCXSpace.s12)
+            }
+            ForEach(sections) { section in
+                Section {
+                    ForEach(section.visibleRows) { row in
+                        threadRow(row, preview: section.collapsed)
                     }
-                    .tint(Color.ccxActionDestructiveBg)
-                    .accessibilityIdentifier("thread.swipe.delete")
-                    Button("Rename", systemImage: "pencil") {
-                        renaming = .thread(id: row.id, title: row.thread.title)
-                    }
-                    .tint(Color.ccxStatusIdleDot)
+                } header: {
+                    header(section, groups: groups)
                 }
-                .contextMenu {
-                    Button("Rename…", systemImage: "pencil") { renaming = .thread(id: row.id, title: row.thread.title) }
-                    if ThreadNesting.isNested(row.thread, in: store.state.threads) {
-                        Button("Move to Top Level", systemImage: "arrow.up.to.line") {
-                            Task { await store.moveThread(row.id, under: nil) }
-                        }
-                    }
-                    Button("Nest Under…", systemImage: "arrow.turn.down.right") { nesting = row.thread }
-                    Button("Delete…", systemImage: "trash", role: .destructive) {
-                        deleting = .thread(id: row.id, title: row.thread.title)
-                    }
+                .listSectionSpacing(CCXSpace.s16)
+            }
+            if filter != .all && sections.isEmpty && !threads.isEmpty {
+                Section {
+                    Text(filter == .input ? "Nothing is waiting for you." : "Nothing is working right now.")
+                        .font(CCXFont.body)
+                        .foregroundStyle(Color.ccxTextTertiary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, CCXSpace.s16)
+                        .listRowBackground(Color.clear)
+                        .accessibilityIdentifier("threads.filterEmpty")
                 }
             }
         }
         .manageActions(renaming: $renaming, deleting: $deleting)
         .sheet(item: $nesting) { thread in NestPicker(thread: thread) }
-        .sheet(isPresented: $choosing) {
-            NewThreadSheet(projectId: projectId) { id in router.path.append(.thread(id)) }
+        .sheet(item: $regrouping) { thread in MoveToGroupSheet(thread: thread) }
+        .sheet(item: $creating) { target in
+            NewThreadSheet(projectId: projectId, groupId: target.groupId) { id in router.path.append(.thread(id)) }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { if !rows.isEmpty { ConnectionBanner() } }
+        .sheet(isPresented: $newGroup) { NewGroupSheet(projectId: projectId) }
+        .confirmationDialog("Delete “\(deletingGroup?.name ?? "")”?",
+                            isPresented: Binding(get: { deletingGroup != nil }, set: { if !$0 { deletingGroup = nil } }),
+                            titleVisibility: .visible, presenting: deletingGroup) { group in
+            Button("Delete Group", role: .destructive) { Task { await store.deleteGroup(group.id) } }
+                .accessibilityIdentifier("group.delete.confirm")
+            Button("Cancel", role: .cancel) {}
+        } message: { group in
+            let n = threads.count { $0.groupID == group.id }
+            Text(n == 0 ? "The group is empty." : "Its \(n) thread\(n == 1 ? "" : "s") move to No group. No thread is deleted.")
+        }
+        .opensPorts()
+        .safeAreaInset(edge: .top, spacing: 0) { if !threads.isEmpty { ConnectionBanner() } }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(Color.ccxSurfaceBase)
-        .animation(Animation.snappy, value: rows.map(\.id))
+        .animation(.snappy, value: sections.map { "\($0.id):\($0.visibleRows.map(\.id))" })
+        .onAppear {
+            if let f = router.pendingFilter {
+                filter = f
+                router.pendingFilter = nil
+            }
+        }
         .overlay {
-            if rows.isEmpty && store.isOffline {
+            if threads.isEmpty && groups.isEmpty && store.isOffline {
                 OfflineView()
-            } else if rows.isEmpty && store.hasLoaded {
+            } else if threads.isEmpty && groups.isEmpty && store.hasLoaded {
                 ContentUnavailableView("No threads", systemImage: "point.3.connected.trianglepath.dotted")
             }
         }
@@ -81,7 +114,7 @@ struct ThreadListView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 // A labeled choice (Claude first), not a hidden long press (QA P1 #3).
-                Button { choosing = true } label: {
+                Button { creating = NewThreadTarget(groupId: nil) } label: {
                     Image(systemName: "plus")
                 }
                 .disabled(store.isOffline)
@@ -90,58 +123,162 @@ struct ThreadListView: View {
             }
         }
     }
+
+    @ViewBuilder
+    private func header(_ section: ThreadSection, groups: [ThreadGroup]) -> some View {
+        switch section.kind {
+        case .group:
+            if let group = section.group {
+                GroupHeader(section: section, group: group, isFirst: group.id == groups.first?.id,
+                            isLast: group.id == groups.last?.id, offline: store.isOffline,
+                            toggle: {
+                                guard filter == .all else { return }
+                                Task { await store.setGroupCollapsed(group.id, !group.collapsed) }
+                            },
+                            newThread: { creating = NewThreadTarget(groupId: group.id) },
+                            action: { groupAction($0, group) })
+            }
+        case .ungrouped:
+            if !groups.isEmpty { UngroupedHeader() }
+        case .done:
+            DoneHeader(count: section.count, collapsed: section.collapsed) {
+                guard filter == .all else { return }
+                withAnimation(.snappy) { doneExpanded.toggle() }
+            }
+        }
+    }
+
+    private func groupAction(_ action: GroupHeader.GroupAction, _ group: ThreadGroup) {
+        switch action {
+        case .rename: renaming = .group(id: group.id, name: group.name)
+        case .color(let c): Task { await store.setGroupColor(group.id, c) }
+        case .moveUp: Task { await store.moveGroup(group.id, by: -1) }
+        case .moveDown: Task { await store.moveGroup(group.id, by: 1) }
+        case .newGroup: newGroup = true
+        case .delete: deletingGroup = group
+        }
+    }
+
+    private func threadRow(_ row: ThreadTreeRow, preview: Bool) -> some View {
+        let waiting = ThreadSections.needsYou(row.thread)
+        return NavigationLink(value: Route.thread(row.id)) {
+            ThreadRow(row: row, review: waiting ? { router.path.append(.thread(row.id)) } : nil)
+        }
+        .listRowBackground(preview ? AnyView(WaitingRowBackground()) : AnyView(Color.ccxSurfacePanel))
+        .listRowSeparatorTint(Color.ccxBorderSubtle)
+        .listRowInsets(EdgeInsets(top: 0, leading: CCXSpace.s16 + CGFloat(row.depth) * Metrics.treeIndent,
+                                  bottom: 0, trailing: CCXSpace.s16))
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("Delete", systemImage: "trash") {
+                deleting = .thread(id: row.id, title: row.thread.title)
+            }
+            .tint(Color.ccxActionDestructiveBg)
+            .accessibilityIdentifier("thread.swipe.delete")
+            Button("Rename", systemImage: "pencil") {
+                renaming = .thread(id: row.id, title: row.thread.title)
+            }
+            .tint(Color.ccxStatusIdleDot)
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            Button("Group", systemImage: "folder") { regrouping = row.thread }
+                .tint(Color.ccxAccentSolid)
+                .accessibilityIdentifier("thread.swipe.group")
+        }
+        .contextMenu {
+            Button("Rename…", systemImage: "pencil") { renaming = .thread(id: row.id, title: row.thread.title) }
+            Button("Move to Group…", systemImage: "folder") { regrouping = row.thread }
+            if ThreadNesting.isNested(row.thread, in: store.state.threads) {
+                Button("Move to Top Level", systemImage: "arrow.up.to.line") {
+                    Task { await store.moveThread(row.id, under: nil) }
+                }
+            }
+            Button("Nest Under…", systemImage: "arrow.turn.down.right") { nesting = row.thread }
+            Button("Delete…", systemImage: "trash", role: .destructive) {
+                deleting = .thread(id: row.id, title: row.thread.title)
+            }
+        }
+        .accessibilityIdentifier(preview ? "thread.waiting.\(row.id)" : "thread.row.\(row.id)")
+    }
+}
+
+/// A folded group's waiting thread: an amber wash (sidebar mockup C).
+private struct WaitingRowBackground: View {
+    var body: some View {
+        ZStack {
+            Color.ccxSurfacePanel
+            CCXStatus.needsInput.tint
+        }
+    }
 }
 
 private struct ThreadRow: View {
     @Environment(AppStore.self) private var store
     var row: ThreadTreeRow
+    /// Set on a thread that waits for you: the "Review" button opens it (its permission card is in the chat).
+    var review: (() -> Void)?
 
     var body: some View {
         let t = row.thread
         let running = store.runningAgents(threadId: t.id)
         let permission = store.state.pendingPermission(forThread: t.id)
+        let activity = store.activity(threadId: t.id).flatMap { t.status == .working && $0.state == .working ? $0 : nil }
 
-        HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
-            if t.kind == .terminal {
-                Image(systemName: "apple.terminal")
-                    .font(.system(size: Metrics.glyphRegular))
-                    .foregroundStyle(Color.ccxTextTertiary)
-            }
-            if row.isFork {
-                Text("↳")
-                    .font(CCXFont.monoCode)
-                    .foregroundStyle(Color.ccxTextTertiary)
-            }
-            StatusIndicator(status: t.status)
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
-
-            VStack(alignment: .leading, spacing: CCXSpace.s2 + 1) {
-                Text(t.title)
-                    .font(CCXFont.bodyStrong)
-                    .foregroundStyle(Color.ccxTextPrimary)
-                    .lineLimit(2)
-                HStack(spacing: CCXSpace.s4) {
-                    let sentence = subtitle(t, permission: permission, running: running.count { $0.kind == .subagent })
-                    Text(sentence.text)
-                        .foregroundStyle(sentence.color)
-                    if t.isUnmanaged {
-                        Text("·")
-                        Label("read-only", systemImage: "eye").labelStyle(.titleAndIcon)
-                    }
-                    if let hint = ThreadNesting.forkedFromHint(t, in: store.state.threads) {
-                        Text("·")
-                        Text(hint).accessibilityIdentifier("thread.forkedFrom")
-                    }
-                    Text("·")
-                    Text(Format.ago(t.updatedDate))
+        HStack(alignment: .center, spacing: CCXSpace.s8) {
+            HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
+                if t.kind == .terminal {
+                    Image(systemName: "apple.terminal")
+                        .font(.system(size: Metrics.glyphRegular))
+                        .foregroundStyle(Color.ccxTextTertiary)
                 }
-                .font(CCXFont.meta)
-                .foregroundStyle(Color.ccxTextTertiary)
-                .lineLimit(1)
+                if row.isFork {
+                    Text("↳")
+                        .font(CCXFont.monoCode)
+                        .foregroundStyle(Color.ccxTextTertiary)
+                }
+                StatusIndicator(status: t.status)
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+
+                VStack(alignment: .leading, spacing: CCXSpace.s2 + 1) {
+                    Text(t.title)
+                        .font(CCXFont.bodyStrong)
+                        .foregroundStyle(t.status == .done ? Color.ccxTextSecondary : Color.ccxTextPrimary)
+                        .lineLimit(2)
+                    if let activity {
+                        RowActivityLine(activity: activity)
+                    } else {
+                        HStack(spacing: CCXSpace.s4) {
+                            let sentence = subtitle(t, permission: permission, running: running.count { $0.kind == .subagent })
+                            Text(sentence.text)
+                                .foregroundStyle(sentence.color)
+                            if t.isUnmanaged {
+                                Text("·")
+                                Label("read-only", systemImage: "eye").labelStyle(.titleAndIcon)
+                            }
+                            if let hint = ThreadNesting.forkedFromHint(t, in: store.state.threads) {
+                                Text("·")
+                                Text(hint).accessibilityIdentifier("thread.forkedFrom")
+                            }
+                            Text("·")
+                            Text(Format.ago(t.updatedDate))
+                        }
+                        .font(CCXFont.meta)
+                        .foregroundStyle(Color.ccxTextTertiary)
+                        .lineLimit(1)
+                    }
+                }
             }
 
             Spacer(minLength: CCXSpace.s4)
 
+            if let port = t.ports?.first {
+                HStack(spacing: 3) {
+                    PortChip(port: port, compact: true)
+                        .accessibilityIdentifier("thread.port.\(port)")
+                    if let more = t.ports?.count, more > 1 {
+                        Text("+\(more - 1)").font(CCXFont.meta.monospacedDigit()).foregroundStyle(Color.ccxTextTertiary)
+                    }
+                }
+            }
             if !running.isEmpty {
                 HStack(spacing: 3) {
                     Image(systemName: "diamond").font(.system(size: Metrics.glyphTiny, weight: .bold))
@@ -149,6 +286,16 @@ private struct ThreadRow: View {
                 }
                 .foregroundStyle(Color.ccxTextSecondary)
                 .accessibilityLabel("\(running.count) running in background")
+            }
+            if let review {
+                Button("Review", action: review)
+                    .font(CCXFont.label.weight(.semibold))
+                    .foregroundStyle(Color.ccxTextInverse)
+                    .padding(.horizontal, CCXSpace.s10)
+                    .padding(.vertical, CCXSpace.s4 + 1)
+                    .background(CCXStatus.needsInput.dot, in: .capsule)
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("thread.review.\(t.id)")
             }
         }
         .padding(.vertical, CCXSpace.s8 + 2)
@@ -159,8 +306,7 @@ private struct ThreadRow: View {
         if t.awaitingTrust == true { return ("Needs input · trust this folder", CCXStatus.needsInput.fg) }
         switch t.status {
         case .needsInput:
-            return (permission.map { "Needs input · permission for \($0.toolName)" } ?? "Needs input · question",
-                    CCXStatus.needsInput.fg)
+            return ("Needs input · " + ThreadSections.wants(t, permission: permission), CCXStatus.needsInput.fg)
         case .failed: return ("Failed · could not start", CCXStatus.failed.fg)
         case .exited: return ("Exited · code \(t.exitCode.map(String.init) ?? "?")", CCXStatus.interrupted.fg)
         case .dormant: return ("Resumes when opened", Color.ccxTextTertiary)
@@ -170,6 +316,28 @@ private struct ThreadRow: View {
             return ("Working · \(running) subagent\(running == 1 ? "" : "s")", CCXStatus.working.fg)
         default: return (t.statusNote ?? t.status.label, Color.ccxTextSecondary)
         }
+    }
+}
+
+/// "✻ Refactoring… · 2m 14s": the TUI's working line, its timer ticking locally.
+private struct RowActivityLine: View {
+    let activity: ThreadActivity
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let elapsed = activity.startedDate.map { ctx.date.timeIntervalSince($0) } ?? Double(activity.elapsedSEC ?? 0)
+            HStack(spacing: CCXSpace.s4) {
+                Text("\(activity.glyph ?? "✻") \(activity.verb)…")
+                    .foregroundStyle(Color.ccxChatSpinner)
+                Text("·")
+                Text(Format.elapsed(elapsed)).monospacedDigit()
+            }
+            .font(CCXFont.meta)
+            .foregroundStyle(Color.ccxTextTertiary)
+            .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("thread.activity")
     }
 }
 

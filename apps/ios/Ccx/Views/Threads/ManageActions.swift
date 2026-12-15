@@ -6,18 +6,21 @@ import SwiftUI
 enum ManagedObject: Identifiable, Hashable {
     case thread(id: String, title: String)
     case project(id: String, name: String)
+    /// A thread group: rename only (its delete is a confirmation in the list, nothing to preview).
+    case group(id: String, name: String)
 
     var id: String {
         switch self {
         case .thread(let id, _): "thread-\(id)"
         case .project(let id, _): "project-\(id)"
+        case .group(let id, _): "group-\(id)"
         }
     }
 
     var name: String {
         switch self {
         case .thread(_, let title): title
-        case .project(_, let name): name
+        case .project(_, let name), .group(_, let name): name
         }
     }
 
@@ -25,6 +28,7 @@ enum ManagedObject: Identifiable, Hashable {
         switch self {
         case .thread: "thread"
         case .project: "project"
+        case .group: "group"
         }
     }
 }
@@ -60,6 +64,7 @@ struct ManageActions: ViewModifier {
             switch object {
             case .thread(let id, _): await store.renameThread(id, to: name)
             case .project(let id, _): await store.renameProject(id, to: name)
+            case .group(let id, _): await store.renameGroup(id, to: name)
             }
         }
     }

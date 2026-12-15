@@ -29,6 +29,14 @@ enum Format {
         }
     }
 
+    /// "48s", "2m 14s", "1h 5m": a running turn's elapsed time (seconds shown below an hour).
+    static func elapsed(_ seconds: TimeInterval) -> String {
+        let s = max(0, Int(seconds))
+        if s < 60 { return "\(s)s" }
+        if s < 3600 { return "\(s / 60)m \(String(format: "%02d", s % 60))s" }
+        return duration(seconds)
+    }
+
     /// "9:41" (minutes:seconds) for the permission countdown.
     static func countdown(_ seconds: TimeInterval) -> String {
         let s = max(0, Int(seconds))

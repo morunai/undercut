@@ -12,12 +12,6 @@ struct TerminalsSheet: View {
     @State private var renaming: AuxTerminal?
     @State private var newTitle = ""
     @State private var creating = false
-    @State private var portNote: PortNote?
-
-    struct PortNote: Identifiable {
-        let port: Int
-        var id: Int { port }
-    }
 
     var body: some View {
         let terminals = store.state.terminals(forThread: threadId)
@@ -25,7 +19,7 @@ struct TerminalsSheet: View {
             List {
                 Section {
                     ForEach(terminals) { t in
-                        Button { open = t } label: { TerminalRow(terminal: t, openPort: openPort) }
+                        Button { open = t } label: { TerminalRow(terminal: t) }
                             .buttonStyle(.plain)
                             .listRowBackground(Color.ccxSurfacePanel)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -101,30 +95,13 @@ struct TerminalsSheet: View {
                 if let t = renaming { Task { await store.renameTerminal(t.id, to: newTitle) } }
             }
         }
-        .alert(item: $portNote) { note in
-            Alert(title: Text("Running on your Mac"),
-                  message: Text("It listens at localhost:\(String(note.port)) on the Mac only, so this iPhone can't open it. To reach it from here, start it listening on all addresses (for example --host 0.0.0.0)."),
-                  primaryButton: .default(Text("Copy Address")) { UIPasteboard.general.string = "http://localhost:\(note.port)" },
-                  secondaryButton: .cancel(Text("OK")))
-        }
+        .opensPorts()
         .accessibilityIdentifier("terminals.sheet")
-    }
-
-    /// Opens http://<Mac>:<port> when it answers over Tailscale; otherwise explains it is Mac-only.
-    private func openPort(_ port: Int) {
-        Task {
-            if let url = await PortProbe.reachableURL(host: store.client.macHost, port: port) {
-                await UIApplication.shared.open(url)
-            } else {
-                portNote = PortNote(port: port)
-            }
-        }
     }
 }
 
 private struct TerminalRow: View {
     let terminal: AuxTerminal
-    let openPort: (Int) -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: CCXSpace.s12) {
@@ -145,21 +122,8 @@ private struct TerminalRow: View {
                 if !terminal.ports.isEmpty {
                     HStack(spacing: CCXSpace.s6) {
                         ForEach(terminal.ports, id: \.self) { port in
-                            Button { openPort(port) } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "bolt.fill").font(.system(size: 10, weight: .bold))
-                                    Text(String(port))
-                                }
-                                    .font(CCXFont.label.monospacedDigit())
-                                    .padding(.horizontal, CCXSpace.s8)
-                                    .padding(.vertical, CCXSpace.s2 + 1)
-                                    .foregroundStyle(CCXStatus.done.fg)
-                                    .background(CCXStatus.done.tint, in: .capsule)
-                                    .overlay(Capsule().stroke(CCXStatus.done.border))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Port \(port)")
-                            .accessibilityIdentifier("terminals.port.\(port)")
+                            PortChip(port: port)
+                                .accessibilityIdentifier("terminals.port.\(port)")
                         }
                     }
                     .padding(.top, CCXSpace.s2)

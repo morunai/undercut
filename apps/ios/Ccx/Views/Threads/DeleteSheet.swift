@@ -263,6 +263,8 @@ struct DeleteSheet: View {
             case .project(let id, _):
                 let preview = try await store.projectDeletePreview(id)
                 phase = .project(preview, DeletePlan.project(preview))
+            case .group:
+                break
             }
         } catch {
             phase = .failed(AppError("Couldn't check what deleting would do", error).message)

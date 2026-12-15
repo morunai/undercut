@@ -49,6 +49,8 @@ struct NewThreadSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let projectId: String
+    /// "+" on a group's header: the new thread goes into that group (api-changes §10).
+    var groupId: String? = nil
     /// Called with the new thread's id (the list opens it).
     let created: (String) -> Void
 
@@ -58,6 +60,7 @@ struct NewThreadSheet: View {
     enum Step: Hashable {
         case branches
         case createFrom(String)
+        case newGroup
     }
 
     var body: some View {
@@ -72,11 +75,23 @@ struct NewThreadSheet: View {
                     .disabled(creating != nil || store.isOffline)
                     .accessibilityIdentifier("new.\(choice.rawValue)")
                 }
+                if group == nil {
+                    Button { path.append(.newGroup) } label: {
+                        Label("New group…", systemImage: "folder.badge.plus")
+                            .font(CCXFont.bodyStrong)
+                            .frame(maxWidth: .infinity, minHeight: CCXSize.touchTarget)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.ccxTextLink)
+                    .disabled(creating != nil || store.isOffline)
+                    .accessibilityIdentifier("new.group")
+                }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, CCXSpace.s16)
             .padding(.top, CCXSpace.s8)
-            .navigationTitle("New in \(store.state.project(projectId)?.name ?? "project")")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -90,19 +105,36 @@ struct NewThreadSheet: View {
                     BranchPickerView(projectId: projectId, create: create(_:_:), createNew: { path.append(.createFrom($0)) })
                 case .createFrom(let name):
                     CreateFromView(projectId: projectId, newBranch: name, create: create(_:_:))
+                case .newGroup:
+                    GroupEditorView(projectId: projectId) { _ in dismiss() }
                 }
             }
         }
-        .presentationDetents(path.isEmpty ? [.height(isWorkspace ? 300 : 380), .large] : [.large])
+        .presentationDetents(detents(isWorkspace: isWorkspace))
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("new.sheet")
+    }
+
+    private var group: ThreadGroup? { groupId.flatMap { store.state.group($0) } }
+
+    private var title: String {
+        if let group { return "New in \(group.name)" }
+        return "New in \(store.state.project(projectId)?.name ?? "project")"
+    }
+
+    private func detents(isWorkspace: Bool) -> Set<PresentationDetent> {
+        if path.last == .newGroup { return [.height(400), .large] }
+        guard path.isEmpty else { return [.large] }
+        let height: CGFloat = (isWorkspace ? 300 : 380) + (group == nil ? CCXSize.touchTarget + CCXSpace.s10 : 0)
+        return [.height(height), .large]
     }
 
     private func pick(_ choice: NewThreadChoice) {
         guard let request = choice.immediate else { return path.append(.branches) }
         creating = choice
         Task {
-            let id = await store.createThread(projectId: projectId, kind: request.kind, worktree: request.worktree)
+            let id = await store.createThread(projectId: projectId, kind: request.kind, worktree: request.worktree,
+                                              groupId: groupId)
             creating = nil
             if let id {
                 dismiss()
@@ -113,7 +145,8 @@ struct NewThreadSheet: View {
 
     /// The worktree screens: Claude or a terminal, on `branch`.
     private func create(_ kind: NewThreadKind, _ branch: BranchChoice) async {
-        if let id = await store.createThread(projectId: projectId, kind: kind, worktree: true, branch: branch) {
+        if let id = await store.createThread(projectId: projectId, kind: kind, worktree: true, branch: branch,
+                                             groupId: groupId) {
             dismiss()
             created(id)
         }
