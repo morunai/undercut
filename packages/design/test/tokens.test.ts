@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { generate, OUTPUTS, staleOutputs } from "../scripts/gen";
 import { emitSwift } from "../src/emit-swift";
 import {
@@ -58,6 +60,18 @@ describe("tokens.json", () => {
     expect(color(set, "color.text.link")).toBe(color(set, "color.accent.default"));
     expect(color(set, "color.border.focus")).toBe(color(set, "color.accent.default"));
     expect(color(set, "color.status.working.dot")).toBe(color(set, "color.accent.default"));
+  });
+
+  test("the group palette has a swatch and a text colour for every protocol ThreadGroupColor", () => {
+    const schema = JSON.parse(
+      readFileSync(join(import.meta.dir, "../../protocol/schema/project.schema.json"), "utf8"),
+    ) as { $defs: { ThreadGroupColor: { enum: string[] } } };
+    const names = [...new Set(tokensUnder(set, "color.group").map((t) => t.path[2]))];
+    expect(names).toEqual(schema.$defs.ThreadGroupColor.enum);
+    // The swatch is decoration (the name says it); the name itself must stay legible on every surface.
+    for (const n of names) {
+      for (const s of SURFACES) expect(ratio(`color.group.${n}.text`, s)).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   test("the inverse surface keeps tooltip text legible", () => {

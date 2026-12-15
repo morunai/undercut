@@ -150,6 +150,22 @@ extension Color {
     static let ccxStatusInterruptedTint = Color(ccxHex: 0x8a8072, opacity: 0.1412)
     /// 35% outline
     static let ccxStatusInterruptedBorder = Color(ccxHex: 0x8a8072, opacity: 0.349)
+    static let ccxGroupVioletSwatch = Color(ccxHex: 0xa184f6)
+    static let ccxGroupVioletText = Color(ccxHex: 0xc3b0ff)
+    static let ccxGroupPinkSwatch = Color(ccxHex: 0xee6aa7)
+    static let ccxGroupPinkText = Color(ccxHex: 0xf7a3cb)
+    static let ccxGroupTealSwatch = Color(ccxHex: 0x2fc3c3)
+    static let ccxGroupTealText = Color(ccxHex: 0x8fe0e0)
+    static let ccxGroupBlueSwatch = Color(ccxHex: 0x5b94ff)
+    static let ccxGroupBlueText = Color(ccxHex: 0x9cc0ff)
+    static let ccxGroupOrangeSwatch = Color(ccxHex: 0xf08a4b)
+    static let ccxGroupOrangeText = Color(ccxHex: 0xffb98f)
+    static let ccxGroupGreenSwatch = Color(ccxHex: 0x3fbf7f)
+    static let ccxGroupGreenText = Color(ccxHex: 0x8fe3b8)
+    static let ccxGroupYellowSwatch = Color(ccxHex: 0xe8b84a)
+    static let ccxGroupYellowText = Color(ccxHex: 0xf5d68f)
+    static let ccxGroupGraySwatch = Color(ccxHex: 0x6c6c76)
+    static let ccxGroupGrayText = Color(ccxHex: 0x9a9aa3)
     /// 10% white track.
     static let ccxMeterTrack = Color(ccxHex: 0xffffff, opacity: 0.102)
     /// Below threshold.warn.

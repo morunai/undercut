@@ -41,30 +41,31 @@ enum SB {
     static let nestIndent: CGFloat = 20
 }
 
+/// Group shades from the shared design tokens (`color.group.*`, packages/design/tokens.json; same as iOS).
 extension GroupColor {
     var base: Color {
         switch self {
-        case .violet: Color(sbHex: 0xa184f6)
-        case .pink: Color(sbHex: 0xee6aa7)
-        case .teal: Color(sbHex: 0x2fc3c3)
-        case .blue: Color(sbHex: 0x5b94ff)
-        case .orange: Color(sbHex: 0xf08a4b)
-        case .green: Color(sbHex: 0x3fbf7f)
-        case .yellow: Color(sbHex: 0xe8b84a)
-        case .gray: Color(sbHex: 0x6c6c76)
+        case .violet: .ccxGroupVioletSwatch
+        case .pink: .ccxGroupPinkSwatch
+        case .teal: .ccxGroupTealSwatch
+        case .blue: .ccxGroupBlueSwatch
+        case .orange: .ccxGroupOrangeSwatch
+        case .green: .ccxGroupGreenSwatch
+        case .yellow: .ccxGroupYellowSwatch
+        case .gray: .ccxGroupGraySwatch
         }
     }
 
     var text: Color {
         switch self {
-        case .violet: Color(sbHex: 0xc3b0ff)
-        case .pink: Color(sbHex: 0xf7a3cb)
-        case .teal: Color(sbHex: 0x8fe0e0)
-        case .blue: Color(sbHex: 0x9cc0ff)
-        case .orange: Color(sbHex: 0xffb98f)
-        case .green: Color(sbHex: 0x8fe3b8)
-        case .yellow: Color(sbHex: 0xf5d68f)
-        case .gray: Color(sbHex: 0x9a9aa3)
+        case .violet: .ccxGroupVioletText
+        case .pink: .ccxGroupPinkText
+        case .teal: .ccxGroupTealText
+        case .blue: .ccxGroupBlueText
+        case .orange: .ccxGroupOrangeText
+        case .green: .ccxGroupGreenText
+        case .yellow: .ccxGroupYellowText
+        case .gray: .ccxGroupGrayText
         }
     }
 
