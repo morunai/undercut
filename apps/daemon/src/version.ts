@@ -28,5 +28,6 @@ export const DAEMON_CAPABILITIES = [
   "thread.exitState",
   "recovery.live",
   "titles.auto",
+  "titles.sessionSync",
   "prerequisites",
 ] as const;

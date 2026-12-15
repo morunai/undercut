@@ -254,6 +254,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       audit,
       ...(opts.trustProbe !== undefined ? { trustProbe: opts.trustProbe } : {}),
       ...(config.worktreeRoot ? { worktreeRoot: config.worktreeRoot } : {}),
+      ...(config.syncSessionTitle
+        ? { sessionTitles: { locate: async (sessionId: string) => transcripts?.tailer.locate(sessionId) } }
+        : {}),
       log,
     });
     cleanups.push(() => threads.dispose());
@@ -271,6 +274,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       env,
       forkSink: threads,
       unmanaged,
+      ...(config.syncSessionTitle ? { titles: threads } : {}),
       ...(opts.claudeProjectsDir ? { projectsDir: opts.claudeProjectsDir } : {}),
     });
     const tx = transcripts;

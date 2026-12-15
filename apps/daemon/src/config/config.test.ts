@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_PORT } from "@ccx/protocol";
 import { tempDir } from "../testing";
-import { loadConfig, parsePort, resolvePaths, TMUX_SESSION } from ".";
+import { envFlag, loadConfig, parsePort, resolvePaths, TMUX_SESSION } from ".";
 
 const noTailscale = { tailscale: false };
 
@@ -62,6 +62,19 @@ describe("config", () => {
     expect(cfg.claudeBin).toBe("claude");
     expect(cfg.port).toBe(DEFAULT_PORT);
     expect(cfg.worktreeRoot).toBeUndefined();
+    expect(cfg.syncSessionTitle).toBe(true);
+  });
+
+  test("CCX_SYNC_SESSION_TITLE turns session-name sync off", async () => {
+    const env = { CCX_HOME: join(tempDir(), "ccx") };
+    for (const off of ["0", "false", "OFF", "no"]) {
+      expect(
+        (await loadConfig({ env: { ...env, CCX_SYNC_SESSION_TITLE: off }, bind: noTailscale })).syncSessionTitle,
+      ).toBe(false);
+    }
+    expect(envFlag("1", false)).toBe(true);
+    expect(envFlag(" ", true)).toBe(true);
+    expect(envFlag(undefined, false)).toBe(false);
   });
 
   test("CCX_WORKTREE_ROOT must be absolute", async () => {

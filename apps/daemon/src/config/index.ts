@@ -52,6 +52,17 @@ export interface Config extends Paths {
    * `<repo>/../.ccx-worktrees/<repo-name>/<slug>` (git/worktrees.ts defaultWorktreePath).
    */
   worktreeRoot?: string;
+  /**
+   * CCX_SYNC_SESSION_TITLE (default on; `0`, `false`, `off`, `no` turn it off): a thread's title and its Claude
+   * session's name (`/rename`, what `claude --resume` lists) follow each other (threads/session-title.ts).
+   */
+  syncSessionTitle: boolean;
+}
+
+/** An on/off environment setting: unset or empty → `fallback`; `0`, `false`, `off`, `no` → false. */
+export function envFlag(raw: string | undefined, fallback: boolean): boolean {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  return !["0", "false", "off", "no"].includes(raw.trim().toLowerCase());
 }
 
 export function resolvePaths(env: EnvSource = process.env): Paths {
@@ -142,6 +153,7 @@ export async function loadConfig(opts: LoadConfigOptions = {}): Promise<Config> 
     daemonUrl: `http://${LOOPBACK_V4}:${port}`,
     tmux: { socket: env.CCX_TMUX_SOCKET || undefined, sessionName: TMUX_SESSION },
     claudeBin: env.CCX_CLAUDE_BIN || "claude",
+    syncSessionTitle: envFlag(env.CCX_SYNC_SESSION_TITLE, true),
     tailscale: { bin: tailscaleBin, logins: parseLogins(env.CCX_TAILSCALE_LOGINS) },
     ...(worktreeRoot ? { worktreeRoot } : {}),
   };
