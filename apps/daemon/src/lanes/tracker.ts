@@ -17,7 +17,7 @@ import type { Lane, Project, ThreadStatus } from "@ccx/protocol";
 import { folderGate } from "../access";
 import { CcxError } from "../errors";
 import type { Clock, EventBus, Store, TmuxAdapter, Unsubscribe, WorktreeManager } from "../interfaces";
-import { isInside, LANE_ID_RE, type ScannedLane, scanWorkspace } from "./scan";
+import { isInside, LANE_ID_RE, listChildRepos, type ScannedLane, scanWorkspace } from "./scan";
 
 /**
  * How long a `worktree` command makes its thread the owner of lanes that appear next. The PostToolUse hook scans
@@ -65,6 +65,7 @@ export interface LaneHookInput {
 }
 
 export class LaneTracker {
+  private readonly repos = new Map<string, string[]>();
   /** Lanes by id, in discovery order. */
   private readonly lanes = new Map<string, Lane>();
   /** laneId → threadIds that touched it, in first-touch order. */
@@ -105,6 +106,11 @@ export class LaneTracker {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     await this.running?.catch(() => undefined);
+  }
+
+  /** Workspace project → its child repos as of the last scan (Project.childRepos). */
+  childRepos(projectId: string): string[] | undefined {
+    return this.repos.get(projectId);
   }
 
   /** Lanes, optionally filtered (GET /v1/lanes, snapshots). */
@@ -218,6 +224,17 @@ export class LaneTracker {
       if (!folderGate().mayTouch(project.repoPath)) {
         for (const lane of this.lanes.values()) if (lane.projectId === project.id) seen.add(lane.id);
         continue;
+      }
+      // Child repos, apart from lanes (a workspace of api, web and docs is "3 repos" even with one lane).
+      const repos = listChildRepos(project.repoPath);
+      if ((this.repos.get(project.id) ?? []).join("\n") !== repos.join("\n") || !this.repos.has(project.id)) {
+        this.repos.set(project.id, repos);
+        const current = this.deps.store.getProject(project.id);
+        if (current) {
+          this.deps.bus.publish("project.updated", {
+            project: { ...current, childRepos: repos, childRepoCount: repos.length },
+          });
+        }
       }
       const scanned = await scanWorkspace(project.id, project.repoPath, this.deps.git, {
         withDirty: this.deps.withDirty,

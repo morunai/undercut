@@ -231,6 +231,39 @@ describe("lanes (observed)", () => {
     await svc.deleteThread(a.id, { force: true });
   });
 
+  test("QA P2: child repos are counted apart from lanes (\"3 repos · 1 lane\")", async () => {
+    childRepo(acme, "docs");
+    const { project } = await svc.createProject({ repoPath: acme });
+    git(join(acme, "api"), "worktree", "add", "-q", "-b", "lane-x", join(acme, ".worktrees", "api-x"));
+    const withRepos = new DaemonThreadService({
+      store,
+      tmux,
+      worktrees: wm,
+      bus,
+      ids: createIdProvider(),
+      clock,
+      launch: { claudeBin: fakeClaudeBin(), daemonUrl: "http://127.0.0.1:1", home },
+      trustProbe: false,
+      lanes: () => lanes.list(),
+      childRepos: (id) => lanes.childRepos(id),
+    });
+    events.length = 0;
+    await lanes.scan();
+    const snap = withRepos.snapshot();
+    expect(snap.projects.find((p) => p.id === project.id)).toMatchObject({
+      childRepoCount: 3,
+      childRepos: [join(acme, "api"), join(acme, "docs"), join(acme, "web")],
+    });
+    expect(snap.lanes?.filter((l) => l.projectId === project.id)).toHaveLength(1);
+    const updated = events.filter((e) => e.type === "project.updated");
+    expect(updated.map((e) => (e.payload as { project: { childRepoCount?: number } }).project.childRepoCount)).toEqual([
+      3,
+    ]);
+    // Unchanged on the next scan: no event.
+    await lanes.scan();
+    expect(events.filter((e) => e.type === "project.updated")).toHaveLength(1);
+  });
+
   test("two live threads touching one lane → one lane.conflict warning", async () => {
     const { project } = await svc.createProject({ repoPath: acme });
     const { thread: a } = await svc.createThread({ projectId: project.id, title: "a" });

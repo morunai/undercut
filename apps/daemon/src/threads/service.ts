@@ -159,6 +159,8 @@ export interface ThreadServiceDeps {
   mcpLimits?: Partial<McpSpawnLimits>;
   /** ADR 0003: observed lanes for snapshots (LaneTracker.list). Absent → snapshots carry no `lanes`. */
   lanes?: () => Lane[];
+  /** Workspace child repos as of the last lane scan (Project.childRepos in snapshots). */
+  childRepos?: (projectId: string) => string[] | undefined;
   /** Rescan lanes now (LaneTracker.scan), after a delete removed some. */
   laneScan?: () => Promise<void>;
   /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
@@ -301,7 +303,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     }
     if (req.pinned !== undefined && req.pinned !== before.pinned) patch.pinned = req.pinned;
     if (Object.keys(patch).length === 0) return before;
-    const project = this.deps.store.updateProject(projectId, patch);
+    const project = this.withChildRepos(this.deps.store.updateProject(projectId, patch));
     this.deps.bus.publish("project.updated", { project });
     return project;
   }
@@ -2015,10 +2017,18 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (title) this.autoTitle(threadId, title, "prompt");
   }
 
+  /** Workspace projects carry their child repos (observed by the lane scan). */
+  private withChildRepos(p: Project): Project {
+    const list = p.kind === "workspace" ? this.deps.childRepos?.(p.id) : undefined;
+    return list ? { ...p, childRepos: list, childRepoCount: list.length } : p;
+  }
+
   snapshot(): StateSnapshot {
     const state = this.deps.store.snapshot(this.deps.bus.lastSeq);
+    const projects = state.projects.map((p) => this.withChildRepos(p));
     return {
       ...state,
+      projects,
       ...(this.deps.lanes ? { lanes: this.deps.lanes() } : {}),
       ...(this.deps.projectWorktrees ? { worktrees: this.deps.projectWorktrees.list() } : {}),
       ...(this.deps.activities ? { activities: this.deps.activities() } : {}),

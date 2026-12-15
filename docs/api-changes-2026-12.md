@@ -1273,6 +1273,14 @@ DELETE /v1/threads/thr_01…
 {"removeLanes": ["lane_0123456789abcdef"], "deleteLaneBranches": ["lane_0123456789abcdef"]}
 ```
 
+### Child repos apart from lanes (QA 2026-12-15 P2)
+
+`Project.childRepos` (absolute paths) and `Project.childRepoCount` (new, optional, workspace projects only, observed
+by the lane scan, not stored): the git repositories directly inside the workspace folder, whether or not a lane
+exists in them. They are in `GET /v1/state` and in `project.updated` (published when the set changes, and with a
+rename). Subtitle: "3 repos · 1 lane" (count lanes from `lanes` with that `projectId`), never repos-with-lanes as
+"repos".
+
 ### Client checklist (Branches, Workspaces)
 
 - New capabilities: `branches`, `worktrees`, `workspace.laneDelete`.

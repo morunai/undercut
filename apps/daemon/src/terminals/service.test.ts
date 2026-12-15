@@ -139,10 +139,7 @@ describe("child terminals", () => {
   test("QA P2: a delete preview reads jobs and ports now, not at the last monitor pass", async () => {
     const t = await svc.create("thr_a");
     const port = await freePort();
-    type(
-      t.id,
-      `bun -e "Bun.listen({hostname:'127.0.0.1',port:${port},socket:{data(){}}});setInterval(()=>{},1000)"`,
-    );
+    type(t.id, `bun -e "Bun.listen({hostname:'127.0.0.1',port:${port},socket:{data(){}}});setInterval(()=>{},1000)"`);
     // Listening now; no monitor pass ran since (intervalMs: 0).
     await waitUntil(
       () =>

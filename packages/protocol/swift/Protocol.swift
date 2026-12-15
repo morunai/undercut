@@ -1503,6 +1503,14 @@ public enum ThreadStatus: String, Codable {
 /// milliseconds.
 // MARK: - Project
 public struct Project: Codable {
+    /// Workspace projects only: how many childRepos there are (separate from the number of
+    /// lanes).
+    public let childRepoCount: Int?
+    /// Workspace projects only (observed, not stored): the git repositories directly inside the
+    /// folder (absolute paths), whether or not a lane exists in them. Show "3 repos · 1 lane"
+    /// from childRepoCount and the lanes. Absent until the first lane scan (about a second after
+    /// start) and for repo projects.
+    public let childRepos: [String]?
     public let createdAt: Int
     /// Daemon-assigned id, e.g. prj_01j...
     public let id: String
@@ -1514,6 +1522,8 @@ public struct Project: Codable {
     public let repoPath: String
 
     public enum CodingKeys: String, CodingKey {
+        case childRepoCount = "childRepoCount"
+        case childRepos = "childRepos"
         case createdAt = "createdAt"
         case id = "id"
         case kind = "kind"
@@ -1522,7 +1532,9 @@ public struct Project: Codable {
         case repoPath = "repoPath"
     }
 
-    public init(createdAt: Int, id: String, kind: ProjectKind?, name: String, pinned: Bool, repoPath: String) {
+    public init(childRepoCount: Int?, childRepos: [String]?, createdAt: Int, id: String, kind: ProjectKind?, name: String, pinned: Bool, repoPath: String) {
+        self.childRepoCount = childRepoCount
+        self.childRepos = childRepos
         self.createdAt = createdAt
         self.id = id
         self.kind = kind

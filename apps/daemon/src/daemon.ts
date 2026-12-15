@@ -279,6 +279,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       tmux,
       worktrees,
       lanes: () => lanes.list(),
+      childRepos: (projectId) => lanes.childRepos(projectId),
       laneScan: () => lanes.scan(),
       terminals,
       activities: () => activity?.list() ?? [],

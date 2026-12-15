@@ -405,7 +405,19 @@ export type ProjectCreatedEventPayload = {
  * milliseconds.
  */
 export type Project = {
-    createdAt: number;
+    /**
+     * Workspace projects only: how many childRepos there are (separate from the number of
+     * lanes).
+     */
+    childRepoCount?: number;
+    /**
+     * Workspace projects only (observed, not stored): the git repositories directly inside the
+     * folder (absolute paths), whether or not a lane exists in them. Show "3 repos · 1 lane"
+     * from childRepoCount and the lanes. Absent until the first lane scan (about a second after
+     * start) and for repo projects.
+     */
+    childRepos?: string[];
+    createdAt:   number;
     /**
      * Daemon-assigned id, e.g. prj_01j...
      */
