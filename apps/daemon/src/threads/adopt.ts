@@ -263,7 +263,7 @@ export function assertSingleWriter(
 
 /** ms since the transcript was last written, or undefined when unknown. */
 export function transcriptAgeMs(path: string | undefined, now: number): number | undefined {
-  if (!path) return undefined;
+  if (!path || !folderGate().mayTouch(path)) return undefined;
   try {
     return now - statSync(path).mtimeMs;
   } catch {

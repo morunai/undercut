@@ -54,6 +54,32 @@ describe("protected folders", () => {
 });
 
 describe("FolderAccess", () => {
+  test("QA stall: the account's privacy folders are protected even when $HOME points elsewhere", async () => {
+    const m = manualProbe();
+    const fa = new FolderAccess({
+      home: "/private/tmp/scratch-home",
+      accountHome: "/Users/real",
+      enabled: true,
+      registeredPaths: () => [],
+      probe: m.probe,
+      waitMs: 10,
+    });
+    // Another process's folder under the real ~/Desktop: never touched synchronously until its probe says ok.
+    expect(fa.folderOf("/Users/real/Desktop/Undercut")).toEqual({ path: "/Users/real/Desktop", kind: "desktop" });
+    expect(fa.mayTouch("/Users/real/Desktop/Undercut")).toBe(false);
+    expect(fa.mayTouch("/Users/real/Library/Mobile Documents/x")).toBe(false);
+    expect(fa.mayTouch("/private/tmp/scratch-home/Documents/y")).toBe(false);
+    expect(fa.mayTouch("/private/tmp/scratch-home/code")).toBe(true);
+    expect(fa.mayTouch("/Users/real/code")).toBe(true);
+    const only = new FolderAccess({
+      home: "/private/tmp/h",
+      accountHome: false,
+      enabled: true,
+      registeredPaths: () => [],
+    });
+    expect(only.mayTouch("/Users/real/Desktop/Undercut")).toBe(true);
+  });
+
   test("not macOS (disabled): every path may be touched, nothing is listed or probed", async () => {
     const m = manualProbe();
     const fa = new FolderAccess({

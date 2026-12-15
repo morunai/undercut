@@ -16,9 +16,13 @@
  * - GET /v1/health lists `folderAccess` so the macOS app can show an "Allow ccx to access your Desktop folder"
  *   step; POST /v1/folder-access probes again (and is what makes the prompt appear on demand).
  *
+ * TCC protects the folders of the *account's* home whatever $HOME says: a daemon started with another HOME (an
+ * isolated profile, a test install) still blocks on ~/Desktop of the real account. Both homes are protected
+ * (QA 2026-12-15: a daemon with a scratch HOME froze in openat on a claude process's folder under the real ~/Desktop).
+ *
  * Not macOS → nothing is protected and every check passes.
  */
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { isAbsolute, join, normalize, sep } from "node:path";
 import type { FolderAccess as FolderAccessInfo, FolderAccessStatus } from "@ccx/protocol";
 import { CcxError } from "../errors";
@@ -91,6 +95,15 @@ export interface FolderGate {
   require(path: string): Promise<void>;
 }
 
+/** The account's home from the user database (not $HOME); undefined when it cannot be read. */
+function accountHomeDir(): string | undefined {
+  try {
+    return userInfo().homedir || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const ALLOW_ALL: FolderGate = { mayTouch: () => true, require: async () => {} };
 let current: FolderGate = ALLOW_ALL;
 
@@ -125,6 +138,11 @@ export function accessMessage(folder: ProtectedFolder, status: FolderAccessStatu
 export interface FolderAccessOptions {
   /** The user's home (default os.homedir()). */
   home?: string;
+  /**
+   * The account's home from the user database (default os.userInfo().homedir, which ignores $HOME): its privacy
+   * folders are protected too. false: only `home`.
+   */
+  accountHome?: string | false;
   /** false → nothing is protected (default: process.platform === "darwin"). */
   enabled?: boolean;
   /** Paths ccx works in: project roots, thread folders. Only their protected folders are ever probed. */
@@ -148,7 +166,7 @@ interface FolderState {
 }
 
 export class FolderAccess implements FolderGate {
-  private readonly home: string;
+  private readonly homes: string[];
   private readonly enabled: boolean;
   private readonly probeFn: FolderProbe;
   private readonly waitMs: number;
@@ -158,7 +176,8 @@ export class FolderAccess implements FolderGate {
   private stopped = false;
 
   constructor(private readonly opts: FolderAccessOptions) {
-    this.home = opts.home ?? homedir();
+    const account = opts.accountHome === false ? undefined : (opts.accountHome ?? accountHomeDir());
+    this.homes = [...new Set([opts.home ?? homedir(), ...(account ? [account] : [])])];
     this.enabled = opts.enabled ?? process.platform === "darwin";
     this.probeFn = opts.probe ?? lsProbe;
     this.waitMs = opts.waitMs ?? 1500;
@@ -185,7 +204,12 @@ export class FolderAccess implements FolderGate {
   }
 
   folderOf(path: string): ProtectedFolder | undefined {
-    return this.enabled ? protectedFolderOf(path, this.home) : undefined;
+    if (!this.enabled) return undefined;
+    for (const home of this.homes) {
+      const folder = protectedFolderOf(path, home);
+      if (folder) return folder;
+    }
+    return undefined;
   }
 
   mayTouch(path: string): boolean {
