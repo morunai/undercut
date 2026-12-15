@@ -124,8 +124,22 @@ ccx thread list
 - **Lanes** (workspaces only): when a session runs `git worktree add` in a child repo, the worktree shows up under
   that thread as a lane. Click a lane to open a shell in it. ccx only watches lanes; it never creates or deletes
   them. If two live threads use the same lane, you get a warning (nothing is blocked). `ccx lanes` lists them.
-- **Delete:** `ccx thread rm <thread>` kills the window. In a repo project it also removes the thread's worktree
-  (refused if there is unmerged or uncommitted work, unless `--force`). In a workspace nothing on disk is touched.
+- **Delete keeps your work by default.** Delete Thread shows what will happen first, with two checkboxes:
+  **Remove the folder** and **Delete the branch**. They start checked only when nothing can be lost:
+  - the folder: only one ccx created for the thread, with no uncommitted changes, no git-ignored files Git cannot
+    restore (an `.env.local`, local data; build output such as `node_modules/` or `dist/` does not count), and no
+    other thread using it;
+  - the branch: only one ccx created, and only when the default branch (local or `origin/`) already contains its
+    last commit. A branch whose remote copy was deleted (`[gone]` after a merged PR) is **not** treated as merged:
+    if it has commits nobody merged, it stays.
+
+  Unchecked items stay on disk. You can check them yourself: the sheet says what is lost ("2 uncommitted changes",
+  ".env.local", "1 commit not merged"), and the daemon checks again when you confirm (new commits since the preview
+  keep the branch). The project folder, `main` and branches you chose yourself are never removed. The conversation
+  stays in Claude Code's history; a deleted conversation does not come back in the sidebar unless it is resumed
+  somewhere else. Removing a whole project applies the same defaults to every thread; a big one continues in the
+  background and shows progress. From a terminal: `ccx thread rm <thread>` (defaults), `--force` to remove the
+  folder and branch anyway. In a workspace nothing on disk is touched unless you pick lanes.
 
 ## 7. Attach from Warp (or any terminal)
 
@@ -143,13 +157,19 @@ If Warp crashes, just attach again. Plain `tmux -L ccx attach -t ccx` also works
 
 1. Mac and iPhone: Tailscale on, same account. The daemon then also listens on the Mac's Tailscale address (it
    checks every 30 s, so turning Tailscale on later is fine). Only devices of your own Tailscale login are let in.
-2. Find the address: `tailscale ip -4` (e.g. `100.101.102.103`) or the MagicDNS name (`mymac.tailnet-name.ts.net`).
-3. Get the token on the Mac: `ccx token --show`.
-4. Build the app to your phone: open `apps/ios/Ccx.xcodeproj` in Xcode. For a free Personal Team, first create
+2. Build the app to your phone: open `apps/ios/Ccx.xcodeproj` in Xcode. For a free Personal Team, first create
    `apps/ios/Config/Local.xcconfig` with your `DEVELOPMENT_TEAM` and a unique `CCX_BUNDLE_ID_PREFIX`
    (see `apps/ios/Config/Signing.xcconfig`). Select your iPhone, Run.
-5. In the app: URL `http://100.101.102.103:47800` (or `http://mymac.tailnet-name.ts.net:47800`), paste the token,
-   Connect. It is saved in the iPhone Keychain (this device only).
+3. On the Mac: **Pair iPhone…** (app menu, ⇧⌘P). It shows a QR code and the same code as text. If
+   the phone could not reach the Mac (Tailscale off, not connected yet), it says so instead.
+4. On the iPhone: **Scan Code** (or **Enter Code** and type it). The phone checks it reached the Mac it
+   scanned and waits.
+5. On the Mac: a sheet asks "Pair “<your iPhone>”?" with where the request came from. **Allow** it. The phone gets its
+   own key, stored in its Keychain (this device only), and connects. The code works once and expires after 5 minutes.
+
+Each paired device has its own key. **Revoke…** one in the Mac's Settings (paired devices): its key stops working at once and its
+open screens and terminals disconnect; the other devices and the Mac are not affected. Pair it again to reconnect.
+A paired phone can see and use your threads but cannot pair or revoke devices.
 
 What you get: thread list with live status, chat view with a composer, permission cards (Allow / Deny), and a
 **Terminal** tab with the real TUI. Workspaces have a lanes menu that opens a shell in a lane.
@@ -159,11 +179,12 @@ Plain `http://` is accepted only for loopback, `100.64.0.0/10` and full `*.ts.ne
 
 ### In the Simulator (same Mac)
 
-Build and run the `Ccx` scheme on any iPhone simulator, then connect to `http://127.0.0.1:47800` with the token from
-`ccx token --show`.
+Build and run the `Ccx` scheme on any iPhone simulator. Pairing from the same Mac is refused by default; start the
+daemon with `CCX_PAIRING_ALLOW_LOOPBACK=1` to pair the simulator at `http://127.0.0.1:47800` (the claim still needs
+**Allow** on the Mac), or connect it with the Mac's own token from `ccx token`.
 
-Token leaked or phone lost? `ccx token rotate`, then reconnect the apps that you still trust (the Mac app picks the new
-token up by itself).
+Phone lost? Revoke it in Settings (paired devices). The Mac's own token is separate: if it leaked, `ccx token rotate` (the Mac
+app picks the new one up by itself; paired devices keep their own keys).
 
 ## 9. What survives what
 
@@ -180,7 +201,8 @@ token up by itself).
 
 - **No push notifications.** Permission cards appear on the phone only while the app is open. The TUI prompt is
   always there too; the first answer wins. The permission hook gives up after ~10 minutes.
-- **One token** for every client. No per-device tokens; rotate if in doubt.
+- **Pairing needs Tailscale** for a real phone: the daemon never listens on the LAN. Each paired device has its own
+  key (revoke it in Settings); the Mac's own token is only for the Mac.
 - The Mac app talks only to the local daemon (no remote Mac).
 - **Sessions started outside ccx** (plain `claude` in another terminal) are shown, but get no phone permission cards
   and no terminal.
@@ -188,6 +210,10 @@ token up by itself).
   it in the app or answer in the TUI.
 - **Lanes** are refreshed after `git worktree` commands and every 30 s, so a lane made by hand can take up to 30 s to
   show.
+- **Deleting** keeps work by default: a folder with uncommitted changes or ignored files Git cannot restore stays,
+  and a branch stays unless the default branch already contains it. Remove them explicitly in the delete sheet.
+- **Many open shells**: every tab, terminal and placeholder holds one of the Mac's pseudo-terminals. When none is
+  left, creating a shell fails with "the Mac has no free terminal left"; end shells you no longer use and retry.
 - The iPhone over Tailscale (a `100.x` address or a MagicDNS name) has been tested only in the Simulator over
   `127.0.0.1` so far.
 - **After upgrading ccx**, a `tmux -L ccx` server started by an older daemon keeps its old environment. If a backend
