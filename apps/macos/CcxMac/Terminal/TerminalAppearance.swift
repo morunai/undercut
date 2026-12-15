@@ -153,8 +153,29 @@ final class TerminalSettings {
 
     var font: NSFont {
         let size = CGFloat(min(max(fontSize, 8), 32))
-        if fontFamily != Self.systemMono, let f = NSFont(name: fontFamily, size: size) { return f }
-        return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        if fontFamily != Self.systemMono, let f = NSFont(name: fontFamily, size: size) {
+            return Self.withSymbolFallback(f)
+        }
+        return Self.withSymbolFallback(NSFont.monospacedSystemFont(ofSize: size, weight: .regular))
+    }
+
+    /// An installed Nerd Font, for the icons (private-use glyphs: branch, folder, language logos…) prompts and TUIs
+    /// draw and SF Mono or Menlo lack. Nil when none is installed: those cells keep the system's fallback.
+    static let nerdFontFamily: String? = nerdFontFamily(in: NSFontManager.shared.availableFontFamilies)
+
+    /// The symbols-only family first (made for this), then any monospaced Nerd Font, then any.
+    static func nerdFontFamily(in families: [String]) -> String? {
+        let nerd = families.filter { $0.localizedCaseInsensitiveContains("Nerd Font") }
+        return nerd.first { $0 == "Symbols Nerd Font Mono" } ?? nerd.first { $0 == "Symbols Nerd Font" }
+            ?? nerd.first { $0.hasSuffix("Nerd Font Mono") } ?? nerd.first
+    }
+
+    /// `font` with a Nerd Font in its cascade list (CoreText's fallback asks it first for missing glyphs).
+    static func withSymbolFallback(_ font: NSFont, family: String? = nerdFontFamily) -> NSFont {
+        guard let family, !(font.familyName ?? "").localizedCaseInsensitiveContains("Nerd Font") else { return font }
+        let cascade = NSFontDescriptor(fontAttributes: [.family: family])
+        let descriptor = font.fontDescriptor.addingAttributes([.cascadeList: [cascade]])
+        return NSFont(descriptor: descriptor, size: font.pointSize) ?? font
     }
 
     func bumpFontSize(_ delta: Double) { fontSize = min(max(fontSize + delta, 9), 28) }

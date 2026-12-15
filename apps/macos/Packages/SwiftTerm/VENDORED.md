@@ -32,5 +32,7 @@
    `CcxMacTests/TerminalGraphemeTests.swift`.
 9. `Mac/MacTerminalView.swift`: public `cellSize` (the internal `cellDimension`), so the app can draw ⌘F match
    highlights over the right cells.
+10. `Apple/AppleTerminalView.swift` (underline drawing): the curly underline (SGR 4:3) is stroked antialiased; aliased,
+   the one-point wave drew as stair steps.
 
-To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–9, rebuild.
+To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–10, rebuild.

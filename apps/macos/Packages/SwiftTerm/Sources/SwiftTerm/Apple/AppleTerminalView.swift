@@ -1576,7 +1576,10 @@ extension TerminalView {
                     let end2 = p.applying(.init(translationX: ceil(cellDimension.width), y: underlinePosition - offset))
                     strokePatternedLine(from: start2, to: end2, thickness: underlineThickness, style: .single)
                 case .curly:
+                    // Aliased, a one-point wave turns into a row of stair steps.
+                    currentContext.setShouldAntialias(true)
                     strokeWavyLine(from: start, to: end, thickness: underlineThickness)
+                    currentContext.setShouldAntialias(false)
                 case .dotted, .dashed, .single:
                     strokePatternedLine(from: start, to: end, thickness: underlineThickness, style: underlineStyle)
                 }
