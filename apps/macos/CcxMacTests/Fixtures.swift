@@ -265,6 +265,12 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     var transcriptPages: [String?: TranscriptPage] = [:]
     /// Runs while a transcript fetch is in flight (after the page is chosen, before it is returned).
     var duringTranscriptFetch: (@MainActor () -> Void)?
+    var promptResult = PromptResponse(delivery: .submitted, ok: true)
+    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
+        try record("prompt \(threadId) \(text)")
+        return promptResult
+    }
+
     func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
         try record("transcript \(cursor ?? "-")")
         let page = transcriptPages[cursor] ?? TranscriptPage(agentID: agentId, messages: [], nextCursor: nil, sessionID: "s", threadID: threadId)
