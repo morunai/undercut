@@ -607,7 +607,7 @@ export interface ScreenInspector {
 }
 
 // ---------------------------------------------------------------------------------------------
-// PTY bridge — xterm.js / iOS ⇄ WS /v1/threads/:id/pty (or /v1/lanes/:id/pty) ⇄ `tmux attach` of a grouped
+// PTY bridge — macOS / iOS (SwiftTerm) ⇄ WS /v1/threads/:id/pty (or /v1/lanes/:id/pty) ⇄ `tmux attach` of a grouped
 // view session (D31, D32)
 // ---------------------------------------------------------------------------------------------
 

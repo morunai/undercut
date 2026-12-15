@@ -199,8 +199,11 @@ describe("auth", () => {
       },
     });
     expect(ws.status).toBe(403);
-    for (const origin of ["http://localhost:1420", "tauri://localhost", "http://tauri.localhost"]) {
+    for (const origin of ["http://localhost:1420", "http://127.0.0.1:8080"]) {
       expect((await call("GET", "/v1/state", undefined, { ...AUTH, origin })).status, origin).toBe(200);
+    }
+    for (const origin of ["tauri://localhost", "http://tauri.localhost"]) {
+      expect((await call("GET", "/v1/state", undefined, { ...AUTH, origin })).status, origin).toBe(403);
     }
   });
 

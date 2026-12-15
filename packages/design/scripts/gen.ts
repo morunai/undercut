@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Design-token codegen: packages/design/tokens.json → desktop CSS/TS and iOS Swift (+ AccentColor asset).
+ * Design-token codegen: packages/design/tokens.json → Swift (+ AccentColor asset), shared by the iOS and macOS apps.
  *
  *   bun packages/design/scripts/gen.ts           regenerate in place
  *   bun packages/design/scripts/gen.ts --check   fail (exit 1) if any committed output is stale
@@ -9,15 +9,10 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { emitCss } from "../src/emit-css";
 import { ASSET_CATALOG_CONTENTS, emitAccentColorset, emitSwift } from "../src/emit-swift";
-import { emitStatusMap, emitTerminalTheme } from "../src/emit-ts";
 import { checkStatusAliases, loadTokens, REPO_ROOT } from "../src/tokens";
 
 export const OUTPUTS = {
-  css: "apps/desktop/src/styles/tokens.css",
-  terminalTheme: "apps/desktop/src/styles/terminal-theme.ts",
-  statusMap: "apps/desktop/src/styles/status.ts",
   swift: "apps/ios/Ccx/Design/DesignTokens.swift",
   assetCatalog: "apps/ios/Ccx/Design/DesignTokens.xcassets/Contents.json",
   accentColor: "apps/ios/Ccx/Design/DesignTokens.xcassets/AccentColor.colorset/Contents.json",
@@ -27,9 +22,6 @@ export function generate(): Record<string, string> {
   const set = loadTokens();
   checkStatusAliases(set);
   return {
-    [OUTPUTS.css]: emitCss(set),
-    [OUTPUTS.terminalTheme]: emitTerminalTheme(set),
-    [OUTPUTS.statusMap]: emitStatusMap(set),
     [OUTPUTS.swift]: emitSwift(set),
     [OUTPUTS.assetCatalog]: ASSET_CATALOG_CONTENTS,
     [OUTPUTS.accentColor]: emitAccentColorset(set),

@@ -5,8 +5,8 @@
  *   listener only a Tailscale IPv4 literal, a `*.ts.net` MagicDNS name, or a single-label MagicDNS short name
  *   (a rebinding attacker needs a public multi-label domain). Anything else → 421.
  * - C6 Origin allowlist (cross-site WebSocket hijacking): a request that carries `Origin` must come from a
- *   loopback page, the Tauri webview (`tauri://localhost`, `http(s)://tauri.localhost`) or the very host it
- *   addresses. Anything else → 403. Native clients (CLI, Swift, Bun) send no Origin.
+ *   loopback page or the very host it addresses. Anything else → 403. Native clients (CLI, Swift, Bun) send
+ *   no Origin.
  * - C11 no secrets in URLs: a `token` / `access_token` / `bearer` query parameter → 400 (never logged).
  * - C14 remote auth-failure rate limit: more than 10 failed authentications from one remote address within
  *   10 minutes → 429 until the window passes. Never applied on loopback (hooks must not be locked out).
@@ -16,7 +16,6 @@ import type { Clock } from "../interfaces";
 import type { ListenerClass } from "./http";
 
 const LOCAL_HOSTS: ReadonlySet<string> = new Set([LOOPBACK_V4, "localhost"]);
-const TAURI_HOSTS: ReadonlySet<string> = new Set(["tauri.localhost"]);
 const SINGLE_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const TS_NET = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net$/;
 
@@ -38,10 +37,9 @@ export function originAllowed(origin: string, requestHost: string): boolean {
   } catch {
     return false;
   }
-  if (u.protocol === "tauri:") return u.hostname === "localhost";
   if (u.protocol !== "http:" && u.protocol !== "https:") return false;
   const h = u.hostname.toLowerCase();
-  return LOCAL_HOSTS.has(h) || TAURI_HOSTS.has(h) || h === requestHost.toLowerCase();
+  return LOCAL_HOSTS.has(h) || h === requestHost.toLowerCase();
 }
 
 export function hasSecretQuery(url: URL): boolean {

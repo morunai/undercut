@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { generate, OUTPUTS, staleOutputs } from "../scripts/gen";
-import { emitCss } from "../src/emit-css";
 import { emitSwift } from "../src/emit-swift";
 import {
   camel,
@@ -67,15 +66,6 @@ describe("tokens.json", () => {
 });
 
 describe("generators", () => {
-  test("CSS keeps aliases as var() and never maps space.* into Tailwind --spacing", () => {
-    const css = emitCss(set);
-    expect(css).toContain("--ccx-color-text-link: var(--ccx-color-accent-default);");
-    expect(css).toContain("--background: var(--ccx-color-surface-base);");
-    expect(css).not.toMatch(/--spacing-/);
-    expect(css).toContain("@media (prefers-reduced-motion: reduce)");
-    expect(css).toContain("--breakpoint-compact: 768px;");
-  });
-
   test("Swift maps every protocol status case and has no digit-leading identifiers", () => {
     const swift = emitSwift(set);
     const enums = protocolStatusEnums();

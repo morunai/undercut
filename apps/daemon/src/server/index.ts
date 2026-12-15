@@ -9,7 +9,7 @@
  *
  * Authentication (constant-time compare against $CCX_HOME/token):
  * - HTTP: `Authorization: Bearer <token>` on every route. Tokens in query strings are ignored.
- * - WS /v1/events: the same header (native clients: Swift URLSessionWebSocketTask, Bun, Tauri/Rust),
+ * - WS /v1/events: the same header (native clients: Swift URLSessionWebSocketTask, Bun),
  *   or, for clients that cannot set upgrade headers (browser/webview `WebSocket`), the subprotocol
  *   offer `new WebSocket(url, ["ccx.v1", "ccx.bearer.<token>"])`. The server answers with
  *   `Sec-WebSocket-Protocol: ccx.v1`; the token is never echoed back (C12), so such clients must offer
