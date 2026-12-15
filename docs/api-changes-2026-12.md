@@ -75,7 +75,9 @@ is `ccx/<that folder name>`. A folder's location alone proves nothing (a user's 
 `.ccx-worktrees/` stays theirs); v8 re-derives the rows an earlier v7 marked by location. **Changed (Dec 15):**
 deleting removes an owned worktree only while it is still the checkout ccx made: a linked worktree of the
 repository with the recorded branch checked out. Anything else there now (the branch was switched, the folder
-replaced) is kept with its branch, also with `force`, and reported as `keptWorktree`.
+replaced) is kept with its branch, also with `force`, and reported as `keptWorktree`. **Changed again (Dec 15, §8):** ownership is a persisted
+record (store v13: the branch ccx created, by its current name, and its creation commit), `Thread.branch` follows
+switches and renames, and deletes take explicit choices (`removeWorktree` / `deleteBranch` / `discardChanges`).
 
 ### `DeleteThreadResponse.keptWorktree` (new, optional)
 
@@ -776,7 +778,8 @@ itself (git checks included) and change nothing.
 
 #### `GET /v1/threads/:id/delete-preview[?force=true]` (new) → `ThreadDeletePreview`
 
-Exactly what `DELETE /v1/threads/:id` with the same `force` would do now.
+Exactly what `DELETE /v1/threads/:id` with the same `force` would do now. **Superseded in part by §8 "Delete: explicit choices"** (choices,
+`owned` / `defaultChecked` / `dirtyFiles` / `aheadBy`, no 409 for unmerged branches).
 
 ```json
 {"threadId": "thr_01…", "title": "Terminal", "kind": "terminal", "closesTab": true,
@@ -1005,6 +1008,213 @@ Checks again now: the **Recheck** button after the user installed something or s
 (`service`: the daemon answered with this build). `ok` still means "the service is installed and running"; a missing
 tool does not make setup fail, it makes `ready.claude` false. The text output lists tmux / claude / git and the two
 readiness lines.
+
+---
+
+## 8. Branches
+
+Capabilities `branches` and `worktrees` in `GET /v1/health`. Repo projects only; workspace projects are §9.
+
+### Choosing / naming the branch of a new worktree — `POST /v1/threads`
+
+The new-worktree flow is a filterable branch combobox: pick an existing branch, or type an unknown name →
+"+ Create new branch" → "Create from" (base) picker. `CreateThreadRequest`:
+
+| Field | Meaning |
+|---|---|
+| `branch` | New branch name, validated with `git check-ref-format --branch` (400 `invalid branch name "…"`); 409 `branch X already exists (choose it as an existing branch instead)`. Default: `<CCX_BRANCH_PREFIX><title slug>` (no prefix by default: "Fix login redirect" → `fix-login-redirect`), numbered (`-2`, `-3`) when taken locally or on a remote |
+| `baseRef` | Where the new branch starts (default: the project folder's HEAD). Not with `useExistingBranch` |
+| `useExistingBranch` (new) | Check out the existing branch `branch` instead of creating one. A local branch as is: 409 `branch X is already checked out in <path>` when a worktree (or the project folder) has it. A remote-tracking branch (`origin/x`, or plain `x` when exactly one remote has it and no local `x` exists): a local `x` that tracks it is created (409 `a local branch x already exists: choose it instead of origin/x`; 409 when several remotes have it). **ccx owns the worktree but never that branch**: deleting the thread never deletes it |
+| `fetch` (new) | `git fetch <remote> <branch>` first (at most 20 s, never prompts): the base `origin/x`, or the remote branch for `useExistingBranch`. Without `baseRef` the new branch starts from the freshly fetched `origin/<default branch>`; a local base (`main`) stays local (its `origin/main` is refreshed too). Offline / a failed fetch → **503 `unavailable`** "could not fetch origin/main (…): check the network, or create it without fetch; nothing was created"; a branch the remote does not have → 404 |
+| `worktreePath` (new) | Open the thread in an existing worktree of the repository (made outside ccx, or the project folder itself). See "Worktrees made outside ccx" below |
+
+`branch` / `baseRef` / `useExistingBranch` imply `worktree: true`; with `worktree: false` they (and `fetch`) are 400.
+
+**Worktree folder:** named after the branch: `<worktree root>/<repo>/<branch as a folder name>` (`feature/Login` →
+`feature-login`; lowercase, `[a-z0-9._-]`), numbered `-2`, `-3` when the folder exists, is registered in git or used
+by another thread. (Before: `<title slug>-<6 id chars>`.) Folders are **never renamed automatically** when the
+branch changes (running processes, Claude's cwd-keyed session lookup, `node_modules`/venv absolute paths would
+break); see `move-worktree` below for the explicit action.
+
+**Setting:** `CCX_BRANCH_PREFIX` (e.g. `ccx/` → `ccx/fix-login-redirect`, folder `ccx-fix-login-redirect`); default
+none. `ccx setup` carries it into the LaunchAgent like `CCX_WORKTREE_ROOT`.
+
+### `GET /v1/projects/:id/branches[?q=&title=&limit=]` (new) → `ListBranchesResponse`
+
+```json
+{"projectId": "prj_01…", "defaultBranch": "main", "currentHead": "main", "suggested": "fix-login-redirect",
+ "truncated": false,
+ "branches": [
+  {"name": "main", "isRemote": false, "upstream": "origin/main", "checkedOutAt": "/Users/me/src/shop",
+   "commit": "4f2…", "lastCommitAt": 1797269700000, "subject": "Merge pull request #12"},
+  {"name": "fix-cart", "isRemote": false, "checkedOutAt": "/Users/me/src/.ccx-worktrees/shop/fix-cart",
+   "threadId": "thr_01…", "commit": "9ab…", "lastCommitAt": 1797269600000, "subject": "cart: round totals"},
+  {"name": "feature", "isRemote": false, "checkedOutAt": "/Users/me/src/shop-feature", "external": true, "commit": "…"},
+  {"name": "origin/release", "isRemote": true, "remote": "origin", "localName": "release", "hasLocal": false,
+   "commit": "…", "lastCommitAt": 1797260000000, "subject": "release 1.2"}]}
+```
+
+- Local branches first, then remote ones; each group most recent commit first. `origin/HEAD` is left out.
+- `q`: fuzzy filter (prefix > substring > word start > subsequence; `rmt` finds `origin/remote-only`), best match first.
+- `limit`: default 200, max 1000; `truncated` when more matched.
+- `checkedOutAt`: the worktree (or the project folder) that has the branch: it cannot be checked out again (409).
+  `threadId`: the thread working there. `external`: a linked worktree ccx did not create → offer **"Open thread in
+  <folder>"** (`worktreePath`) instead of a disabled row.
+- `remote` / `localName` / `hasLocal` (remote branches): picking `origin/x` creates the local `x`; when `hasLocal`,
+  pick the local one instead.
+- `defaultBranch`: `origin/HEAD`, else main / master / develop (the local name when it exists, else `origin/<name>`):
+  preselect it as the base. `currentHead`: the project folder's branch (its commit when detached).
+- `suggested` (with `title`): a free new branch name for that title (prefix, slug, numbered): prefill it.
+- Workspace project → 400.
+
+### Branch changes inside a worktree are tracked (`Thread.branch`)
+
+When Claude (or the user) runs `git branch -m`, `git switch`, `git checkout -b` … in a thread's worktree,
+`Thread.branch` follows and a `thread.updated` is published: right after a PostToolUse Bash hook whose command
+mentions `git … branch|switch|checkout|…` (~300 ms), and by a HEAD read of every thread worktree every 15 s
+(`git symbolic-ref`; folders without access are skipped). Before a delete (and its preview) the branch is read again.
+
+| What happened | `branch` | `ownsBranch` |
+|---|---|---|
+| ccx's branch renamed in that worktree (old name gone; the reflog of the new name records the rename, or with reflogs off its tip descends from the creation commit) | new name | stays **true** |
+| switched to another branch that already existed (or created one with `checkout -b`) | that branch | false while it is checked out (the ccx branch is not deleted by a thread delete then) |
+| switched back to ccx's branch | it | true again |
+| detached HEAD | absent | false; `ownsWorktree` unchanged |
+
+**Ownership record** (store v13): `ownsBranch` is no longer inferred from the branch name. ccx records, per thread,
+the branch it created (by its current name, moved on renames) and the commit it was created at. Migration: existing
+rows keep the branch they already owned (whose evidence was the `ccx/<slug>-<id>` name); everything else stays not
+owned. `Thread.ownsBranch` = ccx created the branch **and** it is the one checked out now.
+
+### `POST /v1/threads/:id/rename-branch` (new) — `RenameBranchRequest {name}` → `{thread}`
+
+`git branch -m` of the branch checked out in the thread's own worktree (never the project folder's: 409). 400 for an
+invalid name, 409 when the name exists or HEAD is detached. ccx's branch stays ccx's. MCP: **`rename_branch(name)`**
+(Claude can name its branch once the task is clear).
+
+### `POST /v1/threads/:id/move-worktree` (new) — `MoveWorktreeRequest {name?}` → `MoveWorktreeResponse`
+
+"Rename folder to match branch". `name` default: the current branch as a folder name. `git worktree move` within the
+same parent folder; `thread.worktreePath` / `cwd` follow; the ownership record is per thread (not per path), so
+nothing else changes. `{"thread": {…}, "from": "…/fix-login-ab12cd", "to": "…/fix-login-redirect", "moved": true}`
+(`moved: false`: it already had that name). Refused with 409 and a sentence for people when:
+
+- Claude runs in the thread ("Claude is running in this thread: quit it (/exit) first, then rename the folder"), a
+  terminal tab has claude or another program in the foreground (only an idle shell prompt is fine; it gets a fresh
+  shell in the new folder), or the session is open in another terminal;
+- another thread (e.g. a fork sharing it) or a lane uses the folder; a folder with that name exists;
+- ccx did not create the folder, or the thread runs in the project folder.
+
+400 for a name outside `[a-z0-9._-]`. A dormant / exited window is closed; opening the thread starts
+`claude --resume <session>` in the new folder. **Transcripts are not copied or moved**: `claude --resume <id>`
+finds a session from any folder (ADR 0001 D1, verified twice: resumed lines are appended to the original
+project's transcript), while a copy would create duplicate session ids. Folder access is required for both paths
+(503 otherwise).
+
+### Delete: explicit choices (changed) — `DELETE /v1/threads/:id`
+
+The client shows **one** confirmation with two checkboxes ("Remove the folder", "Delete the branch"), prefilled from
+the preview's `defaultChecked`, and sends the choices. Body `DeleteThreadRequest` (optional; the same keys work as
+query parameters `?removeWorktree=true&deleteBranch=false&discardChanges=true`; the body wins):
+
+| Key | Default when absent | Rules |
+|---|---|---|
+| `removeWorktree` | owned && clean && not shared && still a linked worktree of the repo | a folder ccx did not create → **400**; dirty without `discardChanges` → **409 `worktree_dirty`** ("… has 2 uncommitted changes: keep the folder, or discard them (discardChanges)"); shared with another thread / no longer the checkout → 409 |
+| `deleteBranch` | owned && merged && its worktree is removed | merged = contained in the default branch (local or `origin/`), or its upstream is gone (`[gone]`: a merged and deleted PR branch); an unmerged owned branch **is deleted when asked** (preview shows `aheadBy`); a branch ccx did not create (an existing branch the user chose, or one switched to) → **400**; asking while the folder stays → 409 |
+| `discardChanges` | false | removing a dirty worktree discards its changes |
+| `?force=true` (legacy) | | all three true, for what ccx owns only (never an error for the rest) |
+
+So with no choices: a clean worktree goes, a dirty one stays (no question, no 409), a merged ccx branch goes, an
+unmerged one stays. `branch_unmerged` is no longer answered by a thread delete. Closing a tab is client-only.
+
+`GET /v1/threads/:id/delete-preview` takes the same query parameters and shows exactly that delete:
+
+```json
+{"threadId": "thr_01…", "title": "Fix cart", "kind": "task", "closesTab": true, "processes": [],
+ "worktree": {"path": "/Users/me/src/.ccx-worktrees/shop/fix-cart", "action": "remove", "owned": true,
+   "defaultChecked": true, "dirtyFiles": 0,
+   "reasonText": "ccx created this folder for the thread; it is removed (nothing uncommitted)."},
+ "branch": {"name": "fix-cart", "action": "keep", "reason": "unmerged", "owned": true, "defaultChecked": false,
+   "merged": false, "aheadBy": 2, "reasonText": "Branch fix-cart stays: 2 commits not merged."},
+ "mainRepoTouched": false, "conversationKept": true, "requiresForce": false, "childrenMovedToTopLevel": []}
+```
+
+- `worktree.owned` / `branch.owned`: only owned items can be checked; show the others disabled with `reasonText`.
+- `worktree.dirtyFiles`: when > 0 and the user checks "Remove the folder", send `discardChanges: true` (say "2
+  uncommitted changes will be lost").
+- `branch.aheadBy` / `merged`: when the user checks "Delete the branch" on an unmerged one, say "2 commits not merged".
+- `requiresForce` / `blocked` now mean: these choices would be refused (never with the defaults).
+- New reason `kept` (the user unchecked it); `changed` now only means the folder was replaced (a branch switch is
+  tracked instead).
+
+Project delete (`DELETE /v1/projects/:id?force=true`) applies the defaults per thread: dirty folders and unmerged
+branches stay (`keptPaths`, `branch.reason`), clean folders and merged ccx branches go.
+
+### Worktrees made outside ccx
+
+`git worktree add ../shop-feature` (or a tool) makes worktrees anywhere. They now belong to their repository's
+project:
+
+- **Outside sessions** in such a folder are attached to the repo project (matched by the worktree's main checkout,
+  from its `.git` file, like `git rev-parse --git-common-dir`), not only sessions inside the project folder.
+- **Adding a project** with a linked worktree folder registers (or finds) the **main repository's** project, never
+  a second project; open the worktree itself with `worktreePath`.
+- **`StateSnapshot.worktrees`** (`ProjectWorktree[]`) and event **`project.worktrees`** `{projectId, worktrees}` (the
+  full new list of that project, sent when anything changed: refreshed every 30 s, ~300 ms after a Bash command
+  mentioning `worktree`, and when a thread of the project is created or deleted). `GET /v1/projects/:id/worktrees`
+  reads one project now. Every linked worktree but the project folder:
+  `{projectId, path, branch?, head, dirty?, ownedByCcx, threadIds}`. Show external ones (`ownedByCcx: false`,
+  `threadIds: []`) even with no Claude running, with "Open thread here".
+- **`CreateThreadRequest.worktreePath`**: a thread in that folder (must be a linked worktree of the repository, or
+  the project folder; else 400 / 404). `branch` is its branch; `ownsWorktree` / `ownsBranch` are absent, so deleting
+  the thread never removes the folder or deletes the branch. Not combinable with `worktree` / `branch` / `baseRef` /
+  `useExistingBranch` / `fetch` (400).
+
+```http
+POST /v1/threads
+{"projectId": "prj_01…", "worktreePath": "/Users/me/src/shop-feature", "title": "Feature"}
+```
+
+## 9. Workspaces (ADR 0003): symlinked child repos, lanes on delete
+
+A workspace like `~/ws` with `CLAUDE.md`, `.claude/skills` and child repos that are **symlinks** (e.g. to
+`~/Desktop/test/<repo>`), where a skill creates lanes with `git worktree add <root>/.worktrees/<repo>-<no>`:
+
+- **Matching:** a session whose cwd is a child repo by its realpath (`~/Desktop/test/auth-api`), or a lane of one
+  wherever it lives (`<root>/.worktrees/…` or anywhere else), is attached to the workspace (before: only cwds under
+  the workspace root path).
+- **Folder access:** symlinked children are followed only when their target folder is accessible; their protected
+  folders (e.g. Desktop) are probed like project folders and listed in `health.folderAccess`. Nothing on the event
+  loop touches a protected folder before that.
+- **Lanes** of a child repo are listed wherever the worktree lives (`git worktree list` of the child).
+- **Deleting a workspace thread** still touches nothing by default. `delete-preview` now lists the lanes attributed
+  to the thread as `lanes: [DeleteLanePlan]`:
+  `{laneId, path, repo, branch?, action: "keep", branchAction: "keep", defaultChecked: false, dirtyFiles, aheadBy?,
+  merged?, pushed?, reasonText}` (`pushed`: its upstream contains the tip). `defaultChecked` is always false: the
+  session or a skill made them, not ccx. `DELETE` body: `removeLanes: [laneId]` (remove those lane worktrees;
+  dirty ones need `discardChanges`, else 409 `worktree_dirty`) and `deleteLaneBranches: [laneId]` (their branches
+  too, also unmerged: an explicit choice; each must also be in `removeLanes`, else 400). Only lanes attributed to
+  that thread (else 400); never a child repo's main checkout. `DeleteThreadResponse.lanes` reports what happened.
+
+```http
+DELETE /v1/threads/thr_01…
+{"removeLanes": ["lane_0123456789abcdef"], "deleteLaneBranches": ["lane_0123456789abcdef"]}
+```
+
+### Client checklist (Branches, Workspaces)
+
+- New capabilities: `branches`, `worktrees`, `workspace.laneDelete`.
+- New types: `BranchInfo`, `ListBranchesResponse`, `RenameBranchRequest`, `MoveWorktreeRequest/Response`,
+  `DeleteThreadRequest`, `DeleteLanePlan`, `ProjectWorktree` (`project.schema.json#/$defs`), `ListWorktreesResponse`;
+  event `project.worktrees` (**Swift: new `EventType` case `.projectWorktrees`**; the merged `EventPayload` gained
+  `worktrees`); error code `worktree_dirty` (**Swift: new `ErrorCode` case**).
+- Changed: `CreateThreadRequest` + `useExistingBranch`, `fetch`, `worktreePath`; `DeleteWorktreePlan` + `owned`,
+  `defaultChecked`, `dirtyFiles`, `reasonText`, reason `kept`; `DeleteBranchPlan` + `owned`, `defaultChecked`,
+  `merged`, `aheadBy`, `reasonText`, reason `kept`; `ThreadDeletePreview.lanes`, `DeleteThreadResponse.lanes`;
+  `StateSnapshot.worktrees`. Generated Swift memberwise initializers of these changed (`nil` is fine for optionals).
+- Routes: `projectBranches`, `projectWorktrees`, `renameBranch`, `moveWorktree`; `deleteThread` takes a body.
+- `Thread.branch` can change (or disappear: detached) at any time: render it from `thread.updated`.
+- Do not assume the branch name contains `ccx/` or the thread id; do not derive ownership from names.
 
 ---
 
