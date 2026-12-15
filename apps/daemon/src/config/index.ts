@@ -53,6 +53,11 @@ export interface Config extends Paths {
    */
   worktreeRoot?: string;
   /**
+   * CCX_BRANCH_PREFIX: prefix of the branch names ccx makes up for new worktrees (e.g. `ccx/` → `ccx/fix-login`).
+   * Default none (`fix-login`).
+   */
+  branchPrefix?: string;
+  /**
    * CCX_SYNC_SESSION_TITLE (default on; `0`, `false`, `off`, `no` turn it off): a thread's title and its Claude
    * session's name (`/rename`, what `claude --resume` lists) follow each other (threads/session-title.ts).
    */
@@ -139,6 +144,13 @@ export async function loadConfig(opts: LoadConfigOptions = {}): Promise<Config> 
   if (worktreeRoot !== undefined && !isAbsolute(worktreeRoot)) {
     throw new CcxError("bad_request", `CCX_WORKTREE_ROOT must be an absolute path, got "${worktreeRoot}"`);
   }
+  const branchPrefix = env.CCX_BRANCH_PREFIX || undefined;
+  if (branchPrefix !== undefined && !isBranchPrefix(branchPrefix)) {
+    throw new CcxError(
+      "bad_request",
+      `CCX_BRANCH_PREFIX must be a branch name prefix like "ccx/", got "${branchPrefix}"`,
+    );
+  }
   const tailscaleBin = env.CCX_TAILSCALE_BIN || "tailscale";
   const bindAddresses = await resolveBindAddresses({
     tailscale: env.CCX_TAILSCALE !== "off",
@@ -156,5 +168,17 @@ export async function loadConfig(opts: LoadConfigOptions = {}): Promise<Config> 
     syncSessionTitle: envFlag(env.CCX_SYNC_SESSION_TITLE, true),
     tailscale: { bin: tailscaleBin, logins: parseLogins(env.CCX_TAILSCALE_LOGINS) },
     ...(worktreeRoot ? { worktreeRoot } : {}),
+    ...(branchPrefix ? { branchPrefix } : {}),
   };
+}
+
+/** Letters, digits, `.`, `_`, `-` and `/` between parts; no `..`, no leading `-` / `/` / `.`. */
+export function isBranchPrefix(prefix: string): boolean {
+  return (
+    prefix.length <= 40 &&
+    /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/.test(prefix) &&
+    !prefix.includes("..") &&
+    !prefix.includes("//") &&
+    !/\.lock(\/|$)|\/\./.test(prefix)
+  );
 }

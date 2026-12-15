@@ -26,14 +26,14 @@ import type {
   CreateProjectResponse,
   CreateThreadRequest,
   CreateThreadResponse,
-  DeleteBranchPlan,
   DeleteProcess,
   DeleteProjectResponse,
   DeleteThreadResponse,
-  DeleteWorktreePlan,
   ForkThreadRequest,
   ForkThreadResponse,
   Lane,
+  ListBranchesResponse,
+  MoveWorktreeResponse,
   ProcessIdentity,
   Project,
   ProjectDeletePreview,
@@ -53,9 +53,11 @@ import type {
 } from "@ccx/protocol";
 import { folderGate } from "../access";
 import { CcxError } from "../errors";
-import { defaultWorktreePath, slugify } from "../git/worktrees";
+import { type BranchGit, createBranchGit } from "../git/branches";
+import { folderNameForBranch, isFolderName } from "../git/worktrees";
 import type {
   Clock,
+  DeleteThreadChoices,
   EventBus,
   IdProvider,
   LaunchMode,
@@ -65,6 +67,7 @@ import type {
   SpawnOrigin,
   Store,
   ThreadPatch,
+  ThreadRecordExtras,
   ThreadService,
   TmuxAdapter,
   TmuxServerControl,
@@ -88,6 +91,8 @@ import {
   transcriptAgeMs,
   writerVerdict,
 } from "./adopt";
+import { branchChange, listBranches, planWorktree, siblingPath, type WorktreeRequest } from "./branches";
+import { type DeletePlan, planThreadDelete } from "./delete-plan";
 import {
   boundClaude,
   foregroundClaudes,
@@ -162,6 +167,10 @@ export interface ThreadServiceDeps {
   refreshElsewhere?: () => Promise<void>;
   /** How long take over waits for the resumed claude in a terminal tab (its SessionStart). Default 15 s. */
   takeoverVerifyMs?: number;
+  /** Branch queries (git/branches.ts). Default: the git CLI. */
+  branchGit?: BranchGit;
+  /** Config.branchPrefix: prefix of the branch names ccx makes up (default none). */
+  branchPrefix?: string;
   /**
    * Session names follow thread titles both ways (threads/session-title.ts; daemon config `syncSessionTitle`).
    * Absent: off. `locate`: a session's transcript (TranscriptTailer.locate); `retryMs`/`retries` while claude is busy.
@@ -279,7 +288,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const results: DeleteThreadResponse[] = [];
     for (const id of deletionOrder(threads)) {
       if (!this.deps.store.getThread(id)) continue; // removed meanwhile
-      results.push(await this.deleteThread(id, { force: false, keepUnmerged: true }));
+      // The defaults per thread: work is kept (a dirty worktree stays, an unmerged branch stays).
+      results.push(await this.deleteThread(id, { force: false }));
     }
     // A thread created while we were deleting: refuse rather than leave it without a project.
     const late = this.deps.store.listThreads({ projectId });
@@ -357,22 +367,23 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const title = named.title;
     if (project.kind === "workspace") return this.createWorkspaceThread(project, id, named, req, spawnedBy);
     // Default: run in the project folder like a new terminal tab (user decision 2026-12-13); worktree is opt-in.
-    const useWorktree = req.worktree ?? (req.branch !== undefined || req.baseRef !== undefined);
+    const useWorktree =
+      req.worktree ?? (req.branch !== undefined || req.baseRef !== undefined || req.useExistingBranch === true);
     let worktreePath = project.repoPath;
     let branch: string;
+    let ownsBranch = false;
+    let origin: string | undefined;
     if (useWorktree) {
-      const slug = `${slugify(title, 30)}-${id.slice(-6)}`;
-      branch = req.branch ?? `ccx/${slug}`;
-      worktreePath = defaultWorktreePath(project.repoPath, slug, this.deps.worktreeRoot);
-      await this.deps.worktrees.add(
-        project.repoPath,
-        branch,
-        worktreePath,
-        req.baseRef === undefined ? {} : { baseRef: req.baseRef },
-      );
+      const made = await this.makeWorktree(project.repoPath, title, req);
+      ({ branch, path: worktreePath, ownsBranch, origin } = made);
     } else {
-      if (req.branch !== undefined || req.baseRef !== undefined) {
-        throw new CcxError("bad_request", "branch/baseRef require worktree: true");
+      if (
+        req.branch !== undefined ||
+        req.baseRef !== undefined ||
+        req.useExistingBranch === true ||
+        req.fetch === true
+      ) {
+        throw new CcxError("bad_request", "branch/baseRef/useExistingBranch/fetch require worktree: true");
       }
       branch = await this.currentBranch(project.repoPath);
     }
@@ -387,8 +398,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       cwd: worktreePath,
       worktreePath,
       branch,
-      // Positive ownership: only what ccx created here may be removed with the thread.
-      ...(useWorktree ? { ownsWorktree: true, ownsBranch: true } : {}),
+      // Positive ownership: only what ccx created here may be removed with the thread (never an existing branch).
+      ...(useWorktree ? { ownsWorktree: true, ...(ownsBranch ? { ownsBranch: true } : {}) } : {}),
       tmuxWindow: id,
       status: "idle",
       sessionIds: [],
@@ -397,10 +408,61 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       createdAt: now,
       updatedAt: now,
     };
-    const created = await this.persistAndLaunch(thread, { kind: "new" }, req.prompt, async () => {
-      if (useWorktree) await this.discardWorktree(project.repoPath, worktreePath, branch);
-    });
+    const created = await this.persistAndLaunch(
+      thread,
+      { kind: "new" },
+      req.prompt,
+      async () => {
+        if (useWorktree) await this.discardWorktree(project.repoPath, worktreePath, ownsBranch ? branch : undefined);
+      },
+      origin ? { ownedBranchOrigin: origin } : {},
+    );
     return { project, thread: created };
+  }
+
+  /**
+   * A new worktree for a thread (threads/branches.ts planWorktree): a new branch (owned), an existing local branch or
+   * a local branch tracking a remote one (never owned); the folder is named after the branch. Returns the creation
+   * commit of an owned branch (ownership record).
+   */
+  private async makeWorktree(
+    repo: string,
+    title: string,
+    req: WorktreeRequest,
+  ): Promise<{ branch: string; path: string; ownsBranch: boolean; origin?: string }> {
+    const takenPaths = new Set(
+      this.deps.store.listThreads().flatMap((t) => [t.worktreePath, t.cwd].filter((p): p is string => !!p)),
+    );
+    const plan = await planWorktree(
+      {
+        git: this.git,
+        worktrees: this.deps.worktrees,
+        takenPaths,
+        ...(this.deps.worktreeRoot ? { root: this.deps.worktreeRoot } : {}),
+        ...(this.deps.branchPrefix ? { prefix: this.deps.branchPrefix } : {}),
+      },
+      repo,
+      title,
+      req,
+    );
+    await this.deps.worktrees.add(repo, plan.branch, plan.path, {
+      createBranch: plan.createBranch,
+      ...(plan.baseRef !== undefined ? { baseRef: plan.baseRef } : {}),
+      ...(plan.track ? { track: true } : {}),
+    });
+    const origin = plan.ownsBranch ? await this.git.commitOf(plan.path, "HEAD").catch(() => undefined) : undefined;
+    return {
+      branch: plan.branch,
+      path: plan.path,
+      ownsBranch: plan.ownsBranch,
+      ...(origin ? { origin } : {}),
+    };
+  }
+
+  private gitCache: BranchGit | undefined;
+  private get git(): BranchGit {
+    this.gitCache ??= this.deps.branchGit ?? createBranchGit();
+    return this.gitCache;
   }
 
   /**
@@ -494,14 +556,16 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (project.kind === "workspace" && (ownWorktree || req.branch !== undefined)) {
       throw new CcxError("bad_request", "workspace projects get no ccx worktree (worktree/branch refused)");
     }
+    let origin: string | undefined;
     if (ownWorktree) {
       if (!parent.branch) throw new CcxError("conflict", `thread ${threadId} has no branch to fork a worktree from`);
-      const slug = `${slugify(title, 30)}-${id.slice(-6)}`;
-      branch = req.branch ?? `ccx/${slug}`;
-      worktreePath = defaultWorktreePath(project.repoPath, slug, this.deps.worktreeRoot);
       // Same commit as the parent's branch; claude resumes the parent session from the new
       // directory (ADR 0001 D1: no session-file workaround needed).
-      await this.deps.worktrees.add(project.repoPath, branch, worktreePath, { baseRef: parent.branch });
+      const made = await this.makeWorktree(project.repoPath, title, {
+        ...(req.branch !== undefined ? { branch: req.branch } : {}),
+        baseRef: parent.branch,
+      });
+      ({ branch, path: worktreePath, origin } = made);
     }
     // D4: the fork's session id is chosen here, so SessionStart(fork, X) and the transcript file can be
     // matched to this thread without guessing, and recovery can re-run the very same fork.
@@ -529,9 +593,15 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       updatedAt: now,
     };
     const mode: LaunchMode = { kind: "fork", sessionId: parent.activeSessionId, newSessionId };
-    const created = await this.persistAndLaunch(thread, mode, req.prompt, async () => {
-      if (ownWorktree && worktreePath && branch) await this.discardWorktree(project.repoPath, worktreePath, branch);
-    });
+    const created = await this.persistAndLaunch(
+      thread,
+      mode,
+      req.prompt,
+      async () => {
+        if (ownWorktree && worktreePath && branch) await this.discardWorktree(project.repoPath, worktreePath, branch);
+      },
+      origin ? { ownedBranchOrigin: origin } : {},
+    );
     return { thread: created };
   }
 
@@ -547,6 +617,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     mode: LaunchMode,
     prompt: string | undefined,
     undo: () => Promise<void>,
+    record: ThreadRecordExtras = {},
   ): Promise<Thread> {
     let spec: LaunchSpec;
     try {
@@ -556,7 +627,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       throw err;
     }
     try {
-      this.deps.store.insertThread(thread);
+      this.deps.store.insertThread(thread, record);
     } catch (err) {
       await undo().catch((e) => this.deps.log?.(`rollback of ${thread.id} failed`, e));
       throw err;
@@ -1045,25 +1116,27 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   }
 
   /**
-   * `keepUnmerged` (project delete): a ccx worktree with uncommitted or unmerged work is left on disk with its
-   * branch (reported as `keptWorktree`) instead of refusing the delete.
+   * DELETE /v1/threads/:id. `opts`: the user's choices (threads/delete-plan.ts; absent = the defaults: remove an
+   * owned clean worktree, delete an owned merged branch). The thread's branch is read from git first.
    */
-  async deleteThread(
-    threadId: string,
-    opts: { force: boolean; keepUnmerged?: boolean },
-  ): Promise<DeleteThreadResponse> {
+  async deleteThread(threadId: string, opts: DeleteThreadOptions): Promise<DeleteThreadResponse> {
     return this.locks.run(threadId, async () => {
+      await this.syncBranchLocked(threadId);
       const thread = this.requireThread(threadId);
       const project = this.requireProject(thread.projectId);
       const others = this.deps.store.listThreads({ projectId: project.id }).filter((t) => t.id !== threadId);
       const plan = await this.planDelete(thread, project, others, opts);
-      // Without force nothing changes if work could be lost.
+      // A choice that cannot be honoured (dirty without discardChanges, not owned, …): nothing changes.
       if (plan.blocked) throw plan.blocked;
       // Still used by another thread (a fork sharing it): that thread becomes the owner.
       if (plan.heir) {
+        const record =
+          thread.ownsBranch && plan.heir.branch === thread.branch
+            ? this.deps.store.getBranchRecord(threadId)
+            : undefined;
         const updated = this.deps.store.updateThread(plan.heir.id, {
           ownsWorktree: true,
-          ...(thread.ownsBranch && plan.heir.branch === thread.branch ? { ownsBranch: true } : {}),
+          ...(record ? { ownsBranch: true, ownedBranch: record.branch, ownedBranchOrigin: record.origin ?? null } : {}),
         });
         this.deps.bus.publish("thread.updated", { thread: updated }, updated.id);
       }
@@ -1075,10 +1148,10 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const worktree = plan.worktree;
       if (worktree?.action === "remove") {
         worktreeRemoved = await this.ignoreNotFound(() =>
-          wm.remove(project.repoPath, worktree.path, { force: opts.force }),
+          wm.remove(project.repoPath, worktree.path, { force: plan.discard }),
         );
         if (plan.branch?.action === "delete") {
-          // Merged-ness was checked above (or force); -D so a merge into a non-HEAD branch counts.
+          // Merged-ness (or the user's explicit choice) was settled by the plan; -D so a merge into a non-HEAD branch counts.
           const name = plan.branch.name;
           branchDeleted = await this.ignoreNotFound(() => wm.deleteBranch(project.repoPath, name, { force: true }));
         }
@@ -1092,9 +1165,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         const orphan = this.deps.store.getThread(child.id);
         if (orphan) this.deps.bus.publish("thread.updated", { thread: orphan }, orphan.id);
       }
-      const kept =
-        worktree?.action === "keep" &&
-        (worktree.reason === "dirty" || worktree.reason === "unmerged" || worktree.reason === "changed");
+      const kept = worktree?.action === "keep" && worktree.owned === true && worktree.reason !== "shared";
       return {
         threadId,
         windowKilled,
@@ -1109,8 +1180,9 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     });
   }
 
-  /** GET /v1/threads/:id/delete-preview: exactly what deleteThread with the same `force` would do now. */
-  async previewDeleteThread(threadId: string, opts: { force: boolean }): Promise<ThreadDeletePreview> {
+  /** GET /v1/threads/:id/delete-preview: exactly what deleteThread with the same choices would do now. */
+  async previewDeleteThread(threadId: string, opts: DeleteThreadOptions): Promise<ThreadDeletePreview> {
+    await this.syncBranch(threadId);
     const thread = this.requireThread(threadId);
     const project = this.requireProject(thread.projectId);
     const others = this.deps.store.listThreads({ projectId: project.id }).filter((t) => t.id !== threadId);
@@ -1120,6 +1192,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   /** GET /v1/projects/:id/delete-preview: exactly what deleteProject(force) would do now. */
   async previewDeleteProject(projectId: string): Promise<ProjectDeletePreview> {
     const project = this.requireProject(projectId);
+    for (const t of this.deps.store.listThreads({ projectId })) await this.syncBranch(t.id);
     const all = this.deps.store.listThreads({ projectId });
     // Simulate the deletion order: each thread sees only the threads still there when its turn comes.
     const remaining = new Map(all.map((t) => [t.id, t] as const));
@@ -1127,10 +1200,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     for (const id of deletionOrder(all)) {
       const thread = remaining.get(id) as Thread;
       remaining.delete(id);
-      const preview = await this.preview(thread, project, [...remaining.values()], {
-        force: false,
-        keepUnmerged: true,
-      });
+      const preview = await this.preview(thread, project, [...remaining.values()], { force: false });
       if (preview.newWorktreeOwner) {
         const heir = remaining.get(preview.newWorktreeOwner);
         if (heir) remaining.set(heir.id, { ...heir, ownsWorktree: true });
@@ -1161,7 +1231,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     thread: Thread,
     project: Project,
     others: readonly Thread[],
-    opts: { force: boolean; keepUnmerged?: boolean },
+    opts: DeleteThreadOptions,
   ): Promise<ThreadDeletePreview> {
     const plan = await this.planDelete(thread, project, others, opts);
     const windows = thread.tmuxWindow ? await this.deps.tmux.listWindows().catch(() => []) : [];
@@ -1184,81 +1254,17 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   }
 
   /**
-   * What deleting `thread` does to its folder and branch, given the threads that remain (`others`). Only a worktree /
-   * branch ccx created for this thread (positive, persisted evidence) is ever removed: never a folder the thread was
-   * adopted into, a user-made linked worktree, or the repository itself. `blocked`: the error a delete without force
-   * answers (nothing changes then). Reads git; changes nothing.
+   * What deleting `thread` does to its folder and branch, given the threads that remain (`others`) and the user's
+   * choices (threads/delete-plan.ts). Only a worktree / branch ccx created for this thread (positive, persisted
+   * evidence) is ever removed. Reads git; changes nothing.
    */
-  private async planDelete(
+  private planDelete(
     thread: Thread,
     project: Project,
     others: readonly Thread[],
-    opts: { force: boolean; keepUnmerged?: boolean },
+    opts: DeleteThreadOptions,
   ): Promise<DeletePlan> {
-    const path = thread.worktreePath || undefined;
-    // ADR 0003: a workspace thread owns nothing on disk (no ccx worktree; lanes are observed only).
-    if (project.kind === "workspace" || !path) return { needsForce: false };
-    const branchName = thread.branch || undefined;
-    const keepBoth = (reason: DeleteWorktreePlan["reason"], branchReason: DeleteBranchPlan["reason"], extra = {}) => ({
-      needsForce: false,
-      worktree: { path, action: "keep" as const, reason, ...extra },
-      ...(branchName ? { branch: { name: branchName, action: "keep" as const, reason: branchReason } } : {}),
-    });
-    if (path === project.repoPath) return keepBoth("main_repo", "not_owned");
-    // An unmanaged thread only records where an outside session ran: never remove that directory.
-    if (thread.unmanaged || !thread.ownsWorktree) return keepBoth("not_owned", "not_owned");
-    const sharers = others.filter((t) => t.worktreePath === path);
-    if (sharers.length > 0) {
-      const heir = sharers[0] && !sharers[0].ownsWorktree ? sharers[0] : undefined;
-      return {
-        ...keepBoth("shared", "shared", { sharedWith: sharers.map((t) => t.id) }),
-        ...(heir ? { heir } : {}),
-      };
-    }
-    const ownedBranch =
-      thread.ownsBranch && branchName && !others.some((t) => t.branch === branchName) ? branchName : undefined;
-    const branchKeep: DeleteBranchPlan | undefined =
-      branchName && !ownedBranch
-        ? {
-            name: branchName,
-            action: "keep",
-            reason: others.some((t) => t.branch === branchName) ? "shared" : "not_owned",
-          }
-        : undefined;
-    await folderGate().require(path);
-    // The checkout must still be the one ccx created: a linked worktree of this repository on the recorded branch.
-    // Anything else there now (another checkout, a switched branch, a plain folder) is kept, even with force.
-    if (!(await this.sameCheckout(project.repoPath, path, branchName))) return keepBoth("changed", "worktree_kept");
-    if (!opts.force) {
-      const wm = this.deps.worktrees;
-      let problem: { reason: "dirty" | "unmerged"; error: CcxError } | undefined;
-      try {
-        if (existsSync(path) && (await wm.isRepo(path)) && (await wm.isDirty(path))) {
-          problem = {
-            reason: "dirty",
-            error: new CcxError("branch_unmerged", `worktree ${path} has uncommitted changes`),
-          };
-        } else if (ownedBranch && !(await this.isMergedOrMissing(project.repoPath, ownedBranch))) {
-          problem = {
-            reason: "unmerged",
-            error: new CcxError("branch_unmerged", `branch ${ownedBranch} is not merged`),
-          };
-        }
-      } catch (err) {
-        if (!(err instanceof CcxError) || err.code !== "branch_unmerged") throw err;
-        problem = { reason: "unmerged", error: err };
-      }
-      if (problem) {
-        const kept = keepBoth(problem.reason, problem.reason === "unmerged" ? "unmerged" : "worktree_kept");
-        // A project delete keeps the work; a thread delete refuses until the user forces it.
-        return opts.keepUnmerged ? kept : { ...kept, needsForce: true, blocked: problem.error };
-      }
-    }
-    return {
-      needsForce: false,
-      worktree: { path, action: "remove" },
-      ...(ownedBranch ? { branch: { name: ownedBranch, action: "delete" } } : branchKeep ? { branch: branchKeep } : {}),
-    };
+    return planThreadDelete({ worktrees: this.deps.worktrees, git: this.git }, thread, project, others, opts);
   }
 
   /** What runs in the thread's terminal right now (stopped by a delete); empty when nothing does. */
@@ -1281,36 +1287,6 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       });
   }
 
-  /**
-   * true when `path` is missing (nothing to remove but its registration) or is a linked worktree of `repo` with
-   * `branch` checked out: the resource ccx recorded. Unknown (git fails) → false.
-   */
-  private async sameCheckout(repo: string, path: string, branch: string | undefined): Promise<boolean> {
-    if (!existsSync(path)) return true;
-    try {
-      const list = await this.deps.worktrees.list(repo);
-      const at = list.findIndex((w) => sameDir(w.path, path));
-      return at > 0 && (branch === undefined || branch === "" || list[at]?.branch === branch);
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Only a missing branch counts as "nothing to lose". Any other not_found (e.g. the default branch
-   * cannot be determined) must not be read as merged, since the caller deletes with -D: it asks for
-   * confirmation (force) instead.
-   */
-  private async isMergedOrMissing(repo: string, branch: string): Promise<boolean> {
-    try {
-      return await this.deps.worktrees.isMerged(repo, branch);
-    } catch (err) {
-      if (!(err instanceof CcxError) || err.code !== "not_found") throw err;
-      if (err.message === `branch ${branch} not found`) return true;
-      throw new CcxError("branch_unmerged", `cannot tell whether branch ${branch} is merged (${err.message})`);
-    }
-  }
-
   /** Runs fn; false if it threw CcxError("not_found") (already gone), true otherwise. */
   private async ignoreNotFound(fn: () => Promise<void>): Promise<boolean> {
     try {
@@ -1320,6 +1296,190 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       if (err instanceof CcxError && err.code === "not_found") return false;
       throw err;
     }
+  }
+
+  // -- branches (threads/branches.ts) -----------------------------------------------------------
+
+  /** GET /v1/projects/:id/branches: local + remote branches, the default branch, a suggested new name. */
+  async listProjectBranches(
+    projectId: string,
+    query: { q?: string; title?: string; limit?: number },
+  ): Promise<ListBranchesResponse> {
+    const project = this.requireProject(projectId);
+    if (project.kind === "workspace") {
+      throw new CcxError("bad_request", "workspace projects have no branches of their own (ADR 0003)");
+    }
+    await folderGate().require(project.repoPath);
+    return listBranches(
+      {
+        git: this.git,
+        worktrees: this.deps.worktrees,
+        ...(this.deps.branchPrefix ? { prefix: this.deps.branchPrefix } : {}),
+      },
+      project,
+      this.deps.store.listThreads({ projectId }),
+      query,
+    );
+  }
+
+  /**
+   * Read the branch checked out in the thread's worktree and record it (Thread.branch; a rename of the ccx branch
+   * keeps ownership; detached → no branch). Publishes thread.updated when it changed. Never throws: a folder that is
+   * gone or not accessible is left alone.
+   */
+  async syncBranch(threadId: string): Promise<Thread | undefined> {
+    return this.locks.run(threadId, () => this.syncBranchLocked(threadId));
+  }
+
+  private async syncBranchLocked(threadId: string): Promise<Thread | undefined> {
+    const thread = this.deps.store.getThread(threadId);
+    const path = thread?.worktreePath;
+    if (!thread || thread.unmanaged || !path) return thread;
+    const project = this.deps.store.getProject(thread.projectId);
+    if (!project || project.kind === "workspace") return thread;
+    if (!folderGate().mayTouch(path) || !existsSync(path)) return thread;
+    try {
+      const head = await this.git.head(path);
+      const patch = await branchChange(
+        this.git,
+        project.repoPath,
+        thread,
+        this.deps.store.getBranchRecord(threadId),
+        head.branch,
+      );
+      if (!patch) return thread;
+      const updated = this.deps.store.updateThread(threadId, patch);
+      this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+      return updated;
+    } catch (err) {
+      this.deps.log?.(`branch of ${threadId} not read`, err);
+      return thread;
+    }
+  }
+
+  /**
+   * POST /v1/threads/:id/rename-branch (MCP rename_branch): `git branch -m` of the branch checked out in the thread's
+   * own worktree. Never in the project folder (its branch is the user's). A ccx branch stays ccx's.
+   */
+  async renameBranch(threadId: string, name: string): Promise<Thread> {
+    return this.locks.run(threadId, async () => {
+      const thread = (await this.syncBranchLocked(threadId)) ?? this.requireThread(threadId);
+      const project = this.requireProject(thread.projectId);
+      const path = thread.worktreePath;
+      if (project.kind === "workspace" || thread.unmanaged || !path || path === project.repoPath) {
+        throw new CcxError("conflict", "this thread has no worktree of its own: its branch is not renamed by ccx");
+      }
+      const from = thread.branch;
+      if (!from) throw new CcxError("conflict", "the worktree is on a detached HEAD: there is no branch to rename");
+      const to = name.trim();
+      if (!(await this.git.validBranchName(project.repoPath, to))) {
+        throw new CcxError("bad_request", `invalid branch name "${name}"`);
+      }
+      if (to === from) return thread;
+      if (await this.git.localBranchExists(project.repoPath, to)) {
+        throw new CcxError("conflict", `branch ${to} already exists`);
+      }
+      await folderGate().require(path);
+      await this.git.renameBranch(path, from, to);
+      const owned = this.deps.store.getBranchRecord(threadId)?.branch === from;
+      const updated = this.deps.store.updateThread(threadId, { branch: to, ...(owned ? { ownedBranch: to } : {}) });
+      this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+      return updated;
+    });
+  }
+
+  /**
+   * POST /v1/threads/:id/move-worktree: rename the thread's worktree folder (`git worktree move`, same parent), e.g. to
+   * match its branch. Only a worktree ccx created, only while nothing runs in the thread (no claude in its window, a
+   * terminal tab idle at its shell prompt, not open in another terminal) and no other thread or lane uses it. The
+   * conversation is resumed from the new folder by id (ADR 0001 D1: `claude --resume` finds a session from any folder;
+   * no transcript is copied or moved). The ownership record is by thread, not by path: nothing else changes.
+   */
+  async moveWorktree(threadId: string, name?: string): Promise<MoveWorktreeResponse> {
+    return this.locks.run(threadId, async () => {
+      const thread = (await this.syncBranchLocked(threadId)) ?? this.requireThread(threadId);
+      const project = this.requireProject(thread.projectId);
+      const from = thread.worktreePath;
+      if (project.kind === "workspace" || thread.unmanaged || !from || from === project.repoPath) {
+        throw new CcxError("conflict", "this thread runs in the project folder: there is no worktree folder to rename");
+      }
+      if (!thread.ownsWorktree)
+        throw new CcxError("conflict", "ccx did not create this folder, so it does not rename it");
+      let folder: string;
+      if (name !== undefined) {
+        folder = name.trim();
+        if (!isFolderName(folder)) {
+          throw new CcxError(
+            "bad_request",
+            `"${name}" is not a folder name ccx uses (lowercase letters, digits, . _ -)`,
+          );
+        }
+      } else {
+        if (!thread.branch)
+          throw new CcxError("bad_request", "the worktree is on a detached HEAD: give the folder a name");
+        folder = folderNameForBranch(thread.branch);
+      }
+      const to = siblingPath(from, folder);
+      if (to === from) return { thread, from, to, moved: false };
+      const users = this.deps.store
+        .listThreads({ projectId: project.id })
+        .filter((t) => t.id !== threadId && (t.worktreePath === from || t.cwd === from));
+      if (users.length > 0) {
+        throw new CcxError("conflict", `"${users[0]?.title}" also works in this folder: it cannot be renamed now`);
+      }
+      if ((this.deps.lanes?.() ?? []).some((l) => l.worktreePath === from)) {
+        throw new CcxError("conflict", "a workspace lane uses this folder: it cannot be renamed now");
+      }
+      if (thread.openElsewhere) {
+        throw new CcxError("conflict", "the conversation is open in another terminal: quit it there first");
+      }
+      await folderGate().require(from);
+      await folderGate().require(to);
+      if (existsSync(to)) throw new CcxError("conflict", `a folder named ${folder} already exists there`);
+      // Nothing may run in the folder: a claude would keep writing in a path that no longer exists.
+      const win = await this.window(thread);
+      if (win.kind === "running") {
+        if (thread.kind !== "terminal") {
+          throw new CcxError(
+            "conflict",
+            "Claude is running in this thread: quit it (/exit) first, then rename the folder",
+          );
+        }
+        if (thread.claudeRunning) {
+          throw new CcxError(
+            "conflict",
+            "Claude is running in this terminal: quit it (/exit) first, then rename the folder",
+          );
+        }
+        if (!(await this.idleShell(win))) {
+          throw new CcxError(
+            "conflict",
+            "a program is running in this terminal: quit it first, then rename the folder",
+          );
+        }
+      }
+      await this.deps.worktrees.move(project.repoPath, from, to);
+      const updated = this.deps.store.updateThread(threadId, {
+        worktreePath: to,
+        ...(thread.cwd === from || !thread.cwd ? { cwd: to } : {}),
+      });
+      // The window's process still sits in the old path: a placeholder / dead pane is dropped (the next open starts
+      // claude in the new folder, resuming the conversation); an idle terminal gets a fresh shell there.
+      if (win.kind === "lazy" || win.kind === "legacy" || win.kind === "dead") {
+        await this.deps.tmux.killWindow(thread.tmuxWindow).catch((err) => this.deps.log?.("kill window failed", err));
+        if (updated.status === "idle" || updated.status === "working" || updated.status === "needs_input") {
+          this.setStatus(threadId, "dormant");
+        }
+      } else if (win.kind === "running") {
+        const spec = buildTerminalLaunch(this.launchCtx(), updated, {});
+        await this.deps.tmux.respawnPane(win.paneId, spec, { kill: true });
+        void this.storePaneRef(threadId, true).catch(() => undefined);
+      }
+      const current = this.requireThread(threadId);
+      this.deps.bus.publish("thread.updated", { thread: current }, threadId);
+      this.deps.audit?.write({ kind: "worktree.move", threadId, from, to });
+      return { thread: current, from, to, moved: true };
+    });
   }
 
   // -- synchronous updates ----------------------------------------------------------------------
@@ -1600,9 +1760,10 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return here?.branch ?? (await this.deps.worktrees.defaultBranch(repo));
   }
 
-  private async discardWorktree(repo: string, path: string, branch: string): Promise<void> {
+  /** Roll back a worktree made for a thread that could not be created (and its branch, when ccx created it). */
+  private async discardWorktree(repo: string, path: string, branch: string | undefined): Promise<void> {
     await this.ignoreNotFound(() => this.deps.worktrees.remove(repo, path, { force: true }));
-    await this.ignoreNotFound(() => this.deps.worktrees.deleteBranch(repo, branch, { force: true }));
+    if (branch) await this.ignoreNotFound(() => this.deps.worktrees.deleteBranch(repo, branch, { force: true }));
   }
 
   /** Thread with a tmux window: unmanaged sessions run outside ccx (Q6). */
@@ -1627,16 +1788,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   }
 }
 
-/** How deleting one thread treats its folder and branch (planDelete). */
-interface DeletePlan {
-  worktree?: DeleteWorktreePlan;
-  branch?: DeleteBranchPlan;
-  /** A fork sharing the worktree that takes it over. */
-  heir?: Thread;
-  /** Without force the delete is refused with this error (nothing changes). */
-  blocked?: CcxError;
-  needsForce: boolean;
-}
+/** DELETE /v1/threads/:id choices (DeleteThreadRequest); `force` (legacy) = all of them. */
+export type DeleteThreadOptions = DeleteThreadChoices;
 
 function unique(list: readonly string[]): string[] {
   return [...new Set(list)];

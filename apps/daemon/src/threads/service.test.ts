@@ -144,10 +144,10 @@ describe("createThread", () => {
     });
     expect(thread).toMatchObject({ projectId: project.id, title: "Fix the cart!", kind: "task", status: "idle" });
     expect(thread.tmuxWindow).toBe(thread.id);
-    expect(thread.branch).toMatch(/^ccx\/fix-the-cart-[0-9a-z]{6}$/);
-    expect(thread.worktreePath as string).toBe(
-      join(repo, "..", ".ccx-worktrees", "app", (thread.branch as string).slice(4)),
-    );
+    // Branch from the title (no prefix by default), folder named after the branch.
+    expect(thread.branch).toBe("fix-the-cart");
+    expect(thread.worktreePath as string).toBe(join(repo, "..", ".ccx-worktrees", "app", "fix-the-cart"));
+    expect(thread).toMatchObject({ ownsWorktree: true, ownsBranch: true });
     expect(existsSync(join(thread.worktreePath as string, "README.md"))).toBe(true);
     expect(store.getThread(thread.id)).toEqual(thread);
     await until(thread.id, "fake-claude args: hello there");
@@ -172,7 +172,7 @@ describe("createThread", () => {
     const bad = makeService({ tmux: broken });
     await expectCode(bad.createThread({ worktree: true, repoPath: repo, title: "doomed" }), "internal");
     expect(store.listThreads()).toEqual([]);
-    expect(git(repo, "branch", "--list", "ccx/*")).toBe("");
+    expect(git(repo, "branch", "--list", "doomed")).toBe("");
     expect(git(repo, "worktree", "list").split("\n")).toHaveLength(1);
     expect(events.map((e) => e.type)).toEqual(["project.created"]);
   });
@@ -773,32 +773,99 @@ describe("deleteThread", () => {
     await expectCode(svc.deleteThread(thread.id, { force: false }), "not_found");
   });
 
-  test("unmerged commits or a dirty worktree need force; nothing changes without it", async () => {
+  test("removing a dirty worktree needs discardChanges (409 worktree_dirty); nothing changes without it", async () => {
     const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
     writeFileSync(join(thread.worktreePath as string, "wip.txt"), "x");
-    await expectCode(svc.deleteThread(thread.id, { force: false }), "branch_unmerged");
-    git(thread.worktreePath as string, "add", ".");
-    git(thread.worktreePath as string, "commit", "-q", "-m", "wip");
-    await expectCode(svc.deleteThread(thread.id, { force: false }), "branch_unmerged");
+    await expectCode(svc.deleteThread(thread.id, { force: false, removeWorktree: true }), "worktree_dirty");
     expect(store.getThread(thread.id)).toBeDefined();
     expect(await tmux.hasWindow(thread.id)).toBe(true);
-    expect(existsSync(thread.worktreePath as string)).toBe(true);
-
-    const res = await svc.deleteThread(thread.id, { force: true });
+    expect(existsSync(join(thread.worktreePath as string, "wip.txt"))).toBe(true);
+    const res = await svc.deleteThread(thread.id, { force: false, removeWorktree: true, discardChanges: true });
     expect(res).toMatchObject({ windowKilled: true, worktreeRemoved: true, branchDeleted: true });
     expect(git(repo, "branch", "--list", thread.branch as string)).toBe("");
   });
 
-  test("preview of a dirty ccx worktree: refused without force (and says why), removed with force", async () => {
+  test("defaults: a dirty worktree stays; a clean one goes and an unmerged branch stays (aheadBy)", async () => {
+    const { thread: dirty } = await svc.createThread({ worktree: true, repoPath: repo, title: "dirty" });
+    writeFileSync(join(dirty.worktreePath as string, "wip.txt"), "x");
+    const kept = await svc.deleteThread(dirty.id, { force: false });
+    expect(kept).toMatchObject({
+      worktreeRemoved: false,
+      branchDeleted: false,
+      keptWorktree: dirty.worktreePath as string,
+      worktree: { action: "keep", reason: "dirty", owned: true, defaultChecked: false, dirtyFiles: 1 },
+      branch: { name: "dirty", action: "keep", reason: "worktree_kept", owned: true },
+    });
+    expect(existsSync(join(dirty.worktreePath as string, "wip.txt"))).toBe(true);
+
+    const { thread: work } = await svc.createThread({ worktree: true, repoPath: repo, title: "work" });
+    git(work.worktreePath as string, "commit", "-q", "--allow-empty", "-m", "one");
+    git(work.worktreePath as string, "commit", "-q", "--allow-empty", "-m", "two");
+    const preview = await svc.previewDeleteThread(work.id, { force: false });
+    expect(preview).toMatchObject({
+      requiresForce: false,
+      worktree: { action: "remove", owned: true, defaultChecked: true, dirtyFiles: 0 },
+      branch: {
+        name: "work",
+        action: "keep",
+        reason: "unmerged",
+        owned: true,
+        defaultChecked: false,
+        merged: false,
+        aheadBy: 2,
+      },
+    });
+    expect(preview.branch?.reasonText).toContain("2 commits");
+    const res = await svc.deleteThread(work.id, { force: false });
+    expect(res).toMatchObject({ worktreeRemoved: true, branchDeleted: false, branch: preview.branch });
+    expect(existsSync(work.worktreePath as string)).toBe(false);
+    expect(git(repo, "branch", "--list", "work")).not.toBe("");
+
+    // Explicitly asked for: an unmerged owned branch is deleted.
+    const { thread: drop } = await svc.createThread({ worktree: true, repoPath: repo, title: "drop" });
+    git(drop.worktreePath as string, "commit", "-q", "--allow-empty", "-m", "x");
+    expect(await svc.deleteThread(drop.id, { force: false, deleteBranch: true })).toMatchObject({
+      worktreeRemoved: true,
+      branchDeleted: true,
+      branch: { action: "delete", aheadBy: 1, merged: false },
+    });
+  });
+
+  test("never removes or deletes what ccx did not create (400), and a kept folder keeps its branch (409)", async () => {
+    const { thread: plain } = await svc.createThread({ repoPath: repo, worktree: false });
+    await expectCode(svc.deleteThread(plain.id, { force: false, removeWorktree: true }), "bad_request");
+    await expectCode(svc.deleteThread(plain.id, { force: false, deleteBranch: true }), "bad_request");
+    git(repo, "branch", "existing");
+    const { thread: chosen } = await svc.createThread({ repoPath: repo, branch: "existing", useExistingBranch: true });
+    expect(chosen).toMatchObject({ branch: "existing", ownsWorktree: true });
+    expect(chosen.ownsBranch).toBeUndefined();
+    const p = await svc.previewDeleteThread(chosen.id, { force: false, deleteBranch: true });
+    expect(p.requiresForce).toBe(true);
+    expect(p.blocked).toContain("never deleted");
+    await expectCode(svc.deleteThread(chosen.id, { force: false, deleteBranch: true }), "bad_request");
+    const { thread: own } = await svc.createThread({ worktree: true, repoPath: repo, title: "own" });
+    await expectCode(svc.deleteThread(own.id, { force: false, removeWorktree: false, deleteBranch: true }), "conflict");
+    // force (legacy) applies to what ccx owns only: the chosen branch survives.
+    expect(await svc.deleteThread(chosen.id, { force: true })).toMatchObject({
+      worktreeRemoved: true,
+      branchDeleted: false,
+      branch: { name: "existing", action: "keep", reason: "not_owned", owned: false },
+    });
+    expect(git(repo, "branch", "--list", "existing")).not.toBe("");
+  });
+
+  test("preview of a dirty ccx worktree: kept by default, refused when asked to remove it, removed with force", async () => {
     const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
     writeFileSync(join(thread.worktreePath as string, "wip.txt"), "x");
-    const soft = await svc.previewDeleteThread(thread.id, { force: false });
-    expect(soft).toMatchObject({
-      requiresForce: true,
-      worktree: { path: thread.worktreePath as string, action: "keep", reason: "dirty" },
+    const byDefault = await svc.previewDeleteThread(thread.id, { force: false });
+    expect(byDefault).toMatchObject({
+      requiresForce: false,
+      worktree: { path: thread.worktreePath as string, action: "keep", reason: "dirty", dirtyFiles: 1 },
       branch: { name: thread.branch as string, action: "keep", reason: "worktree_kept" },
       mainRepoTouched: false,
     });
+    const soft = await svc.previewDeleteThread(thread.id, { force: false, removeWorktree: true });
+    expect(soft).toMatchObject({ requiresForce: true, worktree: { action: "keep", reason: "dirty" } });
     expect(soft.blocked).toContain("uncommitted");
     const hard = await svc.previewDeleteThread(thread.id, { force: true });
     expect(hard).toMatchObject({
@@ -852,22 +919,27 @@ describe("deleteThread", () => {
       branchDeleted: false,
     });
     expect(existsSync(fork.worktreePath as string)).toBe(true);
-    await expectCode(svc.deleteThread(fork.id, { force: false }), "branch_unmerged");
+    expect(store.getThread(fork.id)).toMatchObject({ ownsWorktree: true, ownsBranch: true }); // handed over
+    await expectCode(svc.deleteThread(fork.id, { force: false, removeWorktree: true }), "worktree_dirty");
     expect(await svc.deleteThread(fork.id, { force: true })).toMatchObject({
       worktreeRemoved: true,
       branchDeleted: true,
     });
   });
 
-  test("an owned worktree is removed only while it is still the checkout ccx made (same branch, linked worktree)", async () => {
-    // The branch was switched in the worktree: another checkout now, kept with both branches, even with force.
+  test("an owned worktree is removed only while it is still a linked worktree; a switched-to branch is not ccx's", async () => {
+    // The branch was switched in the worktree: the folder is still ccx's, the branch checked out now is not.
     const { thread } = await svc.createThread({ worktree: true, repoPath: repo, title: "switched" });
     const wt = thread.worktreePath as string;
     git(wt, "checkout", "-q", "-b", "users-own-work");
     const res = await svc.deleteThread(thread.id, { force: true });
-    expect(res).toMatchObject({ worktreeRemoved: false, branchDeleted: false, keptWorktree: wt });
-    expect(existsSync(wt)).toBe(true);
-    expect(git(repo, "branch", "--list", thread.branch as string)).not.toBe("");
+    expect(res).toMatchObject({
+      worktreeRemoved: true,
+      branchDeleted: false,
+      branch: { name: "users-own-work", action: "keep", reason: "not_owned", owned: false },
+    });
+    expect(git(repo, "branch", "--list", "users-own-work")).not.toBe("");
+    expect(git(repo, "branch", "--list", thread.branch as string)).not.toBe(""); // not the current one: untouched
 
     // The folder was replaced by a plain directory (not a worktree of the repo any more): kept.
     const { thread: t2 } = await svc.createThread({ worktree: true, repoPath: repo, title: "replaced" });
@@ -1058,10 +1130,12 @@ describe("review hardening", () => {
     // Main checkout detached, no main/master, no origin: defaultBranch() cannot answer.
     git(repo, "checkout", "-q", "--detach");
     git(repo, "branch", "-m", "main", "trunk");
-    await expectCode(svc.deleteThread(thread.id, { force: false }), "branch_unmerged");
-    expect(git(repo, "branch", "--list", thread.branch as string)).not.toBe("");
-    expect(existsSync(thread.worktreePath as string)).toBe(true);
-    expect(await tmux.hasWindow(thread.id)).toBe(true);
+    const p = await svc.previewDeleteThread(thread.id, { force: false });
+    expect(p.branch).toMatchObject({ action: "keep", reason: "unmerged", defaultChecked: false });
+    expect(p.branch?.merged).toBeUndefined();
+    const { thread: t2 } = await svc.createThread({ worktree: true, repoPath: repo, title: "second" });
+    expect(await svc.deleteThread(t2.id, { force: false })).toMatchObject({ branchDeleted: false });
+    expect(git(repo, "branch", "--list", "second")).not.toBe("");
     expect(await svc.deleteThread(thread.id, { force: true })).toMatchObject({ branchDeleted: true });
   });
 
@@ -1124,11 +1198,13 @@ describe("project rename and delete", () => {
     expect(res.projectId).toBe(project.id);
     const order = res.threads.map((t) => t.threadId);
     expect(order.indexOf(child.id)).toBeLessThan(order.indexOf(plain.id));
+    // Committed but unmerged: the clean folder goes, the branch with the work stays.
     expect(res.threads.find((t) => t.threadId === wt.id)).toMatchObject({
-      keptWorktree: worktree,
-      worktreeRemoved: false,
+      worktreeRemoved: true,
+      branchDeleted: false,
+      branch: { name: wt.branch as string, action: "keep", reason: "unmerged", aheadBy: 1 },
     });
-    expect(existsSync(join(worktree, "work.txt"))).toBe(true);
+    expect(git(repo, "show", `${wt.branch}:work.txt`)).toBe("precious");
     expect(existsSync(join(repo, "README.md"))).toBe(true);
     expect(store.getProject(project.id)).toBeUndefined();
     expect(store.listThreads({ projectId: project.id })).toHaveLength(0);

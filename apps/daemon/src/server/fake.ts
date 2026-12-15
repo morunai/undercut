@@ -10,6 +10,8 @@ import type {
   ForkThreadResponse,
   HookIngestRequest,
   HookIngestResponse,
+  ListBranchesResponse,
+  MoveWorktreeResponse,
   PermissionDecisionRequest,
   PermissionRequest,
   Project,
@@ -126,6 +128,25 @@ export class FakeThreadService implements ThreadService {
     this.threads.delete(threadId);
     this.bus.publish("thread.deleted", { threadId }, threadId);
     return { threadId, windowKilled: true, worktreeRemoved: true, branchDeleted: opts.force };
+  }
+
+  async listProjectBranches(
+    projectId: string,
+    query: { q?: string; title?: string; limit?: number },
+  ): Promise<ListBranchesResponse> {
+    this.record("listProjectBranches", projectId, query);
+    return { projectId, branches: [], truncated: false };
+  }
+
+  async renameBranch(threadId: string, name: string): Promise<Thread> {
+    this.record("renameBranch", threadId, name);
+    return { ...this.get(threadId), branch: name };
+  }
+
+  async moveWorktree(threadId: string, name?: string): Promise<MoveWorktreeResponse> {
+    this.record("moveWorktree", threadId, name);
+    const thread = this.get(threadId);
+    return { thread, from: "/a", to: "/b", moved: true };
   }
 
   async previewDeleteThread(threadId: string, opts: { force: boolean }): Promise<ThreadDeletePreview> {

@@ -2,13 +2,16 @@ import type {
   AdoptRequest,
   CreateProjectRequest,
   CreateThreadRequest,
+  DeleteThreadRequest,
   ForkThreadRequest,
   HookIngestRequest,
+  MoveWorktreeRequest,
   OutsideSessionsRequest,
   PairingClaimRequest,
   PairingPollRequest,
   PermissionDecisionRequest,
   PromptRequest,
+  RenameBranchRequest,
   ScrollRequest,
   SizeControlRequest,
   TakeoverRequest,
@@ -40,6 +43,9 @@ export interface RequestBodies {
   OutsideSessionsRequest: OutsideSessionsRequest;
   SizeControlRequest: SizeControlRequest;
   ScrollRequest: ScrollRequest;
+  DeleteThreadRequest: DeleteThreadRequest;
+  RenameBranchRequest: RenameBranchRequest;
+  MoveWorktreeRequest: MoveWorktreeRequest;
 }
 export type RequestBodyName = keyof RequestBodies;
 
@@ -103,6 +109,9 @@ export function warmValidators(): void {
     "OutsideSessionsRequest",
     "SizeControlRequest",
     "ScrollRequest",
+    "DeleteThreadRequest",
+    "RenameBranchRequest",
+    "MoveWorktreeRequest",
   ] as const) {
     validator(name);
   }

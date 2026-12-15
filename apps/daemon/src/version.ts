@@ -29,5 +29,6 @@ export const DAEMON_CAPABILITIES = [
   "recovery.live",
   "titles.auto",
   "titles.sessionSync",
+  "branches",
   "prerequisites",
 ] as const;

@@ -79,6 +79,9 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.deleteThread.method, routePath("deleteThread", { id: "thr_a" })],
   [ROUTES.threadDeletePreview.method, routePath("threadDeletePreview", { id: "thr_a" })],
   [ROUTES.projectDeletePreview.method, routePath("projectDeletePreview", { id: "thr_a" })],
+  [ROUTES.projectBranches.method, routePath("projectBranches", { id: "thr_a" })],
+  [ROUTES.renameBranch.method, routePath("renameBranch", { id: "thr_a" }), { name: "x" }],
+  [ROUTES.moveWorktree.method, routePath("moveWorktree", { id: "thr_a" }), {}],
   [ROUTES.trustThread.method, routePath("trustThread", { id: "thr_a" })],
   [ROUTES.transcript.method, routePath("transcript", { id: "thr_a" })],
   [ROUTES.media.method, routePath("media", { id: "thr_a" })],
@@ -424,6 +427,38 @@ describe("routes", () => {
     await call("DELETE", `${routePath("deleteThread", { id: "thr_a" })}?force=true`);
     expect(threads.calls[1]?.args[1]).toEqual({ force: true });
     expect((await call("DELETE", `${routePath("deleteThread", { id: "thr_a" })}?force=maybe`)).status).toBe(400);
+  });
+
+  test("DELETE /v1/threads/:id choices: body over query; preview takes the same query", async () => {
+    const del = routePath("deleteThread", { id: "thr_a" });
+    await call("DELETE", `${del}?removeWorktree=false&deleteBranch=1`);
+    expect(threads.calls.at(-1)?.args[1]).toEqual({ force: false, removeWorktree: false, deleteBranch: true });
+    threads.threads.set("thr_a", fakeThread("thr_a"));
+    await call("DELETE", `${del}?removeWorktree=false`, { removeWorktree: true, discardChanges: true });
+    expect(threads.calls.at(-1)?.args[1]).toEqual({ force: false, removeWorktree: true, discardChanges: true });
+    threads.threads.set("thr_a", fakeThread("thr_a"));
+    expect((await call("DELETE", del, { removeWorktree: "yes" })).status).toBe(400);
+    expect((await call("DELETE", `${del}?deleteBranch=maybe`)).status).toBe(400);
+    await call("GET", `${routePath("threadDeletePreview", { id: "thr_a" })}?removeWorktree=true&discardChanges=true`);
+    expect(threads.calls.at(-1)).toEqual({
+      method: "previewDeleteThread",
+      args: ["thr_a", { force: false, removeWorktree: true, discardChanges: true }],
+    });
+  });
+
+  test("branches, rename-branch and move-worktree routes", async () => {
+    const res = await call("GET", `${routePath("projectBranches", { id: "prj_1" })}?q=feat&title=Fix%20it&limit=5`);
+    expect(res.status).toBe(200);
+    expect(threads.calls.at(-1)).toEqual({
+      method: "listProjectBranches",
+      args: ["prj_1", { q: "feat", title: "Fix it", limit: 5 }],
+    });
+    expect((await call("GET", `${routePath("projectBranches", { id: "prj_1" })}?limit=0`)).status).toBe(400);
+    expect((await call("POST", routePath("renameBranch", { id: "thr_a" }), { name: "next" })).status).toBe(200);
+    expect(threads.calls.at(-1)).toEqual({ method: "renameBranch", args: ["thr_a", "next"] });
+    expect((await call("POST", routePath("renameBranch", { id: "thr_a" }), {})).status).toBe(400);
+    expect((await call("POST", routePath("moveWorktree", { id: "thr_a" }))).status).toBe(200);
+    expect(threads.calls.at(-1)).toEqual({ method: "moveWorktree", args: ["thr_a", undefined] });
   });
 
   test("service errors map to ErrorResponse; unknown errors are hidden", async () => {

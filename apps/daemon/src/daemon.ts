@@ -44,6 +44,7 @@ import { createStore, type SqliteStore } from "./store";
 import { DaemonThreadService, type LaunchContext } from "./threads";
 import { ActivityMonitor } from "./threads/activity";
 import { createClaudeProbe } from "./threads/adopt";
+import { BranchTracker } from "./threads/branch-tracker";
 import { ElsewhereTracker } from "./threads/elsewhere";
 import { HistoryService } from "./threads/history";
 import { PaneMonitor } from "./threads/monitor";
@@ -78,6 +79,8 @@ export interface DaemonOptions {
   tmuxWatchMs?: number;
   /** ADR 0003 lane scan period (default 30 s; 0 = only hook-triggered scans). */
   laneScanMs?: number;
+  /** Branch tracking HEAD read interval (default 15000; 0 disables the timer, hooks still trigger it). */
+  branchScanMs?: number;
   /** Tailscale re-detection period for the remote listener (ADR 0002 C3; default 30 s; 0 = off). */
   tailscalePollMs?: number;
   /** D30 trust probe after launches (default 20 × 500 ms; false = off). */
@@ -254,12 +257,21 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       audit,
       ...(opts.trustProbe !== undefined ? { trustProbe: opts.trustProbe } : {}),
       ...(config.worktreeRoot ? { worktreeRoot: config.worktreeRoot } : {}),
+      ...(config.branchPrefix ? { branchPrefix: config.branchPrefix } : {}),
       ...(config.syncSessionTitle
         ? { sessionTitles: { locate: async (sessionId: string) => transcripts?.tailer.locate(sessionId) } }
         : {}),
       log,
     });
     cleanups.push(() => threads.dispose());
+    // Thread.branch follows `git switch` / `git branch -m` in thread worktrees (hooks + a periodic HEAD read).
+    const branches = new BranchTracker({
+      store,
+      sync: (threadId) => threads.syncBranch(threadId),
+      ...(opts.branchScanMs !== undefined ? { intervalMs: opts.branchScanMs } : {}),
+      log,
+    });
+    cleanups.push(() => branches.stop());
 
     broker = createPermissionBroker({ store, bus, clock, threads, audit, log });
     const permissions = broker;
@@ -311,6 +323,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       audit,
       tailer: tx.tailer,
       lanes,
+      branches,
       log,
     });
     cleanups.push(() => hooks.whenIdle());
@@ -503,6 +516,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       cleanups.push(() => act.stop());
     }
     lanes.start();
+    branches.start();
     elsewhere.start();
     // Terminal tabs titled after what runs in them until the user renames them.
     if (opts.titleMs !== 0) {

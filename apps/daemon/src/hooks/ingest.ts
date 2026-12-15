@@ -105,6 +105,8 @@ export interface HookIngestServiceDeps {
   rateLimit?: RateLimitOptions | false;
   /** ADR 0003: lane observation (LaneTracker.observeHook): hook cwd + Bash `worktree` commands. */
   lanes?: { observeHook(input: LaneHookInput): void };
+  /** Branch tracking (threads/branch-tracker.ts): PostToolUse Bash commands that may switch or rename the branch. */
+  branches?: { observeHook(input: { threadId: string; toolName?: string; command?: string }): void };
   /** Every hook that names its claude pid (X-Ccx-Claude-Pid) and session: open-elsewhere detection. */
   onClaudePid?: (pid: number, sessionId: string) => void;
   /** Pending permission cards per thread beyond which PermissionRequest answers `{}`. Default 16. */
@@ -641,6 +643,10 @@ export class DaemonHookIngest implements HookIngest {
     }
     this.applyAgents("PostToolUse", thread, sid, p, now);
     this.leaveNeedsInput(thread.id);
+    if (this.deps.branches && toolName === "Bash" && toolInput) {
+      const command = str(toolInput, "command", 64 * 1024);
+      if (command) this.deps.branches.observeHook({ threadId: thread.id, toolName, command });
+    }
   }
 
   private onStatusline(thread: Thread, sid: string | undefined, p: Payload, now: number): void {

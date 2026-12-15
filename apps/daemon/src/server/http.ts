@@ -1,6 +1,10 @@
 import { isAbsolute } from "node:path";
 import {
+  BRANCH_LIMIT_MAX,
+  BRANCH_PARAMS,
+  DELETE_CHOICE_PARAMS,
   DELETE_FORCE_PARAM,
+  type DeleteThreadRequest,
   type ErrorResponse,
   type FolderAccess,
   type FolderAccessResponse,
@@ -29,7 +33,15 @@ import type { PeerVerdict } from "../config/whois";
 import { CcxError, notImplemented, toCcxError } from "../errors";
 import { createHookRoutes, HOOK_MAX_BODY_BYTES } from "../hooks/routes";
 import { type PrerequisiteCache, readiness } from "../install/prereqs";
-import type { Clock, HookIngest, PermissionBroker, SpawnOrigin, ThreadService, TranscriptTailer } from "../interfaces";
+import type {
+  Clock,
+  DeleteThreadChoices,
+  HookIngest,
+  PermissionBroker,
+  SpawnOrigin,
+  ThreadService,
+  TranscriptTailer,
+} from "../interfaces";
 import { LANE_ID_RE } from "../lanes/scan";
 import type { PairingService } from "../pairing/service";
 import { type PtyWsData, type PtyWsHandler, ptyUpgradeData } from "../pty/ws";
@@ -170,6 +182,43 @@ function parseForce(url: URL): boolean {
   if (raw === null || raw === "false" || raw === "0") return false;
   if (raw === "true" || raw === "1" || raw === "") return true;
   throw new CcxError("bad_request", `${DELETE_FORCE_PARAM} must be true or false`);
+}
+
+/**
+ * DELETE /v1/threads/:id (and its preview) choices: the DeleteThreadRequest body overrides the query parameters
+ * (DELETE_CHOICE_PARAMS); `force=true` (legacy) sets all three.
+ */
+function parseDeleteChoices(url: URL, input: DeleteThreadRequest = {}): DeleteThreadChoices {
+  const force = parseForce(url);
+  const choices: DeleteThreadChoices = { force };
+  for (const key of Object.values(DELETE_CHOICE_PARAMS)) {
+    const raw = url.searchParams.get(key);
+    let value: boolean | undefined = input[key];
+    if (value === undefined && raw !== null) {
+      if (raw === "true" || raw === "1" || raw === "") value = true;
+      else if (raw === "false" || raw === "0") value = false;
+      else throw new CcxError("bad_request", `${key} must be true or false`);
+    }
+    if (value !== undefined) choices[key] = value;
+  }
+  return choices;
+}
+
+/** GET /v1/projects/:id/branches query (BRANCH_PARAMS). */
+function parseBranchQuery(url: URL): { q?: string; title?: string; limit?: number } {
+  const p = url.searchParams;
+  const q = p.get(BRANCH_PARAMS.q) ?? "";
+  const title = p.get(BRANCH_PARAMS.title) ?? "";
+  const rawLimit = p.get(BRANCH_PARAMS.limit);
+  if (q.length > 255 || title.length > 200) throw new CcxError("bad_request", "q or title too long");
+  let limit: number | undefined;
+  if (rawLimit !== null && rawLimit !== "") {
+    if (!/^\d{1,5}$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > BRANCH_LIMIT_MAX) {
+      throw new CcxError("bad_request", `limit must be 1-${BRANCH_LIMIT_MAX}`);
+    }
+    limit = Number(rawLimit);
+  }
+  return { ...(q ? { q } : {}), ...(title ? { title } : {}), ...(limit !== undefined ? { limit } : {}) };
 }
 
 /** Health fields for the tool check: absent until it ran once. */
@@ -382,15 +431,29 @@ export function createFetchHandler(deps: HttpDeps) {
     })
     .add("GET", ROUTES.threadDeletePreview.path, async ({ url }, { id }) => {
       if (!deps.threads.previewDeleteThread) throw notImplemented("delete preview");
-      return json(await deps.threads.previewDeleteThread(id as string, { force: parseForce(url) }));
+      return json(await deps.threads.previewDeleteThread(id as string, parseDeleteChoices(url)));
     })
     .add("GET", ROUTES.projectDeletePreview.path, async (_ctx, { id }) => {
       if (!deps.threads.previewDeleteProject) throw notImplemented("delete preview");
       return json(await deps.threads.previewDeleteProject(id as string));
     })
-    .add("DELETE", ROUTES.deleteThread.path, async ({ url }, { id }) => {
-      const force = parseForce(url);
-      return json(await deps.threads.deleteThread(id as string, { force }));
+    .add("DELETE", ROUTES.deleteThread.path, async ({ req, url }, { id }) => {
+      const input = await body(req, "DeleteThreadRequest");
+      return json(await deps.threads.deleteThread(id as string, parseDeleteChoices(url, input)));
+    })
+    .add("GET", ROUTES.projectBranches.path, async ({ url }, { id }) => {
+      if (!deps.threads.listProjectBranches) throw notImplemented("branches");
+      return json(await deps.threads.listProjectBranches(id as string, parseBranchQuery(url)));
+    })
+    .add("POST", ROUTES.renameBranch.path, async ({ req }, { id }) => {
+      if (!deps.threads.renameBranch) throw notImplemented("rename branch");
+      const input = await body(req, "RenameBranchRequest");
+      return json({ thread: await deps.threads.renameBranch(id as string, input.name) });
+    })
+    .add("POST", ROUTES.moveWorktree.path, async ({ req }, { id }) => {
+      if (!deps.threads.moveWorktree) throw notImplemented("move worktree");
+      const input = await body(req, "MoveWorktreeRequest");
+      return json(await deps.threads.moveWorktree(id as string, input.name));
     })
     .add("GET", ROUTES.sizeControl.path, (_ctx, { id }) => {
       if (!deps.sizeControl) throw notImplemented("terminal bridge");
