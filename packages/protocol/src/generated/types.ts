@@ -2891,8 +2891,15 @@ export type DeleteTerminalPlan = {
 export type DeleteWorktreePlan = {
     action: DeleteWorktreePlanAction;
     /**
-     * Default of the "Remove the folder" checkbox: owned, clean, not shared, still the checkout
-     * ccx made.
+     * Git-ignored entries that are likely reproducible build output or caches (`node_modules/`,
+     * `dist/`, `build/`, `.next/`, `target/`, `.cache/`, …): removed with the folder without a
+     * question. Shown for information.
+     */
+    buildOutput?: string[];
+    /**
+     * Default of the "Remove the folder" checkbox: owned, clean, no git-ignored files Git
+     * cannot restore (ignoredFiles; build output does not count), not shared, still the
+     * checkout ccx made.
      */
     defaultChecked?: boolean;
     /**
@@ -2900,6 +2907,18 @@ export type DeleteWorktreePlan = {
      * needs `discardChanges`.
      */
     dirtyFiles?: number;
+    /**
+     * How many such ignored entries there are (ignoredFiles lists at most 100).
+     */
+    ignoredCount?: number;
+    /**
+     * Git-ignored files or folders in it that are not likely build output (e.g. `.env.local`,
+     * `data/`): Git cannot restore them. Present (non-empty) → the folder is kept by default
+     * (`reason: ignored_files`), and removing it needs `discardChanges` (409 `worktree_dirty`
+     * otherwise). Paths relative to the folder; a folder ends with `/`. At most 100 (see
+     * ignoredCount).
+     */
+    ignoredFiles?: string[];
     /**
      * ccx created this folder for the thread: only then can it be removed (removeWorktree).
      * Always set by daemons with the `branches` capability.
@@ -2910,7 +2929,8 @@ export type DeleteWorktreePlan = {
      * Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
      * it: an outside session's folder, a user's checkout), `shared` (another thread uses it,
      * see sharedWith), `changed` (no longer a linked worktree of the repository: the folder was
-     * replaced), `dirty` (uncommitted changes and no `discardChanges`), `unmerged` (older
+     * replaced), `dirty` (uncommitted changes and no `discardChanges`), `ignored_files` (clean,
+     * but holds git-ignored files Git cannot restore, see ignoredFiles), `unmerged` (older
      * daemons), `kept` (removeWorktree: false).
      */
     reason?: DeleteWorktreePlanReason;
@@ -2928,10 +2948,11 @@ export type DeleteWorktreePlan = {
  * Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
  * it: an outside session's folder, a user's checkout), `shared` (another thread uses it,
  * see sharedWith), `changed` (no longer a linked worktree of the repository: the folder was
- * replaced), `dirty` (uncommitted changes and no `discardChanges`), `unmerged` (older
+ * replaced), `dirty` (uncommitted changes and no `discardChanges`), `ignored_files` (clean,
+ * but holds git-ignored files Git cannot restore, see ignoredFiles), `unmerged` (older
  * daemons), `kept` (removeWorktree: false).
  */
-export type DeleteWorktreePlanReason = "main_repo" | "not_owned" | "shared" | "changed" | "dirty" | "unmerged" | "kept";
+export type DeleteWorktreePlanReason = "main_repo" | "not_owned" | "shared" | "changed" | "dirty" | "ignored_files" | "unmerged" | "kept";
 
 /**
  * POST /v1/threads. Exactly one of projectId / repoPath is required; repoPath registers the

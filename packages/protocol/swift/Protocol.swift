@@ -2899,12 +2899,25 @@ public struct DeleteTerminalPlan: Codable {
 // MARK: - DeleteWorktreePlan
 public struct DeleteWorktreePlan: Codable {
     public let action: DeleteWorktreePlanAction
-    /// Default of the "Remove the folder" checkbox: owned, clean, not shared, still the checkout
-    /// ccx made.
+    /// Git-ignored entries that are likely reproducible build output or caches (`node_modules/`,
+    /// `dist/`, `build/`, `.next/`, `target/`, `.cache/`, …): removed with the folder without a
+    /// question. Shown for information.
+    public let buildOutput: [String]?
+    /// Default of the "Remove the folder" checkbox: owned, clean, no git-ignored files Git
+    /// cannot restore (ignoredFiles; build output does not count), not shared, still the
+    /// checkout ccx made.
     public let defaultChecked: Bool?
     /// Files with uncommitted changes (tracked or untracked, not ignored). Removing it then
     /// needs `discardChanges`.
     public let dirtyFiles: Int?
+    /// How many such ignored entries there are (ignoredFiles lists at most 100).
+    public let ignoredCount: Int?
+    /// Git-ignored files or folders in it that are not likely build output (e.g. `.env.local`,
+    /// `data/`): Git cannot restore them. Present (non-empty) → the folder is kept by default
+    /// (`reason: ignored_files`), and removing it needs `discardChanges` (409 `worktree_dirty`
+    /// otherwise). Paths relative to the folder; a folder ends with `/`. At most 100 (see
+    /// ignoredCount).
+    public let ignoredFiles: [String]?
     /// ccx created this folder for the thread: only then can it be removed (removeWorktree).
     /// Always set by daemons with the `branches` capability.
     public let owned: Bool?
@@ -2912,7 +2925,8 @@ public struct DeleteWorktreePlan: Codable {
     /// Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
     /// it: an outside session's folder, a user's checkout), `shared` (another thread uses it,
     /// see sharedWith), `changed` (no longer a linked worktree of the repository: the folder was
-    /// replaced), `dirty` (uncommitted changes and no `discardChanges`), `unmerged` (older
+    /// replaced), `dirty` (uncommitted changes and no `discardChanges`), `ignored_files` (clean,
+    /// but holds git-ignored files Git cannot restore, see ignoredFiles), `unmerged` (older
     /// daemons), `kept` (removeWorktree: false).
     public let reason: DeleteWorktreePlanReason?
     /// One sentence for people: what happens to the folder and why.
@@ -2922,8 +2936,11 @@ public struct DeleteWorktreePlan: Codable {
 
     public enum CodingKeys: String, CodingKey {
         case action = "action"
+        case buildOutput = "buildOutput"
         case defaultChecked = "defaultChecked"
         case dirtyFiles = "dirtyFiles"
+        case ignoredCount = "ignoredCount"
+        case ignoredFiles = "ignoredFiles"
         case owned = "owned"
         case path = "path"
         case reason = "reason"
@@ -2931,10 +2948,13 @@ public struct DeleteWorktreePlan: Codable {
         case sharedWith = "sharedWith"
     }
 
-    public init(action: DeleteWorktreePlanAction, defaultChecked: Bool?, dirtyFiles: Int?, owned: Bool?, path: String, reason: DeleteWorktreePlanReason?, reasonText: String?, sharedWith: [String]?) {
+    public init(action: DeleteWorktreePlanAction, buildOutput: [String]?, defaultChecked: Bool?, dirtyFiles: Int?, ignoredCount: Int?, ignoredFiles: [String]?, owned: Bool?, path: String, reason: DeleteWorktreePlanReason?, reasonText: String?, sharedWith: [String]?) {
         self.action = action
+        self.buildOutput = buildOutput
         self.defaultChecked = defaultChecked
         self.dirtyFiles = dirtyFiles
+        self.ignoredCount = ignoredCount
+        self.ignoredFiles = ignoredFiles
         self.owned = owned
         self.path = path
         self.reason = reason
@@ -2946,11 +2966,13 @@ public struct DeleteWorktreePlan: Codable {
 /// Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
 /// it: an outside session's folder, a user's checkout), `shared` (another thread uses it,
 /// see sharedWith), `changed` (no longer a linked worktree of the repository: the folder was
-/// replaced), `dirty` (uncommitted changes and no `discardChanges`), `unmerged` (older
+/// replaced), `dirty` (uncommitted changes and no `discardChanges`), `ignored_files` (clean,
+/// but holds git-ignored files Git cannot restore, see ignoredFiles), `unmerged` (older
 /// daemons), `kept` (removeWorktree: false).
 public enum DeleteWorktreePlanReason: String, Codable {
     case changed = "changed"
     case dirty = "dirty"
+    case ignoredFiles = "ignored_files"
     case kept = "kept"
     case mainRepo = "main_repo"
     case notOwned = "not_owned"

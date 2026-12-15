@@ -975,8 +975,8 @@
         },
         "reason": {
           "type": "string",
-          "enum": ["main_repo", "not_owned", "shared", "changed", "dirty", "unmerged", "kept"],
-          "description": "Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create it: an outside session's folder, a user's checkout), `shared` (another thread uses it, see sharedWith), `changed` (no longer a linked worktree of the repository: the folder was replaced), `dirty` (uncommitted changes and no `discardChanges`), `unmerged` (older daemons), `kept` (removeWorktree: false)."
+          "enum": ["main_repo", "not_owned", "shared", "changed", "dirty", "ignored_files", "unmerged", "kept"],
+          "description": "Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create it: an outside session's folder, a user's checkout), `shared` (another thread uses it, see sharedWith), `changed` (no longer a linked worktree of the repository: the folder was replaced), `dirty` (uncommitted changes and no `discardChanges`), `ignored_files` (clean, but holds git-ignored files Git cannot restore, see ignoredFiles), `unmerged` (older daemons), `kept` (removeWorktree: false)."
         },
         "sharedWith": {
           "type": "array",
@@ -991,12 +991,33 @@
         },
         "defaultChecked": {
           "type": "boolean",
-          "description": "Default of the \"Remove the folder\" checkbox: owned, clean, not shared, still the checkout ccx made."
+          "description": "Default of the \"Remove the folder\" checkbox: owned, clean, no git-ignored files Git cannot restore (ignoredFiles; build output does not count), not shared, still the checkout ccx made."
         },
         "dirtyFiles": {
           "type": "integer",
           "minimum": 0,
           "description": "Files with uncommitted changes (tracked or untracked, not ignored). Removing it then needs `discardChanges`."
+        },
+        "ignoredFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "description": "Git-ignored files or folders in it that are not likely build output (e.g. `.env.local`, `data/`): Git cannot restore them. Present (non-empty) → the folder is kept by default (`reason: ignored_files`), and removing it needs `discardChanges` (409 `worktree_dirty` otherwise). Paths relative to the folder; a folder ends with `/`. At most 100 (see ignoredCount)."
+        },
+        "ignoredCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many such ignored entries there are (ignoredFiles lists at most 100)."
+        },
+        "buildOutput": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "description": "Git-ignored entries that are likely reproducible build output or caches (`node_modules/`, `dist/`, `build/`, `.next/`, `target/`, `.cache/`, …): removed with the folder without a question. Shown for information."
         },
         "reasonText": {
           "type": "string",

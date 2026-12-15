@@ -1131,7 +1131,7 @@ query parameters `?removeWorktree=true&deleteBranch=false&discardChanges=true`; 
 
 | Key | Default when absent | Rules |
 |---|---|---|
-| `removeWorktree` | owned && clean && not shared && still a linked worktree of the repo | a folder ccx did not create → **400**; dirty without `discardChanges` → **409 `worktree_dirty`** ("… has 2 uncommitted changes: keep the folder, or discard them (discardChanges)"); shared with another thread / no longer the checkout → 409 |
+| `removeWorktree` | owned && clean && no unique ignored files && not shared && still a linked worktree of the repo | a folder ccx did not create → **400**; dirty, or holding git-ignored files Git cannot restore (`ignoredFiles`, e.g. `.env.local`), without `discardChanges` → **409 `worktree_dirty`** ("… has 2 uncommitted changes: keep the folder, or discard them (discardChanges)"); shared with another thread / no longer the checkout → 409 |
 | `deleteBranch` | owned && merged && its worktree is removed | merged needs **proof**: the default branch (local, or `origin/<default>`) contains the branch tip. A gone upstream (`[gone]`) is **not** proof (QA 2026-12-15 P0: a PR branch deleted on the remote can still carry local commits nobody merged), so it is never checked by default. An unmerged owned branch is deleted only with `branchTip` = the tip the preview showed (`branch.commit`), else **409 `branch_unmerged`** and nothing changes; a branch ccx did not create (an existing branch the user chose, or one switched to) → **400**; asking while the folder stays → 409 |
 | `branchTip` (new) | | the commit id from `branch.commit` of the preview; also `?branchTip=` |
 | `discardChanges` | false | removing a dirty worktree discards its changes |
@@ -1161,6 +1161,13 @@ preview again and ask again. Project removal applies the same rule per thread.
 - `worktree.owned` / `branch.owned`: only owned items can be checked; show the others disabled with `reasonText`.
 - `worktree.dirtyFiles`: when > 0 and the user checks "Remove the folder", send `discardChanges: true` (say "2
   uncommitted changes will be lost").
+- `worktree.ignoredFiles` (new, QA 2026-12-15 P1): git-ignored files in the folder that are not likely build output
+  (`.env.local`, local data; at most 100, `ignoredCount` is the total). `git status` calls the folder clean, but Git
+  cannot restore them: the folder is **kept by default** (`reason: "ignored_files"`), and checking "Remove the
+  folder" needs `discardChanges: true` (say ".env.local will be lost"; offer Reveal in Finder to move it first).
+  `worktree.buildOutput` lists the ignored entries that are likely reproducible (`node_modules/`, `dist/`, `build/`,
+  `.next/`, `target/`, `.cache/`, `__pycache__/`, `coverage/`, ccx's own `.ccx/` exports, …): they never block the
+  default.
 - `branch.aheadBy` / `merged`: when the user checks "Delete the branch" on an unmerged one, say "2 commits not merged"
   and send `branchTip: branch.commit`. `aheadBy` is the smallest count over the local default branch and
   `origin/<default>`; `merged: true` only when one of them contains the tip.

@@ -16,7 +16,7 @@ import { existsSync, realpathSync } from "node:fs";
 import type { DeleteBranchPlan, DeleteLanePlan, DeleteWorktreePlan, Lane, Project, Thread } from "@ccx/protocol";
 import { folderGate } from "../access";
 import { CcxError } from "../errors";
-import type { BranchGit } from "../git/branches";
+import { type BranchGit, isBuildOutput } from "../git/branches";
 import type { WorktreeManager } from "../interfaces";
 
 export interface DeleteChoices {
@@ -51,6 +51,8 @@ export interface DeletePlanDeps {
 }
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+/** Longest ignoredFiles / buildOutput list in a plan. */
+const LIST_MAX = 100;
 
 export async function planThreadDelete(
   deps: DeletePlanDeps,
@@ -164,8 +166,20 @@ export async function planThreadDelete(
   }
 
   const dirtyFiles = existsSync(path) ? await deps.git.dirtyCount(path) : 0;
-  const defaultRemove = dirtyFiles === 0;
+  // Ignored files Git cannot restore (.env.local, local data): a clean checkout may still hold unique work.
+  const ignored = existsSync(path) ? await deps.git.ignoredEntries(path) : [];
+  const unique = ignored.filter((e) => !isBuildOutput(e));
+  const buildOutput = ignored.filter((e) => isBuildOutput(e));
+  const ignoredFacts = {
+    ...(unique.length > 0 ? { ignoredFiles: unique.slice(0, LIST_MAX), ignoredCount: unique.length } : {}),
+    ...(buildOutput.length > 0 ? { buildOutput: buildOutput.slice(0, LIST_MAX) } : {}),
+  };
+  const defaultRemove = dirtyFiles === 0 && unique.length === 0;
   const remove = wantRemove ?? defaultRemove;
+  const named = (list: readonly string[]) =>
+    `${list.slice(0, 3).join(", ")}${list.length > 3 ? `, and ${list.length - 3} more` : ""}`;
+  const ignoredText =
+    unique.length > 0 ? `${plural(unique.length, "ignored file")} Git cannot restore (${named(unique)})` : "";
 
   // The branch: only the owned one (Thread.ownsBranch: the ccx branch is the one checked out) can go.
   let merged: boolean | undefined;
@@ -180,6 +194,7 @@ export async function planThreadDelete(
   const defaultDelete = ownsBranch && merged === true && defaultRemove && branchSharers.length === 0;
   const del = ownsBranch && branchSharers.length === 0 && (wantDelete ?? (merged === true && remove));
 
+  const lost = [dirtyFiles > 0 ? plural(dirtyFiles, "uncommitted change") : "", ignoredText].filter(Boolean);
   const worktree: DeleteWorktreePlan = remove
     ? {
         path,
@@ -187,22 +202,24 @@ export async function planThreadDelete(
         owned: true,
         defaultChecked: defaultRemove,
         dirtyFiles,
+        ...ignoredFacts,
         reasonText:
-          dirtyFiles > 0
-            ? `The folder is removed and its ${plural(dirtyFiles, "uncommitted change")} discarded.`
+          lost.length > 0
+            ? `The folder is removed and its ${lost.join(" and its ")} discarded.`
             : "ccx created this folder for the thread; it is removed (nothing uncommitted).",
       }
     : {
         path,
         action: "keep",
-        reason: wantRemove === false ? "kept" : "dirty",
+        reason: wantRemove === false ? "kept" : dirtyFiles > 0 ? "dirty" : "ignored_files",
         owned: true,
         defaultChecked: defaultRemove,
         dirtyFiles,
+        ...ignoredFacts,
         reasonText:
           wantRemove === false
             ? "The folder stays (you chose to keep it)."
-            : `The folder stays: it has ${plural(dirtyFiles, "uncommitted change")}.`,
+            : `The folder stays: it has ${lost.join(" and ")}.`,
       };
 
   let branch: DeleteBranchPlan | undefined;
@@ -248,14 +265,14 @@ export async function planThreadDelete(
   }
 
   const plan = { worktree, ...withBranch(branch) };
-  if (remove && dirtyFiles > 0 && !discard) {
+  if (remove && lost.length > 0 && !discard) {
     return refuse(
       new CcxError(
         "worktree_dirty",
-        `${path} has ${plural(dirtyFiles, "uncommitted change")}: keep the folder, or discard them (discardChanges)`,
+        `${path} has ${lost.join(" and ")}: keep the folder, or discard them (discardChanges)`,
       ),
       {
-        worktree: { ...worktree, action: "keep", reason: "dirty" },
+        worktree: { ...worktree, action: "keep", reason: dirtyFiles > 0 ? "dirty" : "ignored_files" },
         ...withBranch(
           branch && branch.action === "delete" ? { ...branch, action: "keep", reason: "worktree_kept" } : branch,
         ),

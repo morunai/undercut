@@ -62,6 +62,11 @@ export interface BranchGit {
   aheadBy(repo: string, branch: string, into: string): Promise<number | undefined>;
   /** Uncommitted changes (tracked or untracked, not ignored) as `git status --porcelain` lines. */
   dirtyCount(path: string): Promise<number>;
+  /**
+   * Git-ignored entries in the work tree (`git status --porcelain -z --ignored`): files, or folders ending in `/`
+   * when everything in them is ignored. Relative to `path`.
+   */
+  ignoredEntries(path: string): Promise<string[]>;
   /** `git check-ref-format --branch`: a valid new branch name (not starting with "-"). */
   validBranchName(repo: string, name: string): Promise<boolean>;
 }
@@ -237,12 +242,55 @@ export function createBranchGit(gitBin = "git"): BranchGit {
       return r.stdout.split("\n").filter(Boolean).length;
     },
 
+    async ignoredEntries(path) {
+      if (!existsSync(path)) return [];
+      const r = await git(path, ["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal"]);
+      if (r.code !== 0) throw new CcxError("internal", `git status failed: ${r.stderr.trim()}`);
+      return r.stdout
+        .split("\0")
+        .filter((e) => e.startsWith("!! "))
+        .map((e) => e.slice(3));
+    },
+
     async validBranchName(repo, name) {
       if (!name || name.startsWith("-") || name.length > 255) return false;
       const r = await git(repo, ["check-ref-format", "--branch", name]);
       return r.code === 0 && r.stdout.trim() === name;
     },
   };
+}
+
+/**
+ * Folder names whose contents are reproducible build output or caches (a conservative list): removing them loses
+ * nothing a build or an install does not recreate. `.ccx` holds ccx's own turn exports (copies of the transcript).
+ */
+const BUILD_OUTPUT_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  "target",
+  ".cache",
+  ".parcel-cache",
+  ".turbo",
+  ".gradle",
+  "DerivedData",
+  "__pycache__",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  "coverage",
+  ".ccx",
+]);
+const BUILD_OUTPUT_FILES = /(^|\/)(\.DS_Store|[^/]+\.pyc|[^/]+\.tsbuildinfo)$/;
+
+/** A git-ignored entry that is likely reproducible build output (inside, or being, one of BUILD_OUTPUT_DIRS). */
+export function isBuildOutput(entry: string): boolean {
+  const parts = entry.split("/").filter(Boolean);
+  if (parts.some((p) => BUILD_OUTPUT_DIRS.has(p))) return true;
+  return BUILD_OUTPUT_FILES.test(entry.replace(/\/$/, ""));
 }
 
 /**

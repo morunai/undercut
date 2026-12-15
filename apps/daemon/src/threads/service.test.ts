@@ -916,6 +916,54 @@ describe("deleteThread", () => {
     });
   });
 
+  test("QA P1: a clean checkout with a unique ignored file is kept by default; build output is not a reason", async () => {
+    writeFileSync(join(repo, ".gitignore"), ".env.local\nnode_modules/\ndist/\n");
+    git(repo, "add", ".gitignore");
+    git(repo, "commit", "-q", "-m", "ignore");
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo, title: "ignored file" });
+    const wt = thread.worktreePath as string;
+    mkdirSync(join(wt, "node_modules", "left-pad"), { recursive: true });
+    writeFileSync(join(wt, "node_modules", "left-pad", "index.js"), "x");
+    mkdirSync(join(wt, "dist"));
+    writeFileSync(join(wt, "dist", "app.js"), "x");
+    writeFileSync(join(wt, ".env.local"), "SECRET=unique-and-not-in-git\n");
+    const preview = await svc.previewDeleteThread(thread.id, { force: false });
+    expect(preview.worktree).toMatchObject({
+      action: "keep",
+      reason: "ignored_files",
+      defaultChecked: false,
+      dirtyFiles: 0,
+      ignoredFiles: [".env.local"],
+      ignoredCount: 1,
+      buildOutput: ["dist/", "node_modules/"],
+    });
+    expect(preview.worktree?.reasonText).toContain(".env.local");
+    // Explicit removal without discardChanges: 409, nothing changes.
+    await expectCode(svc.deleteThread(thread.id, { force: false, removeWorktree: true }), "worktree_dirty");
+    expect(existsSync(join(wt, ".env.local"))).toBe(true);
+    // The defaults keep the folder (and the file).
+    const kept = await svc.deleteThread(thread.id, { force: false });
+    expect(kept).toMatchObject({ worktreeRemoved: false, keptWorktree: wt });
+    expect(readFileSync(join(wt, ".env.local"), "utf8")).toContain("unique");
+
+    // Only build output: removed by default without a question.
+    const { thread: built } = await svc.createThread({ worktree: true, repoPath: repo, title: "built" });
+    mkdirSync(join(built.worktreePath as string, "node_modules"));
+    writeFileSync(join(built.worktreePath as string, "node_modules", "x.js"), "x");
+    const p = await svc.previewDeleteThread(built.id, { force: false });
+    expect(p.worktree).toMatchObject({ action: "remove", defaultChecked: true, buildOutput: ["node_modules/"] });
+    expect(p.worktree?.ignoredFiles).toBeUndefined();
+    expect(await svc.deleteThread(built.id, { force: false })).toMatchObject({ worktreeRemoved: true });
+    expect(existsSync(built.worktreePath as string)).toBe(false);
+
+    // Explicit removal with discardChanges removes a folder holding a unique ignored file.
+    const { thread: drop } = await svc.createThread({ worktree: true, repoPath: repo, title: "drop env" });
+    writeFileSync(join(drop.worktreePath as string, ".env.local"), "x");
+    const gone = await svc.deleteThread(drop.id, { force: false, removeWorktree: true, discardChanges: true });
+    expect(gone).toMatchObject({ worktreeRemoved: true });
+    expect(existsSync(drop.worktreePath as string)).toBe(false);
+  });
+
   test("QA P0: a gone upstream is not proof of merge; unmerged work keeps its branch (defaults, project removal)", async () => {
     // A local bare origin; the managed branch is pushed with tracking, deleted on the remote, then committed to.
     const origin = join(realpathSync(tempDir("svc-origin-")), "origin.git");
