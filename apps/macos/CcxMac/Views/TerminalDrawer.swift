@@ -13,7 +13,7 @@ struct ThreadTerminalArea: View {
         if open {
             if model.drawerOnRight {
                 HStack(spacing: 0) {
-                    TerminalWell(target: .thread(thread.id), thread: thread)
+                    TerminalWell(target: .thread(thread.id), thread: thread, focusOnAppear: false)
                         .padding(.trailing, -8)
                     TerminalDrawer(thread: thread)
                         .frame(width: model.drawerWidth)
@@ -21,7 +21,7 @@ struct ThreadTerminalArea: View {
                 }
             } else {
                 VStack(spacing: 0) {
-                    TerminalWell(target: .thread(thread.id), thread: thread)
+                    TerminalWell(target: .thread(thread.id), thread: thread, focusOnAppear: false)
                         .padding(.bottom, -8)
                     TerminalDrawer(thread: thread)
                         .frame(height: model.drawerHeight)

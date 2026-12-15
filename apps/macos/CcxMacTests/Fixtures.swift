@@ -60,14 +60,20 @@ enum Fixtures {
 final class FakeAPI: DaemonAPI, @unchecked Sendable {
     var label: String { "fake" }
     var snapshot = try! WireCompat.decodeSnapshot(Fixtures.data(Fixtures.stateJSON()))
-    var calls: [String] = []
+    /// Recorded requests. Locked: async callers (find-in-history jumps) record from other threads.
+    var calls: [String] {
+        get { lock.withLock { storedCalls } }
+        set { lock.withLock { storedCalls = newValue } }
+    }
+    private var storedCalls: [String] = []
+    private let lock = NSLock()
     var error: (any Error)?
     var createdThread = Fixtures.thread(Fixtures.threadJSON(id: "thr_new", title: "New"))
     var eventsToSend: [DaemonEvent] = []
     var macEventsToSend: [MacEvent] = []
 
     private func record(_ s: String) throws {
-        calls.append(s)
+        lock.withLock { storedCalls.append(s) }
         if let error { throw error }
     }
 

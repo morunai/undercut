@@ -616,14 +616,30 @@ final class AppModel {
     }
 
     func focusDrawer(_ threadId: String) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let term = self.drawerTerminal(threadId) else { return }
-            self.terminals.existing(.terminal(term.id))?.focus()
+        focusWhenShown { [weak self] in
+            guard let self, let term = self.drawerTerminal(threadId) else { return nil }
+            return self.terminals.existing(.terminal(term.id))
         }
     }
 
     func focusMain(_ threadId: String) {
-        DispatchQueue.main.async { [weak self] in self?.terminals.existing(.thread(threadId))?.focus() }
+        focusWhenShown { [weak self] in self?.terminals.existing(.thread(threadId)) }
+    }
+
+    /// Focus a terminal once SwiftUI has put it in the window (a drawer just opened is not there yet).
+    private func focusWhenShown(attempt: Int = 0, _ session: @escaping @MainActor () -> TerminalSession?) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 0 : 0.05)) { [weak self] in
+            guard let self else { return }
+            guard let s = session() else {
+                if attempt < 10 { self.focusWhenShown(attempt: attempt + 1, session) }
+                return
+            }
+            if s.view.window == nil {
+                if attempt < 10 { self.focusWhenShown(attempt: attempt + 1, session) }
+                return
+            }
+            s.focus()
+        }
     }
 
     func openPort(_ port: Int) {

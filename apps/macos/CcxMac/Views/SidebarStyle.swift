@@ -198,9 +198,10 @@ struct PortChip: View {
                 .font(SB.mono)
                 .fixedSize()
                 .foregroundStyle(hover ? SB.workingFg : SB.muted)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 3)
                 .frame(height: 16)
-                .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(hover ? 0.08 : 0.04)))
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(hover ? 0.08 : 0)))
+                .underline(hover, color: SB.workingFg.opacity(0.6))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
