@@ -19,6 +19,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `pairing` … | see "QA round" below (capabilities added Dec 15) |
 | `groups` | thread groups (§10) |
 | `terminals`, `pty.autoSize` | child terminals, automatic size control (§11) |
+| `thread.pendingInput` | `Thread.pendingInput`, needs_input recomputed from the screen (§12) |
 
 ---
 
@@ -1375,6 +1376,34 @@ automatically. Clients: always follow `role` frames; a phone that is primary sho
   `nil` is fine).
 - Routes (`ROUTES`): `threadTerminals`, `createTerminal`, `updateTerminal`, `deleteTerminal`, `terminalPty`.
 - A phone that opens a PTY as `viewer` may be made primary at once (`ready.role`): do not assume viewer.
+
+---
+
+## 12. needs_input that no hook ends: Esc, expired requests (`Thread.pendingInput`)
+
+Capability `thread.pendingInput`. Two ways out of a dialog send no hook: Esc / "No" on Claude's permission dialog
+interrupts the turn (no Stop, no PostToolUse; the permission hook may keep waiting), and a permission request expires
+(580 s) or its hook stops waiting while the dialog is still on screen. Before, the thread stayed `needs_input` with
+nothing to answer and `POST …/prompt` answered 409.
+
+Now, while a thread is `needs_input` (and for 30 s after one of its permission requests was cancelled or expired),
+the daemon captures its pane every 2 s and classifies it:
+
+| Screen | Result |
+|---|---|
+| Claude at its `❯` prompt in two consecutive samples | a request still `pending` is cancelled (`decidedBy: terminal`), status `idle`: prompts are accepted |
+| busy (`esc to interrupt`) in two samples, nothing pending | status `working` |
+| a dialog, nothing pending (expired / hook gone / no request at all) | stays `needs_input` with `pendingInput` |
+| a dialog with a pending request | the card is answerable; no `pendingInput` |
+
+`Thread.pendingInput` (new, optional) — `PendingInput {kind: "terminal", text, toolName?, since}`: say "Answer it in
+the terminal" with `text` (the expired request's summary, `Bash: pnpm db:migrate --env stg`, else the dialog's
+question) instead of Allow / Deny. Arrives as `thread.updated`; cleared when the thread leaves `needs_input` or a
+new request (an answerable card) comes. Store migration v16.
+
+Client checklist: new types `PendingInput`, `PendingInputKind` (Swift `Thread(…)` memberwise initializer gained
+`pendingInput:`, `nil` is fine). Show the terminal note on a `needs_input` row/card when `pendingInput` is set and the
+thread has no pending permission.
 
 ---
 

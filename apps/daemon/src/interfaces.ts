@@ -38,6 +38,7 @@ import type {
   ListWorktreesResponse,
   MoveWorktreeResponse,
   OpenElsewhere,
+  PendingInput,
   PermissionDecidedBy,
   PermissionDecisionRequest,
   PermissionHookOutput,
@@ -176,6 +177,8 @@ export interface ThreadPatch {
   titleSource?: TitleSource;
   /** Listening ports of its main pane and child terminals (terminals/monitor.ts); null / [] clears. */
   ports?: readonly number[] | null;
+  /** A dialog only the terminal can answer (threads/needs-input.ts); null clears. */
+  pendingInput?: PendingInput | null;
 }
 
 /** Fields a child terminal update may change. `null` clears an optional field. */

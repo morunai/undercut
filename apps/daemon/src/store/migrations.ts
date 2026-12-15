@@ -345,6 +345,14 @@ CREATE INDEX aux_terminals_thread ON aux_terminals (thread_id, created_at, id);
 ALTER TABLE threads ADD COLUMN ports TEXT;
 `,
   },
+  {
+    version: 16,
+    name: "pending-input",
+    // Thread.pendingInput (JSON): a dialog on the thread's terminal that only the terminal can answer.
+    sql: `
+ALTER TABLE threads ADD COLUMN pending_input TEXT;
+`,
+  },
 ];
 
 const BOOKKEEPING = `

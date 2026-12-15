@@ -1539,6 +1539,12 @@ public struct Thread: Codable {
     /// were forked from; the user can move a thread to the top level or under another thread of
     /// the same project (PATCH /v1/threads/:id `parentThreadId`).
     public let parentThreadID: String?
+    /// While `needs_input`: Claude waits for an answer that only the terminal can give (a
+    /// permission dialog whose request expired or whose hook stopped waiting, a question no card
+    /// exists for). Show "Answer it in the terminal" with `text` instead of Allow / Deny.
+    /// Absent: nothing, or the pending PermissionRequest (`permissions`) is the answerable card.
+    /// Cleared when the thread leaves `needs_input`.
+    public let pendingInput: PendingInput?
     /// Session id preassigned with `--session-id` for an app/MCP fork (ADR 0001 D4); cleared
     /// once SessionStart(source=fork) with that id arrives. Recovery re-runs the fork launch
     /// with the same id while it is set.
@@ -1616,6 +1622,7 @@ public struct Thread: Codable {
         case ownsBranch = "ownsBranch"
         case ownsWorktree = "ownsWorktree"
         case parentThreadID = "parentThreadId"
+        case pendingInput = "pendingInput"
         case pendingSessionID = "pendingSessionId"
         case permissionMode = "permissionMode"
         case pinned = "pinned"
@@ -1637,7 +1644,7 @@ public struct Thread: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, groupID: String?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, ports: [Int]?, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, groupID: String?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingInput: PendingInput?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, ports: [Int]?, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
@@ -1658,6 +1665,7 @@ public struct Thread: Codable {
         self.ownsBranch = ownsBranch
         self.ownsWorktree = ownsWorktree
         self.parentThreadID = parentThreadID
+        self.pendingInput = pendingInput
         self.pendingSessionID = pendingSessionID
         self.permissionMode = permissionMode
         self.pinned = pinned
@@ -1769,6 +1777,46 @@ public struct ProcessIdentity: Codable {
         self.sessionID = sessionID
         self.started = started
     }
+}
+
+/// While `needs_input`: Claude waits for an answer that only the terminal can give (a
+/// permission dialog whose request expired or whose hook stopped waiting, a question no card
+/// exists for). Show "Answer it in the terminal" with `text` instead of Allow / Deny.
+/// Absent: nothing, or the pending PermissionRequest (`permissions`) is the answerable card.
+/// Cleared when the thread leaves `needs_input`.
+///
+/// Something on the thread's terminal waits for the user, with no request apps can answer
+/// (Thread.pendingInput).
+// MARK: - PendingInput
+public struct PendingInput: Codable {
+    public let kind: PendingInputKind
+    /// When ccx saw it (epoch ms).
+    public let since: Int
+    /// One line saying what is asked: the summary of the permission request that expired (`Bash:
+    /// pnpm db:migrate --env stg`), else the dialog's question from the screen.
+    public let text: String
+    /// Tool of the permission dialog, when known.
+    public let toolName: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case kind = "kind"
+        case since = "since"
+        case text = "text"
+        case toolName = "toolName"
+    }
+
+    public init(kind: PendingInputKind, since: Int, text: String, toolName: String?) {
+        self.kind = kind
+        self.since = since
+        self.text = text
+        self.toolName = toolName
+    }
+}
+
+/// `terminal`: answer it in the terminal (the TUI dialog is still on screen; the app has
+/// nothing to send).
+public enum PendingInputKind: String, Codable {
+    case terminal = "terminal"
 }
 
 /// Where `title` comes from. `default`: a placeholder ("New thread", "Terminal", numbered
@@ -1941,7 +1989,8 @@ public struct HealthResponse: Codable {
     /// (removeLanes), `groups` (ThreadGroup, /v1/projects/:id/groups, /v1/groups/:id,
     /// Thread.groupId, group.* events), `terminals` (AuxTerminal: /v1/threads/:id/terminals,
     /// /v1/terminals/:id[/pty], terminal.* events, Thread.ports), `pty.autoSize` (a viewer gets
-    /// size control while no primary is attached).
+    /// size control while no primary is attached), `thread.pendingInput` (Thread.pendingInput;
+    /// needs_input recomputed from the screen after Esc or an expired request).
     public let capabilities: [String]?
     /// Absolute path of the running daemon executable (the self-contained binary, or bun when
     /// run from source).

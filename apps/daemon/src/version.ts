@@ -36,4 +36,5 @@ export const DAEMON_CAPABILITIES = [
   "groups",
   "terminals",
   "pty.autoSize",
+  "thread.pendingInput",
 ] as const;

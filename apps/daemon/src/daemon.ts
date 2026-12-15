@@ -50,6 +50,7 @@ import { BranchTracker } from "./threads/branch-tracker";
 import { ElsewhereTracker } from "./threads/elsewhere";
 import { HistoryService } from "./threads/history";
 import { PaneMonitor } from "./threads/monitor";
+import { NeedsInputWatcher } from "./threads/needs-input";
 import { ensureTerminalFiles, type TerminalPaths } from "./threads/terminal";
 import { TitleMonitor } from "./threads/titles";
 import { WorktreeTracker } from "./threads/worktree-tracker";
@@ -78,6 +79,8 @@ export interface DaemonOptions {
   prerequisites?: boolean;
   /** Terminal tab title refresh period (default 3000 ms; 0 = off). */
   titleMs?: number;
+  /** needs_input screen check period (threads/needs-input.ts; default 2000 ms; 0 = off). */
+  needsInputMs?: number;
   /** Child terminals' jobs and listening ports (terminals/service.ts). Default 3000 ms; 0 disables. */
   terminalMonitorMs?: number;
   /** tmux server watchdog period (default 1000 ms; 0 = off): a lost server is rebuilt while the daemon runs. */
@@ -569,6 +572,21 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       activity = act;
       act.start();
       cleanups.push(() => act.stop());
+    }
+    // needs_input that no hook ends (Esc on a dialog, an expired request): recomputed from the screen.
+    if (opts.needsInputMs !== 0) {
+      const needsInput = new NeedsInputWatcher({
+        store,
+        bus,
+        threads,
+        tmux,
+        permissions,
+        clock,
+        ...(opts.needsInputMs !== undefined ? { intervalMs: opts.needsInputMs } : {}),
+        log,
+      });
+      needsInput.start();
+      cleanups.push(() => needsInput.stop());
     }
     lanes.start();
     terminals.start();

@@ -95,7 +95,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Features this daemon serves, for feature detection: `projects.update`, `projects.delete`, `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`, `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree, project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete` (removeLanes), `groups` (ThreadGroup, /v1/projects/:id/groups, /v1/groups/:id, Thread.groupId, group.* events), `terminals` (AuxTerminal: /v1/threads/:id/terminals, /v1/terminals/:id[/pty], terminal.* events, Thread.ports), `pty.autoSize` (a viewer gets size control while no primary is attached)."
+          "description": "Features this daemon serves, for feature detection: `projects.update`, `projects.delete`, `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`, `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree, project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete` (removeLanes), `groups` (ThreadGroup, /v1/projects/:id/groups, /v1/groups/:id, Thread.groupId, group.* events), `terminals` (AuxTerminal: /v1/threads/:id/terminals, /v1/terminals/:id[/pty], terminal.* events, Thread.ports), `pty.autoSize` (a viewer gets size control while no primary is attached), `thread.pendingInput` (Thread.pendingInput; needs_input recomputed from the screen after Esc or an expired request)."
         },
         "folderAccess": {
           "type": "array",

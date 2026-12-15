@@ -1,0 +1,206 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { PERMISSION_EXPIRY_MS, type ThreadStatus } from "@ccx/protocol";
+import { ManualClock } from "../clock";
+import { InMemoryEventBus } from "../events";
+import type { BusEvent } from "../interfaces";
+import { DaemonPermissionBroker, type TimerApi } from "../permissions/broker";
+import { createStore, type SqliteStore } from "../store";
+import { makeProject, makeThread, T0 } from "../store/fixtures";
+import { PromptInjector } from "../tmux/inject";
+import { dialogQuestion, NeedsInputWatcher, seenOf } from "./needs-input";
+
+const DIALOG = [
+  "╭──────────────────────────────────────────────────────╮",
+  "│ Bash command                                         │",
+  "│   pnpm db:migrate --env stg                          │",
+  "│ Do you want to proceed?                              │",
+  "│ ❯ 1. Yes                                             │",
+  "│   2. No, and tell Claude what to do differently (esc) │",
+  "╰──────────────────────────────────────────────────────╯",
+].join("\n");
+const PROMPT = ["  ⎿  Interrupted · What should Claude do instead?", "", "─".repeat(40), "❯ ", "─".repeat(40)].join(
+  "\n",
+);
+const BUSY = ["✶ Ideating… (3s · ↓ 120 tokens · esc to interrupt)", "", "─".repeat(40), "❯ ", "─".repeat(40)].join(
+  "\n",
+);
+
+let clock: ManualClock;
+let store: SqliteStore;
+let bus: InMemoryEventBus;
+let events: BusEvent[];
+let broker: DaemonPermissionBroker;
+let watcher: NeedsInputWatcher;
+let screen: string;
+const noTimers: TimerApi = { set: () => 0, clear: () => undefined };
+
+const threads = {
+  setStatus(id: string, status: ThreadStatus) {
+    const before = store.getThread(id);
+    const t = store.updateThread(id, { status });
+    if (before && before.status !== status) {
+      bus.publish("thread.status", { threadId: id, status, previousStatus: before.status }, id);
+    }
+    return t;
+  },
+};
+
+beforeEach(() => {
+  clock = new ManualClock(T0);
+  store = createStore({ path: ":memory:", clock });
+  bus = new InMemoryEventBus({ clock });
+  events = [];
+  bus.subscribe((e) => events.push(e));
+  store.insertProject(makeProject());
+  store.insertThread(makeThread({ id: "thr_a", status: "working", tmuxPaneId: "%1" }));
+  broker = new DaemonPermissionBroker({ store, bus, clock, threads, timers: noTimers });
+  screen = DIALOG;
+  watcher = new NeedsInputWatcher({
+    store,
+    bus,
+    threads,
+    tmux: { capturePane: async () => screen },
+    permissions: broker,
+    clock,
+    intervalMs: 0,
+  });
+  watcher.start();
+});
+
+afterEach(async () => {
+  await watcher.stop();
+  broker.dispose();
+  store.close();
+});
+
+const request = () =>
+  broker.create({
+    threadId: "thr_a",
+    sessionId: "s1",
+    toolName: "Bash",
+    toolInput: { command: "pnpm db:migrate --env stg" },
+  });
+const thread = () => store.getThread("thr_a");
+/** Let sampleSoon (scheduled by a bus event) run. */
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  await watcher.check();
+};
+
+describe("screen classification", () => {
+  test("prompt, busy, dialog and the dialog's question", () => {
+    expect(seenOf(DIALOG)).toBe("dialog");
+    expect(seenOf(PROMPT)).toBe("prompt");
+    expect(seenOf(BUSY)).toBe("busy");
+    expect(seenOf("loading")).toBe("other");
+    expect(dialogQuestion(DIALOG)).toBe("Do you want to proceed?");
+  });
+});
+
+describe("needs_input watcher", () => {
+  test("Esc on the permission dialog: Claude at its prompt → card cancelled, idle, prompts accepted", async () => {
+    const p = request();
+    const hook = broker.awaitOutcome(p.id);
+    expect(thread()?.status).toBe("needs_input");
+    await watcher.check(); // dialog with an answerable card: nothing to do
+    expect(thread()?.pendingInput).toBeUndefined();
+
+    screen = PROMPT; // Esc: no hook fires, the dialog is gone
+    await watcher.check();
+    expect(thread()?.status).toBe("needs_input"); // one sample is not enough
+    await watcher.check();
+    expect(thread()?.status).toBe("idle");
+    expect(store.getPermission(p.id)).toMatchObject({ status: "cancelled", decidedBy: "terminal" });
+    expect((await hook).output).toEqual({});
+    expect(watcher.watching).toEqual([]);
+
+    // The prompt gate no longer refuses (no 409 for needs_input / a pending permission).
+    const pasted: string[] = [];
+    const inject = new PromptInjector({
+      tmux: {
+        capturePane: async () => "❯ ",
+        pasteBracketed: async (_pane: string, text: string) => {
+          pasted.push(text);
+        },
+        sendKeysToPane: async () => undefined,
+      },
+      settleMs: 0,
+    });
+    const res = await inject.inject(
+      { threadId: "thr_a", paneId: "%1", status: thread()?.status ?? "idle", permissionPending: false },
+      { text: "try again" },
+    );
+    expect(res.ok).toBe(true);
+    expect(pasted).toEqual(["try again"]);
+  });
+
+  test("an expired request with the dialog still up: needs_input with a terminal-only pendingInput", async () => {
+    const p = request();
+    clock.advance(PERMISSION_EXPIRY_MS + 1);
+    broker.expireDue(clock.now());
+    await settle();
+    expect(store.getPermission(p.id)?.status).toBe("expired");
+    const t = thread();
+    expect(t?.status).toBe("needs_input");
+    expect(t?.pendingInput).toEqual({
+      kind: "terminal",
+      text: "Bash: pnpm db:migrate --env stg",
+      toolName: "Bash",
+      since: clock.now(),
+    });
+    expect(events.some((e) => e.type === "thread.updated" && e.payload.thread.pendingInput?.kind === "terminal")).toBe(
+      true,
+    );
+
+    // Answered in the TUI (Yes): the tool runs → working, the note goes.
+    screen = BUSY;
+    await watcher.check();
+    await watcher.check();
+    expect(thread()?.status).toBe("working");
+    expect(thread()?.pendingInput).toBeUndefined();
+  });
+
+  test("an expired request whose dialog was dismissed: idle", async () => {
+    request();
+    screen = PROMPT;
+    clock.advance(PERMISSION_EXPIRY_MS + 1);
+    broker.expireDue(clock.now());
+    await settle();
+    await watcher.check();
+    expect(thread()?.status).toBe("idle");
+    expect(thread()?.pendingInput).toBeUndefined();
+  });
+
+  test("hook disconnect (No / Esc killed the hook) then no PostToolUse or Stop: idle from the screen", async () => {
+    const p = request();
+    broker.cancel(p.id, "hook_disconnected");
+    expect(thread()?.status).toBe("working"); // the broker assumes the tool runs
+    screen = PROMPT;
+    await settle();
+    await watcher.check();
+    expect(thread()?.status).toBe("idle");
+  });
+
+  test("a hook disconnect while the tool really runs leaves the thread working", async () => {
+    const p = request();
+    broker.cancel(p.id, "hook_disconnected");
+    screen = BUSY;
+    await settle();
+    await watcher.check();
+    expect(thread()?.status).toBe("working");
+    expect(thread()?.pendingInput).toBeUndefined();
+  });
+
+  test("needs_input without any request (Notification backup): the dialog's question, cleared on leaving", async () => {
+    threads.setStatus("thr_a", "needs_input");
+    await watcher.check();
+    expect(thread()?.pendingInput).toMatchObject({ kind: "terminal", text: "Do you want to proceed?" });
+    // A real card arrives: apps can answer it, the note goes.
+    request();
+    expect(thread()?.pendingInput).toBeUndefined();
+    threads.setStatus("thr_a", "needs_input");
+    store.updateThread("thr_a", { pendingInput: { kind: "terminal", text: "x", since: 1 } });
+    threads.setStatus("thr_a", "working");
+    expect(thread()?.pendingInput).toBeUndefined();
+  });
+});

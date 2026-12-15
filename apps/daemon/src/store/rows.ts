@@ -7,6 +7,7 @@ import type {
   Device,
   LastExit,
   OpenElsewhere,
+  PendingInput,
   PermissionDecidedBy,
   PermissionRequest,
   PermissionStatus,
@@ -73,6 +74,7 @@ export interface ThreadRow {
   title_source: string;
   group_id: string | null;
   ports: string | null;
+  pending_input: string | null;
 }
 
 export interface TerminalRow {
@@ -292,6 +294,13 @@ export function toThread(r: ThreadRow, sessionIds: string[], activeHasMessages =
       t.openElsewhere = JSON.parse(r.open_elsewhere) as OpenElsewhere;
     } catch {
       // A corrupt value is dropped; the next process scan rewrites it.
+    }
+  }
+  if (r.pending_input) {
+    try {
+      t.pendingInput = JSON.parse(r.pending_input) as PendingInput;
+    } catch {
+      // A corrupt value is dropped; the needs-input watcher rewrites it.
     }
   }
   opt(t, "spawnedBy", r.spawned_by);

@@ -1,0 +1,267 @@
+/**
+ * Keeps `needs_input` honest (Thread.pendingInput). Hooks set `needs_input` (PermissionRequest, Notification
+ * permission_prompt) but some ways out of a dialog send no hook at all:
+ *
+ * - Esc / "No" on Claude's permission dialog interrupts the turn: no Stop, no PostToolUse, and the permission hook
+ *   may keep waiting. Claude is back at its `❯` prompt while the thread still says `needs_input` (prompts → 409).
+ * - A permission request expires (580 s) or its hook stops waiting while the dialog is still on screen: nothing is
+ *   left for apps to answer, but Claude still waits.
+ *
+ * So while a thread is `needs_input` (and for a short while after one of its permission requests was cancelled or
+ * expired) its pane is captured every couple of seconds and classified (tmux/screen.ts):
+ *
+ * - Claude at its prompt (empty or with type-ahead) in two consecutive samples → whatever card was still pending is
+ *   cancelled (answered in the terminal) and the thread goes `idle`.
+ * - Busy (`esc to interrupt`) in two consecutive samples with nothing pending → `working`.
+ * - A dialog with nothing pending → stays `needs_input` with `pendingInput: {kind: "terminal", text}` so apps say
+ *   "answer it in the terminal" (the summary of the request that expired, else the dialog's question).
+ * - A dialog with a pending request: the card is answerable; pendingInput is cleared.
+ *
+ * Cheap: nothing runs while no thread needs input; one capture-pane per watched thread per tick.
+ */
+import type { PendingInput, PermissionRequest, Thread, ThreadStatus } from "@ccx/protocol";
+import type { BusEvent, CaptureOptions, Clock, EventBus, Store, ThreadService, Unsubscribe } from "../interfaces";
+import { classifyScreen, stripAnsi } from "../tmux/screen";
+
+export interface NeedsInputWatcherDeps {
+  store: Pick<Store, "getThread" | "listThreads" | "updateThread" | "listPermissions">;
+  bus: Pick<EventBus, "publish" | "subscribe">;
+  threads: Pick<ThreadService, "setStatus">;
+  tmux: { capturePane(paneId: string, opts?: CaptureOptions): Promise<string> };
+  /** The broker: cancel a card whose dialog is gone (answered in the terminal). */
+  permissions?: { cancel(permissionId: string, reason: "answered_in_terminal"): unknown };
+  clock: Clock;
+  /** Default 2000 ms; 0 = no timer (call check()). */
+  intervalMs?: number;
+  /** How long a thread stays watched after one of its requests was cancelled or expired. Default 30 s. */
+  suspectMs?: number;
+  log?: (message: string, err?: unknown) => void;
+}
+
+/** What one capture says. */
+type Seen = "prompt" | "busy" | "dialog" | "other";
+
+const BUSY = /esc to interrupt/i;
+/** Requests older than this do not describe what is on screen now. */
+const RECENT_MS = 15 * 60_000;
+const TEXT_MAX = 200;
+
+export function seenOf(capture: string): Seen {
+  const state = classifyScreen(capture);
+  if (state === "ready" || state === "input_pending") return "prompt";
+  if (state === "dialog") return "dialog";
+  if (state === "unknown" && BUSY.test(stripAnsi(capture))) return "busy";
+  return "other";
+}
+
+/** The dialog's question (`Do you want to proceed?`), from the bottom of the screen. */
+export function dialogQuestion(capture: string): string | undefined {
+  const lines = stripAnsi(capture)
+    .split("\n")
+    .map((l) => l.replace(/^[\s│┃|╭╰─]+|[\s│┃|╮╯─]+$/g, "").trim())
+    .filter((l) => l.length > 0);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i] as string;
+    if (/\?$/.test(line) && !line.startsWith("❯")) return line.slice(0, TEXT_MAX);
+  }
+  return undefined;
+}
+
+export class NeedsInputWatcher {
+  private readonly watched = new Set<string>();
+  /** Threads watched for a while after a request ended without a decision: threadId → until. */
+  private readonly suspects = new Map<string, number>();
+  /** Consecutive identical samples per thread. */
+  private readonly streak = new Map<string, { seen: Seen; count: number }>();
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private inFlight: Promise<void> | undefined;
+  private unsubscribe: Unsubscribe | undefined;
+  private stopped = false;
+
+  constructor(private readonly deps: NeedsInputWatcherDeps) {}
+
+  start(): void {
+    this.stopped = false;
+    this.unsubscribe ??= this.deps.bus.subscribe((e) => this.onEvent(e));
+    for (const t of this.deps.store.listThreads({ status: ["needs_input"] })) this.watched.add(t.id);
+    // A pendingInput left by a previous run on a thread that moved on meanwhile.
+    for (const t of this.deps.store.listThreads()) {
+      if (t.pendingInput && t.status !== "needs_input") this.setPending(t.id, null);
+    }
+    this.arm();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.disarm();
+    await this.inFlight?.catch(() => undefined);
+  }
+
+  /** Threads looked at on each tick (tests). */
+  get watching(): string[] {
+    return [...new Set([...this.watched, ...this.suspects.keys()])];
+  }
+
+  /** One pass over the watched threads (serialised). */
+  check(): Promise<void> {
+    if (this.inFlight) return this.inFlight;
+    this.inFlight = this.pass()
+      .catch((err) => this.deps.log?.("needs-input pass failed", err))
+      .finally(() => {
+        this.inFlight = undefined;
+      });
+    return this.inFlight;
+  }
+
+  private async pass(): Promise<void> {
+    const now = this.deps.clock.now();
+    for (const [id, until] of this.suspects) if (until <= now) this.suspects.delete(id);
+    for (const id of this.watching) {
+      if (this.stopped) return;
+      await this.sample(id).catch((err) => this.deps.log?.(`needs-input check of ${id} failed`, err));
+    }
+    if (this.watching.length === 0) this.disarm();
+  }
+
+  private onEvent(e: BusEvent): void {
+    switch (e.type) {
+      case "thread.status":
+        this.statusChanged(e.payload.threadId, e.payload.status);
+        break;
+      case "permission.requested":
+        // A card apps can answer: the terminal-only note no longer applies.
+        if (this.deps.store.getThread(e.payload.permission.threadId)?.pendingInput) {
+          this.setPending(e.payload.permission.threadId, null);
+        }
+        break;
+      case "permission.resolved": {
+        const p = e.payload.permission;
+        if (p.status !== "expired" && p.status !== "cancelled") break;
+        // Expired, or its hook stopped waiting / Claude moved on: recompute from the screen now and for a while.
+        this.suspects.set(p.threadId, this.deps.clock.now() + (this.deps.suspectMs ?? 30_000));
+        this.streak.delete(p.threadId);
+        this.arm();
+        void this.sampleSoon(p.threadId);
+        break;
+      }
+      case "thread.deleted":
+        this.forget(e.payload.threadId);
+        break;
+    }
+  }
+
+  private statusChanged(threadId: string, status: ThreadStatus): void {
+    this.streak.delete(threadId);
+    if (status === "needs_input") {
+      this.watched.add(threadId);
+      this.arm();
+      return;
+    }
+    this.watched.delete(threadId);
+    if (this.deps.store.getThread(threadId)?.pendingInput) this.setPending(threadId, null);
+  }
+
+  private async sampleSoon(threadId: string): Promise<void> {
+    // After the current pass (if any), so samples of one thread never overlap.
+    await this.inFlight?.catch(() => undefined);
+    if (!this.stopped) await this.sample(threadId).catch((err) => this.deps.log?.("needs-input check failed", err));
+  }
+
+  private async sample(threadId: string): Promise<void> {
+    const thread = this.deps.store.getThread(threadId);
+    if (!thread || thread.unmanaged || !thread.tmuxPaneId) return this.forget(threadId);
+    const suspect = this.suspects.has(threadId);
+    if (thread.status !== "needs_input" && !(suspect && thread.status === "working")) {
+      this.watched.delete(threadId);
+      this.suspects.delete(threadId);
+      return;
+    }
+    let capture: string;
+    try {
+      capture = await this.deps.tmux.capturePane(thread.tmuxPaneId, { ansi: true });
+    } catch {
+      return; // pane gone: the pane monitor handles it
+    }
+    const current = this.deps.store.getThread(threadId);
+    if (!current || current.status !== thread.status) return; // moved on meanwhile
+    const seen = seenOf(capture);
+    const prev = this.streak.get(threadId);
+    const count = prev?.seen === seen ? prev.count + 1 : 1;
+    this.streak.set(threadId, { seen, count });
+    const pending = this.deps.store.listPermissions({ threadId, status: ["pending"] });
+
+    if (seen === "dialog") {
+      if (pending.length > 0) {
+        if (current.pendingInput) this.setPending(threadId, null);
+        return;
+      }
+      const note = this.describe(current, capture);
+      if (current.status !== "needs_input") this.deps.threads.setStatus(threadId, "needs_input");
+      const after = this.deps.store.getThread(threadId);
+      if (after && (after.pendingInput?.text !== note.text || after.pendingInput?.toolName !== note.toolName)) {
+        this.setPending(threadId, note);
+      }
+      return;
+    }
+    if (count < 2) return;
+    if (seen === "prompt") {
+      // The dialog is gone and Claude waits at its prompt (Esc / No in the TUI, or the turn was interrupted).
+      for (const p of pending) this.deps.permissions?.cancel(p.id, "answered_in_terminal");
+      this.leave(threadId, "idle");
+    } else if (seen === "busy" && pending.length === 0) {
+      this.leave(threadId, "working");
+    }
+  }
+
+  private leave(threadId: string, status: ThreadStatus): void {
+    this.watched.delete(threadId);
+    this.suspects.delete(threadId);
+    this.streak.delete(threadId);
+    const thread = this.deps.store.getThread(threadId);
+    if (!thread) return;
+    if (thread.pendingInput) this.setPending(threadId, null);
+    if (thread.status !== status && (thread.status === "needs_input" || thread.status === "working")) {
+      this.deps.threads.setStatus(threadId, status);
+    }
+  }
+
+  /** What the terminal asks: the request that expired / stopped waiting, else the dialog's question. */
+  private describe(thread: Thread, capture: string): PendingInput {
+    const now = this.deps.clock.now();
+    const last: PermissionRequest | undefined = this.deps.store
+      .listPermissions({ threadId: thread.id, status: ["expired", "cancelled"] })
+      .filter((p) => p.createdAt >= now - RECENT_MS)
+      .at(-1);
+    const since = thread.pendingInput?.since ?? now;
+    if (last) {
+      const text = (last.summary || last.toolName).slice(0, TEXT_MAX);
+      return { kind: "terminal", text, toolName: last.toolName, since };
+    }
+    return { kind: "terminal", text: dialogQuestion(capture) ?? "Claude is waiting for an answer", since };
+  }
+
+  private setPending(threadId: string, pending: PendingInput | null): void {
+    const updated = this.deps.store.updateThread(threadId, { pendingInput: pending });
+    this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+  }
+
+  private forget(threadId: string): void {
+    this.watched.delete(threadId);
+    this.suspects.delete(threadId);
+    this.streak.delete(threadId);
+  }
+
+  private arm(): void {
+    const every = this.deps.intervalMs ?? 2000;
+    if (this.stopped || every <= 0 || this.timer || this.watching.length === 0) return;
+    this.timer = setInterval(() => void this.check(), every);
+    (this.timer as { unref?: () => void }).unref?.();
+  }
+
+  private disarm(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+  }
+}

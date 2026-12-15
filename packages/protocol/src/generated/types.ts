@@ -613,6 +613,14 @@ export type Thread = {
      */
     parentThreadId?: string;
     /**
+     * While `needs_input`: Claude waits for an answer that only the terminal can give (a
+     * permission dialog whose request expired or whose hook stopped waiting, a question no card
+     * exists for). Show "Answer it in the terminal" with `text` instead of Allow / Deny.
+     * Absent: nothing, or the pending PermissionRequest (`permissions`) is the answerable card.
+     * Cleared when the thread leaves `needs_input`.
+     */
+    pendingInput?: PendingInput;
+    /**
      * Session id preassigned with `--session-id` for an app/MCP fork (ADR 0001 D4); cleared
      * once SessionStart(source=fork) with that id arrives. Recovery re-runs the fork launch
      * with the same id while it is set.
@@ -809,6 +817,38 @@ export type ProcessIdentity = {
      */
     started: string;
 }
+
+/**
+ * While `needs_input`: Claude waits for an answer that only the terminal can give (a
+ * permission dialog whose request expired or whose hook stopped waiting, a question no card
+ * exists for). Show "Answer it in the terminal" with `text` instead of Allow / Deny.
+ * Absent: nothing, or the pending PermissionRequest (`permissions`) is the answerable card.
+ * Cleared when the thread leaves `needs_input`.
+ *
+ * Something on the thread's terminal waits for the user, with no request apps can answer
+ * (Thread.pendingInput).
+ */
+export type PendingInput = {
+    kind: "terminal";
+    /**
+     * When ccx saw it (epoch ms).
+     */
+    since: number;
+    /**
+     * One line saying what is asked: the summary of the permission request that expired (`Bash:
+     * pnpm db:migrate --env stg`), else the dialog's question from the screen.
+     */
+    text: string;
+    /**
+     * Tool of the permission dialog, when known.
+     */
+    toolName?: string;
+}
+
+/**
+ * `terminal`: answer it in the terminal (the TUI dialog is still on screen; the app has
+ * nothing to send).
+ */
 
 /**
  * `working`/`needs_input`/`idle` are derived from hooks (ADR 0001 §3.4). `exited` = claude
@@ -2277,7 +2317,8 @@ export type HealthResponse = {
      * (removeLanes), `groups` (ThreadGroup, /v1/projects/:id/groups, /v1/groups/:id,
      * Thread.groupId, group.* events), `terminals` (AuxTerminal: /v1/threads/:id/terminals,
      * /v1/terminals/:id[/pty], terminal.* events, Thread.ports), `pty.autoSize` (a viewer gets
-     * size control while no primary is attached).
+     * size control while no primary is attached), `thread.pendingInput` (Thread.pendingInput;
+     * needs_input recomputed from the screen after Esc or an expired request).
      */
     capabilities?: string[];
     /**

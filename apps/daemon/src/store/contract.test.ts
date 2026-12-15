@@ -249,6 +249,14 @@ describe("migration v4 (terminal threads)", () => {
     expect(store.getThread("thr_e")?.openElsewhere).toEqual(away);
     expect(store.updateThread("thr_e", { openElsewhere: null }).openElsewhere).toBeUndefined();
   });
+
+  test("pendingInput round-trips as JSON and clears with null", () => {
+    store.insertThread(makeThread({ id: "thr_p" }));
+    const note = { kind: "terminal" as const, text: "Bash: ls", toolName: "Bash", since: T0 };
+    expect(store.updateThread("thr_p", { pendingInput: note }).pendingInput).toEqual(note);
+    expect(store.getThread("thr_p")?.pendingInput).toEqual(note);
+    expect(store.updateThread("thr_p", { pendingInput: null }).pendingInput).toBeUndefined();
+  });
 });
 
 describe("workspace projects and threads (ADR 0003)", () => {
