@@ -87,12 +87,12 @@ afterAll(() => {
 });
 
 describe("tool listing", () => {
-  test("exposes exactly the five SPEC §4.5 tools with JSON-schema inputs", async () => {
+  test("exposes exactly the SPEC §4.5 tools (+ rename_branch) with JSON-schema inputs", async () => {
     const s = await connect(ccxEnv());
     const { tools } = await s.client.listTools();
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
     expect(Object.keys(byName).sort()).toEqual(
-      ["list_threads", "rename_thread", "set_status_note", "spawn_fork", "spawn_thread"].sort(),
+      ["list_threads", "rename_branch", "rename_thread", "set_status_note", "spawn_fork", "spawn_thread"].sort(),
     );
     for (const t of tools) {
       expect(t.description?.length ?? 0).toBeGreaterThan(80);
@@ -112,6 +112,21 @@ describe("tool listing", () => {
   test("advertises server instructions mentioning rename_thread", async () => {
     const s = await connect(ccxEnv());
     expect(s.client.getInstructions()).toContain("rename_thread");
+  });
+});
+
+describe("rename_branch", () => {
+  test("POSTs rename-branch for the current thread; spaces are refused locally", async () => {
+    const s = await connect(ccxEnv());
+    const r = await call(s, "rename_branch", { name: " fix/login-redirect " });
+    expect(r.isError).toBe(false);
+    expect(r.text).toBe('Renamed this thread\'s branch to "fix/login-redirect".');
+    const req = must(daemon.requests[0]);
+    expect(req.method).toBe("POST");
+    expect(req.path).toBe("/v1/threads/t1/rename-branch");
+    expect(req.body).toEqual({ name: "fix/login-redirect" });
+    expect((await call(s, "rename_branch", { name: "a b" })).isError).toBe(true);
+    expect(daemon.requests).toHaveLength(1);
   });
 });
 

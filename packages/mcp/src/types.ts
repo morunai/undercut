@@ -8,6 +8,7 @@ export type {
   ForkThreadRequest,
   ForkThreadResponse,
   Project,
+  RenameBranchRequest,
   StateSnapshot,
   Thread,
   ThreadKind,

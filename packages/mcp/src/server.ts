@@ -107,6 +107,30 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
   );
 
   server.registerTool(
+    "rename_branch",
+    {
+      title: "Rename this thread's git branch",
+      description:
+        "Rename the git branch checked out in this thread's own worktree (`git branch -m`), e.g. once the task is " +
+        'clear: "fix/login-redirect". Only for threads that have a worktree of their own (not the project folder). ' +
+        "ccx keeps tracking the branch (and still owns it if it created it). The folder name stays.",
+      inputSchema: {
+        name: z.string().min(1).max(255).describe("New branch name, e.g. fix/login-redirect (git ref rules apply)."),
+      },
+      annotations: { idempotentHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    async ({ name }) => {
+      if (!threadId) return fail(NOT_IN_CCX);
+      const clean = name.trim();
+      if (!clean || /\s/.test(clean)) return fail("branch names cannot contain spaces. No changes were made.");
+      return run(async () => {
+        const t = await api.renameBranch(threadId, { name: clean });
+        return `Renamed this thread's branch to "${t?.branch ?? clean}".`;
+      }, threadId);
+    },
+  );
+
+  server.registerTool(
     "set_status_note",
     {
       title: "Set the tab's status note",

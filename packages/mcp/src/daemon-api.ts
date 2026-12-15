@@ -5,6 +5,7 @@ import type {
   CreateThreadRequest,
   ForkThreadRequest,
   Project,
+  RenameBranchRequest,
   StateSnapshot,
   Thread,
   UpdateThreadRequest,
@@ -117,6 +118,12 @@ export class DaemonApi {
   }
 
   /** `PATCH /v1/threads/:id` (rename_thread, set_status_note). */
+  renameBranch(threadId: string, body: RenameBranchRequest): Promise<Thread | undefined> {
+    return this.request("POST", routePath("renameBranch", { id: threadId }), body, this.config.timeoutMs).then(
+      unwrapThread,
+    );
+  }
+
   updateThread(threadId: string, body: UpdateThreadRequest): Promise<Thread | undefined> {
     return this.request("PATCH", routePath("updateThread", { id: threadId }), body, this.config.timeoutMs).then(
       unwrapThread,
