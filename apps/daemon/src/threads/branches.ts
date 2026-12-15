@@ -195,6 +195,10 @@ export async function listBranches(
       ...(b.upstream ? { upstream: b.upstream } : {}),
       ...(wt ? { checkedOutAt: wt.path } : {}),
       ...(thread ? { threadId: thread.id } : {}),
+      // A linked worktree no thread of ccx made: offer "Open thread in <folder>".
+      ...(wt && wt !== worktrees[0] && !threads.some((t) => t.worktreePath === wt.path && t.ownsWorktree)
+        ? { external: true }
+        : {}),
       commit: b.commit,
       ...(b.lastCommitAt !== undefined ? { lastCommitAt: b.lastCommitAt } : {}),
       ...(b.subject ? { subject: b.subject } : {}),

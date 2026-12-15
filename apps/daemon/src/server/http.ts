@@ -201,6 +201,8 @@ function parseDeleteChoices(url: URL, input: DeleteThreadRequest = {}): DeleteTh
     }
     if (value !== undefined) choices[key] = value;
   }
+  if (input.removeLanes) choices.removeLanes = input.removeLanes;
+  if (input.deleteLaneBranches) choices.deleteLaneBranches = input.deleteLaneBranches;
   return choices;
 }
 
@@ -444,6 +446,10 @@ export function createFetchHandler(deps: HttpDeps) {
     .add("GET", ROUTES.projectBranches.path, async ({ url }, { id }) => {
       if (!deps.threads.listProjectBranches) throw notImplemented("branches");
       return json(await deps.threads.listProjectBranches(id as string, parseBranchQuery(url)));
+    })
+    .add("GET", ROUTES.projectWorktrees.path, async (_ctx, { id }) => {
+      if (!deps.threads.listProjectWorktrees) throw notImplemented("worktrees");
+      return json(await deps.threads.listProjectWorktrees(id as string));
     })
     .add("POST", ROUTES.renameBranch.path, async ({ req }, { id }) => {
       if (!deps.threads.renameBranch) throw notImplemented("rename branch");

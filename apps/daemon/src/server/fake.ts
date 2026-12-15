@@ -11,6 +11,7 @@ import type {
   HookIngestRequest,
   HookIngestResponse,
   ListBranchesResponse,
+  ListWorktreesResponse,
   MoveWorktreeResponse,
   PermissionDecisionRequest,
   PermissionRequest,
@@ -136,6 +137,11 @@ export class FakeThreadService implements ThreadService {
   ): Promise<ListBranchesResponse> {
     this.record("listProjectBranches", projectId, query);
     return { projectId, branches: [], truncated: false };
+  }
+
+  async listProjectWorktrees(projectId: string): Promise<ListWorktreesResponse> {
+    this.record("listProjectWorktrees", projectId);
+    return { projectId, worktrees: [] };
   }
 
   async renameBranch(threadId: string, name: string): Promise<Thread> {

@@ -30,5 +30,7 @@ export const DAEMON_CAPABILITIES = [
   "titles.auto",
   "titles.sessionSync",
   "branches",
+  "worktrees",
+  "workspace.laneDelete",
   "prerequisites",
 ] as const;

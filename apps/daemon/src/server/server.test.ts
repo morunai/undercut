@@ -80,6 +80,7 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.threadDeletePreview.method, routePath("threadDeletePreview", { id: "thr_a" })],
   [ROUTES.projectDeletePreview.method, routePath("projectDeletePreview", { id: "thr_a" })],
   [ROUTES.projectBranches.method, routePath("projectBranches", { id: "thr_a" })],
+  [ROUTES.projectWorktrees.method, routePath("projectWorktrees", { id: "thr_a" })],
   [ROUTES.renameBranch.method, routePath("renameBranch", { id: "thr_a" }), { name: "x" }],
   [ROUTES.moveWorktree.method, routePath("moveWorktree", { id: "thr_a" }), {}],
   [ROUTES.trustThread.method, routePath("trustThread", { id: "thr_a" })],

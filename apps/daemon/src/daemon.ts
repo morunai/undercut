@@ -35,6 +35,7 @@ import { OutsideSessions } from "./install/outside";
 import { checkPrerequisites, PrerequisiteCache } from "./install/prereqs";
 import type { Clock, RecoveryReport } from "./interfaces";
 import { LANE_ID_RE, LaneTracker } from "./lanes";
+import { childLinkTargets } from "./lanes/scan";
 import { checkReachability, PairingService } from "./pairing";
 import { auditPath, createFileAuditLog, createPermissionBroker, type DaemonPermissionBroker } from "./permissions";
 import { PtyWsHandler, TmuxPtyBridge } from "./pty";
@@ -50,6 +51,7 @@ import { HistoryService } from "./threads/history";
 import { PaneMonitor } from "./threads/monitor";
 import { ensureTerminalFiles, type TerminalPaths } from "./threads/terminal";
 import { TitleMonitor } from "./threads/titles";
+import { WorktreeTracker } from "./threads/worktree-tracker";
 import { createTmuxServer } from "./tmux";
 import { createTranscripts, type Transcripts } from "./transcripts";
 import { DAEMON_BUILD, DAEMON_CAPABILITIES, DAEMON_VERSION } from "./version";
@@ -157,7 +159,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       ...(fa.waitMs !== undefined ? { waitMs: fa.waitMs } : {}),
       ...(fa.recheckMs !== undefined ? { recheckMs: fa.recheckMs } : {}),
       registeredPaths: () => {
-        const paths = store.listProjects().map((p) => p.repoPath);
+        const projects = store.listProjects();
+        const paths = projects.map((p) => p.repoPath);
+        // Workspace children that are symlinks (e.g. into ~/Desktop): their targets need access too.
+        for (const p of projects) if (p.kind === "workspace") paths.push(...childLinkTargets(p.repoPath));
         for (const t of store.listThreads({})) {
           if (t.unmanaged) continue;
           if (t.cwd) paths.push(t.cwd);
@@ -235,11 +240,22 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     let lastRecovery: RecoveryInfo | undefined;
     // Created below (it needs `threads`); the thread service asks it about outside claude processes.
     let elsewhereTracker: ElsewhereTracker | undefined;
+    // Linked worktrees of repo projects (ccx-made and external), observed only.
+    const worktreeTracker = new WorktreeTracker({
+      store,
+      git: worktrees,
+      bus,
+      ...(opts.laneScanMs !== undefined ? { intervalMs: opts.laneScanMs } : {}),
+      log,
+    });
+    cleanups.push(() => worktreeTracker.stop());
     const threads = new DaemonThreadService({
       store,
+      projectWorktrees: worktreeTracker,
       tmux,
       worktrees,
       lanes: () => lanes.list(),
+      laneScan: () => lanes.scan(),
       activities: () => activity?.list() ?? [],
       recovery: () => lastRecovery,
       bus,
@@ -323,7 +339,13 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       audit,
       tailer: tx.tailer,
       lanes,
-      branches,
+      branches: {
+        observeHook: (input) => {
+          branches.observeHook(input);
+          const projectId = store.getThread(input.threadId)?.projectId;
+          if (projectId) worktreeTracker.observeHook({ ...input, projectId });
+        },
+      },
       log,
     });
     cleanups.push(() => hooks.whenIdle());
@@ -517,6 +539,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     }
     lanes.start();
     branches.start();
+    worktreeTracker.start();
     elsewhere.start();
     // Terminal tabs titled after what runs in them until the user renames them.
     if (opts.titleMs !== 0) {

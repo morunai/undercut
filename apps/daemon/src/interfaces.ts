@@ -31,6 +31,7 @@ import type {
   HookIngestResponse,
   LastExit,
   ListBranchesResponse,
+  ListWorktreesResponse,
   MoveWorktreeResponse,
   OpenElsewhere,
   PermissionDecidedBy,
@@ -698,6 +699,9 @@ export interface SpawnOrigin {
 /** DELETE /v1/threads/:id choices (DeleteThreadRequest); `force` (legacy) sets all three. */
 export interface DeleteThreadChoices {
   force: boolean;
+  /** Workspace threads: lanes attributed to the thread to remove, and those whose branch goes too. */
+  removeLanes?: readonly string[];
+  deleteLaneBranches?: readonly string[];
   removeWorktree?: boolean;
   deleteBranch?: boolean;
   discardChanges?: boolean;
@@ -776,6 +780,8 @@ export interface ThreadService {
     projectId: string,
     query: { q?: string; title?: string; limit?: number },
   ): Promise<ListBranchesResponse>;
+  /** GET /v1/projects/:id/worktrees. */
+  listProjectWorktrees?(projectId: string): Promise<ListWorktreesResponse>;
   /** POST /v1/threads/:id/rename-branch: `git branch -m` in the thread's own worktree. */
   renameBranch?(threadId: string, name: string): Promise<Thread>;
   /** POST /v1/threads/:id/move-worktree: rename the worktree folder while nothing runs in it. */

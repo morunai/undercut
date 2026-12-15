@@ -10,13 +10,15 @@
  * `force` (legacy) = all three true, applied to what ccx owns only. Reads git; changes nothing.
  */
 import { existsSync, realpathSync } from "node:fs";
-import type { DeleteBranchPlan, DeleteWorktreePlan, Project, Thread } from "@ccx/protocol";
+import type { DeleteBranchPlan, DeleteLanePlan, DeleteWorktreePlan, Lane, Project, Thread } from "@ccx/protocol";
 import { folderGate } from "../access";
 import { CcxError } from "../errors";
 import type { BranchGit } from "../git/branches";
 import type { WorktreeManager } from "../interfaces";
 
 export interface DeleteChoices {
+  removeLanes?: readonly string[];
+  deleteLaneBranches?: readonly string[];
   removeWorktree?: boolean;
   deleteBranch?: boolean;
   discardChanges?: boolean;
@@ -26,6 +28,8 @@ export interface DeleteChoices {
 
 export interface DeletePlan {
   worktree?: DeleteWorktreePlan;
+  /** Workspace threads: their lanes (planLaneDeletes). */
+  lanes?: DeleteLanePlan[];
   branch?: DeleteBranchPlan;
   /** A fork sharing the worktree that takes it over. */
   heir?: Thread;
@@ -319,4 +323,82 @@ function sameDir(a: string, b: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Workspace thread delete: what happens to the lanes attributed to it (ADR 0003; never removed by default). */
+export interface LaneDeleteChoices {
+  removeLanes?: readonly string[];
+  deleteLaneBranches?: readonly string[];
+  discardChanges?: boolean;
+  force?: boolean;
+}
+
+export async function planLaneDeletes(
+  deps: DeletePlanDeps,
+  lanes: readonly Lane[],
+  choices: LaneDeleteChoices,
+): Promise<{ lanes: DeleteLanePlan[]; blocked?: CcxError }> {
+  const remove = new Set(choices.removeLanes ?? []);
+  const dropBranch = new Set(choices.deleteLaneBranches ?? []);
+  const discard = choices.discardChanges ?? choices.force === true;
+  const known = new Set(lanes.map((l) => l.id));
+  let blocked: CcxError | undefined;
+  for (const id of [...remove, ...dropBranch]) {
+    if (!known.has(id)) blocked ??= new CcxError("bad_request", `lane ${id} is not one of this thread's lanes`);
+  }
+  for (const id of dropBranch) {
+    if (!remove.has(id)) blocked ??= new CcxError("bad_request", `lane ${id}: its branch goes only with its folder`);
+  }
+  const out: DeleteLanePlan[] = [];
+  for (const lane of lanes) {
+    const branch = lane.branch && lane.branch !== "HEAD" ? lane.branch : undefined;
+    let dirtyFiles = 0;
+    if (folderGate().mayTouch(lane.worktreePath) && existsSync(lane.worktreePath)) {
+      dirtyFiles = await deps.git.dirtyCount(lane.worktreePath).catch(() => 0);
+    }
+    let aheadBy: number | undefined;
+    let merged: boolean | undefined;
+    let pushed: boolean | undefined;
+    if (branch && folderGate().mayTouch(lane.repo)) {
+      const into = lane.base ?? (await deps.git.defaultBranch(lane.repo));
+      if (into && into !== branch) {
+        aheadBy = await deps.git.aheadBy(lane.repo, branch, into);
+        if (aheadBy !== undefined) merged = aheadBy === 0;
+      }
+      const up = await deps.git.upstreamOf(lane.repo, branch);
+      pushed = up ? await deps.git.isAncestor(lane.repo, `refs/heads/${branch}`, `refs/remotes/${up}`) : false;
+    }
+    const wantRemove = remove.has(lane.id) && lane.worktreePath !== lane.repo;
+    const wantBranch = wantRemove && branch !== undefined && dropBranch.has(lane.id);
+    if (wantRemove && dirtyFiles > 0 && !discard) {
+      blocked ??= new CcxError(
+        "worktree_dirty",
+        `lane ${lane.worktreePath} has ${plural(dirtyFiles, "uncommitted change")}: keep it, or discard them (discardChanges)`,
+      );
+    }
+    const facts = {
+      ...(aheadBy !== undefined ? { aheadBy } : {}),
+      ...(merged !== undefined ? { merged } : {}),
+      ...(pushed !== undefined ? { pushed } : {}),
+    };
+    out.push({
+      laneId: lane.id,
+      path: lane.worktreePath,
+      repo: lane.repo,
+      ...(branch ? { branch } : {}),
+      action: wantRemove ? "remove" : "keep",
+      branchAction: wantBranch ? "delete" : "keep",
+      defaultChecked: false,
+      dirtyFiles,
+      ...facts,
+      reasonText: wantRemove
+        ? `The lane folder is removed${dirtyFiles > 0 ? ` with ${plural(dirtyFiles, "uncommitted change")}` : ""}${
+            wantBranch
+              ? `, and branch ${branch} is deleted${aheadBy ? ` (${plural(aheadBy, "commit")} not merged)` : ""}`
+              : ""
+          }.`
+        : "The session (or a skill) made this lane, not ccx: it stays unless you choose to remove it.",
+    });
+  }
+  return { lanes: out, ...(blocked ? { blocked } : {}) };
 }

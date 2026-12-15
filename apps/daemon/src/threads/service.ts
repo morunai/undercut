@@ -33,11 +33,13 @@ import type {
   ForkThreadResponse,
   Lane,
   ListBranchesResponse,
+  ListWorktreesResponse,
   MoveWorktreeResponse,
   ProcessIdentity,
   Project,
   ProjectDeletePreview,
   ProjectKind,
+  ProjectWorktree,
   PromptRequest,
   PromptResponse,
   RecoveryInfo,
@@ -54,6 +56,7 @@ import type {
 import { folderGate } from "../access";
 import { CcxError } from "../errors";
 import { type BranchGit, createBranchGit } from "../git/branches";
+import { checkoutOf } from "../git/common-dir";
 import { folderNameForBranch, isFolderName } from "../git/worktrees";
 import type {
   Clock,
@@ -92,7 +95,7 @@ import {
   writerVerdict,
 } from "./adopt";
 import { branchChange, listBranches, planWorktree, siblingPath, type WorktreeRequest } from "./branches";
-import { type DeletePlan, planThreadDelete } from "./delete-plan";
+import { type DeletePlan, planLaneDeletes, planThreadDelete } from "./delete-plan";
 import {
   boundClaude,
   foregroundClaudes,
@@ -146,6 +149,8 @@ export interface ThreadServiceDeps {
   mcpLimits?: Partial<McpSpawnLimits>;
   /** ADR 0003: observed lanes for snapshots (LaneTracker.list). Absent → snapshots carry no `lanes`. */
   lanes?: () => Lane[];
+  /** Rescan lanes now (LaneTracker.scan), after a delete removed some. */
+  laneScan?: () => Promise<void>;
   /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
   activities?: () => ThreadActivity[];
   /** The last recovery of this daemon run (StateSnapshot.recovery). */
@@ -171,6 +176,11 @@ export interface ThreadServiceDeps {
   branchGit?: BranchGit;
   /** Config.branchPrefix: prefix of the branch names ccx makes up (default none). */
   branchPrefix?: string;
+  /** Linked worktrees of repo projects (WorktreeTracker): `list` for snapshots, `refresh` reads one project now. */
+  projectWorktrees?: {
+    list(): ProjectWorktree[];
+    refresh(projectId: string): Promise<ProjectWorktree[]>;
+  };
   /**
    * Session names follow thread titles both ways (threads/session-title.ts; daemon config `syncSessionTitle`).
    * Absent: off. `locate`: a session's transcript (TranscriptTailer.locate); `retryMs`/`retries` while claude is busy.
@@ -317,7 +327,9 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (!existsSync(path)) throw new CcxError("not_found", `repository ${path} not found`);
     const real = realpathSync(path);
     const top = await this.deps.worktrees.topLevel(real);
-    if (top) return { path: top, kind: "repo" };
+    // A linked worktree (made outside ccx, e.g. `git worktree add ../repo-feature`) registers its main repository:
+    // one project per repository; open the worktree itself with CreateThreadRequest.worktreePath.
+    if (top) return { path: checkoutOf(top)?.main ?? top, kind: "repo" };
     if (listChildRepos(real).length > 0) return { path: real, kind: "workspace" };
     throw new CcxError("bad_request", `${path} is neither a git repository nor a folder of git repositories`);
   }
@@ -366,6 +378,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const named = this.initialTitle(project.id, req.kind === "terminal", req.title, req.prompt);
     const title = named.title;
     if (project.kind === "workspace") return this.createWorkspaceThread(project, id, named, req, spawnedBy);
+    if (req.worktreePath !== undefined) return this.createInWorktree(project, id, named, req, spawnedBy);
     // Default: run in the project folder like a new terminal tab (user decision 2026-12-13); worktree is opt-in.
     const useWorktree =
       req.worktree ?? (req.branch !== undefined || req.baseRef !== undefined || req.useExistingBranch === true);
@@ -466,6 +479,60 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   }
 
   /**
+   * CreateThreadRequest.worktreePath: a thread in an existing folder of the project (a linked worktree made outside
+   * ccx, or the project folder). ccx owns nothing there: deleting the thread never removes it or its branch.
+   */
+  private async createInWorktree(
+    project: Project,
+    id: string,
+    named: { title: string; titleSource: TitleSource },
+    req: CreateThreadRequest,
+    spawnedBy: string | undefined,
+  ): Promise<CreateThreadResponse> {
+    if (
+      req.worktree === true ||
+      req.branch !== undefined ||
+      req.baseRef !== undefined ||
+      req.useExistingBranch === true ||
+      req.fetch === true
+    ) {
+      throw new CcxError("bad_request", "worktreePath opens an existing folder: no worktree/branch/baseRef/fetch");
+    }
+    const wanted = req.worktreePath as string;
+    if (!isAbsolute(wanted)) throw new CcxError("bad_request", "worktreePath must be absolute");
+    await folderGate().require(wanted);
+    if (!existsSync(wanted)) throw new CcxError("not_found", `folder ${wanted} not found`);
+    const real = realpathSync(wanted);
+    const entry = (await this.deps.worktrees.list(project.repoPath)).find((w) => sameDir(w.path, real));
+    if (!entry) {
+      throw new CcxError(
+        "bad_request",
+        `${wanted} is not a worktree of ${project.name} (git worktree list does not show it)`,
+      );
+    }
+    const now = this.deps.clock.now();
+    const thread: Thread = {
+      id,
+      projectId: project.id,
+      title: named.title,
+      titleSource: named.titleSource,
+      kind: req.kind ?? "task",
+      cwd: entry.path,
+      worktreePath: entry.path,
+      ...(entry.branch ? { branch: entry.branch } : {}),
+      tmuxWindow: id,
+      status: "idle",
+      sessionIds: [],
+      pinned: false,
+      ...(spawnedBy !== undefined ? { spawnedBy } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const created = await this.persistAndLaunch(thread, { kind: "new" }, req.prompt, async () => {});
+    return { project, thread: created };
+  }
+
+  /**
    * ADR 0003: claude at the workspace root. ccx creates no worktree and no branch; the worktrees the session
    * makes in the child repos are observed as lanes (lanes/).
    */
@@ -476,8 +543,17 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     req: CreateThreadRequest,
     spawnedBy: string | undefined,
   ): Promise<CreateThreadResponse> {
-    if (req.worktree === true || req.branch !== undefined || req.baseRef !== undefined) {
-      throw new CcxError("bad_request", "workspace projects get no ccx worktree (worktree/branch/baseRef refused)");
+    if (
+      req.worktree === true ||
+      req.branch !== undefined ||
+      req.baseRef !== undefined ||
+      req.useExistingBranch === true ||
+      req.worktreePath !== undefined
+    ) {
+      throw new CcxError(
+        "bad_request",
+        "workspace projects get no ccx worktree (worktree/branch/baseRef/useExistingBranch/worktreePath refused)",
+      );
     }
     const now = this.deps.clock.now();
     const thread: Thread = {
@@ -1157,6 +1233,27 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         }
       }
 
+      // Workspace lanes the user picked (attributed to this thread; never a child repo's main checkout).
+      const lanes = [];
+      for (const lane of plan.lanes ?? []) {
+        if (lane.action !== "remove") {
+          lanes.push(lane);
+          continue;
+        }
+        const removed = await this.ignoreNotFound(() => wm.remove(lane.repo, lane.path, { force: plan.discard }));
+        let branchGone = false;
+        if (removed && lane.branchAction === "delete" && lane.branch) {
+          const name = lane.branch;
+          branchGone = await this.ignoreNotFound(() => wm.deleteBranch(lane.repo, name, { force: true }));
+        }
+        lanes.push({
+          ...lane,
+          ...(removed ? {} : { action: "keep" as const }),
+          ...(branchGone ? {} : { branchAction: "keep" as const }),
+        });
+      }
+      if (lanes.some((l) => l.action === "remove")) void this.deps.laneScan?.();
+
       const children = this.deps.store.listThreads({ parentThreadId: threadId });
       this.deps.store.deleteThread(threadId);
       this.probes.get(threadId)?.abort();
@@ -1175,6 +1272,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         // `remove` / `delete`: gone now (removed, or it already was).
         ...(worktree ? { worktree } : {}),
         ...(plan.branch ? { branch: plan.branch } : {}),
+        ...(lanes.length > 0 ? { lanes } : {}),
         ...(stopped.length > 0 ? { stopped } : {}),
       };
     });
@@ -1244,6 +1342,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       processes: await this.terminalProcesses(thread),
       ...(plan.worktree ? { worktree: plan.worktree } : {}),
       ...(plan.branch ? { branch: plan.branch } : {}),
+      ...(plan.lanes?.length ? { lanes: plan.lanes } : {}),
       mainRepoTouched: false,
       conversationKept: thread.sessionIds.length > 0 || thread.activeSessionId !== undefined,
       requiresForce: plan.needsForce,
@@ -1258,13 +1357,21 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
    * choices (threads/delete-plan.ts). Only a worktree / branch ccx created for this thread (positive, persisted
    * evidence) is ever removed. Reads git; changes nothing.
    */
-  private planDelete(
+  private async planDelete(
     thread: Thread,
     project: Project,
     others: readonly Thread[],
     opts: DeleteThreadOptions,
   ): Promise<DeletePlan> {
-    return planThreadDelete({ worktrees: this.deps.worktrees, git: this.git }, thread, project, others, opts);
+    const deps = { worktrees: this.deps.worktrees, git: this.git };
+    const plan = await planThreadDelete(deps, thread, project, others, opts);
+    if (project.kind !== "workspace") return plan;
+    // ADR 0003: the lanes attributed to this thread, kept unless the user picks them (removeLanes).
+    const mine = (this.deps.lanes?.() ?? []).filter((l) => l.threadId === thread.id && l.projectId === project.id);
+    if (mine.length === 0 && !opts.removeLanes?.length && !opts.deleteLaneBranches?.length) return plan;
+    const lanes = await planLaneDeletes(deps, mine, opts);
+    const blocked = plan.blocked ?? lanes.blocked;
+    return { ...plan, lanes: lanes.lanes, ...(blocked ? { blocked, needsForce: true } : {}) };
   }
 
   /** What runs in the thread's terminal right now (stopped by a delete); empty when nothing does. */
@@ -1320,6 +1427,16 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       this.deps.store.listThreads({ projectId }),
       query,
     );
+  }
+
+  /** GET /v1/projects/:id/worktrees: the repo project's linked worktrees, read now. */
+  async listProjectWorktrees(projectId: string): Promise<ListWorktreesResponse> {
+    const project = this.requireProject(projectId);
+    if (project.kind === "workspace")
+      throw new CcxError("bad_request", "workspace projects have lanes (GET /v1/lanes)");
+    await folderGate().require(project.repoPath);
+    const worktrees = this.deps.projectWorktrees ? await this.deps.projectWorktrees.refresh(projectId) : [];
+    return { projectId, worktrees };
   }
 
   /**
@@ -1729,6 +1846,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return {
       ...state,
       ...(this.deps.lanes ? { lanes: this.deps.lanes() } : {}),
+      ...(this.deps.projectWorktrees ? { worktrees: this.deps.projectWorktrees.list() } : {}),
       ...(this.deps.activities ? { activities: this.deps.activities() } : {}),
       ...(this.deps.recovery?.() ? { recovery: this.deps.recovery() as RecoveryInfo } : {}),
     };
