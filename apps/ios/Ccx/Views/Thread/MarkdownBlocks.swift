@@ -241,9 +241,8 @@ struct MarkdownTableView: View {
                             Text(table.rows[row][col])
                                 .fontWeight(row == 0 ? .semibold : .regular)
                                 .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: 320, alignment: .leading)
+                                .frame(maxWidth: 320, alignment: Alignment(horizontal: table.columns[col], vertical: .top))
                                 .padding(.horizontal, 12).padding(.vertical, 7)
-                                .gridColumnAlignment(table.columns[col])
                         }
                     }
                     .background(row == 0 ? Color.ccxSurfaceRaised : Color.clear)
