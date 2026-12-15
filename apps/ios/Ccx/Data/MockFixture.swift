@@ -11,13 +11,13 @@ enum Make {
     ) -> CcxThread {
         let worktree: String? = unmanaged == true ? "/Users/me/dotfiles" : branch.map { "/Users/me/.ccx/worktrees/\($0)" }
         return CcxThread(
-            activeSessionID: "ses_\(id)", awaitingTrust: awaitingTrust, branch: branch, claudeRunning: nil, createdAt: createdAt,
+            activeSessionID: "ses_\(id)", awaitingTrust: awaitingTrust, branch: branch, canFork: nil, claudeRunning: nil, createdAt: createdAt,
             cwd: cwd ?? worktree, exitCode: exitCode, forkedFromSessionID: nil,
             forkedFromThreadID: forkedFrom ?? (kind == .fork ? parent : nil),
             forkPointMessageIndex: forkIndex, forkPointMessageUUID: parent.map { _ in "msg_\(id)_fork" },
-            id: id, kind: kind, openElsewhere: openElsewhere, ownsBranch: nil, ownsWorktree: nil, parentThreadID: parent, pendingSessionID: nil, permissionMode: permissionMode,
-            pinned: pinned, projectID: project, sessionIDS: ["ses_\(id)"], spawnedBy: nil, status: status,
-            statusNote: statusNote, title: title, tmuxPaneID: nil, tmuxWindow: unmanaged == true ? "" : id,
+            id: id, kind: kind, lastExit: nil, openElsewhere: openElsewhere, ownsBranch: nil, ownsWorktree: nil, parentThreadID: parent, pendingSessionID: nil, permissionMode: permissionMode,
+            pinned: pinned, projectID: project, resumable: nil, sessionIDS: ["ses_\(id)"], spawnedBy: nil, status: status,
+            statusNote: statusNote, title: title, titleSource: nil, tmuxPaneID: nil, tmuxWindow: unmanaged == true ? "" : id,
             tmuxWindowID: nil, unmanaged: unmanaged, updatedAt: updatedAt, userDetached: userDetached, worktreePath: worktree
         )
     }
@@ -237,7 +237,7 @@ struct MockFixture: Sendable {
 
         let sessions = threads.map { t in
             Session(cwd: t.workingDirectory ?? "/", endedAt: nil, endReason: nil, forkPointMessageUUID: t.forkPointMessageUUID,
-                    id: t.activeSessionID ?? "ses_\(t.id)", parentCandidates: nil,
+                    hasMessages: true, id: t.activeSessionID ?? "ses_\(t.id)", parentCandidates: nil,
                     parentSessionID: t.parentThreadID.map { "ses_\($0)" }, parentVia: t.parentThreadID.map { _ in .fork },
                     source: t.isUnmanaged ? .unknown : (t.kind == .fork ? .fork : .startup), startedAt: t.createdAt,
                     threadID: t.id, transcriptPath: "/Users/me/.claude/projects/undercut/\(t.id).jsonl")
@@ -251,7 +251,7 @@ struct MockFixture: Sendable {
                            threadID: I.billing, tokens: nil, tokensDirection: nil, updatedAt: ago(364), verb: "Brewed"),
         ]
         var state = DaemonState(snapshot: StateSnapshot(
-            activities: activities, agents: agents, lanes: lanes, permissions: permissions, projects: projects, seq: 0, sessions: sessions,
+            activities: activities, agents: agents, lanes: lanes, permissions: permissions, projects: projects, recovery: nil, seq: 0, sessions: sessions,
             statuslines: statuslines, threads: threads))
 
         // Transcripts

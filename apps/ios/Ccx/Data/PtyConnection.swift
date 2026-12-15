@@ -101,7 +101,8 @@ final class PtyConnection {
                 state = .closed(msg.code.map { "Terminal closed (code \($0))" } ?? "Terminal closed")
             case .error:
                 state = .failed(msg.message ?? "Terminal error")
-            case .selected:
+            case .selected, .role:
+                // `role` (primary / viewer, size control): not shown yet.
                 break
             }
         @unknown default:

@@ -46,7 +46,7 @@ final class DaemonManager {
 
     private(set) var phase: Phase = .checking
     private(set) var steps: [(Step, StepState)] = Step.allCases.map { ($0, .pending) }
-    private(set) var prerequisites: Prerequisites?
+    private(set) var prerequisites: LocalTools?
     private(set) var installError: String?
     /// Setup finished and the daemon answers: onboarding shows "Get started".
     private(set) var installComplete = false
@@ -191,7 +191,7 @@ final class DaemonManager {
         do {
             var prereq = prerequisites
             if prereq == nil { prereq = await installer.prerequisites() }
-            let report = try await installer.uninstall(removeData: removeData, prerequisites: prereq ?? Prerequisites(path: []))
+            let report = try await installer.uninstall(removeData: removeData, prerequisites: prereq ?? LocalTools(path: []))
             defaults.set(false, forKey: "ccx.onboarded")
             phase = .unavailable("ccx's background service was removed. Quit ccx, or reinstall it from Settings.")
             runningVersion = nil

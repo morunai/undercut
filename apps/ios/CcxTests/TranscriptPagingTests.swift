@@ -149,7 +149,8 @@ struct TranscriptPagingTests {
         let wire = Event(payload: EventPayload(project: nil, projectID: nil, thread: nil, threadID: id, previousStatus: nil, status: nil,
                                                activity: nil, session: nil, agent: nil, statusline: nil, agentID: nil,
                                                messages: [m(1, session: "other")], sessionID: "other", permission: nil, lane: nil,
-                                               laneID: nil, threadIDS: nil, state: nil),
+                                               laneID: nil, threadIDS: nil, claim: nil, device: nil, deviceID: nil, recovery: nil,
+                                               state: nil),
                          seq: 1, threadID: id, ts: 1, type: .transcriptAppended)
         guard case .transcriptAppended(_, _, _, let session)? = DaemonEvent(event: wire) else { Issue.record("not mapped"); return }
         #expect(session == "other")

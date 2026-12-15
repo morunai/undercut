@@ -17,6 +17,7 @@ typealias CcxThread = Thread
 extension Project: Identifiable, @unchecked Sendable {}
 extension Thread: Identifiable, @unchecked Sendable {}
 extension Session: Identifiable, @unchecked Sendable {}
+extension RecoveryInfo: @unchecked Sendable {}
 extension Agent: Identifiable, @unchecked Sendable {}
 extension Statusline: @unchecked Sendable {}
 extension PermissionRequest: Identifiable, @unchecked Sendable {}

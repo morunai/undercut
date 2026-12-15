@@ -211,6 +211,9 @@ extension DaemonEvent {
         case .laneConflict:
             guard let lane = p.lane, let ids = p.threadIDS else { return nil }
             self = .laneConflict(lane, threadIds: ids)
+        case .pairingRequested, .pairingResolved, .deviceRevoked, .recovery:
+            // Pairing, device and recovery events: not shown by these clients yet.
+            return nil
         }
     }
 }
@@ -237,6 +240,8 @@ struct DaemonState: Sendable {
     /// Lane id → live threads that touched it (`lane.conflict`); cleared when the lane goes away.
     var laneConflicts: [String: [String]] = [:]
     var transcripts: [TranscriptKey: [TranscriptMessage]] = [:]
+    /// The daemon's last recovery (snapshot `recovery`), kept as received.
+    var recovery: RecoveryInfo?
     var seq = 0
 
     init() {}
@@ -254,6 +259,7 @@ struct DaemonState: Sendable {
         activities = Dictionary((s.activities ?? []).map { ($0.threadID, $0) }, uniquingKeysWith: { _, b in b })
         permissions = s.permissions.filter { $0.status == .pending }
         lanes = s.lanes ?? []
+        recovery = s.recovery
         let laneIds = Set(lanes.map(\.id))
         laneConflicts = laneConflicts.filter { laneIds.contains($0.key) }
         seq = s.seq
@@ -266,6 +272,7 @@ struct DaemonState: Sendable {
             lanes: lanes,
             permissions: permissions,
             projects: projects,
+            recovery: recovery,
             seq: seq,
             sessions: sessions,
             statuslines: statuslines.values.sorted { $0.threadID < $1.threadID },

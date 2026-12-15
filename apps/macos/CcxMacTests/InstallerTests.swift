@@ -107,11 +107,11 @@ final class InstallerTests: XCTestCase {
         await installer.restart()
         _ = await installer.isLoaded()
         do {
-            try await installer.uninstall(removeData: false, prerequisites: Prerequisites(path: []))
+            try await installer.uninstall(removeData: false, prerequisites: LocalTools(path: []))
             XCTFail("expected a refusal")
         } catch {}
         do {
-            _ = try await installer.setup(prerequisites: Prerequisites(path: []))
+            _ = try await installer.setup(prerequisites: LocalTools(path: []))
             XCTFail("expected a refusal")
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("not isolated"), error.localizedDescription)
@@ -126,7 +126,7 @@ final class InstallerTests: XCTestCase {
         let (tool, log) = try fakeLaunchctl()
         var installer = DaemonInstaller(config: c, bundled: bundled)
         installer.launchctlTool = tool
-        try await installer.uninstall(removeData: false, prerequisites: Prerequisites(path: []))
+        try await installer.uninstall(removeData: false, prerequisites: LocalTools(path: []))
         let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
         XCTAssertEqual(calls, ["bootout gui/\(getuid())/dev.ccx.daemon.unittest"])
     }
@@ -204,7 +204,7 @@ final class InstallerTests: XCTestCase {
         let c = config(["CCX_TAILSCALE": "off", "CCX_TAILSCALE_LOGINS": "me@example.com", "CCX_TAILSCALE_BIN": "/x/tailscale",
                         "CCX_WORKTREE_ROOT": "/w", "CCX_TOKEN": "secret"])
         let installer = DaemonInstaller(config: c, bundled: nil)
-        let env = installer.setupEnvironment(prerequisites: Prerequisites(path: []))
+        let env = installer.setupEnvironment(prerequisites: LocalTools(path: []))
         XCTAssertEqual(env["CCX_TAILSCALE"], "off")
         XCTAssertEqual(env["CCX_TAILSCALE_LOGINS"], "me@example.com")
         XCTAssertEqual(env["CCX_TAILSCALE_BIN"], "/x/tailscale")
@@ -214,12 +214,12 @@ final class InstallerTests: XCTestCase {
         let inherited = ForeignDaemonCheck.inheritedSettings(environment: [
             "CCX_TAILSCALE": "on", "CCX_TAILSCALE_LOGINS": "other@example.com", "HOME": "/Users/x", "CCX_CLAUDE_BIN": "/c"])
         XCTAssertEqual(Set(inherited.keys), ["CCX_TAILSCALE", "CCX_TAILSCALE_LOGINS", "CCX_CLAUDE_BIN"])
-        let switched = installer.setupEnvironment(prerequisites: Prerequisites(path: []), inherited: inherited)
+        let switched = installer.setupEnvironment(prerequisites: LocalTools(path: []), inherited: inherited)
         XCTAssertEqual(switched["CCX_TAILSCALE"], "off")
         XCTAssertEqual(switched["CCX_TAILSCALE_LOGINS"], "other@example.com")
         XCTAssertEqual(switched["CCX_CLAUDE_BIN"], "/c")
         let plain = DaemonInstaller(config: config(), bundled: nil)
-        let fromLoopbackOnly = plain.setupEnvironment(prerequisites: Prerequisites(path: []),
+        let fromLoopbackOnly = plain.setupEnvironment(prerequisites: LocalTools(path: []),
                                                       inherited: ForeignDaemonCheck.inheritedSettings(environment: ["CCX_TAILSCALE": "off"]))
         XCTAssertEqual(fromLoopbackOnly["CCX_TAILSCALE"], "off", "a loopback-only daemon is replaced by a loopback-only one")
         XCTAssertEqual(ForeignDaemonCheck.inheritedSettings(environment: nil), ["CCX_TAILSCALE": "off"], "unknown: fail closed")
@@ -245,14 +245,14 @@ final class InstallerTests: XCTestCase {
     func testSetupInvocationNeverTouchesTheRealAgentWhenIsolated() {
         let iso = DaemonInstaller(config: config(), bundled: nil)
         XCTAssertEqual(iso.setupArguments(), ["setup", "--json", "--no-start", "--bin-dir", dir.appending(path: "bin").path])
-        let env = iso.setupEnvironment(prerequisites: Prerequisites(path: ["/opt/homebrew/bin", "/usr/bin"]))
+        let env = iso.setupEnvironment(prerequisites: LocalTools(path: ["/opt/homebrew/bin", "/usr/bin"]))
         XCTAssertEqual(env["HOME"], dir.appending(path: "install").path, "setup's plist lands in a scratch HOME")
         XCTAssertEqual(env["CCX_PORT"], "47901")
         XCTAssertEqual(env["PATH"], "/opt/homebrew/bin:/usr/bin")
         let real = DaemonInstaller(config: DaemonConfig.fromEnvironment([:], userHome: URL(fileURLWithPath: "/Users/me")), bundled: nil)
         XCTAssertEqual(real.setupArguments(), ["setup", "--json"])
-        XCTAssertEqual(real.setupEnvironment(prerequisites: Prerequisites(path: [])).keys.contains("CCX_PORT"), false)
-        XCTAssertEqual(real.setupEnvironment(prerequisites: Prerequisites(path: []))["HOME"], "/Users/me")
+        XCTAssertEqual(real.setupEnvironment(prerequisites: LocalTools(path: [])).keys.contains("CCX_PORT"), false)
+        XCTAssertEqual(real.setupEnvironment(prerequisites: LocalTools(path: []))["HOME"], "/Users/me")
     }
 
     /// A fake `ccxd` that logs its arguments; `setup --help` lists `--label/--plist/--purge` only when `modern`;
@@ -326,7 +326,7 @@ final class InstallerTests: XCTestCase {
         try fm.createSymbolicLink(at: c.binDir!.appending(path: "ccx"), withDestinationURL: c.installedExecutable)
         let other = c.binDir!.appending(path: "other")
         try "keep".write(to: other, atomically: true, encoding: .utf8)
-        try await DaemonInstaller(config: c, bundled: bundled).uninstall(removeData: false, prerequisites: Prerequisites(path: []))
+        try await DaemonInstaller(config: c, bundled: bundled).uninstall(removeData: false, prerequisites: LocalTools(path: []))
         let calls = try String(contentsOf: log, encoding: .utf8)
         XCTAssertFalse(calls.contains("--uninstall"), "old setup hard-codes dev.ccx.daemon: \(calls)")
         XCTAssertFalse(fm.fileExists(atPath: c.installedExecutable.path))
@@ -337,7 +337,7 @@ final class InstallerTests: XCTestCase {
     func testIsolatedUninstallPassesItsLabelAndPlist() async throws {
         let c = config()
         let (bundled, log) = try fakeDaemon(modern: true)
-        try await DaemonInstaller(config: c, bundled: bundled).uninstall(removeData: true, prerequisites: Prerequisites(path: []))
+        try await DaemonInstaller(config: c, bundled: bundled).uninstall(removeData: true, prerequisites: LocalTools(path: []))
         let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
         let uninstall = try XCTUnwrap(calls.first { $0.contains("--uninstall") })
         XCTAssertTrue(uninstall.contains("--purge"))
@@ -347,7 +347,7 @@ final class InstallerTests: XCTestCase {
     func testFailedUninstallReportIsAnError() async throws {
         let (bundled, _) = try fakeDaemon(modern: true, report: #"{"ok":false,"launchAgent":"conflict","notes":["not this installation"]}"#)
         do {
-            try await DaemonInstaller(config: config(), bundled: bundled).uninstall(removeData: false, prerequisites: Prerequisites(path: []))
+            try await DaemonInstaller(config: config(), bundled: bundled).uninstall(removeData: false, prerequisites: LocalTools(path: []))
             XCTFail("expected failure")
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("not this installation"), error.localizedDescription)
@@ -357,7 +357,7 @@ final class InstallerTests: XCTestCase {
     func testSetupWithoutBundleFailsClearly() async {
         let installer = DaemonInstaller(config: config(), bundled: nil)
         do {
-            _ = try await installer.setup(prerequisites: Prerequisites(path: []))
+            _ = try await installer.setup(prerequisites: LocalTools(path: []))
             XCTFail("expected failure")
         } catch {
             XCTAssertEqual(error.localizedDescription, InstallError.noBundledDaemon.localizedDescription)
@@ -373,7 +373,7 @@ final class InstallerTests: XCTestCase {
     }
 
     func testPrerequisitesMissingList() {
-        XCTAssertEqual(Prerequisites(tmux: nil, git: "/usr/bin/git", claude: nil, bun: nil, path: []).missing, ["tmux", "claude"])
+        XCTAssertEqual(LocalTools(tmux: nil, git: "/usr/bin/git", claude: nil, bun: nil, path: []).missing, ["tmux", "claude"])
     }
 }
 

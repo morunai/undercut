@@ -59,7 +59,7 @@ struct ProcessRunner: Sendable {
 }
 
 /// Tools the daemon needs on the machine.
-struct Prerequisites: Equatable, Sendable {
+struct LocalTools: Equatable, Sendable {
     var tmux: String?
     var git: String?
     var claude: String?
@@ -311,7 +311,7 @@ struct DaemonInstaller: Sendable {
     }
 
     /// The user's login-shell PATH and where tmux / git / claude / bun live.
-    func prerequisites() async -> Prerequisites {
+    func prerequisites() async -> LocalTools {
         let shell = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
         let script = #"echo "__CCX_PATH__$PATH"; for t in tmux git claude bun; do echo "__CCX_TOOL__$t=$(command -v "$t" 2>/dev/null)"; done"#
         let r = await runner.run(shell, ["-ilc", script], timeout: 8)
@@ -333,7 +333,7 @@ struct DaemonInstaller: Sendable {
             }
             return nil
         }
-        let found = Prerequisites(tmux: tool(0, "tmux"), git: tool(1, "git"), claude: tool(2, "claude"),
+        let found = LocalTools(tmux: tool(0, "tmux"), git: tool(1, "git"), claude: tool(2, "claude"),
                                   bun: tool(3, "bun"), path: [])
         var dirs: [String] = []
         for p in [found.claude, found.tmux, found.git, found.bun].compactMap({ $0 }) {
@@ -352,7 +352,7 @@ struct DaemonInstaller: Sendable {
     /// port, and the daemon settings setup persists into the LaunchAgent (network exposure included): the app's own
     /// and, on Switch Over, those of the daemon being replaced (`inherited`). A setting given to neither is left as
     /// the installed LaunchAgent has it (setup never drops one that is not passed).
-    func setupEnvironment(prerequisites: Prerequisites, inherited: [String: String] = [:]) -> [String: String] {
+    func setupEnvironment(prerequisites: LocalTools, inherited: [String: String] = [:]) -> [String: String] {
         var env: [String: String] = [
             "HOME": config.isIsolated ? config.installDir.path : config.userHome.path,
             "PATH": prerequisites.path.joined(separator: ":"),
@@ -390,7 +390,7 @@ struct DaemonInstaller: Sendable {
     }
 
     /// Runs `ccxd setup --json` and returns its report. Throws only when setup could not run at all.
-    func setup(prerequisites: Prerequisites, inherited: [String: String] = [:]) async throws -> SetupReport {
+    func setup(prerequisites: LocalTools, inherited: [String: String] = [:]) async throws -> SetupReport {
         guard let bundled else { throw InstallError.noBundledDaemon }
         if let problem = config.isolationProblem { throw InstallError.setupFailed(problem) }
         if config.isIsolated {
@@ -427,7 +427,7 @@ struct DaemonInstaller: Sendable {
     }
 
     /// Isolated mode: our own agent (distinct label, plist outside ~/Library) running `$CCX_HOME/bin/ccx daemon`.
-    private func loadIsolatedAgent(prerequisites: Prerequisites, settings: [String: String]) async throws {
+    private func loadIsolatedAgent(prerequisites: LocalTools, settings: [String: String]) async throws {
         try FileManager.default.createDirectory(at: config.launchAgentsDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: config.logsDir, withIntermediateDirectories: true)
         let plist = try LaunchAgentPlist.data(config: config, executable: config.installedExecutable, path: prerequisites.path,
@@ -568,7 +568,7 @@ struct DaemonInstaller: Sendable {
     /// Removes this installation (and with `removeData` ccx's data, through `setup --purge`); never touches tmux or
     /// running claude sessions. Returns setup's report (`filesOnly`: a synthetic one).
     @discardableResult
-    func uninstall(removeData: Bool, prerequisites: Prerequisites) async throws -> UninstallReport {
+    func uninstall(removeData: Bool, prerequisites: LocalTools) async throws -> UninstallReport {
         let exe = bundled?.executable ?? config.installedExecutable
         let flags = await setupFlags(exe)
         let plan = try uninstallPlan(flags: flags, removeData: removeData)

@@ -86,7 +86,8 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     }
     func deleteThread(id: String, force: Bool) async throws -> DeleteThreadResponse {
         try record("deleteThread \(id) force=\(force)")
-        return DeleteThreadResponse(branchDeleted: false, keptWorktree: nil, threadID: id, windowKilled: true, worktreeRemoved: false)
+        return DeleteThreadResponse(branch: nil, branchDeleted: false, keptWorktree: nil, stopped: nil, threadID: id, windowKilled: true,
+                                    worktree: nil, worktreeRemoved: false)
     }
     func forkThread(id: String) async throws -> CcxThread { try record("fork \(id)"); return createdThread }
     func openThread(id: String) async throws { try record("open \(id)") }
