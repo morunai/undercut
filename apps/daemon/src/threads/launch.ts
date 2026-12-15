@@ -12,6 +12,7 @@
 import { LAUNCH_HOOKS_ENV, type Thread } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { LaunchMode, LaunchSpec, Store } from "../interfaces";
+import { singleLine } from "../text";
 import { scrubbedNames, TRUECOLOR_ENV } from "../tmux/env";
 import { promptText, sanitizePaste } from "../tmux/text";
 import type { TerminalPaths } from "./terminal";
@@ -54,6 +55,11 @@ export interface LaunchContext {
 export interface LaunchOptions {
   /** Q10 / D26: the initial prompt is a slash command / bash line on purpose. */
   asCommand?: boolean;
+  /**
+   * Session name (`--name=<name>`, VERIFIED 2.1.347: writes the session's custom-title, also on `--resume`):
+   * threads/session-title.ts. One line, control characters dropped.
+   */
+  name?: string;
 }
 
 /** Env every daemon-launched claude gets (SPEC §2). The token itself is never put in the env. */
@@ -91,6 +97,7 @@ function checkSessionId(id: string): string {
  * (Q12). Q10: a leading `/` gets a space unless `asCommand`; a leading `!` needs `asCommand`. A prompt starting
  * with "-" is preceded by "--". Control and bidi characters are dropped (C22).
  * D4: an app/MCP fork passes `--session-id <newSessionId>` (Thread.pendingSessionId).
+ * `name`: `--name=<name>` (one argv word, so a name starting with "-" is never read as a flag).
  */
 export function launchArgs(
   claudeBin: string,
@@ -106,6 +113,8 @@ export function launchArgs(
     argv.push("--resume", checkSessionId(mode.sessionId), "--fork-session");
     if (mode.newSessionId !== undefined) argv.push("--session-id", checkSessionId(mode.newSessionId));
   }
+  const name = opts.name === undefined ? "" : singleLine(sanitizePaste(opts.name)).slice(0, 200);
+  if (name) argv.push(`--name=${name}`);
   if (rawPrompt !== undefined && sanitizePaste(rawPrompt).trim() !== "") {
     const prompt = promptText(rawPrompt, { asCommand: opts.asCommand === true });
     if (Buffer.byteLength(prompt) > MAX_LAUNCH_PROMPT_BYTES) {

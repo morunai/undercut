@@ -74,6 +74,17 @@ describe("launch", () => {
     expect(() => launchArgs("claude", { kind: "fork", sessionId: "s", newSessionId: "a b" })).toThrow(/invalid/);
   });
 
+  test("session name: one --name=<name> word, single line, before the prompt", () => {
+    expect(launchArgs("claude", { kind: "resume", sessionId: "s1" }, "go", { name: "-fix\ncart\u001b" })).toEqual([
+      "claude",
+      "--resume",
+      "s1",
+      "--name=-fix cart",
+      "go",
+    ]);
+    expect(launchArgs("claude", { kind: "new" }, undefined, { name: " \n " })).toEqual(["claude"]);
+  });
+
   test("D33: --mcp-config comes from the launch context", () => {
     expect(launchArgs("claude", { kind: "resume", sessionId: "s1" }, undefined, { mcpConfig: "/m.json" })).toEqual([
       "claude",
