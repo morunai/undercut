@@ -45,7 +45,7 @@ beforeAll(async () => {
   cwd = tempDir("pty-");
   tmux = createTmuxServer({ socket, sessionName: "ccx" });
   await tmux.configureServer({ paneDiedCommand: "" });
-  for (const id of ["thr_p1", "thr_p2"]) {
+  for (const id of ["thr_p1", "thr_p2", "thr_p3"]) {
     const env = { CCX_THREAD_ID: id };
     await tmux.newLazyWindow({
       name: id,
@@ -280,6 +280,59 @@ describe("PTY WS protocol", () => {
       await waitUntil(() => windowSize() === "119x35");
       await expect(ws.giveSizeControl("thr_p2", "pty-nope")).rejects.toMatchObject({ code: "not_found" });
       mac.c.close();
+      phone.c.close();
+    } finally {
+      await ws.closeAll();
+      server.stop(true);
+    }
+  });
+
+  test("automatic size control: a phone alone sizes the window; a Mac that attaches takes over and hands it back", async () => {
+    const ws = new PtyWsHandler(bridge());
+    const server = Bun.serve<PtyWsData>({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req, srv) {
+        const url = new URL(req.url);
+        const threadId = url.pathname.split("/")[3] as string;
+        if (srv.upgrade(req, { data: ptyUpgradeData(threadId, url) })) return undefined;
+        return new Response("upgrade failed", { status: 400 });
+      },
+      websocket: ws.handler,
+    });
+    const windowSize = () =>
+      tmuxRaw(socket, "display-message", "-p", "-t", "=ccx:=thr_p3", "#{window_width}x#{window_height}");
+    const connect = async (query: string) => {
+      const c = new WebSocket(`ws://127.0.0.1:${server.port}/v1/threads/thr_p3/pty?${query}`);
+      const control: PtyServerMessage[] = [];
+      c.onmessage = (e) => {
+        if (typeof e.data === "string") control.push(JSON.parse(e.data));
+      };
+      await waitUntil(() => control.find((m) => m.type === "ready"));
+      return { c, control, ready: control.find((m) => m.type === "ready") as PtyServerMessage };
+    };
+    const roles = (control: PtyServerMessage[]) => control.filter((m) => m.type === "role").map((m) => m.role);
+    try {
+      // Phone only (a terminal made and used from the phone): it gets size control, the window takes its size.
+      const phone = await connect("cols=47&rows=21&role=viewer");
+      expect(phone.ready.role).toBe("primary");
+      await waitUntil(() => windowSize() === "47x21");
+      phone.c.send(JSON.stringify({ type: "resize", cols: 48, rows: 22 }));
+      await waitUntil(() => windowSize() === "48x22");
+      expect(ws.sizeControl("thr_p3").controller?.clientId).toBe(phone.ready.clientId as string);
+
+      // The Mac attaches as primary: it takes size control back; the phone is told it is a viewer again.
+      const mac = await connect("cols=121&rows=37");
+      expect(mac.ready.role).toBe("primary");
+      await waitUntil(() => roles(phone.control).includes("viewer"));
+      await waitUntil(() => windowSize() === "121x37");
+      expect(ws.sizeControl("thr_p3").clients.map((c) => c.role)).toEqual(["viewer", "primary"]);
+
+      // The Mac leaves: the phone gets size control again.
+      mac.c.close();
+      await waitUntil(() => roles(phone.control).at(-1) === "primary");
+      await waitUntil(() => windowSize() === "48x22");
+      expect(roles(phone.control)).toEqual(["viewer", "primary"]);
       phone.c.close();
     } finally {
       await ws.closeAll();

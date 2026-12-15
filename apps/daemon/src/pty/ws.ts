@@ -5,8 +5,14 @@
  * sees authorized sockets.
  *
  * Frames: binary = raw terminal bytes (both directions); text = PtyClientMessage (`resize`, `select`) from the
- * client and PtyServerMessage (`ready`, `selected`, `exit`, `error`) from the daemon. Closing the socket closes
- * the view session; tmux and claude keep running.
+ * client and PtyServerMessage (`ready`, `selected`, `exit`, `error`, `role`) from the daemon. Closing the socket
+ * closes the view session; tmux and claude keep running.
+ *
+ * Automatic size control (`pty.autoSize`): a window nobody sizes stays at tmux's default 80×24, so while no primary
+ * shows a window, one viewer showing it (the newest) becomes primary automatically; a primary that attaches (or
+ * selects the window) takes it back, and when the last primary leaves a viewer gets it again. Changes are announced
+ * with `role` frames (a client that attaches finds its role in `ready`). An explicit hand-over (giveSizeControl) is
+ * never undone automatically.
  */
 import {
   PTY_PARAMS,
@@ -30,6 +36,8 @@ export interface PtyWsData {
   remote?: boolean;
   /** Set when the client authenticated with a paired device's token (revocation closes it). */
   deviceId?: string;
+  /** @internal size control was given automatically (no primary showed the window); taken back by a primary */
+  autoPrimary?: boolean;
   /** @internal */
   session?: PtySession;
   /** @internal input that arrived before the attach finished */
@@ -115,6 +123,8 @@ export interface PtyWsOptions {
  */
 export class PtyWsHandler {
   private readonly sockets = new Set<ServerWebSocket<PtyWsData>>();
+  /** Size-control rebalancing per window target, serialised (setRole runs tmux). */
+  private readonly balancing = new Map<string, Promise<void>>();
   readonly handler: WebSocketHandler<PtyWsData>;
 
   constructor(
@@ -149,12 +159,15 @@ export class PtyWsHandler {
         { role: data.role },
       )
       .then(
-        (session) => {
+        async (session) => {
           if (data.closed) {
             void session.close();
             return;
           }
           data.session = session;
+          // Size control before `ready`: the client learns its (possibly automatic) role there.
+          await this.balance(session.threadId, ws);
+          if (data.closed) return;
           send(ws, {
             type: "ready",
             threadId: session.threadId,
@@ -203,15 +216,20 @@ export class PtyWsHandler {
       return;
     }
     const target = parsed.threadId as string;
+    const previous = session.threadId;
     session.select(target).then(
-      () =>
+      async () => {
+        // It left one window and shows another: size control may move on both.
+        await this.balance(target, ws);
+        if (previous !== target) void this.balance(previous);
         send(ws, {
           type: "selected",
           threadId: target,
           viewSession: session.viewSession,
           clientId: session.id,
           role: session.role,
-        }),
+        });
+      },
       (err: unknown) => send(ws, { type: "error", message: toCcxError(err).message }),
     );
   }
@@ -224,7 +242,46 @@ export class PtyWsHandler {
     ws.data.session = undefined;
     if (session) {
       session.close().catch((err) => this.opts.log?.("pty: close failed", err));
+      // The last primary may have left: a viewer gets size control.
+      if (session.role === "primary") void this.balance(session.threadId);
     }
+  }
+
+  /**
+   * Automatic size control for the window `threadId` (see the module notes). `quiet`: a socket about to get `ready`
+   * (its role is in that frame). Serialised per window; never throws.
+   */
+  balance(threadId: string, quiet?: ServerWebSocket<PtyWsData>): Promise<void> {
+    const prev = this.balancing.get(threadId) ?? Promise.resolve();
+    const next = prev
+      .then(() => this.rebalance(threadId, quiet))
+      .catch((err) => this.opts.log?.(`pty: size control for ${threadId} failed`, err));
+    this.balancing.set(threadId, next);
+    void next.finally(() => {
+      if (this.balancing.get(threadId) === next) this.balancing.delete(threadId);
+    });
+    return next;
+  }
+
+  private async rebalance(threadId: string, quiet?: ServerWebSocket<PtyWsData>): Promise<void> {
+    const showing = [...this.sockets].filter((ws) => !ws.data.closed && ws.data.session?.threadId === threadId);
+    const roleOf = (ws: ServerWebSocket<PtyWsData>) => (ws.data.session as PtySession).role;
+    const setRole = async (ws: ServerWebSocket<PtyWsData>, role: PtyRole, auto: boolean) => {
+      const s = ws.data.session as PtySession;
+      await s.setRole(role);
+      ws.data.autoPrimary = auto;
+      if (ws !== quiet) send(ws, { type: "role", role, clientId: s.id, threadId });
+    };
+    const primaries = showing.filter((ws) => roleOf(ws) === "primary");
+    const chosen = primaries.filter((ws) => !ws.data.autoPrimary);
+    if (chosen.length > 0) {
+      // A real primary is here: automatic ones step back.
+      for (const ws of primaries) if (ws.data.autoPrimary) await setRole(ws, "viewer", false);
+      return;
+    }
+    if (primaries.length > 0) return; // an automatic primary already sizes it
+    const viewer = showing.at(-1); // the newest
+    if (viewer) await setRole(viewer, "primary", true);
   }
 
   /** Token rotation (ADR 0002 C13): close every PTY socket with `code`; the daemon keeps serving. */
@@ -269,9 +326,12 @@ export class PtyWsHandler {
       const s = ws.data.session as PtySession;
       if (ws === target || s.role !== "primary") continue;
       await s.setRole("viewer");
+      ws.data.autoPrimary = false;
       send(ws, { type: "role", role: "viewer", clientId: s.id, threadId });
     }
     const t = target.data.session;
+    // Chosen explicitly: no longer an automatic primary that a later primary would take over from.
+    target.data.autoPrimary = false;
     if (t.role !== "primary") {
       await t.setRole("primary");
       send(target, { type: "role", role: "primary", clientId: t.id, threadId });
