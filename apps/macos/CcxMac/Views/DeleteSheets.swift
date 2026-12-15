@@ -68,9 +68,21 @@ enum DeletePreviewText {
         return short.count > 40 ? String(short.prefix(39)) + "…" : short
     }
 
+    /// Child terminals (§11) the delete closes: "Stops pnpm dev (port 5173) in the terminal “dev”."
+    static func terminalLines(_ plans: [DeleteTerminalPlan]?) -> [ConsequenceLine] {
+        (plans ?? []).map { t in
+            let ports = t.ports.isEmpty ? "" : " (port\(t.ports.count == 1 ? "" : "s") \(t.ports.map(String.init).joined(separator: ", ")))"
+            if t.running, let cmd = t.command, !cmd.isEmpty {
+                return ConsequenceLine(tone: .stop, text: "Stops \(shortCommand(cmd))\(ports) in the terminal “\(t.title)”.")
+            }
+            return ConsequenceLine(tone: .stop, text: t.running ? "Closes the terminal “\(t.title)”\(ports)." : "Removes the ended terminal “\(t.title)”.")
+        }
+    }
+
     static func lines(_ p: ThreadDeletePreview, repoPath: String?) -> [ConsequenceLine] {
         var out: [ConsequenceLine] = []
         out += stopLines(p.processes)
+        out += terminalLines(p.terminals)
         if let wt = p.worktree {
             out.append(worktreeLine(wt, owner: p.newWorktreeOwner))
         }
@@ -139,6 +151,10 @@ enum DeletePreviewText {
             }
             return ConsequenceLine(tone: .stop, text: text)
         }
+        for t in r.terminals ?? [] {
+            let job = t.running ? t.command.map { " (\(shortCommand($0)) stopped)" } ?? "" : ""
+            out.append(ConsequenceLine(tone: .stop, text: "The terminal “\(t.title)” was closed\(job)."))
+        }
         if let wt = r.worktree {
             switch wt.action {
             case .remove: out.append(ConsequenceLine(tone: .remove, text: "Removed the worktree folder \(Format.shortPath(wt.path))."))
@@ -198,6 +214,15 @@ enum DeletePreviewText {
             let names = seen.prefix(3).joined(separator: ", ")
             let n = shells.count + programs.count
             out.append(ConsequenceLine(tone: .stop, text: "Ends \(n == 1 ? "a shell or program" : "\(n) shells and programs") (\(names)\(seen.count > 3 ? ", …" : ""))."))
+        }
+        let terminals = p.threads.flatMap { $0.terminals ?? [] }
+        if !terminals.isEmpty {
+            let jobs = terminals.filter { $0.running && $0.command != nil }
+            let ports = terminals.flatMap(\.ports).sorted()
+            let what = jobs.prefix(3).compactMap { $0.command.map(DeletePreviewText.shortCommand) }.joined(separator: ", ")
+            out.append(ConsequenceLine(tone: .stop, text: "Closes \(terminals.count) thread terminal\(terminals.count == 1 ? "" : "s")"
+                + (what.isEmpty ? "" : ", stopping \(what)\(jobs.count > 3 ? ", …" : "")")
+                + (ports.isEmpty ? "" : " (port\(ports.count == 1 ? "" : "s") \(ports.map(String.init).joined(separator: ", ")))") + "."))
         }
         for path in p.removedPaths {
             out.append(ConsequenceLine(tone: .remove, text: "Removes the worktree folder \(Format.shortPath(path))."))
@@ -504,7 +529,14 @@ struct DeleteChoicesPlan {
                       discardChanges: discardsChanges(removeWorktree: removeWorktree) ? true : nil)
     }
 
-    var stopLines: [ConsequenceLine] { DeletePreviewText.stopLines(preview.processes) }
+    /// What stops: Claude / the shell / helpers, then each child terminal (§11) and the job running in it.
+    var stopLines: [ConsequenceLine] {
+        let terminals = DeletePreviewText.terminalLines(preview.terminals)
+        let processes = DeletePreviewText.stopLines(preview.processes)
+        // "Nothing is running in it right now" is wrong when its terminals still run something.
+        if !terminals.isEmpty, preview.processes.isEmpty { return terminals }
+        return processes + terminals
+    }
 
     func keptFolderLine(_ wt: DeleteWorktreePlan) -> ConsequenceLine {
         if wt.reason == .notOwned, let text = wt.reasonText {

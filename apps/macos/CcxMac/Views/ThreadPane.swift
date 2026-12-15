@@ -91,7 +91,7 @@ struct ThreadPane: View {
             case .openElsewhere(let elsewhere):
                 OpenElsewhereNotice(thread: thread, elsewhere: elsewhere)
             case .terminal:
-                TerminalWell(target: .thread(thread.id), thread: thread)
+                ThreadTerminalArea(thread: thread)
             }
         }
     }
@@ -197,6 +197,21 @@ private struct ThreadHeader: View {
             }
             if !thread.isUnmanaged && thread.canFork != false {
                 BarButton(symbol: "arrow.triangle.branch", help: "Fork into a new tab") { model.fork(thread.id) }
+            }
+            if !thread.isUnmanaged {
+                let count = store.terminals(forThread: thread.id).count
+                BarButton(symbol: "rectangle.bottomthird.inset.filled",
+                          help: count == 0 ? "Open a Terminal (⌃`)" : "Terminals: \(count) (⌃`)",
+                          active: model.isDrawerOpen(thread.id) && count > 0) {
+                    if model.isDrawerOpen(thread.id) && count > 0 { model.hideDrawer(thread.id) } else { model.openDrawer(thread.id) }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if count > 0 && !model.isDrawerOpen(thread.id) {
+                        Text("\(count)").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.white)
+                            .padding(.horizontal, 3).background(Capsule().fill(SB.working)).offset(x: 2, y: -1)
+                    }
+                }
+                .accessibilityIdentifier("drawer-button")
             }
             BarButton(symbol: "magnifyingglass", help: "Find in History (⌘F)") { model.history(thread.id).open() }
                 .disabled(thread.isUnmanaged)

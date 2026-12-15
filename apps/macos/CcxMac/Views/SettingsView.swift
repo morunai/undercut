@@ -29,6 +29,7 @@ struct SettingsView: View {
 
 private struct TerminalSettingsPane: View {
     @Environment(TerminalSettings.self) private var settings
+    @Environment(AppModel.self) private var model
     @State private var families: [String] = []
 
     var body: some View {
@@ -78,6 +79,12 @@ private struct TerminalSettingsPane: View {
                 Toggle("Blinking cursor", isOn: $settings.cursorBlink)
                 Toggle("Use Option as Meta key", isOn: $settings.optionAsMeta)
                 Text("On: Option+Enter inserts a newline in Claude Code and Option+letter sends Esc+letter. Off: Option types special characters (e.g. on some keyboard layouts).")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Section("Thread Terminals") {
+                @Bindable var model = model
+                Toggle("Show a thread's terminals on the right", isOn: $model.drawerOnRight)
+                Text("Extra shells of a thread (a dev server, a test watcher) open in a drawer under its terminal, or beside it. ⌃` shows and hides it.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
         }
