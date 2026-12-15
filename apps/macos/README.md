@@ -39,3 +39,14 @@ isolated label, so `dev.ccx.daemon` is never touched. Any non-default `CCX_HOME`
 `CCX_LAUNCH_AGENTS_DIR` makes the app isolated; what is not given is derived under
 `~/Library/Application Support/ccx/isolated/<label>/` (label `dev.ccx.daemon.isolated-<port>`). A setting that still
 collides with the real install (label `dev.ccx.daemon`, port 47800, `~/.ccx`) stops the app before any launchctl call.
+
+## Sidebar, groups and thread terminals
+
+The sidebar follows docs/design/sidebar direction B (plus C's collapsed-group preview and Review action):
+`MacStore.sidebar` is a memoised `SidebarModel` rebuilt only for events that change it, filtered (Input /
+Working / All) and flattened (`SidebarLayout`) into a lazy stack, so hundreds of threads stay cheap. Groups
+(docs/api-changes-2026-12.md §10): New Group ⌥⌘N, double-click a chip to rename, drag a chip to reorder, drag a
+thread onto a group or "No group", "Move to Group" in thread menus, colour / delete from the group's menu, all in
+the palette too; collapsed is stored by the daemon. Child terminals (§11) open in a drawer under the thread's
+terminal (⌃` show / focus / hide, ⌃⇧` new, or on the right in Settings → Terminal). Screenshots:
+`screenshots/final/sidebar-*.png`, `drawer-*.png`; daemon findings: `NOTES-daemon.md`.
