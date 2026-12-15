@@ -203,6 +203,28 @@ enum Automation {
             else if parts[1] == "backspace" { postKey("\u{8}", flags: .command, model: model) }
             else if let c = parts[1].first { postKey(c, flags: .command, model: model) }
         case "key-esc": postKey("\u{1b}", model: model)
+        case "mark":
+            // `mark:<text>`: an input method composing <text> in the focused field (Telex keeps a word marked until
+            // a space), as NSTextInputClient sees it.
+            let window = mainWindow?.attachedSheet ?? NSApp.keyWindow
+            guard let editor = window?.firstResponder as? NSTextView else { return }
+            let text = String(command.dropFirst("mark:".count))
+            editor.setMarkedText(text, selectedRange: NSRange(location: (text as NSString).length, length: 0),
+                                 replacementRange: NSRange(location: NSNotFound, length: 0))
+        case "click-sheet":
+            // `click-sheet:<x>:<y>`: a mouse click at a point of the open sheet (points, from its bottom-left), through
+            // the window's own event handling, as the mouse does; the field keeps the keyboard.
+            guard let sheet = mainWindow?.attachedSheet, parts.count > 2,
+                  let x = Double(parts[1]), let y = Double(parts[2]) else { return }
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                DispatchQueue.main.async {
+                    guard let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
+                                                     timestamp: ProcessInfo.processInfo.systemUptime,
+                                                     windowNumber: sheet.windowNumber, context: nil, eventNumber: 0,
+                                                     clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { return }
+                    sheet.sendEvent(e)
+                }
+            }
         case "wheel":
             // `wheel:<lines>`: a wheel turn over the selected tab's terminal (positive scrolls back), as the mouse does.
             guard parts.count > 1, let lines = Int32(parts[1]), let tab = model.selectedTab,
