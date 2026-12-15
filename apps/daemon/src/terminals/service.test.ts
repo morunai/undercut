@@ -104,6 +104,8 @@ describe("child terminals", () => {
       await svc.check();
       return store.getTerminal(t.id)?.ports.includes(port);
     }, 15_000);
+    // A job titles the terminal once it was seen in two consecutive samples.
+    await svc.check();
     const now = store.getTerminal(t.id);
     expect(now?.command).toMatch(/^bun -e/);
     expect(now?.title).toBe(now?.command as string);

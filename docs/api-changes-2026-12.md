@@ -1314,7 +1314,7 @@ drawer under its terminal: `npm run dev`, a test watcher, a scratch shell. Phone
 | Field | Meaning |
 |---|---|
 | `id` | `trm_…`; also its tmux window name (`tmux -L ccx`, session `ccx`, window option `@ccx_kind aux`) |
-| `title` | Follows the foreground job (`pnpm dev`; at the prompt `zsh — shop`) until renamed; `userTitle: true` after a rename |
+| `title` | Follows the foreground job (`pnpm dev`; at the prompt `zsh — shop`) until renamed; `userTitle: true` after a rename. A job titles the terminal only after two consecutive samples (~3 s), so `ls` does not; while a loop typed at the prompt runs, the title stays the job that repeats (its head, e.g. `node --test …` rather than `sleep 30`) until the shell is back at its prompt |
 | `cwd`, `laneId?` | Where the shell started: the thread's folder, a folder inside it, or a lane (ADR 0003) of the project |
 | `command?` | The foreground job while one runs; absent at the prompt |
 | `ports` | TCP ports its processes listen on (LISTEN), ascending; refreshed about every 3 s |

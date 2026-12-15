@@ -33,6 +33,7 @@ import { singleLine } from "../text";
 import { type PaneInspector, systemPaneInspector } from "../threads/foreground";
 import { jobTitle } from "../threads/titles";
 import { isThreadWindow } from "../tmux/adapter";
+import { JobTitles } from "./job-title";
 import {
   type ListenProbe,
   type ProcessTreeProbe,
@@ -67,6 +68,8 @@ export interface AuxTerminalsDeps {
 export class AuxTerminals {
   private timer: ReturnType<typeof setInterval> | undefined;
   private running: Promise<void> | undefined;
+  /** Automatic titles: short-lived jobs and the jobs of a loop do not retitle a terminal (job-title.ts). */
+  private readonly jobTitles = new JobTitles();
 
   constructor(private readonly deps: AuxTerminalsDeps) {}
 
@@ -241,6 +244,7 @@ export class AuxTerminals {
     }
 
     const inspect = this.deps.paneInspector ?? systemPaneInspector;
+    this.jobTitles.retain(terminals.map((t) => t.id));
     for (const t of terminals) {
       const current = this.deps.store.getTerminal(t.id);
       if (!current) continue; // closed meanwhile
@@ -265,7 +269,11 @@ export class AuxTerminals {
         const atPrompt = snap.leader.tpgid === snap.leader.pgid;
         const command = job && !atPrompt ? job.title : undefined;
         if ((command ?? null) !== (current.command ?? null)) patch.command = command ?? null;
-        if (job && !current.userTitle && job.title !== current.title) patch.title = job.title;
+        const title =
+          job && !current.userTitle
+            ? this.jobTitles.observe(t.id, { atPrompt, title: job.title, pgid: snap.leader.tpgid })
+            : undefined;
+        if (title !== undefined && title !== current.title) patch.title = title;
       }
       if (Object.keys(patch).length > 0) this.update(current, patch);
     }
