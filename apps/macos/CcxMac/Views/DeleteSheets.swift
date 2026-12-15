@@ -114,6 +114,7 @@ enum DeletePreviewText {
             case .shared: "other threads use it too"
             case .changed: "it is no longer the checkout ccx made"
             case .dirty: "it has uncommitted changes"
+            case .ignoredFiles: "it has files Git ignores and can't restore (\(wt.ignoredSummary ?? "local files"))"
             case .unmerged: "its branch has commits that aren't merged"
             default: wt.reasonText ?? "it is kept"
             }
@@ -366,6 +367,10 @@ struct DeleteThreadSheet: View {
                                           systemImage: "exclamationmark.triangle.fill")
                                         .font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusNeedsInputFg).padding(.leading, 20)
                                 }
+                                if !wt.uniqueIgnored.isEmpty || wt.uniqueIgnoredCount > 0 {
+                                    IgnoredFilesWarning(worktree: wt, removing: removeWorktree)
+                                        .padding(.leading, 20)
+                                }
                             }
                         } else {
                             ConsequenceList(lines: [plan.keptFolderLine(wt)])
@@ -412,7 +417,8 @@ struct DeleteThreadSheet: View {
             }
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button(discards ? "Discard Changes and Delete" : (t?.kind ?? kind) == .terminal && preview?.worktree?.owned != true
+            Button(discards ? ((preview?.worktree?.dirtyFiles ?? 0) > 0 ? "Discard Changes and Delete" : "Discard Files and Delete")
+                   : (t?.kind ?? kind) == .terminal && preview?.worktree?.owned != true
                    ? "End Shell" : "Delete Thread", role: .destructive) { delete(plan: plan) }
                 .buttonStyle(.borderedProminent)
                 .tint(.ccxActionDestructiveBg)
@@ -433,6 +439,10 @@ struct DeleteThreadSheet: View {
                 }
             case .failure(let f): failure = f
             }
+            // QA P2: a server started a moment ago was missing from the preview. Look again shortly (the daemon re-reads
+            // jobs and ports for each preview); the user's checkboxes stay as they are.
+            try? await Task.sleep(for: .seconds(1.5))
+            if !busy, case .success(let p) = await model.store.threadDeletePreview(threadId) { preview = p }
         }
     }
 
@@ -468,6 +478,37 @@ struct DeleteThreadSheet: View {
                 refusal = "Nothing was deleted. \(why)"
             }
         }
+    }
+}
+
+/// Git-ignored files in the folder Git can't restore (QA P1: a clean checkout held a unique `.env.local`): listed with a
+/// warning; the folder is kept unless the user checks Remove, and then they are named as lost. Reveal in Finder to
+/// move them first.
+struct IgnoredFilesWarning: View {
+    @Environment(AppModel.self) private var model
+    var worktree: DeleteWorktreePlan
+    var removing: Bool
+
+    var body: some View {
+        let files = worktree.uniqueIgnored
+        let total = worktree.uniqueIgnoredCount
+        VStack(alignment: .leading, spacing: 3) {
+            Label(removing ? "Deletes \(total == 1 ? "a file" : "\(total) files") Git ignores and can't restore:"
+                           : "Kept: \(total == 1 ? "a file" : "\(total) files") Git ignores and can't restore:",
+                  systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusNeedsInputFg)
+            ForEach(files.prefix(5), id: \.self) { f in
+                Text(f).font(.system(size: 11, design: .monospaced)).foregroundStyle(Chrome.textSecondary)
+                    .lineLimit(1).truncationMode(.middle).padding(.leading, 20)
+            }
+            if total > min(files.count, 5) {
+                Text("and \(total - min(files.count, 5)) more").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                    .padding(.leading, 20)
+            }
+            Button("Reveal in Finder") { model.revealInFinder(worktree.path) }
+                .buttonStyle(.link).font(.system(size: 11.5)).padding(.leading, 20)
+        }
+        .accessibilityIdentifier("delete.ignoredFiles")
     }
 }
 
@@ -518,15 +559,21 @@ struct DeleteChoicesPlan {
         return b.action == .delete || b.reason == .unmerged || b.reason == .worktreeKept
     }
 
+    /// Removing the folder loses what Git can't restore: uncommitted changes or unique ignored files (`.env.local`).
     func discardsChanges(removeWorktree: Bool, lanes: Set<String> = []) -> Bool {
         let lane = (preview.lanes ?? []).contains { lanes.contains($0.laneID) && ($0.dirtyFiles ?? 0) > 0 }
-        return lane || (worktreeChoice && removeWorktree && (preview.worktree?.dirtyFiles ?? 0) > 0)
+        let wt = preview.worktree
+        let loses = (wt?.dirtyFiles ?? 0) > 0 || (wt?.uniqueIgnoredCount ?? 0) > 0
+        return lane || (worktreeChoice && removeWorktree && loses)
     }
 
     func choices(removeWorktree: Bool, deleteBranch: Bool) -> DeleteRequestChoices {
-        DeleteRequestChoices(removeWorktree: worktreeChoice ? removeWorktree : nil,
-                      deleteBranch: branchChoice ? (deleteBranch && (removeWorktree || !worktreeChoice)) : nil,
-                      discardChanges: discardsChanges(removeWorktree: removeWorktree) ? true : nil)
+        let delete = branchChoice ? (deleteBranch && (removeWorktree || !worktreeChoice)) : nil
+        // An unmerged branch is deleted only at the tip the user saw (the daemon re-checks).
+        let tip = delete == true && preview.branch?.merged != true ? preview.branch?.commit : nil
+        return DeleteRequestChoices(removeWorktree: worktreeChoice ? removeWorktree : nil, deleteBranch: delete,
+                                    discardChanges: discardsChanges(removeWorktree: removeWorktree) ? true : nil,
+                                    branchTip: tip)
     }
 
     /// What stops: Claude / the shell / helpers, then each child terminal (§11) and the job running in it.
@@ -591,9 +638,12 @@ struct DeleteProjectSheet: View {
     @State private var receipt: [ConsequenceLine]?
     @State private var busy = false
     @State private var name = ""
+    /// A removal was tried and failed: the button retries.
+    @State private var attempted = false
 
     var body: some View {
         let p = model.store.project(projectId)
+        let job = model.store.projectJobs[projectId]
         Group {
             if let receipt {
                 DeleteSheetFrame(symbol: "checkmark.circle", tint: .ccxStatusDoneDot, title: "Removed “\(name)” from ccx") {
@@ -605,8 +655,12 @@ struct DeleteProjectSheet: View {
                 DeleteSheetFrame(symbol: "folder.badge.minus", tint: .ccxActionDestructiveText,
                                  title: "Remove the project “\(p?.name ?? name)”?") {
                     VStack(alignment: .leading, spacing: 10) {
-                        if let preview {
+                        if let job {
+                            // A large project: the daemon removes it as a job (202); its receipt follows.
+                            JobProgressView(job: job)
+                        } else if let preview {
                             ConsequenceList(lines: DeletePreviewText.projectLines(preview))
+                            if attempted, let failure { Notice(text: failure.sentence, details: failure.details) }
                         } else if let failure {
                             Text("ccx forgets this project and closes its threads. The folder \(p.map { Format.shortPath($0.repoPath) } ?? "") is not touched.")
                                 .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
@@ -617,11 +671,12 @@ struct DeleteProjectSheet: View {
                         }
                     }
                 } buttons: {
-                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button("Remove Project", role: .destructive) { remove() }
+                    // While the daemon's job runs, closing the sheet leaves it running (its receipt is kept a day).
+                    Button(job != nil ? "Close" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button(attempted ? "Retry" : "Remove Project", role: .destructive) { remove() }
                         .buttonStyle(.borderedProminent)
                         .tint(.ccxActionDestructiveBg)
-                        .disabled(busy || p == nil || (preview == nil && failure == nil))
+                        .disabled(busy || job != nil || p == nil || (preview == nil && failure == nil))
                         .accessibilityIdentifier("delete.confirm")
                 }
             }
@@ -632,6 +687,8 @@ struct DeleteProjectSheet: View {
             case .success(let pr): preview = pr
             case .failure(let f): failure = f
             }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !busy, receipt == nil, case .success(let pr) = await model.store.projectDeletePreview(projectId) { preview = pr }
         }
     }
 
@@ -655,7 +712,31 @@ struct DeleteProjectSheet: View {
                 }
             case .failure(let f):
                 failure = f
+                attempted = true
+                // Show what is left now (part of it may already be gone).
+                if case .success(let pr) = await model.store.projectDeletePreview(projectId) { preview = pr }
             }
         }
+    }
+}
+
+/// Progress of a daemon job (a large project removal): "Removing threads: 12 of 195 · fix cart".
+struct JobProgressView: View {
+    var job: Job
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let f = job.fraction {
+                ProgressView(value: f).progressViewStyle(.linear)
+            } else {
+                ProgressView().progressViewStyle(.linear)
+            }
+            Text(job.progressText).font(.system(size: 12)).foregroundStyle(Chrome.textSecondary)
+                .lineLimit(1).truncationMode(.middle)
+            Text("You can close this window: the removal continues on your Mac and its result stays available for a day.")
+                .font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityIdentifier("delete.jobProgress")
     }
 }

@@ -156,6 +156,9 @@ private struct TakeoverSheet: View {
     @Environment(\.dismiss) private var dismiss
     var threadId: String
     @State private var busy = false
+    @State private var refusal: ProcessCheckRefusal?
+    /// What the user confirmed (Retry after `writers_unknown` sends exactly that again).
+    @State private var confirmed: OpenElsewhere?
 
     var body: some View {
         let t = model.store.thread(threadId)
@@ -174,15 +177,24 @@ private struct TakeoverSheet: View {
                         .font(.system(size: 12.5)).foregroundStyle(Color.ccxStatusNeedsInputFg)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let refusal {
+                    Label(refusal.message, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12)).foregroundStyle(Color.ccxStatusNeedsInputFg)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("takeover.refusal")
+                }
             }
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button("Take Over", role: .destructive) {
-                // Exactly what the sheet shows right now is confirmed (the daemon refuses if that set changed).
-                guard let shown = elsewhere else { return }
+            Button(refusal?.writersUnknown == true ? "Retry" : "Take Over", role: .destructive) {
+                // Exactly what the sheet shows right now is confirmed (the daemon refuses if that set changed); a
+                // retry after a failed process check sends what was confirmed then.
+                guard let shown = refusal?.writersUnknown == true ? (confirmed ?? elsewhere) : elsewhere else { return }
+                confirmed = shown
                 busy = true
                 Task {
-                    if await model.store.takeover(threadId, confirmed: shown) {
+                    refusal = await model.store.takeover(threadId, confirmed: shown)
+                    if refusal == nil {
                         model.open(.thread(threadId))
                         dismiss()
                     }

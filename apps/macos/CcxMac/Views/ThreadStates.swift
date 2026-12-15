@@ -94,8 +94,10 @@ struct RecoveryBanner: View {
     var recovery: RecoveryInfo
 
     var body: some View {
-        let waiting = recovery.resumable.filter { !$0.resumed }
-        let resumed = recovery.resumable.filter(\.resumed)
+        // Verified against the thread as it is now (QA P1): a resume that ended at once is "Ready to resume".
+        let split = recovery.resumeSplit { model.store.thread($0) }
+        let waiting = split.ready
+        let resumed = split.running
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "arrow.clockwise.circle").font(.system(size: 14, weight: .semibold))
@@ -118,15 +120,16 @@ struct RecoveryBanner: View {
             }
             if !waiting.isEmpty {
                 HStack(spacing: 6) {
-                    Text("Resume:").font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary).fixedSize()
+                    Text("Ready to resume:").font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary).fixedSize()
                     // Scrolls instead of widening the window when many conversations wait.
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(waiting, id: \.threadID) { r in
-                                Button(r.title) { model.open(.thread(r.threadID)) }
+                                Button(r.title) { resume(r) }
                                     .buttonStyle(SecondaryButtonStyle())
                                     .lineLimit(1)
-                                    .help("Open the tab; the conversation continues there")
+                                    .help("Open the tab and resume the conversation there")
+                                    .accessibilityIdentifier("recovery.resume.\(r.threadID)")
                             }
                         }
                     }
@@ -138,6 +141,20 @@ struct RecoveryBanner: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.ccxStatusNeedsInputDot.opacity(0.10)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.ccxStatusNeedsInputDot.opacity(0.28)))
         .accessibilityIdentifier("banner.recovery")
+    }
+
+    /// Open the tab; a claude thread resumes when its window opens, a terminal tab gets `claude --resume` typed at
+    /// its prompt (only when its shell is idle: the same path as Resume Conversation on the exit banner).
+    private func resume(_ r: RecoveryResumable) {
+        guard let t = model.store.thread(r.threadID) else { return }
+        if t.kind == .terminal, t.claudeRunning != true {
+            model.startClaude(t.id, resume: r.sessionID)
+        } else if t.lastExit != nil || t.status == .exited {
+            model.reopenClaude(t.id)
+            model.open(.thread(t.id))
+        } else {
+            model.open(.thread(t.id))
+        }
     }
 
     /// "These stopped: fix cart (Claude, mid-reply), npm run dev (shell and what ran in it)."
@@ -224,12 +241,16 @@ private struct LandingChoice: View {
 }
 
 /// Claude can't start on this Mac (tmux missing, claude signed out…): said once above the tabs, with the fix.
+/// A sign-in the daemon could not verify ("unknown") is only a small, dismissible note, gone once a Claude turn ran.
 struct ReadinessBanner: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let daemon = model.daemon
-        if !daemon.readyForClaude, let first = daemon.blockingTools.first {
+        if model.showsSignInUnverified {
+            SignInUnverifiedNote()
+                .padding(.horizontal, 10).padding(.bottom, 4)
+        } else if !daemon.readyForClaude, let first = daemon.blockingTools.first {
             Banner(symbol: "exclamationmark.circle", tint: .ccxStatusNeedsInputDot,
                    title: first.name == .claude && first.ok ? "Claude Code isn't signed in" : "\(first.displayName) is needed to start Claude",
                    detail: first.problem.map { ErrorText.humanize($0).sentence }) {
@@ -238,6 +259,36 @@ struct ReadinessBanner: View {
             .padding(.horizontal, 10).padding(.bottom, 6)
             .accessibilityIdentifier("banner.readiness")
         }
+    }
+}
+
+/// "Sign-in unverified": one short line on the right, not a banner over every terminal.
+struct SignInUnverifiedNote: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Spacer(minLength: 0)
+            HStack(spacing: 7) {
+                Image(systemName: "questionmark.circle").font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Chrome.textTertiary)
+                Text("Sign-in unverified").font(.system(size: 11, weight: .medium)).foregroundStyle(Chrome.textSecondary)
+                    .help("ccx couldn't read Claude Code's settings to confirm a sign-in or API key. If Claude answers in a terminal, everything is fine; this note goes away after the first reply.")
+                Button(model.daemon.rechecking ? "Checking…" : "Recheck") { Task { await model.daemon.recheckPrerequisites() } }
+                    .buttonStyle(.link).font(.system(size: 11)).disabled(model.daemon.rechecking)
+                Button { model.dismissSignInUnverified() } label: {
+                    Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Chrome.textTertiary)
+                        .frame(width: 14, height: 14).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+                .accessibilityLabel("Dismiss sign-in note")
+            }
+            .padding(.leading, 9).padding(.trailing, 5).padding(.vertical, 3)
+            .background(Capsule().fill(Color.white.opacity(0.05)))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.08)))
+        }
+        .accessibilityIdentifier("note.signInUnverified")
     }
 }
 

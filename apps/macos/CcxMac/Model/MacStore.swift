@@ -47,6 +47,11 @@ final class MacStore {
     private(set) var hasLoaded = false
     /// Bumped on every successful (re)connect (terminals reconnect, transcripts reload).
     private(set) var connectionEpoch = 0
+    /// The service stopped answering (QA P1: requests hung for tens of seconds): two health checks in a row got no
+    /// answer in time. Shown as "isn't responding" instead of a frozen window; cleared by the next answer.
+    private(set) var serviceStalled = false
+    @ObservationIgnored private var watchdog: Task<Void, Never>?
+    @ObservationIgnored private var missedHealth = 0
     /// Which threads and lanes exist. Its own property (only assigned when it changes) so tab pruning can observe
     /// it: observing `state` would fire on every transcript, activity or statusline event.
     private(set) var membership = Membership()
@@ -106,6 +111,7 @@ final class MacStore {
         started = true
         defer { started = false }
         var attempt = 0
+        if autoReconnect { startWatchdog() }
         while !stopped && !Task.isCancelled {
             let stream = await api.events()
             do {
@@ -131,9 +137,62 @@ final class MacStore {
         }
     }
 
+    /// Fetch the whole state again (after a failed job: some of it already happened).
+    func reconcile() async {
+        if let snapshot = try? await api.fetchState() { load(snapshot) }
+    }
+
     func stop() {
         stopped = true
         backoff?.cancel()
+        watchdog?.cancel()
+    }
+
+    // MARK: Service watchdog
+
+    /// Health every `interval`; `timeout` without an answer is a miss, two misses mark the service stalled.
+    func startWatchdog(interval: Duration = .seconds(10), timeout: Duration = .seconds(5)) {
+        guard watchdog == nil else { return }
+        watchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard let self, !self.stopped else { return }
+                await self.checkHealth(timeout: timeout)
+            }
+        }
+    }
+
+    #if DEBUG
+    func debugMarkStalled() { serviceStalled = true }
+    /// Screenshot aid: a running removal job for a project.
+    func debugShowJob(_ job: Job?, projectId: String) { projectJobs[projectId] = job }
+    #endif
+
+    func checkHealth(timeout: Duration = .seconds(5)) async {
+        let api = self.api
+        let ok = await Self.answers(within: timeout) { _ = try await api.health() }
+        if ok {
+            missedHealth = 0
+            if serviceStalled { serviceStalled = false }
+        } else {
+            missedHealth += 1
+            if missedHealth >= 2, !serviceStalled { serviceStalled = true }
+        }
+    }
+
+    /// Whether `work` finishes without error within `timeout` (a hung request counts as no answer; it is left to
+    /// finish or time out on its own).
+    nonisolated static func answers(within timeout: Duration, _ work: @escaping @Sendable () async throws -> Void) async -> Bool {
+        await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            let once = ResumeOnce(c)
+            Task {
+                do { try await work(); once.resume(true) } catch { once.resume(false) }
+            }
+            Task {
+                try? await Task.sleep(for: timeout)
+                once.resume(false)
+            }
+        }
     }
 
     /// Cut a reconnect wait short.
@@ -272,6 +331,11 @@ final class MacStore {
             activity.observe(threadId: t.id, from: state.thread(t.id)?.status, to: t.status, at: now)
         case .threadRemoved(let id):
             activity.forget(id)
+        case .jobUpdated(let job):
+            // Only removals this app follows (it started them); the follower polls as well.
+            if let pid = job.projectID, let current = projectJobs[pid], current.id == job.id, job.updatedAt >= current.updatedAt {
+                projectJobs[pid] = job
+            }
         default:
             break
         }
@@ -445,6 +509,20 @@ final class MacStore {
         let human = ErrorText.humanize(error)
         toast = Toast(message: "\(what). \(human.sentence)", details: human.details)
         noteUnavailable(error)
+        if Self.isOutOfTerminals(error) {
+            // The daemon's own sentence says what to do; add how many shells ccx holds (health counts them).
+            let api = self.api, shown = toast?.id
+            Task { [weak self] in
+                guard let n = (try? await api.health())?.shells, let self, let t = self.toast, t.id == shown else { return }
+                self.toast = Toast(message: "\(t.message) ccx has \(n) shell\(n == 1 ? "" : "s") open.", details: t.details)
+            }
+        }
+    }
+
+    /// 503 "the Mac has no free terminal left" (tmux could not fork a pty).
+    nonisolated static func isOutOfTerminals(_ error: any Error) -> Bool {
+        guard case DaemonClientError.http(503, _, let message?) = error else { return false }
+        return message.contains("no free terminal")
     }
 
     func info(_ message: String, revealPath: String? = nil) {
@@ -472,11 +550,40 @@ final class MacStore {
     }
 
     /// The receipt (what was kept on disk), or the daemon's refusal as a sentence.
+    /// Running project removals (202 + job), by project id: the sheet shows their progress.
+    private(set) var projectJobs: [String: Job] = [:]
+    /// How often a followed job is polled (tests shorten it).
+    @ObservationIgnored var jobPollInterval: Duration = .seconds(1)
+
+    /// A large project is removed by a daemon job (QA P1: the answer never came): its progress shows in
+    /// `projectJobs` until it ends; then the receipt (`job.result`), or on failure the state is fetched again
+    /// (what was removed stays removed) before the sheet offers Retry.
     func deleteProject(_ id: String, force: Bool) async -> Result<DeleteProjectResponse?, DeleteFailure> {
         do {
-            let r = try await api.deleteProject(id: id, force: force)
-            apply(.projectRemoved(id: id))
-            return .success(r)
+            switch try await api.deleteProject(id: id, force: force) {
+            case .done(let r):
+                apply(.projectRemoved(id: id))
+                return .success(r)
+            case .job(let job):
+                projectJobs[id] = job
+                defer { projectJobs[id] = nil }
+                let api = self.api
+                let final = await JobFollower.follow(job, interval: jobPollInterval,
+                                                     fetch: { try await api.job(id: $0) },
+                                                     latest: { [weak self] in self?.projectJobs[id] },
+                                                     update: { [weak self] in self?.projectJobs[id] = $0 })
+                switch final.state {
+                case .succeeded:
+                    apply(.projectRemoved(id: id))
+                    return .success(final.result)
+                case .failed:
+                    await reconcile()
+                    return .failure(DeleteFailure(sentence: final.failureText, details: final.error?.message))
+                case .running:
+                    return .failure(DeleteFailure(sentence: "The removal is still running on your Mac. Its result appears here when it ends; check again in a moment.",
+                                                  details: final.id))
+                }
+            }
         } catch let DaemonClientError.http(status, _, message) where status == 409 {
             return .failure(DeleteFailure(sentence: ErrorText.humanize(message ?? "The project still has running threads.").sentence,
                                           details: message))
@@ -598,21 +705,31 @@ final class MacStore {
         await run("Couldn't trust the folder") { try await api.trustThread(id: id) }
     }
 
-    func adopt(_ id: String, force: Bool) async -> String? {
+    func adopt(_ id: String, force: Bool) async -> ProcessCheckRefusal? {
         do {
             try await api.adoptThread(id: id, force: force)
             return nil
-        } catch let DaemonClientError.http(_, _, message?) {
-            return message
         } catch {
-            return ErrorText.humanize(error).sentence
+            return ProcessCheckRefusal(error)
         }
     }
 
-    /// `confirmed`: the `openElsewhere` the sheet showed; only those processes are ended.
-    func takeover(_ id: String, confirmed: OpenElsewhere) async -> Bool {
-        await run("Couldn't open the session here") {
+    /// "Check Again" after `writers_unknown`: the daemon's preflight; nil when moving is possible again.
+    func adoptRecheck(_ id: String) async -> ProcessCheckRefusal? {
+        guard let r = try? await api.adoptCheck(id: id), r.writersUnknown == true else { return nil }
+        return ProcessCheckRefusal(message: r.reason.map { HumanError.sentence(HumanError.stripIds($0)) }
+                                       ?? "ccx couldn't check which claude processes are running. Check again in a moment.",
+                                   writersUnknown: true)
+    }
+
+    /// `confirmed`: the `openElsewhere` the sheet showed; only those processes are ended. Returns why it did not
+    /// happen (shown in the sheet, with Retry when the process check failed), nil on success.
+    func takeover(_ id: String, confirmed: OpenElsewhere) async -> ProcessCheckRefusal? {
+        do {
             if let t = try await api.takeoverThread(id: id, processes: confirmed.confirmedProcesses) { apply(.threadUpserted(t)) }
+            return nil
+        } catch {
+            return ProcessCheckRefusal(error)
         }
     }
 

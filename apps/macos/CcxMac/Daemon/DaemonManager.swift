@@ -188,6 +188,13 @@ final class DaemonManager {
         readiness = try? JSONDecoder().decode(Readiness.self, from: Data(#"{"service":true,"claude":false}"#.utf8))
     }
 
+    /// Screenshot aid: claude installed, sign-in "unknown" (an API key in settings the daemon could not read).
+    func debugFakeSignInUnknown() {
+        let json = #"{"tmux":{"name":"tmux","ok":true,"version":"3.6a"},"claude":{"name":"claude","ok":true,"path":"/Users/me/.local/bin/claude","version":"2.1.347","signedIn":"unknown"},"git":{"name":"git","ok":true,"path":"/usr/bin/git","version":"2.50.1"},"checkedAt":2}"#
+        daemonTools = try? JSONDecoder().decode(Prerequisites.self, from: Data(json.utf8))
+        readiness = try? JSONDecoder().decode(Readiness.self, from: Data(#"{"service":true,"claude":true}"#.utf8))
+    }
+
     /// Screenshot aid: show the onboarding over a running app.
     func debugShowOnboarding() {
         installComplete = true
@@ -251,6 +258,9 @@ final class DaemonManager {
     /// The tools that keep new Claude threads from starting (or claude signed out), as the daemon sees them.
     var blockingTools: [Prerequisite] { daemonTools?.all.filter { !$0.usable } ?? [] }
 
+    /// claude runs but the daemon could not verify its sign-in ("unknown"): a small note, never a blocking banner.
+    var signInUnverified: Bool { daemonTools?.claude.signInUnverified ?? false }
+
     /// Ready to start Claude: the daemon says so (older daemons: no missing local tools).
     var readyForClaude: Bool {
         if let readiness { return readiness.claude }
@@ -303,6 +313,7 @@ final class DaemonManager {
     nonisolated static func runStreaming(_ exe: String, _ args: [String],
                                          onOutput: @escaping @MainActor (String) -> Void) async -> Int32 {
         await withCheckedContinuation { (c: CheckedContinuation<Int32, Never>) in
+            let once = ResumeOnce(c)
             let p = Process()
             p.executableURL = URL(fileURLWithPath: exe)
             p.arguments = args
@@ -320,11 +331,11 @@ final class DaemonManager {
             }
             p.terminationHandler = { proc in
                 pipe.fileHandleForReading.readabilityHandler = nil
-                c.resume(returning: proc.terminationStatus)
+                once.resume(proc.terminationStatus)
             }
             do { try p.run() } catch {
                 pipe.fileHandleForReading.readabilityHandler = nil
-                c.resume(returning: -1)
+                once.resume(-1)
             }
         }
     }

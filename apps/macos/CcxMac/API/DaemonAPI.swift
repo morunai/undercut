@@ -19,7 +19,10 @@ protocol DaemonAPI: Sendable {
     /// `PATCH /v1/projects/:id {name}` (display name only).
     func renameProject(id: String, name: String) async throws
     /// `DELETE /v1/projects/:id[?force=true]`: 409 while it has threads and no `force`. Files are never touched.
-    func deleteProject(id: String, force: Bool) async throws -> DeleteProjectResponse?
+    /// 200: the receipt; 202 (a large project, capability `jobs`): the job that goes on removing it.
+    func deleteProject(id: String, force: Bool) async throws -> ProjectDeleteAnswer
+    /// `GET /v1/jobs/:id`.
+    func job(id: String) async throws -> Job
     /// `GET /v1/projects/:id/delete-preview`: exactly what a forced delete would do now.
     func projectDeletePreview(id: String) async throws -> ProjectDeletePreview
 
@@ -43,6 +46,8 @@ protocol DaemonAPI: Sendable {
     func trustThread(id: String) async throws
     /// `POST /v1/threads/:id/adopt[?force=true]`: "Move into ccx".
     func adoptThread(id: String, force: Bool) async throws
+    /// `GET /v1/threads/:id/adopt`: what a move would do now (`writersUnknown`: the process check itself failed).
+    func adoptCheck(id: String) async throws -> AdoptCheckResponse
     /// `POST /v1/threads/:id/takeover`: end the claude that has this session open in another terminal
     /// (`Thread.openElsewhere.pids`) and resume it in ccx's window.
     /// `processes`: exactly the `openElsewhere.processes` the user confirmed; 409 when that set changed.
@@ -183,9 +188,11 @@ struct HealthInfo: Decodable, Equatable, @unchecked Sendable {
     /// tmux / claude / git as the daemon runs them; absent until its first check finished.
     var prerequisites: Prerequisites?
     var fingerprint: String?
+    /// How many terminals (tmux panes, each a pty) ccx holds open; shown when the Mac runs out of them.
+    var shells: Int?
 
     enum CodingKeys: String, CodingKey {
-        case ok, version, build, pid, startedAt, executable, capabilities, folderAccess, ready, prerequisites, fingerprint
+        case ok, version, build, pid, startedAt, executable, capabilities, folderAccess, ready, prerequisites, fingerprint, shells
     }
 
     init(ok: Bool = true, version: String, build: String? = nil, pid: Int? = nil, capabilities: [String] = []) {
@@ -208,6 +215,7 @@ struct HealthInfo: Decodable, Equatable, @unchecked Sendable {
         capabilities = (try? c.decode([String].self, forKey: .capabilities)) ?? []
         ready = try? c.decode(Readiness.self, forKey: .ready)
         prerequisites = try? c.decode(Prerequisites.self, forKey: .prerequisites)
+        shells = (try? c.decode(ShellCount.self, forKey: .shells))?.live
         fingerprint = try? c.decode(String.self, forKey: .fingerprint)
     }
 

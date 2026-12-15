@@ -77,7 +77,13 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         if let error { throw error }
     }
 
-    func health() async throws -> HealthInfo { try record("health"); return healthResult }
+    /// Health that takes this long to answer (a stalled service).
+    var healthDelay: Duration?
+    func health() async throws -> HealthInfo {
+        try record("health")
+        if let healthDelay { try? await Task.sleep(for: healthDelay) }
+        return healthResult
+    }
     func fetchState() async throws -> StateSnapshot { try record("state"); return snapshot }
     func events() async -> AsyncStream<MacEvent> {
         let events = eventsToSend.map { MacEvent.daemon($0) } + macEventsToSend
@@ -89,9 +95,20 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     func createProject(path: String, name: String?) async throws -> Project { try record("createProject \(path)"); return Fixtures.project() }
     func renameProject(id: String, name: String) async throws { try record("renameProject \(id) \(name)") }
     var deleteProjectResult: DeleteProjectResponse?
-    func deleteProject(id: String, force: Bool) async throws -> DeleteProjectResponse? {
+    /// A 202 answer instead of the receipt.
+    var deleteProjectJob: Job?
+    func deleteProject(id: String, force: Bool) async throws -> ProjectDeleteAnswer {
         try record("deleteProject \(id) force=\(force)")
-        return deleteProjectResult
+        if let deleteProjectJob { return .job(deleteProjectJob) }
+        return .done(deleteProjectResult)
+    }
+    /// What `GET /v1/jobs/:id` answers, in order (the last one repeats).
+    var jobAnswers: [Job] = []
+    func job(id: String) async throws -> Job {
+        try record("job \(id)")
+        let next = lock.withLock { jobAnswers.count > 1 ? jobAnswers.removeFirst() : jobAnswers.first }
+        guard let next else { throw DaemonClientError.http(status: 404, code: "not_found", message: nil) }
+        return next
     }
     var projectPreview: ProjectDeletePreview?
     func projectDeletePreview(id: String) async throws -> ProjectDeletePreview {
@@ -233,6 +250,12 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     func openThread(id: String) async throws { try record("open \(id)") }
     func trustThread(id: String) async throws { try record("trust \(id)") }
     func adoptThread(id: String, force: Bool) async throws { try record("adopt \(id) force=\(force)") }
+    var adoptCheckResult: AdoptCheckResponse?
+    func adoptCheck(id: String) async throws -> AdoptCheckResponse {
+        try record("adoptCheck \(id)")
+        guard let adoptCheckResult else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
+        return adoptCheckResult
+    }
     var takeoverResult: CcxThread?
     func takeoverThread(id: String, processes: [ProcessIdentity]) async throws -> CcxThread? {
         try record("takeover \(id) \(processes.map { "\($0.pid)@\($0.started)" }.joined(separator: ","))")

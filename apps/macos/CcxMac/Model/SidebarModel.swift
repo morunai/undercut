@@ -189,6 +189,9 @@ struct SidebarModel: Equatable, Sendable {
                     let summary = ToolSummary.summary(toolName: p.toolName, input: p.input)
                     let detail = summary.isEmpty ? (p.summary ?? "") : summary
                     live = SidebarLive(verb: p.toolName, detail: firstLine(detail), waiting: true)
+                } else if let q = t.terminalQuestion(hasPermission: false) {
+                    // Answerable only in the terminal (§12): what it asks, Review opens the terminal on it.
+                    live = SidebarLive(verb: "In the terminal", detail: q.rowText, waiting: true)
                 } else if t.awaitingTrust == true {
                     live = SidebarLive(verb: "Trust this folder?", detail: "", waiting: true)
                 } else {
@@ -309,13 +312,10 @@ struct SidebarModel: Equatable, Sendable {
         return String(first.prefix(2)).uppercased()
     }
 
-    /// Workspace: how many repositories its lanes span; repo: the branch of the main checkout (from a thread working
+    /// Workspace: "3 repos · 1 lane" (child repos apart from lanes); repo: the branch of the main checkout (from a thread working
     /// there), else nothing.
     static func subtitle(_ p: Project, threads: [CcxThread], lanes: [Lane]) -> String {
-        if p.isWorkspace {
-            let repos = Set(lanes.filter { $0.projectID == p.id }.map(\.repoName)).count
-            return repos == 0 ? "workspace" : "\(repos) repo\(repos == 1 ? "" : "s")"
-        }
+        if p.isWorkspace { return p.workspaceSummary(lanes: lanes) }
         let main = threads.filter { ($0.worktreePath ?? "").isEmpty && !($0.branch ?? "").isEmpty }
             .max { $0.updatedAt < $1.updatedAt }
         return main?.branch ?? ""

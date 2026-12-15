@@ -129,8 +129,8 @@ final class MacStoreTests: XCTestCase {
         let shown = try XCTUnwrap(store.openElsewhere("thr_1"))
         XCTAssertEqual(shown.pid, 5)
         api.takeoverResult = Fixtures.thread()
-        let ok = await store.takeover("thr_1", confirmed: shown)
-        XCTAssertTrue(ok)
+        let refusal = await store.takeover("thr_1", confirmed: shown)
+        XCTAssertNil(refusal)
         XCTAssertNil(store.openElsewhere("thr_1"))
         XCTAssertEqual(api.calls.last, "takeover thr_1 5@Tue Dec 15 01:23:45 2026", "only the confirmed process")
     }

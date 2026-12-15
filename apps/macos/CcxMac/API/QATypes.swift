@@ -30,6 +30,9 @@ struct DeleteRequestChoices: Equatable, Sendable {
     var removeWorktree: Bool?
     var deleteBranch: Bool?
     var discardChanges: Bool?
+    /// With `deleteBranch` on a branch that is not merged: the tip the preview showed (`DeleteBranchPlan.commit`).
+    /// The daemon deletes it only while it still points there (409 `branch_unmerged` otherwise).
+    var branchTip: String?
     /// Workspace lanes to remove / whose branches to delete too (lane ids).
     var removeLanes: [String] = []
     var deleteLaneBranches: [String] = []
@@ -45,6 +48,7 @@ struct DeleteRequestChoices: Equatable, Sendable {
         if let removeWorktree { q.append(URLQueryItem(name: "removeWorktree", value: String(removeWorktree))) }
         if let deleteBranch { q.append(URLQueryItem(name: "deleteBranch", value: String(deleteBranch))) }
         if let discardChanges { q.append(URLQueryItem(name: "discardChanges", value: String(discardChanges))) }
+        if let branchTip { q.append(URLQueryItem(name: "branchTip", value: branchTip)) }
         return q
     }
 
@@ -55,6 +59,7 @@ struct DeleteRequestChoices: Equatable, Sendable {
         if let removeWorktree { b["removeWorktree"] = AnyEncodable(removeWorktree) }
         if let deleteBranch { b["deleteBranch"] = AnyEncodable(deleteBranch) }
         if let discardChanges { b["discardChanges"] = AnyEncodable(discardChanges) }
+        if let branchTip { b["branchTip"] = AnyEncodable(branchTip) }
         if !removeLanes.isEmpty { b["removeLanes"] = AnyEncodable(removeLanes) }
         if !deleteLaneBranches.isEmpty { b["deleteLaneBranches"] = AnyEncodable(deleteLaneBranches) }
         return b.isEmpty ? nil : b
@@ -181,9 +186,30 @@ extension Prerequisites {
     var all: [Prerequisite] { [tmux, claude, git] }
 }
 
+/// What the daemon knows about Claude Code's sign-in (`claude.signedIn`: true / false / "unknown").
+enum SignInState: Equatable, Sendable {
+    case signedIn, signedOut
+    /// A settings file could not be read, or an older daemon did not say: never a Sign In banner.
+    case unverified
+}
+
 extension Prerequisite {
-    /// Usable as the daemon runs it: installed, new enough, and (claude) not known to be signed out.
-    var usable: Bool { ok && signedIn != false }
+    var signInState: SignInState {
+        if signInVerified == true { return .signedIn }
+        switch signedIn {
+        case .bool(true)?: return .signedIn
+        case .bool(false)?: return .signedOut
+        case .enumeration?, nil: return .unverified
+        }
+    }
+
+    /// Usable as the daemon runs it: installed, new enough, and (claude) not known to be signed out. "Unknown" is
+    /// usable: only a confirmed sign-out blocks.
+    var usable: Bool { ok && signInState != .signedOut }
+
+    /// claude is installed and runs, but the daemon could not tell whether it is signed in (QA P1: an API key in
+    /// Claude's settings looked like "not signed in" over every terminal).
+    var signInUnverified: Bool { name == .claude && ok && signInState == .unverified && signedIn != nil }
 
     var displayName: String {
         switch name {

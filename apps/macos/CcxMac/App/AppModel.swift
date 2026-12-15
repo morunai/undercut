@@ -55,8 +55,12 @@ final class AppModel {
     private(set) var tabs: TabsModel {
         didSet { if tabs != oldValue { persistTabs() } }
     }
-    var paletteOpen = false
-    var sheet: SheetRequest?
+    var paletteOpen = false {
+        didSet { if paletteOpen != oldValue { InputCapture.shared.refresh() } }
+    }
+    var sheet: SheetRequest? {
+        didSet { if sheet != oldValue { InputCapture.shared.refresh() } }
+    }
     var rightPanel: RightPanel?
     var selectedAgentId: String?
     var columnVisibility: NavigationSplitViewVisibility = .all
@@ -129,6 +133,42 @@ final class AppModel {
         store.onUnavailable = { Task { await manager.refreshHealth() } }
     }
 
+    /// The keyboard belongs to an overlay (palette, sheet) or a field: terminals take no input (`InputCapture`).
+    func installInputCapture(_ capture: InputCapture = .shared) {
+        capture.modelCaptured = { [weak self] in
+            guard let self else { return false }
+            return self.paletteOpen || self.sheet != nil
+        }
+        capture.onRelease = { [weak self] previous, requested in
+            self?.restoreTerminalFocus(previous: previous, requested: requested)
+        }
+    }
+
+    /// After an overlay closed: the terminal something asked for meanwhile (a tab opened from the palette), else the
+    /// one that had the keyboard if it is still on screen, else the active tab's.
+    func restoreTerminalFocus(previous: NSView?, requested: NSView?) {
+        func shown(_ v: NSView?) -> NSView? {
+            guard let v, v.window != nil, !v.isHiddenOrHasHiddenAncestor else { return nil }
+            return v
+        }
+        let apply = { [weak self] in
+            guard let self, !InputCapture.shared.isCaptured else { return }
+            if let v = shown(requested) ?? shown(previous) {
+                v.window?.makeFirstResponder(v)
+            } else if let tab = self.activeTab {
+                self.terminals.existing(tab.ptyTarget)?.focus()
+            }
+        }
+        // After SwiftUI has finished closing the overlay (a sheet hands the window back first).
+        DispatchQueue.main.async {
+            apply()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                let responder = NSApp.keyWindow?.firstResponder
+                if responder == nil || responder is NSWindow { apply() }
+            }
+        }
+    }
+
     /// The unit tests run inside the app: never touch a daemon or launchd from there.
     static var isUnitTestHost: Bool { ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil }
 
@@ -151,6 +191,7 @@ final class AppModel {
     func start() {
         guard !started, !Self.isUnitTestHost else { return }
         started = true
+        installInputCapture()
         #if DEBUG
         Automation.install(model: self)
         #endif
@@ -175,6 +216,7 @@ final class AppModel {
         store.onEvent = { [weak self] event, before in
             guard let self else { return }
             self.notifier.handle(event, statusBefore: before, store: self.store)
+            self.noteClaudeActivity()
             if case .pairingRequested = event, self.sheet == nil { self.sheet = .pairPhone }
             if case .pairingResolved(let claim, let device) = event, claim.status == .approved { self.pairing.noteApproved(device) }
         }
@@ -364,6 +406,15 @@ final class AppModel {
         backwards ? h.previous() : h.next()
     }
 
+    /// "Show Terminal" / Review for a question only the terminal can answer: open the tab, back to live, keyboard in.
+    func showTerminal(_ threadId: String) {
+        open(.thread(threadId))
+        let h = history(threadId)
+        if h.isScrolledBack { Task { await h.jumpToLive() } }
+        terminals.existing(.thread(threadId))?.scrolledBack = false
+        focusMain(threadId)
+    }
+
     func jumpToLive() {
         guard let t = activeThread else { return }
         let h = history(t.id)
@@ -449,6 +500,28 @@ final class AppModel {
 
     /// Observation hook for `recoveryToShow` (defaults are not observed).
     private(set) var recoveryDismissals = 0
+
+    // MARK: Sign-in unverified (QA P1)
+
+    /// The note shows while the daemon could not verify claude's sign-in, until dismissed or a Claude turn ran.
+    var showsSignInUnverified: Bool {
+        daemon.signInUnverified && !signInNoteDismissed && !claudeHasWorked
+    }
+
+    /// Latched once a Claude turn ran in some thread (working, or its spinner line): sign-in evidently works.
+    private(set) var claudeHasWorked = false
+
+    /// Called for every store event (cheap until the note is needed).
+    func noteClaudeActivity() {
+        guard !claudeHasWorked, daemon.signInUnverified else { return }
+        if !store.state.activities.isEmpty || store.state.threads.contains(where: { $0.status == .working }) {
+            claudeHasWorked = true
+        }
+    }
+
+    private(set) var signInNoteDismissed = false
+
+    func dismissSignInUnverified() { signInNoteDismissed = true }
 
     private func focusSelectedTerminal() {
         guard let sel = tabs.selected else { return }

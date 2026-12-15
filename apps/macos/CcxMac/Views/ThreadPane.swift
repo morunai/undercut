@@ -79,6 +79,13 @@ struct ThreadPane: View {
                         Button("Deny") { decide(p, allow: false) }.buttonStyle(SecondaryButtonStyle())
                         Button("Allow") { decide(p, allow: true) }.buttonStyle(PrimaryButtonStyle())
                     }
+                } else if let q = thread.terminalQuestion(hasPermission: false) {
+                    // No card can answer it (Esc, an expired request): say what it asks and go to the terminal.
+                    Banner(symbol: "terminal", tint: .ccxStatusNeedsInputDot,
+                           title: "Claude is asking in the terminal", detail: q.text) {
+                        Button("Show Terminal") { model.showTerminal(thread.id) }.buttonStyle(PrimaryButtonStyle())
+                    }
+                    .accessibilityIdentifier("banner.pendingInput")
                 }
                 ExitBanner(thread: thread)
             }
@@ -108,19 +115,40 @@ struct ThreadPane: View {
         (model.store.openElsewhere(thread.id) != nil && { if case .terminal = ThreadPaneContent.of(thread) { true } else { false } }())
             || (thread.awaitingTrust == true && TabExitState.of(thread) == nil)
             || model.store.state.pendingPermission(forThread: thread.id) != nil || TabExitState.of(thread) != nil
+            || thread.terminalQuestion(hasPermission: false) != nil
     }
 }
 
 /// Header row: status + title + working line on the left, branch / meters / actions on the right.
+/// The right pane of a split: its header ends with Close, apart from the header's own buttons (QA P2: an overlaid ✕
+/// sat on top of More).
+struct SplitPaneKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var isSplitPane: Bool {
+        get { self[SplitPaneKey.self] }
+        set { self[SplitPaneKey.self] = newValue }
+    }
+}
+
 struct PaneHeader<Leading: View, Trailing: View>: View {
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
+    @Environment(\.isSplitPane) private var isSplitPane
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         HStack(spacing: 8) {
             leading
             Spacer(minLength: 8)
             trailing
+            if isSplitPane {
+                Rectangle().fill(Chrome.hairline).frame(width: 1, height: 16).padding(.horizontal, 2)
+                BarButton(symbol: "xmark", help: "Close Split (⌘D)") { model.toggleSplit() }
+                    .accessibilityIdentifier("split.close")
+            }
         }
         .padding(.horizontal, 14)
         .frame(height: 34)
@@ -148,7 +176,8 @@ private struct ThreadHeader: View {
                 Button { model.open(.thread(parent.id)) } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "arrow.turn.down.right").font(.system(size: 9, weight: .semibold))
-                        Text("from \(parent.title)").lineLimit(1)
+                        // The end of a fork's title is what tells it apart ("… (fork)", "… 2"): cut the middle.
+                        Text("from \(parent.title)").lineLimit(1).truncationMode(.middle)
                         if let n = thread.forkPointMessageIndex { Text("· msg #\(n)") }
                     }
                     .font(.system(size: 11.5))
@@ -405,7 +434,7 @@ private struct UnmanagedNotice: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
     @State private var busy = false
-    @State private var refusal: String?
+    @State private var refusal: ProcessCheckRefusal?
 
     var body: some View {
         VStack(spacing: 12) {
@@ -422,9 +451,13 @@ private struct UnmanagedNotice: View {
                     // The session's own claude is still running there: take over closes exactly that process
                     // (after showing its pid) and resumes it here.
                     Button("Take Over…") { model.sheet = .takeover(thread.id) }.buttonStyle(PrimaryButtonStyle())
+                } else if refusal?.writersUnknown == true {
+                    // ccx could not check which claude processes run: nothing to confirm, only check again.
+                    Button("Check Again") { recheck() }.buttonStyle(PrimaryButtonStyle()).disabled(busy)
+                        .accessibilityIdentifier("move.checkAgain")
                 } else {
                     Button("Move into ccx") { move(force: false) }.buttonStyle(PrimaryButtonStyle()).disabled(busy)
-                    if let refusal, UnmanagedMove.offersForce(refusal: refusal, openElsewhere: thread.openElsewhere) {
+                    if let refusal, UnmanagedMove.offersForce(refusal: refusal.message, openElsewhere: thread.openElsewhere) {
                         // A claude runs in the folder but it is not this session: moving does not close it.
                         Button("It's Another Session — Move Anyway") { move(force: true) }
                             .buttonStyle(SecondaryButtonStyle()).disabled(busy)
@@ -432,8 +465,9 @@ private struct UnmanagedNotice: View {
                 }
             }
             if let refusal {
-                Text(refusal).font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusNeedsInputFg)
+                Text(refusal.message).font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusNeedsInputFg)
                     .multilineTextAlignment(.center).frame(maxWidth: 420)
+                    .accessibilityIdentifier("move.refusal")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -443,6 +477,14 @@ private struct UnmanagedNotice: View {
         busy = true
         Task {
             refusal = await model.store.adopt(thread.id, force: force)
+            busy = false
+        }
+    }
+
+    private func recheck() {
+        busy = true
+        Task {
+            refusal = await model.store.adoptRecheck(thread.id)
             busy = false
         }
     }

@@ -158,7 +158,23 @@ private struct ConnectionBanner: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if model.store.hasLoaded, case .offline = model.store.connection, model.daemon.phase == .ready {
+        if model.store.hasLoaded, model.store.serviceStalled, model.daemon.phase == .ready {
+            HStack(spacing: 8) {
+                Image(systemName: "hourglass").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.ccxStatusNeedsInputDot)
+                Text("ccx's background service isn't responding. What you see may be out of date; Claude and your shells keep running in tmux.")
+                    .font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
+                Spacer()
+                Button("Check Again") {
+                    Task { await model.store.checkHealth(); await model.daemon.refreshHealth() }
+                    model.store.retryNow()
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 5)
+            .background(Color.ccxStatusNeedsInputTint)
+            .accessibilityIdentifier("banner.serviceStalled")
+        } else if model.store.hasLoaded, case .offline = model.store.connection, model.daemon.phase == .ready {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.mini)
                 Text("Reconnecting to the daemon… Claude keeps running in the background.")
@@ -187,12 +203,8 @@ private struct SplitPane: View {
         .overlay(alignment: .top) {
             Rectangle().fill(focused ? Color.ccxAccentDefault : .clear).frame(height: 2)
         }
-        .overlay(alignment: .topTrailing) {
-            if isSplit {
-                BarButton(symbol: "xmark", help: "Close Split (⌘D)") { model.toggleSplit() }
-                    .padding(.top, 5).padding(.trailing, 6)
-            }
-        }
+        // Close sits in the pane's header, after More, with its own hit area.
+        .environment(\.isSplitPane, isSplit)
         .simultaneousGesture(TapGesture().onEnded { model.splitFocused = isSplit })
     }
 }

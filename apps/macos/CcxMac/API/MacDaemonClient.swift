@@ -80,9 +80,8 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.pingInterval)
                 if Task.isCancelled { return }
-                let alive = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
-                    socket.sendPing { error in c.resume(returning: error == nil) }
-                }
+                // Single resume however often URLSession calls back; a ping without answer times out.
+                let alive = await SocketPing.ping(socket)
                 if !alive {
                     socket.cancel(with: .goingAway, reason: nil)
                     return
@@ -106,10 +105,14 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         _ = try await send("PATCH", "v1/projects/\(escape(id))", body: UpdateProjectRequest(name: name, pinned: nil))
     }
 
-    func deleteProject(id: String, force: Bool) async throws -> DeleteProjectResponse? {
-        let data = try await send("DELETE", "v1/projects/\(escape(id))",
-                                  query: force ? [URLQueryItem(name: "force", value: "true")] : [])
-        return try? JSONDecoder().decode(DeleteProjectResponse.self, from: data)
+    func deleteProject(id: String, force: Bool) async throws -> ProjectDeleteAnswer {
+        let (data, status) = try await sendWithStatus("DELETE", "v1/projects/\(escape(id))",
+                                                      query: force ? [URLQueryItem(name: "force", value: "true")] : [])
+        return ProjectDeleteAnswer.decode(status: status, data: data)
+    }
+
+    func job(id: String) async throws -> Job {
+        try JSONDecoder().decode(Job.self, from: try await send("GET", "v1/jobs/\(escape(id))"))
     }
 
     func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread {
@@ -157,6 +160,10 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
 
     func trustThread(id: String) async throws {
         _ = try await send("POST", "v1/threads/\(escape(id))/trust")
+    }
+
+    func adoptCheck(id: String) async throws -> AdoptCheckResponse {
+        try JSONDecoder().decode(AdoptCheckResponse.self, from: try await send("GET", "v1/threads/\(escape(id))/adopt"))
     }
 
     func adoptThread(id: String, force: Bool) async throws {
@@ -237,18 +244,23 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
 
     func send(_ method: String, _ path: String, query: [URLQueryItem] = [], body: (any Encodable)? = nil,
                       retryOn401: Bool = true) async throws -> Data {
+        try await sendWithStatus(method, path, query: query, body: body, retryOn401: retryOn401).data
+    }
+
+    func sendWithStatus(_ method: String, _ path: String, query: [URLQueryItem] = [], body: (any Encodable)? = nil,
+                        retryOn401: Bool = true) async throws -> (data: Data, status: Int) {
         let req = try makeRequest(method, path, query: query, body: body)
         let (data, response) = try await session.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401, retryOn401 {
             reloadToken()
-            return try await send(method, path, query: query, body: body, retryOn401: false)
+            return try await sendWithStatus(method, path, query: query, body: body, retryOn401: false)
         }
         guard (200..<300).contains(status) else {
             // Lenient: an error code newer than the generated `ErrorCode` must not hide the message.
             let err = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? [String: Any]
             throw DaemonClientError.http(status: status, code: err?["code"] as? String, message: err?["message"] as? String)
         }
-        return data
+        return (data, status)
     }
 }

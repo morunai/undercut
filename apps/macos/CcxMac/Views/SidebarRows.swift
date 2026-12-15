@@ -37,10 +37,11 @@ struct ThreadRow: View {
                     if row.isFork && !preview {
                         Text("↳").foregroundStyle(SB.faint)
                     }
+                    // Middle truncation keeps what tells nested forks apart ("Check our … (fork)").
                     Text(row.title)
                         .foregroundStyle(titleColor)
                         .lineLimit(1)
-                        .truncationMode(.tail)
+                        .truncationMode(.middle)
                     if row.pinned {
                         Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(SB.faint)
                     }
@@ -158,7 +159,7 @@ struct ThreadRow: View {
                 .help("More")
             }
         } else if row.isWaiting {
-            ReviewButton { model.open(.thread(row.id)) }
+            ReviewButton { model.showTerminal(row.id) }
         } else if let tag = row.exitTag {
             Text(tag).font(.system(size: 9.5, weight: .heavy)).tracking(0.4).fixedSize()
                 .foregroundStyle(SB.failedText)
@@ -363,7 +364,6 @@ struct GroupHeader: View {
     @State private var hover = false
     @State private var dropTarget = false
     @State private var draft = ""
-    @FocusState private var fieldFocused: Bool
 
     var body: some View {
         let g = section.group
@@ -378,24 +378,17 @@ struct GroupHeader: View {
             if renaming {
                 HStack(spacing: 6) {
                     RoundedRectangle(cornerRadius: 2).fill(g.color.base).frame(width: 7, height: 7)
-                    TextField("Group name", text: $draft)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(g.color.text)
-                        .focused($fieldFocused)
-                        .onSubmit { commit() }
-                        .onKeyPress(.escape) { model.renamingGroup = nil; return .handled }
-                        .onChange(of: fieldFocused) { if !fieldFocused && model.renamingGroup == g.id { commit() } }
-                        .frame(minWidth: 60, maxWidth: 160)
-                        .fixedSize()
+                    CaptureField(captureId: "group-rename", placeholder: "Group name", text: $draft,
+                                 font: .systemFont(ofSize: 11.5, weight: .semibold), textColor: NSColor(g.color.text),
+                                 selectAll: true, accessibilityId: "group.renameField",
+                                 onSubmit: { _ in commit() }, onEscape: { model.renamingGroup = nil },
+                                 onFocusLost: { if model.renamingGroup == g.id { commit() } })
+                        .frame(width: 140, height: 15)
                 }
                 .padding(.leading, 7).padding(.trailing, 8).frame(height: 20)
                 .background(RoundedRectangle(cornerRadius: 5).fill(g.color.base.opacity(0.22)))
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(g.color.base.opacity(0.7)))
-                .onAppear {
-                    draft = g.name
-                    DispatchQueue.main.async { fieldFocused = true }
-                }
+                .onAppear { draft = g.name }
             } else {
                 GroupChipLabel(name: g.name, color: g.color)
                     .onTapGesture(count: 2) { model.renamingGroup = g.id }
