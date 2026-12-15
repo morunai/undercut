@@ -165,6 +165,7 @@ private struct SidebarList: View {
         let shown = base.filtered(filter)
         let selected: String? = if case .thread(let id) = model.selectedTab { id } else { nil }
         let items = SidebarLayout.items(shown, selected: selected, expandedDone: model.expandedDone,
+                                        expandedWorktrees: model.expandedWorktrees,
                                         collapsedProjects: model.collapsedProjects, filtering: filter != .all)
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
@@ -240,6 +241,8 @@ extension SidebarList {
             if collapsed { model.collapsedProjects.insert(id) } else { model.collapsedProjects.remove(id) }
         case .setDoneExpanded(let id, let expanded):
             if model.expandedDone.contains(id) != expanded { model.toggleDone(id) }
+        case .setWorktreesExpanded(let id, let expanded):
+            if model.expandedWorktrees.contains(id) != expanded { model.toggleWorktrees(id) }
         case .deleteThread(let id): model.sheet = .deleteThread(id)
         case .deleteGroup(let id): model.askDeleteGroup(id)
         case .deleteProject(let id): model.sheet = .deleteProject(id)
@@ -277,6 +280,8 @@ private struct SidebarItemView: View {
         case .noGroup(let pid): NoGroupLabel(projectId: pid)
         case .done(let pid, let count, let expanded): DoneHeader(projectId: pid, count: count, expanded: expanded)
         case .freeLane(let l): FreeLaneRow(lane: l)
+        case .worktrees(let pid, let count, let dirty, let expanded):
+            WorktreesHeader(projectId: pid, count: count, dirty: dirty, expanded: expanded)
         case .worktree(let w): WorktreeRow(worktree: w)
         case .empty(let pid): EmptyProjectRow(projectId: pid)
         case .gap(let h): Color.clear.frame(height: h)

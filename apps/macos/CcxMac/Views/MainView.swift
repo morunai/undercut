@@ -106,6 +106,8 @@ private struct DetailBody: View {
             }
         } else if let pid = model.projectLanding, let project = store.project(pid) {
             ProjectLanding(project: project)
+        } else if let path = model.worktreeLanding, let worktree = store.worktree(at: path) {
+            WorktreeLanding(worktree: worktree)
         } else if let tab = model.selectedTab {
             if let split = model.split {
                 HStack(spacing: 0) {

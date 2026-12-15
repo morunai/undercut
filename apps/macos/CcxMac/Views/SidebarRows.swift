@@ -307,14 +307,61 @@ struct FreeLaneRow: View {
     }
 }
 
-/// A worktree of the repository no thread works in (made by hand or by a tool): open a terminal or Claude there.
-/// ccx never owns these, so deleting a thread opened here never removes the folder.
+/// "⎇ Worktrees 29 · 18 changed": the worktrees no thread works in (Claude's own, a tool's, made by hand), folded by
+/// default so they do not push the threads down.
+struct WorktreesHeader: View {
+    @Environment(AppModel.self) private var model
+    var projectId: String
+    var count: Int
+    var dirty: Int
+    var expanded: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                .font(.system(size: 8.5, weight: .bold)).foregroundStyle(SB.faint).frame(width: 14, height: 14)
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.branch").font(.system(size: 10.5, weight: .medium))
+                Text("Worktrees").font(.system(size: 11.5, weight: .semibold))
+            }
+            .foregroundStyle(SB.muted)
+            .padding(.leading, 2)
+            Text("\(count)").font(SB.mono).foregroundStyle(SB.faint)
+            if dirty > 0 {
+                HStack(spacing: 3) {
+                    Text("●").font(.system(size: 7))
+                    Text("\(dirty)").font(SB.mono)
+                }
+                .foregroundStyle(SB.waiting)
+                .help("\(dirty) with uncommitted changes")
+            }
+            LinearGradient(colors: [Color(sbHex: 0x2a2a2e), .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(height: 1).frame(maxWidth: .infinity)
+        }
+        .padding(.leading, 2)
+        .padding(.trailing, 6)
+        .frame(height: 28)
+        .padding(.top, 2)
+        .contentShape(Rectangle())
+        .onTapGesture { model.toggleWorktrees(projectId) }
+        .help(expanded ? "Hide worktrees no thread works in" : "Show worktrees no thread works in")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Worktrees, \(count)\(dirty > 0 ? ", \(dirty) with changes" : ""), \(expanded ? "expanded" : "collapsed")")
+        .accessibilityAddTraits([.isHeader, .isButton])
+        .accessibilityAction { model.toggleWorktrees(projectId) }
+    }
+}
+
+/// A worktree of the repository no thread works in (made by hand or by a tool). A click shows it in the detail with
+/// Start Claude / Open Terminal; the hover buttons open one at once. ccx never owns these, so deleting a thread
+/// opened here never removes the folder.
 struct WorktreeRow: View {
     @Environment(AppModel.self) private var model
     var worktree: SidebarWorktree
     @State private var hover = false
 
     var body: some View {
+        let selected = model.worktreeLanding == worktree.path
         HStack(spacing: 8) {
             Image(systemName: "folder").font(.system(size: 11, weight: .regular)).foregroundStyle(SB.faint).frame(width: 14)
             Text(worktree.name).font(.system(size: 12)).foregroundStyle(SB.muted).lineLimit(1)
@@ -331,10 +378,12 @@ struct WorktreeRow: View {
             }
         }
         .padding(.horizontal, 6)
+        .padding(.leading, 14)
         .frame(height: SB.rowHeight)
-        .background(RoundedRectangle(cornerRadius: 5).fill(hover ? SB.hover : .clear))
+        .background(RoundedRectangle(cornerRadius: 5).fill(selected ? SB.boxFill : hover ? SB.hover : .clear))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
+        .onTapGesture { model.showWorktree(worktree.path, projectId: worktree.projectId) }
         .help("\(worktree.path)\n\(worktree.owned ? "Made by \(Brand.name)" : "A worktree made outside \(Brand.name)")")
         .contextMenu {
             Button("Open Terminal Here") { open(.terminal) }
@@ -346,11 +395,7 @@ struct WorktreeRow: View {
     }
 
     private func open(_ kind: NewThreadChoice) {
-        Task {
-            if let t = await model.store.newThread(projectId: worktree.projectId, kind: kind, inWorktree: worktree.path) {
-                model.open(.thread(t.id))
-            }
-        }
+        model.openInWorktree(worktree.path, projectId: worktree.projectId, kind: kind)
     }
 }
 

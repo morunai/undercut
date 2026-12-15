@@ -342,6 +342,12 @@ final class MacStore {
         }
     }
 
+    /// A linked worktree of any project, by its folder.
+    func worktree(at path: String) -> ProjectWorktree? {
+        for list in worktrees.values { if let w = list.first(where: { $0.path == path }) { return w } }
+        return nil
+    }
+
     /// Worktrees of a project that no thread works in (made outside ccx, or left behind): "Open Terminal Here".
     func idleWorktrees(projectId: String) -> [ProjectWorktree] {
         (worktrees[projectId] ?? []).filter { $0.threadIDS.isEmpty }

@@ -67,7 +67,14 @@ final class AppModel {
     /// Project the "+" menu targets when no tab is selected.
     var focusedProjectId: String?
     /// A project just added with nothing in it: the detail shows its "Start Claude / Open Terminal" landing.
-    var projectLanding: String?
+    var projectLanding: String? {
+        didSet { if projectLanding != nil { worktreeLanding = nil } }
+    }
+    /// A worktree no thread works in, clicked in the sidebar: the detail shows it (path) with Start Claude / Open
+    /// Terminal there.
+    var worktreeLanding: String? {
+        didSet { if worktreeLanding != nil { projectLanding = nil } }
+    }
     /// Side-by-side split (⌘D): this tab is shown to the right of the selected one.
     private(set) var split: TabID?
     /// The pane of the split that has keyboard focus (find, shortcuts act on it).
@@ -79,6 +86,8 @@ final class AppModel {
     /// Sidebar: the triage filter, Done sections opened, projects folded, a group whose name is being edited.
     var sidebarFilter: TriageFilter = .all
     var expandedDone: Set<String> = []
+    /// Projects whose list of worktrees no thread works in is open (folded by default).
+    var expandedWorktrees: Set<String> = []
     var collapsedProjects: Set<String> = []
     var renamingGroup: String?
     /// A group to bring into view (palette "Jump to group").
@@ -129,6 +138,7 @@ final class AppModel {
         drawerWidth = w >= 240 && w <= 1200 ? w : 420
         drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
         expandedDone = Set(defaults.stringArray(forKey: "ccx.expandedDone") ?? [])
+        expandedWorktrees = Set(defaults.stringArray(forKey: "ccx.expandedWorktrees") ?? [])
         let manager = self.daemon
         store.onUnavailable = { Task { await manager.refreshHealth() } }
     }
@@ -274,6 +284,7 @@ final class AppModel {
 
     func open(_ tab: TabID) {
         projectLanding = nil
+        worktreeLanding = nil
         if split == tab { split = nil }
         tabs.open(tab)
         if case .thread(let id) = tab, let t = store.thread(id) {
@@ -285,6 +296,7 @@ final class AppModel {
 
     func select(_ tab: TabID) {
         projectLanding = nil
+        worktreeLanding = nil
         if split == tab { split = tabs.selected }
         tabs.select(tab)
         splitFocused = false
@@ -626,6 +638,25 @@ final class AppModel {
     func toggleDone(_ projectId: String) {
         if expandedDone.contains(projectId) { expandedDone.remove(projectId) } else { expandedDone.insert(projectId) }
         defaults.set(Array(expandedDone), forKey: "ccx.expandedDone")
+    }
+
+    func toggleWorktrees(_ projectId: String) {
+        if expandedWorktrees.contains(projectId) { expandedWorktrees.remove(projectId) } else { expandedWorktrees.insert(projectId) }
+        defaults.set(Array(expandedWorktrees), forKey: "ccx.expandedWorktrees")
+    }
+
+    /// A worktree no thread works in, shown in the detail (path, branch, changes) with what to open there.
+    func showWorktree(_ path: String, projectId: String) {
+        worktreeLanding = path
+        focusedProjectId = projectId
+    }
+
+    /// Claude or a shell in a worktree no thread works in; the new thread then owns the row (the folder stays ccx's
+    /// only if ccx made it).
+    func openInWorktree(_ path: String, projectId: String, kind: NewThreadChoice) {
+        Task {
+            if let t = await store.newThread(projectId: projectId, kind: kind, inWorktree: path) { open(.thread(t.id)) }
+        }
     }
 
     func groupColor(forThread id: String) -> GroupColor? { store.sidebar.threadColors[id] }

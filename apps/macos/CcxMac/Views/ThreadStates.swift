@@ -211,6 +211,65 @@ struct ProjectLanding: View {
     }
 }
 
+/// A worktree no thread works in (Claude's own, a tool's, made by hand): where it is, its branch and changes, and
+/// what to open there. Opening one makes a thread that works in it; the folder is never removed with that thread.
+struct WorktreeLanding: View {
+    @Environment(AppModel.self) private var model
+    var worktree: ProjectWorktree
+
+    var body: some View {
+        let name = (worktree.path as NSString).lastPathComponent
+        VStack(spacing: 14) {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: 22, weight: .light)).foregroundStyle(Chrome.textTertiary)
+                .frame(width: 56, height: 56)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.05)))
+            Text(name).font(.system(size: 17, weight: .semibold))
+            VStack(spacing: 4) {
+                if let branch = worktree.branch {
+                    Text(branch).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(Chrome.textSecondary)
+                }
+                Text(Format.shortPath(worktree.path)).font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Chrome.textTertiary).textSelection(.enabled)
+            }
+            if worktree.dirty == true {
+                Label("Uncommitted changes", systemImage: "circle.fill")
+                    .font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusNeedsInputDot)
+                    .labelStyle(DotLabelStyle())
+            }
+            HStack(spacing: 10) {
+                LandingChoice(symbol: "sparkle", title: "Start Claude", subtitle: "Claude Code in this worktree", primary: true) {
+                    model.openInWorktree(worktree.path, projectId: worktree.projectID, kind: .claude)
+                }
+                .accessibilityIdentifier("worktree.claude")
+                LandingChoice(symbol: "terminal", title: "Open Terminal", subtitle: "A shell in this folder") {
+                    model.openInWorktree(worktree.path, projectId: worktree.projectID, kind: .terminal)
+                }
+                LandingChoice(symbol: "folder", title: "Reveal in Finder", subtitle: "Open the folder") {
+                    model.revealInFinder(worktree.path)
+                }
+            }
+            .padding(.top, 6)
+            Text(worktree.ownedByCcx
+                 ? "Made by \(Brand.name)."
+                 : "Made outside \(Brand.name) (by Claude, a tool or by hand). A thread opened here never removes it.")
+                .font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary).multilineTextAlignment(.center)
+                .frame(maxWidth: 440)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// "● Uncommitted changes" with a small dot.
+private struct DotLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon.font(.system(size: 6))
+            configuration.title
+        }
+    }
+}
+
 private struct LandingChoice: View {
     var symbol: String
     var title: String

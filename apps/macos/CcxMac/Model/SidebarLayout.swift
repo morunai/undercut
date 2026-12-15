@@ -19,6 +19,8 @@ struct SidebarItem: Identifiable, Equatable, Sendable {
         case noGroup(projectId: String)
         case done(projectId: String, count: Int, expanded: Bool)
         case freeLane(SidebarLane)
+        /// "⎇ Worktrees 29 · 18 changed": the worktrees no thread works in, folded by default.
+        case worktrees(projectId: String, count: Int, dirty: Int, expanded: Bool)
         case worktree(SidebarWorktree)
         case empty(projectId: String)
         case gap(Double)
@@ -37,7 +39,8 @@ struct SidebarItem: Identifiable, Equatable, Sendable {
 
 enum SidebarLayout {
     static func items(_ m: SidebarModel, selected: String?, expandedDone: Set<String> = [],
-                      collapsedProjects: Set<String> = [], filtering: Bool = false) -> [SidebarItem] {
+                      expandedWorktrees: Set<String> = [], collapsedProjects: Set<String> = [],
+                      filtering: Bool = false) -> [SidebarItem] {
         var out: [SidebarItem] = []
         for (pi, p) in m.projects.enumerated() {
             if pi > 0 { out.append(SidebarItem(id: "gap-\(p.id)", kind: .gap(8))) }
@@ -67,7 +70,18 @@ enum SidebarLayout {
             }
             for t in p.ungrouped { out += treeItems(t, color: nil, inGroup: false, selected: selected) }
             for l in p.lanes { out.append(SidebarItem(id: "fl-\(l.id)", kind: .freeLane(l))) }
-            for w in p.worktrees { out.append(SidebarItem(id: "wt-\(w.path)", kind: .worktree(w))) }
+            if !p.worktrees.isEmpty {
+                let open = expandedWorktrees.contains(p.id)
+                let dirty = p.worktrees.filter(\.dirty).count
+                out.append(SidebarItem(id: "wh-\(p.id)", kind: .worktrees(projectId: p.id, count: p.worktrees.count,
+                                                                         dirty: dirty, expanded: open)))
+                if open {
+                    // Unfinished work first; otherwise git's order.
+                    for w in p.worktrees.filter(\.dirty) + p.worktrees.filter({ !$0.dirty }) {
+                        out.append(SidebarItem(id: "wt-\(w.path)", kind: .worktree(w)))
+                    }
+                }
+            }
             if !p.done.isEmpty {
                 let open = expandedDone.contains(p.id)
                 out.append(SidebarItem(id: "d-\(p.id)", kind: .done(projectId: p.id, count: p.doneCount, expanded: open)))
@@ -120,6 +134,7 @@ enum SidebarKeyAction: Equatable, Sendable {
     case setGroupCollapsed(String, Bool)
     case setProjectCollapsed(String, Bool)
     case setDoneExpanded(String, Bool)
+    case setWorktreesExpanded(String, Bool)
     case deleteThread(String)
     case deleteGroup(String)
     case deleteProject(String)
@@ -131,7 +146,7 @@ enum SidebarKeyAction: Equatable, Sendable {
 enum SidebarKeyboard {
     static func isNavigable(_ item: SidebarItem) -> Bool {
         switch item.kind {
-        case .project, .group, .row, .lane, .freeLane, .done: true
+        case .project, .group, .row, .lane, .freeLane, .done, .worktrees: true
         case .groupEmpty, .noGroup, .worktree, .empty, .gap: false
         }
     }
@@ -163,6 +178,8 @@ enum SidebarKeyboard {
                 return .setGroupCollapsed(s.id, true)
             case .done(let pid, _, let expanded) where expanded:
                 return .setDoneExpanded(pid, false)
+            case .worktrees(let pid, _, _, let expanded) where expanded:
+                return .setWorktreesExpanded(pid, false)
             default:
                 return parent(of: at, in: items).map { .move($0) } ?? .none
             }
@@ -171,7 +188,8 @@ enum SidebarKeyboard {
             case .project(let p, let collapsed) where collapsed: return .setProjectCollapsed(p.id, false)
             case .group(let s, _) where s.group.collapsed: return .setGroupCollapsed(s.id, false)
             case .done(let pid, _, let expanded) where !expanded: return .setDoneExpanded(pid, true)
-            case .project, .group, .done: return i + 1 < nav.count ? .move(nav[i + 1].id) : .none
+            case .worktrees(let pid, _, _, let expanded) where !expanded: return .setWorktreesExpanded(pid, true)
+            case .project, .group, .done, .worktrees: return i + 1 < nav.count ? .move(nav[i + 1].id) : .none
             default: return .none
             }
         case .enter:
@@ -181,6 +199,7 @@ enum SidebarKeyboard {
             case .project(let p, let collapsed): return .setProjectCollapsed(p.id, !collapsed)
             case .group(let s, _): return .setGroupCollapsed(s.id, !s.group.collapsed)
             case .done(let pid, _, let expanded): return .setDoneExpanded(pid, !expanded)
+            case .worktrees(let pid, _, _, let expanded): return .setWorktreesExpanded(pid, !expanded)
             default: return .none
             }
         case .delete:

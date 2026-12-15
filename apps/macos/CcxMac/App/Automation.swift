@@ -97,6 +97,11 @@ enum Automation {
         case "toggle-group": if parts.count > 1 { model.toggleGroup(parts[1]) }
         case "rename-group": if parts.count > 1 { model.renamingGroup = parts[1] }
         case "toggle-done": if parts.count > 1 { model.toggleDone(parts[1]) }
+        case "toggle-worktrees": if parts.count > 1 { model.toggleWorktrees(parts[1]) }
+        case "show-worktree":
+            // `show-worktree:<path>`: what a click on a worktree row does.
+            let path = String(command.dropFirst("show-worktree:".count))
+            if let w = model.store.worktree(at: path) { model.showWorktree(w.path, projectId: w.projectID) }
         case "sidebar-width": if parts.count > 1, let w = Double(parts[1]) { AppModel.sharedDefaults.set(w, forKey: "ccx.sidebarWidth") }
         case "fake-prereq": model.daemon.debugFakeMissingTools()
         case "fake-signin-unknown": model.daemon.debugFakeSignInUnknown()
