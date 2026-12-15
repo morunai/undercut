@@ -7,9 +7,18 @@ or crashing a window never kills them.
 
 > Personal tool, shared as-is. Unofficial, and not affiliated with or endorsed by Anthropic.
 
-<!-- SCREENSHOT: Mac main window (sidebar + live Claude Code tab). docs/media/mac-main.png, about 1240×780 -->
-<!-- SCREENSHOT: iPhone chat view with a permission card. docs/media/iphone-chat.png, about 590×1280 -->
-<!-- GIF: fork a thread → it opens in a new tab, Claude names it. docs/media/fork.gif -->
+<p align="center">
+  <img src="docs/media/hero.png" width="820" alt="Undercut main window. The sidebar lists projects, threads and a violet “Checkout v2” group. One thread is waiting for review, two are working, and the open tab shows Claude Code editing a file and running tests.">
+</p>
+
+### Quit the app. Claude keeps working.
+
+<p align="center">
+  <img src="docs/media/survive.gif" width="720" alt="A Claude session is migrating components in Undercut. The app quits with ⌘Q and then reopens. The same session is still running, and its progress counter has moved on.">
+</p>
+
+Sessions run in a private tmux server managed by a small background service, not inside the app window.
+Quit, crash or update Undercut, then reopen it. Every thread is still where you left it.
 
 ## Why
 
@@ -20,6 +29,28 @@ fork came from where, and could not glance at a session or answer a permission p
 Undercut keeps each session inside a private tmux server (`tmux -L ccx`). A small daemon watches those sessions, and
 the Mac and iPhone apps are windows onto the **untouched Claude Code TUI**. If any window dies, the sessions keep
 running. Anything started here can still be `claude --resume`d in a plain terminal, and the other way round.
+
+## Tour
+
+### Workspaces and lanes
+
+<img src="docs/media/workspace-lanes.png" width="820" alt="A workspace project with two child repositories. Its thread created a git worktree (a lane) on the same branch in each repository. The sidebar lists both lanes under the thread, with dots for uncommitted changes.">
+
+### Split panes and a terminal drawer
+
+<img src="docs/media/split-and-drawer.png" width="820" alt="Two panes side by side: Claude on the left and a shell with test results and git status on the right. Below Claude, a terminal drawer runs a dev server, and its tab shows the port chip :5173.">
+
+### Deleting is never a surprise
+
+<img src="docs/media/delete-sheet.png" width="820" alt="The delete sheet for a worktree thread. It keeps the worktree folder because it holds an ignored .env.local file that Git can’t restore. It keeps the branch with the folder and confirms that the main folder is not touched.">
+
+### Jump anywhere with ⌘K
+
+<img src="docs/media/palette.png" width="820" alt="The command palette lists threads with their status, project, group and branch, followed by workspace lanes and commands.">
+
+### On your iPhone
+
+<img src="docs/media/ios.png" width="300" alt="The iPhone app lists a project’s threads. Two need input and show Review buttons, one is working with a subagent, and a fork is idle.">
 
 ## Features
 
