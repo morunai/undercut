@@ -203,6 +203,13 @@ enum Automation {
             else if parts[1] == "backspace" { postKey("\u{8}", flags: .command, model: model) }
             else if let c = parts[1].first { postKey(c, flags: .command, model: model) }
         case "key-esc": postKey("\u{1b}", model: model)
+        case "wheel":
+            // `wheel:<lines>`: a wheel turn over the selected tab's terminal (positive scrolls back), as the mouse does.
+            guard parts.count > 1, let lines = Int32(parts[1]), let tab = model.selectedTab,
+                  let view = model.terminals.existing(tab.ptyTarget)?.view,
+                  let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0),
+                  let e = NSEvent(cgEvent: cg) else { return }
+            view.scrollWheel(with: e)
         case "activate":
             NSApp.activate(ignoringOtherApps: true)
             mainWindow?.makeKeyAndOrderFront(nil)

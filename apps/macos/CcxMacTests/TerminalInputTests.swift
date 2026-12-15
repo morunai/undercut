@@ -86,4 +86,45 @@ final class TerminalInputTests: XCTestCase {
         view.scrollWheel(with: wheel)
         XCTAssertTrue(sink.text.contains("\u{1b}[<64;"), "got \(sink.text.debugDescription)")
     }
+
+    /// QA P2 "Returning to a tab loses scrollback": a tab switch takes the focused terminal out of the window, which
+    /// AppKit does without `resignFirstResponder`. The program must still hear a focus-out then, so the focus-in on
+    /// return is a focus change for tmux and not a key typed in copy mode (which leaves the scrolled-back view).
+    func testLeavingTheWindowWhileFocusedReportsFocusOutAndReturningReportsFocusIn() {
+        let (view, sink) = makeView()
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: true)
+        let host = NSView(frame: window.contentLayoutRect)
+        window.contentView = host
+        host.addSubview(view)
+        view.feed(text: "\u{1b}[?1004h")       // tmux asks for focus reports (focus-events on)
+        XCTAssertTrue(window.makeFirstResponder(view))
+        sink.sent = []
+
+        view.removeFromSuperview()              // another tab is shown
+        XCTAssertTrue(window.firstResponder === window, "AppKit hands the keyboard to the window")
+        XCTAssertEqual(sink.text, "\u{1b}[O")
+        XCTAssertFalse(view.hasFocus)
+
+        sink.sent = []
+        host.addSubview(view)                   // back to the tab
+        XCTAssertTrue(window.makeFirstResponder(view))
+        XCTAssertEqual(sink.text, "\u{1b}[I")
+    }
+
+    func testLeavingTheWindowWithoutTheKeyboardReportsNothing() {
+        let (view, sink) = makeView()
+        let other = NSTextField(frame: CGRect(x: 0, y: 0, width: 50, height: 20))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: true)
+        let host = NSView(frame: window.contentLayoutRect)
+        window.contentView = host
+        host.addSubview(view)
+        host.addSubview(other)
+        view.feed(text: "\u{1b}[?1004h")
+        XCTAssertTrue(window.makeFirstResponder(view))
+        XCTAssertTrue(window.makeFirstResponder(other))   // the find bar took the keyboard: focus-out already sent
+        XCTAssertEqual(sink.text.components(separatedBy: "\u{1b}[O").count - 1, 1)
+        sink.sent = []
+        view.removeFromSuperview()
+        XCTAssertEqual(sink.text, "", "no second focus-out")
+    }
 }

@@ -55,6 +55,23 @@ final class CcxTerminalView: TerminalView {
         hideScroller()
     }
 
+    /// Leaving the window while it has the keyboard (another tab selected, a split or drawer closed): AppKit makes the
+    /// window first responder without `resignFirstResponder`, so the program (tmux) would never hear a focus-out. The
+    /// `becomeFirstResponder` on return then sends a focus-in tmux takes for a key typed in copy mode, which leaves
+    /// the scrolled-back view (daemon tmux/server.ts COPY_MODE_ANY: a focus-in only keeps it after a focus-out).
+    /// Report the focus loss here, as a resign would.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let window, newWindow !== window, window.firstResponder === self { reportFocusLost() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    /// What `resignFirstResponder` does for focus: the caret shows unfocused and a focus-out goes to the program
+    /// (only while it asked for focus reports, DECSET 1004).
+    func reportFocusLost() {
+        hasFocus = false
+        getTerminal().setTerminalFocus(false)
+    }
+
     private func hideScroller() {
         for case let scroller as NSScroller in subviews where !scroller.isHidden { scroller.isHidden = true }
     }
