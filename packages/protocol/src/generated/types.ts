@@ -2427,13 +2427,23 @@ export type Prerequisite = {
      */
     problem?: string;
     /**
-     * claude only: an account or API key is configured (Claude Code's `~/.claude.json` has a
-     * claude.ai account or an API key, or the environment selects an API key / Bedrock /
-     * Vertex). false: run `claude` once and sign in. Absent: cannot tell.
+     * claude only: true = an account or API key is configured: Claude Code's `~/.claude.json`
+     * has a claude.ai account or an API key; the daemon's environment, or the `env` block /
+     * `apiKeyHelper` of Claude Code's settings (`$CLAUDE_CONFIG_DIR/settings.json`, managed
+     * settings, a project's `.claude/settings*.json`), selects an API key / Bedrock / Vertex;
+     * or a Claude turn completed (`signInVerified`). false = nothing configures it
+     * (`~/.claude.json` missing or without an account): run `claude` once and sign in.
+     * "unknown" = a file could not be read: show "Sign-in unverified", not a sign-in warning
+     * (it does not make `ready.claude` false). Absent: older daemons, cannot tell.
      */
-    signedIn?:     boolean;
+    signedIn?:     boolean | "unknown";
     signInMethod?: SignInMethod;
-    version?:      string;
+    /**
+     * claude only: a Claude turn completed through this daemon (proof of sign-in, kept until
+     * the daemon stops).
+     */
+    signInVerified?: boolean;
+    version?:        string;
 }
 
 export type Name = "tmux" | "claude" | "git";

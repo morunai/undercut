@@ -987,6 +987,15 @@ tmux, claude and git are checked the way the daemon runs them (its PATH), with v
 signed in (from Claude Code's `~/.claude.json`, `$CLAUDE_CONFIG_DIR/.claude.json`, or `ANTHROPIC_API_KEY` /
 `CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`; credentials in the Keychain are never read).
 
+**Settings-based auth (QA 2026-12-15 P1).** The same keys in the `env` block of Claude Code's settings, or an
+`apiKeyHelper`, count too: `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`), the managed
+settings, and each registered project's `.claude/settings.json` / `.claude/settings.local.json`. These files are only
+read, and only for whether a key is present (no value is kept or logged). `claude.signedIn` is now
+`true | false | "unknown"`: `"unknown"` when a file could not be read or parsed (show "Sign-in unverified", never a
+Sign In banner; `ready.claude` stays true); `false` only when nothing configures auth. A turn that completes through
+ccx (a Stop hook with an assistant message) sets `signedIn: true` and `signInVerified: true` for the daemon's
+lifetime, so a working setup never keeps a sign-in warning.
+
 #### `GET /v1/health` (changed: new optional fields)
 
 ```json

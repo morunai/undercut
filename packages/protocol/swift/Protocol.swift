@@ -2133,11 +2133,19 @@ public struct Prerequisite: Codable {
     public let path: String?
     /// What is wrong, as a sentence for people.
     public let problem: String?
-    /// claude only: an account or API key is configured (Claude Code's `~/.claude.json` has a
-    /// claude.ai account or an API key, or the environment selects an API key / Bedrock /
-    /// Vertex). false: run `claude` once and sign in. Absent: cannot tell.
-    public let signedIn: Bool?
+    /// claude only: true = an account or API key is configured: Claude Code's `~/.claude.json`
+    /// has a claude.ai account or an API key; the daemon's environment, or the `env` block /
+    /// `apiKeyHelper` of Claude Code's settings (`$CLAUDE_CONFIG_DIR/settings.json`, managed
+    /// settings, a project's `.claude/settings*.json`), selects an API key / Bedrock / Vertex;
+    /// or a Claude turn completed (`signInVerified`). false = nothing configures it
+    /// (`~/.claude.json` missing or without an account): run `claude` once and sign in.
+    /// "unknown" = a file could not be read: show "Sign-in unverified", not a sign-in warning
+    /// (it does not make `ready.claude` false). Absent: older daemons, cannot tell.
+    public let signedIn: SignedInUnion?
     public let signInMethod: SignInMethod?
+    /// claude only: a Claude turn completed through this daemon (proof of sign-in, kept until
+    /// the daemon stops).
+    public let signInVerified: Bool?
     public let version: String?
 
     public enum CodingKeys: String, CodingKey {
@@ -2149,10 +2157,11 @@ public struct Prerequisite: Codable {
         case problem = "problem"
         case signedIn = "signedIn"
         case signInMethod = "signInMethod"
+        case signInVerified = "signInVerified"
         case version = "version"
     }
 
-    public init(fix: String?, minVersion: String?, name: Name, ok: Bool, path: String?, problem: String?, signedIn: Bool?, signInMethod: SignInMethod?, version: String?) {
+    public init(fix: String?, minVersion: String?, name: Name, ok: Bool, path: String?, problem: String?, signedIn: SignedInUnion?, signInMethod: SignInMethod?, signInVerified: Bool?, version: String?) {
         self.fix = fix
         self.minVersion = minVersion
         self.name = name
@@ -2161,6 +2170,7 @@ public struct Prerequisite: Codable {
         self.problem = problem
         self.signedIn = signedIn
         self.signInMethod = signInMethod
+        self.signInVerified = signInVerified
         self.version = version
     }
 }
@@ -2176,6 +2186,46 @@ public enum SignInMethod: String, Codable {
     case bedrock = "bedrock"
     case claudeAI = "claude.ai"
     case vertex = "vertex"
+}
+
+/// claude only: true = an account or API key is configured: Claude Code's `~/.claude.json`
+/// has a claude.ai account or an API key; the daemon's environment, or the `env` block /
+/// `apiKeyHelper` of Claude Code's settings (`$CLAUDE_CONFIG_DIR/settings.json`, managed
+/// settings, a project's `.claude/settings*.json`), selects an API key / Bedrock / Vertex;
+/// or a Claude turn completed (`signInVerified`). false = nothing configures it
+/// (`~/.claude.json` missing or without an account): run `claude` once and sign in.
+/// "unknown" = a file could not be read: show "Sign-in unverified", not a sign-in warning
+/// (it does not make `ready.claude` false). Absent: older daemons, cannot tell.
+public enum SignedInUnion: Codable {
+    case bool(Bool)
+    case enumeration(SignedInEnum)
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let x = try? container.decode(Bool.self) {
+            self = .bool(x)
+            return
+        }
+        if let x = try? container.decode(SignedInEnum.self) {
+            self = .enumeration(x)
+            return
+        }
+        throw DecodingError.typeMismatch(SignedInUnion.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for SignedInUnion"))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .bool(let x):
+            try container.encode(x)
+        case .enumeration(let x):
+            try container.encode(x)
+        }
+    }
+}
+
+public enum SignedInEnum: String, Codable {
+    case unknown = "unknown"
 }
 
 /// "Service running" (this answer) vs "Ready to start Claude" (`ready.claude`).

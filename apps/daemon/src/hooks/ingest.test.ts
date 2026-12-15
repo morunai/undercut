@@ -347,6 +347,16 @@ describe("status (ADR 0001 §3.4, Q4, Q8)", () => {
     expect(store.getSession("s1")).toMatchObject({ endReason: "prompt_input_exit", endedAt: T0 });
   });
 
+  test("a Stop with an assistant message reports a completed turn (sign-in proof); an empty one does not", async () => {
+    const turns: string[] = [];
+    setup({ onTurnCompleted: (id) => turns.push(id) });
+    await hook("SessionStart", { source: "startup" });
+    await hook("Stop", { last_assistant_message: "" });
+    expect(turns).toEqual([]);
+    await hook("Stop", { last_assistant_message: "Done." });
+    expect(turns).toEqual(["thr_a"]);
+  });
+
   test("what ended: SessionEnd records claude (with its reason); the next SessionStart clears it", async () => {
     await hook("SessionStart", { source: "startup" });
     expect(thread()).toMatchObject({ resumable: false, canFork: false });

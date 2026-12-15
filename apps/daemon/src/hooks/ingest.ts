@@ -109,6 +109,8 @@ export interface HookIngestServiceDeps {
   branches?: { observeHook(input: { threadId: string; toolName?: string; command?: string }): void };
   /** Every hook that names its claude pid (X-Ccx-Claude-Pid) and session: open-elsewhere detection. */
   onClaudePid?: (pid: number, sessionId: string) => void;
+  /** A turn finished with an assistant message (Stop): claude reached its backend (prerequisites: signed in). */
+  onTurnCompleted?: (threadId: string) => void;
   /** Pending permission cards per thread beyond which PermissionRequest answers `{}`. Default 16. */
   maxPendingPerThread?: number;
   fileExists?: (path: string) => boolean;
@@ -583,6 +585,7 @@ export class DaemonHookIngest implements HookIngest {
     this.applyAgents("Stop", thread, sid, p, now);
     this.setStatus(thread.id, "idle");
     const message = str(p, "last_assistant_message", BIG);
+    if (message) this.deps.onTurnCompleted?.(thread.id);
     if (message) {
       const current = this.deps.store.getThread(thread.id) ?? thread;
       const job = this.exporter

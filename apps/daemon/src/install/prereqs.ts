@@ -4,10 +4,19 @@
  * told without running it: Claude Code keeps the account (claude.ai login) or API key in `~/.claude.json`
  * (`$CLAUDE_CONFIG_DIR/.claude.json`), and the environment can select an API key, Bedrock or Vertex. The
  * credentials themselves live in the Keychain and are never read.
+ *
+ * Settings-based auth (QA 2026-12-15 P1): an API key or a backend can also come from Claude Code's settings files: an
+ * `env` block (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_USE_BEDROCK / _VERTEX) or `apiKeyHelper`, in the
+ * user settings (`$CLAUDE_CONFIG_DIR/settings.json`, default `~/.claude/settings.json`), managed settings, or a
+ * project's `.claude/settings.json` / `.claude/settings.local.json`. Those files are only read (never written), and
+ * only whether a key is present is looked at: no value is kept or logged. Anything that cannot be read or parsed
+ * makes the answer `"unknown"`, never `false`; a completed Claude turn proves it (`signInVerified`, kept for the
+ * daemon's lifetime).
  */
-import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Prerequisite, Prerequisites, Readiness } from "@ccx/protocol";
+import { folderGate } from "../access";
 import { compareVersions, type ExecLike, MIN_TMUX_VERSION } from "./doctor";
 
 export interface PrereqOptions {
@@ -19,6 +28,10 @@ export interface PrereqOptions {
   home: string;
   /** CLAUDE_CONFIG_DIR, ANTHROPIC_API_KEY, CLAUDE_CODE_USE_BEDROCK, … */
   env: Readonly<Record<string, string | undefined>>;
+  /** Registered project folders: their `.claude/settings*.json` may configure the API key. */
+  projects?: () => readonly string[];
+  /** Managed settings file (default /Library/Application Support/ClaudeCode/managed-settings.json). */
+  managedSettings?: string;
   exec: ExecLike;
   now: () => number;
   /** Per tool. Default 5000 ms. */
@@ -45,35 +58,103 @@ async function version(
   }
 }
 
-/** How claude authenticates, from the environment and `~/.claude.json` (never the Keychain). */
-export function claudeSignIn(
-  home: string,
-  env: Readonly<Record<string, string | undefined>>,
-): Pick<Prerequisite, "signedIn" | "signInMethod"> {
-  if (env.CLAUDE_CODE_USE_BEDROCK === "1") return { signedIn: true, signInMethod: "bedrock" };
-  if (env.CLAUDE_CODE_USE_VERTEX === "1") return { signedIn: true, signInMethod: "vertex" };
-  if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN) return { signedIn: true, signInMethod: "api_key" };
-  const file = join(env.CLAUDE_CONFIG_DIR || home, ".claude.json");
+type SignIn = Pick<Prerequisite, "signedIn" | "signInMethod">;
+
+const truthy = (v: unknown) => typeof v === "string" && /^(1|true|yes|on)$/i.test(v.trim());
+const present = (v: unknown) => typeof v === "string" && v.trim() !== "";
+
+/** Auth selected by environment variables (the daemon's, or a settings file's `env` block). Presence only. */
+function fromEnv(env: Readonly<Record<string, unknown>>): SignIn | undefined {
+  if (truthy(env.CLAUDE_CODE_USE_BEDROCK)) return { signedIn: true, signInMethod: "bedrock" };
+  if (truthy(env.CLAUDE_CODE_USE_VERTEX)) return { signedIn: true, signInMethod: "vertex" };
+  if (present(env.ANTHROPIC_API_KEY) || present(env.ANTHROPIC_AUTH_TOKEN)) {
+    return { signedIn: true, signInMethod: "api_key" };
+  }
+  return undefined;
+}
+
+type Read = { ok: true; json: unknown } | { ok: false; missing: boolean };
+
+/** Read and parse a JSON file (gated: never a privacy folder that is not known to be accessible). */
+async function readJson(path: string): Promise<Read> {
+  if (!folderGate().mayTouch(path)) return { ok: false, missing: false };
   let text: string;
   try {
-    text = readFileSync(file, "utf8");
+    text = await readFile(path, "utf8");
   } catch (err) {
-    // Never ran, or never signed in on this Mac.
-    return (err as NodeJS.ErrnoException).code === "ENOENT" ? { signedIn: false } : {};
+    return { ok: false, missing: (err as NodeJS.ErrnoException).code === "ENOENT" };
   }
   try {
-    const cfg = JSON.parse(text) as {
-      oauthAccount?: { accountUuid?: unknown; emailAddress?: unknown };
-      primaryApiKey?: unknown;
-    };
-    if (cfg.oauthAccount && (cfg.oauthAccount.accountUuid || cfg.oauthAccount.emailAddress)) {
-      return { signedIn: true, signInMethod: "claude.ai" };
-    }
-    if (typeof cfg.primaryApiKey === "string" && cfg.primaryApiKey) return { signedIn: true, signInMethod: "api_key" };
-    return { signedIn: false };
+    return { ok: true, json: JSON.parse(text) };
   } catch {
-    return {};
+    return { ok: false, missing: false };
   }
+}
+
+/** A Claude Code settings file: its `env` block or `apiKeyHelper` configures auth. Keys only, never values. */
+function fromSettings(json: unknown): SignIn | undefined {
+  if (typeof json !== "object" || json === null) return undefined;
+  const s = json as { env?: unknown; apiKeyHelper?: unknown };
+  const env = typeof s.env === "object" && s.env !== null ? fromEnv(s.env as Record<string, unknown>) : undefined;
+  if (env) return env;
+  if (present(s.apiKeyHelper)) return { signedIn: true, signInMethod: "api_key" };
+  return undefined;
+}
+
+export interface SignInSources {
+  /** Registered project folders (their `.claude/settings.json` and `.claude/settings.local.json`). */
+  projects?: readonly string[];
+  /** Managed settings file; default the macOS location. */
+  managedSettings?: string;
+}
+
+const MANAGED_SETTINGS = "/Library/Application Support/ClaudeCode/managed-settings.json";
+
+/**
+ * How claude authenticates, from the environment, Claude Code's settings files and `~/.claude.json` (never the
+ * Keychain, never a value). `signedIn: false` only when `~/.claude.json` says so (missing, or no account / key) and
+ * nothing else configures auth; anything unreadable makes it `"unknown"`.
+ */
+export async function claudeSignIn(
+  home: string,
+  env: Readonly<Record<string, string | undefined>>,
+  sources: SignInSources = {},
+): Promise<SignIn> {
+  const direct = fromEnv(env);
+  if (direct) return direct;
+  const configDir = env.CLAUDE_CONFIG_DIR || join(home, ".claude");
+  let unreadable = false;
+  const settingsFiles = [
+    sources.managedSettings ?? MANAGED_SETTINGS,
+    join(configDir, "settings.json"),
+    ...(sources.projects ?? []).flatMap((p) => [
+      join(p, ".claude", "settings.json"),
+      join(p, ".claude", "settings.local.json"),
+    ]),
+  ];
+  for (const file of settingsFiles) {
+    const r = await readJson(file);
+    if (!r.ok) {
+      if (!r.missing) unreadable = true;
+      continue;
+    }
+    const found = fromSettings(r.json);
+    if (found) return found;
+  }
+  const account = await readJson(join(env.CLAUDE_CONFIG_DIR || home, ".claude.json"));
+  if (!account.ok) {
+    // Never ran, or never signed in on this Mac (unless a file that could not be read says otherwise).
+    return account.missing && !unreadable ? { signedIn: false } : { signedIn: "unknown" };
+  }
+  const cfg = (account.json ?? {}) as {
+    oauthAccount?: { accountUuid?: unknown; emailAddress?: unknown };
+    primaryApiKey?: unknown;
+  };
+  if (cfg.oauthAccount && (cfg.oauthAccount.accountUuid || cfg.oauthAccount.emailAddress)) {
+    return { signedIn: true, signInMethod: "claude.ai" };
+  }
+  if (present(cfg.primaryApiKey)) return { signedIn: true, signInMethod: "api_key" };
+  return unreadable ? { signedIn: "unknown" } : { signedIn: false };
 }
 
 export async function checkPrerequisites(o: PrereqOptions): Promise<Prerequisites> {
@@ -100,7 +181,11 @@ export async function checkPrerequisites(o: PrereqOptions): Promise<Prerequisite
     } else tmux.ok = true;
   }
 
-  const claude: Prerequisite = { name: "claude", ok: false, ...claudeSignIn(o.home, o.env) };
+  const signIn = await claudeSignIn(o.home, o.env, {
+    ...(o.projects ? { projects: o.projects() } : {}),
+    ...(o.managedSettings ? { managedSettings: o.managedSettings } : {}),
+  });
+  const claude: Prerequisite = { name: "claude", ok: false, ...signIn };
   if (!claudePath) {
     claude.problem = "Claude Code is not installed (the `claude` command was not found).";
     claude.fix = "curl -fsSL https://claude.ai/install.sh | bash";
@@ -136,11 +221,15 @@ export function readiness(p: Prerequisites | undefined): Readiness {
   return { service: true, claude };
 }
 
-/** Cached check for GET /v1/health (refreshed in the background), POST /v1/prerequisites rechecks now. */
+/**
+ * Cached check for GET /v1/health (refreshed in the background), POST /v1/prerequisites rechecks now. A completed
+ * Claude turn (verifySignIn) marks claude signed in for the daemon's lifetime, whatever the files say.
+ */
 export class PrerequisiteCache {
   private value: Prerequisites | undefined;
   private running: Promise<Prerequisites> | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
+  private verified = false;
 
   constructor(
     private readonly check: () => Promise<Prerequisites>,
@@ -151,9 +240,27 @@ export class PrerequisiteCache {
     return this.value;
   }
 
+  /** A Claude turn completed: claude is signed in (until the daemon stops). */
+  verifySignIn(): void {
+    if (this.verified) return;
+    this.verified = true;
+    if (this.value) this.value = this.withVerified(this.value);
+  }
+
+  private withVerified(p: Prerequisites): Prerequisites {
+    if (!this.verified) return p;
+    const claude: Prerequisite = { ...p.claude, signedIn: true, signInVerified: true };
+    if (p.claude.signedIn === false) {
+      delete claude.problem;
+      delete claude.fix;
+    }
+    return { ...p, claude };
+  }
+
   refresh(): Promise<Prerequisites> {
     this.running ??= this.check()
-      .then((v) => {
+      .then((raw) => {
+        const v = this.withVerified(raw);
         this.value = v;
         return v;
       })

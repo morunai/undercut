@@ -342,6 +342,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
 
     const hooks = createHookIngestService({
       onClaudePid: (pid, sid) => elsewhere.notePid(pid, sid),
+      // A completed turn proves claude is signed in (settings-based keys, helpers, anything not readable here).
+      onTurnCompleted: () => prerequisites.verifySignIn(),
       store,
       bus,
       threads,
@@ -450,6 +452,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
           claudeBin: config.claudeBin,
           home: env.HOME || homedir(),
           env,
+          projects: () => store.listProjects().map((p) => p.repoPath),
           exec: defaultExec,
           now: () => clock.now(),
         }),

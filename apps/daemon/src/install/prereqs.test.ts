@@ -75,19 +75,80 @@ describe("checkPrerequisites", () => {
     expect(readiness(undefined)).toEqual({ service: true, claude: false });
   });
 
-  test("sign-in evidence: API key / Bedrock / Vertex in the environment, an API key in ~/.claude.json", () => {
+  test("sign-in evidence: API key / Bedrock / Vertex in the environment, an API key in ~/.claude.json", async () => {
     const home = tempDir("prereq-home3-");
-    expect(claudeSignIn(home, { ANTHROPIC_API_KEY: "x" })).toEqual({ signedIn: true, signInMethod: "api_key" });
-    expect(claudeSignIn(home, { CLAUDE_CODE_USE_BEDROCK: "1" })).toEqual({ signedIn: true, signInMethod: "bedrock" });
-    expect(claudeSignIn(home, { CLAUDE_CODE_USE_VERTEX: "1" })).toEqual({ signedIn: true, signInMethod: "vertex" });
-    expect(claudeSignIn(home, {})).toEqual({ signedIn: false });
+    const none = { managedSettings: join(home, "no-managed.json") };
+    const sign = (env: Record<string, string>) => claudeSignIn(home, env, none);
+    expect(await sign({ ANTHROPIC_API_KEY: "x" })).toEqual({ signedIn: true, signInMethod: "api_key" });
+    expect(await sign({ CLAUDE_CODE_USE_BEDROCK: "1" })).toEqual({ signedIn: true, signInMethod: "bedrock" });
+    expect(await sign({ CLAUDE_CODE_USE_VERTEX: "1" })).toEqual({ signedIn: true, signInMethod: "vertex" });
+    expect(await sign({})).toEqual({ signedIn: false });
     writeFileSync(join(home, ".claude.json"), JSON.stringify({ primaryApiKey: "k" }));
-    expect(claudeSignIn(home, {})).toEqual({ signedIn: true, signInMethod: "api_key" });
+    expect(await sign({})).toEqual({ signedIn: true, signInMethod: "api_key" });
+    // Unreadable is unknown, never "signed out".
     writeFileSync(join(home, ".claude.json"), "{ broken");
-    expect(claudeSignIn(home, {})).toEqual({});
+    expect(await sign({})).toEqual({ signedIn: "unknown" });
     const cfg = tempDir("prereq-cfg-");
     writeFileSync(join(cfg, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "e" } }));
-    expect(claudeSignIn(home, { CLAUDE_CONFIG_DIR: cfg })).toEqual({ signedIn: true, signInMethod: "claude.ai" });
+    expect(await claudeSignIn(home, { CLAUDE_CONFIG_DIR: cfg }, none)).toEqual({
+      signedIn: true,
+      signInMethod: "claude.ai",
+    });
+  });
+
+  test("QA P1: an API key in Claude settings (env block, apiKeyHelper, project settings) counts as signed in", async () => {
+    // The documented setup: no account in ~/.claude.json, the key in the settings' env block.
+    const cfg = tempDir("prereq-settings-");
+    writeFileSync(join(cfg, ".claude.json"), JSON.stringify({ numStartups: 3 }));
+    const none = { managedSettings: join(cfg, "no-managed.json") };
+    const env = { CLAUDE_CONFIG_DIR: cfg };
+    expect(await claudeSignIn("/nonexistent", env, none)).toEqual({ signedIn: false });
+    writeFileSync(
+      join(cfg, "settings.json"),
+      JSON.stringify({ env: { ANTHROPIC_API_KEY: "sk-test-value", ANTHROPIC_BASE_URL: "http://127.0.0.1:9" } }),
+    );
+    expect(await claudeSignIn("/nonexistent", env, none)).toEqual({ signedIn: true, signInMethod: "api_key" });
+    writeFileSync(join(cfg, "settings.json"), JSON.stringify({ apiKeyHelper: "~/bin/key-helper" }));
+    expect(await claudeSignIn("/nonexistent", env, none)).toEqual({ signedIn: true, signInMethod: "api_key" });
+    writeFileSync(join(cfg, "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "true" } }));
+    expect(await claudeSignIn("/nonexistent", env, none)).toEqual({ signedIn: true, signInMethod: "bedrock" });
+    // A project's own settings.
+    writeFileSync(join(cfg, "settings.json"), "{}");
+    const project = tempDir("prereq-project-");
+    mkdirSync(join(project, ".claude"));
+    writeFileSync(
+      join(project, ".claude", "settings.local.json"),
+      JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: "t" } }),
+    );
+    expect(await claudeSignIn("/nonexistent", env, { ...none, projects: [project] })).toEqual({
+      signedIn: true,
+      signInMethod: "api_key",
+    });
+    // A settings file that cannot be parsed: unknown, not signed out.
+    writeFileSync(join(cfg, "settings.json"), "{ nope");
+    expect(await claudeSignIn("/nonexistent", env, none)).toEqual({ signedIn: "unknown" });
+    // Readiness: unknown does not block, false does.
+    const base = {
+      tmux: { name: "tmux" as const, ok: true },
+      git: { name: "git" as const, ok: true },
+      checkedAt: 1,
+    };
+    expect(readiness({ ...base, claude: { name: "claude", ok: true, signedIn: "unknown" } }).claude).toBe(true);
+    expect(readiness({ ...base, claude: { name: "claude", ok: true, signedIn: false } }).claude).toBe(false);
+  });
+
+  test("QA P1: a completed turn verifies sign-in for the daemon's lifetime", async () => {
+    const cache = new PrerequisiteCache(async () => ({
+      tmux: { name: "tmux", ok: true },
+      claude: { name: "claude", ok: true, signedIn: false, problem: "Claude Code is not signed in.", fix: "sign in" },
+      git: { name: "git", ok: true },
+      checkedAt: 1,
+    }));
+    expect((await cache.refresh()).claude.signedIn).toBe(false);
+    cache.verifySignIn();
+    expect(cache.get()?.claude).toEqual({ name: "claude", ok: true, signedIn: true, signInVerified: true });
+    expect((await cache.refresh()).claude).toMatchObject({ signedIn: true, signInVerified: true });
+    expect(readiness(cache.get()).claude).toBe(true);
   });
 
   test("a tool that fails or hangs is reported, never thrown", async () => {
