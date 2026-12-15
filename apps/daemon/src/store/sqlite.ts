@@ -17,6 +17,7 @@ import type {
   StateSnapshot,
   Statusline,
   Thread,
+  ThreadGroup,
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type {
@@ -24,6 +25,7 @@ import type {
   AgentPatch,
   BranchRecord,
   Clock,
+  GroupPatch,
   LaneOwner,
   PermissionFilter,
   PermissionGuard,
@@ -43,6 +45,7 @@ import { migrate, schemaVersion } from "./migrations";
 import {
   type AgentRow,
   type DeviceRow,
+  type GroupRow,
   jsonObject,
   n,
   type PermissionRow,
@@ -52,6 +55,7 @@ import {
   type ThreadRow,
   toAgent,
   toDevice,
+  toGroup,
   toPermission,
   toProject,
   toSession,
@@ -307,6 +311,9 @@ class SqliteStoreImpl implements SqliteStore {
       throw new CcxError("not_found", `parent thread ${t.parentThreadId} not found`);
     }
     if (!t.cwd && !t.worktreePath) throw new CcxError("bad_request", `thread ${t.id} needs a cwd`);
+    // A nested thread is in the group of its tree (the parent's); a root in the one asked for.
+    const groupId =
+      t.parentThreadId !== undefined ? this.threadGroupId(t.parentThreadId) : this.checkGroup(t.groupId, t.projectId);
     try {
       this.db
         .query(
@@ -315,8 +322,8 @@ class SqliteStoreImpl implements SqliteStore {
              pending_session_id, fork_point_message_index, tmux_window_id, tmux_pane_id, exit_code, permission_mode,
              awaiting_trust, unmanaged, spawned_by, cwd, claude_running, open_elsewhere, forked_from_thread_id,
              user_detached, owns_worktree, owns_branch, forked_from_session_id, title_source, last_exit,
-             owned_branch, owned_branch_origin)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             owned_branch, owned_branch_origin, group_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           t.id,
@@ -357,6 +364,7 @@ class SqliteStoreImpl implements SqliteStore {
           t.lastExit ? JSON.stringify(t.lastExit) : null,
           t.ownsBranch && t.branch ? t.branch : null,
           t.ownsBranch && t.branch ? (record.ownedBranchOrigin ?? null) : null,
+          groupId,
         );
     } catch (err) {
       mapError(err, `thread ${t.id}`);
@@ -497,14 +505,167 @@ class SqliteStoreImpl implements SqliteStore {
     }
     sql.push("updated_at = ?");
     params.push(this.clock.now());
-    try {
-      const res = this.db.query(`UPDATE threads SET ${sql.join(", ")} WHERE id = ?`).run(...params, id);
-      if (res.changes === 0) throw new CcxError("not_found", `thread ${id} not found`);
-    } catch (err) {
-      if (err instanceof CcxError) throw err;
-      mapError(err, `thread ${id}`);
-    }
+    this.transaction(() => {
+      try {
+        const res = this.db.query(`UPDATE threads SET ${sql.join(", ")} WHERE id = ?`).run(...params, id);
+        if (res.changes === 0) throw new CcxError("not_found", `thread ${id} not found`);
+      } catch (err) {
+        if (err instanceof CcxError) throw err;
+        mapError(err, `thread ${id}`);
+      }
+      // Nested under another thread: the thread and everything below it join that tree's group.
+      if (typeof patch.parentThreadId === "string") {
+        this.setSubtreeGroup(id, this.threadGroupId(patch.parentThreadId));
+      }
+    });
     return this.mustGetThread(id);
+  }
+
+  // -- thread groups --------------------------------------------------------------------------
+
+  insertGroup(g: ThreadGroup): ThreadGroup {
+    if (!this.exists("projects", g.projectId)) throw new CcxError("not_found", `project ${g.projectId} not found`);
+    try {
+      this.db
+        .query(
+          `INSERT INTO thread_groups (id, project_id, name, color, sort_order, collapsed, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(g.id, g.projectId, g.name, g.color, g.order, g.collapsed ? 1 : 0, g.createdAt);
+    } catch (err) {
+      mapError(err, `group ${g.id}`);
+    }
+    return this.mustGetGroup(g.id);
+  }
+
+  getGroup(id: string): ThreadGroup | undefined {
+    const row = this.db.query<GroupRow, [string]>("SELECT * FROM thread_groups WHERE id = ?").get(id);
+    return row ? toGroup(row) : undefined;
+  }
+
+  listGroups(projectId?: string): ThreadGroup[] {
+    const order = "g.sort_order, g.created_at, g.id";
+    const rows =
+      projectId === undefined
+        ? this.db
+            .query<GroupRow, []>(
+              `SELECT g.* FROM thread_groups g JOIN projects p ON p.id = g.project_id
+               ORDER BY p.created_at, p.id, ${order}`,
+            )
+            .all()
+        : this.db
+            .query<GroupRow, [string]>(`SELECT g.* FROM thread_groups g WHERE g.project_id = ? ORDER BY ${order}`)
+            .all(projectId);
+    return rows.map(toGroup);
+  }
+
+  updateGroup(id: string, patch: GroupPatch): ThreadGroup {
+    const { sql, params } = setClause(patch, { name: "name", color: "color", collapsed: "collapsed" });
+    if (sql.length > 0) {
+      const res = this.db.query(`UPDATE thread_groups SET ${sql.join(", ")} WHERE id = ?`).run(...params, id);
+      if (res.changes === 0) throw new CcxError("not_found", `group ${id} not found`);
+    }
+    return this.mustGetGroup(id);
+  }
+
+  reorderGroups(projectId: string, ids: readonly string[]): ThreadGroup[] {
+    return this.transaction(() => {
+      const changed: string[] = [];
+      ids.forEach((id, index) => {
+        const res = this.db
+          .query("UPDATE thread_groups SET sort_order = ? WHERE id = ? AND project_id = ? AND sort_order != ?")
+          .run(index, id, projectId, index);
+        if (res.changes > 0) changed.push(id);
+      });
+      return changed.map((id) => this.mustGetGroup(id));
+    });
+  }
+
+  deleteGroup(id: string): string[] | undefined {
+    return this.transaction(() => {
+      if (!this.exists("thread_groups", id)) return undefined;
+      const members = this.db
+        .query<{ id: string }, [string]>("SELECT id FROM threads WHERE group_id = ? ORDER BY created_at, id")
+        .all(id)
+        .map((r) => r.id);
+      this.db.query("UPDATE threads SET group_id = NULL, updated_at = ? WHERE group_id = ?").run(this.clock.now(), id);
+      this.db.query("DELETE FROM thread_groups WHERE id = ?").run(id);
+      return members;
+    });
+  }
+
+  setThreadGroup(threadId: string, groupId: string | null): Thread[] {
+    return this.transaction(() => {
+      const row = this.db
+        .query<{ project_id: string }, [string]>("SELECT project_id FROM threads WHERE id = ?")
+        .get(threadId);
+      if (!row) throw new CcxError("not_found", `thread ${threadId} not found`);
+      const target = this.checkGroup(groupId ?? undefined, row.project_id);
+      return this.attachSessions(this.setSubtreeGroup(this.rootOf(threadId), target));
+    });
+  }
+
+  /** `groupId` when it is a group of `projectId` (null when undefined). */
+  private checkGroup(groupId: string | undefined, projectId: string): string | null {
+    if (groupId === undefined) return null;
+    const group = this.getGroup(groupId);
+    if (!group) throw new CcxError("not_found", `group ${groupId} not found`);
+    if (group.projectId !== projectId) {
+      throw new CcxError("bad_request", `group ${groupId} belongs to another project`);
+    }
+    return groupId;
+  }
+
+  private threadGroupId(threadId: string): string | null {
+    return (
+      this.db.query<{ group_id: string | null }, [string]>("SELECT group_id FROM threads WHERE id = ?").get(threadId)
+        ?.group_id ?? null
+    );
+  }
+
+  /** Root of the thread's tree (follows parent_thread_id; stops on a cycle, which the service never makes). */
+  private rootOf(threadId: string): string {
+    const row = this.db
+      .query<{ id: string }, [string]>(
+        `WITH RECURSIVE up(id, parent, depth) AS (
+           SELECT id, parent_thread_id, 0 FROM threads WHERE id = ?
+           UNION
+           SELECT t.id, t.parent_thread_id, up.depth + 1 FROM threads t JOIN up ON t.id = up.parent
+           WHERE up.depth < 10000
+         )
+         SELECT id FROM up ORDER BY depth DESC LIMIT 1`,
+      )
+      .get(threadId);
+    return row?.id ?? threadId;
+  }
+
+  /** Sets the group of `threadId` and all its descendants; returns the rows that changed (updatedAt bumped). */
+  private setSubtreeGroup(threadId: string, groupId: string | null): ThreadRow[] {
+    const tree = `WITH RECURSIVE d(id) AS (
+        SELECT ? UNION SELECT t.id FROM threads t JOIN d ON t.parent_thread_id = d.id
+      )`;
+    const ids = this.db
+      .query<{ id: string }, [string, string | null]>(
+        `${tree} SELECT t.id FROM threads t JOIN d ON d.id = t.id WHERE t.group_id IS NOT ?`,
+      )
+      .all(threadId, groupId)
+      .map((r) => r.id);
+    if (ids.length === 0) return [];
+    const now = this.clock.now();
+    for (const id of ids) {
+      this.db.query("UPDATE threads SET group_id = ?, updated_at = ? WHERE id = ?").run(groupId, now, id);
+    }
+    return this.db
+      .query<ThreadRow, string[]>(
+        `SELECT * FROM threads WHERE id IN (${placeholders(ids.length)}) ORDER BY created_at, id`,
+      )
+      .all(...ids);
+  }
+
+  private mustGetGroup(id: string): ThreadGroup {
+    const g = this.getGroup(id);
+    if (!g) throw new CcxError("not_found", `group ${id} not found`);
+    return g;
   }
 
   deleteThread(id: string): boolean {
@@ -539,7 +700,7 @@ class SqliteStoreImpl implements SqliteStore {
     return t;
   }
 
-  private exists(table: "projects" | "threads", id: string): boolean {
+  private exists(table: "projects" | "threads" | "thread_groups", id: string): boolean {
     return this.db.query<{ x: number }, [string]>(`SELECT 1 AS x FROM ${table} WHERE id = ?`).get(id) !== null;
   }
 
@@ -947,6 +1108,7 @@ class SqliteStoreImpl implements SqliteStore {
         agents: this.listAgents(),
         permissions: this.listPermissions({ status: ["pending"] }),
         statuslines: this.listStatuslines(),
+        groups: this.listGroups(),
       }))
       .deferred();
   }

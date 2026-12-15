@@ -15,10 +15,12 @@ import type {
   Agent,
   AgentKind,
   AgentStatus,
+  CreateGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
   CreateThreadRequest,
   CreateThreadResponse,
+  DeleteGroupResponse,
   DeleteProjectResponse,
   DeleteThreadResponse,
   Event,
@@ -31,6 +33,7 @@ import type {
   HookIngestResponse,
   LastExit,
   ListBranchesResponse,
+  ListGroupsResponse,
   ListWorktreesResponse,
   MoveWorktreeResponse,
   OpenElsewhere,
@@ -50,10 +53,13 @@ import type {
   Statusline,
   Thread,
   ThreadDeletePreview,
+  ThreadGroup,
+  ThreadGroupColor,
   ThreadStatus,
   TitleSource,
   TranscriptMessage,
   TranscriptPage,
+  UpdateGroupRequest,
   UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
@@ -68,7 +74,7 @@ export interface Clock {
 }
 
 /** Daemon-assigned id kinds. Session ids and agent ids (tool_use_id) come from Claude Code. */
-export type IdKind = "project" | "thread" | "permission" | "device";
+export type IdKind = "project" | "thread" | "permission" | "device" | "group";
 
 export interface IdProvider {
   /**
@@ -95,6 +101,13 @@ export interface StoreOptions {
 export interface ProjectPatch {
   name?: string;
   pinned?: boolean;
+}
+
+/** Fields a group update may change (`order` is changed with Store.reorderGroups). */
+export interface GroupPatch {
+  name?: string;
+  color?: ThreadGroupColor;
+  collapsed?: boolean;
 }
 
 /** Fields a thread update may change. `null` clears an optional field. */
@@ -328,6 +341,27 @@ export interface Store {
   upsertStatusline(statusline: Statusline): Statusline;
   getStatusline(threadId: string): Statusline | undefined;
   listStatuslines(): Statusline[];
+
+  /**
+   * Thread groups (one level per project). Store invariant: a thread's groupId is the group of the root of its tree
+   * (insertThread under a parent takes the parent's group, whatever `thread.groupId` says; updateThread with a new
+   * parentThreadId moves the thread and its descendants into the new parent's group).
+   */
+  insertGroup(group: ThreadGroup): ThreadGroup;
+  getGroup(id: string): ThreadGroup | undefined;
+  /** By project (creation order), then `order`. */
+  listGroups(projectId?: string): ThreadGroup[];
+  updateGroup(id: string, patch: GroupPatch): ThreadGroup;
+  /** Rewrites `order` to the index in `ids` (the project's groups); returns the groups whose order changed. */
+  reorderGroups(projectId: string, ids: readonly string[]): ThreadGroup[];
+  /** Deletes the group; its threads become ungrouped (updatedAt bumped). Returns their ids; undefined when absent. */
+  deleteGroup(id: string): string[] | undefined;
+  /**
+   * Put the whole tree of `threadId` (its root and every thread below the root) into `groupId` (null: ungrouped).
+   * Returns the threads whose group changed (updatedAt bumped). CcxError("bad_request") for a group of another
+   * project, "not_found" for an unknown thread or group.
+   */
+  setThreadGroup(threadId: string, groupId: string | null): Thread[];
 
   /** ADR 0003: attribute a lane to a thread unless it already has an owner; true when this call set it. */
   setLaneOwner(worktreePath: string, threadId: string, at: number): boolean;
@@ -731,7 +765,8 @@ export interface ThreadService {
   setStatusNote(threadId: string, note: string | null): Thread;
   /**
    * PATCH /v1/threads/:id: title, statusNote (null clears it), pinned, done (Q8: `done` is user-set
-   * only; done=false recomputes idle/exited/dormant). One thread.updated event.
+   * only; done=false recomputes idle/exited/dormant), parentThreadId, groupId (the whole tree of the thread's root;
+   * null ungroups). One thread.updated event, plus one for every other thread whose group changed.
    */
   updateThread(threadId: string, req: UpdateThreadRequest): Thread;
   /**
@@ -788,6 +823,14 @@ export interface ThreadService {
   moveWorktree?(threadId: string, name?: string): Promise<MoveWorktreeResponse>;
   /** GET /v1/projects/:id/delete-preview: exactly what deleteProject(force: true) would do now. */
   previewDeleteProject?(projectId: string): Promise<ProjectDeletePreview>;
+  /** GET /v1/projects/:id/groups. */
+  listGroups?(projectId: string): ListGroupsResponse;
+  /** POST /v1/projects/:id/groups: the group goes last. One group.created event. */
+  createGroup?(projectId: string, req: CreateGroupRequest): ThreadGroup;
+  /** PATCH /v1/groups/:id: rename, recolor, move (`order`), collapse. group.updated for each group that changed. */
+  updateGroup?(groupId: string, req: UpdateGroupRequest): ThreadGroup;
+  /** DELETE /v1/groups/:id: its threads become ungrouped (thread.updated each), then group.deleted. */
+  deleteGroup?(groupId: string): DeleteGroupResponse;
   snapshot(): StateSnapshot;
 }
 

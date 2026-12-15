@@ -134,6 +134,32 @@ UPDATE threads SET owns_worktree = 1, owns_branch = CASE WHEN branch != '' THEN 
     store.close();
   });
 
+  test("v14 thread-groups: existing threads are ungrouped; groups go with their project", () => {
+    const path = join(tempDir("mig14-"), "ccx.db");
+    const db = new Database(path);
+    v6WithThreads(db);
+    migrate(db, 2, MIGRATIONS.slice(0, 13));
+    migrate(db, 3);
+    expect(db.query("SELECT count(*) AS c FROM threads WHERE group_id IS NOT NULL").get()).toEqual({ c: 0 });
+    db.close();
+    const store = createStore({ path, clock: new ManualClock(5) });
+    expect(store.getThread(ID("aaaaaa"))?.groupId).toBeUndefined();
+    store.insertGroup({
+      id: "grp_1",
+      projectId: "prj_1",
+      name: "G",
+      color: "blue",
+      order: 0,
+      collapsed: false,
+      createdAt: 5,
+    });
+    expect(store.setThreadGroup(ID("aaaaaa"), "grp_1")).toHaveLength(1);
+    for (const t of store.listThreads()) store.deleteThread(t.id);
+    store.deleteProject("prj_1");
+    expect(store.listGroups()).toEqual([]);
+    store.close();
+  });
+
   test("v9 fork-source-session: a fork remembers its own session's parent, else its origin thread's session", () => {
     const db = new Database(":memory:");
     migrate(db, 1, MIGRATIONS.slice(0, 8));

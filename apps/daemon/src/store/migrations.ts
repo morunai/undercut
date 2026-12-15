@@ -301,6 +301,27 @@ ALTER TABLE threads ADD COLUMN owned_branch_origin TEXT;
 UPDATE threads SET owned_branch = branch WHERE owns_branch = 1 AND branch != '';
 `,
   },
+  {
+    version: 14,
+    name: "thread-groups",
+    // User-made thread groups per project (one level). threads.group_id is kept equal to the group of the root of
+    // the thread's tree by the store (forks follow their root). Deleting a group ungroups its threads; deleting a
+    // project removes its groups.
+    sql: `
+CREATE TABLE thread_groups (
+  id         TEXT PRIMARY KEY NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  color      TEXT NOT NULL,
+  sort_order INTEGER NOT NULL,
+  collapsed  INTEGER NOT NULL DEFAULT 0 CHECK (collapsed IN (0, 1)),
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX thread_groups_project ON thread_groups (project_id, sort_order, created_at, id);
+ALTER TABLE threads ADD COLUMN group_id TEXT REFERENCES thread_groups(id) ON DELETE SET NULL;
+CREATE INDEX threads_group ON threads (group_id);
+`,
+  },
 ];
 
 const BOOKKEEPING = `

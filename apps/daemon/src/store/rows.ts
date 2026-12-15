@@ -16,6 +16,8 @@ import type {
   SessionSource,
   Statusline,
   Thread,
+  ThreadGroup,
+  ThreadGroupColor,
   ThreadKind,
   ThreadStatus,
   TitleSource,
@@ -68,6 +70,29 @@ export interface ThreadRow {
   owned_branch_origin: string | null;
   last_exit: string | null;
   title_source: string;
+  group_id: string | null;
+}
+
+export interface GroupRow {
+  id: string;
+  project_id: string;
+  name: string;
+  color: string;
+  sort_order: number;
+  collapsed: number;
+  created_at: number;
+}
+
+export function toGroup(r: GroupRow): ThreadGroup {
+  return {
+    id: r.id,
+    projectId: r.project_id,
+    name: r.name,
+    color: r.color as ThreadGroupColor,
+    order: r.sort_order,
+    collapsed: bool(r.collapsed),
+    createdAt: r.created_at,
+  };
 }
 
 export interface SessionRow {
@@ -192,6 +217,7 @@ export function toThread(r: ThreadRow, sessionIds: string[], activeHasMessages =
   if (r.worktree_path) t.worktreePath = r.worktree_path;
   if (r.branch) t.branch = r.branch;
   opt(t, "parentThreadId", r.parent_thread_id);
+  opt(t, "groupId", r.group_id);
   opt(t, "forkedFromThreadId", r.forked_from_thread_id);
   opt(t, "forkedFromSessionId", r.forked_from_session_id);
   if (bool(r.user_detached)) t.userDetached = true;
