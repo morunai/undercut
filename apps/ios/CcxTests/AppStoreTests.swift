@@ -45,7 +45,7 @@ private actor FlakyClient: DaemonClient {
 
     func openLaneShell(laneId: String) async throws {}
 
-    nonisolated func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? { nil }
+    nonisolated func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int, role: PtyRole) -> URLRequest? { nil }
 }
 
 /// Answers prompts with the daemon's gate refusal.
@@ -65,7 +65,7 @@ private struct RefusingClient: DaemonClient {
     func trustThread(threadId: String) async throws {}
     func adoptThread(threadId: String, force: Bool) async throws {}
     func openLaneShell(laneId: String) async throws {}
-    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? { nil }
+    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int, role: PtyRole) -> URLRequest? { nil }
 }
 
 @Suite("AppStore errors and offline")
@@ -100,7 +100,7 @@ struct AppStoreTests {
         let store = AppStore(client: FlakyClient())
         let outcome = await store.sendPrompt("hi", to: "t_any")
         guard case .failed(let why) = outcome else { Issue.record("expected failure, got \(outcome)"); return }
-        #expect(why.contains("Couldn't send prompt"))
+        #expect(why.hasPrefix("Not sent."))
         #expect(store.lastError == nil) // inline in the composer, not an alert
     }
 
@@ -140,7 +140,7 @@ struct AppStoreTests {
         let store = AppStore(client: FlakyClient())
         let ok = await store.resolve("prm_x", .allow)
         #expect(!ok)
-        #expect(store.lastError?.contains("no longer pending") == true)
+        #expect(store.lastError?.contains("already answered") == true)
     }
 
     @Test func decidesPendingPermissionsFromTheSnapshot() async throws {

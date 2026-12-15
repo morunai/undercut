@@ -26,7 +26,12 @@ final class LiveDaemonClient: DaemonClient {
         return URLSession(configuration: config)
     }
 
-    var label: String { endpoint.baseURL.host() ?? endpoint.baseURL.absoluteString }
+    var label: String { endpoint.macName ?? endpoint.baseURL.host() ?? endpoint.baseURL.absoluteString }
+
+    var deviceId: String? { endpoint.deviceId }
+
+    /// WebSocket close code the daemon uses when this device's token was revoked (`DELETE /v1/devices/:id`).
+    static let revokedCloseCode = 4401
 
     func fetchState() async throws -> StateSnapshot {
         try JSONDecoder().decode(StateSnapshot.self, from: try await send(request("v1/state")))
@@ -42,7 +47,15 @@ final class LiveDaemonClient: DaemonClient {
             defer { continuation.finish() }
             while !Task.isCancelled {
                 let message: URLSessionWebSocketTask.Message
-                do { message = try await socket.receive() } catch { return }
+                do { message = try await socket.receive() } catch {
+                    // Revoked on the Mac: say so instead of reconnecting forever with a dead token.
+                    if socket.closeCode.rawValue == Self.revokedCloseCode {
+                        continuation.yield(.deviceRevoked(deviceId: ""))
+                    } else if (socket.response as? HTTPURLResponse)?.statusCode == 401, endpoint.deviceId != nil {
+                        continuation.yield(.deviceRevoked(deviceId: ""))
+                    }
+                    return
+                }
                 let data: Data
                 switch message {
                 case .string(let s): data = Data(s.utf8)
@@ -130,15 +143,55 @@ final class LiveDaemonClient: DaemonClient {
         _ = try await send(request("v1/threads/\(escape(threadId))/adopt", method: "POST", query: query))
     }
 
-    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool) async throws -> CcxThread {
-        let body = CreateThreadRequest(baseRef: nil, branch: nil, kind: kind, projectID: projectId, projectName: nil,
-                                       prompt: nil, repoPath: nil, title: nil, worktree: worktree ? true : nil)
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?) async throws -> CcxThread {
+        let body = CreateThreadRequest.make(projectId: projectId, kind: kind, worktree: worktree, branch: branch)
         let data = try await send(request("v1/threads", method: "POST", body: body))
         return try JSONDecoder().decode(CreateThreadResponse.self, from: data).thread
     }
 
+    func listBranches(projectId: String, query: String) async throws -> BranchList {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let items = q.isEmpty ? [] : [URLQueryItem(name: "q", value: q)]
+        return try JSONDecoder().decode(ListBranchesResponse.self,
+                                        from: try await send(request("v1/projects/\(escape(projectId))/branches", query: items)))
+    }
+
+    func forkThread(threadId: String) async throws -> CcxThread {
+        let body = ForkThreadRequest(branch: nil, prompt: nil, title: nil, worktree: nil)
+        let data = try await send(request("v1/threads/\(escape(threadId))/fork", method: "POST", body: body))
+        return try JSONDecoder().decode(ForkThreadResponse.self, from: data).thread
+    }
+
+    func typeIntoTerminal(threadId: String, command: String) async throws {
+        guard let req = ptyRequest(.thread(threadId), cols: 80, rows: 24, role: .viewer) else { throw DaemonClientError.unsupported }
+        try await PtyConnection.type(command + "\r", request: req)
+    }
+
+    func sizeControl(threadId: String) async throws -> SizeControlResponse {
+        try JSONDecoder().decode(SizeControlResponse.self,
+                                 from: try await send(request("v1/threads/\(escape(threadId))/size-control")))
+    }
+
+    func giveSizeControl(threadId: String, clientId: String) async throws -> SizeControlResponse {
+        let data = try await send(request("v1/threads/\(escape(threadId))/size-control", method: "POST",
+                                          body: SizeControlRequest(clientID: clientId)))
+        return try JSONDecoder().decode(SizeControlResponse.self, from: data)
+    }
+
+    func threadDeletePreview(threadId: String, force: Bool) async throws -> ThreadDeletePreview {
+        let query = force ? [URLQueryItem(name: "force", value: "true")] : []
+        return try JSONDecoder().decode(ThreadDeletePreview.self,
+                                        from: try await send(request("v1/threads/\(escape(threadId))/delete-preview", query: query)))
+    }
+
+    func projectDeletePreview(projectId: String) async throws -> ProjectDeletePreview {
+        try JSONDecoder().decode(ProjectDeletePreview.self,
+                                 from: try await send(request("v1/projects/\(escape(projectId))/delete-preview")))
+    }
+
     func renameThread(threadId: String, title: String) async throws {
-        let body = UpdateThreadRequest(done: nil, parentThreadID: nil, pinned: nil, statusNote: nil, title: title)
+        // `UpdateThreadRequest {title}`; a plain object so new optional fields of the generated struct don't matter.
+        let body = ["title": title]
         _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH", body: body))
     }
 
@@ -147,9 +200,10 @@ final class LiveDaemonClient: DaemonClient {
                                    body: ThreadMoveBody(parentThreadId: parentThreadId)))
     }
 
-    func deleteThread(threadId: String, force: Bool) async throws {
+    func deleteThread(threadId: String, force: Bool, request body: DeleteThreadRequest?) async throws -> DeleteThreadResponse {
         let query = force ? [URLQueryItem(name: "force", value: "true")] : []
-        _ = try await send(request("v1/threads/\(escape(threadId))", method: "DELETE", query: query))
+        let data = try await send(request("v1/threads/\(escape(threadId))", method: "DELETE", query: query, body: body))
+        return try JSONDecoder().decode(DeleteThreadResponse.self, from: data)
     }
 
     func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws {
@@ -158,20 +212,21 @@ final class LiveDaemonClient: DaemonClient {
     }
 
     func renameProject(projectId: String, name: String) async throws {
-        let body = UpdateProjectRequest(name: name, pinned: nil)
+        let body = ["name": name] // UpdateProjectRequest {name}
         _ = try await send(request("v1/projects/\(escape(projectId))", method: "PATCH", body: body))
     }
 
-    func deleteProject(projectId: String, force: Bool) async throws {
+    func deleteProject(projectId: String, force: Bool) async throws -> DeleteProjectResponse {
         let query = force ? [URLQueryItem(name: "force", value: "true")] : []
-        _ = try await send(request("v1/projects/\(escape(projectId))", method: "DELETE", query: query))
+        let data = try await send(request("v1/projects/\(escape(projectId))", method: "DELETE", query: query))
+        return try JSONDecoder().decode(DeleteProjectResponse.self, from: data)
     }
 
     func openLaneShell(laneId: String) async throws {
         _ = try await send(request("v1/lanes/\(escape(laneId))/shell", method: "POST"))
     }
 
-    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? {
+    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int, role: PtyRole) -> URLRequest? {
         let path = switch target {
         case .thread(let id): "v1/threads/\(escape(id))/pty"
         case .lane(let id): "v1/lanes/\(escape(id))/pty"
@@ -179,6 +234,7 @@ final class LiveDaemonClient: DaemonClient {
         let url = endpoint.webSocketURL(path: path, query: [
             URLQueryItem(name: "cols", value: String(Self.clamp(cols))),
             URLQueryItem(name: "rows", value: String(Self.clamp(rows))),
+            URLQueryItem(name: "role", value: role.rawValue),
         ])
         return authorized(URLRequest(url: url))
     }

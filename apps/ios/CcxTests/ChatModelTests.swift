@@ -106,20 +106,40 @@ struct ManageTests {
         for _ in 0..<100 where store.state.thread(I.iosShell)?.title != "Renamed" { try? await Task.sleep(for: .milliseconds(10)) }
         #expect(store.state.thread(I.iosShell)?.title == "Renamed")
 
-        #expect(await store.deleteThread(I.iosShell) == .deleted)
+        guard case .deleted(let receipt) = await store.deleteThread(I.iosShell) else {
+            Issue.record("expected a delete")
+            return
+        }
+        #expect(receipt.title == "Renamed")
         #expect(store.state.thread(I.iosShell) == nil)
     }
 
-    @Test func unmergedForkNeedsASecondConfirmation() async {
+    /// Final delete design: an unmerged fork is deleted at once; its worktree goes, its branch stays (the receipt
+    /// says so). A dirty worktree is only removed when the changes are discarded on purpose.
+    @Test func unmergedForkKeepsItsBranchAndDirtyWorktreeNeedsDiscard() async {
         let (store, task) = await store()
         defer { task.cancel() }
-        guard case .needsForce = await store.deleteThread(I.redisFork) else {
-            Issue.record("expected a refusal without force")
+        guard case .deleted(let receipt) = await store.deleteThread(I.redisFork) else {
+            Issue.record("expected a delete")
             return
         }
-        #expect(store.state.thread(I.redisFork) != nil)
-        #expect(await store.deleteThread(I.redisFork, force: true) == .deleted)
+        #expect(receipt.removedPaths.count == 1)
+        #expect(receipt.deletedBranches.isEmpty)
         #expect(store.state.thread(I.redisFork) == nil)
+
+        let remove = DeleteThreadRequest.make(deleteBranch: false, discardChanges: false, removeWorktree: true)
+        guard case .failed(let why) = await store.deleteThread(I.passkeys, request: remove) else {
+            Issue.record("a dirty worktree must not be removed without discardChanges")
+            return
+        }
+        #expect(why.contains("uncommitted"))
+        let discard = DeleteThreadRequest.make(deleteBranch: true, discardChanges: true, removeWorktree: true)
+        guard case .deleted(let r2) = await store.deleteThread(I.passkeys, request: discard) else {
+            Issue.record("expected a delete")
+            return
+        }
+        #expect(r2.removedPaths.count == 1)
+        #expect(r2.deletedBranches == ["feat/auth-passkeys"])
     }
 
     @Test func projectWithThreadsNeedsForceAndTakesItsThreads() async {
@@ -132,7 +152,12 @@ struct ManageTests {
         #expect(await store.renameProject(I.storefront, to: "shop"))
         for _ in 0..<100 where store.state.project(I.storefront)?.name != "shop" { try? await Task.sleep(for: .milliseconds(10)) }
         #expect(store.state.project(I.storefront)?.name == "shop")
-        #expect(await store.deleteProject(I.storefront, force: true) == .deleted)
+        guard case .deleted(let receipt) = await store.deleteProject(I.storefront, force: true) else {
+            Issue.record("expected a delete")
+            return
+        }
+        // passkeys has uncommitted changes: its worktree is kept and listed.
+        #expect(receipt.keptPaths.contains { $0.hasSuffix("feat/auth-passkeys") })
         #expect(store.state.project(I.storefront) == nil)
         #expect(store.state.threads(inProject: I.storefront).isEmpty)
     }

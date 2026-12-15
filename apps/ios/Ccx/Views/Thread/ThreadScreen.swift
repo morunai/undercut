@@ -24,6 +24,7 @@ struct ThreadScreen: View {
     @State private var laneTerminal: Lane?
     @State private var renaming: ManagedObject?
     @State private var deleting: ManagedObject?
+    @State private var defaultTabApplied = false
 
     var body: some View {
         Group {
@@ -55,6 +56,7 @@ struct ThreadScreen: View {
     }
 
     private func content(_ thread: CcxThread) -> some View {
+        let _ = applyDefaultTab(thread)
         let statusline = store.state.statuslines[thread.id]
         let agents = store.stripAgents(threadId: thread.id)
         return Group {
@@ -62,7 +64,7 @@ struct ThreadScreen: View {
             case .chat:
                 ChatTab(thread: thread, showTerminal: { withAnimation(.snappy) { tab = .terminal } })
             case .terminal:
-                TerminalPane(target: .thread(thread.id),
+                TerminalPane(target: .thread(thread.id), thread: thread,
                              unavailableReason: thread.isUnmanaged ? "Started outside ccx: there is no tmux window to attach to." : nil)
             }
         }
@@ -70,13 +72,28 @@ struct ThreadScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Text(thread.title)
-                    .font(.headline)
-                    .foregroundStyle(Color.ccxTextPrimary)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("thread.title")
-                    .accessibilityValue(thread.status.rawValue)
-                    .onTapGesture { renaming = .thread(id: thread.id, title: thread.title) }
+                VStack(spacing: 0) {
+                    Text(thread.title)
+                        .font(.headline)
+                        .foregroundStyle(Color.ccxTextPrimary)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("thread.title")
+                        .accessibilityValue(thread.status.rawValue)
+                    // The worktree's branch, live (Claude may rename it): only for threads with a folder of their own.
+                    if let branch = ownBranch(thread) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.triangle.branch")
+                            Text(branch).lineLimit(1).truncationMode(.middle)
+                        }
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(Color.ccxTextTertiary)
+                        .contentTransition(.opacity)
+                        .animation(.snappy, value: branch)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("thread.branch")
+                    }
+                }
+                .onTapGesture { renaming = .thread(id: thread.id, title: thread.title) }
             }
             if let ctx = statusline?.contextPct {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -120,12 +137,24 @@ struct ThreadScreen: View {
                             }
                         }
                     }
+                    if thread.canFork == true {
+                        // Hidden until there is a conversation to fork (QA Q6).
+                        Button("Fork conversation", systemImage: "arrow.triangle.branch") {
+                            Task {
+                                if let id = await store.fork(thread.id) {
+                                    router.openThread(id, projectId: thread.projectID)
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("thread.fork")
+                    }
                     Section {
                         Button("Rename…", systemImage: "pencil") {
                             renaming = .thread(id: thread.id, title: thread.title)
                         }
                         .accessibilityIdentifier("thread.rename")
-                        Button("Delete thread…", systemImage: "trash", role: .destructive) {
+                        Button(thread.kind == .terminal && thread.claudeRunning != true ? "End shell…" : "Delete thread…",
+                               systemImage: "trash", role: .destructive) {
                             deleting = .thread(id: thread.id, title: thread.title)
                         }
                         .accessibilityIdentifier("thread.delete")
@@ -142,9 +171,32 @@ struct ThreadScreen: View {
         }
     }
 
+    /// The branch of a thread that has its own worktree (not the project folder), else nil.
+    private func ownBranch(_ thread: CcxThread) -> String? {
+        guard let branch = thread.branch, !branch.isEmpty, let folder = thread.workingDirectory else { return nil }
+        if let repo = store.state.project(thread.projectID)?.repoPath, folder == repo { return nil }
+        return branch
+    }
+
     /// Workspace projects (ADR 0003), or any project that has lanes.
     private func showsLanes(_ thread: CcxThread) -> Bool {
         !store.state.lanes(forThread: thread.id).isEmpty
+    }
+
+    /// A terminal tab opens on its shell (the chat is there once claude runs in it). Decided once, when the thread is
+    /// first known (a deep link can arrive before the snapshot).
+    private func applyDefaultTab(_ thread: CcxThread) {
+        guard !defaultTabApplied else { return }
+        Task { @MainActor in
+            guard !defaultTabApplied else { return }
+            defaultTabApplied = true
+            if let pending = router.pendingTab {
+                router.pendingTab = nil
+                tab = pending
+            } else if thread.kind == .terminal && thread.claudeRunning != true {
+                tab = .terminal
+            }
+        }
     }
 
     private func consumeDeepLink() {
@@ -155,13 +207,6 @@ struct ThreadScreen: View {
         if let agentId = router.pendingAgentId {
             router.pendingAgentId = nil
             sheet = .agent(threadId: threadId, toolUseId: agentId)
-        }
-        if let pendingTab = router.pendingTab {
-            router.pendingTab = nil
-            tab = pendingTab
-        } else if store.state.thread(threadId)?.kind == .terminal && store.state.thread(threadId)?.claudeRunning != true {
-            // A terminal tab opens on its shell; the chat is there once claude runs in it.
-            tab = .terminal
         }
     }
 }
@@ -196,6 +241,17 @@ private struct ChatTab: View {
     var body: some View {
         ChatTranscriptView(threadId: thread.id, agentId: nil)
             .background(Color.ccxSurfaceBase)
+            // Messages fade out well before they reach the translucent title (QA P2: text competed with it).
+            .overlay(alignment: .top) {
+                LinearGradient(stops: [.init(color: Color.ccxSurfaceBase, location: 0),
+                                       .init(color: Color.ccxSurfaceBase.opacity(0.96), location: 0.6),
+                                       .init(color: Color.ccxSurfaceBase.opacity(0.6), location: 0.82),
+                                       .init(color: Color.ccxSurfaceBase.opacity(0), location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: CCXSpace.s24)
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 ComposerArea(thread: thread, selection: .main, showTerminal: showTerminal)
             }

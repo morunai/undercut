@@ -34,6 +34,41 @@ extension TranscriptPage: @unchecked Sendable {}
 extension PromptResponse: @unchecked Sendable {}
 extension PromptDelivery: @unchecked Sendable {}
 extension Event: @unchecked Sendable {}
+extension PairingPayload: @unchecked Sendable, Equatable {
+    public static func == (a: PairingPayload, b: PairingPayload) -> Bool {
+        a.code == b.code && a.hosts == b.hosts && a.port == b.port && a.fingerprint == b.fingerprint && a.name == b.name
+    }
+}
+extension PairingClaimResponse: @unchecked Sendable {}
+extension PairingClaimStatus: @unchecked Sendable {}
+
+extension DeleteBranchPlan {
+    /// The generated enum's name follows quicktype's merging (`DeleteBranchPlanAction`, `BranchActionEnum`, …).
+    typealias Action = BranchActionEnum
+}
+extension PairingPollResponse: @unchecked Sendable {}
+extension ThreadDeletePreview: @unchecked Sendable {}
+extension ProjectDeletePreview: @unchecked Sendable {}
+extension DeleteThreadResponse: @unchecked Sendable {}
+extension DeleteProjectResponse: @unchecked Sendable {}
+extension DeleteThreadRequest: @unchecked Sendable, Equatable {
+    public static func == (a: DeleteThreadRequest, b: DeleteThreadRequest) -> Bool {
+        a.removeWorktree == b.removeWorktree && a.deleteBranch == b.deleteBranch && a.discardChanges == b.discardChanges
+    }
+}
+extension SizeControlResponse: @unchecked Sendable {}
+extension TerminalClient: @unchecked Sendable, Equatable {
+    public static func == (a: TerminalClient, b: TerminalClient) -> Bool {
+        a.clientID == b.clientID && a.cols == b.cols && a.rows == b.rows && a.role == b.role && a.remote == b.remote
+    }
+}
+extension ListBranchesResponse: @unchecked Sendable, Equatable {
+    public static func == (a: ListBranchesResponse, b: ListBranchesResponse) -> Bool {
+        a.branches == b.branches && a.currentHead == b.currentHead && a.defaultBranch == b.defaultBranch
+    }
+}
+extension BranchInfo: @unchecked Sendable {}
+extension CreateThreadRequest: @unchecked Sendable {}
 extension EventPayload: @unchecked Sendable {}
 extension JSONAny: @unchecked Sendable {}
 
@@ -239,4 +274,46 @@ extension JSONAny {
 
 extension Dictionary where Key == String, Value == JSONValue {
     var jsonAny: [String: JSONAny] { mapValues(\.jsonAny) }
+}
+
+// MARK: - Builders for generated types whose memberwise initializers keep growing (QA-round delete API). App code,
+// the mock and tests build them through these, so a new optional field touches only this file.
+
+extension DeleteThreadRequest {
+    static func make(deleteBranch: Bool?, discardChanges: Bool?, removeWorktree: Bool?) -> DeleteThreadRequest {
+        DeleteThreadRequest(deleteBranch: deleteBranch, deleteLaneBranches: nil, discardChanges: discardChanges,
+                            removeLanes: nil, removeWorktree: removeWorktree)
+    }
+}
+
+extension ThreadDeletePreview {
+    static func make(blocked: String?, branch: DeleteBranchPlan?, childrenMovedToTopLevel: [String], closesTab: Bool,
+                     conversationKept: Bool, kind: ThreadKind, mainRepoTouched: Bool, newWorktreeOwner: String?,
+                     processes: [DeleteProcess], requiresForce: Bool, threadID: String, title: String,
+                     worktree: DeleteWorktreePlan?) -> ThreadDeletePreview {
+        ThreadDeletePreview(blocked: blocked, branch: branch, childrenMovedToTopLevel: childrenMovedToTopLevel,
+                            closesTab: closesTab, conversationKept: conversationKept, kind: kind, lanes: nil,
+                            mainRepoTouched: mainRepoTouched, newWorktreeOwner: newWorktreeOwner, processes: processes,
+                            requiresForce: requiresForce, terminals: nil, threadID: threadID, title: title, worktree: worktree)
+    }
+}
+
+extension DeleteThreadResponse {
+    static func make(branch: DeleteBranchPlan?, branchDeleted: Bool, keptWorktree: String?, stopped: [DeleteProcess]?,
+                     threadID: String, windowKilled: Bool, worktree: DeleteWorktreePlan?, worktreeRemoved: Bool) -> DeleteThreadResponse {
+        DeleteThreadResponse(branch: branch, branchDeleted: branchDeleted, keptWorktree: keptWorktree, lanes: nil,
+                             stopped: stopped, terminals: nil, threadID: threadID, windowKilled: windowKilled, worktree: worktree,
+                             worktreeRemoved: worktreeRemoved)
+    }
+}
+
+extension StateSnapshot {
+    /// The fields the app uses; newer optional fields (worktrees, groups, …) stay absent.
+    static func make(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest],
+                     projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline],
+                     threads: [Thread]) -> StateSnapshot {
+        StateSnapshot(activities: activities, agents: agents, groups: nil, lanes: lanes, permissions: permissions,
+                      projects: projects, recovery: recovery, seq: seq, sessions: sessions, statuslines: statuslines,
+                      terminals: nil, threads: threads, worktrees: nil)
+    }
 }

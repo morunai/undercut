@@ -146,12 +146,10 @@ struct TranscriptPagingTests {
         let old = try #require(feed.sessionId)
         #expect(feed.hasOlder)
         // Wire mapping keeps the session.
-        let wire = Event(payload: EventPayload(project: nil, projectID: nil, thread: nil, threadID: id, previousStatus: nil, status: nil,
-                                               activity: nil, session: nil, agent: nil, statusline: nil, agentID: nil,
-                                               messages: [m(1, session: "other")], sessionID: "other", permission: nil, lane: nil,
-                                               laneID: nil, threadIDS: nil, claim: nil, device: nil, deviceID: nil, recovery: nil,
-                                               state: nil),
-                         seq: 1, threadID: id, ts: 1, type: .transcriptAppended)
+        // Decoded from JSON, not the generated memberwise initializer (it grows with every new event field).
+        let messages = String(decoding: try! JSONEncoder().encode([m(1, session: "other")]), as: UTF8.self)
+        let json = #"{"type":"transcript.appended","seq":1,"ts":1,"threadId":"\#(id)","payload":{"threadId":"\#(id)","sessionId":"other","messages":\#(messages)}}"#
+        let wire = try! JSONDecoder().decode(Event.self, from: Data(json.utf8))
         guard case .transcriptAppended(_, _, _, let session)? = DaemonEvent(event: wire) else { Issue.record("not mapped"); return }
         #expect(session == "other")
         // A session that is not the thread's active one: ignored.

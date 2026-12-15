@@ -16,6 +16,12 @@ final class PtyConnection {
 
     var onOutput: (ArraySlice<UInt8>) -> Void = { _ in }
     var onState: (State) -> Void = { _ in }
+    /// This connection's role and id, from `ready` and later `role` frames (size control moved, QA Q3).
+    var onRole: (PtyRole, String?) -> Void = { _, _ in }
+
+    /// `pty-…` from the `ready` frame: what `POST …/size-control` takes.
+    private(set) var clientId: String?
+    private(set) var role: PtyRole?
 
     private(set) var state: State = .connecting {
         didSet { if state != oldValue { onState(state) } }
@@ -80,6 +86,41 @@ final class PtyConnection {
         if case .closed = state {} else { state = .closed("Closed") }
         onOutput = { _ in }
         onState = { _ in }
+        onRole = { _, _ in }
+    }
+
+    /// Attach, wait for `ready`, type `text`, give tmux a moment to take it, close. "Start Claude" in a terminal tab.
+    static func type(_ text: String, request: URLRequest, timeout: Duration = .seconds(8)) async throws {
+        let connection = PtyConnection(request: request)
+        defer { connection.close() }
+        let ready: Bool = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            var resumed = false
+            func finish(_ ok: Bool) {
+                guard !resumed else { return }
+                resumed = true
+                c.resume(returning: ok)
+            }
+            connection.onState = { state in
+                switch state {
+                case .ready: finish(true)
+                case .closed, .failed: finish(false)
+                case .connecting: break
+                }
+            }
+            connection.start()
+            Task { @MainActor in
+                try? await Task.sleep(for: timeout)
+                finish(false)
+            }
+        }
+        guard ready else {
+            if case .failed(let why) = connection.state {
+                throw DaemonClientError.http(status: 0, code: "pty", message: why)
+            }
+            throw DaemonClientError.http(status: 0, code: "pty", message: "The terminal did not open in time.")
+        }
+        connection.send(ArraySlice(Array(text.utf8)))
+        try? await Task.sleep(for: .milliseconds(300))
     }
 
     // MARK: Internals
@@ -92,7 +133,10 @@ final class PtyConnection {
             guard let msg = Self.decodeServerMessage(text) else { return }
             switch msg.type {
             case .ready:
+                clientId = msg.clientID ?? clientId
+                role = msg.role ?? role
                 state = .ready
+                if let role { onRole(role, clientId) }
                 if let size = pendingSize {
                     pendingSize = nil
                     resize(cols: size.cols, rows: size.rows)
@@ -101,8 +145,13 @@ final class PtyConnection {
                 state = .closed(msg.code.map { "Terminal closed (code \($0))" } ?? "Terminal closed")
             case .error:
                 state = .failed(msg.message ?? "Terminal error")
-            case .selected, .role:
-                // `role` (primary / viewer, size control): not shown yet.
+            case .role:
+                clientId = msg.clientID ?? clientId
+                if let r = msg.role {
+                    role = r
+                    onRole(r, clientId)
+                }
+            case .selected:
                 break
             }
         @unknown default:
@@ -118,6 +167,8 @@ final class PtyConnection {
         }
         if let http = ended.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode), http.statusCode != 101 {
             state = .failed(Self.upgradeFailure(status: http.statusCode))
+        } else if ended.closeCode.rawValue == LiveDaemonClient.revokedCloseCode {
+            state = .failed("This iPhone was unpaired on your Mac.")
         } else if ended.closeCode != .invalid {
             state = .closed(ended.closeReason.flatMap { String(data: $0, encoding: .utf8) }.map { "Closed: \($0)" } ?? "Closed")
         } else {
@@ -142,8 +193,8 @@ final class PtyConnection {
 
     nonisolated static func upgradeFailure(status: Int) -> String {
         switch status {
-        case 401: "The daemon rejected the token."
-        case 403, 421: "The daemon refused this connection (\(status))."
+        case 401: "Your Mac no longer accepts this iPhone's key."
+        case 403, 421: "Your Mac refused this terminal connection (\(status))."
         case 404: "No terminal for this thread (it may have been deleted)."
         case 501: "This daemon has no terminal bridge."
         default: "Terminal connection failed (\(status))."

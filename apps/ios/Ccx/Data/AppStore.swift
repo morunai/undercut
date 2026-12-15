@@ -18,7 +18,8 @@ enum PromptOutcome: Equatable, Sendable {
 /// Outcome of a delete that the daemon may refuse until the user confirms a second time (unmerged branch, a
 /// project that still has threads).
 enum DeleteOutcome: Equatable, Sendable {
-    case deleted
+    /// Done; the receipt says what stayed on disk.
+    case deleted(DeleteReceipt)
     /// 409: `message` says why; retry with `force: true` after the user agrees.
     case needsForce(String)
     case failed(String)
@@ -34,7 +35,13 @@ final class AppStore {
     private(set) var hasLoaded = false
     /// Bumped on every successful (re)connect; transcript views reload on change (events may have been missed).
     private(set) var connectionEpoch = 0
-    var lastError: String?
+    var lastError: AppError?
+    /// This iPhone's device token was revoked on the Mac (4401, `device.revoked`, or a 401 for a device token).
+    private(set) var revoked = false
+    /// Called once when `revoked` turns true (AppModel goes back to pairing).
+    @ObservationIgnored var onRevoked: (() -> Void)?
+    /// A permission request or question that needs the human (local notifications while backgrounded).
+    @ObservationIgnored var onAttention: ((Attention) -> Void)?
 
     @ObservationIgnored let client: any DaemonClient
     @ObservationIgnored private let autoReconnect: Bool
@@ -91,13 +98,15 @@ final class AppStore {
                 connectionEpoch += 1
                 attempt = 0
             } catch {
-                connection = .offline(reason: error.localizedDescription)
+                if Self.isRevocation(error, deviceId: client.deviceId) { return markRevoked() }
+                connection = .offline(reason: HumanError.describe(error).sentence)
             }
             hasLoaded = true
             for await event in stream {
                 receive(event)
             }
             flushTranscripts()
+            if revoked { return }
             // Keep the snapshot error if that is what failed first.
             if !isOffline { connection = .offline(reason: "Event stream closed") }
             guard autoReconnect, !stopped, !Task.isCancelled else { return }
@@ -145,9 +154,25 @@ final class AppStore {
         }
     }
 
+    /// A 401 to a device token: the Mac revoked this iPhone (the Mac's own token is never "revoked").
+    static func isRevocation(_ error: any Error, deviceId: String?) -> Bool {
+        deviceId != nil && (error as? DaemonClientError)?.status == 401
+    }
+
+    private func markRevoked() {
+        guard !revoked else { return }
+        revoked = true
+        stop()
+        connection = .offline(reason: "This iPhone was unpaired on your Mac.")
+        onRevoked?()
+    }
+
     /// Reduce one event. Transcript events go to their feed only.
     func apply(_ event: DaemonEvent) {
+        if hasLoaded, let attention = Attention.detect(event, in: state) { onAttention?(attention) }
         switch event {
+        case .deviceRevoked(let id):
+            if id.isEmpty || id == client.deviceId { markRevoked() }
         case .transcriptAppended(let threadId, let agentId, let messages, let sessionId):
             // Only transcripts someone has open: others are fetched (newest page) when they are shown.
             let key = TranscriptKey(threadId: threadId, agentId: agentId)
@@ -254,7 +279,8 @@ final class AppStore {
             state.load(try await client.fetchState())
             connection = .connected(label: client.label)
         } catch {
-            connection = .offline(reason: error.localizedDescription)
+            if Self.isRevocation(error, deviceId: client.deviceId) { return markRevoked() }
+            connection = .offline(reason: HumanError.describe(error).sentence)
         }
     }
 
@@ -299,7 +325,7 @@ final class AppStore {
         } catch {
             guard loadGeneration[key] == generation else { return }
             loadedTranscripts.remove(key)
-            lastError = "Couldn't load transcript: \(error.localizedDescription)"
+            lastError = AppError("Couldn't load the conversation", error)
         }
     }
 
@@ -322,7 +348,7 @@ final class AppStore {
             loadedTranscripts.remove(key)
             await loadTranscript(threadId: threadId, agentId: agentId)
         } catch {
-            lastError = "Couldn't load earlier messages: \(error.localizedDescription)"
+            lastError = AppError("Couldn't load earlier messages", error)
         }
     }
 
@@ -334,9 +360,9 @@ final class AppStore {
             let response = try await client.sendPrompt(threadId: threadId, text: text, asCommand: asCommand)
             return .sent(response.delivery)
         } catch let error as DaemonClientError where error.status == 409 {
-            return .refused(Self.refusalText(error.localizedDescription, threadId: threadId))
+            return .refused(HumanError.stripIds(Self.refusalText(error.localizedDescription, threadId: threadId)))
         } catch {
-            return .failed("Couldn't send prompt: \(error.localizedDescription)")
+            return .failed("Not sent. " + HumanError.describe(error).sentence)
         }
     }
 
@@ -352,14 +378,14 @@ final class AppStore {
     @discardableResult
     func resolve(_ permissionId: String, _ decision: PermissionDecision) async -> Bool {
         guard let request = state.permissions.first(where: { $0.id == permissionId }) else {
-            lastError = "Couldn't \(decision.rawValue) the request: it is no longer pending"
+            lastError = AppError(message: "Couldn't \(decision.rawValue) the request: it was already answered or expired.")
             return false
         }
         do {
             try await client.decide(request, decision: decision)
             return true
         } catch {
-            lastError = "Couldn't \(decision.rawValue) the request: \(error.localizedDescription)"
+            lastError = AppError("Couldn't \(decision.rawValue) the request", error)
             return false
         }
     }
@@ -371,7 +397,7 @@ final class AppStore {
             try await client.openThread(threadId: threadId)
             return true
         } catch {
-            lastError = "Couldn't resume the thread: \(error.localizedDescription)"
+            lastError = AppError("Couldn't resume the thread", error)
             return false
         }
     }
@@ -382,21 +408,55 @@ final class AppStore {
             try await client.adoptThread(threadId: threadId, force: force)
             return nil
         } catch let DaemonClientError.http(_, _, message?) {
-            return message
+            return HumanError.stripIds(message)
         } catch {
-            return error.localizedDescription
+            return HumanError.describe(error).sentence
         }
     }
 
     /// New thread or terminal tab; returns its id (the list navigates to it).
-    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool = false) async -> String? {
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool = false,
+                      branch: BranchChoice? = nil) async -> String? {
         do {
-            let thread = try await client.createThread(projectId: projectId, kind: kind, worktree: worktree)
+            let thread = try await client.createThread(projectId: projectId, kind: kind, worktree: worktree, branch: branch)
             apply(.threadUpserted(thread))
             return thread.id
         } catch {
-            lastError = "Couldn't create the thread: \(error.localizedDescription)"
+            lastError = AppError(kind == .terminal ? "Couldn't open a terminal" : "Couldn't create the thread", error)
             return nil
+        }
+    }
+
+    /// Fork the thread's conversation into a new thread (only offered while `canFork`); returns its id.
+    func fork(_ threadId: String) async -> String? {
+        do {
+            let thread = try await client.forkThread(threadId: threadId)
+            apply(.threadUpserted(thread))
+            return thread.id
+        } catch {
+            lastError = AppError("Couldn't fork", error)
+            return nil
+        }
+    }
+
+    /// "Start Claude" / "Resume Conversation" / "Retry Claude" in a terminal tab: types the command into its shell.
+    @discardableResult
+    func typeIntoTerminal(_ threadId: String, command: String) async -> Bool {
+        do {
+            try await client.typeIntoTerminal(threadId: threadId, command: command)
+            return true
+        } catch {
+            lastError = AppError(command.hasPrefix("claude") ? "Couldn't start Claude" : "Couldn't type into the terminal", error)
+            return false
+        }
+    }
+
+    /// Run an exit card's action (`ExitState`).
+    @discardableResult
+    func perform(_ exit: ExitState, on threadId: String) async -> Bool {
+        switch exit.action {
+        case .reopen: await resume(threadId)
+        case .type(let command): await typeIntoTerminal(threadId, command: command)
         }
     }
 
@@ -408,22 +468,35 @@ final class AppStore {
             try await client.renameThread(threadId: threadId, title: title)
             return true
         } catch {
-            lastError = "Couldn't rename the thread: \(error.localizedDescription)"
+            lastError = AppError("Couldn't rename the thread", error)
             return false
         }
     }
 
-    func deleteThread(_ threadId: String, force: Bool = false) async -> DeleteOutcome {
+    func deleteThread(_ threadId: String, force: Bool = false, request: DeleteThreadRequest? = nil) async -> DeleteOutcome {
+        let title = state.thread(threadId)?.title ?? "Thread"
         do {
-            try await client.deleteThread(threadId: threadId, force: force)
+            let response = try await client.deleteThread(threadId: threadId, force: force, request: request)
             // The daemon also sends `thread.deleted`; drop it now so the list does not wait for the event.
             apply(.threadRemoved(id: threadId))
-            return .deleted
-        } catch let error as DaemonClientError where error.status == 409 && !force {
-            return .needsForce(error.localizedDescription)
+            return .deleted(.thread(response, title: title))
+        } catch let error as DaemonClientError where error.status == 409 && !force && request == nil {
+            return .needsForce(HumanError.sentence(HumanError.stripIds(error.localizedDescription)))
         } catch {
-            return .failed("Couldn't delete the thread: \(error.localizedDescription)")
+            return .failed(AppError("Couldn't delete the thread", error).message)
         }
+    }
+
+    func threadDeletePreview(_ threadId: String, force: Bool = false) async throws -> ThreadDeletePreview {
+        try await client.threadDeletePreview(threadId: threadId, force: force)
+    }
+
+    func projectDeletePreview(_ projectId: String) async throws -> ProjectDeletePreview {
+        try await client.projectDeletePreview(projectId: projectId)
+    }
+
+    func branches(projectId: String, query: String = "") async throws -> BranchList {
+        try await client.listBranches(projectId: projectId, query: query)
     }
 
     /// Nest under `parent`, or `nil` = top level (remembered by the daemon). Checked against the same rules first.
@@ -437,7 +510,7 @@ final class AppStore {
             try await client.moveThread(threadId: threadId, parentThreadId: parent)
             return true
         } catch {
-            lastError = "Couldn't move the thread: \(error.localizedDescription)"
+            lastError = AppError("Couldn't move the thread", error)
             return false
         }
     }
@@ -450,20 +523,21 @@ final class AppStore {
             try await client.renameProject(projectId: projectId, name: name)
             return true
         } catch {
-            lastError = "Couldn't rename the project: \(error.localizedDescription)"
+            lastError = AppError("Couldn't rename the project", error)
             return false
         }
     }
 
     func deleteProject(_ projectId: String, force: Bool = false) async -> DeleteOutcome {
+        let name = state.project(projectId)?.name ?? "Project"
         do {
-            try await client.deleteProject(projectId: projectId, force: force)
+            let response = try await client.deleteProject(projectId: projectId, force: force)
             apply(.projectRemoved(id: projectId))
-            return .deleted
+            return .deleted(.project(response, name: name))
         } catch let error as DaemonClientError where error.status == 409 && !force {
-            return .needsForce(error.localizedDescription)
+            return .needsForce(HumanError.sentence(HumanError.stripIds(error.localizedDescription)))
         } catch {
-            return .failed("Couldn't remove the project: \(error.localizedDescription)")
+            return .failed(AppError("Couldn't remove the project", error).message)
         }
     }
 
@@ -473,7 +547,7 @@ final class AppStore {
             try await client.takeoverThread(threadId: threadId, processes: confirmed.confirmedProcesses)
             return nil
         } catch {
-            return error.localizedDescription
+            return HumanError.describe(error).sentence
         }
     }
 
@@ -484,7 +558,7 @@ final class AppStore {
             try await client.trustThread(threadId: threadId)
             return true
         } catch {
-            lastError = "Couldn't trust the folder: \(error.localizedDescription)"
+            lastError = AppError("Couldn't trust the folder", error)
             return false
         }
     }

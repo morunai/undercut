@@ -7,6 +7,7 @@ struct ProjectsView: View {
 
     var body: some View {
         List {
+            RecoveryBanner()
             let projects = store.sortedProjects
             let pinned = projects.filter(\.pinned)
             let others = projects.filter { !$0.pinned }
@@ -25,7 +26,7 @@ struct ProjectsView: View {
                 OfflineView()
             } else if store.hasLoaded && store.state.projects.isEmpty {
                 ContentUnavailableView("No projects", systemImage: "folder",
-                                       description: Text("Run `ccx` on your Mac to register a repo."))
+                                       description: Text("Add a folder in ccx on your Mac and it shows up here."))
             } else if !store.hasLoaded {
                 ProgressView()
             }

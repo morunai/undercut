@@ -29,13 +29,20 @@ struct ComposerArea: View {
                     AdoptCard(thread: thread)
                         .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
-                } else if thread.status == .exited {
-                    ResumeCard(thread: thread)
+                } else if let exit = ExitState.of(thread), selection == .main {
+                    ExitCard(thread: thread, exit: exit, showTerminal: showTerminal)
+                        .glassEffectID("card", in: glass)
+                        .transition(.blurReplace)
+                } else if isShellOnly {
+                    StartClaudeCard(thread: thread, showTerminal: showTerminal)
                         .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 }
-                Composer(thread: thread, readOnlyReason: readOnlyReason(permission: permission),
-                         showTerminal: showTerminal)
+                // A plain shell has nothing to chat with: the card above offers Start Claude instead of a dead field.
+                if !(isShellOnly && selection == .main) {
+                    Composer(thread: thread, readOnlyReason: readOnlyReason(permission: permission),
+                             showTerminal: showTerminal)
+                }
             }
         }
         .padding(.horizontal, CCXSpace.s12)
@@ -51,12 +58,15 @@ struct ComposerArea: View {
         }
         .animation(.smooth, value: permission?.id)
         .animation(.smooth, value: thread.awaitingTrust)
+        .animation(.smooth, value: thread.claudeRunning)
     }
+
+    /// A terminal tab with no claude in it.
+    private var isShellOnly: Bool { thread.kind == .terminal && thread.claudeRunning != true }
 
     /// Why the composer is disabled (patterns §23), or nil.
     private func readOnlyReason(permission: PermissionRequest?) -> String? {
         if selection != .main { return "Viewing subagent: read-only" }
-        if thread.kind == .terminal && thread.claudeRunning != true { return "Run claude in the terminal to chat here" }
         if thread.isUnmanaged { return thread.openElsewhere != nil ? "Take it over to send" : "Move it into ccx to send" }
         if store.isOffline { return "Offline: will not send" }
         if permission != nil || thread.awaitingTrust == true { return "Answer the card above first" }
@@ -443,26 +453,79 @@ private struct AdoptCard: View {
     }
 }
 
-private struct ResumeCard: View {
+/// What ended and the honest way back (QA Q6): Restart Shell / Resume Conversation / Retry Claude.
+private struct ExitCard: View {
     @Environment(AppStore.self) private var store
     let thread: CcxThread
+    let exit: ExitState
+    let showTerminal: () -> Void
     @State private var sending = false
 
     var body: some View {
-        SlotCard(status: .interrupted, symbol: "stop.circle", eyebrow: "Claude exited · code \(thread.exitCode.map(String.init) ?? "?")") {
-            Text("Sending a message starts it again, or resume now.")
+        SlotCard(status: .interrupted, symbol: exit.symbol == "play.fill" ? "stop.circle" : "exclamationmark.circle",
+                 eyebrow: exit.title) {
+            Text(exit.message)
                 .font(CCXFont.row)
                 .foregroundStyle(Color.ccxTextSecondary)
-            Button {
-                sending = true
-                Task {
-                    await store.resume(thread.id)
-                    sending = false
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: CCXSpace.s8) {
+                Button {
+                    sending = true
+                    Task {
+                        await store.perform(exit, on: thread.id)
+                        sending = false
+                    }
+                } label: {
+                    Label(exit.buttonTitle, systemImage: exit.symbol).frame(maxWidth: .infinity)
                 }
-            } label: {
-                Label("Resume", systemImage: "play.fill").frame(maxWidth: .infinity)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("exit.action")
+                if thread.kind == .terminal {
+                    Button("Terminal", systemImage: "apple.terminal", action: showTerminal)
+                        .buttonStyle(.bordered)
+                }
             }
-            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(sending || store.isOffline)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("exit.card")
+    }
+}
+
+/// A terminal tab without claude: start it here instead of showing a disabled composer (QA P1 #3).
+private struct StartClaudeCard: View {
+    @Environment(AppStore.self) private var store
+    let thread: CcxThread
+    let showTerminal: () -> Void
+    @State private var sending = false
+
+    var body: some View {
+        let atPrompt = ShellState.atPrompt(thread)
+        SlotCard(status: .idle, symbol: "apple.terminal", eyebrow: "Shell · Claude isn't running") {
+            Text(atPrompt
+                 ? "Start Claude in this terminal to chat here. The shell stays: when Claude exits you're back at its prompt."
+                 : "Something is running in this terminal (\(thread.title)). Open it to stop that, then start Claude.")
+                .font(CCXFont.row)
+                .foregroundStyle(Color.ccxTextSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: CCXSpace.s8) {
+                Button {
+                    sending = true
+                    Task {
+                        await store.typeIntoTerminal(thread.id, command: "claude")
+                        sending = false
+                    }
+                } label: {
+                    Label("Start Claude", systemImage: "sparkle").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!atPrompt)
+                .accessibilityIdentifier("composer.startClaude")
+                Button("Terminal", systemImage: "apple.terminal", action: showTerminal)
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("composer.openTerminal")
+            }
             .controlSize(.large)
             .disabled(sending || store.isOffline)
         }

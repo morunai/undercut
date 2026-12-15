@@ -119,8 +119,11 @@ struct ChatTranscriptView: View {
                     Text("The subagent is starting.")
                 }
             } else if feed.items.isEmpty && store.hasLoaded {
-                ContentUnavailableView("No messages yet", systemImage: "text.bubble",
-                                       description: Text(agentId == nil ? "Send a prompt to start." : "This subagent has not written anything yet."))
+                let shell = agentId == nil && store.state.thread(threadId).map { $0.kind == .terminal && $0.claudeRunning != true } == true
+                ContentUnavailableView(shell ? "Just a shell so far" : "No messages yet",
+                                       systemImage: shell ? "apple.terminal" : "text.bubble",
+                                       description: Text(shell ? "Start Claude below to chat with it here."
+                                                         : agentId == nil ? "Send a prompt to start." : "This subagent has not written anything yet."))
             }
         }
         // Reload after every reconnect: transcript events may have been missed while offline.
@@ -283,10 +286,12 @@ struct ActivityLine: View {
             if let sheet { open(sheet) }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
+                // Agent and task names can be long and meaningful: two lines before truncating (QA P2).
                 Text(title)
                     .font(ChatStyle.activity)
                     .foregroundStyle(ChatStyle.muted)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
                     .shimmering(running)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 14, weight: .regular))

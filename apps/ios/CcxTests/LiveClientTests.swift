@@ -39,11 +39,11 @@ struct LiveClientWiringTests {
     @Test func eventsAndPtyURLsUseWebSocketSchemeAndBearerHeader() throws {
         #expect(endpoint.eventsURL.absoluteString == "ws://127.0.0.1:47800/v1/events")
         let client = LiveDaemonClient(endpoint: endpoint)
-        let thread = try #require(client.ptyRequest(.thread("thr_a"), cols: 66, rows: 5000))
-        #expect(thread.url?.absoluteString == "ws://127.0.0.1:47800/v1/threads/thr_a/pty?cols=66&rows=1000")
+        let thread = try #require(client.ptyRequest(.thread("thr_a"), cols: 66, rows: 5000, role: .viewer))
+        #expect(thread.url?.absoluteString == "ws://127.0.0.1:47800/v1/threads/thr_a/pty?cols=66&rows=1000&role=viewer")
         #expect(thread.value(forHTTPHeaderField: "Authorization") == "Bearer tok123")
-        let lane = try #require(client.ptyRequest(.lane("lane_0123456789abcdef"), cols: 0, rows: 24))
-        #expect(lane.url?.absoluteString == "ws://127.0.0.1:47800/v1/lanes/lane_0123456789abcdef/pty?cols=1&rows=24")
+        let lane = try #require(client.ptyRequest(.lane("lane_0123456789abcdef"), cols: 0, rows: 24, role: .primary))
+        #expect(lane.url?.absoluteString == "ws://127.0.0.1:47800/v1/lanes/lane_0123456789abcdef/pty?cols=1&rows=24&role=primary")
         // Never a token in the URL (ADR 0002 C11).
         #expect(lane.url?.query?.contains("tok123") == false)
     }

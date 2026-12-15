@@ -10,16 +10,34 @@ enum Make {
         forkedFrom: String? = nil, userDetached: Bool? = nil
     ) -> CcxThread {
         let worktree: String? = unmanaged == true ? "/Users/me/dotfiles" : branch.map { "/Users/me/.ccx/worktrees/\($0)" }
-        return CcxThread(
-            activeSessionID: "ses_\(id)", awaitingTrust: awaitingTrust, branch: branch, canFork: nil, claudeRunning: nil, createdAt: createdAt,
-            cwd: cwd ?? worktree, exitCode: exitCode, forkedFromSessionID: nil,
-            forkedFromThreadID: forkedFrom ?? (kind == .fork ? parent : nil),
-            forkPointMessageIndex: forkIndex, forkPointMessageUUID: parent.map { _ in "msg_\(id)_fork" },
-            id: id, kind: kind, lastExit: nil, openElsewhere: openElsewhere, ownsBranch: nil, ownsWorktree: nil, parentThreadID: parent, pendingSessionID: nil, permissionMode: permissionMode,
-            pinned: pinned, projectID: project, resumable: nil, sessionIDS: ["ses_\(id)"], spawnedBy: nil, status: status,
-            statusNote: statusNote, title: title, titleSource: nil, tmuxPaneID: nil, tmuxWindow: unmanaged == true ? "" : id,
-            tmuxWindowID: nil, unmanaged: unmanaged, updatedAt: updatedAt, userDetached: userDetached, worktreePath: worktree
-        )
+        // Decoded from JSON rather than the generated memberwise initializer, which grows with every new field.
+        var o: [String: JSONValue] = [
+            "id": .string(id), "projectId": .string(project), "title": .string(title), "kind": .string(kind.rawValue),
+            "status": .string(status.rawValue), "createdAt": .number(Double(createdAt)), "updatedAt": .number(Double(updatedAt)),
+            "activeSessionId": .string("ses_\(id)"), "sessionIds": .array([.string("ses_\(id)")]), "pinned": .bool(pinned),
+            "tmuxWindow": .string(unmanaged == true ? "" : id), "canFork": .bool(kind != .terminal),
+            "resumable": .bool(kind != .terminal),
+        ]
+        func set(_ key: String, _ value: JSONValue?) { if let value { o[key] = value } }
+        set("awaitingTrust", awaitingTrust.map(JSONValue.bool))
+        set("branch", branch.map(JSONValue.string))
+        set("cwd", (cwd ?? worktree).map(JSONValue.string))
+        set("worktreePath", worktree.map(JSONValue.string))
+        set("exitCode", exitCode.map { .number(Double($0)) })
+        set("forkedFromThreadId", (forkedFrom ?? (kind == .fork ? parent : nil)).map(JSONValue.string))
+        set("forkPointMessageIndex", forkIndex.map { .number(Double($0)) })
+        set("forkPointMessageUuid", parent.map { _ in .string("msg_\(id)_fork") })
+        set("parentThreadId", parent.map(JSONValue.string))
+        set("permissionMode", permissionMode.map(JSONValue.string))
+        set("statusNote", statusNote.map(JSONValue.string))
+        set("unmanaged", unmanaged.map(JSONValue.bool))
+        set("userDetached", userDetached.map(JSONValue.bool))
+        if let openElsewhere, let data = try? JSONEncoder().encode(openElsewhere),
+           let value = try? JSONDecoder().decode(JSONValue.self, from: data) {
+            o["openElsewhere"] = value
+        }
+        let data = try! JSONEncoder().encode(JSONValue.object(o))
+        return try! JSONDecoder().decode(CcxThread.self, from: data)
     }
 
     static func lane(project: String, thread: String?, repo: String, branch: String, worktree: String,
@@ -250,7 +268,7 @@ struct MockFixture: Sendable {
             ThreadActivity(elapsedSEC: 36, glyph: "✻", startedAt: ago(400), state: .done, text: "✻ Brewed for 36s",
                            threadID: I.billing, tokens: nil, tokensDirection: nil, updatedAt: ago(364), verb: "Brewed"),
         ]
-        var state = DaemonState(snapshot: StateSnapshot(
+        var state = DaemonState(snapshot: StateSnapshot.make(
             activities: activities, agents: agents, lanes: lanes, permissions: permissions, projects: projects, recovery: nil, seq: 0, sessions: sessions,
             statuslines: statuslines, threads: threads))
 

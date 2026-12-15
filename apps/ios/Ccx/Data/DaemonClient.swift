@@ -44,8 +44,34 @@ protocol DaemonClient: Sendable {
     /// `POST /v1/threads/:id/adopt[?force=true]`: "Move into ccx" — resume an outside session in a ccx window.
     func adoptThread(threadId: String, force: Bool) async throws
 
-    /// `POST /v1/threads`: a new claude thread (optionally in its own worktree) or a terminal tab in the project folder.
-    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool) async throws -> CcxThread
+    /// `POST /v1/threads`: a new claude thread (optionally in its own worktree, on a new or an existing branch) or a
+    /// terminal tab in the project folder.
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?) async throws -> CcxThread
+
+    /// `GET /v1/projects/:id/branches[?q=]`: local and remote branches for the "New worktree…" picker.
+    func listBranches(projectId: String, query: String) async throws -> BranchList
+
+    /// `POST /v1/threads/:id/fork` (only offered while `Thread.canFork`).
+    func forkThread(threadId: String) async throws -> CcxThread
+
+    /// Types `command` + Return into the thread's terminal (a terminal tab's shell): "Start Claude",
+    /// "Resume Conversation" (`claude --resume <id>`). Uses its own short viewer connection.
+    func typeIntoTerminal(threadId: String, command: String) async throws
+
+    /// `GET /v1/threads/:id/size-control`: who sets the terminal's size, and the terminals showing it.
+    func sizeControl(threadId: String) async throws -> SizeControlResponse
+
+    /// `POST /v1/threads/:id/size-control {clientId}`: hand size control to that terminal.
+    func giveSizeControl(threadId: String, clientId: String) async throws -> SizeControlResponse
+
+    /// `GET /v1/threads/:id/delete-preview[?force=true]`: exactly what the delete would do now.
+    func threadDeletePreview(threadId: String, force: Bool) async throws -> ThreadDeletePreview
+
+    /// `GET /v1/projects/:id/delete-preview`: what removing the project (with its threads) would do now.
+    func projectDeletePreview(projectId: String) async throws -> ProjectDeletePreview
+
+    /// This client's paired device id (`DaemonEndpoint.deviceId`), nil for the Mac's own token and the mock.
+    var deviceId: String? { get }
 
     /// `PATCH /v1/threads/:id {title}`.
     func renameThread(threadId: String, title: String) async throws
@@ -54,9 +80,9 @@ protocol DaemonClient: Sendable {
     /// (persisted, so fork detection does not nest it again).
     func moveThread(threadId: String, parentThreadId: String?) async throws
 
-    /// `DELETE /v1/threads/:id[?force=true]`: kills the window and removes a clean, merged worktree. Without
-    /// `force` an unmerged branch is a 409 (`branch_unmerged`) and nothing is deleted.
-    func deleteThread(threadId: String, force: Bool) async throws
+    /// `DELETE /v1/threads/:id`: kills the window; `request` says what happens to the worktree folder and the branch
+    /// (absent keys: the preview's defaults). `force` (legacy) = remove, delete and discard everything.
+    func deleteThread(threadId: String, force: Bool, request: DeleteThreadRequest?) async throws -> DeleteThreadResponse
 
     /// `POST /v1/threads/:id/takeover`: end the outside claude process(es) running the thread's session
     /// (`openElsewhere.pids` only) and resume it in ccx's window. 409 when it is not open elsewhere.
@@ -68,14 +94,14 @@ protocol DaemonClient: Sendable {
 
     /// `DELETE /v1/projects/:id[?force=true]`: without `force` a project that still has threads is a 409.
     /// The project folder is never touched.
-    func deleteProject(projectId: String, force: Bool) async throws
+    func deleteProject(projectId: String, force: Bool) async throws -> DeleteProjectResponse
 
     /// `POST /v1/lanes/:id/shell`: make sure the lane's shell window exists (ADR 0003).
     func openLaneShell(laneId: String) async throws
 
     /// Upgrade request for `WS /v1/threads/:id/pty` or `WS /v1/lanes/:id/pty` (bearer header set), or nil when this
-    /// client has no terminal (the mock).
-    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest?
+    /// client has no terminal (the mock). `role`: `viewer` never resizes the window (QA Q3); `primary` sets its size.
+    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int, role: PtyRole) -> URLRequest?
 }
 
 /// Defaults for the management calls, so test doubles and other clients only implement what they use.
@@ -90,12 +116,28 @@ extension DaemonClient {
     func moveThread(threadId: String, parentThreadId: String?) async throws { throw DaemonClientError.unsupported }
     func renameThread(threadId: String, title: String) async throws { throw DaemonClientError.unsupported }
     func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws { throw DaemonClientError.unsupported }
-    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool) async throws -> CcxThread {
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?) async throws -> CcxThread {
         throw DaemonClientError.unsupported
     }
-    func deleteThread(threadId: String, force: Bool) async throws { throw DaemonClientError.unsupported }
+    func listBranches(projectId: String, query: String) async throws -> BranchList { throw DaemonClientError.unsupported }
+    func forkThread(threadId: String) async throws -> CcxThread { throw DaemonClientError.unsupported }
+    func typeIntoTerminal(threadId: String, command: String) async throws { throw DaemonClientError.unsupported }
+    func sizeControl(threadId: String) async throws -> SizeControlResponse { throw DaemonClientError.unsupported }
+    func giveSizeControl(threadId: String, clientId: String) async throws -> SizeControlResponse {
+        throw DaemonClientError.unsupported
+    }
+    func threadDeletePreview(threadId: String, force: Bool) async throws -> ThreadDeletePreview {
+        throw DaemonClientError.unsupported
+    }
+    func projectDeletePreview(projectId: String) async throws -> ProjectDeletePreview { throw DaemonClientError.unsupported }
+    func deleteThread(threadId: String, force: Bool, request: DeleteThreadRequest?) async throws -> DeleteThreadResponse {
+        throw DaemonClientError.unsupported
+    }
     func renameProject(projectId: String, name: String) async throws { throw DaemonClientError.unsupported }
-    func deleteProject(projectId: String, force: Bool) async throws { throw DaemonClientError.unsupported }
+    func deleteProject(projectId: String, force: Bool) async throws -> DeleteProjectResponse {
+        throw DaemonClientError.unsupported
+    }
+    var deviceId: String? { nil }
 }
 
 enum PtyTarget: Hashable, Sendable {
@@ -158,6 +200,11 @@ enum DaemonEvent: Sendable {
     case laneRemoved(laneId: String)
     /// Two or more live threads touched the same lane worktree (ADR 0003). Informational.
     case laneConflict(Lane, threadIds: [String])
+    /// The daemon rebuilt lost terminals (QA Q7): what stopped and which conversations continue.
+    case recovery(RecoveryInfo)
+    /// A paired device was revoked on the Mac. `deviceId` empty: this connection was closed with 4401 (this
+    /// iPhone's own token stopped working).
+    case deviceRevoked(deviceId: String)
 }
 
 extension DaemonEvent {
@@ -211,8 +258,15 @@ extension DaemonEvent {
         case .laneConflict:
             guard let lane = p.lane, let ids = p.threadIDS else { return nil }
             self = .laneConflict(lane, threadIds: ids)
-        case .pairingRequested, .pairingResolved, .deviceRevoked, .recovery:
-            // Pairing, device and recovery events: not shown by these clients yet.
+        case .recovery:
+            guard let info = p.recovery else { return nil }
+            self = .recovery(info)
+        case .deviceRevoked:
+            guard let id = p.deviceID else { return nil }
+            self = .deviceRevoked(deviceId: id)
+        default:
+            // The Mac's side of pairing, worktree lists, thread groups and whatever the daemon adds next: nothing the
+            // phone shows yet. (A default, not a list: the protocol grows faster than this app.)
             return nil
         }
     }
@@ -266,7 +320,7 @@ struct DaemonState: Sendable {
     }
 
     var snapshot: StateSnapshot {
-        StateSnapshot(
+        StateSnapshot.make(
             activities: activities.isEmpty ? nil : activities.values.sorted { $0.threadID < $1.threadID },
             agents: agents,
             lanes: lanes,
@@ -329,6 +383,10 @@ struct DaemonState: Sendable {
         case .laneConflict(let lane, let threadIds):
             Self.upsert(&lanes, lane)
             laneConflicts[lane.id] = threadIds
+        case .recovery(let info):
+            recovery = info
+        case .deviceRevoked:
+            break
         }
     }
 

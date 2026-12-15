@@ -8,23 +8,13 @@ struct ThreadListView: View {
     var projectId: String
     @State private var renaming: ManagedObject?
     @State private var deleting: ManagedObject?
-    @State private var creating = false
+    @State private var choosing = false
     @State private var nesting: CcxThread?
-
-    /// "+" (tap): a terminal in the project folder, like a new terminal tab; long press for the other kinds.
-    private func create(_ kind: NewThreadKind, worktree: Bool = false) {
-        creating = true
-        Task {
-            if let id = await store.createThread(projectId: projectId, kind: kind, worktree: worktree) {
-                router.path.append(.thread(id))
-            }
-            creating = false
-        }
-    }
 
     var body: some View {
         let rows = store.treeRows(projectId: projectId)
         List {
+            RecoveryBanner()
             ForEach(rows) { row in
                 NavigationLink(value: Route.thread(row.id)) {
                     ThreadRow(row: row)
@@ -60,6 +50,9 @@ struct ThreadListView: View {
         }
         .manageActions(renaming: $renaming, deleting: $deleting)
         .sheet(item: $nesting) { thread in NestPicker(thread: thread) }
+        .sheet(isPresented: $choosing) {
+            NewThreadSheet(projectId: projectId) { id in router.path.append(.thread(id)) }
+        }
         .safeAreaInset(edge: .top, spacing: 0) { if !rows.isEmpty { ConnectionBanner() } }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -87,23 +80,11 @@ struct ThreadListView: View {
         .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button("New terminal", systemImage: "apple.terminal") { create(.terminal) }
-                    Button("New Claude thread", systemImage: "sparkle") { create(.task) }
-                    if store.state.project(projectId)?.isWorkspace == false {
-                        Button("New Claude thread in a worktree", systemImage: "arrow.triangle.branch") {
-                            create(.task, worktree: true)
-                        }
-                        Button("Terminal in a new worktree", systemImage: "terminal") {
-                            create(.terminal, worktree: true)
-                        }
-                    }
-                } label: {
+                // A labeled choice (Claude first), not a hidden long press (QA P1 #3).
+                Button { choosing = true } label: {
                     Image(systemName: "plus")
-                } primaryAction: {
-                    create(.terminal)
                 }
-                .disabled(store.isOffline || creating)
+                .disabled(store.isOffline)
                 .accessibilityLabel("New")
                 .accessibilityIdentifier("threads.new")
             }

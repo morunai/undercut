@@ -131,12 +131,47 @@ extension MockFixture {
         ]
     }
 
-    /// A terminal tab (login shell in the project folder) with no claude running in it.
+    /// A terminal tab (login shell in the project folder) with no claude running in it, one whose shell exited,
+    /// and states for the exit cards (QA Q6): claude ended with a conversation, claude stopped before one.
     static func addTerminalThread(to state: inout DaemonState, project: String, now: Date) {
-        let t = Make.thread(id: "thr_shell", project: project, title: "Terminal", kind: .terminal, status: .idle,
-                            createdAt: now.epochMs - 7_200_000, updatedAt: now.epochMs - 1_800_000, branch: nil,
+        let t = Make.thread(id: "thr_shell", project: project, title: "zsh — undercut", kind: .terminal, status: .idle,
+                            createdAt: now.epochMs - 7_200_000, updatedAt: now.epochMs - 1_800_000, branch: "main",
                             cwd: "/Users/me/code/undercut")
-        state.threads.append(t.patched(["claudeRunning": .bool(false)]))
+        state.threads.append(t.patched(["claudeRunning": .bool(false), "titleSource": .string("job"),
+                                        "activeSessionId": nil, "sessionIds": .array([])]))
+        let ended = Make.thread(id: "thr_shell_exited", project: project, title: "npm run dev", kind: .terminal,
+                                status: .exited, createdAt: now.epochMs - 9_000_000, updatedAt: now.epochMs - 2_400_000,
+                                branch: "main", exitCode: 0, cwd: "/Users/me/code/undercut")
+        state.threads.append(ended.patched(["claudeRunning": .bool(false), "titleSource": .string("job"),
+                                            "activeSessionId": nil, "sessionIds": .array([]),
+                                            "lastExit": .object(["what": .string("shell"), "code": .number(0),
+                                                                 "at": .number(Double(now.epochMs - 2_400_000))])]))
+        if let i = state.threads.firstIndex(where: { $0.id == IDs.hookLatency }) {
+            state.threads[i] = state.threads[i].patched([
+                "lastExit": .object(["what": .string("claude"), "reason": .string("prompt_input_exit"),
+                                     "at": .number(Double(now.epochMs - 7_200_000))]),
+                "resumable": .bool(true), "canFork": .bool(true)])
+        }
+        let noStart = Make.thread(id: "thr_no_start", project: project, title: "Upgrade Bun to 1.3", kind: .task, status: .exited,
+                                  createdAt: now.epochMs - 5_500_000, updatedAt: now.epochMs - 5_400_000,
+                                  branch: "main", exitCode: 1, cwd: "/Users/me/code/undercut")
+        state.threads.append(noStart.patched([
+            "lastExit": .object(["what": .string("claude"), "code": .number(1), "reason": .string("API Error: Connection error."),
+                                 "at": .number(Double(now.epochMs - 5_400_000))]),
+            "resumable": .bool(false), "canFork": .bool(false)]))
+    }
+
+    /// The daemon rebuilt lost terminals (`-ccxMockRecovery YES`, QA Q7).
+    static func recovery(now: Date) -> RecoveryInfo {
+        // Decoded from the wire shape (the generated initializers grow with every daemon release).
+        let json = """
+        {"reason": "tmux_lost", "at": \(now.epochMs - 90_000), "windowsRecreated": 5, "agentsInterrupted": 1,
+         "stopped": [{"threadId": "\(IDs.recovery)", "title": "Daemon: tmux recovery", "processes": ["claude"], "wasWorking": true},
+                     {"threadId": "thr_shell_exited", "title": "npm run dev", "processes": ["shell"]}],
+         "resumable": [{"threadId": "\(IDs.recovery)", "title": "Daemon: tmux recovery", "sessionId": "ses_\(IDs.recovery)", "resumed": true},
+                       {"threadId": "\(IDs.iosShell)", "title": "iOS Liquid Glass shell", "sessionId": "ses_\(IDs.iosShell)", "resumed": false}]}
+        """
+        return try! JSONDecoder().decode(RecoveryInfo.self, from: Data(json.utf8))
     }
 
     /// 2,000 messages (prose, tool runs, your prompts) for scrolling checks.

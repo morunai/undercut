@@ -592,7 +592,7 @@ private struct CurrentStepRow: View {
                 Text(title)
                     .font(ChatStyle.body)
                     .foregroundStyle(Color.ccxTextSecondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .shimmering(true)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 14))
@@ -738,7 +738,7 @@ private struct TaskCard: View {
                             Text(agent.label)
                                 .font(agent.kind == .shell ? .system(.body, design: .monospaced) : ChatStyle.body)
                                 .foregroundStyle(Color.ccxTextPrimary)
-                                .lineLimit(1)
+                                .lineLimit(2)
                             if destination != nil {
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 12, weight: .semibold))
@@ -755,16 +755,8 @@ private struct TaskCard: View {
             }
             .buttonStyle(.plain)
 
-            if agent.isLive {
-                // Stopping one task is "Later" in SPEC §1: shown, but not wired.
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.ccxTextPrimary)
-                    .frame(width: 36, height: 36)
-                    .background(Color.ccxChatInlineCode, in: .circle)
-                    .opacity(0.45)
-                    .accessibilityLabel("Stop (not available yet)")
-            } else {
+            // No stop control: stopping one task has no API yet (SPEC §1 "Later"), so none is drawn (QA P1 #10).
+            if !agent.isLive {
                 Text(agent.status.label)
                     .font(ChatStyle.meta)
                     .foregroundStyle(agent.status.ccxStatus.fg)

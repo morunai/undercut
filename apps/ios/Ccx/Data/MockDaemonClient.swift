@@ -183,17 +183,170 @@ actor MockDaemonClient: DaemonClient {
                                              "updatedAt": .number(Double(Date.now.epochMs))])))
     }
 
-    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool) async throws -> CcxThread {
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?) async throws -> CcxThread {
         guard let project = state.project(projectId) else { throw MockError.unknownProject(projectId) }
         let id = "thr_new_\(UUID().uuidString.prefix(6).lowercased())"
         let now = Date.now.epochMs
         let threadKind: ThreadKind = kind == .terminal ? .terminal : kind == .issue ? .issue : .task
+        let branchName: String? = switch branch {
+        case .new(let name, _, _)?: name
+        case .existing(let name)?: name.hasPrefix("origin/") ? String(name.dropFirst(7)) : name
+        case .folder?: "spike/external"
+        case nil: worktree ? "ccx/\(id)" : "main"
+        }
         var thread = Make.thread(id: id, project: projectId, title: kind == .terminal ? "Terminal" : "New thread",
                                  kind: threadKind, status: .idle, createdAt: now, updatedAt: now,
-                                 branch: worktree ? "ccx/\(id)" : nil, cwd: worktree ? nil : project.repoPath)
-        if kind == .terminal { thread = thread.patched(["claudeRunning": .bool(false)]) }
+                                 branch: branchName, cwd: {
+                                     if case .folder(let path)? = branch { return path }
+                                     return worktree || branch != nil ? nil : project.repoPath
+                                 }())
+        thread = thread.patched(["titleSource": .string(TitleSource.titleSourceDefault.rawValue),
+                                 "canFork": .bool(false), "resumable": .bool(false)])
+        if kind == .terminal {
+            thread = thread.patched(["claudeRunning": .bool(false), "title": .string("zsh — \(project.name)"),
+                                     "titleSource": .string(TitleSource.job.rawValue)])
+        }
+        if worktree, branch.map({ if case .folder = $0 { false } else { true } }) ?? true {
+            thread = thread.patched(["ownsWorktree": .bool(true),
+                                     "ownsBranch": .bool(branch.map { if case .new = $0 { true } else { false } } ?? true)])
+        }
         emit(.threadUpserted(thread))
         return thread
+    }
+
+    /// Branches of the mock repos: `main` checked out in the project folder, threads' branches in their worktrees,
+    /// a few remote-only ones. `query` filters like the daemon's `?q=`.
+    func listBranches(projectId: String, query: String) async throws -> BranchList {
+        guard let project = state.project(projectId) else { throw MockError.unknownProject(projectId) }
+        let now = Date.now.epochMs
+        let inUse = Dictionary(state.threads(inProject: projectId).compactMap { t in
+            t.branch.flatMap { $0 == "main" ? nil : ($0, t.worktreePath ?? "") }
+        }, uniquingKeysWith: { a, _ in a })
+        let subjects = ["Merge pull request #212 from fix/flaky-e2e", "Bump version to 0.3.0-rc1", "Cut 0.3 release branch",
+                        "Try Ghostty's renderer for big outputs", "Bump SwiftTerm to 1.11.2"]
+        var local = ["main", "develop", "release/0.3", "spike/ghostty-renderer", "chore/bump-swiftterm"]
+        local += inUse.keys.filter { !local.contains($0) }.sorted()
+        var all = local.enumerated().map { i, name in
+            BranchInfo(name: name, checkedOutAt: name == "main" ? project.repoPath : inUse[name],
+                       lastCommitAt: now - (i + 1) * 3_600_000 * (i < 2 ? 1 : 6), subject: i < subjects.count ? subjects[i] : nil)
+        }
+        all.append(BranchInfo(name: "spike/external", checkedOutAt: "/Users/me/code/undercut-spike", lastCommitAt: now - 30 * 3_600_000,
+                              subject: "Worktree made by hand", external: true))
+        all += ["origin/main", "origin/feat/passkeys-ui", "origin/fix/flaky-e2e"].enumerated().map { i, name in
+            BranchInfo(name: name, isRemote: true, lastCommitAt: now - (i + 2) * 5_400_000, hasLocal: name == "origin/main")
+        }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ListBranchesResponse(branches: all.filter { q.isEmpty || $0.name.lowercased().contains(q) }, currentHead: "main",
+                                    defaultBranch: "main", projectID: projectId, suggested: nil, truncated: false)
+    }
+
+    func forkThread(threadId: String) async throws -> CcxThread {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        guard thread.canFork != false else {
+            throw DaemonClientError.http(status: 409, code: "conflict",
+                                         message: "Nothing to fork yet: Claude has not started a conversation in this thread.")
+        }
+        let now = Date.now.epochMs
+        let fork = Make.thread(id: "thr_fork_\(UUID().uuidString.prefix(6).lowercased())", project: thread.projectID,
+                               title: "\(thread.title) (fork)", kind: .fork, status: .idle, createdAt: now, updatedAt: now,
+                               parent: thread.id, branch: thread.branch, cwd: thread.cwd)
+        emit(.threadUpserted(fork))
+        return fork
+    }
+
+    /// Typed commands (tests). `claude…` starts claude in a terminal tab, like the shim reporting SessionStart.
+    private(set) var typedCommands: [String] = []
+
+    func typeIntoTerminal(threadId: String, command: String) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        typedCommands.append(command)
+        guard command.hasPrefix("claude") else { return }
+        emit(.threadUpserted(thread.patched(["claudeRunning": .bool(true), "lastExit": nil,
+                                             "status": .string(ThreadStatus.idle.rawValue),
+                                             "updatedAt": .number(Double(Date.now.epochMs))])))
+    }
+
+    func sizeControl(threadId: String) async throws -> SizeControlResponse {
+        let mac = TerminalClient(clientID: "pty-mock-mac", cols: 119, deviceID: nil, remote: false, role: .primary, rows: 35)
+        return SizeControlResponse(clients: [mac], controller: mac, threadID: threadId)
+    }
+
+    func threadDeletePreview(threadId: String, force: Bool) async throws -> ThreadDeletePreview {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        return Self.preview(thread, project: state.project(thread.projectID), threads: state.threads,
+                            request: force ? DeleteThreadRequest.make(deleteBranch: true, discardChanges: true, removeWorktree: true) : nil)
+    }
+
+    /// Delete bodies received (tests).
+    private(set) var deleteRequests: [String: DeleteThreadRequest] = [:]
+
+    func projectDeletePreview(projectId: String) async throws -> ProjectDeletePreview {
+        guard let project = state.project(projectId) else { throw MockError.unknownProject(projectId) }
+        let previews = state.threads(inProject: projectId).map {
+            Self.preview($0, project: project, threads: state.threads, request: nil)
+        }
+        return ProjectDeletePreview(
+            deletedBranches: previews.compactMap { $0.branch?.action == .delete ? $0.branch?.name : nil },
+            keptPaths: previews.compactMap { p in p.worktree.flatMap { $0.action == .keep && $0.reason != .mainRepo ? $0.path : nil } },
+            lanes: state.lanes.filter { $0.projectID == projectId }.map(\.worktreePath), mainRepoTouched: false,
+            name: project.name, projectID: projectId,
+            removedPaths: previews.compactMap { $0.worktree?.action == .remove ? $0.worktree?.path : nil },
+            repoPath: project.repoPath, requiresForce: !previews.isEmpty, threads: previews)
+    }
+
+    /// Threads whose worktree has uncommitted changes in the mock (3 files).
+    static let dirtyThreads: Set<String> = [MockFixture.IDs.passkeys, MockFixture.IDs.recovery]
+
+    /// What deleting `thread` with `request` would do, by the daemon's rules (final delete design): the project folder
+    /// and branches ccx didn't create are never touched; by default a clean owned worktree is removed, a dirty one kept,
+    /// a merged owned branch deleted, an unmerged one (open forks here, 2 commits ahead) kept.
+    static func preview(_ thread: CcxThread, project: Project?, threads: [CcxThread],
+                        request: DeleteThreadRequest?) -> ThreadDeletePreview {
+        var processes: [DeleteProcess] = []
+        let live = thread.status != .exited && thread.status != .dormant && !thread.isUnmanaged
+        if thread.kind == .terminal {
+            if live { processes.append(DeleteProcess(command: "-zsh", pid: 4242, what: .shell)) }
+            if thread.claudeRunning == true { processes.append(DeleteProcess(command: "claude", pid: 4250, what: .claude)) }
+        } else if live {
+            processes.append(DeleteProcess(command: "claude --resume \(thread.activeSessionID ?? "")", pid: 4301, what: .claude))
+        }
+        let isMain = thread.workingDirectory == project?.repoPath || thread.branch == "main" || thread.branch == nil
+        let unmerged = thread.kind == .fork && thread.status != .done
+        let dirtyFiles = dirtyThreads.contains(thread.id) && !isMain ? 3 : 0
+        var worktree: DeleteWorktreePlan?
+        var branch: DeleteBranchPlan?
+        if let path = thread.workingDirectory {
+            if isMain {
+                worktree = DeleteWorktreePlan(action: .keep, defaultChecked: false, dirtyFiles: nil, owned: false, path: path,
+                                              reason: thread.isUnmanaged ? .notOwned : .mainRepo, reasonText: nil, sharedWith: nil)
+                if let b = thread.branch {
+                    branch = DeleteBranchPlan(action: .keep, aheadBy: nil, defaultChecked: false, merged: nil, name: b,
+                                              owned: false, reason: .notOwned, reasonText: nil)
+                }
+            } else {
+                let removeDefault = dirtyFiles == 0
+                let remove = request?.removeWorktree ?? removeDefault
+                let removed = remove && (dirtyFiles == 0 || request?.discardChanges == true)
+                worktree = DeleteWorktreePlan(action: removed ? .remove : .keep, defaultChecked: removeDefault,
+                                              dirtyFiles: dirtyFiles > 0 ? dirtyFiles : nil, owned: true, path: path,
+                                              reason: removed ? nil : (dirtyFiles > 0 ? .dirty : .kept), reasonText: nil, sharedWith: nil)
+                if let b = thread.branch {
+                    let deleteDefault = !unmerged && removeDefault
+                    let delete = (request?.deleteBranch ?? deleteDefault) && removed
+                    branch = DeleteBranchPlan(action: delete ? .delete : .keep, aheadBy: unmerged ? 2 : 0,
+                                              defaultChecked: deleteDefault, merged: !unmerged, name: b, owned: true,
+                                              reason: delete ? nil : (!removed ? .worktreeKept : unmerged ? .unmerged : .kept),
+                                              reasonText: nil)
+                }
+            }
+        }
+        let children = threads.filter { $0.parentThreadID == thread.id }.map(\.id)
+        return ThreadDeletePreview.make(
+            blocked: nil, branch: branch, childrenMovedToTopLevel: children,
+            closesTab: !thread.isUnmanaged && thread.status != .dormant,
+            conversationKept: thread.kind != .terminal || thread.claudeRunning == true,
+            kind: thread.kind, mainRepoTouched: false, newWorktreeOwner: nil, processes: processes,
+            requiresForce: false, threadID: thread.id, title: thread.title, worktree: worktree)
     }
 
     func renameThread(threadId: String, title: String) async throws {
@@ -201,16 +354,22 @@ actor MockDaemonClient: DaemonClient {
         emit(.threadUpserted(thread.patched(["title": .string(title), "updatedAt": .number(Double(Date.now.epochMs))])))
     }
 
-    /// Like the daemon, an unmerged branch is refused without `force` (the mock treats open fork branches as
-    /// unmerged).
-    func deleteThread(threadId: String, force: Bool) async throws {
+    /// Like the daemon: the request (or the preview's defaults) decides; removing a dirty worktree without
+    /// `discardChanges` is a 409.
+    func deleteThread(threadId: String, force: Bool, request: DeleteThreadRequest?) async throws -> DeleteThreadResponse {
         guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
-        if !force, thread.status != .done, let branch = thread.branch, branch != "main", thread.worktreePath != nil,
-           thread.kind == .fork {
-            throw DaemonClientError.http(status: 409, code: "branch_unmerged",
-                                         message: "Branch \(branch) is not merged. Delete anyway to discard it.")
+        if let request { deleteRequests[threadId] = request }
+        let effective = force ? DeleteThreadRequest.make(deleteBranch: true, discardChanges: true, removeWorktree: true) : request
+        if effective?.removeWorktree == true, effective?.discardChanges != true, Self.dirtyThreads.contains(threadId) {
+            throw DaemonClientError.http(status: 409, code: "worktree_dirty",
+                                         message: "worktree has 3 uncommitted files: keep it, or discard the changes")
         }
+        let plan = Self.preview(thread, project: state.project(thread.projectID), threads: state.threads, request: effective)
         emit(.threadRemoved(id: threadId))
+        return DeleteThreadResponse.make(branch: plan.branch, branchDeleted: plan.branch?.action == .delete,
+                                    keptWorktree: plan.worktree?.action == .keep && plan.worktree?.owned == true ? plan.worktree?.path : nil,
+                                    stopped: plan.processes, threadID: threadId, windowKilled: plan.closesTab,
+                                    worktree: plan.worktree, worktreeRemoved: plan.worktree?.action == .remove)
     }
 
     func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws {
@@ -233,14 +392,16 @@ actor MockDaemonClient: DaemonClient {
                                       pinned: project.pinned, repoPath: project.repoPath)))
     }
 
-    func deleteProject(projectId: String, force: Bool) async throws {
-        guard state.project(projectId) != nil else { throw MockError.unknownProject(projectId) }
+    func deleteProject(projectId: String, force: Bool) async throws -> DeleteProjectResponse {
+        guard let project = state.project(projectId) else { throw MockError.unknownProject(projectId) }
         let count = state.threads(inProject: projectId).count
         if !force, count > 0 {
             throw DaemonClientError.http(status: 409, code: "conflict",
                                          message: "The project has \(count) thread\(count == 1 ? "" : "s").")
         }
+        let preview = try await projectDeletePreview(projectId: projectId)
         emit(.projectRemoved(id: projectId))
+        return DeleteProjectResponse(keptPaths: preview.keptPaths, projectID: projectId, repoPath: project.repoPath, threads: [])
     }
 
     func openLaneShell(laneId: String) async throws {
@@ -248,7 +409,7 @@ actor MockDaemonClient: DaemonClient {
     }
 
     /// The mock has no tmux: the terminal tab says so.
-    nonisolated func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int) -> URLRequest? { nil }
+    nonisolated func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int, role: PtyRole) -> URLRequest? { nil }
 
     // MARK: Internals
 
