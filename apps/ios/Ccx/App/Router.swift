@@ -22,6 +22,8 @@ final class Router {
     /// `-ccxSheet`: open a chat sheet once the transcript is loaded.
     var pendingSheet: String?
     let chatStartsAtTop: Bool
+    /// `-ccxFilter`: the thread list's first triage filter.
+    var pendingFilter: ThreadFilter?
 
     init(options: LaunchOptions) {
         path = options.initialPath
@@ -30,6 +32,7 @@ final class Router {
         pendingTab = options.screen == .terminal ? .terminal : nil
         pendingSheet = options.sheet
         chatStartsAtTop = options.chatTop
+        pendingFilter = options.filter
     }
 
     func openThread(_ threadId: String, projectId: String) {

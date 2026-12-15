@@ -416,9 +416,10 @@ final class AppStore {
 
     /// New thread or terminal tab; returns its id (the list navigates to it).
     func createThread(projectId: String, kind: NewThreadKind, worktree: Bool = false,
-                      branch: BranchChoice? = nil) async -> String? {
+                      branch: BranchChoice? = nil, groupId: String? = nil) async -> String? {
         do {
-            let thread = try await client.createThread(projectId: projectId, kind: kind, worktree: worktree, branch: branch)
+            let thread = try await client.createThread(projectId: projectId, kind: kind, worktree: worktree, branch: branch,
+                                                       groupId: groupId)
             apply(.threadUpserted(thread))
             return thread.id
         } catch {
@@ -546,6 +547,112 @@ final class AppStore {
         }
     }
 
+    // MARK: Groups (api-changes §10)
+
+    /// A new group, last in order; returns it. The name is checked first (unique per project, ignoring case).
+    @discardableResult
+    func createGroup(projectId: String, name: String, color: ThreadGroupColor?) async -> ThreadGroup? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let problem = ThreadSections.nameProblem(name, existing: state.groups(inProject: projectId)) {
+            lastError = AppError(message: problem)
+            return nil
+        }
+        do {
+            let group = try await client.createGroup(projectId: projectId, name: name, color: color)
+            apply(.groupUpserted(group))
+            return group
+        } catch {
+            lastError = AppError("Couldn't create the group", error)
+            return nil
+        }
+    }
+
+    @discardableResult
+    func renameGroup(_ groupId: String, to name: String) async -> Bool {
+        guard let group = state.group(groupId) else { return false }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name != group.name else { return true }
+        if let problem = ThreadSections.nameProblem(name, existing: state.groups(inProject: group.projectID), except: groupId) {
+            lastError = AppError(message: problem)
+            return false
+        }
+        return await updateGroup(groupId, UpdateGroupRequest(collapsed: nil, color: nil, name: name, order: nil),
+                                 failure: "Couldn't rename the group")
+    }
+
+    @discardableResult
+    func setGroupColor(_ groupId: String, _ color: ThreadGroupColor) async -> Bool {
+        await updateGroup(groupId, UpdateGroupRequest(collapsed: nil, color: color, name: nil, order: nil),
+                          failure: "Couldn't change the colour")
+    }
+
+    /// Move the group up (-1) or down (+1) among the project's groups.
+    @discardableResult
+    func moveGroup(_ groupId: String, by offset: Int) async -> Bool {
+        guard let group = state.group(groupId) else { return false }
+        let count = state.groups(inProject: group.projectID).count
+        let target = min(max(group.order + offset, 0), max(count - 1, 0))
+        guard target != group.order else { return false }
+        return await updateGroup(groupId, UpdateGroupRequest(collapsed: nil, color: nil, name: nil, order: target),
+                                 failure: "Couldn't move the group")
+    }
+
+    /// Fold or unfold a group. Stored by the daemon, so the Mac shows the same; shown at once (and kept while
+    /// offline until the next snapshot), put back if the daemon refuses.
+    func setGroupCollapsed(_ groupId: String, _ collapsed: Bool) async {
+        guard let group = state.group(groupId), group.collapsed != collapsed else { return }
+        apply(.groupUpserted(group.patched(["collapsed": .bool(collapsed)])))
+        guard !isOffline else { return }
+        do {
+            apply(.groupUpserted(try await client.updateGroup(
+                groupId: groupId, UpdateGroupRequest(collapsed: collapsed, color: nil, name: nil, order: nil))))
+        } catch {
+            if let now = state.group(groupId), now.collapsed == collapsed {
+                apply(.groupUpserted(now.patched(["collapsed": .bool(!collapsed)])))
+            }
+            lastError = AppError(collapsed ? "Couldn't collapse the group" : "Couldn't expand the group", error)
+        }
+    }
+
+    /// Delete a group: its threads become ungrouped, never deleted.
+    @discardableResult
+    func deleteGroup(_ groupId: String) async -> Bool {
+        do {
+            let response = try await client.deleteGroup(groupId: groupId)
+            for id in response.threadIDS {
+                if let t = state.thread(id), t.groupID == groupId { apply(.threadUpserted(t.patched(["groupId": nil]))) }
+            }
+            apply(.groupRemoved(groupId: groupId))
+            return true
+        } catch {
+            lastError = AppError("Couldn't delete the group", error)
+            return false
+        }
+    }
+
+    /// Put the thread's tree (its root and every fork) into `groupId`, or no group (`nil`).
+    @discardableResult
+    func moveThread(_ threadId: String, toGroup groupId: String?) async -> Bool {
+        guard state.thread(threadId) != nil else { return false }
+        do {
+            try await client.setThreadGroup(threadId: threadId, groupId: groupId)
+            return true
+        } catch {
+            lastError = AppError("Couldn't move the thread", error)
+            return false
+        }
+    }
+
+    private func updateGroup(_ groupId: String, _ change: UpdateGroupRequest, failure: String) async -> Bool {
+        do {
+            apply(.groupUpserted(try await client.updateGroup(groupId: groupId, change)))
+            return true
+        } catch {
+            lastError = AppError(failure, error)
+            return false
+        }
+    }
+
     @discardableResult
     func renameProject(_ projectId: String, to name: String) async -> Bool {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -605,6 +712,12 @@ final class AppStore {
 
     func treeRows(projectId: String) -> [ThreadTreeRow] {
         ThreadTree.rows(for: state.threads(inProject: projectId))
+    }
+
+    /// The project's list: groups, no group, Done (see `ThreadSections.build`).
+    func sections(projectId: String, filter: ThreadFilter, doneExpanded: Bool) -> [ThreadSection] {
+        ThreadSections.build(threads: state.threads(inProject: projectId), groups: state.groups(inProject: projectId),
+                             filter: filter, doneExpanded: doneExpanded)
     }
 
     /// Projects: pinned first, then those needing input, then by name.

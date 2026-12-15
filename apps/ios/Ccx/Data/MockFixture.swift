@@ -7,7 +7,7 @@ enum Make {
         createdAt: Int, updatedAt: Int, parent: String? = nil, forkIndex: Int? = nil, branch: String?,
         statusNote: String? = nil, exitCode: Int? = nil, awaitingTrust: Bool? = nil, unmanaged: Bool? = nil,
         pinned: Bool = false, permissionMode: String? = nil, cwd: String? = nil, openElsewhere: OpenElsewhere? = nil,
-        forkedFrom: String? = nil, userDetached: Bool? = nil
+        forkedFrom: String? = nil, userDetached: Bool? = nil, groupId: String? = nil, ports: [Int]? = nil
     ) -> CcxThread {
         let worktree: String? = unmanaged == true ? "/Users/me/dotfiles" : branch.map { "/Users/me/.ccx/worktrees/\($0)" }
         // Decoded from JSON rather than the generated memberwise initializer, which grows with every new field.
@@ -32,6 +32,8 @@ enum Make {
         set("statusNote", statusNote.map(JSONValue.string))
         set("unmanaged", unmanaged.map(JSONValue.bool))
         set("userDetached", userDetached.map(JSONValue.bool))
+        set("groupId", groupId.map(JSONValue.string))
+        set("ports", ports.map { .array($0.map { .number(Double($0)) }) })
         if let openElsewhere, let data = try? JSONEncoder().encode(openElsewhere),
            let value = try? JSONDecoder().decode(JSONValue.self, from: data) {
             o["openElsewhere"] = value

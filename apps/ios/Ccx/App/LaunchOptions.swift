@@ -17,6 +17,8 @@ import Foundation
 ///     -ccxPairingStep code|scan open that pairing screen directly
 ///     -ccxScanPayload <qr>      the scanner "reads" this a moment after it opens (simulator: no camera)
 ///     -ccxMockRecovery YES      the mock daemon reports a recovery (tmux lost) in its snapshot
+///     -ccxMockAcme YES       the mock daemon also has `acme-ws`, a workspace organised in groups
+///     -ccxFilter input|working|all  the thread list's triage filter
 ///     -ccxNoNotificationPrompt YES  never ask for notification permission (UI tests)
 ///
 /// Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN` pre-fill the connect screen (UI tests pass the sandbox
@@ -43,6 +45,8 @@ struct LaunchOptions: Sendable {
     var pairingStep: String?
     var scanPayload: String?
     var mockRecovery = false
+    var mockAcme = false
+    var filter: ThreadFilter?
 
     var usesMock: Bool { mockScript != nil && mockPairing == nil }
 
@@ -63,6 +67,8 @@ struct LaunchOptions: Sendable {
         o.pairingStep = defaults.string(forKey: "ccxPairingStep")
         o.scanPayload = defaults.string(forKey: "ccxScanPayload")
         o.mockRecovery = defaults.bool(forKey: "ccxMockRecovery")
+        o.mockAcme = defaults.bool(forKey: "ccxMockAcme")
+        o.filter = defaults.string(forKey: "ccxFilter").flatMap(ThreadFilter.init(rawValue:))
         o.prefillURL = environment["CCX_CONNECT_URL"].flatMap { $0.isEmpty ? nil : $0 }
         o.prefillToken = environment["CCX_CONNECT_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
         return o
@@ -71,6 +77,7 @@ struct LaunchOptions: Sendable {
     func makeMockClient() -> MockDaemonClient {
         var fixture = MockFixture.standard(longTranscript: threadId == MockFixture.CI.longThread)
         if mockRecovery { fixture.state.recovery = MockFixture.recovery(now: .now) }
+        if mockAcme { MockFixture.addAcme(to: &fixture.state, now: .now) }
         return MockDaemonClient(fixture: fixture,
                          options: .init(script: mockScript == "demo" ? .demo : .none,
                                         offlineAfter: mockScript == "offline" ? .seconds(1) : nil,

@@ -70,6 +70,20 @@ extension ListBranchesResponse: @unchecked Sendable, Equatable {
 extension BranchInfo: @unchecked Sendable {}
 extension AuxTerminal: Identifiable, @unchecked Sendable, JSONPatchable {}
 extension CreateThreadRequest: @unchecked Sendable {}
+extension ThreadGroup: Identifiable, @unchecked Sendable, JSONPatchable, Equatable {
+    public static func == (a: ThreadGroup, b: ThreadGroup) -> Bool {
+        a.id == b.id && a.name == b.name && a.color == b.color && a.order == b.order && a.collapsed == b.collapsed
+            && a.projectID == b.projectID
+    }
+}
+extension ThreadGroupColor: @unchecked Sendable, CaseIterable {
+    /// The daemon's palette order (its default colour is the first one no other group of the project uses).
+    public static let allCases: [ThreadGroupColor] = [.violet, .pink, .teal, .blue, .orange, .green, .yellow, .gray]
+}
+extension DeleteGroupResponse: @unchecked Sendable {}
+extension UpdateGroupRequest: @unchecked Sendable {}
+extension CreateGroupRequest: @unchecked Sendable {}
+extension GroupResponse: @unchecked Sendable {}
 extension EventPayload: @unchecked Sendable {}
 extension JSONAny: @unchecked Sendable {}
 
@@ -309,11 +323,11 @@ extension DeleteThreadResponse {
 }
 
 extension StateSnapshot {
-    /// The fields the app uses; newer optional fields (worktrees, groups, …) stay absent.
+    /// The fields the app uses; newer optional fields (worktrees, …) stay absent.
     static func make(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest],
                      projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline],
-                     threads: [Thread], terminals: [AuxTerminal]? = nil) -> StateSnapshot {
-        StateSnapshot(activities: activities, agents: agents, groups: nil, lanes: lanes, permissions: permissions,
+                     threads: [Thread], terminals: [AuxTerminal]? = nil, groups: [ThreadGroup]? = nil) -> StateSnapshot {
+        StateSnapshot(activities: activities, agents: agents, groups: groups, lanes: lanes, permissions: permissions,
                       projects: projects, recovery: recovery, seq: seq, sessions: sessions, statuslines: statuslines,
                       terminals: terminals, threads: threads, worktrees: nil)
     }

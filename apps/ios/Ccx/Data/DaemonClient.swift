@@ -45,8 +45,21 @@ protocol DaemonClient: Sendable {
     func adoptThread(threadId: String, force: Bool) async throws
 
     /// `POST /v1/threads`: a new claude thread (optionally in its own worktree, on a new or an existing branch) or a
-    /// terminal tab in the project folder.
-    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?) async throws -> CcxThread
+    /// terminal tab in the project folder; `groupId` puts it in that group of the project.
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
+                      groupId: String?) async throws -> CcxThread
+
+    /// `POST /v1/projects/:id/groups`: a new group, last in order (`color` nil: the daemon picks a free one).
+    func createGroup(projectId: String, name: String, color: ThreadGroupColor?) async throws -> ThreadGroup
+
+    /// `PATCH /v1/groups/:id`: rename, recolour, move to `order`, collapse (stored, shared with the Mac).
+    func updateGroup(groupId: String, _ change: UpdateGroupRequest) async throws -> ThreadGroup
+
+    /// `DELETE /v1/groups/:id`: its threads become ungrouped, never deleted.
+    func deleteGroup(groupId: String) async throws -> DeleteGroupResponse
+
+    /// `PATCH /v1/threads/:id {groupId}`: moves the thread's whole tree into that group (`nil` = ungrouped).
+    func setThreadGroup(threadId: String, groupId: String?) async throws
 
     /// `GET /v1/projects/:id/branches[?q=]`: local and remote branches for the "New worktree…" picker.
     func listBranches(projectId: String, query: String) async throws -> BranchList
@@ -128,9 +141,18 @@ extension DaemonClient {
     func moveThread(threadId: String, parentThreadId: String?) async throws { throw DaemonClientError.unsupported }
     func renameThread(threadId: String, title: String) async throws { throw DaemonClientError.unsupported }
     func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws { throw DaemonClientError.unsupported }
-    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?) async throws -> CcxThread {
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
+                      groupId: String?) async throws -> CcxThread {
         throw DaemonClientError.unsupported
     }
+    func createGroup(projectId: String, name: String, color: ThreadGroupColor?) async throws -> ThreadGroup {
+        throw DaemonClientError.unsupported
+    }
+    func updateGroup(groupId: String, _ change: UpdateGroupRequest) async throws -> ThreadGroup {
+        throw DaemonClientError.unsupported
+    }
+    func deleteGroup(groupId: String) async throws -> DeleteGroupResponse { throw DaemonClientError.unsupported }
+    func setThreadGroup(threadId: String, groupId: String?) async throws { throw DaemonClientError.unsupported }
     func listBranches(projectId: String, query: String) async throws -> BranchList { throw DaemonClientError.unsupported }
     func forkThread(threadId: String) async throws -> CcxThread { throw DaemonClientError.unsupported }
     func typeIntoTerminal(threadId: String, command: String) async throws { throw DaemonClientError.unsupported }
@@ -231,6 +253,10 @@ enum DaemonEvent: Sendable {
     /// A child terminal opened or changed (title, foreground command, ports, exit).
     case terminalUpserted(AuxTerminal)
     case terminalRemoved(terminalId: String)
+    /// A thread group was created or changed (name, colour, order, collapsed).
+    case groupUpserted(ThreadGroup)
+    /// Its threads already arrived ungrouped (`thread.updated`).
+    case groupRemoved(groupId: String)
     /// A paired device was revoked on the Mac. `deviceId` empty: this connection was closed with 4401 (this
     /// iPhone's own token stopped working).
     case deviceRevoked(deviceId: String)
@@ -299,8 +325,14 @@ extension DaemonEvent {
         case .deviceRevoked:
             guard let id = p.deviceID else { return nil }
             self = .deviceRevoked(deviceId: id)
+        case .groupCreated, .groupUpdated:
+            guard let group = p.group else { return nil }
+            self = .groupUpserted(group)
+        case .groupDeleted:
+            guard let id = p.groupID ?? p.group?.id else { return nil }
+            self = .groupRemoved(groupId: id)
         default:
-            // The Mac's side of pairing, worktree lists, thread groups and whatever the daemon adds next: nothing the
+            // The Mac's side of pairing, worktree lists and whatever the daemon adds next: nothing the
             // phone shows yet. (A default, not a list: the protocol grows faster than this app.)
             return nil
         }
@@ -333,6 +365,8 @@ struct DaemonState: Sendable {
     var recovery: RecoveryInfo?
     /// Child terminals of every thread (`StateSnapshot.terminals`, daemons with the `terminals` capability).
     var terminals: [AuxTerminal] = []
+    /// Thread groups of every project (`StateSnapshot.groups`, daemons with the `groups` capability).
+    var groups: [ThreadGroup] = []
     var seq = 0
 
     init() {}
@@ -352,6 +386,7 @@ struct DaemonState: Sendable {
         lanes = s.lanes ?? []
         recovery = s.recovery
         terminals = s.terminals ?? []
+        groups = s.groups ?? []
         let laneIds = Set(lanes.map(\.id))
         laneConflicts = laneConflicts.filter { laneIds.contains($0.key) }
         seq = s.seq
@@ -369,7 +404,8 @@ struct DaemonState: Sendable {
             sessions: sessions,
             statuslines: statuslines.values.sorted { $0.threadID < $1.threadID },
             threads: threads,
-            terminals: terminals.isEmpty ? nil : terminals
+            terminals: terminals.isEmpty ? nil : terminals,
+            groups: groups.isEmpty ? nil : groups
         )
     }
 
@@ -383,6 +419,7 @@ struct DaemonState: Sendable {
             projects.removeAll { $0.id == id }
             for t in threads where t.projectID == id { apply(.threadRemoved(id: t.id), now: now) }
             lanes.removeAll { $0.projectID == id }
+            groups.removeAll { $0.projectID == id }
         case .threadUpserted(let t):
             Self.upsert(&threads, t)
         case .threadRemoved(let id):
@@ -429,6 +466,10 @@ struct DaemonState: Sendable {
             Self.upsert(&terminals, t)
         case .terminalRemoved(let id):
             terminals.removeAll { $0.id == id }
+        case .groupUpserted(let g):
+            Self.upsert(&groups, g)
+        case .groupRemoved(let id):
+            groups.removeAll { $0.id == id }
         case .deviceRevoked:
             break
         }
@@ -476,6 +517,13 @@ extension DaemonState {
     func threads(inProject projectId: String) -> [CcxThread] {
         threads.filter { $0.projectID == projectId }
     }
+
+    /// A project's groups, by `order`.
+    func groups(inProject projectId: String) -> [ThreadGroup] {
+        groups.filter { $0.projectID == projectId }.sorted { ($0.order, $0.name) < ($1.order, $1.name) }
+    }
+
+    func group(_ id: String) -> ThreadGroup? { groups.first { $0.id == id } }
 
     /// A thread's child terminals, oldest first.
     func terminals(forThread threadId: String) -> [AuxTerminal] {

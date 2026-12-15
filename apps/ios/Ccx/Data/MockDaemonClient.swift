@@ -105,7 +105,10 @@ actor MockDaemonClient: DaemonClient {
                 }
                 p = cur.parentThreadID.flatMap { state.thread($0) }
             }
+            // Nesting puts it, and everything below it, in the new tree's group.
+            let group = root(of: parent).groupID
             emit(.threadUpserted(thread.patched(["parentThreadId": .string(parentThreadId), "userDetached": nil])))
+            regroup(tree: thread.id, to: group)
         } else {
             emit(.threadUpserted(thread.patched(["parentThreadId": nil, "userDetached": .bool(true)])))
         }
@@ -183,8 +186,12 @@ actor MockDaemonClient: DaemonClient {
                                              "updatedAt": .number(Double(Date.now.epochMs))])))
     }
 
-    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?) async throws -> CcxThread {
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
+                      groupId: String?) async throws -> CcxThread {
         guard let project = state.project(projectId) else { throw MockError.unknownProject(projectId) }
+        if let groupId, state.group(groupId)?.projectID != projectId {
+            throw DaemonClientError.http(status: 400, code: "bad_request", message: "group \(groupId) is not in this project")
+        }
         let id = "thr_new_\(UUID().uuidString.prefix(6).lowercased())"
         let now = Date.now.epochMs
         let threadKind: ThreadKind = kind == .terminal ? .terminal : kind == .issue ? .issue : .task
@@ -210,6 +217,7 @@ actor MockDaemonClient: DaemonClient {
             thread = thread.patched(["ownsWorktree": .bool(true),
                                      "ownsBranch": .bool(branch.map { if case .new = $0 { true } else { false } } ?? true)])
         }
+        if let groupId { thread = thread.patched(["groupId": .string(groupId)]) }
         emit(.threadUpserted(thread))
         return thread
     }
@@ -247,9 +255,10 @@ actor MockDaemonClient: DaemonClient {
                                          message: "Nothing to fork yet: Claude has not started a conversation in this thread.")
         }
         let now = Date.now.epochMs
+        // Forks follow their root's group (api-changes §10).
         let fork = Make.thread(id: "thr_fork_\(UUID().uuidString.prefix(6).lowercased())", project: thread.projectID,
                                title: "\(thread.title) (fork)", kind: .fork, status: .idle, createdAt: now, updatedAt: now,
-                               parent: thread.id, branch: thread.branch, cwd: thread.cwd)
+                               parent: thread.id, branch: thread.branch, cwd: thread.cwd, groupId: root(of: thread).groupID)
         emit(.threadUpserted(fork))
         return fork
     }
@@ -424,6 +433,100 @@ actor MockDaemonClient: DaemonClient {
         let preview = try await projectDeletePreview(projectId: projectId)
         emit(.projectRemoved(id: projectId))
         return DeleteProjectResponse(keptPaths: preview.keptPaths, projectID: projectId, repoPath: project.repoPath, threads: [])
+    }
+
+    // MARK: Groups (api-changes §10)
+
+    /// Like the daemon: unique name per project ignoring case (409), last in order, default colour = first unused.
+    func createGroup(projectId: String, name: String, color: ThreadGroupColor?) async throws -> ThreadGroup {
+        guard state.project(projectId) != nil else { throw MockError.unknownProject(projectId) }
+        let existing = state.groups(inProject: projectId)
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 100 else {
+            throw DaemonClientError.http(status: 400, code: "bad_request", message: "name must be 1-100 characters")
+        }
+        if existing.contains(where: { $0.name.compare(trimmed, options: .caseInsensitive) == .orderedSame }) {
+            throw DaemonClientError.http(status: 409, code: "conflict", message: "a group named \(trimmed) exists already")
+        }
+        let group = ThreadGroup(collapsed: false, color: color ?? ThreadSections.defaultColor(existing: existing),
+                                createdAt: Date.now.epochMs, id: "grp_\(UUID().uuidString.prefix(8).lowercased())",
+                                name: trimmed, order: existing.count, projectID: projectId)
+        emit(.groupUpserted(group))
+        return group
+    }
+
+    /// Group PATCHes received (tests: collapse is stored on the daemon).
+    private(set) var groupUpdates: [String: [UpdateGroupRequest]] = [:]
+
+    func updateGroup(groupId: String, _ change: UpdateGroupRequest) async throws -> ThreadGroup {
+        guard var group = state.group(groupId) else {
+            throw DaemonClientError.http(status: 404, code: "not_found", message: "no group \(groupId)")
+        }
+        groupUpdates[groupId, default: []].append(change)
+        let siblings = state.groups(inProject: group.projectID)
+        if let name = change.name?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            guard !name.isEmpty else { throw DaemonClientError.http(status: 400, code: "bad_request", message: "blank name") }
+            if siblings.contains(where: { $0.id != groupId && $0.name.compare(name, options: .caseInsensitive) == .orderedSame }) {
+                throw DaemonClientError.http(status: 409, code: "conflict", message: "a group named \(name) exists already")
+            }
+            group = group.patched(["name": .string(name)])
+        }
+        if let color = change.color { group = group.patched(["color": .string(color.rawValue)]) }
+        if let collapsed = change.collapsed { group = group.patched(["collapsed": .bool(collapsed)]) }
+        var shifted: [ThreadGroup] = []
+        if let order = change.order {
+            var ids = siblings.map(\.id).filter { $0 != groupId }
+            ids.insert(groupId, at: min(max(order, 0), ids.count))
+            for (i, id) in ids.enumerated() {
+                if id == groupId {
+                    group = group.patched(["order": .number(Double(i))])
+                } else if let g = state.group(id), g.order != i {
+                    shifted.append(g.patched(["order": .number(Double(i))]))
+                }
+            }
+        }
+        if group != state.group(groupId) { emit(.groupUpserted(group)) }
+        for g in shifted { emit(.groupUpserted(g)) }
+        return group
+    }
+
+    func deleteGroup(groupId: String) async throws -> DeleteGroupResponse {
+        guard let group = state.group(groupId) else {
+            throw DaemonClientError.http(status: 404, code: "not_found", message: "no group \(groupId)")
+        }
+        let members = state.threads.filter { $0.groupID == groupId }
+        for t in members { emit(.threadUpserted(t.patched(["groupId": nil]))) }
+        emit(.groupRemoved(groupId: groupId))
+        for (i, g) in state.groups(inProject: group.projectID).enumerated() where g.order != i {
+            emit(.groupUpserted(g.patched(["order": .number(Double(i))])))
+        }
+        return DeleteGroupResponse(groupID: groupId, projectID: group.projectID, threadIDS: members.map(\.id))
+    }
+
+    /// Like the daemon: moves the whole tree (root and every thread below it), also when called on a fork.
+    func setThreadGroup(threadId: String, groupId: String?) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        if let groupId, state.group(groupId)?.projectID != thread.projectID {
+            throw DaemonClientError.http(status: 400, code: "bad_request", message: "group \(groupId) is not in this project")
+        }
+        regroup(tree: root(of: thread).id, to: groupId)
+    }
+
+    /// Top of `thread`'s `parentThreadId` chain.
+    private func root(of thread: CcxThread) -> CcxThread {
+        var cur = thread
+        var seen: Set<String> = [thread.id]
+        while let p = cur.parentThreadID, let parent = state.thread(p), seen.insert(p).inserted { cur = parent }
+        return cur
+    }
+
+    /// `id` and everything below it into `groupId`; `thread.updated` for each thread whose group changed.
+    private func regroup(tree id: String, to groupId: String?) {
+        let ids = [id] + ThreadNesting.descendants(of: id, in: state.threads)
+        for tid in ids {
+            guard let t = state.thread(tid), t.groupID != groupId else { continue }
+            emit(.threadUpserted(t.patched(["groupId": groupId.map(JSONValue.string)])))
+        }
     }
 
     func openLaneShell(laneId: String) async throws {

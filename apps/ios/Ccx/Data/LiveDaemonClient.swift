@@ -145,10 +145,32 @@ final class LiveDaemonClient: DaemonClient {
         _ = try await send(request("v1/threads/\(escape(threadId))/adopt", method: "POST", query: query))
     }
 
-    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?) async throws -> CcxThread {
-        let body = CreateThreadRequest.make(projectId: projectId, kind: kind, worktree: worktree, branch: branch)
+    func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
+                      groupId: String?) async throws -> CcxThread {
+        let body = CreateThreadRequest.make(projectId: projectId, kind: kind, worktree: worktree, branch: branch,
+                                            groupId: groupId)
         let data = try await send(request("v1/threads", method: "POST", body: body))
         return try JSONDecoder().decode(CreateThreadResponse.self, from: data).thread
+    }
+
+    func createGroup(projectId: String, name: String, color: ThreadGroupColor?) async throws -> ThreadGroup {
+        let data = try await send(request("v1/projects/\(escape(projectId))/groups", method: "POST",
+                                          body: CreateGroupRequest(color: color, name: name)))
+        return try JSONDecoder().decode(GroupResponse.self, from: data).group
+    }
+
+    func updateGroup(groupId: String, _ change: UpdateGroupRequest) async throws -> ThreadGroup {
+        let data = try await send(request("v1/groups/\(escape(groupId))", method: "PATCH", body: change))
+        return try JSONDecoder().decode(GroupResponse.self, from: data).group
+    }
+
+    func deleteGroup(groupId: String) async throws -> DeleteGroupResponse {
+        try JSONDecoder().decode(DeleteGroupResponse.self,
+                                 from: try await send(request("v1/groups/\(escape(groupId))", method: "DELETE")))
+    }
+
+    func setThreadGroup(threadId: String, groupId: String?) async throws {
+        _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH", body: ThreadGroupBody(groupId: groupId)))
     }
 
     func listBranches(projectId: String, query: String) async throws -> BranchList {
@@ -304,5 +326,18 @@ struct ThreadMoveBody: Encodable, Sendable {
     func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(parentThreadId, forKey: .parentThreadId)
+    }
+}
+
+/// `PATCH /v1/threads/:id {groupId}` with an explicit `null` for "ungroup" (the generated `UpdateThreadRequest`
+/// omits nil keys, which would mean "unchanged").
+struct ThreadGroupBody: Encodable, Sendable {
+    var groupId: String?
+
+    enum CodingKeys: String, CodingKey { case groupId }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(groupId, forKey: .groupId)
     }
 }
