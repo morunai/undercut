@@ -32,6 +32,7 @@ import {
   envFlags,
   HOLD_OPTION,
   LAZY_OPTION,
+  ptyExhausted,
   tmuxError,
   windowOptions,
 } from "./adapter";
@@ -525,7 +526,7 @@ function paneError(op: string, r: { code: number; stderr: string }, paneId: stri
   if (/can't find (pane|window|session)|no server running|no such file/i.test(msg)) {
     return new CcxError("not_found", `tmux pane "${paneId}" not found`);
   }
-  return new CcxError("internal", `tmux ${op} failed: ${msg}`);
+  return ptyExhausted(msg) ?? new CcxError("internal", `tmux ${op} failed: ${msg}`);
 }
 
 function viewError(op: string, r: { code: number; stderr: string }, view: string, window?: string): CcxError {
@@ -533,5 +534,5 @@ function viewError(op: string, r: { code: number; stderr: string }, view: string
   if (/can't find (pane|window|session)|no server running|no such file/i.test(msg)) {
     return new CcxError("not_found", window ? `tmux window "${window}" not found in ${view}` : `${view} not found`);
   }
-  return new CcxError("internal", `tmux ${op} failed: ${msg}`);
+  return ptyExhausted(msg) ?? new CcxError("internal", `tmux ${op} failed: ${msg}`);
 }

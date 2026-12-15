@@ -87,6 +87,7 @@ export interface ServerOptions {
   /** Tool checks for health (install/prereqs.ts). */
   prerequisites?: HttpDeps["prerequisites"];
   jobs?: HttpDeps["jobs"];
+  shells?: HttpDeps["shells"];
   /** Terminal history search and scrolling. */
   history?: HttpDeps["history"];
   /** GET/PUT /v1/settings/outside-sessions. */
@@ -155,6 +156,7 @@ export function startServer(opts: ServerOptions): RunningServer {
       ...(opts.history ? { history: opts.history } : {}),
       ...(opts.prerequisites ? { prerequisites: opts.prerequisites } : {}),
       ...(opts.jobs ? { jobs: opts.jobs } : {}),
+      ...(opts.shells ? { shells: opts.shells } : {}),
       ...(opts.ready ? { ready: opts.ready } : {}),
       ...(opts.peerCheck && hostname !== LOOPBACK_V4 ? { peerCheck: opts.peerCheck } : {}),
       clock,

@@ -1035,6 +1035,15 @@ lifetime, so a working setup never keeps a sign-in warning.
 - Checked a moment after start and every minute; `prerequisites` is absent until the first check finished (then
   `ready.claude` is false).
 
+#### Out of terminals (QA 2026-12-15 P2)
+
+Every tmux pane holds one pseudo-terminal of the Mac. When none is left, tmux answers `fork failed: Device not
+configured`; creating a thread, a terminal or a child terminal (or starting one) then answers **503 `unavailable`**
+"the Mac has no free terminal left (tmux: …): too many shells are open. Close shells you no longer use (End Shell, or
+`exit` in them …), then try again" instead of a 500. `GET /v1/health` → **`shells: {live, checkedAt}`** (new): ccx's
+live panes (threads, placeholders, child terminals, lane shells), counted every 10 s off the request path. Show it
+with the error and offer to end idle shells.
+
 #### `POST /v1/prerequisites` (new, no body) → `PrerequisitesResponse` `{prerequisites, ready}`
 
 Checks again now: the **Recheck** button after the user installed something or signed in.

@@ -156,6 +156,18 @@ export class CliTmux implements TmuxAdapter {
     return Number.isInteger(pid) && pid > 0 ? pid : undefined;
   }
 
+  /** Live panes on the server (each holds a pty), view sessions not double-counted; undefined when unknown. */
+  async livePanes(): Promise<number | undefined> {
+    const r = await this.run(["list-panes", "-a", "-F", "#{pane_id} #{pane_dead}"]);
+    if (r.code !== 0) return (await this.serverRunning()) ? undefined : 0;
+    const live = new Set<string>();
+    for (const line of r.stdout.split("\n")) {
+      const [id, dead] = line.trim().split(" ");
+      if (id && dead === "0") live.add(id);
+    }
+    return live.size;
+  }
+
   async ensureSession(): Promise<void> {
     if (await this.hasSession()) return;
     const r = await this.run(["new-session", "-d", "-s", this.sessionName, "-n", TMUX_PLACEHOLDER_WINDOW]);
@@ -396,5 +408,23 @@ export function tmuxError(op: string, r: ExecResult, window?: string): CcxError 
   if (window && /can't find (window|session|pane)|no server running|no such file/i.test(msg)) {
     return new CcxError("not_found", `tmux window "${window}" not found`);
   }
-  return new CcxError("internal", `tmux ${op} failed: ${msg}`);
+  return ptyExhausted(msg) ?? new CcxError("internal", `tmux ${op} failed: ${msg}`);
+}
+
+/**
+ * tmux could not start a process in a new pane because the Mac has no free pseudo-terminal (or no process slot):
+ * `fork failed: Device not configured` (macOS pty exhaustion, QA 2026-12-15), `forkpty`, `out of pty devices`,
+ * `Resource temporarily unavailable`. A clear 503 that names the cause and what to do; undefined for anything else.
+ */
+export function ptyExhausted(msg: string): CcxError | undefined {
+  if (
+    !/fork failed|forkpty|device not configured|out of pty|no more ptys|resource temporarily unavailable/i.test(msg)
+  ) {
+    return undefined;
+  }
+  return new CcxError(
+    "unavailable",
+    `the Mac has no free terminal left (tmux: ${msg}): too many shells are open. Close shells you no longer use ` +
+      "(End Shell, or `exit` in them; GET /v1/health → shells.live counts ccx's), then try again",
+  );
 }

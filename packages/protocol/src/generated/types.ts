@@ -2720,6 +2720,12 @@ export type HealthResponse = {
      */
     ready?: Readiness;
     /**
+     * How many terminals ccx holds open (each tmux pane is a pseudo-terminal of the Mac). When
+     * creating one fails with 503 "the Mac has no free terminal left", show this count and
+     * offer to end unused shells.
+     */
+    shells?: ShellCount;
+    /**
      * Unix epoch milliseconds.
      */
     startedAt: number;
@@ -2830,6 +2836,20 @@ export type Readiness = {
      * The daemon runs (always true in an answer from it).
      */
     service: boolean;
+}
+
+/**
+ * How many terminals ccx holds open (each tmux pane is a pseudo-terminal of the Mac). When
+ * creating one fails with 503 "the Mac has no free terminal left", show this count and
+ * offer to end unused shells.
+ */
+export type ShellCount = {
+    checkedAt: number;
+    /**
+     * Live panes on ccx's tmux server (threads, placeholders, child terminals, lane shells),
+     * each holding one pty.
+     */
+    live: number;
 }
 
 /**

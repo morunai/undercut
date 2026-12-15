@@ -9,6 +9,7 @@ import { CcxError } from "../errors";
 import type { TmuxAdapter } from "../interfaces";
 import { fakeClaudeBin, tempDir, testTmuxSocket } from "../testing";
 import { dormantCommand } from "../threads/launch";
+import { ptyExhausted, tmuxError } from "./adapter";
 import { createTmux } from "./server";
 
 const socket = `${testTmuxSocket()}-tmux`;
@@ -281,5 +282,39 @@ describe("TmuxAdapter (real tmux, private socket)", () => {
     expect(await tmux.serverRunning()).toBe(false);
     await tmux.newWindow("thr_after", dir, {}, ["sleep", "100"]);
     expect((await tmux.listWindows()).map((w) => w.name)).toEqual(["thr_after"]);
+  });
+});
+
+describe("QA P2: pty exhaustion and the live shell count", () => {
+  test("`fork failed: Device not configured` is a 503 that names the cause and the way out", () => {
+    const err = tmuxError("new-window", {
+      code: 1,
+      stdout: "",
+      stderr: "respawn pane failed: fork failed: Device not configured",
+    });
+    expect(err.code).toBe("unavailable");
+    expect(err.message).toContain("no free terminal");
+    expect(err.message).toContain("Device not configured");
+    expect(err.message).toContain("Close shells you no longer use");
+    expect(ptyExhausted("forkpty: out of pty devices")?.code).toBe("unavailable");
+    expect(ptyExhausted("duplicate session: ccx")).toBeUndefined();
+    expect(tmuxError("new-window", { code: 1, stdout: "", stderr: "bad option" }).code).toBe("internal");
+  });
+
+  test("livePanes counts live panes once (no server: 0)", async () => {
+    const own = `${testTmuxSocket()}-panes`;
+    const t = createTmux({ socket: own, sessionName: "ccx" }) as TmuxAdapter & {
+      livePanes(): Promise<number | undefined>;
+    };
+    try {
+      expect(await t.livePanes()).toBe(0);
+      await t.ensureSession();
+      await t.newWindow("thr_a", dir, {}, ["/bin/sleep", "30"]);
+      await t.newWindow("thr_b", dir, {}, ["/bin/sleep", "30"]);
+      // The hidden placeholder window holds a pty too.
+      expect(await t.livePanes()).toBe(3);
+    } finally {
+      spawnSync("tmux", ["-L", own, "kill-server"], { stdio: "ignore" });
+    }
   });
 });

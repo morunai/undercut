@@ -17,7 +17,7 @@
 import { existsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname } from "node:path";
-import type { RecoveryInfo, RecoveryTerminal, Thread } from "@ccx/protocol";
+import type { RecoveryInfo, RecoveryTerminal, ShellCount, Thread } from "@ccx/protocol";
 import { FolderAccess, type FolderProbe, folderGate, setFolderGate } from "./access";
 import { agentSignalsFromHook } from "./agents";
 import { systemClock } from "./clock";
@@ -462,6 +462,16 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         }),
       log,
     );
+    // Live panes (each a pty of the Mac) for health, counted off the request path every 10 s.
+    let shellCount: ShellCount | undefined;
+    const countShells = async () => {
+      const live = await tmux.livePanes().catch(() => undefined);
+      if (live !== undefined) shellCount = { live, checkedAt: clock.now() };
+    };
+    void countShells();
+    const shellTimer = setInterval(() => void countShells(), 10_000);
+    (shellTimer as { unref?: () => void }).unref?.();
+    cleanups.push(() => clearInterval(shellTimer));
     // Long operations (project removal) with receipts kept 24 h; what a previous run left running failed with it.
     const jobs = new JobService({ store, bus, clock, ids, log });
     jobs.recover();
@@ -495,6 +505,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       history: new HistoryService({ store, tmux }),
       prerequisites,
       jobs,
+      shells: () => shellCount,
       log,
     });
     serverRef = server;

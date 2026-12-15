@@ -21,6 +21,7 @@
 //   let healthResponse = try? JSONDecoder().decode(HealthResponse.self, from: jsonData)
 //   let prerequisite = try? JSONDecoder().decode(Prerequisite.self, from: jsonData)
 //   let prerequisites = try? JSONDecoder().decode(Prerequisites.self, from: jsonData)
+//   let shellCount = try? JSONDecoder().decode(ShellCount.self, from: jsonData)
 //   let readiness = try? JSONDecoder().decode(Readiness.self, from: jsonData)
 //   let prerequisitesResponse = try? JSONDecoder().decode(PrerequisitesResponse.self, from: jsonData)
 //   let folderAccessStatus = try? JSONDecoder().decode(FolderAccessStatus.self, from: jsonData)
@@ -2497,6 +2498,10 @@ public struct HealthResponse: Codable {
     public let prerequisites: Prerequisites?
     /// "Service running" (this answer) vs "Ready to start Claude" (`ready.claude`).
     public let ready: Readiness?
+    /// How many terminals ccx holds open (each tmux pane is a pseudo-terminal of the Mac). When
+    /// creating one fails with 503 "the Mac has no free terminal left", show this count and
+    /// offer to end unused shells.
+    public let shells: ShellCount?
     /// Unix epoch milliseconds.
     public let startedAt: Int
     /// Daemon version (apps/daemon/package.json).
@@ -2512,11 +2517,12 @@ public struct HealthResponse: Codable {
         case pid = "pid"
         case prerequisites = "prerequisites"
         case ready = "ready"
+        case shells = "shells"
         case startedAt = "startedAt"
         case version = "version"
     }
 
-    public init(build: String?, capabilities: [String]?, executable: String?, fingerprint: String?, folderAccess: [FolderAccess]?, ok: Bool, pid: Int, prerequisites: Prerequisites?, ready: Readiness?, startedAt: Int, version: String) {
+    public init(build: String?, capabilities: [String]?, executable: String?, fingerprint: String?, folderAccess: [FolderAccess]?, ok: Bool, pid: Int, prerequisites: Prerequisites?, ready: Readiness?, shells: ShellCount?, startedAt: Int, version: String) {
         self.build = build
         self.capabilities = capabilities
         self.executable = executable
@@ -2526,6 +2532,7 @@ public struct HealthResponse: Codable {
         self.pid = pid
         self.prerequisites = prerequisites
         self.ready = ready
+        self.shells = shells
         self.startedAt = startedAt
         self.version = version
     }
@@ -2728,6 +2735,27 @@ public struct Readiness: Codable {
     public init(claude: Bool, service: Bool) {
         self.claude = claude
         self.service = service
+    }
+}
+
+/// How many terminals ccx holds open (each tmux pane is a pseudo-terminal of the Mac). When
+/// creating one fails with 503 "the Mac has no free terminal left", show this count and
+/// offer to end unused shells.
+// MARK: - ShellCount
+public struct ShellCount: Codable {
+    public let checkedAt: Int
+    /// Live panes on ccx's tmux server (threads, placeholders, child terminals, lane shells),
+    /// each holding one pty.
+    public let live: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case checkedAt = "checkedAt"
+        case live = "live"
+    }
+
+    public init(checkedAt: Int, live: Int) {
+        self.checkedAt = checkedAt
+        self.live = live
     }
 }
 

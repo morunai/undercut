@@ -26,6 +26,7 @@ import {
   type ProcessIdentity,
   type PromptResponse,
   ROUTES,
+  type ShellCount,
   type TakeoverResponse,
   type Thread,
   WS_SINCE_PARAM,
@@ -112,6 +113,8 @@ export interface HttpDeps {
   history?: Pick<HistoryService, "search" | "position" | "scroll">;
   /** HealthResponse.prerequisites / ready, POST /v1/prerequisites (install/prereqs.ts). */
   prerequisites?: Pick<PrerequisiteCache, "get" | "refresh">;
+  /** HealthResponse.shells: ccx's live panes, counted in the background (health never runs tmux). */
+  shells?: () => ShellCount | undefined;
   /** Long operations (project removal): 202 + GET /v1/jobs/:id. Absent → project removal answers when done. */
   jobs?: Pick<JobService, "start" | "get">;
   /** How long DELETE /v1/projects/:id waits before answering 202 (default JOB_SYNC_MS, 1 s). */
@@ -333,6 +336,7 @@ export function createFetchHandler(deps: HttpDeps) {
         ...(deps.folderAccess ? { folderAccess: deps.folderAccess.list() } : {}),
         ...(deps.pairing ? { fingerprint: deps.pairing.fingerprint() } : {}),
         ...(deps.prerequisites ? prerequisiteFields(deps.prerequisites.get()) : {}),
+        ...(deps.shells?.() ? { shells: deps.shells() as ShellCount } : {}),
       };
       return json(res);
     })

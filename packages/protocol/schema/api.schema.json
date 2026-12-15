@@ -113,6 +113,10 @@
           "$ref": "#/$defs/Prerequisites",
           "description": "The tools the daemon needs, as the daemon itself finds them (its PATH). Refreshed every minute; POST /v1/prerequisites rechecks now. Absent until the first check finished (a second after start)."
         },
+        "shells": {
+          "$ref": "#/$defs/ShellCount",
+          "description": "How many terminals ccx holds open (each tmux pane is a pseudo-terminal of the Mac). When creating one fails with 503 \"the Mac has no free terminal left\", show this count and offer to end unused shells."
+        },
         "ready": {
           "$ref": "#/$defs/Readiness",
           "description": "\"Service running\" (this answer) vs \"Ready to start Claude\" (`ready.claude`)."
@@ -188,6 +192,22 @@
         },
         "git": {
           "$ref": "#/$defs/Prerequisite"
+        },
+        "checkedAt": {
+          "type": "integer"
+        }
+      }
+    },
+    "ShellCount": {
+      "title": "ShellCount",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["live", "checkedAt"],
+      "properties": {
+        "live": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Live panes on ccx's tmux server (threads, placeholders, child terminals, lane shells), each holding one pty."
         },
         "checkedAt": {
           "type": "integer"

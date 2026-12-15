@@ -231,7 +231,7 @@ describe("lanes (observed)", () => {
     await svc.deleteThread(a.id, { force: true });
   });
 
-  test("QA P2: child repos are counted apart from lanes (\"3 repos · 1 lane\")", async () => {
+  test('QA P2: child repos are counted apart from lanes ("3 repos · 1 lane")', async () => {
     childRepo(acme, "docs");
     const { project } = await svc.createProject({ repoPath: acme });
     git(join(acme, "api"), "worktree", "add", "-q", "-b", "lane-x", join(acme, ".worktrees", "api-x"));
