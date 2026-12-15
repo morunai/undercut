@@ -567,6 +567,7 @@ From the product QA review of Dec 15 (`ccx-QA-2026-12-15/REVIEW.md`). New capabi
 | `history` | §Q5: `GET /v1/threads/:id/history`, `GET/POST /v1/threads/:id/scroll` |
 | `thread.exitState` | §Q6: `Thread.lastExit`, `Thread.resumable`, `Thread.canFork`, `Session.hasMessages` |
 | `titles.auto` | §Q8: `Thread.titleSource`, automatic titles |
+| `titles.sessionSync` | §Q8b: a thread's title and its Claude session's name follow each other (setting `syncSessionTitle`) |
 | `prerequisites` | §Q9: `HealthResponse.prerequisites` / `ready`, `POST /v1/prerequisites`, `ccx setup --json` fields |
 | `recovery.live` | §Q7: `recovery` event, `StateSnapshot.recovery`, tmux watchdog, start-up discovery of outside sessions |
 
@@ -930,6 +931,40 @@ Without a conversation the answer is **409** with a sentence to show as is (no i
 Automatic titles are unique within a project (a ` 2`, ` 3`… suffix); a user's title is never touched. Existing threads
 (store migration v12): the placeholders above become `default`, every other title is the user's. Clients: send no
 title (or keep sending "Terminal") for new tabs; titles arrive with `thread.updated`.
+
+### Q8b. Thread title ⇄ Claude session name
+
+Claude Code names a session with `/rename <name>` or `claude --name <name>`; that name is what `claude --resume`
+lists. It is stored in the session transcript as two lines (verified on 2.1.347, exact shape and key order):
+
+```jsonl
+{"type":"custom-title","customTitle":"fix cart","sessionId":"2f1c…"}
+{"type":"agent-name","agentName":"fix cart","sessionId":"2f1c…"}
+```
+
+With the daemon setting `syncSessionTitle` on (the default; environment `CCX_SYNC_SESSION_TITLE=0`/`false`/`off`/`no`
+in the daemon's environment turns it off) the two stay in step. No API shape changed; clients keep sending
+`PATCH /v1/threads/:id {title}` and receive titles with `thread.updated`.
+
+**ccx → Claude.** A title set in ccx (`PATCH {title}`, Claude's `rename_thread`) names the thread's active session:
+
+| The session's claude | What the daemon does |
+|---|---|
+| runs in the thread's own pane, idle at an empty prompt (status `idle`/`done`, no pending permission, the screen shows an empty input box; in a terminal tab the thread's claude is the foreground job) | types `/rename <title>` through the same gated injection as prompts sent with `asCommand` |
+| runs but is busy (working, a dialog or permission prompt, text in the input box, suspended or behind another job) | queues it (the latest title wins) and applies it when the thread is next idle (a few retries every 3 s in between) |
+| ccx starts claude for the thread (open, resume, take over, a new thread or fork with a title the user gave) | passes `--name=<title>` instead |
+| none runs it (no window, a placeholder, exited, a terminal tab at its shell prompt) | appends the two lines above to the transcript, only when nothing writes it: not open elsewhere, no live claude reported it through hooks, no claude in its folder on that session or on one ccx cannot tell, written more than 8 s ago, ending in a complete line. Otherwise it stays queued |
+
+Nothing is ever typed into a shell, another program, a dialog or a busy turn. Terminal tabs never get `--name` (ccx
+starts a shell there).
+
+**Claude → ccx.** When a `custom-title` of a thread's active session is read from its transcript (`/rename` in the
+TUI, `--name`, a rename in another terminal), the thread takes it as its title with `titleSource: "user"` and
+`thread.updated` is published. Ignored: the value ccx sent itself (or an older one ccx sent, arriving late), the same
+name again (Claude re-appends it every turn), the first name seen in a transcript that already existed when the daemon
+started unless a `/rename` came with it, Claude's automatic fork names (`… (Branch)`, `… (Branch 2)`), and a name ccx
+is about to replace (a queued title wins). An `ai-title` only feeds the automatic titles of §Q8 (it never replaces a
+`user` title). Claude may make a name unique among its live sessions (`fix cart 2`); the thread then shows that name.
 
 ### Q9. Prerequisites: "Service running" vs "Ready to start Claude" (P1 #9)
 
