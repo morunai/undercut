@@ -13,9 +13,9 @@ enum PairingQR {
 
         var errorDescription: String? {
             switch self {
-            case .notCcx: "That isn't a ccx pairing code. On your Mac, open ccx and choose Pair iPhone."
+            case .notCcx: "That isn't a \(Brand.name) pairing code. On your Mac, open \(Brand.name) and choose Pair iPhone."
             case .unreadable: "The code couldn't be read. Hold the phone steady, or enter the code by hand."
-            case .unsupportedVersion: "This code is from a newer ccx. Update the ccx app on this iPhone."
+            case .unsupportedVersion: "This code is from a newer \(Brand.name). Update the \(Brand.name) app on this iPhone."
             }
         }
     }

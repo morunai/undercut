@@ -26,7 +26,7 @@ struct ProjectsView: View {
                 OfflineView()
             } else if store.hasLoaded && store.state.projects.isEmpty {
                 ContentUnavailableView("No projects", systemImage: "folder",
-                                       description: Text("Add a folder in ccx on your Mac and it shows up here."))
+                                       description: Text("Add a folder in \(Brand.name) on your Mac and it shows up here."))
             } else if !store.hasLoaded {
                 ProgressView()
             }
@@ -54,7 +54,7 @@ struct ProjectsView: View {
         }
         .contextMenu {
             Button("Rename…", systemImage: "pencil") { renaming = .project(id: project.id, name: project.name) }
-            Button("Remove from ccx…", systemImage: "trash", role: .destructive) {
+            Button("Remove from \(Brand.name)…", systemImage: "trash", role: .destructive) {
                 deleting = .project(id: project.id, name: project.name)
             }
         }

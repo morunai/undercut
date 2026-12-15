@@ -193,7 +193,7 @@ final class ThreadHistory {
             switch status {
             case 400: return message.map { ErrorText.humanize($0).sentence } ?? "That search pattern isn't valid."
             case 409: return "The terminal isn't open yet. Open the tab, then search."
-            case 404: return "This ccx background service can't search history yet. Update it in Settings."
+            case 404: return "This \(Brand.name) background service can't search history yet. Update it in Settings."
             default: break
             }
         }

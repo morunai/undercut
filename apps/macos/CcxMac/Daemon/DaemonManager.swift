@@ -133,7 +133,7 @@ final class DaemonManager {
             guard report.ok, let health = await waitForHealth(seconds: 20) else {
                 throw InstallError.setupFailed(
                     prereq.missing.isEmpty ? report.problem
-                        : "ccx needs \(prereq.missing.joined(separator: ", ")), which this Mac does not have yet.")
+                        : "\(Brand.name) needs \(prereq.missing.joined(separator: ", ")), which this Mac does not have yet.")
             }
             note(health)
             for i in steps.indices { steps[i].1 = .done }
@@ -174,7 +174,7 @@ final class DaemonManager {
         let inherited = ForeignDaemonCheck.inheritedSettings(environment: environmentLookup(pid))
         let stopped = await installer.stopForeignDaemon(pid: pid)
         guard stopped else {
-            installError = "Couldn't stop the other ccx daemon (pid \(f.pid)). Quit it, then try again."
+            installError = "Couldn't stop the other \(Brand.name) daemon (pid \(f.pid)). Quit it, then try again."
             return
         }
         await runSetup(showOnboarding: phase == .onboarding, inherited: inherited)
@@ -224,7 +224,7 @@ final class DaemonManager {
             if prereq == nil { prereq = await installer.prerequisites() }
             let report = try await installer.uninstall(removeData: removeData, prerequisites: prereq ?? LocalTools(path: []))
             defaults.set(false, forKey: "ccx.onboarded")
-            phase = .unavailable("ccx's background service was removed. Quit ccx, or reinstall it from Settings.")
+            phase = .unavailable("\(Brand.name)'s background service was removed. Quit \(Brand.name), or reinstall it from Settings.")
             runningVersion = nil
             return (["Uninstalled. Your claude sessions keep running in tmux."] + report.dataNotes).joined(separator: "\n")
         } catch {
@@ -343,7 +343,7 @@ final class DaemonManager {
     /// Without a project to open a ccx terminal in: Terminal.app runs `claude` (sign in there).
     func signInInTerminalApp() {
         let script = FileManager.default.temporaryDirectory.appending(path: "ccx-sign-in.command")
-        let body = "#!/bin/zsh -l\nclear\necho 'Sign in to Claude Code, then come back to ccx and click Recheck.'\nclaude\n"
+        let body = "#!/bin/zsh -l\nclear\necho 'Sign in to Claude Code, then come back to \(Brand.name) and click Recheck.'\nclaude\n"
         try? body.write(to: script, atomically: true, encoding: .utf8)
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         NSWorkspace.shared.open(script)

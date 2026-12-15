@@ -514,7 +514,7 @@ final class MacStore {
             let api = self.api, shown = toast?.id
             Task { [weak self] in
                 guard let n = (try? await api.health())?.shells, let self, let t = self.toast, t.id == shown else { return }
-                self.toast = Toast(message: "\(t.message) ccx has \(n) shell\(n == 1 ? "" : "s") open.", details: t.details)
+                self.toast = Toast(message: "\(t.message) \(Brand.name) has \(n) shell\(n == 1 ? "" : "s") open.", details: t.details)
             }
         }
     }
@@ -600,7 +600,7 @@ final class MacStore {
             apply(.threadUpserted(t))
             return t
         } catch let DaemonClientError.http(400, _, message?) where kind == .terminal && message.contains("kind") {
-            toast = Toast(message: "This ccx background service can't open plain terminals yet. Update it in Settings → Background Service, or start a Claude thread (⌘N).")
+            toast = Toast(message: "This \(Brand.name) background service can't open plain terminals yet. Update it in Settings → Background Service, or start a Claude thread (⌘N).")
         } catch {
             report(error, doing: "Couldn't create the \(kind == .terminal ? "terminal" : "thread")")
         }
@@ -718,7 +718,7 @@ final class MacStore {
     func adoptRecheck(_ id: String) async -> ProcessCheckRefusal? {
         guard let r = try? await api.adoptCheck(id: id), r.writersUnknown == true else { return nil }
         return ProcessCheckRefusal(message: r.reason.map { HumanError.sentence(HumanError.stripIds($0)) }
-                                       ?? "ccx couldn't check which claude processes are running. Check again in a moment.",
+                                       ?? "\(Brand.name) couldn't check which claude processes are running. Check again in a moment.",
                                    writersUnknown: true)
     }
 
@@ -855,7 +855,7 @@ final class MacStore {
             updateMembership()
             return t
         } catch let DaemonClientError.http(409, _, _) {
-            toast = Toast(message: "This session runs outside ccx, so it can't have terminals here. Move it into ccx first.")
+            toast = Toast(message: "This session runs outside \(Brand.name), so it can't have terminals here. Move it into \(Brand.name) first.")
         } catch {
             report(error, doing: "Couldn't open a terminal")
         }

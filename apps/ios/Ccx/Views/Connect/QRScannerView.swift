@@ -98,9 +98,9 @@ struct QRScannerScreen: View {
 
     private var subtitle: String {
         switch camera {
-        case .denied: "Allow ccx to use the camera in Settings, or enter the 8-character code instead."
+        case .denied: "Allow \(Brand.name) to use the camera in Settings, or enter the 8-character code instead."
         case .unavailable: "This device has no camera. Enter the 8-character code shown under the QR code instead."
-        default: "In ccx on your Mac, choose Pair iPhone. Hold this iPhone so the QR code fills the frame."
+        default: "In \(Brand.name) on your Mac, choose Pair iPhone. Hold this iPhone so the QR code fills the frame."
         }
     }
 

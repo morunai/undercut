@@ -47,13 +47,13 @@ enum HumanError {
             case 429:
                 return .init(sentence: "Too many attempts. Wait a few minutes, then try again.", details: details)
             case 501:
-                return .init(sentence: "The ccx on your Mac is too old for this. Update ccx on the Mac.", details: details)
+                return .init(sentence: "The \(Brand.name) on your Mac is too old for this. Update \(Brand.name) on the Mac.", details: details)
             case 503:
                 // The daemon's 503 sentences say what to do (e.g. no free terminal left: close unused shells).
                 if let m = fromDaemonMessage(e), !m.isEmpty { return .init(sentence: sentence(stripIds(m)), details: details) }
-                return .init(sentence: "ccx on your Mac can't do that right now. Try again in a moment.", details: details)
+                return .init(sentence: "\(Brand.name) on your Mac can't do that right now. Try again in a moment.", details: details)
             case 500...599:
-                return .init(sentence: "ccx on your Mac hit an error. Try again; if it keeps failing, restart ccx on the Mac.",
+                return .init(sentence: "\(Brand.name) on your Mac hit an error. Try again; if it keeps failing, restart \(Brand.name) on the Mac.",
                              details: details)
             case 0:
                 return .init(sentence: sentence(stripIds(raw)), details: details)
@@ -69,14 +69,14 @@ enum HumanError {
             case .cannotFindHost, .dnsLookupFailed:
                 "Can't find your Mac's address. Check that Tailscale is connected on this iPhone."
             case .cannotConnectToHost:
-                "Your Mac didn't accept the connection. Check that ccx is running on it."
+                "Your Mac didn't accept the connection. Check that \(Brand.name) is running on it."
             case .secureConnectionFailed, .serverCertificateUntrusted: "The secure connection to your Mac failed."
             default: "Can't reach your Mac. Check that it's awake and Tailscale is connected."
             }
             return .init(sentence: sentence, details: "\(u.localizedDescription) (URLError \(u.code.rawValue))")
         }
         if error is DecodingError {
-            return .init(sentence: "Your Mac answered in a way this app doesn't understand. Update ccx on both.",
+            return .init(sentence: "Your Mac answered in a way this app doesn't understand. Update \(Brand.name) on both.",
                          details: String(describing: error))
         }
         return .init(sentence: sentence(stripIds(error.localizedDescription)), details: String(describing: error))

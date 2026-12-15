@@ -505,7 +505,7 @@ final class ChildTerminalTextTests: XCTestCase {
         api.terminalResult = nil
         let none = await store.createTerminal(threadId: "thr_1")
         XCTAssertNil(none)
-        XCTAssertTrue(store.toast?.message.contains("outside ccx") ?? false)
+        XCTAssertTrue(store.toast?.message.contains("outside \(Brand.name)") ?? false)
     }
 
     func testDrawerStateFollowsTheThreadsTerminals() async {

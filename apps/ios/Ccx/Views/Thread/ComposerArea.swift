@@ -71,7 +71,7 @@ struct ComposerArea: View {
     /// Why the composer is disabled (patterns §23), or nil.
     private func readOnlyReason(permission: PermissionRequest?) -> String? {
         if selection != .main { return "Viewing subagent: read-only" }
-        if thread.isUnmanaged { return thread.openElsewhere != nil ? "Take it over to send" : "Move it into ccx to send" }
+        if thread.isUnmanaged { return thread.openElsewhere != nil ? "Take it over to send" : "Move it into \(Brand.name) to send" }
         if store.isOffline { return "Offline: will not send" }
         if permission != nil || thread.awaitingTrust == true { return "Answer the card above first" }
         return nil
@@ -395,7 +395,7 @@ private struct TakeoverCard: View {
                 .accessibilityIdentifier("takeover.confirm")
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("ccx ends the claude process there (\(pids)) and resumes this conversation here. Whatever it is doing right now stops. Nothing else is closed.")
+            Text("\(Brand.name) ends the claude process there (\(pids)) and resumes this conversation here. Whatever it is doing right now stops. Nothing else is closed.")
         }
     }
 
@@ -435,7 +435,7 @@ private struct AdoptCard: View {
     @State private var refusal: ProcessCheckRefusal?
 
     var body: some View {
-        SlotCard(status: .idle, symbol: "eye", eyebrow: "Started outside ccx") {
+        SlotCard(status: .idle, symbol: "eye", eyebrow: "Started outside \(Brand.name)") {
             Text(refusal?.message ?? "Quit it in the other terminal (/exit), then move it here to keep chatting.")
                 .font(CCXFont.row)
                 .foregroundStyle(refusal == nil ? Color.ccxTextSecondary : Color.ccxStatusNeedsInputFg)
@@ -454,7 +454,7 @@ private struct AdoptCard: View {
                     Button {
                         move(force: false)
                     } label: {
-                        Label("Move into ccx", systemImage: "arrow.down.to.line").frame(maxWidth: .infinity)
+                        Label("Move into \(Brand.name)", systemImage: "arrow.down.to.line").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     if let refusal, refusal.message.contains("still running") {

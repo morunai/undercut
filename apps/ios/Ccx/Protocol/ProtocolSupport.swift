@@ -140,7 +140,7 @@ extension OpenElsewhere {
     /// from a reused pid (no start time reported).
     var takeoverBlocker: String? {
         guard let processes, processes.contains(where: { $0.started.isEmpty }) else { return nil }
-        return "ccx can't identify that claude process for sure, so it won't end it. Quit claude there, then continue here."
+        return "\(Brand.name) can't identify that claude process for sure, so it won't end it. Quit claude there, then continue here."
     }
 }
 extension AgentStatus: @unchecked Sendable {}

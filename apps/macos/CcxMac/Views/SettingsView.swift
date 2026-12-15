@@ -121,6 +121,8 @@ private struct ThemeSwatch: View {
 }
 
 private struct Preview: View {
+    /// Claude Code's own spinner colour: this previews what the TUI draws inside the terminal, not app chrome.
+    private static let tuiSpinner = Color(red: 0.85, green: 0.47, blue: 0.34)
     var settings: TerminalSettings
 
     var body: some View {
@@ -131,7 +133,7 @@ private struct Preview: View {
             (Text("~/code/app ").foregroundColor(Color(nsColor: NSColor(hex: theme.ansi[4])))
              + Text("main ").foregroundColor(Color(nsColor: NSColor(hex: theme.ansi[2])))
              + Text("❯ claude").foregroundColor(fg))
-            (Text("✻ ").foregroundColor(Chrome.claude) + Text("Brewed for 36s").foregroundColor(fg.opacity(0.6)))
+            (Text("✻ ").foregroundColor(Self.tuiSpinner) + Text("Brewed for 36s").foregroundColor(fg.opacity(0.6)))
             Text("Tiếng Việt · 日本語 · emoji ✓").foregroundColor(fg)
         }
         .font(font)

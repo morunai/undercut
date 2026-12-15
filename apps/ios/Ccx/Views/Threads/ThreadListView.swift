@@ -328,7 +328,7 @@ private struct RowActivityLine: View {
             let elapsed = activity.startedDate.map { ctx.date.timeIntervalSince($0) } ?? Double(activity.elapsedSEC ?? 0)
             HStack(spacing: CCXSpace.s4) {
                 Text("\(activity.glyph ?? "✻") \(activity.verb)…")
-                    .foregroundStyle(Color.ccxChatSpinner)
+                    .foregroundStyle(Color.ccxChatWorking)
                 Text("·")
                 Text(Format.elapsed(elapsed)).monospacedDigit()
             }

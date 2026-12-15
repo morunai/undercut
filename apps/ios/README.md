@@ -1,8 +1,8 @@
-# ccx iOS
+# Undercut for iPhone
 
 A thin phone window onto the Claude Code TUI running in tmux on your Mac. SwiftUI, iOS 26, Liquid Glass (system
 `.glassEffect()` / `GlassEffectContainer` / glass button styles only). Works with any Claude Code backend (API key,
-Bedrock, GLM, …): it only talks to the ccx daemon, never to Anthropic, and never uses `--remote-control`.
+Bedrock, GLM, …): it only talks to the Undercut daemon, never to Anthropic, and never uses `--remote-control`.
 
 - **Chat** (matched to the official Claude app's Claude Code view, see `screenshots/compare/`): the session
   transcript (`GET /v1/threads/:id/transcript` + `transcript.appended` events) as prose, your messages in a bubble,
@@ -15,7 +15,7 @@ Bedrock, GLM, …): it only talks to the ccx daemon, never to Anthropic, and nev
   plain sentence (no ids) with the daemon's raw answer behind "Details".
 - **"+" on a project** (QA P1 #3): a labeled sheet, Claude first: New Claude thread, New terminal, New worktree…. The
   worktree step is one searchable branch list (`GET /v1/projects/:id/branches?q=`; local first, remote tagged, branches
-  checked out elsewhere disabled, a worktree made outside ccx opens in place via `worktreePath`); a name that doesn't
+  checked out elsewhere disabled, a worktree made outside Undercut opens in place via `worktreePath`); a name that doesn't
   exist offers "Create new branch" → "Create from" (default branch preselected, chips, "Fetch latest first") →
   `CreateThreadRequest {branch, baseRef, fetch}` or `{branch, useExistingBranch}`. The thread header shows its
   worktree's branch, live.
@@ -25,7 +25,7 @@ Bedrock, GLM, …): it only talks to the ccx daemon, never to Anthropic, and nev
   (`POST …/open`, or `claude --resume <id>` in a terminal tab), Retry Claude.
 - **Honest deletes** (QA Q4): one sheet from `GET …/delete-preview`: what stops, a "Remove worktree folder" switch
   (off with "N uncommitted files" when dirty; on makes the button "Discard Changes and Delete") and a "Delete branch"
-  switch (off with "N commits not merged"), notes instead of switches for what ccx didn't create, "your project folder
+  switch (off with "N commits not merged"), notes instead of switches for what Undercut didn't create, "your project folder
   is not touched", then a receipt of what was kept. Sent as `DeleteThreadRequest {removeWorktree, deleteBranch,
   discardChanges}`. Cancel is the default; the destructive button never is.
 - **Child terminals** (api-changes §11): "Terminals" in the thread's "…" menu lists the thread's extra shells with
@@ -54,7 +54,7 @@ Bedrock, GLM, …): it only talks to the ccx daemon, never to Anthropic, and nev
   (`POST …/size-control` with its own `clientId`) and "Give the Size Back". Lane shells attach as `primary`.
 - **Workspace lanes** (ADR 0003): the thread header's branch menu lists the git worktrees the session created;
   tapping one opens a shell in it (`POST /v1/lanes/:id/shell` + `WS /v1/lanes/:id/pty`).
-- **Pairing** (QA P0 #1, api-changes §Q1): no commands. On the Mac, ccx → Pair iPhone shows a QR code and an
+- **Pairing** (QA P0 #1, api-changes §Q1): no commands. On the Mac, Undercut → Pair iPhone shows a QR code and an
   8-character code. The phone scans it (AVFoundation) or takes the typed code plus the Mac's address, sends `POST
   /v1/pairing/claim` (no Authorization) to the payload's hosts in order, shows "Approve on your Mac" with the Mac's
   name and fingerprint, and polls until the Mac allows it. The per-device token (`ccxd_…`) goes into the Keychain

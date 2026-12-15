@@ -1,4 +1,4 @@
-# XcodeGen spec for the ccx iOS app (SPEC §6).
+# XcodeGen spec for the Undercut iOS app (SPEC §6). The CLI, bundle ids and storage keep the name ccx.
 # Regenerate the project with:  xcodegen generate   (run inside apps/ios)
 # The generated Ccx.xcodeproj is committed so the app opens without XcodeGen,
 # but project.yml is the source of truth — edit this file, then regenerate.
@@ -43,7 +43,7 @@ targets:
         PRODUCT_NAME: Ccx
         # AccentColor comes from Ccx/Design/DesignTokens.xcassets (generated from color.accent.default).
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # CCX_BUNDLE_ID_PREFIX / DEVELOPMENT_TEAM: Config/Signing.xcconfig (+ optional gitignored Local.xcconfig).
         PRODUCT_BUNDLE_IDENTIFIER: $(CCX_BUNDLE_ID_PREFIX).ios
         MARKETING_VERSION: "0.1.0"
@@ -52,13 +52,13 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         # Only the keys Xcode cannot generate (ATS); merged with the generated plist.
         INFOPLIST_FILE: Ccx/Support/Info.plist
-        INFOPLIST_KEY_CFBundleDisplayName: ccx
+        INFOPLIST_KEY_CFBundleDisplayName: Undercut
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "ccx connects to the ccx daemon on your Mac (same machine or over Tailscale)."
-        INFOPLIST_KEY_NSCameraUsageDescription: "ccx uses the camera to scan the pairing code ccx shows on your Mac."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Undercut connects to Undercut on your Mac (same machine or over Tailscale)."
+        INFOPLIST_KEY_NSCameraUsageDescription: "Undercut uses the camera to scan the pairing code shown on your Mac."
   CcxTests:
     type: bundle.unit-test
     platform: iOS

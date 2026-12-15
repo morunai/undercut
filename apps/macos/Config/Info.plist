@@ -1,20 +1,24 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<!-- Merged into the generated Info.plist (GENERATE_INFOPLIST_FILE). The privacy texts macOS shows when ccx's
+<!-- Merged into the generated Info.plist (GENERATE_INFOPLIST_FILE). The privacy texts macOS shows when Undercut's
      background service first opens a project in a protected folder (docs/api-changes-2026-12.md §6). -->
 <dict>
+	<!-- Finder and the Dock show the localized CFBundleDisplayName (Support/en.lproj/InfoPlist.strings: Undercut)
+	     instead of the bundle's file name, ccx.app. -->
+	<key>LSHasLocalizedDisplayName</key>
+	<true/>
 	<key>NSDesktopFolderUsageDescription</key>
-	<string>ccx runs Claude Code in your projects. Projects on your Desktop need access to it.</string>
+	<string>Undercut runs Claude Code in your projects. Projects on your Desktop need access to it.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
-	<string>ccx runs Claude Code in your projects. Projects in your Documents folder need access to it.</string>
+	<string>Undercut runs Claude Code in your projects. Projects in your Documents folder need access to it.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
-	<string>ccx runs Claude Code in your projects. Projects in your Downloads folder need access to it.</string>
+	<string>Undercut runs Claude Code in your projects. Projects in your Downloads folder need access to it.</string>
 	<key>NSFileProviderDomainUsageDescription</key>
-	<string>ccx runs Claude Code in your projects. Projects in iCloud Drive need access to it.</string>
+	<string>Undercut runs Claude Code in your projects. Projects in iCloud Drive need access to it.</string>
 	<key>NSRemovableVolumesUsageDescription</key>
-	<string>ccx runs Claude Code in your projects. Projects on external drives need access to them.</string>
+	<string>Undercut runs Claude Code in your projects. Projects on external drives need access to them.</string>
 	<key>NSNetworkVolumesUsageDescription</key>
-	<string>ccx runs Claude Code in your projects. Projects on network drives need access to them.</string>
+	<string>Undercut runs Claude Code in your projects. Projects on network drives need access to them.</string>
 </dict>
 </plist>

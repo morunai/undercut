@@ -160,7 +160,7 @@ struct DeletePlanTests {
                                            removedPaths: ["/Users/me/.ccx/worktrees/shop/x"], repoPath: "/Users/me/src/shop",
                                            requiresForce: true, threads: [kept, kept])
         let plan = DeletePlan.project(project)
-        #expect(plan.title == "Remove “shop” from ccx?")
+        #expect(plan.title == "Remove “shop” from \(Brand.name)?")
         #expect(plan.removes.count == 2)
         #expect(plan.keeps.contains { $0.text.contains("uncommitted") })
         #expect(plan.reassurance == "Your project folder ~/src/shop and its files are not touched.")
@@ -296,14 +296,14 @@ struct ThreadStateTests {
                                                               message: "no claude session yet for thr_9x"))
         #expect(!fork.sentence.contains("thr_"))
         #expect(HumanError.describe(URLError(.timedOut)).sentence.contains("Tailscale"))
-        #expect(HumanError.describe(DaemonClientError.http(status: 500, code: "internal")).sentence.contains("restart ccx"))
+        #expect(HumanError.describe(DaemonClientError.http(status: 500, code: "internal")).sentence.contains("restart \(Brand.name)"))
         let e = AppError("Couldn't fork", DaemonClientError.http(status: 404, code: "not_found", message: "thread thr_1 not found"))
         #expect(e.message.hasPrefix("Couldn't fork. It no longer exists"))
     }
 
     @Test func recoveryTextSaysWhatStopped() {
         let info = MockFixture.recovery(now: .now)
-        #expect(RecoveryText.title(info) == "ccx rebuilt your terminals")
+        #expect(RecoveryText.title(info) == "\(Brand.name) rebuilt your terminals")
         #expect(RecoveryText.summary(info).contains("2 tabs stopped"))
         #expect(RecoveryText.stopped(info.stopped[0]) == "Claude, mid-reply stopped")
         #expect(RecoveryText.stopped(info.stopped[1]) == "shell and what ran in it stopped")

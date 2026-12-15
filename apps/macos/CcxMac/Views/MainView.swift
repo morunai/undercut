@@ -26,8 +26,8 @@ struct MainView: View {
                     TabBarView()
                     if let f = model.daemon.foreign, !model.daemon.showsOnboarding {
                         Banner(symbol: "arrow.triangle.2.circlepath", tint: .ccxStatusWorkingDot,
-                               title: "Another ccx daemon is running (pid \(String(f.pid))\(f.version.map { ", version \($0)" } ?? ""))",
-                               detail: "It was started outside the app, so ccx can't keep it updated or restart it after a crash. Switching over stops it; your Claude sessions keep running.") {
+                               title: "Another \(Brand.name) daemon is running (pid \(String(f.pid))\(f.version.map { ", version \($0)" } ?? ""))",
+                               detail: "It was started outside the app, so \(Brand.name) can't keep it updated or restart it after a crash. Switching over stops it; your Claude sessions keep running.") {
                             Button("Not Now") { model.daemon.dismissForeign() }.buttonStyle(SecondaryButtonStyle())
                             Button("Switch Over") { Task { await model.daemon.switchOver() } }.buttonStyle(PrimaryButtonStyle())
                         }
@@ -91,12 +91,12 @@ private struct DetailBody: View {
         if !store.hasLoaded && !model.daemon.showsOnboarding {
             VStack(spacing: 10) {
                 ProgressView().controlSize(.small)
-                Text(model.daemon.phase == .upgrading ? "Updating ccx's background service…" : "Starting ccx…")
+                Text(model.daemon.phase == .upgrading ? "Updating \(Brand.name)'s background service…" : "Starting \(Brand.name)…")
                     .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if case .unavailable(let why) = model.daemon.phase, !store.isConnected {
-            EmptyState(symbol: "bolt.horizontal.circle", title: "ccx's background service isn't running", text: why) {
+            EmptyState(symbol: "bolt.horizontal.circle", title: "\(Brand.name)'s background service isn't running", text: why) {
                 Button("Try Again") { Task { await model.daemon.start() } }.buttonStyle(PrimaryButtonStyle())
             }
         } else if store.state.projects.isEmpty && store.isConnected {
@@ -161,7 +161,7 @@ private struct ConnectionBanner: View {
         if model.store.hasLoaded, model.store.serviceStalled, model.daemon.phase == .ready {
             HStack(spacing: 8) {
                 Image(systemName: "hourglass").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.ccxStatusNeedsInputDot)
-                Text("ccx's background service isn't responding. What you see may be out of date; Claude and your shells keep running in tmux.")
+                Text("\(Brand.name)'s background service isn't responding. What you see may be out of date; Claude and your shells keep running in tmux.")
                     .font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
                 Spacer()
                 Button("Check Again") {

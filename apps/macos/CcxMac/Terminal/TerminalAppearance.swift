@@ -18,7 +18,7 @@ struct TerminalTheme: Identifiable, Equatable, Sendable {
     /// blue-500, 4.9:1 on the background); the bright row is a step lighter, not pastel, so bold-as-bright and
     /// 90–97 still read as the same hue.
     static let ccxDark = TerminalTheme(
-        id: "ccx-dark", name: "ccx Dark",
+        id: "ccx-dark", name: "\(Brand.name) Dark",
         background: 0x141414, foreground: 0xE4E4EA, cursor: 0xE4E4EA, selection: 0x5B94FF,
         ansi: [0x3A3A40, 0xEF4444, 0x22C55E, 0xEAB308, 0x3B82F6, 0xD946EF, 0x06B6D4, 0xD4D4D8,
                0x71717A, 0xF87171, 0x4ADE80, 0xFACC15, 0x60A5FA, 0xE879F9, 0x22D3EE, 0xFAFAFA])

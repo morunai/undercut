@@ -27,7 +27,7 @@ struct TerminalPane: View {
             if let unavailableReason {
                 unavailable(unavailableReason)
             } else if store.client.ptyRequest(target, cols: 80, rows: 24, role: .viewer) == nil {
-                unavailable("The mock daemon has no terminal. Connect to a real ccx daemon to see the Claude Code TUI.")
+                unavailable("The mock daemon has no terminal. Connect to a real \(Brand.name) daemon to see the Claude Code TUI.")
             } else {
                 VStack(spacing: 0) {
                     sizeBar

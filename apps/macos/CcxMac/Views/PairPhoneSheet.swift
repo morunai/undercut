@@ -52,7 +52,7 @@ private struct PairingOfferView: View {
                     HStack(alignment: .center, spacing: 18) {
                         QRCodeView(text: offer.qr, dimmed: expired || !offer.reachability.ok)
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("On your iPhone, open ccx and tap **Scan Code**. Or type this code:")
+                            Text("On your iPhone, open \(Brand.name) and tap **Scan Code**. Or type this code:")
                                 .font(.system(size: 12)).foregroundStyle(Chrome.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(PairingModel.formattedCode(offer.code))
@@ -163,7 +163,7 @@ private struct PairingApproval: View {
                 Image(systemName: "iphone.gen3.radiowaves.left.and.right")
                     .font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.ccxStatusNeedsInputDot)
                     .frame(width: 30, height: 30).background(Circle().fill(Color.ccxStatusNeedsInputDot.opacity(0.14)))
-                Text("Allow “\(claim.deviceName)” to control ccx?").font(.system(size: 15, weight: .semibold))
+                Text("Allow “\(claim.deviceName)” to control \(Brand.name)?").font(.system(size: 15, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Text("It will see your projects and threads, read the conversations, send prompts and answer permission requests. You can remove it any time in Settings › Devices.")

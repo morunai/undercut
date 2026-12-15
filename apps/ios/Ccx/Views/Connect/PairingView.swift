@@ -136,7 +136,7 @@ private struct PairingStart: View {
                 }
 
                 VStack(alignment: .leading, spacing: CCXSpace.s12) {
-                    StepRow(n: 1, text: "On your Mac, open ccx and choose **Pair iPhone**.")
+                    StepRow(n: 1, text: "On your Mac, open \(Brand.name) and choose **Pair iPhone**.")
                     StepRow(n: 2, text: "Scan the QR code it shows, or type the 8-character code under it.")
                     StepRow(n: 3, text: "Click **Allow** on the Mac. No commands, no passwords.")
                 }
@@ -185,6 +185,12 @@ private struct PairingStart: View {
                     .font(CCXFont.meta)
                     .foregroundStyle(Color.ccxTextTertiary)
                     .accessibilityIdentifier("pairing.useToken")
+
+                Text(Brand.disclaimer)
+                    .font(.caption2)
+                    .foregroundStyle(Color.ccxTextTertiary)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("pairing.disclaimer")
             }
             .padding(.horizontal, CCXSpace.s20)
             .padding(.bottom, CCXSpace.s32)
@@ -224,7 +230,7 @@ struct NotificationsNote: View {
         HStack(alignment: .top, spacing: CCXSpace.s8) {
             Image(systemName: "bell.badge")
                 .foregroundStyle(Color.ccxTextTertiary)
-            Text("Alerts for permission requests and questions arrive while ccx is open or was just closed. There's no push yet: about half a minute after you leave the app, iOS stops it listening, so check back.")
+            Text("Alerts for permission requests and questions arrive while \(Brand.name) is open or was just closed. There's no push yet: about half a minute after you leave the app, iOS stops it listening, so check back.")
                 .font(CCXFont.meta)
                 .foregroundStyle(Color.ccxTextTertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -270,7 +276,7 @@ private struct EnterCodeView: View {
             } header: {
                 SectionLabel(text: "Code")
             } footer: {
-                Text("The 8 characters under the QR code in ccx on your Mac (Pair iPhone). Each code works once, for 5 minutes.")
+                Text("The 8 characters under the QR code in \(Brand.name) on your Mac (Pair iPhone). Each code works once, for 5 minutes.")
             }
 
             Section {
@@ -452,7 +458,7 @@ private struct PairedView: View {
                 .foregroundStyle(Color.ccxTextPrimary)
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("pairing.paired")
-            Text("This iPhone has its own key, kept only in its Keychain. You can unpair it any time in ccx on the Mac.")
+            Text("This iPhone has its own key, kept only in its Keychain. You can unpair it any time in \(Brand.name) on the Mac.")
                 .font(.body)
                 .foregroundStyle(Color.ccxTextSecondary)
                 .multilineTextAlignment(.center)

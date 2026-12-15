@@ -453,11 +453,11 @@ struct WorkingLine: View {
             HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
                 Text(Self.frames[tick % Self.frames.count])
                     .font(ChatStyle.activity.weight(.semibold))
-                    .foregroundStyle(Color.ccxChatSpinner)
+                    .foregroundStyle(Color.ccxChatWorking)
                     .frame(width: 14)
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     Text("\(verb)…")
-                        .foregroundStyle(Color.ccxChatSpinner)
+                        .foregroundStyle(Color.ccxChatWorking)
                         .shimmering(true)
                     Text(detail(now: ctx.date))
                         .foregroundStyle(ChatStyle.muted)

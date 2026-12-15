@@ -320,7 +320,7 @@ private struct ReceiptView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CCXSpace.s16) {
-            Label(isProject ? "Removed “\(receipt.title)” from ccx." : "Deleted “\(receipt.title)”.",
+            Label(isProject ? "Removed “\(receipt.title)” from \(Brand.name)." : "Deleted “\(receipt.title)”.",
                   systemImage: "checkmark.circle.fill")
                 .font(.body.weight(.semibold))
                 .foregroundStyle(Color.ccxTextPrimary)
@@ -338,7 +338,7 @@ private struct ReceiptView: View {
                     .font(CCXFont.row)
                     .foregroundStyle(Color.ccxTextSecondary)
             } else {
-                Text("Kept folders still hold their work; open them on the Mac, or add one back to ccx as a project.")
+                Text("Kept folders still hold their work; open them on the Mac, or add one back to \(Brand.name) as a project.")
                     .font(CCXFont.meta)
                     .foregroundStyle(Color.ccxTextTertiary)
                     .fixedSize(horizontal: false, vertical: true)

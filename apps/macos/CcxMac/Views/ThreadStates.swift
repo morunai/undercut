@@ -104,8 +104,8 @@ struct RecoveryBanner: View {
                     .foregroundStyle(Color.ccxStatusNeedsInputDot)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(recovery.reason == .tmuxLost
-                         ? "ccx's terminal server stopped and was restarted"
-                         : "ccx restored your tabs after a restart")
+                         ? "\(Brand.name)'s terminal server stopped and was restarted"
+                         : "\(Brand.name) restored your tabs after a restart")
                         .font(.system(size: 12.5, weight: .semibold))
                     Text(Self.summary(recovery))
                         .font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
@@ -223,7 +223,7 @@ private struct LandingChoice: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 8) {
                 Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(primary ? Chrome.claude : Chrome.textSecondary)
+                    .foregroundStyle(primary ? Chrome.working : Chrome.textSecondary)
                 Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
                 Text(subtitle).font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary)
             }
@@ -232,7 +232,7 @@ private struct LandingChoice: View {
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.white.opacity(hover ? 0.08 : 0.04)))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(primary ? Chrome.claude.opacity(0.5) : Color.white.opacity(0.08)))
+                .strokeBorder(primary ? Chrome.working.opacity(0.5) : Color.white.opacity(0.08)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -273,7 +273,7 @@ struct SignInUnverifiedNote: View {
                 Image(systemName: "questionmark.circle").font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(Chrome.textTertiary)
                 Text("Sign-in unverified").font(.system(size: 11, weight: .medium)).foregroundStyle(Chrome.textSecondary)
-                    .help("ccx couldn't read Claude Code's settings to confirm a sign-in or API key. If Claude answers in a terminal, everything is fine; this note goes away after the first reply.")
+                    .help("\(Brand.name) couldn't read Claude Code's settings to confirm a sign-in or API key. If Claude answers in a terminal, everything is fine; this note goes away after the first reply.")
                 Button(model.daemon.rechecking ? "Checking…" : "Recheck") { Task { await model.daemon.recheckPrerequisites() } }
                     .buttonStyle(.link).font(.system(size: 11)).disabled(model.daemon.rechecking)
                 Button { model.dismissSignInUnverified() } label: {

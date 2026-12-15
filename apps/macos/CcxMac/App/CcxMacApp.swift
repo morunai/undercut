@@ -8,7 +8,7 @@ struct CcxMacApp: App {
     @State private var settings = TerminalSettings.shared
 
     var body: some Scene {
-        Window("ccx", id: "main") {
+        Window(Brand.name, id: "main") {
             MainView()
                 .environment(model)
                 .environment(settings)

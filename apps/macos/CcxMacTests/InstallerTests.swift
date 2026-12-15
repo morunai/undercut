@@ -488,7 +488,7 @@ final class FolderAccessTests: XCTestCase {
 
     func testCopyAsksOrSendsToSettings() {
         let pending = FolderAccess.lenientList([folder("desktop", "pending", projects: 2)])
-        XCTAssertEqual(FolderAccessCopy.title(pending), "Allow ccx to access your Desktop folder")
+        XCTAssertEqual(FolderAccessCopy.title(pending), "Allow \(Brand.name) to access your Desktop folder")
         XCTAssertFalse(FolderAccessCopy.needsSettings(pending))
         XCTAssertTrue(FolderAccessCopy.detail(pending).contains("2 projects"))
         let mixed = FolderAccess.lenientList([folder("desktop", "pending"), folder("documents", "denied")])

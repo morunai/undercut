@@ -1,4 +1,4 @@
-# XcodeGen spec for the ccx macOS app (native replacement of the Tauri desktop app).
+# XcodeGen spec for the Undercut macOS app (native replacement of the Tauri desktop app). CLI and ids stay ccx.
 # Regenerate with:  xcodegen generate   (run inside apps/macos)
 # project.yml is the source of truth; the generated Ccx.xcodeproj is committed like apps/ios.
 name: CcxMac
@@ -63,6 +63,8 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Design/DesignTokens.swift
         group: Shared
+      - path: ../ios/Ccx/Model/Brand.swift
+        group: Shared
       # The daemon the app installs (scripts/bundle-daemon.sh fills it before the build; folder reference).
       - path: CcxMac/Resources/daemon
         type: folder
@@ -85,9 +87,13 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         # Privacy usage texts (Files & Folders), merged into the generated plist.
         INFOPLIST_FILE: Config/Info.plist
+        # The name a person reads (Finder, Dock, menu bar, About) is Undercut, from Support/en.lproj/InfoPlist.strings
+        # (CFBundleName, CFBundleDisplayName) with LSHasLocalizedDisplayName (Config/Info.plist). PRODUCT_NAME stays
+        # ccx, so ccx.app paths do not change; Finder shows a localized display name only when the plain
+        # CFBundleDisplayName matches the file name, hence ccx here.
         INFOPLIST_KEY_CFBundleDisplayName: ccx
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
-        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026. MIT License. Unofficial; not affiliated with Anthropic."
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_APP_SANDBOX: NO
         COMBINE_HIDPI_IMAGES: YES

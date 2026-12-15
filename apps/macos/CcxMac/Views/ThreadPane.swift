@@ -54,7 +54,7 @@ struct ThreadPane: View {
                 if let elsewhere = store.openElsewhere(thread.id), case .terminal = ThreadPaneContent.of(thread) {
                     Banner(symbol: "rectangle.on.rectangle", tint: .ccxStatusNeedsInputDot,
                            title: elsewhere.duplicate
-                               ? "This session is open in two places — ccx and \(elsewhere.place)"
+                               ? "This session is open in two places — \(Brand.name) and \(elsewhere.place)"
                                : "This session is open in \(elsewhere.place)",
                            detail: elsewhere.duplicate
                                ? "Both write to the same conversation. Take it over so only this tab keeps going."
@@ -261,7 +261,7 @@ private struct ThreadHeader: View {
 private extension ThreadHeader {
     func statusText(_ store: MacStore) -> String {
         if store.isPlainShell(thread) { return "Terminal" }
-        if thread.isUnmanaged { return "Outside ccx · read-only" }
+        if thread.isUnmanaged { return "Outside \(Brand.name) · read-only" }
         return thread.status.label
     }
 }
@@ -419,7 +419,7 @@ private struct OpenElsewhereNotice: View {
         VStack(spacing: 12) {
             Image(systemName: "rectangle.on.rectangle").font(.system(size: 22)).foregroundStyle(Chrome.textTertiary)
             Text("Open in \(elsewhere.place)").font(.system(size: 15, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
-            Text("This conversation is running in another terminal, so ccx does not start it here. Take it over to continue in this tab, or quit it there (/exit) and this tab picks it up.")
+            Text("This conversation is running in another terminal, so \(Brand.name) does not start it here. Take it over to continue in this tab, or quit it there (/exit) and this tab picks it up.")
                 .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
                 .multilineTextAlignment(.center).frame(maxWidth: 440)
             Button("Take Over…") { model.sheet = .takeover(thread.id) }.buttonStyle(PrimaryButtonStyle())
@@ -439,8 +439,8 @@ private struct UnmanagedNotice: View {
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "eye").font(.system(size: 22)).foregroundStyle(Chrome.textTertiary)
-            Text("Started outside ccx").font(.system(size: 15, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
-            Text("This session runs in another terminal. Move it into ccx to keep working on it here: same conversation, same folder.")
+            Text("Started outside \(Brand.name)").font(.system(size: 15, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
+            Text("This session runs in another terminal. Move it into \(Brand.name) to keep working on it here: same conversation, same folder.")
                 .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
                 .multilineTextAlignment(.center).frame(maxWidth: 420)
             if let cwd = thread.workingDirectory {
@@ -456,7 +456,7 @@ private struct UnmanagedNotice: View {
                     Button("Check Again") { recheck() }.buttonStyle(PrimaryButtonStyle()).disabled(busy)
                         .accessibilityIdentifier("move.checkAgain")
                 } else {
-                    Button("Move into ccx") { move(force: false) }.buttonStyle(PrimaryButtonStyle()).disabled(busy)
+                    Button("Move into \(Brand.name)") { move(force: false) }.buttonStyle(PrimaryButtonStyle()).disabled(busy)
                     if let refusal, UnmanagedMove.offersForce(refusal: refusal.message, openElsewhere: thread.openElsewhere) {
                         // A claude runs in the folder but it is not this session: moving does not close it.
                         Button("It's Another Session — Move Anyway") { move(force: true) }

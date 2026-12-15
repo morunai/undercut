@@ -108,8 +108,8 @@ struct RecoveryBanner: View {
 enum RecoveryText {
     static func title(_ info: RecoveryInfo) -> String {
         switch info.reason {
-        case .tmuxLost: "ccx rebuilt your terminals"
-        case .startup: "ccx restored your terminals"
+        case .tmuxLost: "\(Brand.name) rebuilt your terminals"
+        case .startup: "\(Brand.name) restored your terminals"
         }
     }
 
@@ -118,7 +118,7 @@ enum RecoveryText {
         var parts: [String] = []
         switch info.reason {
         case .tmuxLost: parts.append("The terminal server on your Mac stopped.")
-        case .startup: parts.append("The terminals were gone when ccx started (restart or crash).")
+        case .startup: parts.append("The terminals were gone when \(Brand.name) started (restart or crash).")
         }
         let n = info.stopped.count
         if n > 0 { parts.append("What ran in \(n) tab\(n == 1 ? "" : "s") stopped and didn't come back.") }

@@ -11,14 +11,14 @@ struct OnboardingView: View {
             LinearGradient(colors: [Color(red: 0.07, green: 0.07, blue: 0.09), Color(red: 0.10, green: 0.09, blue: 0.11)],
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
-            RadialGradient(colors: [Chrome.claude.opacity(0.16), .clear], center: .top, startRadius: 10, endRadius: 520)
+            RadialGradient(colors: [Chrome.working.opacity(0.16), .clear], center: .top, startRadius: 10, endRadius: 520)
                 .ignoresSafeArea()
             WindowDragArea().frame(maxWidth: .infinity, maxHeight: 40).frame(maxHeight: .infinity, alignment: .top)
 
             VStack(spacing: 26) {
                 AppMark()
                 VStack(spacing: 8) {
-                    Text("Welcome to ccx")
+                    Text("Welcome to \(Brand.name)")
                         .font(.system(size: 28, weight: .semibold))
                         .foregroundStyle(Chrome.textPrimary)
                     Text("Your Claude Code sessions, organised by project and kept running in the background.\nClose the window or restart the app: your conversations and tabs stay.")
@@ -86,7 +86,7 @@ struct OnboardingView: View {
                 }
                 .frame(height: 30)
 
-                Text("ccx runs Claude Code in a private tmux server and a small background service (launchd). You can remove both in Settings.")
+                Text("\(Brand.name) runs Claude Code in a private tmux server and a small background service (launchd). You can remove both in Settings.")
                     .font(.system(size: 11))
                     .foregroundStyle(Chrome.textTertiary)
                     .multilineTextAlignment(.center)
@@ -109,10 +109,10 @@ private struct ForeignNotice: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("ccx is already running on this Mac")
+            Text("\(Brand.name) is already running on this Mac")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Color.ccxStatusWorkingFg)
-            Text("A ccx daemon\(foreign.version.map { " (version \($0))" } ?? "") was started outside the app (pid \(String(foreign.pid))). You can keep using it, or switch over to the one that comes with the app — it starts at login and restarts itself. Switching stops only the daemon; your Claude sessions keep running.")
+            Text("A \(Brand.name) daemon\(foreign.version.map { " (version \($0))" } ?? "") was started outside the app (pid \(String(foreign.pid))). You can keep using it, or switch over to the one that comes with the app — it starts at login and restarts itself. Switching stops only the daemon; your Claude sessions keep running.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(Chrome.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -130,7 +130,7 @@ private struct AppMark: View {
             .interpolation(.high)
             .frame(width: 96, height: 96)
             .shadow(color: .black.opacity(0.45), radius: 16, y: 8)
-            .accessibilityLabel("ccx")
+            .accessibilityLabel(Brand.name)
     }
 }
 
@@ -175,7 +175,7 @@ private struct ReadinessRows: View {
 enum ToolCopy {
     static func title(_ t: Prerequisite) -> String {
         switch t.name {
-        case .tmux: t.path == nil ? "tmux isn't installed" : "tmux is too old (\(t.version ?? "?"); ccx needs \(t.minVersion ?? "3.2") or newer)"
+        case .tmux: t.path == nil ? "tmux isn't installed" : "tmux is too old (\(t.version ?? "?"); \(Brand.name) needs \(t.minVersion ?? "3.2") or newer)"
         case .claude: t.path == nil ? "Claude Code isn't installed" : "Claude Code isn't signed in"
         case .git: "git isn't installed"
         }
@@ -183,10 +183,10 @@ enum ToolCopy {
 
     static func detail(_ t: Prerequisite) -> String {
         switch t.name {
-        case .tmux: "ccx keeps every Claude session in a private tmux server so nothing stops when the window closes."
+        case .tmux: "\(Brand.name) keeps every Claude session in a private tmux server so nothing stops when the window closes."
         case .claude: t.path == nil
-            ? "ccx runs the real Claude Code. Install it, then click Recheck."
-            : "Sign in once: ccx opens a terminal running claude; follow its steps, then click Recheck."
+            ? "\(Brand.name) runs the real Claude Code. Install it, then click Recheck."
+            : "Sign in once: \(Brand.name) opens a terminal running claude; follow its steps, then click Recheck."
         case .git: "Apple's developer tools include git. macOS installs them in a few minutes."
         }
     }
@@ -267,7 +267,7 @@ private struct MissingTools: View {
 
     private func help(_ tool: String) -> String {
         switch tool {
-        case "claude": "Claude Code — install it from claude.com/code, then reopen ccx."
+        case "claude": "Claude Code — install it from claude.com/code, then reopen \(Brand.name)."
         case "tmux": "tmux — available from Homebrew (brew.sh) or MacPorts."
         case "git": "git — macOS offers to install it the first time a developer tool is needed."
         default: tool
@@ -278,14 +278,14 @@ private struct MissingTools: View {
 /// What to say and offer for protected folders the daemon cannot read yet (onboarding step and in-app banner).
 enum FolderAccessCopy {
     static func title(_ folders: [FolderAccess]) -> String {
-        "Allow ccx to access your \(names(folders))"
+        "Allow \(Brand.name) to access your \(names(folders))"
     }
 
     static func detail(_ folders: [FolderAccess]) -> String {
         let n = folders.reduce(0) { $0 + $1.projects }
         let projects = n == 1 ? "A project is" : "\(n) projects are"
         if folders.contains(where: { $0.status == .denied }) {
-            return "\(projects) there, and macOS was told not to allow it. Turn ccx on in System Settings › Privacy & Security › Files & Folders."
+            return "\(projects) there, and macOS was told not to allow it. Turn \(Brand.name) on in System Settings › Privacy & Security › Files & Folders."
         }
         return "\(projects) there. macOS asks once: click Allow. Claude sessions there wait until then."
     }

@@ -588,7 +588,7 @@ private struct CurrentStepRow: View {
             if let sheet { open(sheet) }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s16) {
-                Text("–").font(ChatStyle.body.weight(.bold)).foregroundStyle(Color.ccxChatSpinner)
+                Text("–").font(ChatStyle.body.weight(.bold)).foregroundStyle(Color.ccxChatWorking)
                 Text(title)
                     .font(ChatStyle.body)
                     .foregroundStyle(Color.ccxTextSecondary)

@@ -27,6 +27,7 @@
 		4BB03D47FB3B093C3E18D029 /* QAFinalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 982E610026876E0269099EEB /* QAFinalTests.swift */; };
 		4C4DD51A23B17ED191CAD303 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 50CF6454715515C8866607EC /* SwiftTerm */; };
 		4C744E4C9BA3F1B6F4323F17 /* GroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEC7C3809B8E11DBF19F318E /* GroupViews.swift */; };
+		5013F582DE3CD13303F12563 /* Brand.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA2E303E8C51765B41AA807E /* Brand.swift */; };
 		505C4BA38C8A7A7489BE3552 /* ThreadScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49080357470B07B76D1A6168 /* ThreadScreen.swift */; };
 		510AA44DA91BC84E5E480D74 /* GroupPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = D49DCBA2E6FE0824A190625D /* GroupPalette.swift */; };
 		5116B55C2B41A6DB96BBD3CD /* ChatTranscriptView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C9AEFA178325B2AEE9D558F /* ChatTranscriptView.swift */; };
@@ -57,6 +58,7 @@
 		AE46EC2579569A412CAF0954 /* GroupsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72A8CF5B3B8155D0C2118164 /* GroupsUITests.swift */; };
 		B12566A4B91AC297334F57E5 /* LiveClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BA1F94D367E53A3D09FB6EC /* LiveClientTests.swift */; };
 		B808AF08FCF6718AFFCE80B9 /* ConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6F1725D987621C509207061 /* ConnectView.swift */; };
+		BA715ECDB3F8DE0B2622FA0B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DFB9C43CDD3670C5592F380F /* Assets.xcassets */; };
 		BAC68B4104CFAFECA454D053 /* PerformanceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF8C143AAFBF7E5B2495C998 /* PerformanceUITests.swift */; };
 		BCD32CD103B3F913C5D1CAA8 /* Pairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 410A47C757AB2D29DDBC3F5E /* Pairing.swift */; };
 		BE513B450861F774D3282CB2 /* TranscriptPagingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21750A859899D9010FA3C26F /* TranscriptPagingTests.swift */; };
@@ -160,7 +162,9 @@
 		D49DCBA2E6FE0824A190625D /* GroupPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupPalette.swift; sourceTree = "<group>"; };
 		D5FB7C245EEE488E1655E8A2 /* HumanError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HumanError.swift; sourceTree = "<group>"; };
 		D780E8768BE2C2296B88BDE1 /* StatusIndicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusIndicator.swift; sourceTree = "<group>"; };
+		DA2E303E8C51765B41AA807E /* Brand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Brand.swift; sourceTree = "<group>"; };
 		DE108C5AB24492A8B4E91F65 /* Router.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Router.swift; sourceTree = "<group>"; };
+		DFB9C43CDD3670C5592F380F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		DFDDC1AD062C1732B086A995 /* HitchMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HitchMonitor.swift; sourceTree = "<group>"; };
 		E22DBDA22B8C2C4D7A950F12 /* ThreadTreeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadTreeTests.swift; sourceTree = "<group>"; };
 		E6DD4C8CDFD2FED2526C0BAF /* LiveDaemonE2ETests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveDaemonE2ETests.swift; sourceTree = "<group>"; };
@@ -334,6 +338,7 @@
 		86CDAFA3FC2E8B38327C1EA1 /* Model */ = {
 			isa = PBXGroup;
 			children = (
+				DA2E303E8C51765B41AA807E /* Brand.swift */,
 				6EB6979D9F2F19F59DF8D493 /* ChatItems.swift */,
 				1CD75599FDE1D85BCB168A4E /* DeletePlan.swift */,
 				A7A4BE8CDCDE219F2E3D63E9 /* Formatting.swift */,
@@ -400,6 +405,7 @@
 		D032AC351B3EAD3C1C97E401 /* Support */ = {
 			isa = PBXGroup;
 			children = (
+				DFB9C43CDD3670C5592F380F /* Assets.xcassets */,
 				DFDDC1AD062C1732B086A995 /* HitchMonitor.swift */,
 				B1D32B6678D47BCA0A84EA8D /* Info.plist */,
 			);
@@ -527,6 +533,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BA715ECDB3F8DE0B2622FA0B /* Assets.xcassets in Resources */,
 				F30B1F1A04677E052CB2CF1F /* DesignTokens.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -541,6 +548,7 @@
 				F4E674F3E1479FD752B1C9DE /* AppModel.swift in Sources */,
 				1408C585D6029A2F827D0A0C /* AppStore.swift in Sources */,
 				57A8785B3B5D88C7040FA967 /* Branches.swift in Sources */,
+				5013F582DE3CD13303F12563 /* Brand.swift in Sources */,
 				C90135AAD7813185336C64D4 /* CcxApp.swift in Sources */,
 				51D0454A988A342F970361B3 /* ChatItems.swift in Sources */,
 				32085BEE04CF79F66F151A80 /* ChatSheets.swift in Sources */,
@@ -714,15 +722,15 @@
 		3AA90506BDE6037C2EC623A0 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Ccx/Support/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = ccx;
-				INFOPLIST_KEY_NSCameraUsageDescription = "ccx uses the camera to scan the pairing code ccx shows on your Mac.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "ccx connects to the ccx daemon on your Mac (same machine or over Tailscale).";
+				INFOPLIST_KEY_CFBundleDisplayName = Undercut;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Undercut uses the camera to scan the pairing code shown on your Mac.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Undercut connects to Undercut on your Mac (same machine or over Tailscale).";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -759,15 +767,15 @@
 		43069D83251AF2157F210456 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Ccx/Support/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = ccx;
-				INFOPLIST_KEY_NSCameraUsageDescription = "ccx uses the camera to scan the pairing code ccx shows on your Mac.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "ccx connects to the ccx daemon on your Mac (same machine or over Tailscale).";
+				INFOPLIST_KEY_CFBundleDisplayName = Undercut;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Undercut uses the camera to scan the pairing code shown on your Mac.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Undercut connects to Undercut on your Mac (same machine or over Tailscale).";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;

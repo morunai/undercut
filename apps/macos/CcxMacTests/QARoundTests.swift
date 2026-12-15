@@ -183,7 +183,7 @@ final class DeleteChoicesPlanTests: XCTestCase {
         XCTAssertFalse(plan.worktreeChoice)
         XCTAssertFalse(plan.branchChoice)
         XCTAssertNil(plan.choices(removeWorktree: true, deleteBranch: true).removeWorktree, "never asks to remove the project folder")
-        XCTAssertEqual(plan.keptBranchLine(p.branch!).text, "Branch main kept — existing branch, not created by ccx.")
+        XCTAssertEqual(plan.keptBranchLine(p.branch!).text, "Branch main kept — existing branch, not created by \(Brand.name).")
         XCTAssertNil(plan.keptFolderLine(p.worktree!).revealPath)
         XCTAssertEqual(plan.stopLines.first?.text, "Nothing is running in it right now.")
     }
