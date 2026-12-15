@@ -18,6 +18,38 @@ final class CcxTerminalView: TerminalView {
 
     private(set) var appliedTheme: TerminalTheme?
 
+    // MARK: Find highlights (⌘F marks its matches in the grid, not only in the results list)
+
+    private let findOverlay = FindHighlightView()
+    /// The find bar's query while it is open with text; nil hides the highlights.
+    var findQuery: GridQuery? {
+        didSet { if findQuery != oldValue { refreshFindHighlights() } }
+    }
+    /// Screen row (0 = top) of the find bar's current match: its hits are drawn stronger.
+    var findCurrentRow: Int? {
+        get { findOverlay.currentRow }
+        set { findOverlay.currentRow = newValue }
+    }
+    /// Visible matches as last computed (tests, diagnostics).
+    var findHits: [GridHit] { findOverlay.hits }
+
+    /// Search the visible grid again (after output, a resize or a query change). Cheap: the screen only.
+    func refreshFindHighlights() {
+        guard let findQuery else {
+            findOverlay.hits = []
+            findOverlay.isHidden = true
+            return
+        }
+        if findOverlay.superview !== self {
+            findOverlay.frame = bounds
+            findOverlay.autoresizingMask = [.width, .height]
+            addSubview(findOverlay)
+        }
+        findOverlay.isHidden = false
+        findOverlay.cellSize = cellSize
+        findOverlay.hits = GridSearch.hits(in: getTerminal(), query: findQuery)
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         commonInit()
@@ -52,6 +84,7 @@ final class CcxTerminalView: TerminalView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         hideScroller()
+        if findQuery != nil { refreshFindHighlights() }
     }
 
     override func viewDidMoveToWindow() {
@@ -109,6 +142,7 @@ final class CcxTerminalView: TerminalView {
         // Wheel reports while tmux owns the mouse; plain scrollback otherwise (scrollSensitivity scales both).
         updateScrollSensitivity()
         needsDisplay = true
+        if findQuery != nil { refreshFindHighlights() }
     }
 
     private func updateScrollSensitivity() {

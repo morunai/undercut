@@ -38,6 +38,19 @@ final class ThreadHistory {
 
     var isScrolledBack: Bool { position.map { !$0.live } ?? false }
 
+    /// What the terminal marks in its grid while the find bar is open with a query (nil: no highlights).
+    var gridQuery: GridQuery? {
+        guard findOpen, !query.trimmingCharacters(in: .whitespaces).isEmpty, problem == nil else { return nil }
+        return GridQuery(text: query, regex: regex, caseSensitive: caseSensitive)
+    }
+
+    /// Screen row (0 = top) where the current match starts, when it is on screen.
+    var currentScreenRow: Int? {
+        guard findOpen, let current, matches.indices.contains(current), let position else { return nil }
+        let row = matches[current].line - position.topLine
+        return (0..<max(position.paneHeight, 1)).contains(row) ? row : nil
+    }
+
     /// "3 of 17", "No matches", "" (nothing typed).
     var countText: String {
         if query.isEmpty { return "" }

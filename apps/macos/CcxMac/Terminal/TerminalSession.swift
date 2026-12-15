@@ -219,6 +219,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         bytesReceived += bytes.count
         let t0 = Self.perfProbe ? CFAbsoluteTimeGetCurrent() : 0
         view.feed(byteArray: bytes[...])
+        if view.findQuery != nil { view.refreshFindHighlights() }
         if Self.perfProbe {
             let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
             if ms > 30 || bytes.count > 300_000 { print("FLUSH bytes=\(bytes.count) ms=\(Int(ms))"); fflush(stdout) }

@@ -354,6 +354,9 @@ struct TerminalWell: View {
             SelectionHint().frame(maxHeight: .infinity, alignment: .bottom)
         }
         .animation(.easeOut(duration: 0.18), value: session.screenLooksEmpty)
+        // ⌘F marks every visible match in the grid, the current one stronger.
+        .onChange(of: history?.gridQuery, initial: true) { _, q in session.view.findQuery = q }
+        .onChange(of: history?.currentScreenRow, initial: true) { _, row in session.view.findCurrentRow = row }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.07)))
         .shadow(color: .black.opacity(0.25), radius: 8, y: 2)

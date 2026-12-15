@@ -285,6 +285,9 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
 #endif
 
     var cellDimension: CellDimension!
+    /// Size of one cell in points (zero before the font is set up): row `r` of the visible screen spans
+    /// `bounds.height - (r + 1) * height ..< bounds.height - r * height`, column `c` starts at `c * width`.
+    public var cellSize: CGSize { cellDimension ?? .zero }
     var caretView: CaretView!
     var _fontSmoothing: Bool = true
     var _lineSpacing: CGFloat = 1.0

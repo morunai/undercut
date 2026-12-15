@@ -30,5 +30,7 @@
    of a wide glyph turns its other half into an empty cell, as xterm does, instead of leaving a fragment. The app
    also sets `regionalIndicatorWidth = .narrow` (tmux's width for a lone indicator). Tests:
    `CcxMacTests/TerminalGraphemeTests.swift`.
+9. `Mac/MacTerminalView.swift`: public `cellSize` (the internal `cellDimension`), so the app can draw ⌘F match
+   highlights over the right cells.
 
-To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–8, rebuild.
+To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–9, rebuild.
