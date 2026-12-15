@@ -55,6 +55,9 @@ private struct TerminalSettingsPane: View {
                 }
                 .padding(.vertical, 4)
                 Preview(settings: settings)
+                Toggle("Use bright colours for bold text", isOn: $settings.boldIsBright)
+                Text("Off: bold text keeps its colour and is drawn with the bold font, like Terminal.app.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Section("Cursor & Keyboard") {
                 Picker("Cursor", selection: $settings.cursorShape) {

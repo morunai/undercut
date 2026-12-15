@@ -35,6 +35,9 @@ final class CcxTerminalView: TerminalView {
         bellStyle = .none
         linkReporting = .implicit
         caretViewTracksFocus = true
+        // macOS font smoothing (stem darkening) as in Terminal.app; without it SF Mono Regular draws ~25% less ink
+        // on screen and reads thin. SwiftTerm's default, pinned here; bold uses SF Mono's real Bold face.
+        fontSmoothing = true
         // Colours 16–255 are the standard xterm cube and grey ramp (what Claude Code and every TUI assume), not
         // SwiftTerm's default of re-deriving them from the theme in LAB space (38;5;173 would not be #d7875f).
         getTerminal().ansi256PaletteStrategy = .xterm
@@ -68,8 +71,12 @@ final class CcxTerminalView: TerminalView {
         }
         optionAsMetaKey = settings.optionAsMeta
         getTerminal().setCursorStyle(settings.cursorShape.swiftTermStyle(blink: settings.cursorBlink))
-        if appliedTheme != theme {
+        if appliedTheme != theme || useBrightColors != settings.boldIsBright {
             appliedTheme = theme
+            // Bold + colour 0–7 → bright variant only when asked; otherwise bold keeps its colour and gets the bold
+            // face (Terminal.app's default). installColors also drops SwiftTerm's per-attribute cache, so a toggle
+            // repaints text that is already on screen.
+            useBrightColors = settings.boldIsBright
             installColors(theme.ansi.map { SwiftTerm.Color(hex: $0) })
             nativeBackgroundColor = NSColor(hex: theme.background)
             nativeForegroundColor = NSColor(hex: theme.foreground)

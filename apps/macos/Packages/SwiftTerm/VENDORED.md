@@ -13,5 +13,8 @@
 3. Removed `Sources/SwiftTerm/iOS`, `Documentation.docc`, `Apple/Metal/Shaders.metal`, `Mac/README.md`.
 4. `Mac/MacTerminalView.swift`: `keyDown`, `mouseDown`, `scrollWheel` are `open` (were `public`) so the app's subclass
    can adapt wheel speed to tmux and keep focus handling in one place.
+5. `Apple/AppleTerminalView.swift` (`mapColor`, `buildAttributedString`): with `useBrightColors` off, bold keeps its
+   colour and only selects the bold face; colours 8–255 always paint their own palette entry (upstream shifted every
+   index > 7 down by 8 and drew it bold). With it on, bold brightens 0–7 (upstream skipped white).
 
-To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–4, rebuild.
+To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–5, rebuild.

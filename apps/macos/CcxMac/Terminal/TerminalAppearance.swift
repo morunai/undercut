@@ -14,12 +14,28 @@ struct TerminalTheme: Identifiable, Equatable, Sendable {
     /// black, red, green, yellow, blue, magenta, cyan, white, then the bright variants.
     var ansi: [UInt32]
 
-    /// The ccx dark palette (packages/design tokens `terminal.*`).
+    /// The ccx dark palette: saturated ANSI colours that stay legible on the near-black well (blue ≈ Tailwind
+    /// blue-500, 4.9:1 on the background); the bright row is a step lighter, not pastel, so bold-as-bright and
+    /// 90–97 still read as the same hue.
     static let ccxDark = TerminalTheme(
         id: "ccx-dark", name: "ccx Dark",
         background: 0x141414, foreground: 0xE4E4EA, cursor: 0xE4E4EA, selection: 0x5B94FF,
-        ansi: [0x2A2A31, 0xF0605D, 0x3FCF8E, 0xF2B84B, 0x5C9DFF, 0xC58AF9, 0x4FC8D6, 0xC9C9D1,
-               0x7E7E88, 0xFF8F8B, 0x71DCAA, 0xFCD27E, 0x9CC0FF, 0xDCB3FF, 0x8EE0EA, 0xF2F2F5])
+        ansi: [0x3A3A40, 0xEF4444, 0x22C55E, 0xEAB308, 0x3B82F6, 0xD946EF, 0x06B6D4, 0xD4D4D8,
+               0x71717A, 0xF87171, 0x4ADE80, 0xFACC15, 0x60A5FA, 0xE879F9, 0x22D3EE, 0xFAFAFA])
+
+    /// macOS Terminal's built-in ANSI table as it paints text, in sRGB (measured from Terminal.app 2.15 on macOS
+    /// 26 against SGR 30–37/90–97). Terminal.app paints SGR 40–47 backgrounds from a darker xterm-like table that a
+    /// single palette cannot reproduce; text is what matters for prompts and Claude Code.
+    static let terminalAppANSI: [UInt32] = [
+        0x080808, 0xD6492E, 0x42C732, 0xB8B72F, 0x6A42F6, 0xE44CE2, 0x41C4D1, 0xD1D1D1,
+        0x909090, 0xFF4B29, 0x39ED2A, 0xEFEF1C, 0x7646FF, 0xFF4CFF, 0x32F4F4, 0xEDEDED,
+    ]
+
+    /// Terminal.app's "Basic" profile in Dark mode.
+    static let terminalApp = TerminalTheme(
+        id: "terminal-app", name: "Terminal.app",
+        background: 0x1E1E1E, foreground: 0xFFFFFF, cursor: 0x929292, selection: 0x4A4A4A, selectionAlpha: 0.9,
+        ansi: terminalAppANSI)
 
     /// Deep blue-black, Warp-like.
     static let midnight = TerminalTheme(
@@ -28,12 +44,11 @@ struct TerminalTheme: Identifiable, Equatable, Sendable {
         ansi: [0x1D2230, 0xF7768E, 0x9ECE6A, 0xE0AF68, 0x7AA2F7, 0xBB9AF7, 0x7DCFFF, 0xC0CAF5,
                0x565F89, 0xFF899D, 0xB9F27C, 0xFFC777, 0x8DB0FF, 0xC7A9FF, 0xA4DAFF, 0xE6EDF7])
 
-    /// Close to Terminal.app's "Pro".
+    /// Terminal.app's "Pro" profile (black, light grey text) with its ANSI table.
     static let pro = TerminalTheme(
         id: "pro", name: "Pro",
         background: 0x000000, foreground: 0xF2F2F2, cursor: 0x9B9B9B, selection: 0x414141, selectionAlpha: 0.9,
-        ansi: [0x000000, 0xC23621, 0x25BC24, 0xADAD27, 0x492EE1, 0xD338D3, 0x33BBC8, 0xCBCCCD,
-               0x818383, 0xFC391F, 0x31E722, 0xEAEC23, 0x5833FF, 0xF935F8, 0x14F0F0, 0xE9EBEB])
+        ansi: terminalAppANSI)
 
     /// Light, for daylight.
     static let paper = TerminalTheme(
@@ -42,7 +57,7 @@ struct TerminalTheme: Identifiable, Equatable, Sendable {
         ansi: [0x2B2B2B, 0xC4372C, 0x2E8B41, 0x9A6B00, 0x2F5FD0, 0x8E44AD, 0x16818A, 0xBDBDBD,
                0x6B6B6B, 0xE0473B, 0x36A34D, 0xB88300, 0x4A79E8, 0xA65AC6, 0x1C9CA6, 0xE5E5E5])
 
-    static let all: [TerminalTheme] = [.ccxDark, .midnight, .pro, .paper]
+    static let all: [TerminalTheme] = [.ccxDark, .midnight, .terminalApp, .pro, .paper]
 
     static func named(_ id: String) -> TerminalTheme { all.first { $0.id == id } ?? .ccxDark }
 
@@ -100,6 +115,10 @@ final class TerminalSettings {
     var optionAsMeta: Bool { didSet { save() } }
     /// Inner padding of the terminal well, in points.
     var padding: Double { didSet { save() } }
+    /// Bold text in colours 0–7 is drawn with the bright variant (xterm `boldColors`). Off (default, like
+    /// Terminal.app's Basic profile): bold keeps its colour and uses the bold face, so `git:(main)` in
+    /// oh-my-zsh's robbyrussell stays the same blue as the rest of the prompt.
+    var boldIsBright: Bool { didSet { save() } }
 
     static let systemMono = "SF Mono"
     @ObservationIgnored private let defaults: UserDefaults
@@ -114,6 +133,7 @@ final class TerminalSettings {
         cursorBlink = defaults.object(forKey: "term.cursorBlink") as? Bool ?? true
         optionAsMeta = defaults.object(forKey: "term.optionAsMeta") as? Bool ?? true
         padding = defaults.object(forKey: "term.padding") as? Double ?? 12
+        boldIsBright = defaults.object(forKey: "term.boldIsBright") as? Bool ?? false
     }
 
     private func save() {
@@ -125,6 +145,7 @@ final class TerminalSettings {
         defaults.set(cursorBlink, forKey: "term.cursorBlink")
         defaults.set(optionAsMeta, forKey: "term.optionAsMeta")
         defaults.set(padding, forKey: "term.padding")
+        defaults.set(boldIsBright, forKey: "term.boldIsBright")
     }
 
     var theme: TerminalTheme { TerminalTheme.named(themeId) }

@@ -8,10 +8,11 @@ import XCTest
 /// rgb(215,119,87); the 256-colour fallback (#d7875f) is the "salmon" it must not become.
 @MainActor
 final class TerminalColorTests: XCTestCase {
-    func render(_ text: String, theme: TerminalTheme = .ccxDark) throws -> NSBitmapImageRep {
+    func render(_ text: String, theme: TerminalTheme = .ccxDark, boldIsBright: Bool = false) throws -> NSBitmapImageRep {
         let defaults = scratchDefaults()
         let settings = TerminalSettings(defaults: defaults)
         settings.themeId = theme.id
+        settings.boldIsBright = boldIsBright
         let view = CcxTerminalView(frame: CGRect(x: 0, y: 0, width: 400, height: 120))
         view.apply(settings)
         view.feed(text: text)
@@ -93,5 +94,106 @@ final class TerminalColorTests: XCTestCase {
             assertColor(rgb(view.nativeBackgroundColor), hex(theme.background), "\(theme.id) background")
             assertColor(rgb(view.nativeForegroundColor), hex(theme.foreground), "\(theme.id) foreground")
         }
+    }
+
+    // MARK: Bold and the 16 ANSI colours
+
+    func hex(_ v: UInt32) -> (Int, Int, Int) { (Int(v >> 16 & 0xFF), Int(v >> 8 & 0xFF), Int(v & 0xFF)) }
+
+    /// Off by default (Terminal.app's Basic profile): bold keeps its colour. Persisted with the other settings.
+    func testBoldIsBrightDefaultsOffAndPersists() {
+        let defaults = scratchDefaults()
+        XCTAssertFalse(TerminalSettings(defaults: defaults).boldIsBright)
+        TerminalSettings(defaults: defaults).boldIsBright = true
+        XCTAssertTrue(TerminalSettings(defaults: defaults).boldIsBright)
+        XCTAssertEqual(defaults.object(forKey: "term.boldIsBright") as? Bool, true)
+    }
+
+    /// robbyrussell's `%B%F{blue}git:(%F{red}main%F{blue})`: bold blue/red paint the normal blue/red, not the
+    /// bright (pastel) variants; explicit 90–97 and 256-colour indices are untouched by the bold setting.
+    func testBoldKeepsItsColourByDefault() throws {
+        let theme = TerminalTheme.ccxDark
+        let text = "\u{1b}[1;34m\u{2588}\u{2588}\u{1b}[31m\u{2588}\u{2588}\u{1b}[0m"
+            + "\u{1b}[94m\u{2588}\u{2588}\u{1b}[1;38;5;173m\u{2588}\u{2588}\u{1b}[22;38;5;9m\u{2588}\u{2588}\u{1b}[1;37m\u{2588}\u{2588}\u{1b}[0m"
+        let rep = try render(text, theme: theme)
+        let cell = cellSize()
+        assertColor(pixel(rep, col: 0, row: 0, cell: cell), hex(theme.ansi[4]), "bold blue = blue")
+        assertColor(pixel(rep, col: 2, row: 0, cell: cell), hex(theme.ansi[1]), "bold red = red")
+        assertColor(pixel(rep, col: 4, row: 0, cell: cell), hex(theme.ansi[12]), "SGR 94 = bright blue")
+        assertColor(pixel(rep, col: 6, row: 0, cell: cell), (0xd7, 0x87, 0x5f), "bold 38;5;173 = xterm cube")
+        assertColor(pixel(rep, col: 8, row: 0, cell: cell), hex(theme.ansi[9]), "38;5;9 = bright red")
+        assertColor(pixel(rep, col: 10, row: 0, cell: cell), hex(theme.ansi[7]), "bold white = white")
+    }
+
+    func testBoldIsBrightBrightensOnlyTheBaseColours() throws {
+        let theme = TerminalTheme.ccxDark
+        let text = "\u{1b}[1;34m\u{2588}\u{2588}\u{1b}[37m\u{2588}\u{2588}\u{1b}[38;5;173m\u{2588}\u{2588}\u{1b}[0m"
+        let rep = try render(text, theme: theme, boldIsBright: true)
+        let cell = cellSize()
+        assertColor(pixel(rep, col: 0, row: 0, cell: cell), hex(theme.ansi[12]), "bold blue = bright blue")
+        assertColor(pixel(rep, col: 2, row: 0, cell: cell), hex(theme.ansi[15]), "bold white = bright white")
+        assertColor(pixel(rep, col: 4, row: 0, cell: cell), (0xd7, 0x87, 0x5f), "bold 38;5;173 = xterm cube")
+    }
+
+    /// Toggling the setting repaints text already on screen (SwiftTerm caches attributes per cell style).
+    func testTogglingBoldIsBrightRepaints() throws {
+        let theme = TerminalTheme.ccxDark
+        let settings = TerminalSettings(defaults: scratchDefaults())
+        let view = CcxTerminalView(frame: CGRect(x: 0, y: 0, width: 400, height: 120))
+        view.apply(settings)
+        view.feed(text: "\u{1b}[1;34m\u{2588}\u{2588}\u{1b}[0m")
+        func snapshot() throws -> NSBitmapImageRep {
+            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return rep
+        }
+        let cell = cellSize()
+        assertColor(pixel(try snapshot(), col: 0, row: 0, cell: cell), hex(theme.ansi[4]), "before")
+        settings.boldIsBright = true
+        view.apply(settings)
+        assertColor(pixel(try snapshot(), col: 0, row: 0, cell: cell), hex(theme.ansi[12]), "after")
+    }
+
+    /// An open terminal follows the Settings toggle live.
+    func testOpenTerminalFollowsTheBoldSetting() async throws {
+        let settings = TerminalSettings(defaults: scratchDefaults())
+        let session = TerminalSession(target: .thread("t"), api: FakeAPI(), settings: settings)
+        XCTAssertFalse(session.view.useBrightColors)
+        settings.boldIsBright = true
+        for _ in 0..<50 where !session.view.useBrightColors { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(session.view.useBrightColors)
+    }
+
+    /// The default palette stays saturated and legible: every non-black colour has at least 3:1 contrast on the
+    /// background, and blue is a real blue (not the old pastel #9CC0FF).
+    func testDefaultPaletteIsSaturatedAndLegible() {
+        let theme = TerminalTheme.ccxDark
+        func luminance(_ v: UInt32) -> Double {
+            func ch(_ c: UInt32) -> Double {
+                let s = Double(c) / 255
+                return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * ch(v >> 16 & 0xFF) + 0.7152 * ch(v >> 8 & 0xFF) + 0.0722 * ch(v & 0xFF)
+        }
+        let bg = luminance(theme.background)
+        for i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
+            let ratio = (luminance(theme.ansi[i]) + 0.05) / (bg + 0.05)
+            XCTAssertGreaterThanOrEqual(ratio, 3, "ansi \(i) contrast \(ratio)")
+        }
+        for i in [1, 2, 4, 9, 12] {
+            let c = NSColor(hex: theme.ansi[i])
+            XCTAssertGreaterThan(c.saturationComponent, 0.5, "ansi \(i) is saturated")
+        }
+    }
+
+    /// Bold text uses a real bold face of the configured font (not synthetic emboldening of the regular face), and
+    /// glyphs get macOS font smoothing like Terminal.app.
+    func testBoldUsesARealBoldFace() {
+        let settings = TerminalSettings(defaults: scratchDefaults())
+        let regular = settings.font
+        let bold = NSFontManager.shared.convert(regular, toHaveTrait: .boldFontMask)
+        XCTAssertNotEqual(bold.fontName, regular.fontName)
+        XCTAssertTrue(NSFontManager.shared.traits(of: bold).contains(.boldFontMask))
+        XCTAssertTrue(CcxTerminalView(frame: CGRect(x: 0, y: 0, width: 100, height: 40)).fontSmoothing)
     }
 }

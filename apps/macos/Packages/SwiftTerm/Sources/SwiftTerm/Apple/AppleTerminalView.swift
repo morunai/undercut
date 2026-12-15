@@ -512,14 +512,11 @@ extension TerminalView {
                 return effectiveNativeForegroundColor.withAlphaComponent(1)
             }
         case .ansi256(let ansi):
-            var midx: Int
-            // if high - bright colors are enabled we will represent bold text by using more intense colors
-            // otherwise we will reduce colors but use bold fonts
-            if useBrightColors {
-                midx = ansi < 7 ? (Int (ansi) + (isBold ? 8 : 0)) : Int (ansi)
-            } else {
-                midx = ansi > 7 ? (Int (ansi) - 8) : Int(ansi)
-            }
+            // ccx: bold brightens only the 8 base colours (0–7, white included), and only with useBrightColors
+            // (xterm boldColors / Terminal.app "Use bright colors for bold text"). Explicit bright colours (90–97)
+            // and 16–255 always paint their own palette entry; upstream shifted every index > 7 down by 8 when
+            // useBrightColors was off, which broke the 256-colour palette.
+            let midx = useBrightColors && isBold && ansi < 8 ? Int (ansi) + 8 : Int (ansi)
             if let c = colors [midx] {
                 return c
             }
@@ -867,15 +864,11 @@ extension TerminalView {
             }
         }
         
-        var useBoldForBrightColor: Bool = false
-        // if high - bright colors are disabled in settings we will use bold font instead
-        if case .ansi256(let code) = fg, code > 7, !useBrightColors {
-            useBoldForBrightColor = true
-        }
+        // ccx: only SGR 1 selects the bold face (upstream also drew every colour > 7 bold when useBrightColors was off).
         var tf: TTFont
         let isBold = flags.contains(.bold)
-        
-        if isBold || useBoldForBrightColor {
+
+        if isBold {
             if flags.contains (.italic) {
                 tf = fontSet.boldItalic
             } else {
