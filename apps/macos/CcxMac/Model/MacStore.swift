@@ -95,6 +95,14 @@ final class MacStore {
     @ObservationIgnored private var loadingOlder: Set<TranscriptKey> = []
     /// Bumped by every newest-page load and every session switch: an overtaken fetch is dropped.
     @ObservationIgnored private var loadGeneration: [TranscriptKey: Int] = [:]
+    /// Shortest time between two applied event batches (bursts: at most 20 window updates a second).
+    @ObservationIgnored var batchInterval: Duration = .milliseconds(50)
+    /// Inside `apply(batch:)`: sidebar and membership rebuilds wait for the end of the batch.
+    @ObservationIgnored private var batching = false
+    @ObservationIgnored private var sidebarStale = false
+    @ObservationIgnored private var membershipStale = false
+    /// How often the sidebar model was rebuilt (tests: once per batch).
+    @ObservationIgnored private(set) var sidebarBuilds = 0
 
     init(api: any DaemonAPI, autoReconnect: Bool = true) {
         self.api = api
@@ -124,7 +132,7 @@ final class MacStore {
                 connection = .offline(error.localizedDescription)
             }
             hasLoaded = true
-            for await event in stream { apply(event) }
+            await drain(stream)
             if case .connected = connection { connection = .offline("Lost the connection to the daemon") }
             guard autoReconnect, !stopped, !Task.isCancelled else { return }
             attempt += 1
@@ -134,6 +142,49 @@ final class MacStore {
             await sleeper.value
             backoff = nil
             if !stopped { connection = .connecting }
+        }
+    }
+
+    /// Applies the event stream in batches: everything that arrived while the main actor was busy goes in at once,
+    /// with one sidebar rebuild and one window update, then at most one batch per `batchInterval`. QA P1: applied one
+    /// event per run-loop turn, each with a full SwiftUI update, a burst (195 terminals created, exited, their project
+    /// deleted) left the sidebar 80 s behind the daemon at 90% CPU. Decoding stays off the main actor (the client).
+    func drain(_ stream: AsyncStream<MacEvent>) async {
+        let inbox = EventInbox()
+        let (wake, waker) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        let pump = Task.detached {
+            for await event in stream {
+                if inbox.push(event) { waker.yield() }
+            }
+            waker.finish()
+        }
+        defer { pump.cancel() }
+        for await _ in wake {
+            apply(batch: inbox.take())
+            // Leading edge: a lone event is applied at once; during a burst the next batch collects meanwhile.
+            if batchInterval > .zero { try? await Task.sleep(for: batchInterval) }
+        }
+        apply(batch: inbox.take())
+    }
+
+    /// Several events as one change: the sidebar and membership are rebuilt once at the end. Order is kept (an
+    /// update followed by a delete of the same thread ends deleted); daemon events before a snapshot are dropped.
+    func apply(batch events: [MacEvent], now: Date = .now) {
+        guard !events.isEmpty else { return }
+        batching = true
+        for event in Self.coalesced(events) { apply(event, now: now) }
+        batching = false
+        if membershipStale { updateMembership() }
+        if sidebarStale { refreshSidebar() }
+    }
+
+    /// A `snapshot` holds the daemon state every earlier daemon event led to, so those are not replayed. Mac-only
+    /// events (pairing, devices, groups, worktrees) are not in it and keep their place.
+    nonisolated static func coalesced(_ events: [MacEvent]) -> [MacEvent] {
+        guard let last = events.lastIndex(where: { if case .daemon(.snapshot) = $0 { true } else { false } }) else { return events }
+        return events.enumerated().compactMap { i, e in
+            if i < last, case .daemon = e { return nil }
+            return e
         }
     }
 
@@ -216,6 +267,8 @@ final class MacStore {
     }
 
     private func updateMembership() {
+        if batching { membershipStale = true; return }
+        membershipStale = false
         let m = Membership(threads: Set(state.threads.map(\.id)), lanes: Set(state.lanes.map(\.id)),
                            terminals: Set(state.terminals.map(\.id)))
         if m != membership { membership = m }
@@ -223,8 +276,20 @@ final class MacStore {
 
     /// Rebuild the sidebar model; assigned only when something it shows changed.
     func refreshSidebar() {
+        if batching { sidebarStale = true; return }
+        sidebarStale = false
+        sidebarBuilds += 1
         let next = SidebarModel.build(state: state, groups: groups, worktrees: worktrees, toolHints: toolHints)
-        if next != sidebar { sidebar = next }
+        if next != sidebar {
+            sidebar = next
+            if TerminalSession.perfProbe {
+                let rows = next.projects.reduce(0) { n, p in
+                    n + (p.groups.flatMap(\.trees) + p.ungrouped + p.done).reduce(0) { $0 + $1.rows.count }
+                }
+                print("SIDEBAR rows=\(rows) ms=\(Int(Date().timeIntervalSince1970 * 1000))")
+                fflush(stdout)
+            }
+        }
     }
 
     /// Whether an event can change what the sidebar shows.
@@ -882,5 +947,28 @@ final class MacStore {
 
     func openLaneShell(_ laneId: String) async -> Bool {
         await run("Couldn't open a shell in the lane") { try await api.openLaneShell(laneId: laneId) }
+    }
+}
+
+/// Events received off the main actor, taken by the store as one batch.
+final class EventInbox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [MacEvent] = []
+
+    /// Adds an event; true when the inbox was empty (the consumer has to be woken).
+    func push(_ event: MacEvent) -> Bool {
+        lock.withLock {
+            pending.append(event)
+            return pending.count == 1
+        }
+    }
+
+    /// Everything received so far, oldest first.
+    func take() -> [MacEvent] {
+        lock.withLock {
+            let taken = pending
+            pending = []
+            return taken
+        }
     }
 }

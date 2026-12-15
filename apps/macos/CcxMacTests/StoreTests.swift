@@ -18,6 +18,83 @@ final class MacStoreTests: XCTestCase {
         XCTAssertEqual(store.connectionEpoch, 1)
     }
 
+    // MARK: Event batches (QA P1: the sidebar fell 80 s behind a burst of events)
+
+    private func upsert(_ id: String, status: String = "idle") -> MacEvent {
+        .daemon(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(id: id, status: status, kind: "terminal"))))
+    }
+
+    func testBatchKeepsOrderSoADeleteAfterAnUpdateWins() {
+        let store = MacStore(api: FakeAPI())
+        store.load(FakeAPI().snapshot)
+        store.apply(batch: [upsert("t2"), .daemon(.threadStatus(threadId: "t2", status: .working)),
+                            .daemon(.threadRemoved(id: "t2")), upsert("t3"),
+                            .daemon(.threadRemoved(id: "t4")), upsert("t4")])
+        XCTAssertNil(store.thread("t2"))
+        XCTAssertNotNil(store.thread("t3"))
+        XCTAssertNotNil(store.thread("t4"), "an upsert after the delete brings the thread back")
+        XCTAssertEqual(Set(store.sidebar.rowIds()), ["thr_1", "t3", "t4"])
+        XCTAssertEqual(store.membership.threads, ["thr_1", "t3", "t4"])
+    }
+
+    func testBatchRebuildsTheSidebarOnce() {
+        let store = MacStore(api: FakeAPI())
+        store.load(FakeAPI().snapshot)
+        let before = store.sidebarBuilds
+        let created = (0..<200).map { upsert("t\($0)") }
+        let removed = (0..<200).map { MacEvent.daemon(.threadRemoved(id: "t\($0)")) }
+        store.apply(batch: created + removed + [.daemon(.projectRemoved(id: "prj_1"))])
+        XCTAssertEqual(store.sidebarBuilds, before + 1)
+        XCTAssertTrue(store.state.threads.isEmpty)
+        XCTAssertTrue(store.sidebar.projects.isEmpty)
+        XCTAssertTrue(store.membership.threads.isEmpty)
+    }
+
+    func testSnapshotInABatchReplacesTheDaemonEventsBeforeIt() {
+        let later = try! WireCompat.decodeSnapshot(Fixtures.data(Fixtures.stateJSON(threads: [Fixtures.threadJSON(id: "t9")])))
+        let batch: [MacEvent] = [upsert("t1"), .deviceRevoked("dev_1"), .daemon(.threadRemoved(id: "t9")),
+                                 .daemon(.snapshot(later)), upsert("t2")]
+        let kept = MacStore.coalesced(batch).map { e -> String in
+            switch e {
+            case .daemon(.snapshot): "snapshot"
+            case .daemon(.threadUpserted(let t)): t.id
+            case .deviceRevoked: "revoked"
+            default: "other"
+            }
+        }
+        XCTAssertEqual(kept, ["revoked", "snapshot", "t2"])
+
+        let store = MacStore(api: FakeAPI())
+        store.load(FakeAPI().snapshot)
+        let devices = store.devicesEpoch
+        store.apply(batch: batch)
+        XCTAssertEqual(store.state.threads.map(\.id).sorted(), ["t2", "t9"])
+        XCTAssertEqual(Set(store.sidebar.rowIds()), ["t2", "t9"])
+        XCTAssertEqual(store.devicesEpoch, devices + 1, "Mac-only events before the snapshot still count")
+    }
+
+    func testRunAppliesABurstInFewBatches() async {
+        let api = FakeAPI()
+        api.eventsToSend = (0..<300).map { .threadUpserted(Fixtures.thread(Fixtures.threadJSON(id: "t\($0)"))) }
+            + (0..<300).map { .threadRemoved(id: "t\($0)") }
+            + [.threadStatus(threadId: "thr_1", status: .working)]
+        let store = MacStore(api: api, autoReconnect: false)
+        await store.run()
+        XCTAssertEqual(store.state.threads.map(\.id), ["thr_1"])
+        XCTAssertEqual(store.thread("thr_1")?.status, .working)
+        XCTAssertEqual(store.sidebar.rowIds(), ["thr_1"])
+        XCTAssertLessThan(store.sidebarBuilds, 20, "one rebuild per batch, not per event")
+    }
+
+    func testInboxWakesOnlyWhenEmpty() {
+        let inbox = EventInbox()
+        XCTAssertTrue(inbox.push(.deviceRevoked("a")))
+        XCTAssertFalse(inbox.push(.deviceRevoked("b")))
+        XCTAssertEqual(inbox.take().count, 2)
+        XCTAssertTrue(inbox.take().isEmpty)
+        XCTAssertTrue(inbox.push(.deviceRevoked("c")))
+    }
+
     func testProjectRemovedDropsItsThreads() {
         let store = MacStore(api: FakeAPI())
         store.load(FakeAPI().snapshot)
