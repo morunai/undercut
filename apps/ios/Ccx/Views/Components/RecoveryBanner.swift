@@ -48,16 +48,24 @@ struct RecoveryBanner: View {
                             }
                         }
                     }
-                    ForEach(info.resumable, id: \.threadID) { r in
+                    let split = info.resumeSplit { store.state.thread($0) }
+                    if !split.ready.isEmpty {
+                        Text("Ready to resume")
+                            .font(CCXFont.meta).foregroundStyle(Color.ccxTextTertiary)
+                            .accessibilityIdentifier("recovery.readyHeader")
+                    }
+                    // Verified against the thread as it is now (QA P1): a resume that ended at once is ready to resume.
+                    ForEach(split.ready + split.running, id: \.threadID) { r in
+                        let running = split.running.contains { $0.threadID == r.threadID }
                         HStack(spacing: CCXSpace.s8) {
-                            Image(systemName: r.resumed ? "checkmark.circle.fill" : "bubble.left.and.text.bubble.right")
-                                .foregroundStyle(r.resumed ? CCXStatus.done.fg : Color.ccxTextSecondary)
+                            Image(systemName: running ? "checkmark.circle.fill" : "bubble.left.and.text.bubble.right")
+                                .foregroundStyle(running ? CCXStatus.done.fg : Color.ccxTextSecondary)
                             Text(r.title)
                                 .font(CCXFont.row)
                                 .foregroundStyle(Color.ccxTextPrimary)
                                 .lineLimit(1)
                             Spacer(minLength: CCXSpace.s8)
-                            if r.resumed {
+                            if running {
                                 Button("Open") { open(r.threadID) }
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)

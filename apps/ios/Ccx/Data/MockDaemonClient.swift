@@ -348,23 +348,23 @@ actor MockDaemonClient: DaemonClient {
         var branch: DeleteBranchPlan?
         if let path = thread.workingDirectory {
             if isMain {
-                worktree = DeleteWorktreePlan(action: .keep, defaultChecked: false, dirtyFiles: nil, owned: false, path: path,
+                worktree = DeleteWorktreePlan.make(action: .keep, defaultChecked: false, dirtyFiles: nil, owned: false, path: path,
                                               reason: thread.isUnmanaged ? .notOwned : .mainRepo, reasonText: nil, sharedWith: nil)
                 if let b = thread.branch {
-                    branch = DeleteBranchPlan(action: .keep, aheadBy: nil, defaultChecked: false, merged: nil, name: b,
+                    branch = DeleteBranchPlan.make(action: .keep, aheadBy: nil, defaultChecked: false, merged: nil, name: b,
                                               owned: false, reason: .notOwned, reasonText: nil)
                 }
             } else {
                 let removeDefault = dirtyFiles == 0
                 let remove = request?.removeWorktree ?? removeDefault
                 let removed = remove && (dirtyFiles == 0 || request?.discardChanges == true)
-                worktree = DeleteWorktreePlan(action: removed ? .remove : .keep, defaultChecked: removeDefault,
+                worktree = DeleteWorktreePlan.make(action: removed ? .remove : .keep, defaultChecked: removeDefault,
                                               dirtyFiles: dirtyFiles > 0 ? dirtyFiles : nil, owned: true, path: path,
                                               reason: removed ? nil : (dirtyFiles > 0 ? .dirty : .kept), reasonText: nil, sharedWith: nil)
                 if let b = thread.branch {
                     let deleteDefault = !unmerged && removeDefault
                     let delete = (request?.deleteBranch ?? deleteDefault) && removed
-                    branch = DeleteBranchPlan(action: delete ? .delete : .keep, aheadBy: unmerged ? 2 : 0,
+                    branch = DeleteBranchPlan.make(action: delete ? .delete : .keep, aheadBy: unmerged ? 2 : 0,
                                               defaultChecked: deleteDefault, merged: !unmerged, name: b, owned: true,
                                               reason: delete ? nil : (!removed ? .worktreeKept : unmerged ? .unmerged : .kept),
                                               reasonText: nil)
@@ -419,11 +419,11 @@ actor MockDaemonClient: DaemonClient {
 
     func renameProject(projectId: String, name: String) async throws {
         guard let project = state.project(projectId) else { throw MockError.unknownProject(projectId) }
-        emit(.projectUpserted(Project(createdAt: project.createdAt, id: project.id, kind: project.kind, name: name,
+        emit(.projectUpserted(Project.make(createdAt: project.createdAt, id: project.id, kind: project.kind, name: name,
                                       pinned: project.pinned, repoPath: project.repoPath)))
     }
 
-    func deleteProject(projectId: String, force: Bool) async throws -> DeleteProjectResponse {
+    func deleteProject(projectId: String, force: Bool) async throws -> ProjectDeleteAnswer {
         guard let project = state.project(projectId) else { throw MockError.unknownProject(projectId) }
         let count = state.threads(inProject: projectId).count
         if !force, count > 0 {
@@ -432,7 +432,7 @@ actor MockDaemonClient: DaemonClient {
         }
         let preview = try await projectDeletePreview(projectId: projectId)
         emit(.projectRemoved(id: projectId))
-        return DeleteProjectResponse(keptPaths: preview.keptPaths, projectID: projectId, repoPath: project.repoPath, threads: [])
+        return .done(DeleteProjectResponse(keptPaths: preview.keptPaths, projectID: projectId, repoPath: project.repoPath, threads: []))
     }
 
     // MARK: Groups (api-changes §10)

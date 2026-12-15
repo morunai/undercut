@@ -145,6 +145,7 @@ enum ThreadSections {
     static func wants(_ t: CcxThread, permission: PermissionRequest?) -> String {
         if t.awaitingTrust == true { return "trust this folder" }
         if let permission { return "wants \(permission.toolName)" }
+        if let q = t.terminalQuestion(hasPermission: false) { return "in the terminal: \(q.rowText)" }
         return "asks a question"
     }
 

@@ -40,7 +40,17 @@ struct DeleteSheet: View {
                     case .thread(let preview, let plan, let choices):
                         threadBody(preview, plan, choices)
                     case .project(_, let plan):
-                        projectBody(plan)
+                        if case .project(let id, _) = object, let job = store.projectJobs[id] {
+                            // A large project: the Mac removes it as a job; the receipt follows when it ends.
+                            VStack(alignment: .leading, spacing: CCXSpace.s8) {
+                                if let f = job.fraction { ProgressView(value: f) } else { ProgressView() }
+                                Text(job.progressText).font(CCXFont.meta).foregroundStyle(Color.ccxTextSecondary)
+                                    .lineLimit(2)
+                            }
+                            .accessibilityIdentifier("delete.jobProgress")
+                        } else {
+                            projectBody(plan)
+                        }
                     case .done(let receipt):
                         ReceiptView(receipt: receipt, isProject: isProject)
                     }

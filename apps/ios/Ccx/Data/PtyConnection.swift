@@ -94,12 +94,8 @@ final class PtyConnection {
         let connection = PtyConnection(request: request)
         defer { connection.close() }
         let ready: Bool = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
-            var resumed = false
-            func finish(_ ok: Bool) {
-                guard !resumed else { return }
-                resumed = true
-                c.resume(returning: ok)
-            }
+            let once = ResumeOnce(c)
+            func finish(_ ok: Bool) { once.resume(ok) }
             connection.onState = { state in
                 switch state {
                 case .ready: finish(true)

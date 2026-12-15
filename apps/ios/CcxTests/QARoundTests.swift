@@ -69,22 +69,22 @@ struct DeletePlanTests {
 
     private func folder(_ action: DeleteWorktreePlanAction, _ reason: DeleteWorktreePlanReason?, owned: Bool = true,
                         dirty: Int? = nil, def: Bool? = nil) -> DeleteWorktreePlan {
-        DeleteWorktreePlan(action: action, defaultChecked: def, dirtyFiles: dirty, owned: owned,
+        DeleteWorktreePlan.make(action: action, defaultChecked: def, dirtyFiles: dirty, owned: owned,
                            path: "/Users/me/.ccx/worktrees/shop/fix-cart", reason: reason, reasonText: nil, sharedWith: nil)
     }
 
     private func branch(_ action: DeleteBranchPlan.Action, _ reason: DeleteBranchPlanReason?, owned: Bool = true,
                         merged: Bool? = nil, ahead: Int? = nil, def: Bool? = nil) -> DeleteBranchPlan {
-        DeleteBranchPlan(action: action, aheadBy: ahead, defaultChecked: def, merged: merged, name: "fix-cart", owned: owned,
+        DeleteBranchPlan.make(action: action, aheadBy: ahead, defaultChecked: def, merged: merged, name: "fix-cart", owned: owned,
                          reason: reason, reasonText: nil)
     }
 
     /// The QA bug: a plain shell on main said it would quit Claude and remove the main checkout.
     @Test func plainShellOnMainNeverMentionsClaudeOrRemovingTheMainCheckout() {
         let p = preview(kind: .terminal, processes: [DeleteProcess(command: "-zsh", pid: 1, what: .shell)],
-                        worktree: DeleteWorktreePlan(action: .keep, defaultChecked: false, dirtyFiles: nil, owned: false,
+                        worktree: DeleteWorktreePlan.make(action: .keep, defaultChecked: false, dirtyFiles: nil, owned: false,
                                                      path: "/Users/me/src/shop", reason: .mainRepo, reasonText: nil, sharedWith: nil),
-                        branch: DeleteBranchPlan(action: .keep, aheadBy: nil, defaultChecked: false, merged: nil, name: "main",
+                        branch: DeleteBranchPlan.make(action: .keep, aheadBy: nil, defaultChecked: false, merged: nil, name: "main",
                                                  owned: false, reason: .notOwned, reasonText: nil),
                         conversation: false)
         let plan = DeletePlan.thread(p, repoPath: "/Users/me/src/shop")

@@ -155,6 +155,8 @@ struct DeletePlan: Equatable {
         case .dirty?: "Keeps the worktree: it has uncommitted changes."
         case .unmerged?: "Keeps the worktree: its branch isn't merged."
         case .kept?: "Keeps the worktree folder."
+        case .ignoredFiles?:
+            "Keeps the worktree: it has ignored files Git can't restore (\(w.ignoredSummary ?? "local files"))."
         case nil: "Keeps the folder."
         }
     }
@@ -217,6 +219,15 @@ struct DeleteChoices: Equatable {
     var branchName: String? = nil
     var aheadBy: Int? = nil
     var dirtyFiles: Int? = nil
+    /// The branch tip the preview showed (`DeleteBranchPlan.commit`): sent back to delete an unmerged branch, so the
+    /// daemon refuses when the branch moved since the user looked.
+    var branchTip: String? = nil
+    /// Git-ignored files Git cannot restore (`.env.local`): the folder is kept by default; removing it discards them.
+    var ignoredFiles: [String] = []
+    var ignoredSummary: String? = nil
+
+    /// Removing the folder loses something Git cannot bring back (uncommitted changes or unique ignored files).
+    var discardsSomething: Bool { dirty || !ignoredFiles.isEmpty || ignoredSummary != nil }
 
     /// "Quits Claude; removes the folder; keeps branch fix-x (3 unmerged commits)" for the switches as set.
     func summary(stops: [String], removeFolder: Bool, deleteBranch: Bool) -> String {
@@ -253,14 +264,17 @@ struct DeleteChoices: Equatable {
                 folderNote = w.reasonText.map { HumanError.sentence(HumanError.stripIds($0)) } ?? DeletePlan.keepFolderText(w)
             } else {
                 dirty = (w.dirtyFiles ?? 0) > 0 || w.reason == .dirty
+                let ignored = w.ignoredSummary
                 let note: String = if dirty {
-                    w.dirtyFiles.map { "\($0) uncommitted file\($0 == 1 ? "" : "s"): removing discards them" }
-                        ?? "Uncommitted changes: removing discards them"
+                    (w.dirtyFiles.map { "\($0) uncommitted file\($0 == 1 ? "" : "s")" } ?? "Uncommitted changes")
+                        + (ignored.map { " and \($0) (ignored by Git)" } ?? "") + ": removing discards them"
+                } else if let ignored {
+                    "\(ignored): ignored by Git, can't be restored. Removing deletes \(w.uniqueIgnoredCount == 1 ? "it" : "them")"
                 } else {
                     Format.shortPath(w.path)
                 }
                 folder = Switch(title: "Remove worktree folder",
-                                defaultOn: w.defaultChecked ?? (w.action == .remove && !dirty), note: note)
+                                defaultOn: w.defaultChecked ?? (w.action == .remove && !dirty && ignored == nil), note: note)
             }
         }
         var branch: Switch?
@@ -285,14 +299,17 @@ struct DeleteChoices: Equatable {
         }
         return DeleteChoices(folder: folder, folderNote: folderNote, branch: branch, branchNote: branchNote,
                              dirty: dirty, isShell: isShell, branchName: p.branch?.name, aheadBy: p.branch?.aheadBy,
-                             dirtyFiles: p.worktree?.dirtyFiles)
+                             dirtyFiles: p.worktree?.dirtyFiles, branchTip: p.branch?.commit,
+                             ignoredFiles: folder != nil ? p.worktree?.uniqueIgnored ?? [] : [],
+                             ignoredSummary: folder != nil ? p.worktree?.ignoredSummary : nil)
     }
 
     /// The request for the switches as set. A branch can't be deleted while its worktree stays (git refuses).
     func request(removeFolder: Bool, deleteBranch: Bool) -> DeleteThreadRequest {
         let remove = folder != nil && removeFolder
-        return DeleteThreadRequest.make(deleteBranch: branch != nil && deleteBranch && branchEnabled(removeFolder: removeFolder),
-                                   discardChanges: remove && dirty, removeWorktree: remove)
+        let delete = branch != nil && deleteBranch && branchEnabled(removeFolder: removeFolder)
+        return DeleteThreadRequest.make(deleteBranch: delete, discardChanges: remove && discardsSomething, removeWorktree: remove,
+                                        branchTip: delete ? branchTip : nil)
     }
 
     /// Whether the branch switch can be on (only with the folder removed, when there is a folder switch).
@@ -301,6 +318,7 @@ struct DeleteChoices: Equatable {
     /// The destructive button for the switches as set.
     func actionTitle(removeFolder: Bool) -> String {
         if folder != nil && removeFolder && dirty { return "Discard Changes and Delete" }
+        if folder != nil && removeFolder && discardsSomething { return "Discard Files and Delete" }
         return isShell ? "End Shell" : "Delete Thread"
     }
 }

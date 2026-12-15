@@ -34,7 +34,7 @@ extension MockFixture {
         func ago(_ s: TimeInterval) -> Int { nowMs - Int(s * 1000) }
         let root = "/Users/me/work/acme-ws"
 
-        state.projects.append(Project(createdAt: ago(86400 * 60), id: S.project, kind: .workspace, name: "acme-ws",
+        state.projects.append(Project.make(createdAt: ago(86400 * 60), id: S.project, kind: .workspace, name: "acme-ws",
                                       pinned: false, repoPath: root))
         func group(_ id: String, _ name: String, _ color: ThreadGroupColor, _ order: Int, collapsed: Bool) -> ThreadGroup {
             ThreadGroup(collapsed: collapsed, color: color, createdAt: ago(86400 * Double(10 - order)), id: id, name: name,

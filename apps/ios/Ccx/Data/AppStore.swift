@@ -202,6 +202,10 @@ final class AppStore {
             let gone = Set(state.threads(inProject: id).map(\.id))
             dropFeeds { gone.contains($0.threadId) }
             state.apply(event)
+        case .jobUpdated(let job):
+            if let pid = job.projectID, let current = projectJobs[pid], current.id == job.id, job.updatedAt >= current.updatedAt {
+                projectJobs[pid] = job
+            }
         default:
             state.apply(event)
         }
@@ -403,15 +407,22 @@ final class AppStore {
     }
 
     /// "Move into ccx": returns the daemon's refusal (e.g. still running in another terminal) or nil on success.
-    func adopt(_ threadId: String, force: Bool = false) async -> String? {
+    func adopt(_ threadId: String, force: Bool = false) async -> ProcessCheckRefusal? {
         do {
             try await client.adoptThread(threadId: threadId, force: force)
             return nil
-        } catch let DaemonClientError.http(_, _, message?) {
-            return HumanError.stripIds(message)
         } catch {
-            return HumanError.describe(error).sentence
+            return ProcessCheckRefusal(error)
         }
+    }
+
+    /// "Check Again" after `writers_unknown`: the daemon's preflight; nil when moving is possible again.
+    func adoptRecheck(_ threadId: String) async -> ProcessCheckRefusal? {
+        guard let r = try? await client.adoptCheck(threadId: threadId) else { return nil }
+        guard r.writersUnknown == true else { return nil }
+        return ProcessCheckRefusal(message: r.reason.map { HumanError.sentence(HumanError.stripIds($0)) }
+                                       ?? "ccx couldn't check which claude processes are running. Check again in a moment.",
+                                   writersUnknown: true)
     }
 
     /// New thread or terminal tab; returns its id (the list navigates to it).
@@ -666,12 +677,42 @@ final class AppStore {
         }
     }
 
+    /// Running project removals (202 + job), by project id: the delete sheet shows their progress.
+    private(set) var projectJobs: [String: Job] = [:]
+    @ObservationIgnored var jobPollInterval: Duration = .seconds(1)
+
     func deleteProject(_ projectId: String, force: Bool = false) async -> DeleteOutcome {
         let name = state.project(projectId)?.name ?? "Project"
         do {
-            let response = try await client.deleteProject(projectId: projectId, force: force)
-            apply(.projectRemoved(id: projectId))
-            return .deleted(.project(response, name: name))
+            switch try await client.deleteProject(projectId: projectId, force: force) {
+            case .done(let response?):
+                apply(.projectRemoved(id: projectId))
+                return .deleted(.project(response, name: name))
+            case .done(nil):
+                apply(.projectRemoved(id: projectId))
+                return .deleted(DeleteReceipt(title: name, keptPaths: [], removedPaths: [], deletedBranches: []))
+            case .job(let job):
+                // A large project (QA P1): follow the job, through reconnects, to its receipt.
+                projectJobs[projectId] = job
+                defer { projectJobs[projectId] = nil }
+                let client = self.client
+                let final = await JobFollower.follow(job, interval: jobPollInterval,
+                                                     fetch: { try await client.job(id: $0) },
+                                                     latest: { [weak self] in self?.projectJobs[projectId] },
+                                                     update: { [weak self] in self?.projectJobs[projectId] = $0 })
+                switch final.state {
+                case .succeeded:
+                    apply(.projectRemoved(id: projectId))
+                    if let r = final.result { return .deleted(.project(r, name: name)) }
+                    return .deleted(DeleteReceipt(title: name, keptPaths: [], removedPaths: [], deletedBranches: []))
+                case .failed:
+                    // What was removed before the failure stays removed: show that before offering Retry.
+                    if let snapshot = try? await client.fetchState() { apply(.snapshot(snapshot)) }
+                    return .failed(final.failureText)
+                case .running:
+                    return .failed("The removal is still running on your Mac; its result appears when it ends.")
+                }
+            }
         } catch let error as DaemonClientError where error.status == 409 && !force {
             return .needsForce(HumanError.sentence(HumanError.stripIds(error.localizedDescription)))
         } catch {
@@ -680,12 +721,12 @@ final class AppStore {
     }
 
     /// Take the session over from another terminal: returns the daemon's refusal, or nil on success.
-    func takeover(_ threadId: String, confirmed: OpenElsewhere) async -> String? {
+    func takeover(_ threadId: String, confirmed: OpenElsewhere) async -> ProcessCheckRefusal? {
         do {
             try await client.takeoverThread(threadId: threadId, processes: confirmed.confirmedProcesses)
             return nil
         } catch {
-            return HumanError.describe(error).sentence
+            return ProcessCheckRefusal(error)
         }
     }
 

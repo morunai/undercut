@@ -160,10 +160,10 @@ struct MockFixture: Sendable {
         typealias I = IDs
 
         let projects = [
-            Project(createdAt: ago(86400 * 30), id: I.undercut, kind: .repo, name: "undercut", pinned: true, repoPath: "/Users/me/code/undercut"),
-            Project(createdAt: ago(86400 * 90), id: I.storefront, kind: .repo, name: "storefront", pinned: false, repoPath: "/Users/me/code/storefront"),
-            Project(createdAt: ago(86400 * 400), id: I.dotfiles, kind: nil, name: "dotfiles", pinned: false, repoPath: "/Users/me/dotfiles"),
-            Project(createdAt: ago(86400 * 10), id: I.workspace, kind: .workspace, name: "work", pinned: false, repoPath: "/Users/me/work"),
+            Project.make(createdAt: ago(86400 * 30), id: I.undercut, kind: .repo, name: "undercut", pinned: true, repoPath: "/Users/me/code/undercut"),
+            Project.make(createdAt: ago(86400 * 90), id: I.storefront, kind: .repo, name: "storefront", pinned: false, repoPath: "/Users/me/code/storefront"),
+            Project.make(createdAt: ago(86400 * 400), id: I.dotfiles, kind: nil, name: "dotfiles", pinned: false, repoPath: "/Users/me/dotfiles"),
+            Project.make(createdAt: ago(86400 * 10), id: I.workspace, kind: .workspace, name: "work", pinned: false, repoPath: "/Users/me/work"),
         ]
 
         func thread(

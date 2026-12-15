@@ -24,6 +24,7 @@
 		41CC5D148A34F132DC7F288D /* PtyConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF2665D62E44844BD8334D7A /* PtyConnection.swift */; };
 		41E2C62DDF705692176E8560 /* PairingFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = F60EDF02CC6E0286144A4D0D /* PairingFlow.swift */; };
 		496FD1C4932AB967DDF40499 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27E7CB075A9DD79A07B7B34D /* QRScannerView.swift */; };
+		4BB03D47FB3B093C3E18D029 /* QAFinalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 982E610026876E0269099EEB /* QAFinalTests.swift */; };
 		4C4DD51A23B17ED191CAD303 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 50CF6454715515C8866607EC /* SwiftTerm */; };
 		4C744E4C9BA3F1B6F4323F17 /* GroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEC7C3809B8E11DBF19F318E /* GroupViews.swift */; };
 		505C4BA38C8A7A7489BE3552 /* ThreadScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49080357470B07B76D1A6168 /* ThreadScreen.swift */; };
@@ -142,6 +143,7 @@
 		8F3528D5F5C347AB934697ED /* ManageActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManageActions.swift; sourceTree = "<group>"; };
 		92988E829BB0676D8C73A976 /* ProtocolSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolSupport.swift; sourceTree = "<group>"; };
 		9627DC9D9C0A306D3E248A8A /* DesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignTokens.swift; sourceTree = "<group>"; };
+		982E610026876E0269099EEB /* QAFinalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QAFinalTests.swift; sourceTree = "<group>"; };
 		9A87ACF32ED2CBD7C5B76371 /* TerminalPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPane.swift; sourceTree = "<group>"; };
 		A6F1725D987621C509207061 /* ConnectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectView.swift; sourceTree = "<group>"; };
 		A7A4BE8CDCDE219F2E3D63E9 /* Formatting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Formatting.swift; sourceTree = "<group>"; };
@@ -295,6 +297,7 @@
 				6BA1F94D367E53A3D09FB6EC /* LiveClientTests.swift */,
 				4E6FDCB671A8BBE5DDD24EDD /* MockDaemonClientTests.swift */,
 				8B077BB39C9373C273AB3AD8 /* PairingTests.swift */,
+				982E610026876E0269099EEB /* QAFinalTests.swift */,
 				414883B4E7E039C0B83E0A0D /* QARoundTests.swift */,
 				FD29B1F5CB58A6233FD5654F /* ThreadSectionsTests.swift */,
 				E22DBDA22B8C2C4D7A950F12 /* ThreadTreeTests.swift */,
@@ -601,6 +604,7 @@
 				B12566A4B91AC297334F57E5 /* LiveClientTests.swift in Sources */,
 				D7DB40C3ADBF5D24724ED665 /* MockDaemonClientTests.swift in Sources */,
 				C9583610C01BAFBB6B698C8A /* PairingTests.swift in Sources */,
+				4BB03D47FB3B093C3E18D029 /* QAFinalTests.swift in Sources */,
 				A4B762F1EF3E49BDFB149A3D /* QARoundTests.swift in Sources */,
 				3DAEAD32D0E82403FADC9090 /* ThreadSectionsTests.swift in Sources */,
 				8F7A9983E3B8394C9D4BE2A9 /* ThreadTreeTests.swift in Sources */,

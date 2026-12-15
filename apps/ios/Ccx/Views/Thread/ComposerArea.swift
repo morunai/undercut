@@ -21,6 +21,10 @@ struct ComposerArea: View {
                     PermissionCard(request: permission)
                         .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
+                } else if let question = thread.terminalQuestion(hasPermission: false) {
+                    TerminalQuestionCard(question: question, showTerminal: showTerminal)
+                        .glassEffectID("card", in: glass)
+                        .transition(.blurReplace)
                 } else if let elsewhere = thread.openElsewhere, selection == .main {
                     TakeoverCard(thread: thread, elsewhere: elsewhere)
                         .glassEffectID("card", in: glass)
@@ -357,20 +361,28 @@ private struct TakeoverCard: View {
     /// What the confirmation dialog showed: exactly these processes are taken over.
     @State private var confirmed: OpenElsewhere?
     @State private var sending = false
-    @State private var refusal: String?
+    @State private var refusal: ProcessCheckRefusal?
 
     var body: some View {
         SlotCard(status: elsewhere.duplicate ? .needsInput : .idle, symbol: "rectangle.on.rectangle",
                  eyebrow: "Open in \(where_)") {
-            Text(refusal ?? elsewhere.takeoverBlocker ?? message)
+            Text(refusal?.message ?? elsewhere.takeoverBlocker ?? message)
                 .font(CCXFont.row)
                 .foregroundStyle(refusal == nil ? Color.ccxTextSecondary : Color.ccxStatusNeedsInputFg)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("takeover.message")
             Button {
-                confirmed = elsewhere
-                confirming = true
+                if refusal?.writersUnknown == true, let confirmed {
+                    // The process check failed: retry what was already confirmed (nothing was ended).
+                    takeOver(confirmed)
+                } else {
+                    confirmed = elsewhere
+                    confirming = true
+                }
             } label: {
-                Label("Take over", systemImage: "arrow.down.to.line").frame(maxWidth: .infinity)
+                Label(refusal?.writersUnknown == true ? "Retry" : "Take over",
+                      systemImage: refusal?.writersUnknown == true ? "arrow.clockwise" : "arrow.down.to.line")
+                    .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
@@ -401,10 +413,10 @@ private struct TakeoverCard: View {
             : "This conversation is still open in another terminal. Take it over to continue here."
     }
 
-    private func takeOver() {
+    private func takeOver(_ shown: OpenElsewhere? = nil) {
         sending = true
         Task {
-            refusal = await store.takeover(thread.id, confirmed: confirmed ?? elsewhere)
+            refusal = await store.takeover(thread.id, confirmed: shown ?? confirmed ?? elsewhere)
             sending = false
         }
     }
@@ -420,23 +432,35 @@ private struct AdoptCard: View {
     @Environment(AppStore.self) private var store
     let thread: CcxThread
     @State private var sending = false
-    @State private var refusal: String?
+    @State private var refusal: ProcessCheckRefusal?
 
     var body: some View {
         SlotCard(status: .idle, symbol: "eye", eyebrow: "Started outside ccx") {
-            Text(refusal ?? "Quit it in the other terminal (/exit), then move it here to keep chatting.")
+            Text(refusal?.message ?? "Quit it in the other terminal (/exit), then move it here to keep chatting.")
                 .font(CCXFont.row)
                 .foregroundStyle(refusal == nil ? Color.ccxTextSecondary : Color.ccxStatusNeedsInputFg)
+                .accessibilityIdentifier("move.message")
             HStack(spacing: CCXSpace.s8) {
-                Button {
-                    move(force: false)
-                } label: {
-                    Label("Move into ccx", systemImage: "arrow.down.to.line").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                if let refusal, refusal.contains("still running") {
-                    Button("Move anyway") { move(force: true) }
-                        .buttonStyle(.bordered)
+                if refusal?.writersUnknown == true {
+                    // ccx could not check the processes: nothing to confirm, only check again.
+                    Button {
+                        recheck()
+                    } label: {
+                        Label("Check Again", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("move.checkAgain")
+                } else {
+                    Button {
+                        move(force: false)
+                    } label: {
+                        Label("Move into ccx", systemImage: "arrow.down.to.line").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    if let refusal, refusal.message.contains("still running") {
+                        Button("Move anyway") { move(force: true) }
+                            .buttonStyle(.bordered)
+                    }
                 }
             }
             .controlSize(.large)
@@ -448,6 +472,14 @@ private struct AdoptCard: View {
         sending = true
         Task {
             refusal = await store.adopt(thread.id, force: force)
+            sending = false
+        }
+    }
+
+    private func recheck() {
+        sending = true
+        Task {
+            refusal = await store.adoptRecheck(thread.id)
             sending = false
         }
     }
@@ -490,6 +522,28 @@ private struct ExitCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("exit.card")
+    }
+}
+
+/// Claude waits on a dialog no card can answer (Esc, an expired request; §12): what it asks, and the terminal.
+private struct TerminalQuestionCard: View {
+    let question: PendingInput
+    let showTerminal: () -> Void
+
+    var body: some View {
+        SlotCard(status: .needsInput, symbol: "apple.terminal", eyebrow: "Answer in the terminal") {
+            Text(question.sentence)
+                .font(CCXFont.row)
+                .foregroundStyle(Color.ccxTextSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("pendingInput.text")
+            Button(action: showTerminal) {
+                Label("Show terminal", systemImage: "apple.terminal").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .accessibilityIdentifier("pendingInput.showTerminal")
+        }
     }
 }
 

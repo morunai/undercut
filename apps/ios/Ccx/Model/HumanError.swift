@@ -49,6 +49,8 @@ enum HumanError {
             case 501:
                 return .init(sentence: "The ccx on your Mac is too old for this. Update ccx on the Mac.", details: details)
             case 503:
+                // The daemon's 503 sentences say what to do (e.g. no free terminal left: close unused shells).
+                if let m = fromDaemonMessage(e), !m.isEmpty { return .init(sentence: sentence(stripIds(m)), details: details) }
                 return .init(sentence: "ccx on your Mac can't do that right now. Try again in a moment.", details: details)
             case 500...599:
                 return .init(sentence: "ccx on your Mac hit an error. Try again; if it keeps failing, restart ccx on the Mac.",

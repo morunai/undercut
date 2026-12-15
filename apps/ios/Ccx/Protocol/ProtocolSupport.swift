@@ -42,6 +42,30 @@ extension PairingPayload: @unchecked Sendable, Equatable {
 extension PairingClaimResponse: @unchecked Sendable {}
 extension PairingClaimStatus: @unchecked Sendable {}
 
+extension DeleteWorktreePlan {
+    static func make(action: DeleteWorktreePlanAction, defaultChecked: Bool?, dirtyFiles: Int?, owned: Bool?, path: String,
+                     reason: DeleteWorktreePlanReason?, reasonText: String?, sharedWith: [String]?,
+                     ignoredFiles: [String]? = nil, ignoredCount: Int? = nil, buildOutput: [String]? = nil) -> DeleteWorktreePlan {
+        DeleteWorktreePlan(action: action, buildOutput: buildOutput, defaultChecked: defaultChecked, dirtyFiles: dirtyFiles,
+                           ignoredCount: ignoredCount, ignoredFiles: ignoredFiles, owned: owned, path: path, reason: reason,
+                           reasonText: reasonText, sharedWith: sharedWith)
+    }
+
+    /// Git-ignored files Git cannot restore (`.env.local`, local data): removing the folder loses them.
+    var uniqueIgnored: [String] { ignoredFiles ?? [] }
+    var uniqueIgnoredCount: Int { max(ignoredCount ?? 0, uniqueIgnored.count) }
+
+    /// ".env.local", ".env.local and data.db", ".env.local, data.db and 3 more".
+    var ignoredSummary: String? {
+        let files = uniqueIgnored
+        guard !files.isEmpty else { return uniqueIgnoredCount > 0 ? "\(uniqueIgnoredCount) ignored files" : nil }
+        let more = uniqueIgnoredCount - min(files.count, 2)
+        if files.count == 1 && more <= 0 { return files[0] }
+        if files.count >= 2 && more <= 0 { return "\(files[0]) and \(files[1])" }
+        return "\(files.prefix(2).joined(separator: ", ")) and \(more) more"
+    }
+}
+
 extension DeleteBranchPlan {
     /// The generated enum's name follows quicktype's merging (`DeleteBranchPlanAction`, `BranchActionEnum`, …).
     typealias Action = BranchActionEnum
@@ -295,9 +319,17 @@ extension Dictionary where Key == String, Value == JSONValue {
 // the mock and tests build them through these, so a new optional field touches only this file.
 
 extension DeleteThreadRequest {
-    static func make(deleteBranch: Bool?, discardChanges: Bool?, removeWorktree: Bool?) -> DeleteThreadRequest {
-        DeleteThreadRequest(deleteBranch: deleteBranch, deleteLaneBranches: nil, discardChanges: discardChanges,
+    static func make(deleteBranch: Bool?, discardChanges: Bool?, removeWorktree: Bool?, branchTip: String? = nil) -> DeleteThreadRequest {
+        DeleteThreadRequest(branchTip: branchTip, deleteBranch: deleteBranch, deleteLaneBranches: nil, discardChanges: discardChanges,
                             removeLanes: nil, removeWorktree: removeWorktree)
+    }
+}
+
+extension DeleteBranchPlan {
+    static func make(action: DeleteBranchPlan.Action, aheadBy: Int?, defaultChecked: Bool?, merged: Bool?, name: String,
+                     owned: Bool?, reason: DeleteBranchPlanReason?, reasonText: String?, commit: String? = nil) -> DeleteBranchPlan {
+        DeleteBranchPlan(action: action, aheadBy: aheadBy, commit: commit, defaultChecked: defaultChecked, merged: merged,
+                         name: name, owned: owned, reason: reason, reasonText: reasonText)
     }
 }
 
@@ -330,5 +362,76 @@ extension StateSnapshot {
         StateSnapshot(activities: activities, agents: agents, groups: groups, lanes: lanes, permissions: permissions,
                       projects: projects, recovery: recovery, seq: seq, sessions: sessions, statuslines: statuslines,
                       terminals: terminals, threads: threads, worktrees: nil)
+    }
+}
+
+// MARK: - Recovery: running again vs ready to resume (QA P1)
+
+extension RecoveryResumable {
+    /// Running again for real: the daemon verified it (`resumed`, not merely `attempted`) and the thread does not
+    /// say otherwise now (no claude exit since, a terminal tab still runs its claude). Anything else is "Ready to
+    /// resume": never "Already running again" above "Claude ended".
+    func isRunningAgain(_ thread: CcxThread?) -> Bool {
+        guard resumed, let thread else { return false }
+        if thread.lastExit != nil || thread.status == .exited || thread.status == .failed { return false }
+        if thread.kind == .terminal && thread.claudeRunning != true { return false }
+        return true
+    }
+}
+
+extension RecoveryInfo {
+    /// The resumable conversations split into those running again and those ready to resume.
+    func resumeSplit(_ thread: (String) -> CcxThread?) -> (running: [RecoveryResumable], ready: [RecoveryResumable]) {
+        var running: [RecoveryResumable] = [], ready: [RecoveryResumable] = []
+        for r in resumable {
+            if r.isRunningAgain(thread(r.threadID)) { running.append(r) } else { ready.append(r) }
+        }
+        return (running, ready)
+    }
+}
+
+// MARK: - Workspace subtitle (QA P2: "1 repo" counted only repos that had a lane)
+
+extension Project {
+    static func make(createdAt: Int, id: String, kind: ProjectKind?, name: String, pinned: Bool, repoPath: String,
+                     childRepos: [String]? = nil, childRepoCount: Int? = nil) -> Project {
+        Project(childRepoCount: childRepoCount, childRepos: childRepos, createdAt: createdAt, id: id, kind: kind, name: name,
+                pinned: pinned, repoPath: repoPath)
+    }
+
+    /// "3 repos · 1 lane": the git repositories in the workspace folder (`childRepoCount`, whether or not a lane
+    /// exists in them) and its lanes. Older daemons: the repos its lanes span. "workspace" when nothing is known.
+    func workspaceSummary(lanes: [Lane]) -> String {
+        let own = lanes.filter { $0.projectID == id }
+        let repos = childRepoCount ?? childRepos?.count ?? Set(own.map(\.repoName)).count
+        var parts: [String] = []
+        if repos > 0 { parts.append("\(repos) repo\(repos == 1 ? "" : "s")") }
+        if !own.isEmpty { parts.append("\(own.count) lane\(own.count == 1 ? "" : "s")") }
+        return parts.isEmpty ? "workspace" : parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - Asked in the terminal (Thread.pendingInput, §12)
+
+extension Thread {
+    /// A question only the terminal can answer (an expired / hook-less dialog): `needs_input` with `pendingInput`
+    /// and no answerable permission card. nil otherwise.
+    func terminalQuestion(hasPermission: Bool) -> PendingInput? {
+        guard status == .needsInput, !hasPermission, let p = pendingInput, p.kind == .terminal else { return nil }
+        return p
+    }
+}
+
+extension PendingInput {
+    /// "Claude is asking in the terminal: Bash: pnpm db:migrate --env stg".
+    var sentence: String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? "Claude is asking in the terminal." : "Claude is asking in the terminal: \(t)"
+    }
+
+    /// Short form for a list row: the first line of `text`, or the tool.
+    var rowText: String {
+        let first = text.split(separator: "\n", maxSplits: 1).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        return first.isEmpty ? (toolName ?? "a question") : first
     }
 }

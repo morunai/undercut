@@ -43,6 +43,8 @@ protocol DaemonClient: Sendable {
 
     /// `POST /v1/threads/:id/adopt[?force=true]`: "Move into ccx" — resume an outside session in a ccx window.
     func adoptThread(threadId: String, force: Bool) async throws
+    /// `GET /v1/threads/:id/adopt`: what a move would do now (`writersUnknown`: the process check failed).
+    func adoptCheck(threadId: String) async throws -> AdoptCheckResponse
 
     /// `POST /v1/threads`: a new claude thread (optionally in its own worktree, on a new or an existing branch) or a
     /// terminal tab in the project folder; `groupId` puts it in that group of the project.
@@ -119,7 +121,10 @@ protocol DaemonClient: Sendable {
 
     /// `DELETE /v1/projects/:id[?force=true]`: without `force` a project that still has threads is a 409.
     /// The project folder is never touched.
-    func deleteProject(projectId: String, force: Bool) async throws -> DeleteProjectResponse
+    /// 200: the receipt; 202 (a large project, capability `jobs`): the job that goes on removing it.
+    func deleteProject(projectId: String, force: Bool) async throws -> ProjectDeleteAnswer
+    /// `GET /v1/jobs/:id` (404 when unknown or older than 24 h).
+    func job(id: String) async throws -> Job
 
     /// `POST /v1/lanes/:id/shell`: make sure the lane's shell window exists (ADR 0003).
     func openLaneShell(laneId: String) async throws
@@ -141,6 +146,7 @@ extension DaemonClient {
     func moveThread(threadId: String, parentThreadId: String?) async throws { throw DaemonClientError.unsupported }
     func renameThread(threadId: String, title: String) async throws { throw DaemonClientError.unsupported }
     func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws { throw DaemonClientError.unsupported }
+    func adoptCheck(threadId: String) async throws -> AdoptCheckResponse { throw DaemonClientError.unsupported }
     func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
                       groupId: String?) async throws -> CcxThread {
         throw DaemonClientError.unsupported
@@ -168,9 +174,10 @@ extension DaemonClient {
         throw DaemonClientError.unsupported
     }
     func renameProject(projectId: String, name: String) async throws { throw DaemonClientError.unsupported }
-    func deleteProject(projectId: String, force: Bool) async throws -> DeleteProjectResponse {
+    func deleteProject(projectId: String, force: Bool) async throws -> ProjectDeleteAnswer {
         throw DaemonClientError.unsupported
     }
+    func job(id: String) async throws -> Job { throw DaemonClientError.unsupported }
     var deviceId: String? { nil }
     var macHost: String? { nil }
     func createTerminal(threadId: String) async throws -> AuxTerminal { throw DaemonClientError.unsupported }
@@ -224,6 +231,39 @@ enum DaemonClientError: Error, Equatable, LocalizedError {
 
     static let unsupported = DaemonClientError.http(status: 501, code: "unsupported",
                                                     message: "This daemon does not support that yet.")
+
+    var code: String? {
+        switch self {
+        case .http(_, let code, _): code
+        }
+    }
+}
+
+/// Why Move into ccx / Take over did not happen, as shown on the card. `writersUnknown` (409 `writers_unknown`, QA
+/// P0): ccx could not check which claude processes run, so it started nothing; the only action is to check again,
+/// never Move / Move Anyway / a confirmation.
+struct ProcessCheckRefusal: Equatable, Sendable {
+    var message: String
+    var writersUnknown: Bool
+
+    static let writersUnknownCode = "writers_unknown"
+
+    init(message: String, writersUnknown: Bool) {
+        self.message = message
+        self.writersUnknown = writersUnknown
+    }
+
+    init(_ error: Error) {
+        let e = error as? DaemonClientError
+        writersUnknown = e?.code == Self.writersUnknownCode
+        if case .http(_, _, let m?)? = e, !m.isEmpty {
+            message = HumanError.sentence(HumanError.stripIds(m))
+        } else if writersUnknown {
+            message = "ccx couldn't check which claude processes are running, so nothing was started. Check again in a moment."
+        } else {
+            message = HumanError.describe(error).sentence
+        }
+    }
 }
 
 /// Typed view of the generated `Event` (whose payload is a merged struct of optional fields).
@@ -260,6 +300,8 @@ enum DaemonEvent: Sendable {
     /// A paired device was revoked on the Mac. `deviceId` empty: this connection was closed with 4401 (this
     /// iPhone's own token stopped working).
     case deviceRevoked(deviceId: String)
+    /// A long-running daemon job (a large project removal) progressed or finished (`job.updated`).
+    case jobUpdated(Job)
 }
 
 extension DaemonEvent {
@@ -331,6 +373,9 @@ extension DaemonEvent {
         case .groupDeleted:
             guard let id = p.groupID ?? p.group?.id else { return nil }
             self = .groupRemoved(groupId: id)
+        case .jobUpdated:
+            guard let job = p.job else { return nil }
+            self = .jobUpdated(job)
         default:
             // The Mac's side of pairing, worktree lists and whatever the daemon adds next: nothing the
             // phone shows yet. (A default, not a list: the protocol grows faster than this app.)
@@ -470,7 +515,7 @@ struct DaemonState: Sendable {
             Self.upsert(&groups, g)
         case .groupRemoved(let id):
             groups.removeAll { $0.id == id }
-        case .deviceRevoked:
+        case .deviceRevoked, .jobUpdated:
             break
         }
     }
@@ -602,5 +647,70 @@ enum TranscriptMerge {
     static func older(_ page: [TranscriptMessage], before cached: [TranscriptMessage]) -> [TranscriptMessage] {
         let known = Set(cached.map(\.uuid))
         return page.filter { !known.contains($0.uuid) } + cached
+    }
+}
+
+
+// MARK: - Jobs (QA P1: removing a large project answered nothing)
+
+/// What `DELETE /v1/projects/:id` answered: done (200), or a job that goes on (202 `JobAccepted`).
+enum ProjectDeleteAnswer: Sendable {
+    case done(DeleteProjectResponse?)
+    case job(Job)
+
+    /// 202 → the job; anything else 2xx → the receipt (nil when the body is not one).
+    static func decode(status: Int, data: Data) -> ProjectDeleteAnswer {
+        if status == 202, let accepted = try? JSONDecoder().decode(JobAccepted.self, from: data) { return .job(accepted.job) }
+        if let job = try? JSONDecoder().decode(JobAccepted.self, from: data) { return .job(job.job) }
+        return .done(try? JSONDecoder().decode(DeleteProjectResponse.self, from: data))
+    }
+}
+
+extension Job: @unchecked Sendable {}
+
+extension Job {
+    var isFinished: Bool { state != .running }
+
+    /// 0…1 for a progress bar (nil while the total is unknown).
+    var fraction: Double? {
+        guard progress.total > 0 else { return nil }
+        return min(1, Double(progress.done) / Double(progress.total))
+    }
+
+    /// "Removing threads: 12 of 195 · fix cart".
+    var progressText: String {
+        let p = progress
+        var text = p.total > 0 ? "Removing threads: \(p.done) of \(p.total)" : "Removing…"
+        if let c = p.current, !c.isEmpty { text += " · \(c)" }
+        return text
+    }
+
+    /// The failure as a sentence: what was removed before it stays removed.
+    var failureText: String {
+        let why = error.map { HumanError.sentence(HumanError.stripIds($0.message)) } ?? "The removal stopped."
+        return "\(why) What was removed before that stays removed; Retry continues with the rest."
+    }
+}
+
+/// Follows a job to its end: `job.updated` events update it (`update`), and a poll every `interval` covers a dropped
+/// event stream or a reconnect (a daemon restart ends a running job `failed`). Gives up after `limit`.
+enum JobFollower {
+    static func follow(_ job: Job, interval: Duration = .seconds(1), limit: Duration = .seconds(1800),
+                       fetch: @escaping @Sendable (String) async throws -> Job,
+                       latest: @escaping @MainActor () -> Job?,
+                       update: @escaping @MainActor (Job) -> Void) async -> Job {
+        var current = job
+        let clock = ContinuousClock()
+        let start = clock.now
+        while !current.isFinished, clock.now - start < limit, !Task.isCancelled {
+            try? await Task.sleep(for: interval)
+            if let pushed = await latest(), pushed.updatedAt >= current.updatedAt { current = pushed }
+            if current.isFinished { break }
+            if let fetched = try? await fetch(current.id), fetched.updatedAt >= current.updatedAt {
+                current = fetched
+                await update(fetched)
+            }
+        }
+        return current
     }
 }

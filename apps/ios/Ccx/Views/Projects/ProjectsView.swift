@@ -86,6 +86,9 @@ private struct ProjectRow: View {
                     .lineLimit(1)
                 HStack(spacing: CCXSpace.s8) {
                     Text("\(threads.count) threads")
+                    if project.isWorkspace {
+                        Text(project.workspaceSummary(lanes: store.state.lanes))
+                    }
                     if working > 0 {
                         Label("\(working) working", systemImage: "circle.fill")
                             .labelStyle(DotLabelStyle(color: CCXStatus.working.dot))

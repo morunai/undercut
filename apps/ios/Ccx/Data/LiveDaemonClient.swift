@@ -73,9 +73,8 @@ final class LiveDaemonClient: DaemonClient {
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.pingInterval)
                 if Task.isCancelled { return }
-                let alive = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
-                    socket.sendPing { error in c.resume(returning: error == nil) }
-                }
+                // Single resume however often URLSession calls back; a ping without answer times out.
+                let alive = await SocketPing.ping(socket)
                 if !alive {
                     socket.cancel(with: .goingAway, reason: nil)
                     return
@@ -138,6 +137,10 @@ final class LiveDaemonClient: DaemonClient {
 
     func trustThread(threadId: String) async throws {
         _ = try await send(request("v1/threads/\(escape(threadId))/trust", method: "POST"))
+    }
+
+    func adoptCheck(threadId: String) async throws -> AdoptCheckResponse {
+        try JSONDecoder().decode(AdoptCheckResponse.self, from: try await send(request("v1/threads/\(escape(threadId))/adopt")))
     }
 
     func adoptThread(threadId: String, force: Bool) async throws {
@@ -254,10 +257,15 @@ final class LiveDaemonClient: DaemonClient {
         _ = try await send(request("v1/projects/\(escape(projectId))", method: "PATCH", body: body))
     }
 
-    func deleteProject(projectId: String, force: Bool) async throws -> DeleteProjectResponse {
+    func deleteProject(projectId: String, force: Bool) async throws -> ProjectDeleteAnswer {
         let query = force ? [URLQueryItem(name: "force", value: "true")] : []
         let data = try await send(request("v1/projects/\(escape(projectId))", method: "DELETE", query: query))
-        return try JSONDecoder().decode(DeleteProjectResponse.self, from: data)
+        // 202 JobAccepted carries `jobId`; 200 the receipt.
+        return ProjectDeleteAnswer.decode(status: data.isEmpty ? 200 : 0, data: data)
+    }
+
+    func job(id: String) async throws -> Job {
+        try JSONDecoder().decode(Job.self, from: try await send(request("v1/jobs/\(escape(id))")))
     }
 
     func openLaneShell(laneId: String) async throws {
@@ -339,5 +347,44 @@ struct ThreadGroupBody: Encodable, Sendable {
     func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(groupId, forKey: .groupId)
+    }
+}
+
+// MARK: - Single-resume continuations (QA crash: `events()` resumed its ping continuation twice)
+
+/// Resumes a continuation at most once, whoever calls first and from any thread. URLSession can call a WebSocket
+/// ping's completion more than once (an error, then again when the task is cancelled or the daemon goes away), and a
+/// timeout races the real answer: every later call is ignored instead of trapping.
+final class ResumeOnce<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Never>?
+
+    init(_ continuation: CheckedContinuation<T, Never>) { self.continuation = continuation }
+
+    /// Returns false when it had already been resumed.
+    @discardableResult
+    func resume(_ value: T) -> Bool {
+        lock.lock()
+        let c = continuation
+        continuation = nil
+        lock.unlock()
+        guard let c else { return false }
+        c.resume(returning: value)
+        return true
+    }
+}
+
+enum SocketPing {
+    /// Whether the daemon answered a ping in time. Never hangs: no answer within `timeout` counts as dead, so a
+    /// stalled service is noticed (the caller reconnects) instead of freezing the event stream.
+    static func ping(_ socket: URLSessionWebSocketTask, timeout: Duration = .seconds(10)) async -> Bool {
+        await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            let once = ResumeOnce(c)
+            socket.sendPing { error in once.resume(error == nil) }
+            Task {
+                try? await Task.sleep(for: timeout)
+                once.resume(false)
+            }
+        }
     }
 }
