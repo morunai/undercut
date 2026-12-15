@@ -27,6 +27,7 @@ import {
   accessibleCwd,
   CliTmux,
   type CreateTmuxOptions,
+  cancelCopyMode,
   checkWindowName,
   commandArgv,
   envFlags,
@@ -48,6 +49,54 @@ const CLIENT_ID = /^[A-Za-z0-9_-]{1,48}$/;
 const KEY_NAME = /^(?:[CMS]-){0,3}[A-Za-z0-9]{1,12}$/;
 /** Scrollback kept per pane (the TUI redraws, but `ccx attach` users scroll). */
 const HISTORY_LIMIT = "50000";
+
+/**
+ * Copy mode is only a scrolled-back view in ccx (the wheel and Find enter it), never a keyboard mode: a key typed
+ * while scrolled back snaps to live AND reaches the program, as in Terminal.app. Stock tmux swallows it (an unbound
+ * key in a mode table is dropped; q / Escape / C-c only leave the mode). So both copy-mode tables keep only the
+ * mouse (wheel scroll, drag / double / triple click select, copied to the client through OSC 52), and `Any` other
+ * key cancels the mode and sends itself again (`send-keys` without a key sends the key that ran the binding). Costs
+ * nothing while live: the mode tables are only looked up while the pane is in copy mode.
+ *
+ * Two kinds of events also land on `Any` and must keep the view: unbound mouse events (`#{mouse_pane}` is set only
+ * for them) and focus reports (FocusIn / FocusOut have no key names, so they cannot be bound). tmux clears the
+ * client's `focused` flag before it handles a FocusOut and sets it before a FocusIn, but its focus hooks may run
+ * before or after the key. So: a FocusOut is "not focused"; the FocusOut hook marks the client's session
+ * (FOCUS_OPTION; every app tab is its own view session with one client, D32), and a FocusIn is "focused but still
+ * marked". The mark is cleared by that FocusIn: by `Any` in copy mode, by the FocusIn hook otherwise.
+ */
+export const COPY_MODE_TABLES = ["copy-mode", "copy-mode-vi"] as const;
+export const FOCUS_OPTION = "@ccx_unfocused";
+const FOCUSED = "#{m:*focused*,#{client_flags}}";
+const IS_KEY = `#{&&:#{?mouse_pane,0,1},#{&&:${FOCUSED},#{?${FOCUS_OPTION},0,1}}}`;
+export const COPY_MODE_ANY = [
+  ...["if-shell", "-F", IS_KEY, "send-keys -X cancel ; send-keys"],
+  `if-shell -F "${FOCUSED}" "set-option -u ${FOCUS_OPTION}"`,
+];
+const COPY_AFTER_CLICK = ["run-shell", "-d", "0.3", "\\;", "send-keys", "-X", "copy-pipe-and-cancel"];
+/** tmux's default mouse bindings of both copy-mode tables (3.6a); `\;` separates the commands of one binding. */
+const COPY_MODE_MOUSE: readonly (readonly [string, ...string[]])[] = [
+  ["MouseDown1Pane", "select-pane"],
+  ["MouseDrag1Pane", "select-pane", "\\;", "send-keys", "-X", "begin-selection"],
+  ["MouseDragEnd1Pane", "send-keys", "-X", "copy-pipe-and-cancel"],
+  ["WheelUpPane", "select-pane", "\\;", "send-keys", "-X", "-N", "5", "scroll-up"],
+  ["WheelDownPane", "select-pane", "\\;", "send-keys", "-X", "-N", "5", "scroll-down"],
+  ["DoubleClick1Pane", "select-pane", "\\;", "send-keys", "-X", "select-word", "\\;", ...COPY_AFTER_CLICK],
+  ["TripleClick1Pane", "select-pane", "\\;", "send-keys", "-X", "select-line", "\\;", ...COPY_AFTER_CLICK],
+];
+
+/** One command list: the copy-mode tables above, rebuilt from scratch (idempotent; also replaces older setups). */
+export function copyModeArgs(): string[] {
+  const args: string[] = [];
+  for (const table of COPY_MODE_TABLES) {
+    args.push("unbind-key", "-a", "-T", table, ";", "bind-key", "-T", table, "Any", ...COPY_MODE_ANY, ";");
+    for (const [key, ...command] of COPY_MODE_MOUSE) args.push("bind-key", "-T", table, key, ...command, ";");
+  }
+  // Session of the hook's client (its view session); tmux 3.3+ (on 3.2 a focus report leaves copy mode).
+  args.push("set-hook", "-g", "client-focus-out", `set-option ${FOCUS_OPTION} 1`, ";");
+  args.push("set-hook", "-g", "client-focus-in", `if-shell -F "#{?pane_in_mode,0,1}" "set-option -u ${FOCUS_OPTION}"`);
+  return args;
+}
 
 /**
  * Guarded release (see the file comment). Expanded by `run-shell -C` in the context of the target window:
@@ -114,6 +163,8 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     for (const [name, value] of Object.entries(TRUECOLOR_ENV)) args.push(";", "set-environment", "-g", name, value);
     const r = await this.run(args);
     if (r.code !== 0) throw tmuxError("configure", r);
+    // Its own call: tmux < 3.3 has no client-focus hooks, and the tables before them still apply.
+    await this.run(copyModeArgs());
     await this.scrubServerEnv();
   }
 
@@ -377,7 +428,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
       if (!KEY_NAME.test(key)) throw new CcxError("bad_request", `invalid tmux key name "${key}"`);
     }
     if (keys.length === 0) return;
-    const r = await this.run(["send-keys", "-t", paneId, ...keys]);
+    const r = await this.run([...cancelCopyMode(paneId), "send-keys", "-t", paneId, ...keys]);
     if (r.code !== 0) throw paneError("send-keys", r, paneId);
   }
 

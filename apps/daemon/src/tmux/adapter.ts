@@ -281,7 +281,8 @@ export class CliTmux implements TmuxAdapter {
       if (!KEY_NAME.test(key)) throw new CcxError("bad_request", `invalid tmux key name "${key}"`);
     }
     if (keys.length === 0) return;
-    const r = await this.run(["send-keys", "-t", this.target(name), ...keys]);
+    const target = this.target(name);
+    const r = await this.run([...cancelCopyMode(target), "send-keys", "-t", target, ...keys]);
     if (r.code !== 0) throw tmuxError("send-keys", r, name);
   }
 
@@ -331,6 +332,14 @@ export class CliTmux implements TmuxAdapter {
   protected run(args: readonly string[], stdin?: string): Promise<ExecResult> {
     return exec([...this.base, ...args], { stdin, env: this.clientEnv });
   }
+}
+
+/**
+ * Leave copy mode first, in the same command list as the keys that follow: a key sent into a pane in copy mode is
+ * looked up in the mode's table and never reaches the program (server.ts, copyModeArgs).
+ */
+export function cancelCopyMode(target: string): string[] {
+  return ["if-shell", "-F", "-t", target, "#{pane_in_mode}", `send-keys -X -t ${target} cancel`, ";"];
 }
 
 /** Per-window options (incl. the ownership marker), each followed by the ";" command separator. */

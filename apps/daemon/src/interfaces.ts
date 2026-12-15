@@ -547,7 +547,8 @@ export interface TmuxServerControl {
    * Idempotent: `remain-on-exit on`, `focus-events on`, `pane-died` → config.paneDiedCommand, and
    * `session-window-changed` + `client-attached` → `wait-for -S ccx-open-#{window_name}` (D29.5).
    * The server env has CLAUDECODE, the other parent-session markers (tmux/env.ts) and ORCA_* removed (D27);
-   * backend settings (CLAUDE_CODE_USE_BEDROCK, ANTHROPIC_*, …) are kept.
+   * backend settings (CLAUDE_CODE_USE_BEDROCK, ANTHROPIC_*, …) are kept. Copy mode is a scrolled-back view only:
+   * a key typed in it leaves it and reaches the program (tmux/server.ts copyModeArgs).
    */
   configureServer(config: TmuxServerConfig): Promise<void>;
   /** `#{window_id}`/`#{pane_id}` of window `name`; undefined if it does not exist. */
