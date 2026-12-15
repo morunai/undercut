@@ -53,7 +53,7 @@ struct ExitBanner: View {
             case .shellExited(let code):
                 Banner(symbol: "terminal", tint: .ccxStatusIdleDot,
                        title: "Shell exited\(code.map { $0 == 0 ? "" : " (code \($0))" } ?? "")",
-                       detail: "Restart opens a fresh shell in \(thread.workingDirectory.map(Format.shortPath) ?? "the same folder").") {
+                       detail: "Whatever ran in it stopped. Restart opens a fresh shell in \(thread.workingDirectory.map { ($0 as NSString).lastPathComponent } ?? "the same folder").") {
                     Button("Restart Shell") { model.restartShell(thread.id) }.buttonStyle(PrimaryButtonStyle())
                         .accessibilityIdentifier("exit.restartShell")
                 }
@@ -107,7 +107,7 @@ struct RecoveryBanner: View {
                         .font(.system(size: 12.5, weight: .semibold))
                     Text(Self.summary(recovery))
                         .font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(3)
                     if !resumed.isEmpty {
                         Text("Already running again: \(resumed.map(\.title).joined(separator: ", ")).")
                             .font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary)
@@ -118,11 +118,17 @@ struct RecoveryBanner: View {
             }
             if !waiting.isEmpty {
                 HStack(spacing: 6) {
-                    Text("Resume:").font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary)
-                    ForEach(waiting, id: \.threadID) { r in
-                        Button(r.title) { model.open(.thread(r.threadID)) }
-                            .buttonStyle(SecondaryButtonStyle())
-                            .help("Open the tab; the conversation continues there")
+                    Text("Resume:").font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary).fixedSize()
+                    // Scrolls instead of widening the window when many conversations wait.
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(waiting, id: \.threadID) { r in
+                                Button(r.title) { model.open(.thread(r.threadID)) }
+                                    .buttonStyle(SecondaryButtonStyle())
+                                    .lineLimit(1)
+                                    .help("Open the tab; the conversation continues there")
+                            }
+                        }
                     }
                 }
                 .padding(.leading, 24)

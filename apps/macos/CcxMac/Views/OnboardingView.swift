@@ -26,6 +26,7 @@ struct OnboardingView: View {
                         .foregroundStyle(Chrome.textSecondary)
                         .multilineTextAlignment(.center)
                         .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 VStack(alignment: .leading, spacing: 12) {

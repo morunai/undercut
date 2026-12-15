@@ -276,7 +276,7 @@ private struct Subline: View {
     var body: some View {
         let short = SidebarStatus.text(thread, store: model.store)
         HStack(spacing: 4) {
-            if thread.status == .working, model.store.indicator(for: thread, now: .now) != nil {
+            if model.store.state.activities[thread.id]?.state == .working {
                 Text("✻").foregroundStyle(Chrome.claude)
             }
             Text(short)
@@ -292,15 +292,16 @@ enum SidebarStatus {
     @MainActor
     static func text(_ t: CcxThread, store: MacStore) -> String {
         if let note = t.statusNote, !note.isEmpty { return note }
+        if t.status != .needsInput, let a = store.state.activities[t.id], a.state == .working { return "\(a.verb)…" }
         switch t.status {
         case .working:
-            if let verb = store.state.activities[t.id]?.verb, store.state.activities[t.id]?.state == .working { return "\(verb)…" }
             return "Working…"
         case .needsInput:
             return store.state.pendingPermission(forThread: t.id).map { "Wants to use \($0.toolName)" } ?? "Needs your input"
         case .failed: return "Failed"
         case .exited:
-            return t.lastExit?.what == .shell || t.kind == .terminal ? "Shell exited" : "Claude ended"
+            if t.lastExit?.what == .shell || (t.kind == .terminal && t.lastExit == nil) { return "Shell exited" }
+            return t.resumable == true ? "Claude ended" : "Claude didn't start"
         case .dormant: return "Resumes when opened"
         case .done: return "Done"
         case .idle:
@@ -396,7 +397,7 @@ private struct WorktreeRow: View {
         HStack(spacing: 7) {
             Image(systemName: "folder").font(.system(size: 10, weight: .medium)).foregroundStyle(Chrome.textTertiary).frame(width: 12)
             Text((worktree.path as NSString).lastPathComponent).font(.system(size: 12)).foregroundStyle(Chrome.textSecondary).lineLimit(1)
-            if let b = worktree.branch {
+            if let b = worktree.branch, WorktreeFolder.name(for: b) != (worktree.path as NSString).lastPathComponent {
                 Text(b).font(.system(size: 11)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
             }
             if worktree.dirty == true {

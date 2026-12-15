@@ -5,6 +5,14 @@ import SwiftUI
 struct TabBarView: View {
     @Environment(AppModel.self) private var model
 
+    private var tabStrip: some View {
+        HStack(spacing: 3) {
+            ForEach(Array(model.tabs.tabs.enumerated()), id: \.element) { index, tab in
+                TabItem(tab: tab, index: index, compact: model.tabs.tabs.count > 6).id(tab)
+            }
+        }
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             if model.columnVisibility == .detailOnly {
@@ -12,14 +20,20 @@ struct TabBarView: View {
                 Color.clear.frame(width: 70, height: 1)
                 BarButton(symbol: "sidebar.left", help: "Show Sidebar (⌃⌘S)") { model.toggleSidebar() }
             }
-            // Tabs shrink like Safari's when there are many; the rest of the row stays a drag area.
-            HStack(spacing: 3) {
-                ForEach(Array(model.tabs.tabs.enumerated()), id: \.element) { index, tab in
-                    TabItem(tab: tab, index: index)
+            // Tabs shrink like Safari's; past a handful they scroll instead of pushing the window wider than it is.
+            if model.tabs.tabs.count <= 6 {
+                tabStrip
+                    .padding(.vertical, 5)
+                    .layoutPriority(1)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        tabStrip.padding(.vertical, 5)
+                    }
+                    .onChange(of: model.selectedTab) { if let t = model.selectedTab { withAnimation { proxy.scrollTo(t) } } }
                 }
+                .layoutPriority(1)
             }
-            .padding(.vertical, 5)
-            .layoutPriority(1)
             PlusMenuButton()
             WindowDragArea().frame(minWidth: 24, maxWidth: .infinity, maxHeight: .infinity)
             BarButton(symbol: "sidebar.right", help: "Agents & Transcript (⌘B)", active: model.rightPanel != nil) {
@@ -84,6 +98,7 @@ private struct TabItem: View {
     @Environment(AppModel.self) private var model
     var tab: TabID
     var index: Int
+    var compact = false
     @State private var hover = false
     @State private var dropTarget = false
     @State private var editing = false
@@ -114,7 +129,7 @@ private struct TabItem: View {
                     .foregroundStyle(selected ? Chrome.textPrimary : Chrome.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(minWidth: 24, maxWidth: 180, alignment: .leading)
+                    .frame(minWidth: 24, maxWidth: compact ? 130 : 180, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                 if model.split == tab {
                     Image(systemName: "rectangle.split.2x1").font(.system(size: 9.5)).foregroundStyle(Chrome.textTertiary)

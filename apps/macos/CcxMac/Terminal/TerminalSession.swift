@@ -37,8 +37,9 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     @ObservationIgnored var scrolledBack = false
     /// Jump to live before typing while scrolled back (set by the owner; returns when done).
     @ObservationIgnored var jumpToLive: (@MainActor () async -> Void)?
-    /// A user drag in the terminal (the selection hint).
-    @ObservationIgnored var onUserDrag: (@MainActor () -> Void)?
+    /// Whether to re-attach after the bridge closed: not when the tab's shell or claude ended (the exit banner offers
+    /// Restart / Resume instead of silently starting a new shell).
+    @ObservationIgnored var shouldReattach: (@MainActor () -> Bool)?
     @ObservationIgnored private var heldInput: [UInt8] = []
     @ObservationIgnored private var jumping = false
     @ObservationIgnored private var displayLink: CADisplayLink?
@@ -272,11 +273,16 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
 
     /// Type text into the terminal as if the user did (Start Claude, Resume Conversation).
     func sendText(_ text: String) {
+        noteUserTyped()
         deliver(Array(text.utf8)[...])
     }
 
-    private func deliver(_ data: ArraySlice<UInt8>) {
+    /// A key press in this terminal (not the emulator's own replies to tmux's queries).
+    func noteUserTyped() {
         if !userTyped { userTyped = true }
+    }
+
+    private func deliver(_ data: ArraySlice<UInt8>) {
         guard scrolledBack || jumping, let jumpToLive else {
             pty?.send(data)
             return
@@ -308,6 +314,9 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self, !Task.isCancelled else { return }
+            // Give the daemon's thread.updated (lastExit) a moment to arrive first.
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, self.shouldReattach?() ?? true else { return }
             switch self.phase {
             case .closed, .failed: self.connect()
             default: break

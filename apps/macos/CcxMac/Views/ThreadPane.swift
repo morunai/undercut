@@ -63,7 +63,7 @@ struct ThreadPane: View {
                             .buttonStyle(PrimaryButtonStyle())
                     }
                 }
-                if thread.awaitingTrust == true {
+                if thread.awaitingTrust == true, TabExitState.of(thread) == nil {
                     Banner(symbol: "lock.shield", tint: .ccxStatusNeedsInputDot,
                            title: "Claude asks whether to trust this folder",
                            detail: thread.workingDirectory.map(Format.shortPath)) {
@@ -106,7 +106,7 @@ struct ThreadPane: View {
 
     private var hasBanner: Bool {
         (model.store.openElsewhere(thread.id) != nil && { if case .terminal = ThreadPaneContent.of(thread) { true } else { false } }())
-            || thread.awaitingTrust == true
+            || (thread.awaitingTrust == true && TabExitState.of(thread) == nil)
             || model.store.state.pendingPermission(forThread: thread.id) != nil || TabExitState.of(thread) != nil
     }
 }
@@ -136,7 +136,8 @@ private struct ThreadHeader: View {
         let s = store.state.statuslines[thread.id]
         PaneHeader {
             StatusDot(status: thread.status, size: 7, live: store.isConnected)
-            if store.indicator(for: thread, now: .now) == nil || thread.status != .working {
+            // One line only: the live working line when Claude is busy, else the status.
+            if store.indicator(for: thread, now: .now) == nil {
                 Text(statusText(store))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Chrome.textSecondary)
@@ -186,7 +187,7 @@ private struct ThreadHeader: View {
             if let s {
                 Meters(statusline: s)
             }
-            if model.store.isPlainShell(thread) && thread.status != .exited {
+            if model.store.isPlainShell(thread) && TabExitState.of(thread) == nil {
                 Button { model.startClaude(thread.id) } label: {
                     Label("Start Claude", systemImage: "sparkle").font(.system(size: 11.5, weight: .semibold))
                 }
@@ -282,7 +283,9 @@ struct TerminalWell: View {
                               background: NSColor(hex: theme.background),
                               onScroll: { history?.noteScrolled() },
                               onDrag: { model.noteTerminalDrag() })
-            TerminalOverlay(session: session)
+            if thread.map({ TabExitState.of($0) == nil }) ?? true {
+                TerminalOverlay(session: session)
+            }
             if let thread, let history {
                 ScrollPositionOverlay(history: history)
                 if model.store.isPlainShell(thread), session.screenLooksEmpty, !session.userTyped, session.phase == .ready,

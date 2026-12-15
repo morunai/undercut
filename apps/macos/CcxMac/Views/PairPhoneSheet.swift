@@ -70,6 +70,7 @@ private struct PairingOfferView: View {
                             }
                             Text("You confirm the phone here before it gets access.")
                                 .font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -88,7 +89,7 @@ private struct PairingOfferView: View {
             }
             HStack(spacing: 8) {
                 Button("Paired Devices…") {
-                    UserDefaults.standard.set("devices", forKey: "ccx.settingsTab")
+                    AppModel.sharedDefaults.set("devices", forKey: "ccx.settingsTab")
                     dismiss()
                     openSettings()
                 }

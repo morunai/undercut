@@ -61,10 +61,19 @@ enum Automation {
         case "add-project": if parts.count > 1 { Task { await model.addProject(path: String(command.dropFirst("add-project:".count))) } }
         case "selection-hint": model.selectionHintVisible = true
         case "recheck": Task { await model.daemon.recheckPrerequisites() }
-        case "settings-tab": if parts.count > 1 { UserDefaults.standard.set(parts[1], forKey: "ccx.settingsTab") }
+        case "settings-tab": if parts.count > 1 { AppModel.sharedDefaults.set(parts[1], forKey: "ccx.settingsTab") }
+        case "settings":
+            if parts.count > 1 { AppModel.sharedDefaults.set(parts[1], forKey: "ccx.settingsTab") }
+            NSApp.activate(ignoringOtherApps: true)
+            if let menu = NSApp.mainMenu?.items.first?.submenu,
+               let i = menu.items.firstIndex(where: { $0.keyEquivalent == "," }) {
+                menu.performActionForItem(at: i)
+            }
         case "start-claude": if parts.count > 1 { model.startClaude(parts[1]) }
         case "fork": if parts.count > 1 { model.fork(parts[1]) }
         case "unnest": if parts.count > 1 { Task { await model.store.moveThread(parts[1], under: nil) } }
+        case "dismiss-recovery": model.dismissRecovery()
+        case "fake-prereq": model.daemon.debugFakeMissingTools()
         case "onboarding":
             model.daemon.debugShowOnboarding()
         case "delete-now":
@@ -74,14 +83,12 @@ enum Automation {
             let id = sub[0]
             let remove = parts.count > 2 ? parts[2] == "1" : (sub.count > 1 && sub[1] == "1")
             let title = model.store.thread(id)?.title ?? ""
-            let repo = model.store.thread(id).flatMap { model.store.project($0.projectID)?.repoPath }
             Task {
                 let (r, response) = await model.store.deleteThreadWithReceipt(id, choices: DeleteRequestChoices(removeWorktree: remove, deleteBranch: remove ? nil : false))
                 guard r == .deleted else { model.store.info("Not deleted: \(r.message ?? "")"); return }
                 model.close(.thread(id))
-                let lines = response.map { DeletePreviewText.receipt($0, repoPath: repo) } ?? []
-                let kept = lines.filter { $0.tone == .keep && !$0.text.hasPrefix("Your main folder") }.map(\.text)
-                model.store.info((["Deleted “\(title)”."] + kept).joined(separator: " "), revealPath: lines.first { $0.revealPath != nil }?.revealPath)
+                let receipt = DeletePreviewText.receiptSentence(response, title: title, ended: false)
+                model.store.info(receipt.text, revealPath: receipt.reveal)
             }
         case "type":
             guard parts.count > 1, let tab = model.selectedTab else { return }

@@ -46,8 +46,12 @@ final class TerminalHostView: NSView {
         monitor = nil
         guard window != nil else { return }
         // Observe (never consume) wheel and drag events aimed at this terminal.
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDragged, .leftMouseUp, .keyDown]) { [weak self] event in
             guard let self, event.window === self.window, let view = self.session?.view else { return event }
+            if event.type == .keyDown {
+                if self.window?.firstResponder === view { MainActor.assumeIsolated { self.session?.noteUserTyped() } }
+                return event
+            }
             let p = view.convert(event.locationInWindow, from: nil)
             guard view.bounds.contains(p) else { return event }
             switch event.type {
@@ -85,7 +89,7 @@ final class TerminalHostView: NSView {
         let changed = self.session !== session || self.padding != padding
         self.padding = padding
         if self.session !== session {
-            self.session?.view.removeFromSuperview()
+            if let old = self.session?.view, old.superview === self { old.removeFromSuperview() }
             self.session = session
             session.view.removeFromSuperview()
             addSubview(session.view)
@@ -101,7 +105,8 @@ final class TerminalHostView: NSView {
 
     @MainActor
     func detach() {
-        session?.view.removeFromSuperview()
+        // Only if it is still ours: a new host (split, tab switch) may already have taken the view.
+        if let view = session?.view, view.superview === self { view.removeFromSuperview() }
     }
 
     override func layout() {

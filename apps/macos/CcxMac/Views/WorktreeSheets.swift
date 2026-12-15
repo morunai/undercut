@@ -29,6 +29,8 @@ final class BranchPickerModel {
     let projectId: String
     var query = ""
     private(set) var branches: [BranchInfo] = []
+    /// Every branch (the unfiltered load): what "Create from" offers.
+    private(set) var allBranches: [BranchInfo] = []
     private(set) var defaultBranch: String?
     private(set) var currentHead: String?
     private(set) var loaded = false
@@ -41,7 +43,7 @@ final class BranchPickerModel {
         self.api = api
     }
 
-    var hasRemote: Bool { branches.contains(where: \.isRemote) }
+    var hasRemote: Bool { allBranches.contains(where: \.isRemote) }
 
     func load(debounce: Bool = false) {
         task?.cancel()
@@ -52,7 +54,9 @@ final class BranchPickerModel {
             do {
                 let r = try await self.api.listBranches(projectId: self.projectId, query: q.isEmpty ? nil : q, title: nil)
                 guard !Task.isCancelled else { return }
+                guard q == self.query.trimmingCharacters(in: .whitespaces) else { return }
                 self.branches = q.isEmpty ? Self.emptyOrder(r) : r.branches
+                if q.isEmpty { self.allBranches = Self.emptyOrder(r) }
                 if q.isEmpty || self.defaultBranch == nil {
                     self.defaultBranch = r.defaultBranch
                     self.currentHead = r.currentHead
@@ -67,7 +71,8 @@ final class BranchPickerModel {
 
     /// With an empty field: the default branch and the current HEAD first, then the daemon's order (recent first).
     static func emptyOrder(_ r: ListBranchesResponse) -> [BranchInfo] {
-        let pinned = [r.defaultBranch, r.currentHead].compactMap { $0 }
+        var pinned: [String] = []
+        for n in [r.defaultBranch, r.currentHead].compactMap({ $0 }) where !pinned.contains(n) { pinned.append(n) }
         let top = pinned.compactMap { name in r.branches.first { $0.name == name } }
         return top + r.branches.filter { b in !top.contains { $0.name == b.name } }
     }
@@ -159,13 +164,13 @@ struct NewWorktreeSheet: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 1) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
                             BranchRowView(row: row, highlighted: i == highlighted, openThread: { id in
                                 dismiss()
                                 model.open(.thread(id))
                             }, openWorktree: { path in openIn(path) }) { choose(row) }
-                            .id(i)
+                            .id(row.id)
                             .onHover { if $0 { highlighted = i } }
                         }
                         if rows.isEmpty {
@@ -178,7 +183,7 @@ struct NewWorktreeSheet: View {
                 .frame(height: 250)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.03)))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.07)))
-                .onChange(of: highlighted) { proxy.scrollTo(highlighted) }
+                .onChange(of: highlighted) { if rows.indices.contains(highlighted) { proxy.scrollTo(rows[highlighted].id) } }
             }
             HStack {
                 Text("↑↓ to move · Return to pick · Esc to close").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
@@ -358,14 +363,14 @@ private struct BaseStep: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        let candidates = picker.branches.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
+        let candidates = picker.allBranches.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
         let chips = chipNames
         VStack(alignment: .leading, spacing: 8) {
             if !chips.isEmpty {
                 HStack(spacing: 6) {
                     ForEach(chips, id: \.self) { name in
                         Button { base = name } label: {
-                            Text(name == picker.currentHead && !picker.branches.contains(where: { $0.name == name }) ? "HEAD" : name)
+                            Text(name == picker.currentHead && !picker.allBranches.contains(where: { $0.name == name }) ? "HEAD" : name)
                                 .font(.system(size: 11.5, design: .monospaced))
                                 .padding(.horizontal, 9).padding(.vertical, 3)
                                 .background(Capsule().fill(base == name ? Color.ccxAccentDefault.opacity(0.4) : Color.white.opacity(0.07)))
@@ -419,7 +424,7 @@ private struct BaseStep: View {
             }
         }
         .onAppear {
-            base = picker.defaultBranch ?? picker.currentHead ?? picker.branches.first?.name
+            base = picker.defaultBranch ?? picker.currentHead ?? picker.allBranches.first?.name
             fetch = picker.hasRemote
             focused = true
         }
@@ -428,7 +433,7 @@ private struct BaseStep: View {
     private var chipNames: [String] {
         var out: [String] = []
         for n in [picker.defaultBranch, "main", "develop", picker.currentHead].compactMap({ $0 }) where !out.contains(n) {
-            if n == picker.currentHead || picker.branches.contains(where: { $0.name == n }) { out.append(n) }
+            if n == picker.currentHead || picker.allBranches.contains(where: { $0.name == n }) { out.append(n) }
         }
         return out
     }

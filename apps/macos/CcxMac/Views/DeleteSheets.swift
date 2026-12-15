@@ -44,13 +44,33 @@ enum DeletePreviewText {
         }
     }
 
+    /// What stops, short: Claude's own helpers (MCP servers it started) are one line, commands are shortened.
+    static func stopLines(_ processes: [DeleteProcess]) -> [ConsequenceLine] {
+        guard !processes.isEmpty else { return [ConsequenceLine(tone: .info, text: "Nothing is running in it right now.")] }
+        let hasClaude = processes.contains { $0.what == .claude }
+        var out: [ConsequenceLine] = []
+        if hasClaude { out.append(ConsequenceLine(tone: .stop, text: "Quits Claude. A reply in progress is interrupted.")) }
+        let shells = processes.filter { $0.what == .shell }
+        for sh in shells { out.append(ConsequenceLine(tone: .stop, text: "Ends the shell (\(shortCommand(sh.command)))." )) }
+        let programs = processes.filter { $0.what == .program }
+        if hasClaude, !programs.isEmpty {
+            out.append(ConsequenceLine(tone: .stop, text: "Stops \(programs.count == 1 ? "a helper" : "\(programs.count) helpers") Claude started (MCP servers, tools)."))
+        } else {
+            for p in programs { out.append(ConsequenceLine(tone: .stop, text: "Stops \(shortCommand(p.command)).")) }
+        }
+        return out
+    }
+
+    /// "/opt/homebrew/bin/node /x/y/server.js --flag" → "node server.js --flag" (≤ 40 characters).
+    static func shortCommand(_ command: String) -> String {
+        let parts = command.split(separator: " ").map { String($0) }
+        let short = parts.map { $0.hasPrefix("/") ? ($0 as NSString).lastPathComponent : $0 }.joined(separator: " ")
+        return short.count > 40 ? String(short.prefix(39)) + "…" : short
+    }
+
     static func lines(_ p: ThreadDeletePreview, repoPath: String?) -> [ConsequenceLine] {
         var out: [ConsequenceLine] = []
-        if p.processes.isEmpty {
-            out.append(ConsequenceLine(tone: .info, text: "Nothing is running in it right now."))
-        } else {
-            out += p.processes.map { ConsequenceLine(tone: .stop, text: processLine($0)) }
-        }
+        out += stopLines(p.processes)
         if let wt = p.worktree {
             out.append(worktreeLine(wt, owner: p.newWorktreeOwner))
         }
@@ -134,6 +154,28 @@ enum DeletePreviewText {
         return out
     }
 
+    /// One sentence for the receipt toast: "Deleted “Fix cart”. Kept its folder fix-cart and the branch fix-cart."
+    static func receiptSentence(_ r: DeleteThreadResponse?, title: String, ended: Bool) -> (text: String, reveal: String?) {
+        var head = ended ? "Ended “\(title)”." : "Deleted “\(title)”."
+        guard let r else { return (head, nil) }
+        var kept: [String] = []
+        var removed: [String] = []
+        var reveal: String?
+        if let wt = r.worktree, wt.reason != .mainRepo, wt.reason != .notOwned {
+            let name = (wt.path as NSString).lastPathComponent
+            if wt.action == .keep { kept.append("its folder \(name)"); reveal = wt.path } else { removed.append("its folder") }
+        } else if let k = r.keptWorktree {
+            kept.append("its folder \((k as NSString).lastPathComponent)")
+            reveal = k
+        }
+        if let b = r.branch, b.reason != .notOwned {
+            if b.action == .keep { kept.append("the branch \(b.name)") } else { removed.append("the branch \(b.name)") }
+        }
+        if !removed.isEmpty { head += " Removed \(removed.joined(separator: " and "))." }
+        if !kept.isEmpty { head += " Kept \(kept.joined(separator: " and "))." }
+        return (head, reveal)
+    }
+
     /// Worth a receipt sheet: some work was kept outside the project folder.
     static func hasKeptWork(_ lines: [ConsequenceLine]) -> Bool { lines.contains { $0.revealPath != nil } }
 
@@ -145,13 +187,17 @@ enum DeletePreviewText {
         }
         let procs = p.threads.flatMap(\.processes)
         let claudes = procs.count { $0.what == .claude }
-        let others = procs.filter { $0.what != .claude }
+        let shells = procs.filter { $0.what == .shell }
+        let programs = p.threads.flatMap { t in t.processes.contains { $0.what == .claude } ? [] : t.processes.filter { $0.what == .program } }
         if claudes > 0 {
             out.append(ConsequenceLine(tone: .stop, text: "Quits \(claudes == 1 ? "the Claude session" : "\(claudes) Claude sessions") running there."))
         }
-        if !others.isEmpty {
-            let names = others.map(\.command).prefix(3).joined(separator: ", ")
-            out.append(ConsequenceLine(tone: .stop, text: "Ends \(others.count == 1 ? "a shell" : "\(others.count) shells and programs") (\(names)\(others.count > 3 ? ", …" : ""))."))
+        if !shells.isEmpty || !programs.isEmpty {
+            var seen: [String] = []
+            for c in (programs + shells).map({ DeletePreviewText.shortCommand($0.command) }) where !seen.contains(c) { seen.append(c) }
+            let names = seen.prefix(3).joined(separator: ", ")
+            let n = shells.count + programs.count
+            out.append(ConsequenceLine(tone: .stop, text: "Ends \(n == 1 ? "a shell or program" : "\(n) shells and programs") (\(names)\(seen.count > 3 ? ", …" : ""))."))
         }
         for path in p.removedPaths {
             out.append(ConsequenceLine(tone: .remove, text: "Removes the worktree folder \(Format.shortPath(path))."))
@@ -286,7 +332,7 @@ struct DeleteThreadSheet: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Toggle(isOn: $removeWorktree) {
                                     Text("Remove worktree folder ").font(.system(size: 12.5))
-                                        + Text(Format.shortPath(wt.path)).font(.system(size: 12, design: .monospaced))
+                                        + Text((wt.path as NSString).lastPathComponent).font(.system(size: 12, design: .monospaced))
                                 }
                                 .toggleStyle(.checkbox)
                                 .accessibilityIdentifier("delete.removeWorktree")
@@ -312,7 +358,7 @@ struct DeleteThreadSheet: View {
                                 .accessibilityIdentifier("delete.deleteBranch")
                                 if let note = plan.branchNote(removeWorktree: removeWorktree) {
                                     Text(note).font(.system(size: 11.5))
-                                        .foregroundStyle(b.merged == false ? Color.ccxStatusNeedsInputFg : Chrome.textTertiary)
+                                        .foregroundStyle(note.contains("not merged") || note.contains("Not merged") ? Color.ccxStatusNeedsInputFg : Chrome.textTertiary)
                                         .padding(.leading, 20)
                                 }
                             }
@@ -386,11 +432,10 @@ struct DeleteThreadSheet: View {
             switch r {
             case .deleted:
                 model.close(.thread(threadId))
-                // A compact receipt: what was kept, with Reveal in Finder.
-                let lines = response.map { DeletePreviewText.receipt($0, repoPath: repo) } ?? []
-                let kept = lines.filter { $0.tone == .keep && !$0.text.hasPrefix("Your main folder") }.map(\.text)
-                let head = kind == .terminal && preview?.worktree?.owned != true ? "Ended “\(title)”." : "Deleted “\(title)”."
-                model.store.info(([head] + kept).joined(separator: " "), revealPath: lines.first { $0.revealPath != nil }?.revealPath)
+                // A compact receipt: what was removed and kept, with Reveal in Finder.
+                let receipt = DeletePreviewText.receiptSentence(response, title: title,
+                                                                ended: kind == .terminal && preview?.worktree?.owned != true)
+                model.store.info(receipt.text, revealPath: receipt.reveal)
                 dismiss()
             case .needsForce(let why):
                 refusal = "Nothing was deleted. \(why)"
@@ -411,7 +456,7 @@ private struct LaneChoice: View {
         VStack(alignment: .leading, spacing: 2) {
             Toggle(isOn: $remove) {
                 Text("Also remove worktree ").font(.system(size: 12.5))
-                    + Text("\(lane.repo)/\(lane.branch ?? (lane.path as NSString).lastPathComponent)").font(.system(size: 12, design: .monospaced))
+                    + Text("\((lane.repo as NSString).lastPathComponent) · \(lane.branch ?? (lane.path as NSString).lastPathComponent)").font(.system(size: 12, design: .monospaced))
             }
             .toggleStyle(.checkbox)
             if let n = lane.dirtyFiles, n > 0 {
@@ -459,11 +504,7 @@ struct DeleteChoicesPlan {
                       discardChanges: discardsChanges(removeWorktree: removeWorktree) ? true : nil)
     }
 
-    var stopLines: [ConsequenceLine] {
-        preview.processes.isEmpty
-            ? [ConsequenceLine(tone: .info, text: "Nothing is running in it right now.")]
-            : preview.processes.map { ConsequenceLine(tone: .stop, text: DeletePreviewText.processLine($0)) }
-    }
+    var stopLines: [ConsequenceLine] { DeletePreviewText.stopLines(preview.processes) }
 
     func keptFolderLine(_ wt: DeleteWorktreePlan) -> ConsequenceLine {
         if wt.reason == .notOwned, let text = wt.reasonText {

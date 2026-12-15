@@ -205,7 +205,7 @@ final class DeleteChoicesPlanTests: XCTestCase {
 
     func testProjectPreviewSaysTheFolderIsNotTouched() {
         let thread: [String: Any] = ["threadId": "thr_1", "title": "Fix", "kind": "task", "closesTab": true,
-                                     "processes": [["pid": 1, "what": "claude", "command": "claude"], ["pid": 2, "what": "program", "command": "npm run dev"]],
+                                     "processes": [["pid": 1, "what": "claude", "command": "claude"], ["pid": 2, "what": "shell", "command": "/bin/zsh -l"]],
                                      "worktree": ["path": "/wt/dirty", "action": "keep", "reason": "dirty"],
                                      "mainRepoTouched": false, "conversationKept": true, "requiresForce": false, "childrenMovedToTopLevel": []]
         let p = Fixtures.decode(ProjectDeletePreview.self, ["projectId": "prj_1", "name": "shop", "repoPath": "/src/shop", "threads": [thread],
@@ -213,7 +213,7 @@ final class DeleteChoicesPlanTests: XCTestCase {
                                                             "lanes": [], "mainRepoTouched": false, "requiresForce": true])
         let text = DeletePreviewText.projectLines(p).map(\.text).joined(separator: "\n")
         XCTAssertTrue(text.contains("Quits the Claude session"))
-        XCTAssertTrue(text.contains("npm run dev"))
+        XCTAssertTrue(text.contains("zsh -l"))
         XCTAssertTrue(text.contains("Removes the worktree folder /wt/clean"))
         XCTAssertTrue(text.contains("uncommitted changes"))
         XCTAssertTrue(text.contains("/src/shop and its files are not touched"))

@@ -181,6 +181,13 @@ final class DaemonManager {
     }
 
     #if DEBUG
+    /// Screenshot aid: what a Mac without tmux and with Claude Code signed out looks like.
+    func debugFakeMissingTools() {
+        let json = #"{"tmux":{"name":"tmux","ok":false,"minVersion":"3.2","problem":"tmux is not installed.","fix":"brew install tmux"},"claude":{"name":"claude","ok":true,"path":"/Users/me/.local/bin/claude","version":"2.1.347","signedIn":false,"problem":"Claude Code is not signed in.","fix":"Run `claude` once in a terminal and sign in."},"git":{"name":"git","ok":true,"path":"/usr/bin/git","version":"2.50.1"},"checkedAt":1}"#
+        daemonTools = try? JSONDecoder().decode(Prerequisites.self, from: Data(json.utf8))
+        readiness = try? JSONDecoder().decode(Readiness.self, from: Data(#"{"service":true,"claude":false}"#.utf8))
+    }
+
     /// Screenshot aid: show the onboarding over a running app.
     func debugShowOnboarding() {
         installComplete = true

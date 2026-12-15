@@ -102,7 +102,7 @@ enum CursorShape: String, CaseIterable, Identifiable, Sendable {
 @Observable
 final class TerminalSettings {
     /// An isolated instance (own port / launchd label) keeps its settings in its own suite, never the real app's.
-    static let shared = TerminalSettings(defaults: AppModel.defaults(for: DaemonConfig.fromEnvironment()))
+    static let shared = TerminalSettings(defaults: AppModel.sharedDefaults)
 
     /// Font family name; `systemMono` = SF Mono (the system monospaced font).
     var fontFamily: String { didSet { save() } }

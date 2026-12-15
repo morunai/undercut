@@ -188,6 +188,7 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         let path = switch target {
         case .thread(let id): "v1/threads/\(escape(id))/pty"
         case .lane(let id): "v1/lanes/\(escape(id))/pty"
+        case .terminal(let id): "v1/terminals/\(escape(id))/pty"
         }
         // The desktop is the primary terminal: it sets the window size; a phone attaches as a viewer (Q3).
         let url = endpoint.webSocketURL(path: path, query: [

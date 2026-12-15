@@ -98,11 +98,12 @@ private struct DetailBody: View {
             ProjectLanding(project: project)
         } else if let tab = model.selectedTab {
             if let split = model.split {
-                HSplitView {
+                HStack(spacing: 0) {
                     SplitPane(tab: tab, focused: !model.splitFocused, isSplit: false)
-                        .frame(minWidth: 320)
+                        .frame(minWidth: 280, maxWidth: .infinity)
+                    Rectangle().fill(Chrome.hairline).frame(width: 1)
                     SplitPane(tab: split, focused: model.splitFocused, isSplit: true)
-                        .frame(minWidth: 320)
+                        .frame(minWidth: 280, maxWidth: .infinity)
                 }
             } else {
                 TabContent(tab: tab)

@@ -101,6 +101,9 @@ final class AppModel {
     /// The unit tests run inside the app: never touch a daemon or launchd from there.
     static var isUnitTestHost: Bool { ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil }
 
+    /// This instance's defaults (an isolated instance's own suite).
+    nonisolated(unsafe) static let sharedDefaults = defaults(for: DaemonConfig.fromEnvironment())
+
     /// A test/preview instance (own port or launchd label) keeps its UI state apart from the real one.
     nonisolated static func defaults(for config: DaemonConfig) -> UserDefaults {
         config.isIsolated ? (UserDefaults(suiteName: "dev.ccx.mac.\(config.label).\(config.port)") ?? .standard) : .standard
@@ -308,7 +311,13 @@ final class AppModel {
 
     func terminalSession(_ target: PtyTarget) -> TerminalSession {
         let s = terminals.session(for: target)
-        if case .thread(let id) = target, s.jumpToLive == nil { wire(s, to: history(id)) }
+        if case .thread(let id) = target, s.jumpToLive == nil {
+            wire(s, to: history(id))
+            s.shouldReattach = { [weak self] in
+                guard let t = self?.store.thread(id) else { return true }
+                return TabExitState.of(t) == nil
+            }
+        }
         return s
     }
 
@@ -340,13 +349,16 @@ final class AppModel {
             if t.kind == .terminal {
                 if t.status == .exited || t.lastExit?.what == .shell {
                     guard await store.resume(threadId, doing: "Couldn't restart the shell") else { return }
+                    terminals.existing(.thread(threadId))?.reconnectIfNeeded()
                 }
                 open(.thread(threadId))
                 let session = terminalSession(.thread(threadId))
                 let command = sessionId.map { "claude --resume \($0)\r" } ?? "claude\r"
                 await session.whenReady { session.sendText(command) }
             } else {
-                await store.resume(threadId, doing: sessionId == nil ? "Couldn't start Claude" : "Couldn't resume the conversation")
+                if await store.resume(threadId, doing: sessionId == nil ? "Couldn't start Claude" : "Couldn't resume the conversation") {
+                    terminals.existing(.thread(threadId))?.reconnectIfNeeded()
+                }
                 open(.thread(threadId))
             }
         }
@@ -355,6 +367,15 @@ final class AppModel {
     func restartShell(_ threadId: String) {
         Task {
             if await store.resume(threadId, doing: "Couldn't restart the shell") {
+                terminals.existing(.thread(threadId))?.reconnectIfNeeded()
+            }
+        }
+    }
+
+    /// Resume / retry in a claude thread: reopen, then re-attach the view that stayed on the exit screen.
+    func reopenClaude(_ threadId: String) {
+        Task {
+            if await store.resume(threadId, doing: "Couldn't start Claude") {
                 terminals.existing(.thread(threadId))?.reconnectIfNeeded()
             }
         }

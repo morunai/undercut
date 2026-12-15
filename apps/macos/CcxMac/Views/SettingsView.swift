@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Settings window: Terminal look, background service, shortcuts.
 struct SettingsView: View {
-    @AppStorage("ccx.settingsTab") private var tab = "terminal"
+    @AppStorage("ccx.settingsTab", store: AppModel.sharedDefaults) private var tab = "terminal"
 
     var body: some View {
         TabView(selection: $tab) {

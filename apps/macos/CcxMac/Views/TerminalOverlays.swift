@@ -158,19 +158,36 @@ private struct MatchRow: View {
         .onHover { hover = $0 }
     }
 
-    /// The line with its match ranges (UTF-16 offsets) emphasised.
+    /// The line with its match ranges (UTF-16 offsets) highlighted; a match far into a long line is brought into
+    /// view by cutting the start ("…").
     static func highlighted(_ m: HistoryMatch) -> Text {
+        Text(attributed(m))
+    }
+
+    static func attributed(_ m: HistoryMatch, lead: Int = 24) -> AttributedString {
         let ns = m.text as NSString
-        var out = Text("")
-        var cursor = 0
-        for r in m.ranges.sorted(by: { $0.start < $1.start }) where r.start >= cursor && r.end <= ns.length && r.end > r.start {
-            if r.start > cursor { out = out + Text(ns.substring(with: NSRange(location: cursor, length: r.start - cursor))).foregroundColor(Chrome.textSecondary) }
-            out = out + Text(ns.substring(with: NSRange(location: r.start, length: r.end - r.start)))
-                .foregroundColor(Color.black).bold()
-                .underline(false)
+        let ranges = m.ranges.filter { $0.start >= 0 && $0.end <= ns.length && $0.end > $0.start }.sorted { $0.start < $1.start }
+        let cut = max(0, (ranges.first?.start ?? 0) - lead)
+        var out = AttributedString(cut > 0 ? "…" : "")
+        out.foregroundColor = Chrome.textTertiary
+        var cursor = cut
+        for r in ranges where r.start >= cursor {
+            if r.start > cursor {
+                var plain = AttributedString(ns.substring(with: NSRange(location: cursor, length: r.start - cursor)))
+                plain.foregroundColor = Chrome.textSecondary
+                out += plain
+            }
+            var hit = AttributedString(ns.substring(with: NSRange(location: r.start, length: r.end - r.start)))
+            hit.foregroundColor = .black
+            hit.backgroundColor = Color(red: 0.98, green: 0.80, blue: 0.30)
+            out += hit
             cursor = r.end
         }
-        if cursor < ns.length { out = out + Text(ns.substring(from: cursor)).foregroundColor(Chrome.textSecondary) }
+        if cursor < ns.length {
+            var rest = AttributedString(ns.substring(from: cursor))
+            rest.foregroundColor = Chrome.textSecondary
+            out += rest
+        }
         return out
     }
 }
