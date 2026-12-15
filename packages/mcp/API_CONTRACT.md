@@ -65,7 +65,7 @@ Response `200`:
 ```
 
 `{ "state": { "projects": [...], "threads": [...] } }` is also accepted.
-Fields read: `Project.{id,name,repoPath}`, `Thread.{id,projectId,title,status,parentThreadId,statusNote}`.
+Fields read: `Project.{id,name,repoPath,kind}`, `Thread.{id,projectId,title,status,parentThreadId,statusNote}`.
 
 ### `POST /v1/threads` — existing (SPEC §4.7)
 
@@ -78,18 +78,22 @@ Request:
   "projectId": "p2", // resolved client-side from a name/id/repo dir name
   "title": "Invoice CSV", // single line, ≤ 80 chars
   "kind": "task", // always "task" from MCP
-  "prompt": "Add CSV export…" // first user message; daemon delivers it once the TUI is ready
+  "prompt": "Add CSV export…", // first user message; daemon delivers it once the TUI is ready
+  "worktree": true // repo projects only; omitted for a workspace project (ADR 0003)
 }
 ```
 
-Only SPEC §4.7 fields are sent, so a daemon that rejects unknown request keys
-(`additionalProperties: false`) still accepts it. (Possible later addition, not
-sent today: `spawnedByThreadId`, to record which thread asked for the spawn
-without making it a fork parent.)
+`worktree: true` gives the new thread its own git worktree on a new branch named
+after the title. Without it the daemon starts claude in the project's checkout,
+where it would share files with the thread that spawned it. A workspace project
+(`Project.kind: "workspace"`) refuses a worktree, so the key is left out there and
+the thread runs at the workspace root. (Possible later addition, not sent today:
+`spawnedByThreadId`, to record which thread asked for the spawn without making it
+a fork parent.)
 
 Response `200`/`201`: the created `Thread`, or any object with a `thread` key
 (e.g. `{ "project": Project, "thread": Thread }`). Fields read: `id`, `title`,
-`status`, `tmuxWindow`, `branch`.
+`status`, `tmuxWindow`, `branch`, `worktreePath`.
 
 ### `POST /v1/threads/:id/fork` — existing (SPEC §4.7)
 
