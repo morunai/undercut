@@ -17,4 +17,9 @@
    colour and only selects the bold face; colours 8–255 always paint their own palette entry (upstream shifted every
    index > 7 down by 8 and drew it bold). With it on, bold brightens 0–7 (upstream skipped white).
 
-To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–5, rebuild.
+6. `Terminal.swift` (`cmdScrollUp`, `cmdScrollDown`, `cmdInsertLines`, `cmdDeleteLines`): with left/right margin
+   mode on but the margins spanning the full width (what tmux sends), take the line-rotation path instead of copying
+   every cell of every row per scrolled line. tmux scrolling 2 000 000 lines spent ~90% of the main thread in
+   `BufferLine.copyFrom` and kept the screen seconds behind (apps/macos/PERF.md).
+
+To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–6, rebuild.

@@ -8,15 +8,23 @@ struct TerminalContainer: NSViewRepresentable {
     var padding: CGFloat
     var background: NSColor
     var focusOnAppear: Bool = true
+    /// The wheel / trackpad scrolled the terminal (tmux copy mode: the position indicator refreshes).
+    var onScroll: () -> Void = {}
+    /// A plain drag (no Shift) in the terminal: tmux selects; the hint explains it once.
+    var onDrag: () -> Void = {}
 
     func makeNSView(context: Context) -> TerminalHostView {
         let host = TerminalHostView()
         host.install(session: session, padding: padding, background: background, focus: focusOnAppear)
+        host.onScroll = onScroll
+        host.onDrag = onDrag
         return host
     }
 
     func updateNSView(_ host: TerminalHostView, context: Context) {
         host.install(session: session, padding: padding, background: background, focus: false)
+        host.onScroll = onScroll
+        host.onDrag = onDrag
     }
 
     static func dismantleNSView(_ host: TerminalHostView, coordinator: ()) {
@@ -27,6 +35,40 @@ struct TerminalContainer: NSViewRepresentable {
 final class TerminalHostView: NSView {
     private weak var session: TerminalSession?
     private var padding: CGFloat = 12
+    var onScroll: () -> Void = {}
+    var onDrag: () -> Void = {}
+    nonisolated(unsafe) private var monitor: Any?
+    private var dragReported = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        guard window != nil else { return }
+        // Observe (never consume) wheel and drag events aimed at this terminal.
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            guard let self, event.window === self.window, let view = self.session?.view else { return event }
+            let p = view.convert(event.locationInWindow, from: nil)
+            guard view.bounds.contains(p) else { return event }
+            switch event.type {
+            case .scrollWheel:
+                if event.scrollingDeltaY != 0 { self.onScroll() }
+            case .leftMouseDragged:
+                if !self.dragReported, !event.modifierFlags.contains(.shift) {
+                    self.dragReported = true
+                    self.onDrag()
+                }
+            case .leftMouseUp:
+                self.dragReported = false
+            default: break
+            }
+            return event
+        }
+    }
+
+    deinit {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)

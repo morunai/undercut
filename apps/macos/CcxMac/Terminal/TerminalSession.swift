@@ -1,10 +1,15 @@
 import AppKit
+import QuartzCore
 import Observation
 import SwiftTerm
 
-/// One open tab's terminal: a `CcxTerminalView` fed by a `PtyConnection` to the daemon (`WS /v1/threads/:id/pty` or a
+/// One open tab's terminal: a `CcxTerminalView` fed by a `MacPtyConnection` to the daemon (`WS /v1/threads/:id/pty` or a
 /// lane shell). The daemon attaches a grouped tmux view session, so closing this only closes the view; claude keeps
 /// running in tmux. Sessions live as long as their tab, so switching tabs is instant and keeps the screen.
+///
+/// Output is coalesced: the connection buffers frames off the main thread and this session feeds the emulator once
+/// per display refresh (a `CADisplayLink` on the view, paused while nothing arrives), so a flood never queues work
+/// behind the newest screen and keystrokes are never stuck behind output.
 @MainActor
 @Observable
 final class TerminalSession: NSObject, TerminalViewDelegate {
@@ -20,11 +25,41 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     private(set) var phase: Phase = .waitingForLayout
     /// Title the program set (OSC 0/2), informational.
     private(set) var programTitle: String?
-    /// Bytes received since the session started (diagnostics, perf test).
-    private(set) var bytesReceived = 0
+    /// Bytes received since the session started (diagnostics, perf test). Not observed (changes every frame).
+    @ObservationIgnored private(set) var bytesReceived = 0
+    /// This connection's id (`ready.clientId`) and size role (Q3): `viewer` = another terminal sets the size.
+    private(set) var clientId: String?
+    private(set) var role: PtyRole?
+    /// A plain shell whose screen is (nearly) empty and nothing was typed yet: the "Start Claude" card may show.
+    private(set) var screenLooksEmpty = true
+    private(set) var userTyped = false
+    /// tmux copy mode (scrolled back), as last reported by the find bar / scroll tracker: input jumps to live first.
+    @ObservationIgnored var scrolledBack = false
+    /// Jump to live before typing while scrolled back (set by the owner; returns when done).
+    @ObservationIgnored var jumpToLive: (@MainActor () async -> Void)?
+    /// A user drag in the terminal (the selection hint).
+    @ObservationIgnored var onUserDrag: (@MainActor () -> Void)?
+    @ObservationIgnored private var heldInput: [UInt8] = []
+    @ObservationIgnored private var jumping = false
+    @ObservationIgnored private var displayLink: CADisplayLink?
+    @ObservationIgnored private var hiddenDrain: DispatchWorkItem?
+    @ObservationIgnored private var emptyCheckPending = false
+    /// Perf probe (env `CCX_PERF_PROBE=1`): logs how long after a `PERFMARK <epoch ms>` line was printed it reached
+    /// the screen. `CCX_PTY_DIRECT=1` feeds every frame as it arrives (the old path), for comparison.
+    nonisolated static let perfProbe = ProcessInfo.processInfo.environment["CCX_PERF_PROBE"] == "1"
+    nonisolated static let directFeed = ProcessInfo.processInfo.environment["CCX_PTY_DIRECT"] == "1"
+    @ObservationIgnored private var lastPerfMark = ""
+    /// Output that cannot be parsed within a frame or two (a flood: `yes`, a huge build log) is not queued: it is
+    /// dropped and the terminal re-attaches, and tmux redraws the current screen. The screen jumps to the newest
+    /// state instead of replaying seconds of scrolled-away lines.
+    nonisolated static let resyncThreshold = 256 * 1024
+    @ObservationIgnored private var resyncing = false
+    @ObservationIgnored private var lastResync = Date.distantPast
+    @ObservationIgnored private var resetOnFirstOutput = false
+    @ObservationIgnored private(set) var resyncCount = 0
 
     @ObservationIgnored let view: CcxTerminalView
-    @ObservationIgnored private(set) var pty: PtyConnection?
+    @ObservationIgnored private(set) var pty: MacPtyConnection?
     @ObservationIgnored private let api: any DaemonAPI
     @ObservationIgnored private let settings: TerminalSettings
     /// Recent unexpected disconnects (for the automatic re-attach backoff).
@@ -61,7 +96,22 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         if case .waitingForLayout = phase { connect() }
     }
 
-    func connect() {
+    /// Re-attach to get tmux's redraw of the current screen (at most every 0.3 s; output meanwhile is dropped).
+    private func resync() {
+        resyncing = true
+        resyncCount += 1
+        let wait = max(0, 0.3 - Date().timeIntervalSince(lastResync))
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, !self.closedByUser else { return }
+            self.lastResync = Date()
+            self.connect(quiet: true)
+        }
+    }
+
+    func connect() { connect(quiet: false) }
+
+    /// `quiet`: a resync — keep showing the current screen (no reset, no "connecting" state) until the redraw arrives.
+    private func connect(quiet: Bool) {
         // Detach first: the old connection's final `.closed` must not schedule a re-attach of the new one.
         let old = pty
         pty = nil
@@ -72,19 +122,28 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
             return
         }
         // A fresh attach redraws the whole screen; start from a clean emulator state.
-        term.resetToInitialState()
-        view.apply(settings)
-        let conn = PtyConnection(request: request)
-        // Both callbacks hold the connection weakly (it owns them) and ignore it once it is no longer current.
-        conn.onOutput = { [weak self, weak conn] bytes in
+        if quiet {
+            resetOnFirstOutput = true
+        } else {
+            term.resetToInitialState()
+            view.apply(settings)
+        }
+        resyncing = false
+        let conn = MacPtyConnection(request: request)
+        // The callbacks hold the connection weakly (it owns them) and ignore it once it is no longer current.
+        conn.onOutputAvailable = { [weak self, weak conn] in
             guard let self, let conn, conn === self.pty else { return }
-            self.bytesReceived += bytes.count
-            self.view.feed(byteArray: bytes)
+            self.outputAvailable()
+        }
+        conn.onRole = { [weak self, weak conn] id, role in
+            guard let self, let conn, conn === self.pty else { return }
+            if let id, id != self.clientId { self.clientId = id }
+            if let role, role != self.role { self.role = role }
         }
         conn.onState = { [weak self, weak conn] state in
             guard let self, let conn, conn === self.pty else { return }
             switch state {
-            case .connecting: self.phase = .connecting
+            case .connecting: if !quiet { self.phase = .connecting }
             case .ready:
                 self.phase = .ready
                 // Re-send the size: the view may have changed while connecting.
@@ -98,8 +157,143 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
             }
         }
         pty = conn
-        phase = .connecting
+        if !quiet {
+            phase = .connecting
+            clientId = nil
+            role = nil
+        }
         conn.start()
+    }
+
+    // MARK: Output (coalesced per display refresh)
+
+    private func outputAvailable() {
+        if Self.directFeed {
+            flush()
+            return
+        }
+        if view.window != nil, let link = ensureDisplayLink() {
+            link.isPaused = false
+        } else if hiddenDrain == nil {
+            // Not on screen (background tab): no display link fires; drain a few times a second instead.
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.hiddenDrain = nil
+                self.flush()
+            }
+            hiddenDrain = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+        }
+    }
+
+    private func ensureDisplayLink() -> CADisplayLink? {
+        if let displayLink { return displayLink }
+        let link = view.displayLink(target: self, selector: #selector(displayTick))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        return link
+    }
+
+    @objc private func displayTick(_ link: CADisplayLink) {
+        flush()
+        // Nothing new: stop ticking until the connection wakes us again.
+        if (pty?.pendingBytes ?? 0) == 0 { link.isPaused = true }
+    }
+
+    /// Feed everything that arrived since the last frame in one go (or skip to the newest screen, see above).
+    func flush() {
+        guard let pty else { return }
+        let bytes = pty.drain()
+        guard !bytes.isEmpty else { return }
+        if resyncing { return }
+        if bytes.count > Self.resyncThreshold, !Self.directFeed, phase == .ready {
+            resync()
+            return
+        }
+        if resetOnFirstOutput {
+            resetOnFirstOutput = false
+            view.getTerminal().resetToInitialState()
+            view.apply(settings)
+        }
+        bytesReceived += bytes.count
+        let t0 = Self.perfProbe ? CFAbsoluteTimeGetCurrent() : 0
+        view.feed(byteArray: bytes[...])
+        if Self.perfProbe {
+            let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+            if ms > 30 || bytes.count > 300_000 { print("FLUSH bytes=\(bytes.count) ms=\(Int(ms))"); fflush(stdout) }
+            probePerfMark()
+        }
+        scheduleEmptyCheck()
+    }
+
+    private func probePerfMark() {
+        let t = view.getTerminal()
+        for row in 0..<t.rows {
+            guard let line = t.getLine(row: row)?.translateToString(trimRight: true),
+                  let r = line.range(of: "PERFMARK ") else { continue }
+            let mark = String(line[r.upperBound...].prefix(while: \.isNumber))
+            guard mark.count >= 13, mark != lastPerfMark, let ms = Double(mark) else { continue }
+            lastPerfMark = mark
+            let lag = Date().timeIntervalSince1970 * 1000 - ms
+            print("PERF lag_ms=\(Int(lag)) frames=\(pty?.framesReceived ?? 0) bytes=\(bytesReceived) direct=\(Self.directFeed)")
+            fflush(stdout)
+        }
+    }
+
+    /// Whether the visible screen has at most a prompt line on it (throttled to a few times a second).
+    private func scheduleEmptyCheck() {
+        guard !emptyCheckPending else { return }
+        emptyCheckPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            self.emptyCheckPending = false
+            let t = self.view.getTerminal()
+            var nonEmpty = 0
+            for row in 0..<t.rows where !(t.getLine(row: row)?.translateToString(trimRight: true).isEmpty ?? true) {
+                nonEmpty += 1
+                if nonEmpty > 2 { break }
+            }
+            let empty = nonEmpty <= 2
+            if Self.perfProbe { print("EMPTYCHECK \(self.target.id) nonEmpty=\(nonEmpty)"); fflush(stdout) }
+            if empty != self.screenLooksEmpty { self.screenLooksEmpty = empty }
+        }
+    }
+
+    /// Run `action` once the terminal is attached (up to 10 s), after the shell had a moment to print its prompt.
+    func whenReady(_ action: @escaping @MainActor () -> Void) async {
+        for _ in 0..<100 {
+            if phase == .ready { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard phase == .ready else { return }
+        try? await Task.sleep(for: .milliseconds(250))
+        action()
+    }
+
+    /// Type text into the terminal as if the user did (Start Claude, Resume Conversation).
+    func sendText(_ text: String) {
+        deliver(Array(text.utf8)[...])
+    }
+
+    private func deliver(_ data: ArraySlice<UInt8>) {
+        if !userTyped { userTyped = true }
+        guard scrolledBack || jumping, let jumpToLive else {
+            pty?.send(data)
+            return
+        }
+        // Typing while scrolled back would go to tmux's copy mode: jump to live first, then send.
+        heldInput.append(contentsOf: data)
+        guard !jumping else { return }
+        jumping = true
+        Task { @MainActor [weak self] in
+            await jumpToLive()
+            guard let self else { return }
+            self.scrolledBack = false
+            self.jumping = false
+            let held = self.heldInput
+            self.heldInput = []
+            self.pty?.send(held[...])
+        }
     }
 
     /// The bridge dropped us (daemon restart, a flood that overran its send buffer, sleep): re-attach. tmux redraws the
@@ -134,6 +328,10 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     func close() {
         closedByUser = true
         reconnectTask?.cancel()
+        displayLink?.invalidate()
+        displayLink = nil
+        hiddenDrain?.cancel()
+        hiddenDrain = nil
         pty?.close()
         pty = nil
         view.terminalDelegate = nil
@@ -157,7 +355,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     nonisolated func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
 
     nonisolated func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        MainActor.assumeIsolated { pty?.send(data) }
+        MainActor.assumeIsolated { deliver(data) }
     }
 
     nonisolated func scrolled(source: TerminalView, position: Double) {}

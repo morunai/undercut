@@ -3432,7 +3432,7 @@ open class Terminal {
         let scrollBottomAbsolute = rows - 1 + buffer.yBase - scrollBottomRowsOffset + 1
         
         let ea = eraseAttr ()
-        if marginMode {
+        if marginMode && (buffer.marginLeft > 0 || buffer.marginRight < cols - 1) { // ccx: full-width margins take the line-rotation path
             if buffer.x >= buffer.marginLeft && buffer.x <= buffer.marginRight {
                 let columnCount = buffer.marginRight-buffer.marginLeft+1
                 let rowCount = buffer.scrollBottom-buffer.scrollTop
@@ -5907,7 +5907,7 @@ open class Terminal {
         let p = min (max (pars.count == 0 ? 1 : pars [0], 1), rows)
         let da = CharData.defaultAttr
 
-        if marginMode {
+        if marginMode && (buffer.marginLeft > 0 || buffer.marginRight < cols - 1) { // ccx: full-width margins take the line-rotation path
             let row = buffer.scrollTop + buffer.yBase
 
             let columnCount = buffer.marginRight-buffer.marginLeft+1
@@ -5950,7 +5950,7 @@ open class Terminal {
         let p = min (rows*2, max (pars.count == 0 ? 1 : pars [0], 1))
         let da = CharData.defaultAttr
 
-        if marginMode {
+        if marginMode && (buffer.marginLeft > 0 || buffer.marginRight < cols - 1) { // ccx: full-width margins take the line-rotation path
             let row = buffer.scrollTop + buffer.yBase
 
             let columnCount = buffer.marginRight-buffer.marginLeft+1
@@ -6065,7 +6065,7 @@ open class Terminal {
         j = rows - 1 + buffer.yBase - j
         let ea = eraseAttr ()
         
-        if marginMode {
+        if marginMode && (buffer.marginLeft > 0 || buffer.marginRight < cols - 1) { // ccx: full-width margins take the line-rotation path
             if buffer.x >= buffer.marginLeft && buffer.x <= buffer.marginRight {
                 let columnCount = buffer.marginRight-buffer.marginLeft+1
                 let rowCount = buffer.scrollBottom-buffer.scrollTop
