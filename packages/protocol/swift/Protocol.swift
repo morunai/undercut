@@ -1095,21 +1095,28 @@ public enum RecoveryReason: String, Codable {
 
 // MARK: - RecoveryResumable
 public struct RecoveryResumable: Codable {
-    /// Already started again (pinned, or it was working); false: it resumes when its tab is
-    /// opened.
+    /// ccx started it again but no live claude with this session came up (e.g. it ended at once
+    /// and the terminal is at its shell prompt): list it under "Ready to resume", never as
+    /// running.
+    public let attempted: Bool?
+    /// Verified running again: a live claude with this session id came up in its tab (pinned, or
+    /// it was working). false: ready to resume (it resumes when its tab is opened, or with
+    /// Resume Conversation).
     public let resumed: Bool
     public let sessionID: String
     public let threadID: String
     public let title: String
 
     public enum CodingKeys: String, CodingKey {
+        case attempted = "attempted"
         case resumed = "resumed"
         case sessionID = "sessionId"
         case threadID = "threadId"
         case title = "title"
     }
 
-    public init(resumed: Bool, sessionID: String, threadID: String, title: String) {
+    public init(attempted: Bool?, resumed: Bool, sessionID: String, threadID: String, title: String) {
+        self.attempted = attempted
         self.resumed = resumed
         self.sessionID = sessionID
         self.threadID = threadID

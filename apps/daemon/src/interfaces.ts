@@ -1175,8 +1175,13 @@ export interface TranscriptTailer {
 export interface RecoveryReport {
   /** Threads whose window was missing and recreated (idle until opened, unless pinned). */
   windowsRecreated: string[];
-  /** Threads whose claude process was started immediately (pinned). */
+  /**
+   * Threads whose claude process was started immediately (pinned, or working). After the daemon verified them
+   * (ThreadService.verifyResumed): only those where a live claude runs the expected session.
+   */
   resumed: string[];
+  /** Started, but no live claude with the expected session came up (e.g. it ended at once): ready to resume. */
+  resumeUnverified?: string[];
   agentsInterrupted: number;
   /** tmux windows with no matching thread (left alone, reported only). */
   orphanWindows: string[];

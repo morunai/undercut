@@ -926,8 +926,13 @@ Without a conversation the answer is **409** with a sentence to show as is (no i
 - `stopped`: what was running in each tab and is gone (`claude`: a conversation process, `wasWorking`: mid-turn;
   `shell`: the tab's shell and whatever ran in it, e.g. a dev server). Say it plainly: these processes did not
   survive; "nothing is lost" applies to the conversations and the organisation, not to in-flight shell work.
-- `resumable`: conversations that continue: `resumed: true` already started again; `false` resumes when its tab is
-  opened.
+- `resumable`: conversations that continue: `resumed: true` is **verified** running again (QA 2026-12-15 P1: a live
+  claude with that session id came up in the tab: its SessionStart hook reported it, or a claude whose arguments name
+  the session stayed up for 1.5 s; checked for up to 12 s); `false` = **ready to resume** (it resumes when its tab is
+  opened, or with Resume Conversation). `attempted: true` (new): ccx started it but it did not come back (e.g. the
+  resumed claude ended at once and the terminal is at its shell prompt): show it under "Ready to resume", never as
+  "Already running again". Because of the check, the `recovery` event comes a few seconds after the rebuild (up to
+  ~12 s when a resume fails); at start-up it is published once the daemon serves again.
 - `StateSnapshot.recovery` carries the last one of this daemon run, so a client that connects later can still show
   it once (compare `at` with what it showed).
 

@@ -46,6 +46,7 @@ export function summarizeRecovery(
 ): RecoveryInfo {
   const recreated = new Set(report.windowsRecreated);
   const resumed = new Set(report.resumed);
+  const unverified = new Set(report.resumeUnverified ?? []);
   const stopped: RecoveryStopped[] = [];
   const resumable: RecoveryResumable[] = [];
   for (const t of before) {
@@ -61,7 +62,13 @@ export function summarizeRecovery(
     }
     const now = current(t.id) ?? t;
     if (now.activeSessionId && now.resumable) {
-      resumable.push({ threadId: t.id, title: t.title, sessionId: now.activeSessionId, resumed: resumed.has(t.id) });
+      resumable.push({
+        threadId: t.id,
+        title: t.title,
+        sessionId: now.activeSessionId,
+        resumed: resumed.has(t.id),
+        ...(unverified.has(t.id) ? { attempted: true } : {}),
+      });
     }
   }
   return {

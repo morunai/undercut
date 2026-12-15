@@ -85,6 +85,8 @@ export interface DaemonOptions {
   terminalMonitorMs?: number;
   /** tmux server watchdog period (default 1000 ms; 0 = off): a lost server is rebuilt while the daemon runs. */
   tmuxWatchMs?: number;
+  /** How long recovery waits for a resumed claude to come up before listing it as ready to resume (default 12 s). */
+  resumeVerifyMs?: number;
   /** ADR 0003 lane scan period (default 30 s; 0 = only hook-triggered scans). */
   laneScanMs?: number;
   /** Branch tracking HEAD read interval (default 15000; 0 disables the timer, hooks still trigger it). */
@@ -529,21 +531,53 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       lastRecovery = full;
       bus.publish("recovery", { recovery: full });
     };
+    // Resumed means verified: a live claude with the expected session in the tab (else: ready to resume).
+    const verifyResumes = async (report: RecoveryReport): Promise<RecoveryReport> => {
+      if (report.resumed.length === 0) return report;
+      const checks = await Promise.all(
+        report.resumed.map(async (id) => {
+          const t = store.getThread(id);
+          const sessionId = t?.pendingSessionId ?? t?.activeSessionId;
+          if (!t || !sessionId) return [id, true] as const; // a new conversation: nothing to resume
+          const ok = await threads
+            .verifyResumed(id, sessionId, {
+              ...(opts.resumeVerifyMs !== undefined ? { timeoutMs: opts.resumeVerifyMs } : {}),
+            })
+            .catch(() => false);
+          return [id, ok] as const;
+        }),
+      );
+      const failed = checks.filter(([, ok]) => !ok).map(([id]) => id);
+      if (failed.length > 0) log(`recovery: ${failed.join(", ")} did not come back running; listed as ready to resume`);
+      return {
+        ...report,
+        resumed: checks.filter(([, ok]) => ok).map(([id]) => id),
+        ...(failed.length > 0 ? { resumeUnverified: failed } : {}),
+      };
+    };
     // Outside claude processes first: a session resumed in another terminal while the daemon was down is held,
     // never released (pinned) or started a second time by recovery.
     await elsewhere.scan();
     const beforeStartup = store.listThreads().filter((t) => !t.unmanaged && t.tmuxWindow);
+    let reportStartup: (() => void) | undefined;
     try {
       recovery = await reconcile({ startup: true });
       await recoverTerminals();
       if (recovery.windowsRecreated.length > 0 || auxRecovered.length > 0) {
-        remember(summarizeRecovery("startup", clock.now(), beforeStartup, recovery, (id) => store.getThread(id)));
+        const at = clock.now();
+        const started = recovery;
+        // Once serving (hooks answer again): which resumes came up for real, then the recovery event.
+        reportStartup = () =>
+          void verifyResumes(started)
+            .then((r) => remember(summarizeRecovery("startup", at, beforeStartup, r, (id) => store.getThread(id))))
+            .catch((err) => log("recovery report failed", err));
       }
     } catch (err) {
       // Keep serving (state is intact in SQLite); opening a thread retries its window.
       log("recovery failed", err);
     }
     ready = true;
+    reportStartup?.();
 
     try {
       await tx.start();
@@ -617,7 +651,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
           await elsewhere.scan();
           const report = await reconcile({ startup: false, eager });
           await recoverTerminals();
-          return report;
+          return verifyResumes(report);
         },
         onRecovered: remember,
         ...(opts.tmuxWatchMs !== undefined ? { intervalMs: opts.tmuxWatchMs } : {}),

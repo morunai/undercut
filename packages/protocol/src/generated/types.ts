@@ -2161,8 +2161,15 @@ export type RecoveryReason = "startup" | "tmux_lost";
 
 export type RecoveryResumable = {
     /**
-     * Already started again (pinned, or it was working); false: it resumes when its tab is
-     * opened.
+     * ccx started it again but no live claude with this session came up (e.g. it ended at once
+     * and the terminal is at its shell prompt): list it under "Ready to resume", never as
+     * running.
+     */
+    attempted?: boolean;
+    /**
+     * Verified running again: a live claude with this session id came up in its tab (pinned, or
+     * it was working). false: ready to resume (it resumes when its tab is opened, or with
+     * Resume Conversation).
      */
     resumed:   boolean;
     sessionId: string;

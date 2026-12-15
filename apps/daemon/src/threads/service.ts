@@ -104,6 +104,7 @@ import {
 } from "./adopt";
 import { branchChange, listBranches, planWorktree, siblingPath, type WorktreeRequest } from "./branches";
 import { branchStillDeletable, type DeletePlan, planLaneDeletes, planThreadDelete } from "./delete-plan";
+import { writtenSessionsInArgs } from "./elsewhere";
 import {
   boundClaude,
   foregroundClaudes,
@@ -969,6 +970,53 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       }
       await Bun.sleep(wait);
     }
+  }
+
+  /**
+   * Recovery: did claude really come back with `sessionId` in the thread's tab (QA 2026-12-15: a terminal's resumed
+   * claude that ended at once was announced as running)? True once a live claude on the pane's terminal runs it:
+   * its hooks reported that session for its pid (SessionStart), or its arguments name it (`--resume <id>`) and it
+   * stayed up for `stableMs`. Polls until `timeoutMs`; false then (list it as ready to resume).
+   */
+  async verifyResumed(
+    threadId: string,
+    sessionId: string,
+    opts: { timeoutMs?: number; stableMs?: number; intervalMs?: number } = {},
+  ): Promise<boolean> {
+    const deadline = Date.now() + (opts.timeoutMs ?? 12_000);
+    const stableMs = opts.stableMs ?? 1500;
+    let seen: { pid: number; since: number } | undefined;
+    for (;;) {
+      const thread = this.deps.store.getThread(threadId);
+      if (!thread || thread.unmanaged || !thread.tmuxWindow) return false;
+      const hooked = this.deps.claudePids?.(sessionId) ?? [];
+      const found = await this.liveClaudeOf(thread, sessionId, hooked);
+      if (found !== undefined) {
+        if (hooked.includes(found)) return true;
+        if (seen?.pid !== found) seen = { pid: found, since: Date.now() };
+        else if (Date.now() - seen.since >= stableMs) return true;
+      } else seen = undefined;
+      if (Date.now() > deadline) return false;
+      await Bun.sleep(opts.intervalMs ?? 250);
+    }
+  }
+
+  /** A claude on the thread's pane terminal that writes `sessionId` (hook pid, or by its arguments). */
+  private async liveClaudeOf(
+    thread: Thread,
+    sessionId: string,
+    hooked: readonly number[],
+  ): Promise<number | undefined> {
+    const win = await this.window(thread).catch((): WindowState => ({ kind: "missing" }));
+    if (win.kind !== "running" || win.panePid === undefined) return undefined;
+    const snap = await (this.deps.paneInspector ?? systemPaneInspector)(win.panePid).catch(() => undefined);
+    if (!snap) return undefined;
+    const p = snap.processes.find(
+      (p) =>
+        isClaudeCommand(p.comm, p.args) &&
+        (hooked.includes(p.pid) || writtenSessionsInArgs(p.args).includes(sessionId)),
+    );
+    return p?.pid;
   }
 
   /** The thread's active session is `sessionId`, or was resumed from it (a resume that got a new id). */

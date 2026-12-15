@@ -162,6 +162,83 @@ describe("the daemon", () => {
   });
 });
 
+describe("resumed means verified (QA 2026-12-15 P1)", () => {
+  const socket = testTmuxSocket();
+  let daemon: Daemon | undefined;
+  afterAll(async () => {
+    await daemon?.stop();
+    spawnSync("tmux", ["-L", socket, "kill-server"], { stdio: "ignore" });
+  });
+
+  test("a pinned terminal whose resumed claude ends at once is ready to resume, never 'already running'", async () => {
+    // claude that cannot resume one session (it ends at once, like a failed resume) and runs the others.
+    const bin = join(tempDir("verify-bin-"), "bin");
+    mkdirSync(bin);
+    const fake = join(import.meta.dir, "..", "..", "test", "fixtures", "fake-claude");
+    writeFileSync(
+      join(bin, "claude"),
+      `#!/bin/sh\ncase "$*" in *${BAD}*) echo "No conversation found"; exit 1;; esac\nexec /bin/sh ${fake} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const home = join(tempDir("verify-"), "ccx");
+    const env = {
+      ...process.env,
+      CCX_HOME: home,
+      CCX_PORT: "",
+      CCX_TMUX_SOCKET: socket,
+      CCX_CLAUDE_BIN: join(bin, "claude"),
+      SHELL: "/bin/zsh",
+    };
+    daemon = await startDaemon({
+      env,
+      port: 0,
+      bind: { tailscale: false },
+      log: () => {},
+      paneMonitorMs: 0,
+      elsewhereMs: 0,
+      activityMs: 0,
+      titleMs: 0,
+      trustProbe: false,
+      tmuxWatchMs: 200,
+      resumeVerifyMs: 4000,
+    });
+    const d = daemon;
+    const repo = join(realpathSync(tempDir("verify-repo-")), "app");
+    mkdirSync(repo);
+    spawnSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
+    writeFileSync(join(repo, "f"), "x");
+    spawnSync("git", ["-C", repo, "add", "."]);
+    spawnSync("git", ["-C", repo, "commit", "-qm", "i"]);
+    const session = (threadId: string, id: string) => {
+      d.threads.sessionStarted({ id, threadId, transcriptPath: "", cwd: repo, startedAt: 1, source: "startup" });
+      d.store.markSessionHasMessages(id);
+      d.threads.updateThread(threadId, { pinned: true });
+    };
+    // A Claude thread that resumes fine, and a terminal tab whose claude was running (started inside it).
+    const { thread: task } = await d.threads.createThread({ repoPath: repo, title: "task" });
+    session(task.id, GOOD);
+    const { thread: term } = await d.threads.createThread({ repoPath: repo, kind: "terminal" });
+    session(term.id, BAD);
+    d.store.updateThread(term.id, { claudeRunning: true });
+    const events: BusEvent[] = [];
+    await Bun.sleep(400);
+    const off = bus(d).subscribe((e) => events.push(e));
+    spawnSync("tmux", ["-L", socket, "kill-server"], { stdio: "ignore" });
+    const deadline = Date.now() + 15_000;
+    while (!events.some((e) => e.type === "recovery") && Date.now() < deadline) await Bun.sleep(50);
+    off();
+    const ev = events.find((e) => e.type === "recovery") as Extract<BusEvent, { type: "recovery" }> | undefined;
+    const info = ev?.payload.recovery as RecoveryInfo;
+    const byId = new Map(info.resumable.map((r) => [r.threadId, r] as const));
+    expect(byId.get(task.id)).toMatchObject({ sessionId: GOOD, resumed: true });
+    expect(byId.get(task.id)?.attempted).toBeUndefined();
+    expect(byId.get(term.id)).toMatchObject({ sessionId: BAD, resumed: false, attempted: true });
+  });
+});
+
+const GOOD = "11111111-2222-4333-8444-000000000001";
+const BAD = "11111111-2222-4333-8444-0000000000bd";
+
 /** The daemon's bus (through the server's event stream is overkill for a test). */
 function bus(d: Daemon) {
   return (d.threads as unknown as { deps: { bus: { subscribe(fn: (e: BusEvent) => void): () => void } } }).deps.bus;
