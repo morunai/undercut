@@ -30,6 +30,7 @@ import type {
   DeleteGroupResponse,
   DeleteProcess,
   DeleteProjectResponse,
+  DeleteTerminalPlan,
   DeleteThreadResponse,
   ForkThreadRequest,
   ForkThreadResponse,
@@ -178,6 +179,14 @@ export interface ThreadServiceDeps {
   refreshElsewhere?: () => Promise<void>;
   /** How long take over waits for the resumed claude in a terminal tab (its SessionStart). Default 15 s. */
   takeoverVerifyMs?: number;
+  /**
+   * Child terminals (terminals/service.ts): what deleting a thread stops (`plan`) and closing them (`closeForThread`,
+   * before the worktree is removed). Absent: threads have none.
+   */
+  terminals?: {
+    plan(threadId: string): Promise<DeleteTerminalPlan[]>;
+    closeForThread(threadId: string): Promise<DeleteTerminalPlan[]>;
+  };
   /** Branch queries (git/branches.ts). Default: the git CLI. */
   branchGit?: BranchGit;
   /** Config.branchPrefix: prefix of the branch names ccx makes up (default none). */
@@ -1249,6 +1258,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       }
       const stopped = await this.terminalProcesses(thread);
       const windowKilled = thread.tmuxWindow ? await this.deps.tmux.killWindow(thread.tmuxWindow) : false;
+      // Its child shells go too, before the folder they run in may be removed.
+      const terminals = (await this.deps.terminals?.closeForThread(threadId)) ?? [];
       const wm = this.deps.worktrees;
       let worktreeRemoved = false;
       let branchDeleted = false;
@@ -1305,6 +1316,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
         ...(plan.branch ? { branch: plan.branch } : {}),
         ...(lanes.length > 0 ? { lanes } : {}),
         ...(stopped.length > 0 ? { stopped } : {}),
+        ...(terminals.length > 0 ? { terminals } : {}),
       };
     });
   }
@@ -1365,6 +1377,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const plan = await this.planDelete(thread, project, others, opts);
     const windows = thread.tmuxWindow ? await this.deps.tmux.listWindows().catch(() => []) : [];
     const closesTab = windows.some((w) => w.name === thread.tmuxWindow && isThreadWindow(w));
+    const terminals = (await this.deps.terminals?.plan(thread.id)) ?? [];
     return {
       threadId: thread.id,
       title: thread.title,
@@ -1380,6 +1393,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       ...(plan.blocked ? { blocked: plan.blocked.message } : {}),
       childrenMovedToTopLevel: others.filter((t) => t.parentThreadId === thread.id).map((t) => t.id),
       ...(plan.heir ? { newWorktreeOwner: plan.heir.id } : {}),
+      ...(terminals.length > 0 ? { terminals } : {}),
     };
   }
 

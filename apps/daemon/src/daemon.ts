@@ -17,7 +17,7 @@
 import { existsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname } from "node:path";
-import type { RecoveryInfo, Thread } from "@ccx/protocol";
+import type { RecoveryInfo, RecoveryTerminal, Thread } from "@ccx/protocol";
 import { FolderAccess, type FolderProbe, folderGate, setFolderGate } from "./access";
 import { agentSignalsFromHook } from "./agents";
 import { systemClock } from "./clock";
@@ -42,6 +42,7 @@ import { PtyWsHandler, TmuxPtyBridge } from "./pty";
 import { createRecovery, summarizeRecovery, TmuxWatchdog } from "./recovery";
 import { type RunningServer, startServer } from "./server";
 import { createStore, type SqliteStore } from "./store";
+import { AuxTerminals, TERMINAL_ID_RE } from "./terminals";
 import { DaemonThreadService, type LaunchContext } from "./threads";
 import { ActivityMonitor } from "./threads/activity";
 import { createClaudeProbe } from "./threads/adopt";
@@ -77,6 +78,8 @@ export interface DaemonOptions {
   prerequisites?: boolean;
   /** Terminal tab title refresh period (default 3000 ms; 0 = off). */
   titleMs?: number;
+  /** Child terminals' jobs and listening ports (terminals/service.ts). Default 3000 ms; 0 disables. */
+  terminalMonitorMs?: number;
   /** tmux server watchdog period (default 1000 ms; 0 = off): a lost server is rebuilt while the daemon runs. */
   tmuxWatchMs?: number;
   /** ADR 0003 lane scan period (default 30 s; 0 = only hook-triggered scans). */
@@ -119,6 +122,8 @@ export interface Daemon {
   readonly hooks: DaemonHookIngest;
   readonly transcripts: Transcripts;
   readonly lanes: LaneTracker;
+  /** Child terminals of threads (AuxTerminal). */
+  readonly terminals: AuxTerminals;
   readonly elsewhere: ElsewhereTracker;
   /** Pairing window, pending claims and paired devices. */
   readonly pairing: PairingService;
@@ -235,6 +240,19 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       log,
     });
     cleanups.push(() => lanes.stop());
+    // Child terminals: plain login shells of a thread in tmux windows of kind `aux`.
+    const terminals = new AuxTerminals({
+      store,
+      bus,
+      ids,
+      clock,
+      tmux,
+      lane: (laneId) => lanes.get(laneId),
+      ...(env.HOME ? { home: env.HOME } : {}),
+      ...(opts.terminalMonitorMs !== undefined ? { intervalMs: opts.terminalMonitorMs } : {}),
+      log,
+    });
+    cleanups.push(() => terminals.stop());
 
     let activity: ActivityMonitor | undefined;
     let lastRecovery: RecoveryInfo | undefined;
@@ -256,6 +274,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       worktrees,
       lanes: () => lanes.list(),
       laneScan: () => lanes.scan(),
+      terminals,
       activities: () => activity?.list() ?? [],
       recovery: () => lastRecovery,
       bus,
@@ -356,6 +375,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         resolveWindow: (threadId) => {
           // ADR 0003: a lane id targets the lane's shell window (made by onOpen below).
           if (LANE_ID_RE.test(threadId)) return threadId;
+          if (TERMINAL_ID_RE.test(threadId)) return terminals.windowOf(threadId);
           const thread = store.getThread(threadId);
           if (!thread) throw new CcxError("not_found", `thread ${threadId} not found`);
           if (thread.unmanaged || !thread.tmuxWindow) {
@@ -367,6 +387,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         // view's select-window hook, guarded to fire once).
         onOpen: async (threadId) => {
           if (LANE_ID_RE.test(threadId)) await lanes.openShell(threadId);
+          else if (TERMINAL_ID_RE.test(threadId)) await terminals.open(threadId);
           else await threads.openThread(threadId);
         },
         log,
@@ -448,6 +469,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       transcripts: tx.tailer,
       pty,
       lanes,
+      terminals,
       takeover: (threadId, confirmed) => elsewhere.takeover(threadId, confirmed),
       ready: () => ready,
       // C15 on any remote listener, including one bound later by the C3 re-detection below.
@@ -489,9 +511,19 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         ...(o.startup ? { expirePermissions: () => permissions.abandonPending().length } : {}),
         ...(o.eager ? { eager: o.eager } : {}),
       }).reconcile();
+    // Child terminals whose window was lost (recreated as fresh shells by the last recovery).
+    let auxRecovered: RecoveryTerminal[] = [];
+    const recoverTerminals = async () => {
+      auxRecovered = await terminals.recover().catch((err) => {
+        log("recovering child terminals failed", err);
+        return [];
+      });
+    };
     const remember = (info: RecoveryInfo) => {
-      lastRecovery = info;
-      bus.publish("recovery", { recovery: info });
+      const full = auxRecovered.length > 0 ? { ...info, terminals: auxRecovered } : info;
+      auxRecovered = [];
+      lastRecovery = full;
+      bus.publish("recovery", { recovery: full });
     };
     // Outside claude processes first: a session resumed in another terminal while the daemon was down is held,
     // never released (pinned) or started a second time by recovery.
@@ -499,7 +531,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const beforeStartup = store.listThreads().filter((t) => !t.unmanaged && t.tmuxWindow);
     try {
       recovery = await reconcile({ startup: true });
-      if (recovery.windowsRecreated.length > 0) {
+      await recoverTerminals();
+      if (recovery.windowsRecreated.length > 0 || auxRecovered.length > 0) {
         remember(summarizeRecovery("startup", clock.now(), beforeStartup, recovery, (id) => store.getThread(id)));
       }
     } catch (err) {
@@ -538,6 +571,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       cleanups.push(() => act.stop());
     }
     lanes.start();
+    terminals.start();
     branches.start();
     worktreeTracker.start();
     elsewhere.start();
@@ -562,7 +596,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         clock,
         recover: async (eager) => {
           await elsewhere.scan();
-          return reconcile({ startup: false, eager });
+          const report = await reconcile({ startup: false, eager });
+          await recoverTerminals();
+          return report;
         },
         onRecovered: remember,
         ...(opts.tmuxWatchMs !== undefined ? { intervalMs: opts.tmuxWatchMs } : {}),
@@ -602,6 +638,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       hooks,
       transcripts: tx,
       lanes,
+      terminals,
       elsewhere,
       pairing,
       activity,

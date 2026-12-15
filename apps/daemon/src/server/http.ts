@@ -45,6 +45,7 @@ import type {
 import { LANE_ID_RE } from "../lanes/scan";
 import type { PairingService } from "../pairing/service";
 import { type PtyWsData, type PtyWsHandler, ptyUpgradeData } from "../pty/ws";
+import type { AuxTerminals } from "../terminals/service";
 import type { HistoryQuery, HistoryService } from "../threads/history";
 import { handleMediaRequest, handleTranscriptRequest } from "../transcripts/route";
 import { bearerFromHeader, bearerFromWsProtocol, constantTimeEqual } from "./auth";
@@ -86,6 +87,8 @@ export interface HttpDeps {
   pty?: boolean;
   /** ADR 0003 lanes. Absent → GET /v1/lanes answers an empty list and the lane routes 501. */
   lanes?: LaneRoutes;
+  /** Child terminals (terminals/service.ts AuxTerminals). Absent → the terminal routes answer 501. */
+  terminals?: TerminalRoutes;
   /** POST /v1/threads/:id/takeover. Absent → 501. */
   takeover?: (threadId: string, confirmed: ProcessIdentity[]) => Promise<{ killedPids: number[]; thread: Thread }>;
   /**
@@ -124,6 +127,9 @@ export interface HttpDeps {
   /** Never receives the token or request headers. */
   log?: (message: string, err?: unknown) => void;
 }
+
+/** What the child-terminal routes need (AuxTerminals). */
+export type TerminalRoutes = Pick<AuxTerminals, "list" | "create" | "rename" | "delete">;
 
 /** What the folder-access routes need (FolderAccess). */
 export interface FolderAccessRoutes {
@@ -533,10 +539,29 @@ export function createFetchHandler(deps: HttpDeps) {
     })
     // DECISIONS-2026-12-13 "PTY over Tailscale": both PTYs on both listeners (guards + token + whois above).
     .add("GET", ROUTES.pty.path, (ctx, { id }) => upgradePty(ctx, id as string))
+    .add("GET", ROUTES.threadTerminals.path, (_ctx, { id }) => json(terminals().list(id as string)))
+    .add("POST", ROUTES.createTerminal.path, async ({ req }, { id }) => {
+      const input = await body(req, "CreateTerminalRequest");
+      return json({ terminal: await terminals().create(id as string, input) }, 201);
+    })
+    .add("PATCH", ROUTES.updateTerminal.path, async ({ req }, { id }) => {
+      const input = await body(req, "UpdateTerminalRequest");
+      return json({ terminal: terminals().rename(id as string, input.title) });
+    })
+    .add("DELETE", ROUTES.deleteTerminal.path, async (_ctx, { id }) => json(await terminals().delete(id as string)))
+    .add("GET", ROUTES.terminalPty.path, (ctx, { id }) => {
+      terminals();
+      return upgradePty(ctx, id as string);
+    })
     .add("GET", ROUTES.lanePty.path, (ctx, { id }) => {
       if (!deps.lanes) throw notImplemented("lanes");
       return upgradePty(ctx, checkLaneId(id as string));
     });
+
+  function terminals(): TerminalRoutes {
+    if (!deps.terminals) throw notImplemented("child terminals");
+    return deps.terminals;
+  }
 
   function upgradePty({ req, url, server, cred }: Ctx, target: string): undefined {
     if (!deps.pty) throw notImplemented("terminal bridge");

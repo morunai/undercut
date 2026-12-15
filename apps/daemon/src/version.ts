@@ -34,4 +34,6 @@ export const DAEMON_CAPABILITIES = [
   "workspace.laneDelete",
   "prerequisites",
   "groups",
+  "terminals",
+  "pty.autoSize",
 ] as const;

@@ -419,3 +419,65 @@ test("groups: HTTP routes, the CLI, a fork following its root, and the state sna
   expect((await api<{ status: number }>("GET", `/v1/projects/${p.id}/groups`)).status).toBe(404);
   expect(daemon?.store.listGroups(p.id)).toEqual([]);
 });
+
+test("child terminals: create over HTTP, a phone-only PTY sizes it, listed in state, closed with the thread", async () => {
+  const repo = newRepo("epsilon");
+  await ccxJson<Project>("project", "add", repo);
+  const t = (await ccxJson<{ thread: Thread }>("thread", "new", "epsilon", "Term host")).thread;
+  const made = await api<{ terminal: { id: string; cwd: string; threadId: string } }>(
+    "POST",
+    `/v1/threads/${t.id}/terminals`,
+    {},
+  );
+  expect(made.status).toBe(201);
+  const term = made.body.terminal;
+  expect(term).toMatchObject({ threadId: t.id, cwd: repo });
+  expect((await api("POST", `/v1/threads/${t.id}/terminals`, { cwd: "/" })).status).toBe(400);
+
+  const ws = new WebSocket(
+    `${daemon?.url.replace("http", "ws")}/v1/terminals/${term.id}/pty?cols=52&rows=19&role=viewer`,
+    {
+      headers: { authorization: `Bearer ${daemon?.config.token}` },
+    } as unknown as string[],
+  );
+  ws.binaryType = "arraybuffer";
+  const control: { type: string; role?: string }[] = [];
+  let bytes = "";
+  ws.onmessage = (e) => {
+    if (typeof e.data === "string") control.push(JSON.parse(e.data));
+    else bytes += Buffer.from(e.data as ArrayBuffer).toString("utf8");
+  };
+  await until(() => control.some((m) => m.type === "ready"));
+  expect(control.find((m) => m.type === "ready")?.role).toBe("primary");
+  const size = () =>
+    spawnSync(
+      "tmux",
+      ["-L", socket, "display-message", "-p", "-t", `=ccx:=${term.id}`, "#{window_width}x#{window_height}"],
+      {
+        encoding: "utf8",
+      },
+    ).stdout.trim();
+  await until(() => size() === "52x19");
+  ws.send(new TextEncoder().encode("echo term-$((40+2))\r"));
+  await until(() => bytes.includes("term-42"));
+  ws.close();
+
+  const renamed = await api<{ terminal: { title: string } }>("PATCH", `/v1/terminals/${term.id}`, {
+    title: "Dev server",
+  });
+  expect(renamed.body.terminal.title).toBe("Dev server");
+  const listed = await api<{ terminals: { id: string }[] }>("GET", `/v1/threads/${t.id}/terminals`);
+  expect(listed.body.terminals.map((x) => x.id)).toEqual([term.id]);
+  const state = (await api<StateSnapshot>("GET", "/v1/state")).body;
+  expect(state.terminals?.some((x) => x.id === term.id)).toBe(true);
+
+  const preview = await api<{ terminals?: { terminalId: string; running: boolean }[] }>(
+    "GET",
+    `/v1/threads/${t.id}/delete-preview`,
+  );
+  expect(preview.body.terminals).toEqual([expect.objectContaining({ terminalId: term.id, running: true })]);
+  const deleted = await api<{ terminals?: { terminalId: string }[] }>("DELETE", `/v1/threads/${t.id}`);
+  expect(deleted.body.terminals?.map((x) => x.terminalId)).toEqual([term.id]);
+  expect((await tmux.listWindows()).some((w) => w.name === term.id)).toBe(false);
+  expect((await api("GET", `/v1/threads/${t.id}/terminals`)).status).toBe(404);
+});

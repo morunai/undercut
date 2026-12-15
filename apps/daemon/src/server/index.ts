@@ -69,6 +69,8 @@ export interface ServerOptions {
   lanes?: LaneRoutes;
   /** POST /v1/threads/:id/takeover (ElsewhereTracker.takeover). Absent → 501. */
   takeover?: HttpDeps["takeover"];
+  /** Child terminals: /v1/threads/:id/terminals, /v1/terminals/:id[/pty]. Absent → 501. */
+  terminals?: HttpDeps["terminals"];
   /** C15: Tailscale whois check for the remote listener (see config/whois.ts). */
   peerCheck?: (ip: string) => Promise<PeerVerdict>;
   /** Startup gate: 503 on every route but /v1/health until it returns true. */
@@ -145,6 +147,7 @@ export function startServer(opts: ServerOptions): RunningServer {
       ...(opts.pty ? { sizeControl: opts.pty } : {}),
       ...(opts.lanes ? { lanes: opts.lanes } : {}),
       ...(opts.takeover ? { takeover: opts.takeover } : {}),
+      ...(opts.terminals ? { terminals: opts.terminals } : {}),
       ...(opts.folderAccess ? { folderAccess: opts.folderAccess } : {}),
       ...(opts.pairing ? { pairing: opts.pairing } : {}),
       ...(opts.outsideSessions ? { outsideSessions: opts.outsideSessions } : {}),

@@ -2,6 +2,7 @@ import type {
   AdoptRequest,
   CreateGroupRequest,
   CreateProjectRequest,
+  CreateTerminalRequest,
   CreateThreadRequest,
   DeleteThreadRequest,
   ForkThreadRequest,
@@ -18,6 +19,7 @@ import type {
   TakeoverRequest,
   UpdateGroupRequest,
   UpdateProjectRequest,
+  UpdateTerminalRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
 import { SCHEMAS } from "@ccx/protocol";
@@ -50,6 +52,8 @@ export interface RequestBodies {
   MoveWorktreeRequest: MoveWorktreeRequest;
   CreateGroupRequest: CreateGroupRequest;
   UpdateGroupRequest: UpdateGroupRequest;
+  CreateTerminalRequest: CreateTerminalRequest;
+  UpdateTerminalRequest: UpdateTerminalRequest;
 }
 export type RequestBodyName = keyof RequestBodies;
 
