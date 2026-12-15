@@ -12,6 +12,12 @@ import Foundation
 ///     -ccxSheet tool|steps|agent  open a chat sheet of the thread (first tool / first step list / first agent)
 ///     -ccxChatTop YES           open the chat scrolled to the top (screenshots)
 ///     -ccxTranscriptPage <n>    the mock serves transcripts in pages of n messages (older pages load on scroll)
+///     -ccxMockPairing approve|deny|expire|wait  start on the pairing screen with a mock Mac (code K7Q2-M9XD);
+///                               once paired, the mock daemon
+///     -ccxPairingStep code|scan open that pairing screen directly
+///     -ccxScanPayload <qr>      the scanner "reads" this a moment after it opens (simulator: no camera)
+///     -ccxMockRecovery YES      the mock daemon reports a recovery (tmux lost) in its snapshot
+///     -ccxNoNotificationPrompt YES  never ask for notification permission (UI tests)
 ///
 /// Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN` pre-fill the connect screen (UI tests pass the sandbox
 /// daemon this way; nothing is saved until Connect succeeds). Without `-ccxMockScript` the app talks to the
@@ -33,8 +39,12 @@ struct LaunchOptions: Sendable {
     var transcriptPage: Int?
     var prefillURL: String?
     var prefillToken: String?
+    var mockPairing: MockPairingAPI.Outcome?
+    var pairingStep: String?
+    var scanPayload: String?
+    var mockRecovery = false
 
-    var usesMock: Bool { mockScript != nil }
+    var usesMock: Bool { mockScript != nil && mockPairing == nil }
 
     static func fromProcess(_ defaults: UserDefaults = .standard,
                             environment: [String: String] = ProcessInfo.processInfo.environment) -> LaunchOptions {
@@ -49,13 +59,19 @@ struct LaunchOptions: Sendable {
         o.chatTop = defaults.bool(forKey: "ccxChatTop")
         let page = defaults.integer(forKey: "ccxTranscriptPage")
         o.transcriptPage = page > 0 ? page : nil
+        o.mockPairing = defaults.string(forKey: "ccxMockPairing").flatMap(MockPairingAPI.Outcome.init(rawValue:))
+        o.pairingStep = defaults.string(forKey: "ccxPairingStep")
+        o.scanPayload = defaults.string(forKey: "ccxScanPayload")
+        o.mockRecovery = defaults.bool(forKey: "ccxMockRecovery")
         o.prefillURL = environment["CCX_CONNECT_URL"].flatMap { $0.isEmpty ? nil : $0 }
         o.prefillToken = environment["CCX_CONNECT_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
         return o
     }
 
     func makeMockClient() -> MockDaemonClient {
-        MockDaemonClient(fixture: .standard(longTranscript: threadId == MockFixture.CI.longThread),
+        var fixture = MockFixture.standard(longTranscript: threadId == MockFixture.CI.longThread)
+        if mockRecovery { fixture.state.recovery = MockFixture.recovery(now: .now) }
+        return MockDaemonClient(fixture: fixture,
                          options: .init(script: mockScript == "demo" ? .demo : .none,
                                         offlineAfter: mockScript == "offline" ? .seconds(1) : nil,
                                         transcriptPageSize: transcriptPage))

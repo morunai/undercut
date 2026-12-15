@@ -58,6 +58,7 @@ targets:
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "ccx connects to the ccx daemon on your Mac (same machine or over Tailscale)."
+        INFOPLIST_KEY_NSCameraUsageDescription: "ccx uses the camera to scan the pairing code ccx shows on your Mac."
   CcxTests:
     type: bundle.unit-test
     platform: iOS

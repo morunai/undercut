@@ -2,10 +2,21 @@ import Foundation
 import Security
 
 /// Where the daemon lives and its bearer token (SPEC §4.7; ADR 0002 H1 baseline: the one `$CCX_HOME/token`).
-/// Pasted on the connect screen (QR pairing is out of scope) and kept in the Keychain.
+/// From pairing (QR code or typed code, a per-device token) or pasted on the token form; kept in the Keychain.
 struct DaemonEndpoint: Sendable, Hashable, Codable {
     var baseURL: URL
     var token: String
+    /// `dev_…` when the token is this iPhone's own device token (pairing). nil: the Mac's own token, pasted.
+    var deviceId: String?
+    /// The Mac's name from pairing (`PairingClaimResponse.name`), for labels.
+    var macName: String?
+
+    init(baseURL: URL, token: String, deviceId: String? = nil, macName: String? = nil) {
+        self.baseURL = baseURL
+        self.token = token
+        self.deviceId = deviceId
+        self.macName = macName
+    }
 
     /// `ws(s)://<host>/<path>`, keeping any path prefix of `baseURL`.
     func webSocketURL(path: String, query: [URLQueryItem] = []) -> URL {

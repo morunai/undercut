@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Paste the daemon URL and token (QR pairing is out of scope). On the Mac: `ccx token` prints the token; the URL
+/// Advanced alternative to pairing: paste the daemon URL and the Mac's own token (`ccx token` prints it). The URL
 /// is `http://<tailscale ip or MagicDNS name>:47800`, or `http://127.0.0.1:47800` from the simulator.
 struct ConnectView: View {
     @Environment(AppModel.self) private var model
@@ -15,8 +15,7 @@ struct ConnectView: View {
     private enum Field { case url, token }
 
     var body: some View {
-        NavigationStack {
-            Form {
+        Form {
                 Section {
                     TextField("http://100.x.y.z:47800", text: $urlText)
                         .textContentType(.URL)
@@ -47,7 +46,7 @@ struct ConnectView: View {
                 } header: {
                     SectionLabel(text: "Token")
                 } footer: {
-                    Text("Run `ccx token` on the Mac and paste the output. It is kept in this iPhone's Keychain only.")
+                    Text("Run `ccx token` on the Mac: it prints the token. Paste it here; it is kept in this iPhone's Keychain only. Pairing with a code is easier and gives this iPhone its own key.")
                 }
 
                 if let error {
@@ -73,10 +72,10 @@ struct ConnectView: View {
                     .accessibilityIdentifier("connect.submit")
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Color.ccxSurfaceBase)
-            .navigationTitle("Connect to ccx")
-        }
+        .scrollContentBackground(.hidden)
+        .background(Color.ccxSurfaceBase)
+        .navigationTitle("Connect with a Token")
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if urlText.isEmpty, let url = model.options.prefillURL { urlText = url }
             if token.isEmpty, let t = model.options.prefillToken { token = t }
