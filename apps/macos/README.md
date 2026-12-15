@@ -1,4 +1,4 @@
-# ccx for macOS (native)
+# Undercut for macOS (native)
 
 SwiftUI + AppKit app that replaces the Tauri desktop app. The terminal is SwiftTerm (vendored v1.21.0, see
 `Packages/SwiftTerm/VENDORED.md`) fed by the daemon's PTY WebSocket; the daemon itself ships inside the app
@@ -27,7 +27,7 @@ The app's privacy usage texts are in `Config/Info.plist`.
 
 Tests: `xcodebuild … -scheme Ccx test` (the test host never touches a daemon or launchd).
 
-## Try it without touching your real ccx
+## Try it without touching your real install
 
 ```sh
 scripts/run-isolated.sh build/DerivedData/Build/Products/Debug/ccx.app   # own CCX_HOME, port 47911, tmux -L ccx-isolated,

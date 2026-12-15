@@ -46,7 +46,7 @@ struct ThreadRow: View {
                         Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(SB.faint)
                     }
                     if row.unmanaged {
-                        Image(systemName: "eye").font(.system(size: 9)).foregroundStyle(SB.faint).help("Started outside ccx")
+                        Image(systemName: "eye").font(.system(size: 9)).foregroundStyle(SB.faint).help("Started outside \(Brand.name)")
                     }
                     if row.openElsewhere {
                         Image(systemName: "rectangle.on.rectangle").font(.system(size: 9)).foregroundStyle(SB.waiting)
@@ -335,7 +335,7 @@ struct WorktreeRow: View {
         .background(RoundedRectangle(cornerRadius: 5).fill(hover ? SB.hover : .clear))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .help("\(worktree.path)\n\(worktree.owned ? "Made by ccx" : "A worktree made outside ccx")")
+        .help("\(worktree.path)\n\(worktree.owned ? "Made by \(Brand.name)" : "A worktree made outside \(Brand.name)")")
         .contextMenu {
             Button("Open Terminal Here") { open(.terminal) }
             Button("Start Claude Here") { open(.claude) }

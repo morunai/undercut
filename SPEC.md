@@ -1,4 +1,4 @@
-# SPEC — Claude Code control surface (working name: `ccx`)
+# SPEC — Undercut, a Claude Code control surface (CLI: `ccx`)
 
 > "Claude Code Remote, but with more power. Orca, but easy to use."
 > A personal tool: a daemon + native macOS app + native iOS app that wraps the **real** Claude Code CLI

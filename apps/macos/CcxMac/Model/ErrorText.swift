@@ -27,7 +27,7 @@ enum ErrorText {
         case let e as URLError:
             switch e.code {
             case .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet, .timedOut, .cannotFindHost:
-                return Human(sentence: "ccx's background service isn't answering. It restarts by itself; try again in a moment.",
+                return Human(sentence: "\(Brand.name)'s background service isn't answering. It restarts by itself; try again in a moment.",
                              details: e.localizedDescription)
             default:
                 return Human(sentence: e.localizedDescription, details: "URLError \(e.code.rawValue)")
@@ -56,12 +56,12 @@ enum ErrorText {
 
     static func sentence(forStatus status: Int) -> String {
         switch status {
-        case 401: "ccx's background service didn't accept this app's key. Restart the service in Settings."
+        case 401: "\(Brand.name)'s background service didn't accept this app's key. Restart the service in Settings."
         case 403: "That isn't allowed from here."
         case 404: "It no longer exists."
         case 409: "Something changed in the meantime. Look again and retry."
-        case 503: "ccx is waiting for something on this Mac (for example folder access) before it can do this."
-        case 500...: "ccx's background service hit an internal error. Try again; Show Logs in Settings has the details."
+        case 503: "\(Brand.name) is waiting for something on this Mac (for example folder access) before it can do this."
+        case 500...: "\(Brand.name)'s background service hit an internal error. Try again; Show Logs in Settings has the details."
         default: "The request failed."
         }
     }

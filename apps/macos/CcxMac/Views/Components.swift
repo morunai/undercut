@@ -3,8 +3,8 @@ import SwiftUI
 
 /// Chrome colours on top of the design tokens.
 enum Chrome {
-    /// Claude's terracotta, for the working spinner.
-    static let claude = Color(red: 0.85, green: 0.47, blue: 0.34)
+    /// Signal amber (#F5B83D), the icon's accent: the working spinner and the onboarding glow.
+    static let working = Color(red: 0xF5 / 255, green: 0xB8 / 255, blue: 0x3D / 255)
     static let hairline = Color.white.opacity(0.08)
     static let tabSelected = Color.white.opacity(0.09)
     static let tabHover = Color.white.opacity(0.05)
@@ -81,7 +81,7 @@ struct WorkingLine: View {
                 let live = indicator
                 HStack(spacing: 5) {
                     Text(WorkingIndicator.glyph(at: ctx.date))
-                        .foregroundStyle(Chrome.claude)
+                        .foregroundStyle(Chrome.working)
                         .frame(width: 10)
                     Text(live.text)
                         .foregroundStyle(Chrome.textSecondary)

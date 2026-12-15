@@ -131,7 +131,7 @@ struct OfflineView: View {
             Label("Can't reach the daemon", systemImage: "wifi.exclamationmark")
         } description: {
             if case .offline(let reason) = store.connection {
-                Text("Check that ccx is running on your Mac and Tailscale is connected. Retrying automatically.\n\(reason)")
+                Text("Check that \(Brand.name) is running on your Mac and Tailscale is connected. Retrying automatically.\n\(reason)")
             }
         } actions: {
             Button {

@@ -44,13 +44,13 @@ enum PairingFailure: Equatable, Sendable {
     var message: String {
         switch self {
         case .invalidCode:
-            "The code has 8 letters and digits, like K7Q2-M9XD. It's under the QR code in ccx on your Mac."
+            "The code has 8 letters and digits, like K7Q2-M9XD. It's under the QR code in \(Brand.name) on your Mac."
         case .noAddress:
-            "Type your Mac's Tailscale name (like studio.tail1234.ts.net) or its 100.x address. ccx on the Mac shows both under the QR code."
+            "Type your Mac's Tailscale name (like studio.tail1234.ts.net) or its 100.x address. \(Brand.name) on the Mac shows both under the QR code."
         case .tailscaleOff(let tried):
-            "ccx reaches your Mac only over Tailscale, and this iPhone isn't connected to it. Open Tailscale, turn it on, then try again. (Tried \(Self.list(tried)).)"
+            "\(Brand.name) reaches your Mac only over Tailscale, and this iPhone isn't connected to it. Open Tailscale, turn it on, then try again. (Tried \(Self.list(tried)).)"
         case .unreachable(let tried):
-            "Tried \(Self.list(tried)). Check that your Mac is awake, ccx is running, and both devices are signed in to the same tailnet."
+            "Tried \(Self.list(tried)). Check that your Mac is awake, \(Brand.name) is running, and both devices are signed in to the same tailnet."
         case .wrongCode:
             "Check the code on your Mac and type it again. After 5 wrong tries the Mac closes the code."
         case .codeExpired:

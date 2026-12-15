@@ -421,7 +421,7 @@ final class AppStore {
         guard let r = try? await client.adoptCheck(threadId: threadId) else { return nil }
         guard r.writersUnknown == true else { return nil }
         return ProcessCheckRefusal(message: r.reason.map { HumanError.sentence(HumanError.stripIds($0)) }
-                                       ?? "ccx couldn't check which claude processes are running. Check again in a moment.",
+                                       ?? "\(Brand.name) couldn't check which claude processes are running. Check again in a moment.",
                                    writersUnknown: true)
     }
 

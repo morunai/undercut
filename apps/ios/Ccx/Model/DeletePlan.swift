@@ -136,7 +136,7 @@ struct DeletePlan: Equatable {
         if p.threads.contains(where: \.conversationKept) {
             lines.append(Line(tone: .keeps, text: "Conversations stay in Claude Code's history."))
         }
-        return DeletePlan(title: "Remove “\(p.name)” from ccx?", actionTitle: "Remove Project", lines: lines,
+        return DeletePlan(title: "Remove “\(p.name)” from \(Brand.name)?", actionTitle: "Remove Project", lines: lines,
                           reassurance: reassurance(p.repoPath), requiresForce: false, blocked: nil)
     }
 
@@ -147,11 +147,11 @@ struct DeletePlan: Equatable {
 
     static func keepFolderText(_ w: DeleteWorktreePlan) -> String {
         switch w.reason {
-        case .mainRepo?: "Keeps the project folder: it's your main checkout, not a ccx worktree."
-        case .notOwned?: "Keeps the folder: ccx didn't create it."
+        case .mainRepo?: "Keeps the project folder: it's your main checkout, not a \(Brand.name) worktree."
+        case .notOwned?: "Keeps the folder: \(Brand.name) didn't create it."
         case .shared?:
             "Keeps the worktree: \(w.sharedWith.map { "\($0.count) other thread\($0.count == 1 ? "" : "s")" } ?? "another thread") still use\((w.sharedWith?.count ?? 1) == 1 ? "s" : "") it."
-        case .changed?: "Keeps the folder: it's no longer the checkout ccx made."
+        case .changed?: "Keeps the folder: it's no longer the checkout \(Brand.name) made."
         case .dirty?: "Keeps the worktree: it has uncommitted changes."
         case .unmerged?: "Keeps the worktree: its branch isn't merged."
         case .kept?: "Keeps the worktree folder."
@@ -163,7 +163,7 @@ struct DeletePlan: Equatable {
 
     static func keepBranchText(_ b: DeleteBranchPlan) -> String {
         switch b.reason {
-        case .notOwned?: "Keeps the branch: ccx didn't create it."
+        case .notOwned?: "Keeps the branch: \(Brand.name) didn't create it."
         case .shared?: "Keeps the branch: another worktree uses it."
         case .unmerged?: "Keeps the branch: it isn't merged."
         case .worktreeKept?: "Keeps the branch with its worktree."
@@ -249,7 +249,7 @@ struct DeleteChoices: Equatable {
                 parts.append("keeps branch \(name)")
             }
         }
-        guard !parts.isEmpty else { return "Removes it from ccx." }
+        guard !parts.isEmpty else { return "Removes it from \(Brand.name)." }
         return HumanError.sentence(parts.joined(separator: "; "))
     }
 
@@ -284,7 +284,7 @@ struct DeleteChoices: Equatable {
             if !owned || b.reason == .notOwned || b.reason == .shared {
                 branchNote = b.reasonText.map { HumanError.sentence(HumanError.stripIds($0)) }
                     ?? (b.reason == .shared ? "Keeps branch \(b.name): another thread uses it."
-                                            : "Keeps branch \(b.name): ccx didn't create it.")
+                                            : "Keeps branch \(b.name): \(Brand.name) didn't create it.")
             } else {
                 let merged = b.merged ?? (b.action == .delete)
                 let note: String? = if merged {

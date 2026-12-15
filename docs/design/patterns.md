@@ -1,4 +1,4 @@
-# ccx design patterns
+# Undercut design patterns
 
 Status: M1 deliverable (SPEC §7, §9 M1). Dark theme only.
 Tokens: [`packages/design/tokens.json`](../../packages/design/tokens.json). Token names below are written as JSON paths, for example `color.status.needs-input.dot`.

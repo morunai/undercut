@@ -1,10 +1,10 @@
-# Using ccx
+# Using Undercut
 
-ccx keeps your Claude Code sessions alive in a private tmux server (`tmux -L ccx`). A small daemon watches them; the
+Undercut keeps your Claude Code sessions alive in a private tmux server (`tmux -L ccx`). A small daemon watches them; the
 Mac app and the iPhone app are windows onto the **real Claude Code TUI** running there. If a window crashes, the
 sessions keep running.
 
-Short sentences on purpose. Commands are copy-paste ready. `<repo>` means the folder of this checkout.
+The app is called Undercut; its command-line tool is `ccx`. Short sentences on purpose. Commands are copy-paste ready. `<repo>` means the folder of this checkout.
 
 ---
 
@@ -12,7 +12,7 @@ Short sentences on purpose. Commands are copy-paste ready. `<repo>` means the fo
 
 - macOS, [Bun](https://bun.sh) 1.4+, `tmux`, `git`, and `claude` (Claude Code) on your `PATH`.
 - Any backend works: Claude subscription, API key, Bedrock, Vertex, GLM or another Anthropic-compatible endpoint.
-  ccx does not change how `claude` logs in (see "Backend settings" below).
+  Undercut does not change how `claude` logs in (see "Backend settings" below).
 - iPhone (optional): the Tailscale app, logged in to the **same Tailscale account** as the Mac.
 
 ## 2. Install the `ccx` command
@@ -25,7 +25,7 @@ chmod +x ~/.local/bin/ccx      # ~/.local/bin must be on your PATH
 ccx version
 ```
 
-## 3. Connect Claude Code to ccx: `ccx install`
+## 3. Connect Claude Code to Undercut: `ccx install`
 
 ```sh
 ccx install            # dry run: shows what would change, writes nothing
@@ -36,11 +36,11 @@ What `--apply` does:
 
 | Where | What |
 |---|---|
-| `~/.claude/settings.json` | adds the ccx **hooks** (so plain `claude` sessions started outside ccx show up too) and wraps your **statusline** (your own statusline still runs; ccx gets the context/limit meters). |
+| `~/.claude/settings.json` | adds the Undercut **hooks** (so plain `claude` sessions started outside Undercut show up too) and wraps your **statusline** (your own statusline still runs; Undercut gets the context/limit meters). |
 | `~/.claude/CLAUDE.md` | adds one line so Claude names the thread itself (`rename_thread`). No more manual naming. |
-| `~/.ccx/mcp.json` | MCP config passed only to the `claude` that ccx starts. |
+| `~/.ccx/mcp.json` | MCP config passed only to the `claude` that Undercut starts. |
 
-Threads that ccx starts get their hooks per launch anyway (`--settings ~/.ccx/launch-settings.json`), so status,
+Threads that Undercut starts get their hooks per launch anyway (`--settings ~/.ccx/launch-settings.json`), so status,
 permission cards and fork detection work even without `install`. The hooks do nothing when the daemon is not
 running, so plain `claude` keeps working.
 
@@ -74,18 +74,18 @@ Logs: `~/.ccx/logs/daemon.err.log`. Stopping the daemon never kills tmux or `cla
 
 ### Backend settings (API key, Bedrock, Vertex, GLM)
 
-ccx passes your backend variables through unchanged (`ANTHROPIC_*`, `AWS_*`, `CLAUDE_CODE_USE_BEDROCK`, ...). But a
+Undercut passes your backend variables through unchanged (`ANTHROPIC_*`, `AWS_*`, `CLAUDE_CODE_USE_BEDROCK`, ...). But a
 launchd daemon does **not** read `~/.zshrc`. So:
 
 - Best: put them in the `env` block of `~/.claude/settings.json` (Claude Code reads that everywhere), or
 - run `ccx daemon` in the foreground from a shell that has them.
 
-`ccx` never passes `--remote-control`; phone access goes through ccx's own daemon, so it works on every backend.
+`ccx` never passes `--remote-control`; phone access goes through Undercut's own daemon, so it works on every backend.
 
 ## 5. The Mac app
 
-A native SwiftUI app (`apps/macos`). Build once (needs Xcode and `xcodegen`), then drag `ccx.app` to /Applications
-if you like:
+A native SwiftUI app (`apps/macos`). Build once (needs Xcode and `xcodegen`), then drag `ccx.app` (shown as Undercut) to
+/Applications if you like:
 
 ```sh
 cd <repo>/apps/macos && xcodegen generate
@@ -95,19 +95,19 @@ open build/DerivedData/Build/Products/Release/ccx.app
 
 - Zero-command install: the daemon ships inside the app. On first launch (and after an update) the app runs
   `ccxd setup`, which installs the `ccx` command and the launchd agent, so you can skip sections 2 and 4. Section 3
-  (`ccx install`, hooks for sessions started outside ccx) stays optional.
+  (`ccx install`, hooks for sessions started outside Undercut) stays optional.
 - The app talks to the daemon on `127.0.0.1:47800` and reads the token itself (`~/.ccx/token`).
 - It is ad-hoc signed. A copy you built yourself opens normally. A downloaded copy: right-click → Open, once.
 - Daemon not running? The app shows "daemon down" and reconnects by itself when it comes back.
 
 ## 6. Add projects and start threads
 
-Two kinds of project. ccx detects the kind; there is no flag.
+Two kinds of project. Undercut detects the kind; there is no flag.
 
 | You add | Kind | What a new thread gets |
 |---|---|---|
 | a git repo (or any folder inside it) | **repo** | its own git worktree + branch, `claude` runs there |
-| a plain folder whose sub-folders are git repos | **workspace** | `claude` runs at the folder root; ccx makes **no** worktree or branch |
+| a plain folder whose sub-folders are git repos | **workspace** | `claude` runs at the folder root; Undercut makes **no** worktree or branch |
 
 In the app: **Add project** (sidebar, empty screen, or Cmd+K) → pick the folder. Then **+** next to the project for
 a new thread. Or from a terminal:
@@ -122,14 +122,14 @@ ccx thread list
 - **Fork:** "Fork thread" in the thread header (or `/branch` in the TUI, or `ccx thread fork <thread>`). The fork
   opens in a new tab.
 - **Lanes** (workspaces only): when a session runs `git worktree add` in a child repo, the worktree shows up under
-  that thread as a lane. Click a lane to open a shell in it. ccx only watches lanes; it never creates or deletes
+  that thread as a lane. Click a lane to open a shell in it. Undercut only watches lanes; it never creates or deletes
   them. If two live threads use the same lane, you get a warning (nothing is blocked). `ccx lanes` lists them.
 - **Delete keeps your work by default.** Delete Thread shows what will happen first, with two checkboxes:
   **Remove the folder** and **Delete the branch**. They start checked only when nothing can be lost:
-  - the folder: only one ccx created for the thread, with no uncommitted changes, no git-ignored files Git cannot
+  - the folder: only one Undercut created for the thread, with no uncommitted changes, no git-ignored files Git cannot
     restore (an `.env.local`, local data; build output such as `node_modules/` or `dist/` does not count), and no
     other thread using it;
-  - the branch: only one ccx created, and only when the default branch (local or `origin/`) already contains its
+  - the branch: only one Undercut created, and only when the default branch (local or `origin/`) already contains its
     last commit. A branch whose remote copy was deleted (`[gone]` after a merged PR) is **not** treated as merged:
     if it has commits nobody merged, it stays.
 
@@ -195,7 +195,7 @@ app picks the new one up by itself; paired devices keep their own keys).
 | The iPhone app / network | Nothing is lost. It reconnects by itself (backoff up to 15 s). |
 | The daemon | `claude` keeps running in tmux. launchd restarts the daemon; it re-reads tmux and catches up. |
 | The tmux server, or a reboot | Threads come back **dormant**. Opening one (tab, phone, `ccx attach`) resumes its Claude session with `--resume`. Pinned threads restart by themselves, one by one. |
-| A shell you opened yourself inside tmux session `ccx` | ccx never touches it (no recovery, no kill). |
+| A shell you opened yourself inside tmux session `ccx` | Undercut never touches it (no recovery, no kill). |
 
 ## 10. Known limits
 
@@ -204,9 +204,9 @@ app picks the new one up by itself; paired devices keep their own keys).
 - **Pairing needs Tailscale** for a real phone: the daemon never listens on the LAN. Each paired device has its own
   key (revoke it in Settings); the Mac's own token is only for the Mac.
 - The Mac app talks only to the local daemon (no remote Mac).
-- **Sessions started outside ccx** (plain `claude` in another terminal) are shown, but get no phone permission cards
+- **Sessions started outside Undercut** (plain `claude` in another terminal) are shown, but get no phone permission cards
   and no terminal.
-- **Trust dialog**: the first run in a new folder asks "do you trust this folder?". ccx never answers for you; click
+- **Trust dialog**: the first run in a new folder asks "do you trust this folder?". Undercut never answers for you; click
   it in the app or answer in the TUI.
 - **Lanes** are refreshed after `git worktree` commands and every 30 s, so a lane made by hand can take up to 30 s to
   show.
@@ -216,7 +216,7 @@ app picks the new one up by itself; paired devices keep their own keys).
   left, creating a shell fails with "the Mac has no free terminal left"; end shells you no longer use and retry.
 - The iPhone over Tailscale (a `100.x` address or a MagicDNS name) has been tested only in the Simulator over
   `127.0.0.1` so far.
-- **After upgrading ccx**, a `tmux -L ccx` server started by an older daemon keeps its old environment. If a backend
+- **After upgrading Undercut**, a `tmux -L ccx` server started by an older daemon keeps its old environment. If a backend
   variable seems missing in new threads, quit all threads and run `tmux -L ccx kill-server` once; threads come back
   dormant and resume when opened.
 - If Tailscale was off when the daemon started, the phone can reach it up to 30 s after Tailscale comes up.

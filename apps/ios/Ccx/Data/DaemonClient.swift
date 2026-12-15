@@ -259,7 +259,7 @@ struct ProcessCheckRefusal: Equatable, Sendable {
         if case .http(_, _, let m?)? = e, !m.isEmpty {
             message = HumanError.sentence(HumanError.stripIds(m))
         } else if writersUnknown {
-            message = "ccx couldn't check which claude processes are running, so nothing was started. Check again in a moment."
+            message = "\(Brand.name) couldn't check which claude processes are running, so nothing was started. Check again in a moment."
         } else {
             message = HumanError.describe(error).sentence
         }

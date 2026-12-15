@@ -109,7 +109,7 @@ extension MacDaemonClient {
 
     func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool) async throws {
         let body = PermissionDecisionRequest(decision: allow ? .allow : .deny, inputDigest: inputDigest,
-                                             message: allow ? nil : "Denied from the ccx notification.", threadID: threadId)
+                                             message: allow ? nil : "Denied from the \(Brand.name) notification.", threadID: threadId)
         _ = try await send("POST", "v1/permissions/\(escape(id))", body: body)
     }
 }

@@ -106,13 +106,13 @@ enum DeletePreviewText {
         let path = Format.shortPath(wt.path)
         switch wt.action {
         case .remove:
-            return ConsequenceLine(tone: .remove, text: "Removes the worktree folder \(path) that ccx created for it.")
+            return ConsequenceLine(tone: .remove, text: "Removes the worktree folder \(path) that \(Brand.name) created for it.")
         case .keep:
             let why: String = switch wt.reason {
             case .mainRepo: "it is your project folder"
-            case .notOwned: "ccx didn't create it"
+            case .notOwned: "\(Brand.name) didn't create it"
             case .shared: "other threads use it too"
-            case .changed: "it is no longer the checkout ccx made"
+            case .changed: "it is no longer the checkout \(Brand.name) made"
             case .dirty: "it has uncommitted changes"
             case .ignoredFiles: "it has files Git ignores and can't restore (\(wt.ignoredSummary ?? "local files"))"
             case .unmerged: "its branch has commits that aren't merged"
@@ -132,7 +132,7 @@ enum DeletePreviewText {
             return ConsequenceLine(tone: .remove, text: "Deletes the branch \(b.name).")
         case .keep:
             let why: String = switch b.reason {
-            case .notOwned: "ccx didn't create it"
+            case .notOwned: "\(Brand.name) didn't create it"
             case .shared: "other threads use it"
             case .unmerged: "it has commits that aren't merged"
             case .worktreeKept: "its folder is kept"
@@ -587,19 +587,19 @@ struct DeleteChoicesPlan {
 
     func keptFolderLine(_ wt: DeleteWorktreePlan) -> ConsequenceLine {
         if wt.reason == .notOwned, let text = wt.reasonText {
-            return ConsequenceLine(tone: .keep, text: "Folder kept — not created by ccx. \(text)".replacingOccurrences(of: ". .", with: "."), revealPath: wt.path)
+            return ConsequenceLine(tone: .keep, text: "Folder kept — not created by \(Brand.name). \(text)".replacingOccurrences(of: ". .", with: "."), revealPath: wt.path)
         }
         let why: String = switch wt.reason {
         case .mainRepo: "it's your project folder"
         case .shared: "other threads use it"
-        case .changed: "it's no longer the checkout ccx made"
-        default: "not created by ccx"
+        case .changed: "it's no longer the checkout \(Brand.name) made"
+        default: "not created by \(Brand.name)"
         }
         return ConsequenceLine(tone: .keep, text: "Folder kept — \(why).", revealPath: wt.reason == .mainRepo ? nil : wt.path)
     }
 
     func keptBranchLine(_ b: DeleteBranchPlan) -> ConsequenceLine {
-        let why = b.reason == .shared ? "another thread is on it" : "existing branch, not created by ccx"
+        let why = b.reason == .shared ? "another thread is on it" : "existing branch, not created by \(Brand.name)"
         return ConsequenceLine(tone: .keep, text: "Branch \(b.name) kept — \(why).")
     }
 
@@ -646,7 +646,7 @@ struct DeleteProjectSheet: View {
         let job = model.store.projectJobs[projectId]
         Group {
             if let receipt {
-                DeleteSheetFrame(symbol: "checkmark.circle", tint: .ccxStatusDoneDot, title: "Removed “\(name)” from ccx") {
+                DeleteSheetFrame(symbol: "checkmark.circle", tint: .ccxStatusDoneDot, title: "Removed “\(name)” from \(Brand.name)") {
                     ConsequenceList(lines: receipt)
                 } buttons: {
                     Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
@@ -662,7 +662,7 @@ struct DeleteProjectSheet: View {
                             ConsequenceList(lines: DeletePreviewText.projectLines(preview))
                             if attempted, let failure { Notice(text: failure.sentence, details: failure.details) }
                         } else if let failure {
-                            Text("ccx forgets this project and closes its threads. The folder \(p.map { Format.shortPath($0.repoPath) } ?? "") is not touched.")
+                            Text("\(Brand.name) forgets this project and closes its threads. The folder \(p.map { Format.shortPath($0.repoPath) } ?? "") is not touched.")
                                 .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             Notice(text: failure.sentence, details: failure.details)
@@ -704,7 +704,7 @@ struct DeleteProjectSheet: View {
                 for id in threadIds { model.close(.thread(id)) }
                 let kept = response?.keptPaths ?? []
                 if kept.isEmpty {
-                    model.store.info("Removed “\(name)” from ccx. Its folder is untouched.")
+                    model.store.info("Removed “\(name)” from \(Brand.name). Its folder is untouched.")
                     dismiss()
                 } else {
                     receipt = kept.map { ConsequenceLine(tone: .keep, text: "Kept \(Format.shortPath($0)) (it has work in it).", revealPath: $0) }

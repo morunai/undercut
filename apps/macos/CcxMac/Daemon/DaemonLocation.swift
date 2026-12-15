@@ -122,7 +122,7 @@ struct DaemonConfig: Sendable, Equatable {
         } else {
             why = nil
         }
-        return why.map { "This test copy of ccx is not isolated from the real one: \($0). Give it its own CCX_LAUNCHD_LABEL, CCX_PORT and CCX_HOME." }
+        return why.map { "This test copy of \(Brand.name) is not isolated from the real one: \($0). Give it its own CCX_LAUNCHD_LABEL, CCX_PORT and CCX_HOME." }
     }
 
     /// The bearer token the daemon writes on first start (0600, owned by this user).

@@ -88,7 +88,7 @@ struct IntegrationPane: View {
                 Toggle(isOn: Binding(get: { settings?.enabled ?? false }, set: { _ in consent = true })) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Show Claude sessions from other terminals").font(.system(size: 13))
-                        Text("Sessions you start in Warp, iTerm, Terminal or VS Code appear in ccx, and Move into ccx knows which conversation each one writes.")
+                        Text("Sessions you start in Warp, iTerm, Terminal or VS Code appear in \(Brand.name), and Move into \(Brand.name) knows which conversation each one writes.")
                             .font(.system(size: 11.5)).foregroundStyle(.secondary)
                     }
                 }
@@ -104,7 +104,7 @@ struct IntegrationPane: View {
                 if let problem { Text(problem).font(.system(size: 11.5)).foregroundStyle(.orange) }
                 if let result { Text(result).font(.system(size: 11.5)).foregroundStyle(.secondary) }
             } footer: {
-                Text("This changes Claude Code's own user settings, so it is never done without asking. Your own hooks and settings stay; turning it off removes only what ccx added.")
+                Text("This changes Claude Code's own user settings, so it is never done without asking. Your own hooks and settings stay; turning it off removes only what \(Brand.name) added.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
         }
@@ -133,7 +133,7 @@ struct IntegrationPane: View {
                 let r = try await model.api.setOutsideSessions(enabled: enabled)
                 result = enabled
                     ? "On. \(r.backupPath.map { "A copy of the settings from before is at \(Format.shortPath($0))." } ?? "")"
-                    : "Off. ccx's entries were removed from Claude Code's settings."
+                    : "Off. \(Brand.name)'s entries were removed from Claude Code's settings."
                 await load()
             } catch {
                 problem = ErrorText.humanize(error).sentence
@@ -151,10 +151,10 @@ private struct OutsideSessionsConsent: View {
     var body: some View {
         let turningOn = !settings.enabled
         VStack(alignment: .leading, spacing: 12) {
-            Text(turningOn ? "Let ccx edit Claude Code's settings?" : "Remove ccx from Claude Code's settings?")
+            Text(turningOn ? "Let \(Brand.name) edit Claude Code's settings?" : "Remove \(Brand.name) from Claude Code's settings?")
                 .font(.system(size: 15, weight: .semibold))
             Text(turningOn
-                 ? "To see sessions started in other terminals, ccx adds its hooks to Claude Code's user settings. Every claude you run anywhere will then report to ccx on this Mac. These changes will be made:"
+                 ? "To see sessions started in other terminals, \(Brand.name) adds its hooks to Claude Code's user settings. Every claude you run anywhere will then report to \(Brand.name) on this Mac. These changes will be made:"
                  : "These entries will be removed. Your own hooks and settings stay:")
                 .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 5) {
@@ -201,12 +201,12 @@ struct UninstallSheet: View {
     var body: some View {
         let state = model.store.state
         VStack(alignment: .leading, spacing: 12) {
-            Text("Uninstall ccx's background service?").font(.system(size: 15, weight: .semibold))
-            Text("Stops the service and removes it and the ccx command. Claude sessions running right now are not stopped.")
+            Text("Uninstall \(Brand.name)'s background service?").font(.system(size: 15, weight: .semibold))
+            Text("Stops the service and removes it and the `ccx` command. Claude sessions running right now are not stopped.")
                 .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(isOn: $removeData) {
-                    Text("Also delete ccx's data").font(.system(size: 12.5, weight: .medium))
+                    Text("Also delete \(Brand.name)'s data").font(.system(size: 12.5, weight: .medium))
                 }
                 .toggleStyle(.checkbox)
                 .accessibilityIdentifier("uninstall.removeData")

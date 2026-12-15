@@ -55,8 +55,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         case .daemon(.threadUpserted(let t)):
             statusChanged(t.id, from: statusBefore, to: t.status, store: store)
         case .pairingRequested(let claim):
-            post(.pairing, id: "pair-\(claim.id)", title: "Allow “\(claim.deviceName)” to control ccx?",
-                 body: "A phone is asking to pair with this Mac. Open ccx to allow or deny it.", info: ["pairing": claim.id])
+            post(.pairing, id: "pair-\(claim.id)", title: "Allow “\(claim.deviceName)” to control \(Brand.name)?",
+                 body: "A phone is asking to pair with this Mac. Open \(Brand.name) to allow or deny it.", info: ["pairing": claim.id])
         case .pairingResolved(let claim, _):
             center?.removeDeliveredNotifications(withIdentifiers: ["pair-\(claim.id)"])
         default:
@@ -108,7 +108,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 await self.decide(permissionId, threadId, digest, action == Self.allowAction)
             } else {
                 NSApp.activate(ignoringOtherApps: true)
-                NSApp.windows.first { $0.identifier?.rawValue == "main" || $0.title == "ccx" }?.makeKeyAndOrderFront(nil)
+                NSApp.windows.first { $0.identifier?.rawValue == "main" || $0.title == Brand.name }?.makeKeyAndOrderFront(nil)
                 if pairing != nil { self.openPairing() } else if let threadId { self.openThread(threadId) }
             }
         }

@@ -150,7 +150,7 @@ enum NewThreadChoice: String, CaseIterable, Sendable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .terminal: "A shell in the project folder. Run claude there and ccx tracks it."
+        case .terminal: "A shell in the project folder. Run claude there and \(Brand.name) tracks it."
         case .claude: "Claude Code in the project folder."
         case .worktree: "Claude Code in its own git worktree and branch."
         }

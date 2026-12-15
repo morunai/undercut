@@ -34,7 +34,7 @@ final class PairingModel {
             scheduleReachabilityRefresh()
         } catch DaemonClientError.http(404, _, _) {
             offer = nil
-            problem = "This ccx background service can't pair phones yet. Update it in Settings › Background Service."
+            problem = "This \(Brand.name) background service can't pair phones yet. Update it in Settings › Background Service."
         } catch {
             offer = nil
             problem = ErrorText.humanize(error).sentence
@@ -138,15 +138,15 @@ final class PairingModel {
                        action: .downloadTailscale)
             case .tailscaleStopped:
                 Advice(title: "Tailscale is installed but not connected",
-                       detail: "Open Tailscale and connect. ccx picks it up by itself within a few seconds.",
+                       detail: "Open Tailscale and connect. \(Brand.name) picks it up by itself within a few seconds.",
                        action: .openTailscale)
             case .tailscaleNotListening:
                 Advice(title: "Almost there",
-                       detail: "Tailscale is connected. ccx starts listening on it within 30 seconds; this updates by itself.",
+                       detail: "Tailscale is connected. \(Brand.name) starts listening on it within 30 seconds; this updates by itself.",
                        action: .none)
             case .tailscaleDisabled:
-                Advice(title: "Phone access is turned off for this ccx",
-                       detail: "This copy of ccx's background service runs with Tailscale switched off, so no phone can reach it. The code below works once it is turned on.",
+                Advice(title: "Phone access is turned off for this \(Brand.name)",
+                       detail: "This copy of \(Brand.name)'s background service runs with Tailscale switched off, so no phone can reach it. The code below works once it is turned on.",
                        action: .none)
             }
         }

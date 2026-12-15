@@ -66,7 +66,7 @@ struct ThreadScreen: View {
                 ChatTab(thread: thread, showTerminal: { withAnimation(.snappy) { tab = .terminal } })
             case .terminal:
                 TerminalPane(target: .thread(thread.id), thread: thread,
-                             unavailableReason: thread.isUnmanaged ? "Started outside ccx: there is no tmux window to attach to." : nil)
+                             unavailableReason: thread.isUnmanaged ? "Started outside \(Brand.name): there is no tmux window to attach to." : nil)
             }
         }
         .navigationTitle(thread.title)
