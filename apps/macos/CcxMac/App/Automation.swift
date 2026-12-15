@@ -81,6 +81,24 @@ enum Automation {
             run(parts[2], model: model)
         case "toggle-chat":
             if model.config.isIsolated, let t = model.activeThread { model.toggleChat(t) }
+        case "chat-draft", "chat-submit":
+            // Exercise the editor in the non-key preview without moving the keyboard to it.
+            guard DebugLaunch.background, model.config.isIsolated, model.split == nil,
+                  let content = mainWindow?.contentView else { return }
+            func findEditor(_ view: NSView) -> ChatEditor? {
+                if let editor = view as? ChatEditor { return editor }
+                for child in view.subviews {
+                    if let editor = findEditor(child) { return editor }
+                }
+                return nil
+            }
+            guard let editor = findEditor(content) else { return }
+            if command == "chat-submit" {
+                editor.submit()
+            } else if command.hasPrefix("chat-draft:") {
+                let text = String(command.dropFirst("chat-draft:".count)).replacingOccurrences(of: "\\n", with: "\n")
+                editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            }
         case "chat-agent":
             guard model.config.isIsolated, let thread = model.activeThread else { return }
             if parts.count == 1 {
