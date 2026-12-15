@@ -76,7 +76,7 @@ export interface Clock {
 }
 
 /** Daemon-assigned id kinds. Session ids and agent ids (tool_use_id) come from Claude Code. */
-export type IdKind = "project" | "thread" | "permission" | "device" | "group" | "terminal";
+export type IdKind = "project" | "thread" | "permission" | "device" | "group" | "terminal" | "job";
 
 export interface IdProvider {
   /**
@@ -838,7 +838,11 @@ export interface ThreadService {
    * thread is deleted (children first) like deleteThread, except that a ccx worktree with uncommitted or unmerged
    * work is kept on disk instead of refusing. Never touches the project folder. Publishes project.deleted last.
    */
-  deleteProject?(projectId: string, opts: { force: boolean }): Promise<DeleteProjectResponse>;
+  /** `onProgress`: one step per thread (jobs/service.ts). */
+  deleteProject?(
+    projectId: string,
+    opts: { force: boolean; onProgress?: (p: { done: number; total: number; current?: string }) => void },
+  ): Promise<DeleteProjectResponse>;
   /** UserPromptSubmit with a real prompt: the first one titles a thread that still has its placeholder. */
   promptSubmitted?(threadId: string, prompt: string): void;
   /** GET /v1/threads/:id/delete-preview: exactly what deleteThread(opts) would do now; changes nothing. */

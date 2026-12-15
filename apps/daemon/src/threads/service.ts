@@ -324,7 +324,10 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return this.groups.delete(groupId);
   }
 
-  async deleteProject(projectId: string, opts: { force: boolean }): Promise<DeleteProjectResponse> {
+  async deleteProject(
+    projectId: string,
+    opts: { force: boolean; onProgress?: (p: { done: number; total: number; current?: string }) => void },
+  ): Promise<DeleteProjectResponse> {
     this.requireProject(projectId);
     const threads = this.deps.store.listThreads({ projectId });
     if (threads.length > 0 && !opts.force) {
@@ -335,11 +338,18 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     }
     const project = this.requireProject(projectId);
     const results: DeleteThreadResponse[] = [];
-    for (const id of deletionOrder(threads)) {
-      if (!this.deps.store.getThread(id)) continue; // removed meanwhile
-      // The defaults per thread: work is kept (a dirty worktree stays, an unmerged branch stays).
-      results.push(await this.deleteThread(id, { force: false }));
+    const order = deletionOrder(threads);
+    let done = 0;
+    for (const id of order) {
+      const t = this.deps.store.getThread(id);
+      if (t) {
+        opts.onProgress?.({ done, total: order.length, current: `Deleting ${t.title}` });
+        // The defaults per thread: work is kept (a dirty worktree stays, an unmerged branch stays).
+        results.push(await this.deleteThread(id, { force: false }));
+      }
+      done++;
     }
+    opts.onProgress?.({ done, total: order.length, current: "Removing the project" });
     // A thread created while we were deleting: refuse rather than leave it without a project.
     const late = this.deps.store.listThreads({ projectId });
     if (late.length > 0) throw new CcxError("conflict", `project ${projectId} gained ${late.length} new thread(s)`);

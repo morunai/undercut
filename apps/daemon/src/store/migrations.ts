@@ -365,6 +365,20 @@ CREATE TABLE dismissed_sessions (
 ) STRICT;
 `,
   },
+  {
+    version: 18,
+    name: "jobs",
+    // Long operations (project removal) and their receipts, kept 24 h (jobs/service.ts). The row is the Job JSON.
+    sql: `
+CREATE TABLE jobs (
+  id         TEXT PRIMARY KEY NOT NULL,
+  state      TEXT NOT NULL,
+  json       TEXT NOT NULL CHECK (json_valid(json)),
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX jobs_updated ON jobs (updated_at);
+`,
+  },
 ];
 
 const BOOKKEEPING = `

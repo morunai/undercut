@@ -15,6 +15,8 @@ import {
   type ForkThreadResponse,
   type GroupResponse,
   type HealthResponse,
+  type Job,
+  type JobAccepted,
   LANE_PARAMS,
   type LaneShellResponse,
   type ListLanesResponse,
@@ -109,9 +111,23 @@ export class DaemonClient {
     return this.request("PATCH", routePath("updateProject", { id }), req);
   }
 
-  deleteProject(id: string, force: boolean): Promise<DeleteProjectResponse> {
+  /** Waits for a long removal (202 JobAccepted) by following its job until it finished. */
+  async deleteProject(id: string, force: boolean, pollMs = 500): Promise<DeleteProjectResponse> {
     const query = force ? `?${DELETE_FORCE_PARAM}=true` : "";
-    return this.request("DELETE", `${routePath("deleteProject", { id })}${query}`);
+    const res = await this.request<DeleteProjectResponse | JobAccepted>(
+      "DELETE",
+      `${routePath("deleteProject", { id })}${query}`,
+    );
+    if (!("jobId" in res)) return res;
+    for (;;) {
+      const job = await this.request<Job>("GET", routePath("getJob", { id: res.jobId }));
+      if (job.state === "succeeded" && job.result) return job.result;
+      if (job.state === "failed") {
+        const code = job.error?.code ?? "internal";
+        throw new CliError(`${job.error?.message ?? "the removal failed"} (${code})`, EXIT.error, code);
+      }
+      await Bun.sleep(pollMs);
+    }
   }
 
   createGroup(projectId: string, req: CreateGroupRequest): Promise<GroupResponse> {

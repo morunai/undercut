@@ -122,6 +122,7 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.pairingApprove.method, routePath("pairingApprove", { id: "thr_a" })],
   [ROUTES.pairingDeny.method, routePath("pairingDeny", { id: "thr_a" })],
   [ROUTES.devices.method, ROUTES.devices.path],
+  [ROUTES.getJob.method, routePath("getJob", { id: "thr_a" })],
   [ROUTES.revokeDevice.method, routePath("revokeDevice", { id: "thr_a" })],
   [ROUTES.hooks.method, ROUTES.hooks.path, { hookEvent: "Stop", threadId: "thr_a", payload: {} }],
   ["POST", "/v1/hooks/Stop", {}],

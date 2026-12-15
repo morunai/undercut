@@ -96,7 +96,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Features this daemon serves, for feature detection: `projects.update`, `projects.delete`, `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`, `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree, project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete` (removeLanes), `groups` (ThreadGroup, /v1/projects/:id/groups, /v1/groups/:id, Thread.groupId, group.* events), `terminals` (AuxTerminal: /v1/threads/:id/terminals, /v1/terminals/:id[/pty], terminal.* events, Thread.ports), `pty.autoSize` (a viewer gets size control while no primary is attached), `thread.pendingInput` (Thread.pendingInput; needs_input recomputed from the screen after Esc or an expired request)."
+          "description": "Features this daemon serves, for feature detection: `projects.update`, `projects.delete`, `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`, `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree, project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete` (removeLanes), `groups` (ThreadGroup, /v1/projects/:id/groups, /v1/groups/:id, Thread.groupId, group.* events), `terminals` (AuxTerminal: /v1/threads/:id/terminals, /v1/terminals/:id[/pty], terminal.* events, Thread.ports), `pty.autoSize` (a viewer gets size control while no primary is attached), `thread.pendingInput` (Thread.pendingInput; needs_input recomputed from the screen after Esc or an expired request), `delete.mergeProof` (merged needs a containing default branch; DeleteThreadRequest.branchTip), `adopt.writersUnknown` (409 writers_unknown, AdoptCheckResponse.writersUnknown), `delete.ignoredFiles` (DeleteWorktreePlan.ignoredFiles / buildOutput), `prerequisites.signInUnknown` (Prerequisite.signedIn \"unknown\", signInVerified), `recovery.verified` (RecoveryResumable.resumed verified, attempted), `jobs` (202 JobAccepted from DELETE /v1/projects/:id, GET /v1/jobs/:id, job.updated)."
         },
         "folderAccess": {
           "type": "array",
@@ -642,7 +642,7 @@
     },
     "DeleteProjectResponse": {
       "title": "DeleteProjectResponse",
-      "description": "DELETE /v1/projects/:id[?force=true]. Without force a project that still has threads answers 409 `conflict` and nothing changes. With force every thread is deleted first (DELETE /v1/threads/:id semantics: windows killed, clean merged ccx worktrees removed). A ccx worktree with uncommitted or unmerged work is never discarded by a project delete: it stays on disk with its branch (`keptWorktree`). The project folder itself is never touched.",
+      "description": "DELETE /v1/projects/:id[?force=true] (200 when it finished within about 1 s; otherwise 202 `JobAccepted` and this is the job's `result`). Without force a project that still has threads answers 409 `conflict` and nothing changes. With force every thread is deleted first (DELETE /v1/threads/:id semantics: windows killed, clean merged ccx worktrees removed). A ccx worktree with uncommitted or unmerged work is never discarded by a project delete: it stays on disk with its branch (`keptWorktree`). The project folder itself is never touched.",
       "type": "object",
       "additionalProperties": false,
       "required": ["projectId", "threads", "repoPath", "keptPaths"],
@@ -667,6 +667,89 @@
             "type": "string"
           },
           "description": "Every thread folder (worktree) that is still on disk after the delete (not the project folder itself): offer \"Reveal in Finder\"."
+        }
+      }
+    },
+    "JobState": {
+      "title": "JobState",
+      "type": "string",
+      "enum": ["running", "succeeded", "failed"]
+    },
+    "JobProgress": {
+      "title": "JobProgress",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["done", "total"],
+      "properties": {
+        "done": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Steps finished (threads deleted)."
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "current": {
+          "type": "string",
+          "description": "What runs now, for people (\"Deleting Fix cart\")."
+        }
+      }
+    },
+    "Job": {
+      "title": "Job",
+      "description": "A long operation the daemon runs on its own (today: `project.delete`). Its final receipt (`result` or `error`) is kept for 24 h and survives a client disconnect and a daemon restart (a job that was running when the daemon stopped ends `failed`). GET /v1/jobs/:id; event `job.updated` on every change.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "state", "createdAt", "updatedAt", "progress"],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["project.delete"]
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "integer"
+        },
+        "finishedAt": {
+          "type": "integer"
+        },
+        "progress": {
+          "$ref": "#/$defs/JobProgress"
+        },
+        "result": {
+          "$ref": "#/$defs/DeleteProjectResponse",
+          "description": "state `succeeded`: the receipt (what DELETE /v1/projects/:id answers when it finishes in time)."
+        },
+        "error": {
+          "$ref": "#/$defs/ErrorBody",
+          "description": "state `failed`: what went wrong (the same error the synchronous answer would have been). What was done before it stays done: reconcile with GET /v1/state before offering Retry."
+        }
+      }
+    },
+    "JobAccepted": {
+      "title": "JobAccepted",
+      "description": "202 Accepted: the operation continues as a job (DELETE /v1/projects/:id that does not finish within about 1 s). Follow it with `job.updated` events or GET /v1/jobs/:id.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jobId", "job"],
+      "properties": {
+        "jobId": {
+          "type": "string"
+        },
+        "job": {
+          "$ref": "#/$defs/Job"
         }
       }
     },

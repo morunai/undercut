@@ -1204,6 +1204,24 @@ Project delete (`DELETE /v1/projects/:id?force=true`) applies the defaults per t
 branches stay (`keptPaths`, `branch.reason`), clean folders and merged ccx branches go (merged with proof, checked
 when each thread's turn comes).
 
+### Long project removal is a job (QA 2026-12-15 P1) — `202 Accepted`, `GET /v1/jobs/:id`, `job.updated`
+
+Removing a project with many threads (195 in the QA run) can take longer than a client keeps its connection open:
+the work finished but the client never got a status or a receipt. Now `DELETE /v1/projects/:id?force=true` waits
+about **1 s**:
+
+- finished in time → **200** `DeleteProjectResponse`, exactly as before;
+- still running → **202** `JobAccepted` `{"jobId": "job_01…", "job": {…}}`, and the removal goes on.
+
+`Job` `{id, kind: "project.delete", state: "running" | "succeeded" | "failed", projectId?, createdAt, updatedAt,
+finishedAt?, progress: {done, total, current?}, result?: DeleteProjectResponse, error?: {code, message}}`.
+Every change is published as event **`job.updated`** `{job}`; **`GET /v1/jobs/:id`** returns it (404 when unknown
+or older than 24 h). The final receipt (`result` / `error`) is stored in the daemon's database for **24 h**, so a
+client that disconnected (or a daemon restart: a job still running then ends `failed`, `unavailable`) can fetch it.
+Clients must handle both 200 and 202: on 202 show progress (`done` / `total`, `current`), then the receipt from
+`job.result`; on `failed`, reconcile with `GET /v1/state` (what was removed before the failure stays removed) before
+offering Retry. `ccx project rm` follows the job by itself. Capability `jobs`.
+
 ### Worktrees made outside ccx
 
 `git worktree add ../shop-feature` (or a tool) makes worktrees anywhere. They now belong to their repository's

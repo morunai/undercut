@@ -14,6 +14,7 @@ import {
   HISTORY_PARAMS,
   HOOK_HEADERS,
   type HookIngestRequest,
+  type JobAccepted,
   LANE_PARAMS,
   type Lane,
   type LaneShellResponse,
@@ -43,6 +44,7 @@ import type {
   ThreadService,
   TranscriptTailer,
 } from "../interfaces";
+import { JOB_SYNC_MS, type JobService, settleWithin } from "../jobs/service";
 import { LANE_ID_RE } from "../lanes/scan";
 import type { PairingService } from "../pairing/service";
 import { type PtyWsData, type PtyWsHandler, ptyUpgradeData } from "../pty/ws";
@@ -110,6 +112,10 @@ export interface HttpDeps {
   history?: Pick<HistoryService, "search" | "position" | "scroll">;
   /** HealthResponse.prerequisites / ready, POST /v1/prerequisites (install/prereqs.ts). */
   prerequisites?: Pick<PrerequisiteCache, "get" | "refresh">;
+  /** Long operations (project removal): 202 + GET /v1/jobs/:id. Absent → project removal answers when done. */
+  jobs?: Pick<JobService, "start" | "get">;
+  /** How long DELETE /v1/projects/:id waits before answering 202 (default JOB_SYNC_MS, 1 s). */
+  jobSyncMs?: number;
   /** GET/POST /v1/threads/:id/size-control (PtyWsHandler). Absent → 501. */
   sizeControl?: Pick<PtyWsHandler, "sizeControl" | "giveSizeControl">;
   /** GET/PUT /v1/settings/outside-sessions (install/outside.ts). Absent → 501. */
@@ -366,8 +372,22 @@ export function createFetchHandler(deps: HttpDeps) {
       return json({ project: deps.threads.updateProject(id as string, input) });
     })
     .add("DELETE", ROUTES.deleteProject.path, async ({ url }, { id }) => {
-      if (!deps.threads.deleteProject) throw notImplemented("project deletion");
-      return json(await deps.threads.deleteProject(id as string, { force: parseForce(url) }));
+      const remove = deps.threads.deleteProject?.bind(deps.threads);
+      if (!remove) throw notImplemented("project deletion");
+      const force = parseForce(url);
+      if (!deps.jobs) return json(await remove(id as string, { force }));
+      // A job: answered here when it finishes within ~1 s, else 202 and it goes on (receipt: GET /v1/jobs/:id).
+      const started = deps.jobs.start("project.delete", { projectId: id as string }, (onProgress) =>
+        remove(id as string, { force, onProgress }),
+      );
+      const result = await settleWithin(started, deps.jobSyncMs ?? JOB_SYNC_MS);
+      if (result) return json(result);
+      const accepted: JobAccepted = { jobId: started.job.id, job: deps.jobs.get(started.job.id) };
+      return json(accepted, 202);
+    })
+    .add("GET", ROUTES.getJob.path, (_ctx, { id }) => {
+      if (!deps.jobs) throw notImplemented("jobs");
+      return json(deps.jobs.get(id as string));
     })
     .add("POST", ROUTES.createThread.path, async ({ req }) => {
       const input = await body(req, "CreateThreadRequest");

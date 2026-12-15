@@ -34,6 +34,7 @@ import { defaultExec } from "./install/doctor";
 import { OutsideSessions } from "./install/outside";
 import { checkPrerequisites, PrerequisiteCache } from "./install/prereqs";
 import type { Clock, RecoveryReport } from "./interfaces";
+import { JobService } from "./jobs/service";
 import { LANE_ID_RE, LaneTracker } from "./lanes";
 import { childLinkTargets } from "./lanes/scan";
 import { checkReachability, PairingService } from "./pairing";
@@ -460,6 +461,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         }),
       log,
     );
+    // Long operations (project removal) with receipts kept 24 h; what a previous run left running failed with it.
+    const jobs = new JobService({ store, bus, clock, ids, log });
+    jobs.recover();
     if (opts.prerequisites !== false) {
       prerequisites.start();
       cleanups.push(() => prerequisites.stop());
@@ -489,6 +493,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       outsideSessions: new OutsideSessions({ home: env.HOME || homedir(), ccxHome: config.home, env }),
       history: new HistoryService({ store, tmux }),
       prerequisites,
+      jobs,
       log,
     });
     serverRef = server;

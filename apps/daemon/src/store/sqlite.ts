@@ -12,6 +12,7 @@ import type {
   Agent,
   AuxTerminal,
   Device,
+  Job,
   PermissionRequest,
   Project,
   Session,
@@ -43,6 +44,7 @@ import type {
   ThreadPatch,
   ThreadRecordExtras,
 } from "../interfaces";
+import type { JobStore } from "../jobs/service";
 import { migrate, schemaVersion } from "./migrations";
 import {
   type AgentRow,
@@ -90,7 +92,8 @@ export interface DeviceQueries {
 
 export type SqliteStore = Store &
   ThreadQueries &
-  DeviceQueries & { readonly schemaVersion: number; readonly journalMode: string };
+  DeviceQueries &
+  JobStore & { readonly schemaVersion: number; readonly journalMode: string };
 
 type Param = string | number | null;
 
@@ -412,6 +415,34 @@ class SqliteStoreImpl implements SqliteStore {
       .query<{ has_messages: number }, [string]>("SELECT has_messages FROM sessions WHERE id = ?")
       .get(active);
     return (other?.has_messages ?? 0) !== 0;
+  }
+
+  /** jobs/service.ts JobStore: the Job JSON by id. */
+  putJob(job: Job): void {
+    this.db
+      .query(
+        "INSERT INTO jobs (id, state, json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET state = excluded.state, json = excluded.json, updated_at = excluded.updated_at",
+      )
+      .run(job.id, job.state, JSON.stringify(job), job.updatedAt);
+  }
+
+  getJob(id: string): Job | undefined {
+    const row = this.db.query<{ json: string }, [string]>("SELECT json FROM jobs WHERE id = ?").get(id);
+    return row ? (JSON.parse(row.json) as Job) : undefined;
+  }
+
+  listJobs(state?: Job["state"]): Job[] {
+    const rows =
+      state === undefined
+        ? this.db.query<{ json: string }, []>("SELECT json FROM jobs ORDER BY updated_at, id").all()
+        : this.db
+            .query<{ json: string }, [string]>("SELECT json FROM jobs WHERE state = ? ORDER BY updated_at, id")
+            .all(state);
+    return rows.map((r) => JSON.parse(r.json) as Job);
+  }
+
+  pruneJobs(before: number): number {
+    return this.db.query("DELETE FROM jobs WHERE state != 'running' AND updated_at < ?").run(before).changes;
   }
 
   dismissSessions(ids: readonly string[], at: number): void {

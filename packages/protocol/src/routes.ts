@@ -21,6 +21,8 @@ import type {
   HookEventName,
   HookIngestRequest,
   HookIngestResponse,
+  Job,
+  JobAccepted,
   LaneShellResponse,
   ListBranchesResponse,
   ListDevicesResponse,
@@ -276,6 +278,8 @@ export const ROUTES = {
   deleteProject: { method: "DELETE", path: "/v1/projects/:id" },
   /** Exactly what DELETE /v1/projects/:id?force=true would do now (processes, folders, branches). */
   projectDeletePreview: { method: "GET", path: "/v1/projects/:id/delete-preview" },
+  /** A long operation (JobAccepted.jobId): progress and its receipt (kept 24 h). */
+  getJob: { method: "GET", path: "/v1/jobs/:id" },
   /** Local + remote branches for the new-worktree picker. Query: BRANCH_PARAMS. */
   projectBranches: { method: "GET", path: "/v1/projects/:id/branches" },
   /** Linked worktrees of a repo project (ccx-made and external), read from git now. */
@@ -383,7 +387,9 @@ export interface RouteBodies {
   events: { request: undefined; response: undefined };
   createProject: { request: CreateProjectRequest; response: CreateProjectResponse };
   updateProject: { request: UpdateProjectRequest; response: UpdateProjectResponse };
-  deleteProject: { request: undefined; response: DeleteProjectResponse };
+  /** 200 DeleteProjectResponse when done within ~1 s, else 202 JobAccepted. */
+  deleteProject: { request: undefined; response: DeleteProjectResponse | JobAccepted };
+  getJob: { request: undefined; response: Job };
   projectDeletePreview: { request: undefined; response: ProjectDeletePreview };
   projectBranches: { request: undefined; response: ListBranchesResponse };
   projectWorktrees: { request: undefined; response: ListWorktreesResponse };

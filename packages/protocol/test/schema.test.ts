@@ -294,6 +294,7 @@ describe("events", () => {
         "group.created",
         "group.deleted",
         "group.updated",
+        "job.updated",
         "lane.conflict",
         "lane.removed",
         "lane.updated",

@@ -179,7 +179,10 @@ export class FakeThreadService implements ThreadService {
     return project;
   }
 
-  async deleteProject(projectId: string, opts: { force: boolean }): Promise<DeleteProjectResponse> {
+  async deleteProject(
+    projectId: string,
+    opts: { force: boolean; onProgress?: (p: { done: number; total: number; current?: string }) => void },
+  ): Promise<DeleteProjectResponse> {
     this.record("deleteProject", projectId, opts);
     if (projectId !== fakeProject.id) throw new CcxError("not_found", `project ${projectId} not found`);
     if (this.threads.size > 0 && !opts.force) throw new CcxError("conflict", "project still has threads");

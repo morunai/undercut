@@ -37,4 +37,12 @@ export const DAEMON_CAPABILITIES = [
   "terminals",
   "pty.autoSize",
   "thread.pendingInput",
+  // QA 2026-12-15 (final): merge proof + branchTip, writers_unknown, ignoredFiles, signedIn "unknown",
+  // verified recovery resumes, dismissed sessions.
+  "delete.mergeProof",
+  "adopt.writersUnknown",
+  "delete.ignoredFiles",
+  "prerequisites.signInUnknown",
+  "recovery.verified",
+  "jobs",
 ] as const;

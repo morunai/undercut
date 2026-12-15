@@ -8,6 +8,7 @@ export const ID_PREFIX: Record<IdKind, string> = {
   device: "dev",
   group: "grp",
   terminal: "trm",
+  job: "job",
 };
 
 /** Crockford base32, lowercase. */

@@ -2206,6 +2206,361 @@ export type RecoveryTerminal = {
 }
 
 /**
+ * A job (GET /v1/jobs/:id) started, made progress or finished (`state` succeeded / failed,
+ * with its receipt).
+ */
+export type JobUpdatedEvent = {
+    payload: JobUpdatedEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "job.updated";
+}
+
+export type JobUpdatedEventPayload = {
+    job: Job;
+}
+
+/**
+ * A long operation the daemon runs on its own (today: `project.delete`). Its final receipt
+ * (`result` or `error`) is kept for 24 h and survives a client disconnect and a daemon
+ * restart (a job that was running when the daemon stopped ends `failed`). GET /v1/jobs/:id;
+ * event `job.updated` on every change.
+ */
+export type Job = {
+    createdAt: number;
+    /**
+     * state `failed`: what went wrong (the same error the synchronous answer would have been).
+     * What was done before it stays done: reconcile with GET /v1/state before offering Retry.
+     */
+    error?:      ErrorBody;
+    finishedAt?: number;
+    id:          string;
+    kind:        "project.delete";
+    progress:    JobProgress;
+    projectId?:  string;
+    /**
+     * state `succeeded`: the receipt (what DELETE /v1/projects/:id answers when it finishes in
+     * time).
+     */
+    result?:   DeleteProjectResponse;
+    state:     JobState;
+    updatedAt: number;
+}
+
+/**
+ * state `failed`: what went wrong (the same error the synchronous answer would have been).
+ * What was done before it stays done: reconcile with GET /v1/state before offering Retry.
+ */
+export type ErrorBody = {
+    code:    ErrorCode;
+    message: string;
+}
+
+/**
+ * HTTP status: bad_request 400, unauthorized 401, forbidden 403, not_found 404, conflict
+ * 409, branch_unmerged 409, worktree_dirty 409, writers_unknown 409 (ccx could not check
+ * which claude processes write a session: nothing was started), gone 410, payload_too_large
+ * 413, misdirected 421, rate_limited 429, internal 500, not_implemented 501, unavailable
+ * 503 (ADR 0002 §9).
+ */
+export type ErrorCode = "bad_request" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "branch_unmerged" | "worktree_dirty" | "writers_unknown" | "gone" | "payload_too_large" | "misdirected" | "rate_limited" | "not_implemented" | "unavailable" | "internal";
+
+export type JobProgress = {
+    /**
+     * What runs now, for people ("Deleting Fix cart").
+     */
+    current?: string;
+    /**
+     * Steps finished (threads deleted).
+     */
+    done:  number;
+    total: number;
+}
+
+/**
+ * state `succeeded`: the receipt (what DELETE /v1/projects/:id answers when it finishes in
+ * time).
+ *
+ * DELETE /v1/projects/:id[?force=true] (200 when it finished within about 1 s; otherwise
+ * 202 `JobAccepted` and this is the job's `result`). Without force a project that still has
+ * threads answers 409 `conflict` and nothing changes. With force every thread is deleted
+ * first (DELETE /v1/threads/:id semantics: windows killed, clean merged ccx worktrees
+ * removed). A ccx worktree with uncommitted or unmerged work is never discarded by a
+ * project delete: it stays on disk with its branch (`keptWorktree`). The project folder
+ * itself is never touched.
+ */
+export type DeleteProjectResponse = {
+    /**
+     * Every thread folder (worktree) that is still on disk after the delete (not the project
+     * folder itself): offer "Reveal in Finder".
+     */
+    keptPaths: string[];
+    projectId: string;
+    /**
+     * The project folder: never touched.
+     */
+    repoPath: string;
+    /**
+     * One entry per deleted thread, children before parents.
+     */
+    threads: DeleteThreadResponse[];
+}
+
+/**
+ * DELETE /v1/threads/:id. What happened to the thread's window, folder and branch (choices:
+ * DeleteThreadRequest). Workspace threads only lose their window: lanes are never touched
+ * (ADR 0003).
+ */
+export type DeleteThreadResponse = {
+    /**
+     * What happened to its branch. Absent when it has none.
+     */
+    branch?:       DeleteBranchPlan;
+    branchDeleted: boolean;
+    /**
+     * A worktree ccx made that stays on disk (not removed by choice or by default: uncommitted
+     * changes, shared, no longer the checkout ccx made). See `worktree` for every case.
+     */
+    keptWorktree?: string;
+    /**
+     * Workspace threads: the lanes attributed to the thread and what happens to each (default:
+     * all kept).
+     */
+    lanes?: DeleteLanePlan[];
+    /**
+     * Processes that ran in the thread's terminal and were stopped with it.
+     */
+    stopped?: DeleteProcess[];
+    /**
+     * Child terminals that were closed (absent: none).
+     */
+    terminals?:   DeleteTerminalPlan[];
+    threadId:     string;
+    windowKilled: boolean;
+    /**
+     * What happened to the thread's folder (`action: remove` = removed). Absent when it has
+     * none.
+     */
+    worktree?: DeleteWorktreePlan;
+    /**
+     * false when the worktree is shared with another thread.
+     */
+    worktreeRemoved: boolean;
+}
+
+/**
+ * What happened to its branch. Absent when it has none.
+ */
+export type DeleteBranchPlan = {
+    action: BranchActionEnum;
+    /**
+     * Commits on the branch that are not in the default branch (the smallest count over the
+     * local default branch and origin/<it>): lost from this branch name when it is deleted.
+     */
+    aheadBy?: number;
+    /**
+     * The branch tip this plan was made for. To delete an unmerged branch, send it back as
+     * DeleteThreadRequest.branchTip (the user saw exactly these commits).
+     */
+    commit?: string;
+    /**
+     * Default of the "Delete the branch" checkbox: owned, merged (proven: the default branch,
+     * local or origin/, contains its tip), and its worktree is removed. A gone upstream is not
+     * proof: such a branch is never checked by default.
+     */
+    defaultChecked?: boolean;
+    /**
+     * true only with proof: the default branch (local, or origin/<it>) contains the branch tip.
+     * A branch whose upstream is gone (`[gone]`) but whose tip is not contained is `merged:
+     * false`. Absent when unknown.
+     */
+    merged?: boolean;
+    name:    string;
+    /**
+     * ccx created this branch for the thread (kept through renames): only then can it be
+     * deleted (deleteBranch).
+     */
+    owned?: boolean;
+    /**
+     * `not_owned`: ccx did not create it (e.g. `main`, or an existing branch the thread checked
+     * out / switched to); `shared`: another thread is on it; `unmerged`: it has commits not
+     * merged (kept by default); `worktree_kept`: its worktree stays, so does the branch;
+     * `kept`: deleteBranch: false.
+     */
+    reason?: DeleteBranchPlanReason;
+    /**
+     * One sentence for people: what happens to the branch and why.
+     */
+    reasonText?: string;
+}
+
+export type BranchActionEnum = "delete" | "keep";
+
+/**
+ * `not_owned`: ccx did not create it (e.g. `main`, or an existing branch the thread checked
+ * out / switched to); `shared`: another thread is on it; `unmerged`: it has commits not
+ * merged (kept by default); `worktree_kept`: its worktree stays, so does the branch;
+ * `kept`: deleteBranch: false.
+ */
+export type DeleteBranchPlanReason = "not_owned" | "shared" | "unmerged" | "worktree_kept" | "kept";
+
+/**
+ * A lane (workspace worktree, ADR 0003) attributed to the thread being deleted, and what
+ * the delete does to it. The session or a skill made it, so nothing is removed unless asked
+ * (`defaultChecked` is always false).
+ */
+export type DeleteLanePlan = {
+    action: DeleteWorktreePlanAction;
+    /**
+     * Commits on its branch not in the child repo's default branch.
+     */
+    aheadBy?: number;
+    /**
+     * Absent when detached.
+     */
+    branch?:        string;
+    branchAction:   BranchActionEnum;
+    defaultChecked: boolean;
+    dirtyFiles?:    number;
+    laneId:         string;
+    merged?:        boolean;
+    path:           string;
+    /**
+     * Its branch has an upstream that contains its tip (nothing only local).
+     */
+    pushed?:     boolean;
+    reasonText?: string;
+    /**
+     * Child repo the lane belongs to.
+     */
+    repo: string;
+}
+
+export type DeleteWorktreePlanAction = "remove" | "keep";
+
+export type DeleteProcess = {
+    /**
+     * e.g. `claude`, `zsh`, `npm run dev`.
+     */
+    command: string;
+    pid:     number;
+    /**
+     * `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
+     * `program` running in it.
+     */
+    what: What;
+}
+
+/**
+ * `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
+ * `program` running in it.
+ */
+export type What = "claude" | "shell" | "program";
+
+/**
+ * A child terminal closed with its thread (or alone): its window is killed and what runs in
+ * it is stopped.
+ */
+export type DeleteTerminalPlan = {
+    /**
+     * The foreground job that is stopped (`pnpm dev`); absent when the shell sits at its prompt.
+     */
+    command?: string;
+    /**
+     * Ports that stop listening.
+     */
+    ports: number[];
+    /**
+     * Its shell is alive (false: it had already exited or its window is gone).
+     */
+    running:    boolean;
+    terminalId: string;
+    title:      string;
+}
+
+/**
+ * What happened to the thread's folder (`action: remove` = removed). Absent when it has
+ * none.
+ */
+export type DeleteWorktreePlan = {
+    action: DeleteWorktreePlanAction;
+    /**
+     * Git-ignored entries that are likely reproducible build output or caches (`node_modules/`,
+     * `dist/`, `build/`, `.next/`, `target/`, `.cache/`, …): removed with the folder without a
+     * question. Shown for information.
+     */
+    buildOutput?: string[];
+    /**
+     * Default of the "Remove the folder" checkbox: owned, clean, no git-ignored files Git
+     * cannot restore (ignoredFiles; build output does not count), not shared, still the
+     * checkout ccx made.
+     */
+    defaultChecked?: boolean;
+    /**
+     * Files with uncommitted changes (tracked or untracked, not ignored). Removing it then
+     * needs `discardChanges`.
+     */
+    dirtyFiles?: number;
+    /**
+     * How many such ignored entries there are (ignoredFiles lists at most 100).
+     */
+    ignoredCount?: number;
+    /**
+     * Git-ignored files or folders in it that are not likely build output (e.g. `.env.local`,
+     * `data/`): Git cannot restore them. Present (non-empty) → the folder is kept by default
+     * (`reason: ignored_files`), and removing it needs `discardChanges` (409 `worktree_dirty`
+     * otherwise). Paths relative to the folder; a folder ends with `/`. At most 100 (see
+     * ignoredCount).
+     */
+    ignoredFiles?: string[];
+    /**
+     * ccx created this folder for the thread: only then can it be removed (removeWorktree).
+     * Always set by daemons with the `branches` capability.
+     */
+    owned?: boolean;
+    path:   string;
+    /**
+     * Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
+     * it: an outside session's folder, a user's checkout), `shared` (another thread uses it,
+     * see sharedWith), `changed` (no longer a linked worktree of the repository: the folder was
+     * replaced), `dirty` (uncommitted changes and no `discardChanges`), `ignored_files` (clean,
+     * but holds git-ignored files Git cannot restore, see ignoredFiles), `unmerged` (older
+     * daemons), `kept` (removeWorktree: false).
+     */
+    reason?: DeleteWorktreePlanReason;
+    /**
+     * One sentence for people: what happens to the folder and why.
+     */
+    reasonText?: string;
+    /**
+     * Threads that keep using it.
+     */
+    sharedWith?: string[];
+}
+
+/**
+ * Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
+ * it: an outside session's folder, a user's checkout), `shared` (another thread uses it,
+ * see sharedWith), `changed` (no longer a linked worktree of the repository: the folder was
+ * replaced), `dirty` (uncommitted changes and no `discardChanges`), `ignored_files` (clean,
+ * but holds git-ignored files Git cannot restore, see ignoredFiles), `unmerged` (older
+ * daemons), `kept` (removeWorktree: false).
+ */
+export type DeleteWorktreePlanReason = "main_repo" | "not_owned" | "shared" | "changed" | "dirty" | "ignored_files" | "unmerged" | "kept";
+
+export type JobState = "running" | "succeeded" | "failed";
+
+/**
  * Full state; always the first message on a fresh WS /v1/events connection.
  */
 export type SnapshotEvent = {
@@ -2286,20 +2641,6 @@ export type ErrorResponse = {
     error: ErrorBody;
 }
 
-export type ErrorBody = {
-    code:    ErrorCode;
-    message: string;
-}
-
-/**
- * HTTP status: bad_request 400, unauthorized 401, forbidden 403, not_found 404, conflict
- * 409, branch_unmerged 409, worktree_dirty 409, writers_unknown 409 (ccx could not check
- * which claude processes write a session: nothing was started), gone 410, payload_too_large
- * 413, misdirected 421, rate_limited 429, internal 500, not_implemented 501, unavailable
- * 503 (ADR 0002 §9).
- */
-export type ErrorCode = "bad_request" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "branch_unmerged" | "worktree_dirty" | "writers_unknown" | "gone" | "payload_too_large" | "misdirected" | "rate_limited" | "not_implemented" | "unavailable" | "internal";
-
 export type OkResponse = {
     ok: boolean;
 }
@@ -2326,7 +2667,14 @@ export type HealthResponse = {
      * Thread.groupId, group.* events), `terminals` (AuxTerminal: /v1/threads/:id/terminals,
      * /v1/terminals/:id[/pty], terminal.* events, Thread.ports), `pty.autoSize` (a viewer gets
      * size control while no primary is attached), `thread.pendingInput` (Thread.pendingInput;
-     * needs_input recomputed from the screen after Esc or an expired request).
+     * needs_input recomputed from the screen after Esc or an expired request),
+     * `delete.mergeProof` (merged needs a containing default branch;
+     * DeleteThreadRequest.branchTip), `adopt.writersUnknown` (409 writers_unknown,
+     * AdoptCheckResponse.writersUnknown), `delete.ignoredFiles`
+     * (DeleteWorktreePlan.ignoredFiles / buildOutput), `prerequisites.signInUnknown`
+     * (Prerequisite.signedIn "unknown", signInVerified), `recovery.verified`
+     * (RecoveryResumable.resumed verified, attempted), `jobs` (202 JobAccepted from DELETE
+     * /v1/projects/:id, GET /v1/jobs/:id, job.updated).
      */
     capabilities?: string[];
     /**
@@ -2705,271 +3053,13 @@ export type UpdateProjectResponse = {
 }
 
 /**
- * DELETE /v1/projects/:id[?force=true]. Without force a project that still has threads
- * answers 409 `conflict` and nothing changes. With force every thread is deleted first
- * (DELETE /v1/threads/:id semantics: windows killed, clean merged ccx worktrees removed). A
- * ccx worktree with uncommitted or unmerged work is never discarded by a project delete: it
- * stays on disk with its branch (`keptWorktree`). The project folder itself is never
- * touched.
+ * 202 Accepted: the operation continues as a job (DELETE /v1/projects/:id that does not
+ * finish within about 1 s). Follow it with `job.updated` events or GET /v1/jobs/:id.
  */
-export type DeleteProjectResponse = {
-    /**
-     * Every thread folder (worktree) that is still on disk after the delete (not the project
-     * folder itself): offer "Reveal in Finder".
-     */
-    keptPaths: string[];
-    projectId: string;
-    /**
-     * The project folder: never touched.
-     */
-    repoPath: string;
-    /**
-     * One entry per deleted thread, children before parents.
-     */
-    threads: DeleteThreadResponse[];
+export type JobAccepted = {
+    job:   Job;
+    jobId: string;
 }
-
-/**
- * DELETE /v1/threads/:id. What happened to the thread's window, folder and branch (choices:
- * DeleteThreadRequest). Workspace threads only lose their window: lanes are never touched
- * (ADR 0003).
- */
-export type DeleteThreadResponse = {
-    /**
-     * What happened to its branch. Absent when it has none.
-     */
-    branch?:       DeleteBranchPlan;
-    branchDeleted: boolean;
-    /**
-     * A worktree ccx made that stays on disk (not removed by choice or by default: uncommitted
-     * changes, shared, no longer the checkout ccx made). See `worktree` for every case.
-     */
-    keptWorktree?: string;
-    /**
-     * Workspace threads: the lanes attributed to the thread and what happens to each (default:
-     * all kept).
-     */
-    lanes?: DeleteLanePlan[];
-    /**
-     * Processes that ran in the thread's terminal and were stopped with it.
-     */
-    stopped?: DeleteProcess[];
-    /**
-     * Child terminals that were closed (absent: none).
-     */
-    terminals?:   DeleteTerminalPlan[];
-    threadId:     string;
-    windowKilled: boolean;
-    /**
-     * What happened to the thread's folder (`action: remove` = removed). Absent when it has
-     * none.
-     */
-    worktree?: DeleteWorktreePlan;
-    /**
-     * false when the worktree is shared with another thread.
-     */
-    worktreeRemoved: boolean;
-}
-
-/**
- * What happened to its branch. Absent when it has none.
- */
-export type DeleteBranchPlan = {
-    action: BranchActionEnum;
-    /**
-     * Commits on the branch that are not in the default branch (the smallest count over the
-     * local default branch and origin/<it>): lost from this branch name when it is deleted.
-     */
-    aheadBy?: number;
-    /**
-     * The branch tip this plan was made for. To delete an unmerged branch, send it back as
-     * DeleteThreadRequest.branchTip (the user saw exactly these commits).
-     */
-    commit?: string;
-    /**
-     * Default of the "Delete the branch" checkbox: owned, merged (proven: the default branch,
-     * local or origin/, contains its tip), and its worktree is removed. A gone upstream is not
-     * proof: such a branch is never checked by default.
-     */
-    defaultChecked?: boolean;
-    /**
-     * true only with proof: the default branch (local, or origin/<it>) contains the branch tip.
-     * A branch whose upstream is gone (`[gone]`) but whose tip is not contained is `merged:
-     * false`. Absent when unknown.
-     */
-    merged?: boolean;
-    name:    string;
-    /**
-     * ccx created this branch for the thread (kept through renames): only then can it be
-     * deleted (deleteBranch).
-     */
-    owned?: boolean;
-    /**
-     * `not_owned`: ccx did not create it (e.g. `main`, or an existing branch the thread checked
-     * out / switched to); `shared`: another thread is on it; `unmerged`: it has commits not
-     * merged (kept by default); `worktree_kept`: its worktree stays, so does the branch;
-     * `kept`: deleteBranch: false.
-     */
-    reason?: DeleteBranchPlanReason;
-    /**
-     * One sentence for people: what happens to the branch and why.
-     */
-    reasonText?: string;
-}
-
-export type BranchActionEnum = "delete" | "keep";
-
-/**
- * `not_owned`: ccx did not create it (e.g. `main`, or an existing branch the thread checked
- * out / switched to); `shared`: another thread is on it; `unmerged`: it has commits not
- * merged (kept by default); `worktree_kept`: its worktree stays, so does the branch;
- * `kept`: deleteBranch: false.
- */
-export type DeleteBranchPlanReason = "not_owned" | "shared" | "unmerged" | "worktree_kept" | "kept";
-
-/**
- * A lane (workspace worktree, ADR 0003) attributed to the thread being deleted, and what
- * the delete does to it. The session or a skill made it, so nothing is removed unless asked
- * (`defaultChecked` is always false).
- */
-export type DeleteLanePlan = {
-    action: DeleteWorktreePlanAction;
-    /**
-     * Commits on its branch not in the child repo's default branch.
-     */
-    aheadBy?: number;
-    /**
-     * Absent when detached.
-     */
-    branch?:        string;
-    branchAction:   BranchActionEnum;
-    defaultChecked: boolean;
-    dirtyFiles?:    number;
-    laneId:         string;
-    merged?:        boolean;
-    path:           string;
-    /**
-     * Its branch has an upstream that contains its tip (nothing only local).
-     */
-    pushed?:     boolean;
-    reasonText?: string;
-    /**
-     * Child repo the lane belongs to.
-     */
-    repo: string;
-}
-
-export type DeleteWorktreePlanAction = "remove" | "keep";
-
-export type DeleteProcess = {
-    /**
-     * e.g. `claude`, `zsh`, `npm run dev`.
-     */
-    command: string;
-    pid:     number;
-    /**
-     * `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
-     * `program` running in it.
-     */
-    what: What;
-}
-
-/**
- * `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
- * `program` running in it.
- */
-export type What = "claude" | "shell" | "program";
-
-/**
- * A child terminal closed with its thread (or alone): its window is killed and what runs in
- * it is stopped.
- */
-export type DeleteTerminalPlan = {
-    /**
-     * The foreground job that is stopped (`pnpm dev`); absent when the shell sits at its prompt.
-     */
-    command?: string;
-    /**
-     * Ports that stop listening.
-     */
-    ports: number[];
-    /**
-     * Its shell is alive (false: it had already exited or its window is gone).
-     */
-    running:    boolean;
-    terminalId: string;
-    title:      string;
-}
-
-/**
- * What happened to the thread's folder (`action: remove` = removed). Absent when it has
- * none.
- */
-export type DeleteWorktreePlan = {
-    action: DeleteWorktreePlanAction;
-    /**
-     * Git-ignored entries that are likely reproducible build output or caches (`node_modules/`,
-     * `dist/`, `build/`, `.next/`, `target/`, `.cache/`, …): removed with the folder without a
-     * question. Shown for information.
-     */
-    buildOutput?: string[];
-    /**
-     * Default of the "Remove the folder" checkbox: owned, clean, no git-ignored files Git
-     * cannot restore (ignoredFiles; build output does not count), not shared, still the
-     * checkout ccx made.
-     */
-    defaultChecked?: boolean;
-    /**
-     * Files with uncommitted changes (tracked or untracked, not ignored). Removing it then
-     * needs `discardChanges`.
-     */
-    dirtyFiles?: number;
-    /**
-     * How many such ignored entries there are (ignoredFiles lists at most 100).
-     */
-    ignoredCount?: number;
-    /**
-     * Git-ignored files or folders in it that are not likely build output (e.g. `.env.local`,
-     * `data/`): Git cannot restore them. Present (non-empty) → the folder is kept by default
-     * (`reason: ignored_files`), and removing it needs `discardChanges` (409 `worktree_dirty`
-     * otherwise). Paths relative to the folder; a folder ends with `/`. At most 100 (see
-     * ignoredCount).
-     */
-    ignoredFiles?: string[];
-    /**
-     * ccx created this folder for the thread: only then can it be removed (removeWorktree).
-     * Always set by daemons with the `branches` capability.
-     */
-    owned?: boolean;
-    path:   string;
-    /**
-     * Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
-     * it: an outside session's folder, a user's checkout), `shared` (another thread uses it,
-     * see sharedWith), `changed` (no longer a linked worktree of the repository: the folder was
-     * replaced), `dirty` (uncommitted changes and no `discardChanges`), `ignored_files` (clean,
-     * but holds git-ignored files Git cannot restore, see ignoredFiles), `unmerged` (older
-     * daemons), `kept` (removeWorktree: false).
-     */
-    reason?: DeleteWorktreePlanReason;
-    /**
-     * One sentence for people: what happens to the folder and why.
-     */
-    reasonText?: string;
-    /**
-     * Threads that keep using it.
-     */
-    sharedWith?: string[];
-}
-
-/**
- * Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
- * it: an outside session's folder, a user's checkout), `shared` (another thread uses it,
- * see sharedWith), `changed` (no longer a linked worktree of the repository: the folder was
- * replaced), `dirty` (uncommitted changes and no `discardChanges`), `ignored_files` (clean,
- * but holds git-ignored files Git cannot restore, see ignoredFiles), `unmerged` (older
- * daemons), `kept` (removeWorktree: false).
- */
-export type DeleteWorktreePlanReason = "main_repo" | "not_owned" | "shared" | "changed" | "dirty" | "ignored_files" | "unmerged" | "kept";
 
 /**
  * POST /v1/threads. Exactly one of projectId / repoPath is required; repoPath registers the
@@ -4059,6 +4149,7 @@ export type Event =
   | PairingResolvedEvent
   | DeviceRevokedEvent
   | RecoveryEvent
+  | JobUpdatedEvent
   | SnapshotEvent;
 
 export type EventType = Event["type"];
@@ -4100,5 +4191,6 @@ export const EVENT_TYPES = [
   "pairing.resolved",
   "device.revoked",
   "recovery",
+  "job.updated",
   "snapshot",
 ] as const satisfies readonly EventType[];
