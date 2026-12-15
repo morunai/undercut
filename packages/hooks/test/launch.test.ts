@@ -1,15 +1,19 @@
 // Hooks for daemon-launched claude (`--settings` + CCX_LAUNCH_HOOKS): exactly one copy of each ccx hook
 // reaches the daemon, whether or not ccx is also installed globally (docs/architecture/daemon.md).
 import { afterAll, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOOK_REGISTRATIONS, LAUNCH_HOOK_ARG, LAUNCH_HOOKS_ENV, LAUNCH_SETTINGS_FILE } from "@ccx/protocol";
 import {
   applyPlan,
   HOOK_EVENTS,
   hookCommand,
+  LAUNCH_STATUSLINE_CMD,
   launchHookCommand,
   launchSettingsPath,
+  launchStatusline,
+  launchStatuslineCommand,
+  MANAGED_MARKER,
   planInstall,
   renderLaunchSettings,
   resolveOptions,
@@ -74,7 +78,7 @@ describe("renderLaunchSettings", () => {
     const parsed = JSON.parse(renderLaunchSettings(opts)) as {
       hooks: Record<string, { matcher?: string; hooks: { type: string; command: string; timeout: number }[] }[]>;
     };
-    expect(Object.keys(parsed)).toEqual(["hooks"]); // never a statusLine: it would replace the user's
+    expect(Object.keys(parsed)).toEqual(["hooks"]); // a statusLine only when launchStatusline gives one
     expect(Object.keys(parsed.hooks).sort()).toEqual(HOOK_REGISTRATIONS.map((r) => r.event).sort());
     for (const spec of HOOK_EVENTS) {
       const [group] = parsed.hooks[spec.event] ?? [];
@@ -126,4 +130,58 @@ test("global install + launch settings: every event reaches the daemon exactly o
   }
   // ccx-launched claude without a global install: only the --settings copy exists and reports.
   expect(await fire("Stop", commandsOf(launch, "Stop"), { [LAUNCH_HOOKS_ENV]: "1" })).toBe(1);
+});
+
+describe("launch statusline: the relay runs the user's own statusLine", () => {
+  const opts = resolveOptions({ binDir: BIN, shell: "/bin/sh", ccxHome: home.dir, settingsPath: "/tmp/x.json" });
+  const relay = launchStatuslineCommand(opts);
+
+  test("a custom command: the relay takes its place, keeps its other fields, and remembers the command", () => {
+    const user = { theme: "dark", statusLine: { type: "command", command: "~/.claude/my-line.sh", padding: 0 } };
+    const r = launchStatusline(opts, user);
+    expect(r.statusLine).toEqual({ type: "command", command: relay, padding: 0 });
+    expect(r.originalCommand).toBe("~/.claude/my-line.sh");
+    expect(relay).toBe(`/bin/sh ${join(BIN, "ccx-statusline")} ${LAUNCH_HOOK_ARG}`);
+    const rendered = JSON.parse(renderLaunchSettings(opts, r.statusLine)) as { statusLine: unknown; hooks: unknown };
+    expect(rendered.statusLine).toEqual(r.statusLine);
+    expect(rendered.hooks).toBeDefined();
+  });
+
+  test("already the ccx wrapper (`ccx install`): left alone, it relays already", () => {
+    const user = { statusLine: { type: "command", command: `/bin/sh /x/ccx-statusline ${MANAGED_MARKER}` } };
+    expect(launchStatusline(opts, user)).toEqual({ originalCommand: null });
+  });
+
+  test("no statusLine: relay only (prints nothing); anything unexpected: left alone", () => {
+    expect(launchStatusline(opts, {})).toEqual({
+      statusLine: { type: "command", command: relay },
+      originalCommand: null,
+    });
+    expect(launchStatusline(opts, undefined)).toEqual({
+      statusLine: { type: "command", command: relay },
+      originalCommand: null,
+    });
+    expect(launchStatusline(opts, { statusLine: { type: "widget", items: [] } })).toEqual({ originalCommand: null });
+    expect(launchStatusline(opts, { statusLine: "echo hi" })).toEqual({ originalCommand: null });
+  });
+
+  test("end to end: the --settings statusLine prints what the user's command prints, and relays", async () => {
+    const original = `printf 'ctx %s' "$(cat | tr -d '{}"')"; echo " ok"`;
+    const { statusLine } = launchStatusline(opts, { statusLine: { type: "command", command: original } });
+    writeFileSync(join(home.dir, LAUNCH_STATUSLINE_CMD), `${original}\n`);
+    const input = JSON.stringify({ rate_limits: { five_hour: { used_percentage: 12 } } });
+    const direct = await run(["/bin/sh", "-c", original], { stdin: input, env: env() });
+    const before = daemon.requests.length;
+    const command = (statusLine as { command: string }).command;
+    const wrapped = await run(["/bin/sh", "-c", command], {
+      stdin: input,
+      env: env({ CCX_DAEMON_URL: daemon.url, [LAUNCH_HOOKS_ENV]: "1" }),
+    });
+    expect(new TextDecoder().decode(wrapped.stdout)).toBe(new TextDecoder().decode(direct.stdout));
+    expect(wrapped.code).toBe(direct.code);
+    expect(await daemon.waitFor(before + 1)).toBe(true);
+    const req = daemon.requests.at(-1);
+    expect(req?.path).toBe("/v1/statusline");
+    expect(new TextDecoder().decode(req?.body)).toBe(input);
+  });
 });

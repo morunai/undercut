@@ -10,6 +10,9 @@
 #    $CCX_HOME/statusline.original.cmd) with the identical stdin bytes, so its
 #    stdout, stderr and exit status pass through untouched.
 #    No original command => prints nothing, exits 0.
+#    With --ccx-launch (the statusLine of the daemon's `claude --settings` file)
+#    the original is the user's own statusLine command, which the daemon copies
+#    to $CCX_HOME/launch-statusline.cmd before each launch.
 #
 # The token is passed to curl via a here-document (never argv) and never printed.
 # Process spawns are kept to a minimum (builtins where possible): this runs on
@@ -20,11 +23,13 @@ ccx_home=${CCX_HOME:-${HOME:-}/.ccx}
 # Original command (raw text, may span lines), read with builtins only.
 # Guard against the wrapper wrapping itself.
 orig=
-if [ -z "${CCX_STATUSLINE_WRAPPED-}" ] && [ -r "$ccx_home/statusline.original.cmd" ]; then
+orig_file=$ccx_home/statusline.original.cmd
+[ "${1-}" = --ccx-launch ] && orig_file=$ccx_home/launch-statusline.cmd
+if [ -z "${CCX_STATUSLINE_WRAPPED-}" ] && [ -r "$orig_file" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     orig="$orig$line
 "
-  done <"$ccx_home/statusline.original.cmd" 2>/dev/null
+  done <"$orig_file" 2>/dev/null
 fi
 CCX_STATUSLINE_WRAPPED=1
 export CCX_STATUSLINE_WRAPPED

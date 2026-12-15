@@ -211,14 +211,44 @@ export function launchHookCommand(opts: Pick<Options, "binDir" | "shell">, event
   return spec.script === "ccx-permission-hook" ? `${run} ${LAUNCH_HOOK_ARG}` : `${run} ${event} ${LAUNCH_HOOK_ARG}`;
 }
 
-/** `{"hooks": …}` for `claude --settings` (HOOK_REGISTRATIONS; no statusLine, which would replace the user's). */
-export function renderLaunchSettings(opts: Pick<Options, "binDir" | "shell">): string {
+/** The user's statusLine command for the launch wrapper (`ccx-statusline --ccx-launch`), under $CCX_HOME. */
+export const LAUNCH_STATUSLINE_CMD = "launch-statusline.cmd";
+
+/** statusLine command of the `--settings` file: the relay, which then runs LAUNCH_STATUSLINE_CMD. */
+export function launchStatuslineCommand(opts: Pick<Options, "binDir" | "shell">): string {
+  return `${scriptRun(opts, "ccx-statusline")} ${LAUNCH_HOOK_ARG}`;
+}
+
+/**
+ * What the `--settings` file does with the statusline, given the user's settings.json (parsed; anything else is
+ * treated as having no statusLine). `--settings` replaces the user's statusLine, so the relay runs the user's
+ * command itself (LAUNCH_STATUSLINE_CMD), with the same other fields (padding…): the TUI shows what it showed.
+ * - The user's statusLine is already the ccx wrapper (`ccx install`): leave it alone (it relays already).
+ * - A statusLine that is not a command (a future type): leave it alone, no relay.
+ * - No statusLine: relay only (prints nothing, as `ccx install` does).
+ */
+export function launchStatusline(
+  opts: Pick<Options, "binDir" | "shell">,
+  userSettings: unknown,
+): { statusLine?: Obj; originalCommand: string | null } {
+  const cur = isObj(userSettings) ? userSettings.statusLine : undefined;
+  if (isManagedCommand(cur)) return { originalCommand: null };
+  const command = launchStatuslineCommand(opts);
+  if (cur === undefined || cur === null) return { statusLine: { type: "command", command }, originalCommand: null };
+  if (!isObj(cur) || (cur.type !== undefined && cur.type !== "command") || typeof cur.command !== "string") {
+    return { originalCommand: null };
+  }
+  return { statusLine: { ...cur, type: "command", command }, originalCommand: cur.command };
+}
+
+/** `{"hooks": …, "statusLine"?: …}` for `claude --settings` (HOOK_REGISTRATIONS; launchStatusline). */
+export function renderLaunchSettings(opts: Pick<Options, "binDir" | "shell">, statusLine?: Obj): string {
   const hooks: Record<string, unknown[]> = {};
   for (const spec of HOOK_EVENTS) {
     const hook = { type: "command", command: launchHookCommand(opts, spec.event), timeout: spec.timeout };
     hooks[spec.event] = [spec.matcher !== undefined ? { matcher: spec.matcher, hooks: [hook] } : { hooks: [hook] }];
   }
-  return `${JSON.stringify({ hooks }, null, 2)}\n`;
+  return `${JSON.stringify(statusLine ? { hooks, statusLine } : { hooks }, null, 2)}\n`;
 }
 
 export function launchSettingsPath(ccxHome: string): string {
