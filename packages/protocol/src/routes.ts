@@ -20,6 +20,7 @@ import type {
   ListBranchesResponse,
   ListDevicesResponse,
   ListLanesResponse,
+  ListWorktreesResponse,
   MoveWorktreeRequest,
   MoveWorktreeResponse,
   OkResponse,
@@ -261,6 +262,8 @@ export const ROUTES = {
   projectDeletePreview: { method: "GET", path: "/v1/projects/:id/delete-preview" },
   /** Local + remote branches for the new-worktree picker. Query: BRANCH_PARAMS. */
   projectBranches: { method: "GET", path: "/v1/projects/:id/branches" },
+  /** Linked worktrees of a repo project (ccx-made and external), read from git now. */
+  projectWorktrees: { method: "GET", path: "/v1/projects/:id/worktrees" },
   createThread: { method: "POST", path: "/v1/threads" },
   /** {title?, statusNote?, pinned?, done?} — MCP rename_thread / set_status_note, app pin / done. */
   updateThread: { method: "PATCH", path: "/v1/threads/:id" },
@@ -349,6 +352,7 @@ export interface RouteBodies {
   deleteProject: { request: undefined; response: DeleteProjectResponse };
   projectDeletePreview: { request: undefined; response: ProjectDeletePreview };
   projectBranches: { request: undefined; response: ListBranchesResponse };
+  projectWorktrees: { request: undefined; response: ListWorktreesResponse };
   createThread: { request: CreateThreadRequest; response: CreateThreadResponse };
   updateThread: { request: UpdateThreadRequest; response: UpdateThreadResponse };
   openThread: { request: undefined; response: OkResponse };

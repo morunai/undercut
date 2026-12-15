@@ -34,6 +34,45 @@
       "description": "`repo`: a git repository; threads get their own worktree + branch. `workspace`: a non-git folder containing one or more git repositories; threads run claude at the workspace root with no ccx worktree, and the worktrees the session creates are observed as lanes (ADR 0003). Detected when the project is registered.",
       "type": "string",
       "enum": ["repo", "workspace"]
+    },
+    "ProjectWorktree": {
+      "title": "ProjectWorktree",
+      "description": "A linked git worktree of a repo project (`git worktree list`, not the project folder itself): ccx-made thread worktrees and ones made outside ccx (`git worktree add ../repo-feature`). Observed only. Refreshed every 30 s and right after a Bash command that mentions `worktree`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectId", "path", "head", "ownedByCcx", "threadIds"],
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "description": "Absolute path (as git reports it)."
+        },
+        "branch": {
+          "type": "string",
+          "description": "Checked-out branch; absent when detached."
+        },
+        "head": {
+          "type": "string",
+          "description": "Commit checked out (40 hex)."
+        },
+        "dirty": {
+          "type": "boolean",
+          "description": "Uncommitted changes (absent when unknown)."
+        },
+        "ownedByCcx": {
+          "type": "boolean",
+          "description": "A thread of ccx created it (Thread.ownsWorktree)."
+        },
+        "threadIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Threads that run in it (empty: none; open one with CreateThreadRequest.worktreePath)."
+        }
+      }
     }
   }
 }

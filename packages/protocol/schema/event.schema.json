@@ -67,6 +67,9 @@
       "$ref": "#/$defs/LaneConflictEvent"
     },
     {
+      "$ref": "#/$defs/ProjectWorktreesEvent"
+    },
+    {
       "$ref": "#/$defs/PairingRequestedEvent"
     },
     {
@@ -825,6 +828,46 @@
                 "type": "string"
               },
               "description": "Live threads that touched the lane, in first-touch order."
+            }
+          }
+        }
+      }
+    },
+    "ProjectWorktreesEvent": {
+      "title": "ProjectWorktreesEvent",
+      "description": "The linked worktrees of a repo project changed (one appeared, went, switched branch, got dirty/clean, a thread started or stopped using it): the full new list for that project. Replace the project's list.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "project.worktrees"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projectId", "worktrees"],
+          "properties": {
+            "projectId": {
+              "type": "string"
+            },
+            "worktrees": {
+              "type": "array",
+              "items": {
+                "$ref": "project.schema.json#/$defs/ProjectWorktree"
+              }
             }
           }
         }

@@ -54,6 +54,13 @@
         "$ref": "lane.schema.json"
       }
     },
+    "worktrees": {
+      "type": "array",
+      "description": "Linked worktrees of repo projects (ccx-made and external). Absent from daemons without the `worktrees` capability.",
+      "items": {
+        "$ref": "project.schema.json#/$defs/ProjectWorktree"
+      }
+    },
     "activities": {
       "type": "array",
       "description": "Current working indicators (ThreadActivity) of threads that have one. Absent from daemons before 2026-12.",

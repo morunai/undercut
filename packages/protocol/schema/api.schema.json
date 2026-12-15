@@ -95,7 +95,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Features this daemon serves, for feature detection: `projects.update`, `projects.delete`, `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`, `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch tracking, rename-branch, move-worktree, delete choices)."
+          "description": "Features this daemon serves, for feature detection: `projects.update`, `projects.delete`, `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`, `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree, project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete` (removeLanes)."
         },
         "folderAccess": {
           "type": "array",
@@ -708,6 +708,10 @@
           "type": "boolean",
           "description": "`git fetch` the remote branch first (base `origin/x`, or the existing remote branch), at most 20 s: offline or a failed fetch answers 503 `unavailable` (a missing remote branch 404) and nothing is created. Without `baseRef` the new branch starts from the freshly fetched `origin/<default branch>`."
         },
+        "worktreePath": {
+          "type": "string",
+          "description": "Open the thread in this existing folder of the project: a linked worktree of the repository (made outside ccx, see ProjectWorktree / BranchInfo.external) or the project folder itself. ccx owns nothing there (deleting the thread never removes it or deletes its branch). Not with worktree/branch/baseRef/useExistingBranch/fetch."
+        },
         "worktree": {
           "type": "boolean",
           "description": "Create a git worktree for the thread (default false: claude runs in repoPath, like a new terminal tab; `branch`/`baseRef`/`useExistingBranch` imply true). The folder is `<worktree root>/<repo>/<branch name as a folder name>` (`feature/login` → `feature-login`, numbered when taken). Workspace projects never get a ccx worktree: true is refused, branch/baseRef/useExistingBranch too (ADR 0003)."
@@ -863,6 +867,13 @@
           "$ref": "#/$defs/DeleteBranchPlan",
           "description": "What happened to its branch. Absent when it has none."
         },
+        "lanes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeleteLanePlan"
+          },
+          "description": "Workspace threads: the lanes attributed to the thread and what happens to each (default: all kept)."
+        },
         "stopped": {
           "type": "array",
           "items": {
@@ -874,7 +885,7 @@
     },
     "DeleteThreadRequest": {
       "title": "DeleteThreadRequest",
-      "description": "DELETE /v1/threads/:id body (optional; the same keys are accepted as query parameters `?removeWorktree=true…`). Absent keys take the defaults shown by the delete preview (`defaultChecked`): removeWorktree = owned && clean && not shared; deleteBranch = owned && merged (or its upstream is gone) && its worktree is removed. `?force=true` (legacy) = all three true. Asking to remove a folder or delete a branch ccx did not create is 400; removing a dirty worktree without discardChanges is 409 `worktree_dirty`; deleting an unmerged owned branch is allowed when asked for (aheadBy commits are dropped from that name).",
+      "description": "DELETE /v1/threads/:id body (optional; the same keys are accepted as query parameters `?removeWorktree=true…`). Absent keys take the defaults shown by the delete preview (`defaultChecked`): removeWorktree = owned && clean && not shared; deleteBranch = owned && merged (or its upstream is gone) && its worktree is removed. `?force=true` (legacy) = all three true. Asking to remove a folder or delete a branch ccx did not create is 400; removing a dirty worktree without discardChanges is 409 `worktree_dirty`; deleting an unmerged owned branch is allowed when asked for (aheadBy commits are dropped from that name). Workspace threads: `removeLanes` / `deleteLaneBranches` (lanes attributed to the thread only; 400 otherwise).",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -889,6 +900,22 @@
         "discardChanges": {
           "type": "boolean",
           "description": "Removing a worktree with uncommitted changes discards them (`git worktree remove --force`)."
+        },
+        "removeLanes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "description": "Workspace threads: lane ids (attributed to this thread, see ThreadDeletePreview.lanes) whose worktree is removed. Never checked by default: the session or a skill made them, not ccx. A dirty one needs discardChanges (409 worktree_dirty). Never a child repo's main checkout."
+        },
+        "deleteLaneBranches": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "description": "Workspace threads: lane ids (also in removeLanes) whose branch is deleted too (also when unmerged: it is an explicit choice)."
         }
       }
     },
@@ -997,6 +1024,60 @@
         }
       }
     },
+    "DeleteLanePlan": {
+      "title": "DeleteLanePlan",
+      "description": "A lane (workspace worktree, ADR 0003) attributed to the thread being deleted, and what the delete does to it. The session or a skill made it, so nothing is removed unless asked (`defaultChecked` is always false).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["laneId", "path", "repo", "action", "branchAction", "defaultChecked"],
+      "properties": {
+        "laneId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string",
+          "description": "Child repo the lane belongs to."
+        },
+        "branch": {
+          "type": "string",
+          "description": "Absent when detached."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["remove", "keep"]
+        },
+        "branchAction": {
+          "type": "string",
+          "enum": ["delete", "keep"]
+        },
+        "defaultChecked": {
+          "type": "boolean",
+          "const": false
+        },
+        "dirtyFiles": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "aheadBy": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Commits on its branch not in the child repo's default branch."
+        },
+        "merged": {
+          "type": "boolean"
+        },
+        "pushed": {
+          "type": "boolean",
+          "description": "Its branch has an upstream that contains its tip (nothing only local)."
+        },
+        "reasonText": {
+          "type": "string"
+        }
+      }
+    },
     "ThreadDeletePreview": {
       "title": "ThreadDeletePreview",
       "description": "GET /v1/threads/:id/delete-preview[?removeWorktree=&deleteBranch=&discardChanges=&force=]: exactly what DELETE /v1/threads/:id with the same choices would do now (absent choices = the defaults, `defaultChecked`). Nothing changes.",
@@ -1039,6 +1120,13 @@
         },
         "branch": {
           "$ref": "#/$defs/DeleteBranchPlan"
+        },
+        "lanes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeleteLanePlan"
+          },
+          "description": "Workspace threads: the lanes attributed to the thread and what happens to each (default: all kept)."
         },
         "mainRepoTouched": {
           "type": "boolean",
@@ -1178,6 +1266,10 @@
           "type": "string",
           "description": "The thread whose worktree is `checkedOutAt`, if any."
         },
+        "external": {
+          "type": "boolean",
+          "description": "`checkedOutAt` is a linked worktree ccx did not create (made by hand or by a tool): offer \"Open thread in <folder>\" (CreateThreadRequest.worktreePath) instead of checking the branch out again."
+        },
         "commit": {
           "type": "string",
           "description": "Tip commit (40 hex)."
@@ -1271,6 +1363,24 @@
         "moved": {
           "type": "boolean",
           "description": "false: it already had that name (nothing changed)."
+        }
+      }
+    },
+    "ListWorktreesResponse": {
+      "title": "ListWorktreesResponse",
+      "description": "GET /v1/projects/:id/worktrees: the repo project's linked worktrees now (read from git on request).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectId", "worktrees"],
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "worktrees": {
+          "type": "array",
+          "items": {
+            "$ref": "project.schema.json#/$defs/ProjectWorktree"
+          }
         }
       }
     },

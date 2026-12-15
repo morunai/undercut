@@ -58,6 +58,7 @@
 //   let deleteProcess = try? JSONDecoder().decode(DeleteProcess.self, from: jsonData)
 //   let deleteWorktreePlan = try? JSONDecoder().decode(DeleteWorktreePlan.self, from: jsonData)
 //   let deleteBranchPlan = try? JSONDecoder().decode(DeleteBranchPlan.self, from: jsonData)
+//   let deleteLanePlan = try? JSONDecoder().decode(DeleteLanePlan.self, from: jsonData)
 //   let threadDeletePreview = try? JSONDecoder().decode(ThreadDeletePreview.self, from: jsonData)
 //   let projectDeletePreview = try? JSONDecoder().decode(ProjectDeletePreview.self, from: jsonData)
 //   let branchInfo = try? JSONDecoder().decode(BranchInfo.self, from: jsonData)
@@ -65,6 +66,7 @@
 //   let renameBranchRequest = try? JSONDecoder().decode(RenameBranchRequest.self, from: jsonData)
 //   let moveWorktreeRequest = try? JSONDecoder().decode(MoveWorktreeRequest.self, from: jsonData)
 //   let moveWorktreeResponse = try? JSONDecoder().decode(MoveWorktreeResponse.self, from: jsonData)
+//   let listWorktreesResponse = try? JSONDecoder().decode(ListWorktreesResponse.self, from: jsonData)
 //   let takeoverRequest = try? JSONDecoder().decode(TakeoverRequest.self, from: jsonData)
 //   let takeoverResponse = try? JSONDecoder().decode(TakeoverResponse.self, from: jsonData)
 //   let adoptWriter = try? JSONDecoder().decode(AdoptWriter.self, from: jsonData)
@@ -154,6 +156,10 @@ import Foundation
 /// Warning: two or more live threads touched the same lane worktree (ADR 0003).
 /// Informational; nothing is blocked. Emitted once per lane and set of threads.
 ///
+/// The linked worktrees of a repo project changed (one appeared, went, switched branch, got
+/// dirty/clean, a thread started or stopped using it): the full new list for that project.
+/// Replace the project's list.
+///
 /// A device presented the pairing code: ask the user on the Mac (approve / deny, showing
 /// `claim.deviceName` and `claim.peer`).
 ///
@@ -216,6 +222,7 @@ public struct EventPayload: Codable {
     public let laneID: String?
     /// Live threads that touched the lane, in first-touch order.
     public let threadIDS: [String]?
+    public let worktrees: [ProjectWorktree]?
     public let claim: PairingClaim?
     public let device: Device?
     public let deviceID: String?
@@ -240,6 +247,7 @@ public struct EventPayload: Codable {
         case lane = "lane"
         case laneID = "laneId"
         case threadIDS = "threadIds"
+        case worktrees = "worktrees"
         case claim = "claim"
         case device = "device"
         case deviceID = "deviceId"
@@ -247,7 +255,7 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -265,6 +273,7 @@ public struct EventPayload: Codable {
         self.lane = lane
         self.laneID = laneID
         self.threadIDS = threadIDS
+        self.worktrees = worktrees
         self.claim = claim
         self.device = device
         self.deviceID = deviceID
@@ -1156,6 +1165,9 @@ public struct StateSnapshot: Codable {
     public let sessions: [Session]
     public let statuslines: [Statusline]
     public let threads: [Thread]
+    /// Linked worktrees of repo projects (ccx-made and external). Absent from daemons without
+    /// the `worktrees` capability.
+    public let worktrees: [ProjectWorktree]?
 
     public enum CodingKeys: String, CodingKey {
         case activities = "activities"
@@ -1168,9 +1180,10 @@ public struct StateSnapshot: Codable {
         case sessions = "sessions"
         case statuslines = "statuslines"
         case threads = "threads"
+        case worktrees = "worktrees"
     }
 
-    public init(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], threads: [Thread]) {
+    public init(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], threads: [Thread], worktrees: [ProjectWorktree]?) {
         self.activities = activities
         self.agents = agents
         self.lanes = lanes
@@ -1181,6 +1194,7 @@ public struct StateSnapshot: Codable {
         self.sessions = sessions
         self.statuslines = statuslines
         self.threads = threads
+        self.worktrees = worktrees
     }
 }
 
@@ -1557,6 +1571,47 @@ public enum TitleSource: String, Codable {
     case user = "user"
 }
 
+/// A linked git worktree of a repo project (`git worktree list`, not the project folder
+/// itself): ccx-made thread worktrees and ones made outside ccx (`git worktree add
+/// ../repo-feature`). Observed only. Refreshed every 30 s and right after a Bash command
+/// that mentions `worktree`.
+// MARK: - ProjectWorktree
+public struct ProjectWorktree: Codable {
+    /// Checked-out branch; absent when detached.
+    public let branch: String?
+    /// Uncommitted changes (absent when unknown).
+    public let dirty: Bool?
+    /// Commit checked out (40 hex).
+    public let head: String
+    /// A thread of ccx created it (Thread.ownsWorktree).
+    public let ownedByCcx: Bool
+    /// Absolute path (as git reports it).
+    public let path: String
+    public let projectID: String
+    /// Threads that run in it (empty: none; open one with CreateThreadRequest.worktreePath).
+    public let threadIDS: [String]
+
+    public enum CodingKeys: String, CodingKey {
+        case branch = "branch"
+        case dirty = "dirty"
+        case head = "head"
+        case ownedByCcx = "ownedByCcx"
+        case path = "path"
+        case projectID = "projectId"
+        case threadIDS = "threadIds"
+    }
+
+    public init(branch: String?, dirty: Bool?, head: String, ownedByCcx: Bool, path: String, projectID: String, threadIDS: [String]) {
+        self.branch = branch
+        self.dirty = dirty
+        self.head = head
+        self.ownedByCcx = ownedByCcx
+        self.path = path
+        self.projectID = projectID
+        self.threadIDS = threadIDS
+    }
+}
+
 public enum EventType: String, Codable {
     case agentEnded = "agent.ended"
     case agentStarted = "agent.started"
@@ -1573,6 +1628,7 @@ public enum EventType: String, Codable {
     case projectCreated = "project.created"
     case projectDeleted = "project.deleted"
     case projectUpdated = "project.updated"
+    case projectWorktrees = "project.worktrees"
     case recovery = "recovery"
     case sessionStarted = "session.started"
     case sessionUpdated = "session.updated"
@@ -1662,7 +1718,9 @@ public struct HealthResponse: Codable {
     /// Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
     /// `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`,
     /// `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch
-    /// tracking, rename-branch, move-worktree, delete choices).
+    /// tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree,
+    /// project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete`
+    /// (removeLanes).
     public let capabilities: [String]?
     /// Absolute path of the running daemon executable (the self-contained binary, or bun when
     /// run from source).
@@ -2332,6 +2390,9 @@ public struct DeleteThreadResponse: Codable {
     /// A worktree ccx made that stays on disk (not removed by choice or by default: uncommitted
     /// changes, shared, no longer the checkout ccx made). See `worktree` for every case.
     public let keptWorktree: String?
+    /// Workspace threads: the lanes attributed to the thread and what happens to each (default:
+    /// all kept).
+    public let lanes: [DeleteLanePlan]?
     /// Processes that ran in the thread's terminal and were stopped with it.
     public let stopped: [DeleteProcess]?
     public let threadID: String
@@ -2346,6 +2407,7 @@ public struct DeleteThreadResponse: Codable {
         case branch = "branch"
         case branchDeleted = "branchDeleted"
         case keptWorktree = "keptWorktree"
+        case lanes = "lanes"
         case stopped = "stopped"
         case threadID = "threadId"
         case windowKilled = "windowKilled"
@@ -2353,10 +2415,11 @@ public struct DeleteThreadResponse: Codable {
         case worktreeRemoved = "worktreeRemoved"
     }
 
-    public init(branch: DeleteBranchPlan?, branchDeleted: Bool, keptWorktree: String?, stopped: [DeleteProcess]?, threadID: String, windowKilled: Bool, worktree: DeleteWorktreePlan?, worktreeRemoved: Bool) {
+    public init(branch: DeleteBranchPlan?, branchDeleted: Bool, keptWorktree: String?, lanes: [DeleteLanePlan]?, stopped: [DeleteProcess]?, threadID: String, windowKilled: Bool, worktree: DeleteWorktreePlan?, worktreeRemoved: Bool) {
         self.branch = branch
         self.branchDeleted = branchDeleted
         self.keptWorktree = keptWorktree
+        self.lanes = lanes
         self.stopped = stopped
         self.threadID = threadID
         self.windowKilled = windowKilled
@@ -2368,7 +2431,7 @@ public struct DeleteThreadResponse: Codable {
 /// What happened to its branch. Absent when it has none.
 // MARK: - DeleteBranchPlan
 public struct DeleteBranchPlan: Codable {
-    public let action: DeleteBranchPlanAction
+    public let action: BranchActionEnum
     /// Commits on the branch that are not in the default branch (lost from this branch name when
     /// it is deleted).
     public let aheadBy: Int?
@@ -2401,7 +2464,7 @@ public struct DeleteBranchPlan: Codable {
         case reasonText = "reasonText"
     }
 
-    public init(action: DeleteBranchPlanAction, aheadBy: Int?, defaultChecked: Bool?, merged: Bool?, name: String, owned: Bool?, reason: DeleteBranchPlanReason?, reasonText: String?) {
+    public init(action: BranchActionEnum, aheadBy: Int?, defaultChecked: Bool?, merged: Bool?, name: String, owned: Bool?, reason: DeleteBranchPlanReason?, reasonText: String?) {
         self.action = action
         self.aheadBy = aheadBy
         self.defaultChecked = defaultChecked
@@ -2413,7 +2476,7 @@ public struct DeleteBranchPlan: Codable {
     }
 }
 
-public enum DeleteBranchPlanAction: String, Codable {
+public enum BranchActionEnum: String, Codable {
     case delete = "delete"
     case keep = "keep"
 }
@@ -2428,6 +2491,64 @@ public enum DeleteBranchPlanReason: String, Codable {
     case shared = "shared"
     case unmerged = "unmerged"
     case worktreeKept = "worktree_kept"
+}
+
+/// A lane (workspace worktree, ADR 0003) attributed to the thread being deleted, and what
+/// the delete does to it. The session or a skill made it, so nothing is removed unless asked
+/// (`defaultChecked` is always false).
+// MARK: - DeleteLanePlan
+public struct DeleteLanePlan: Codable {
+    public let action: DeleteWorktreePlanAction
+    /// Commits on its branch not in the child repo's default branch.
+    public let aheadBy: Int?
+    /// Absent when detached.
+    public let branch: String?
+    public let branchAction: BranchActionEnum
+    public let defaultChecked: Bool
+    public let dirtyFiles: Int?
+    public let laneID: String
+    public let merged: Bool?
+    public let path: String
+    /// Its branch has an upstream that contains its tip (nothing only local).
+    public let pushed: Bool?
+    public let reasonText: String?
+    /// Child repo the lane belongs to.
+    public let repo: String
+
+    public enum CodingKeys: String, CodingKey {
+        case action = "action"
+        case aheadBy = "aheadBy"
+        case branch = "branch"
+        case branchAction = "branchAction"
+        case defaultChecked = "defaultChecked"
+        case dirtyFiles = "dirtyFiles"
+        case laneID = "laneId"
+        case merged = "merged"
+        case path = "path"
+        case pushed = "pushed"
+        case reasonText = "reasonText"
+        case repo = "repo"
+    }
+
+    public init(action: DeleteWorktreePlanAction, aheadBy: Int?, branch: String?, branchAction: BranchActionEnum, defaultChecked: Bool, dirtyFiles: Int?, laneID: String, merged: Bool?, path: String, pushed: Bool?, reasonText: String?, repo: String) {
+        self.action = action
+        self.aheadBy = aheadBy
+        self.branch = branch
+        self.branchAction = branchAction
+        self.defaultChecked = defaultChecked
+        self.dirtyFiles = dirtyFiles
+        self.laneID = laneID
+        self.merged = merged
+        self.path = path
+        self.pushed = pushed
+        self.reasonText = reasonText
+        self.repo = repo
+    }
+}
+
+public enum DeleteWorktreePlanAction: String, Codable {
+    case keep = "keep"
+    case remove = "remove"
 }
 
 // MARK: - DeleteProcess
@@ -2509,11 +2630,6 @@ public struct DeleteWorktreePlan: Codable {
     }
 }
 
-public enum DeleteWorktreePlanAction: String, Codable {
-    case keep = "keep"
-    case remove = "remove"
-}
-
 /// Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
 /// it: an outside session's folder, a user's checkout), `shared` (another thread uses it,
 /// see sharedWith), `changed` (no longer a linked worktree of the repository: the folder was
@@ -2570,6 +2686,11 @@ public struct CreateThreadRequest: Codable {
     /// `feature-login`, numbered when taken). Workspace projects never get a ccx worktree: true
     /// is refused, branch/baseRef/useExistingBranch too (ADR 0003).
     public let worktree: Bool?
+    /// Open the thread in this existing folder of the project: a linked worktree of the
+    /// repository (made outside ccx, see ProjectWorktree / BranchInfo.external) or the project
+    /// folder itself. ccx owns nothing there (deleting the thread never removes it or deletes
+    /// its branch). Not with worktree/branch/baseRef/useExistingBranch/fetch.
+    public let worktreePath: String?
 
     public enum CodingKeys: String, CodingKey {
         case baseRef = "baseRef"
@@ -2583,9 +2704,10 @@ public struct CreateThreadRequest: Codable {
         case title = "title"
         case useExistingBranch = "useExistingBranch"
         case worktree = "worktree"
+        case worktreePath = "worktreePath"
     }
 
-    public init(baseRef: String?, branch: String?, fetch: Bool?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, title: String?, useExistingBranch: Bool?, worktree: Bool?) {
+    public init(baseRef: String?, branch: String?, fetch: Bool?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, title: String?, useExistingBranch: Bool?, worktree: Bool?, worktreePath: String?) {
         self.baseRef = baseRef
         self.branch = branch
         self.fetch = fetch
@@ -2597,6 +2719,7 @@ public struct CreateThreadRequest: Codable {
         self.title = title
         self.useExistingBranch = useExistingBranch
         self.worktree = worktree
+        self.worktreePath = worktreePath
     }
 }
 
@@ -2749,26 +2872,39 @@ public struct ForkThreadResponse: Codable {
 /// all three true. Asking to remove a folder or delete a branch ccx did not create is 400;
 /// removing a dirty worktree without discardChanges is 409 `worktree_dirty`; deleting an
 /// unmerged owned branch is allowed when asked for (aheadBy commits are dropped from that
-/// name).
+/// name). Workspace threads: `removeLanes` / `deleteLaneBranches` (lanes attributed to the
+/// thread only; 400 otherwise).
 // MARK: - DeleteThreadRequest
 public struct DeleteThreadRequest: Codable {
     /// Delete the thread's branch (only one ccx created; needs its worktree removed too).
     public let deleteBranch: Bool?
+    /// Workspace threads: lane ids (also in removeLanes) whose branch is deleted too (also when
+    /// unmerged: it is an explicit choice).
+    public let deleteLaneBranches: [String]?
     /// Removing a worktree with uncommitted changes discards them (`git worktree remove
     /// --force`).
     public let discardChanges: Bool?
+    /// Workspace threads: lane ids (attributed to this thread, see ThreadDeletePreview.lanes)
+    /// whose worktree is removed. Never checked by default: the session or a skill made them,
+    /// not ccx. A dirty one needs discardChanges (409 worktree_dirty). Never a child repo's main
+    /// checkout.
+    public let removeLanes: [String]?
     /// Remove the thread's worktree folder (only one ccx created).
     public let removeWorktree: Bool?
 
     public enum CodingKeys: String, CodingKey {
         case deleteBranch = "deleteBranch"
+        case deleteLaneBranches = "deleteLaneBranches"
         case discardChanges = "discardChanges"
+        case removeLanes = "removeLanes"
         case removeWorktree = "removeWorktree"
     }
 
-    public init(deleteBranch: Bool?, discardChanges: Bool?, removeWorktree: Bool?) {
+    public init(deleteBranch: Bool?, deleteLaneBranches: [String]?, discardChanges: Bool?, removeLanes: [String]?, removeWorktree: Bool?) {
         self.deleteBranch = deleteBranch
+        self.deleteLaneBranches = deleteLaneBranches
         self.discardChanges = discardChanges
+        self.removeLanes = removeLanes
         self.removeWorktree = removeWorktree
     }
 }
@@ -2838,6 +2974,9 @@ public struct ThreadDeletePreview: Codable {
     /// (`claude --resume` can still open it).
     public let conversationKept: Bool
     public let kind: ThreadKind
+    /// Workspace threads: the lanes attributed to the thread and what happens to each (default:
+    /// all kept).
+    public let lanes: [DeleteLanePlan]?
     /// Always false: deleting never touches the project folder, its files or its branch.
     public let mainRepoTouched: Bool
     /// A fork that shares the worktree and takes it over (it is removed when that fork is
@@ -2861,6 +3000,7 @@ public struct ThreadDeletePreview: Codable {
         case closesTab = "closesTab"
         case conversationKept = "conversationKept"
         case kind = "kind"
+        case lanes = "lanes"
         case mainRepoTouched = "mainRepoTouched"
         case newWorktreeOwner = "newWorktreeOwner"
         case processes = "processes"
@@ -2870,13 +3010,14 @@ public struct ThreadDeletePreview: Codable {
         case worktree = "worktree"
     }
 
-    public init(blocked: String?, branch: DeleteBranchPlan?, childrenMovedToTopLevel: [String], closesTab: Bool, conversationKept: Bool, kind: ThreadKind, mainRepoTouched: Bool, newWorktreeOwner: String?, processes: [DeleteProcess], requiresForce: Bool, threadID: String, title: String, worktree: DeleteWorktreePlan?) {
+    public init(blocked: String?, branch: DeleteBranchPlan?, childrenMovedToTopLevel: [String], closesTab: Bool, conversationKept: Bool, kind: ThreadKind, lanes: [DeleteLanePlan]?, mainRepoTouched: Bool, newWorktreeOwner: String?, processes: [DeleteProcess], requiresForce: Bool, threadID: String, title: String, worktree: DeleteWorktreePlan?) {
         self.blocked = blocked
         self.branch = branch
         self.childrenMovedToTopLevel = childrenMovedToTopLevel
         self.closesTab = closesTab
         self.conversationKept = conversationKept
         self.kind = kind
+        self.lanes = lanes
         self.mainRepoTouched = mainRepoTouched
         self.newWorktreeOwner = newWorktreeOwner
         self.processes = processes
@@ -2933,6 +3074,10 @@ public struct BranchInfo: Codable {
     public let checkedOutAt: String?
     /// Tip commit (40 hex).
     public let commit: String
+    /// `checkedOutAt` is a linked worktree ccx did not create (made by hand or by a tool): offer
+    /// "Open thread in <folder>" (CreateThreadRequest.worktreePath) instead of checking the
+    /// branch out again.
+    public let external: Bool?
     /// Remote branches: a local branch of that name already exists (pick the local one).
     public let hasLocal: Bool?
     public let isRemote: Bool
@@ -2955,6 +3100,7 @@ public struct BranchInfo: Codable {
     public enum CodingKeys: String, CodingKey {
         case checkedOutAt = "checkedOutAt"
         case commit = "commit"
+        case external = "external"
         case hasLocal = "hasLocal"
         case isRemote = "isRemote"
         case lastCommitAt = "lastCommitAt"
@@ -2966,9 +3112,10 @@ public struct BranchInfo: Codable {
         case upstream = "upstream"
     }
 
-    public init(checkedOutAt: String?, commit: String, hasLocal: Bool?, isRemote: Bool, lastCommitAt: Int?, localName: String?, name: String, remote: String?, subject: String?, threadID: String?, upstream: String?) {
+    public init(checkedOutAt: String?, commit: String, external: Bool?, hasLocal: Bool?, isRemote: Bool, lastCommitAt: Int?, localName: String?, name: String, remote: String?, subject: String?, threadID: String?, upstream: String?) {
         self.checkedOutAt = checkedOutAt
         self.commit = commit
+        self.external = external
         self.hasLocal = hasLocal
         self.isRemote = isRemote
         self.lastCommitAt = lastCommitAt
@@ -3037,6 +3184,24 @@ public struct MoveWorktreeResponse: Codable {
         self.moved = moved
         self.thread = thread
         self.to = to
+    }
+}
+
+/// GET /v1/projects/:id/worktrees: the repo project's linked worktrees now (read from git on
+/// request).
+// MARK: - ListWorktreesResponse
+public struct ListWorktreesResponse: Codable {
+    public let projectID: String
+    public let worktrees: [ProjectWorktree]
+
+    public enum CodingKeys: String, CodingKey {
+        case projectID = "projectId"
+        case worktrees = "worktrees"
+    }
+
+    public init(projectID: String, worktrees: [ProjectWorktree]) {
+        self.projectID = projectID
+        self.worktrees = worktrees
     }
 }
 

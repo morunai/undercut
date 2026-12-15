@@ -251,6 +251,25 @@ describe("events", () => {
       ts: 15,
       payload: { lane: fx.lane, threadIds: [fx.workspaceThread.id, "thr_01jother"] },
     },
+    {
+      type: "project.worktrees",
+      seq: 20,
+      ts: 20,
+      payload: {
+        projectId: "prj_01j",
+        worktrees: [
+          {
+            projectId: "prj_01j",
+            path: "/src/app-feature",
+            branch: "feature",
+            head: "a".repeat(40),
+            dirty: false,
+            ownedByCcx: false,
+            threadIds: [],
+          },
+        ],
+      },
+    },
   ];
 
   test("EVENT_TYPES covers the SPEC event set", () => {
@@ -271,6 +290,7 @@ describe("events", () => {
         "project.created",
         "project.deleted",
         "project.updated",
+        "project.worktrees",
         "recovery",
         "session.started",
         "session.updated",

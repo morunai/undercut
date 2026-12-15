@@ -1589,6 +1589,67 @@ export type LaneConflictEventPayload = {
 }
 
 /**
+ * The linked worktrees of a repo project changed (one appeared, went, switched branch, got
+ * dirty/clean, a thread started or stopped using it): the full new list for that project.
+ * Replace the project's list.
+ */
+export type ProjectWorktreesEvent = {
+    payload: ProjectWorktreesEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "project.worktrees";
+}
+
+export type ProjectWorktreesEventPayload = {
+    projectId: string;
+    worktrees: ProjectWorktree[];
+}
+
+/**
+ * A linked git worktree of a repo project (`git worktree list`, not the project folder
+ * itself): ccx-made thread worktrees and ones made outside ccx (`git worktree add
+ * ../repo-feature`). Observed only. Refreshed every 30 s and right after a Bash command
+ * that mentions `worktree`.
+ */
+export type ProjectWorktree = {
+    /**
+     * Checked-out branch; absent when detached.
+     */
+    branch?: string;
+    /**
+     * Uncommitted changes (absent when unknown).
+     */
+    dirty?: boolean;
+    /**
+     * Commit checked out (40 hex).
+     */
+    head: string;
+    /**
+     * A thread of ccx created it (Thread.ownsWorktree).
+     */
+    ownedByCcx: boolean;
+    /**
+     * Absolute path (as git reports it).
+     */
+    path:      string;
+    projectId: string;
+    /**
+     * Threads that run in it (empty: none; open one with CreateThreadRequest.worktreePath).
+     */
+    threadIds: string[];
+}
+
+/**
  * A device presented the pairing code: ask the user on the Mac (approve / deny, showing
  * `claim.deviceName` and `claim.peer`).
  */
@@ -1879,6 +1940,11 @@ export type StateSnapshot = {
     sessions:    Session[];
     statuslines: Statusline[];
     threads:     Thread[];
+    /**
+     * Linked worktrees of repo projects (ccx-made and external). Absent from daemons without
+     * the `worktrees` capability.
+     */
+    worktrees?: ProjectWorktree[];
 }
 
 /**
@@ -1921,7 +1987,9 @@ export type HealthResponse = {
      * Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
      * `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`,
      * `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch
-     * tracking, rename-branch, move-worktree, delete choices).
+     * tracking, rename-branch, move-worktree, delete choices), `worktrees` (ProjectWorktree,
+     * project.worktrees, CreateThreadRequest.worktreePath), `workspace.laneDelete`
+     * (removeLanes).
      */
     capabilities?: string[];
     /**
@@ -2331,6 +2399,11 @@ export type DeleteThreadResponse = {
      */
     keptWorktree?: string;
     /**
+     * Workspace threads: the lanes attributed to the thread and what happens to each (default:
+     * all kept).
+     */
+    lanes?: DeleteLanePlan[];
+    /**
      * Processes that ran in the thread's terminal and were stopped with it.
      */
     stopped?:     DeleteProcess[];
@@ -2351,7 +2424,7 @@ export type DeleteThreadResponse = {
  * What happened to its branch. Absent when it has none.
  */
 export type DeleteBranchPlan = {
-    action: DeleteBranchPlanAction;
+    action: BranchActionEnum;
     /**
      * Commits on the branch that are not in the default branch (lost from this branch name when
      * it is deleted).
@@ -2386,7 +2459,7 @@ export type DeleteBranchPlan = {
     reasonText?: string;
 }
 
-export type DeleteBranchPlanAction = "delete" | "keep";
+export type BranchActionEnum = "delete" | "keep";
 
 /**
  * `not_owned`: ccx did not create it (e.g. `main`, or an existing branch the thread checked
@@ -2395,6 +2468,40 @@ export type DeleteBranchPlanAction = "delete" | "keep";
  * `kept`: deleteBranch: false.
  */
 export type DeleteBranchPlanReason = "not_owned" | "shared" | "unmerged" | "worktree_kept" | "kept";
+
+/**
+ * A lane (workspace worktree, ADR 0003) attributed to the thread being deleted, and what
+ * the delete does to it. The session or a skill made it, so nothing is removed unless asked
+ * (`defaultChecked` is always false).
+ */
+export type DeleteLanePlan = {
+    action: DeleteWorktreePlanAction;
+    /**
+     * Commits on its branch not in the child repo's default branch.
+     */
+    aheadBy?: number;
+    /**
+     * Absent when detached.
+     */
+    branch?:        string;
+    branchAction:   BranchActionEnum;
+    defaultChecked: boolean;
+    dirtyFiles?:    number;
+    laneId:         string;
+    merged?:        boolean;
+    path:           string;
+    /**
+     * Its branch has an upstream that contains its tip (nothing only local).
+     */
+    pushed?:     boolean;
+    reasonText?: string;
+    /**
+     * Child repo the lane belongs to.
+     */
+    repo: string;
+}
+
+export type DeleteWorktreePlanAction = "remove" | "keep";
 
 export type DeleteProcess = {
     /**
@@ -2454,8 +2561,6 @@ export type DeleteWorktreePlan = {
      */
     sharedWith?: string[];
 }
-
-export type DeleteWorktreePlanAction = "remove" | "keep";
 
 /**
  * Why it is kept: `main_repo` (it is the project folder), `not_owned` (ccx did not create
@@ -2528,6 +2633,13 @@ export type CreateThreadRequest = {
      * is refused, branch/baseRef/useExistingBranch too (ADR 0003).
      */
     worktree?: boolean;
+    /**
+     * Open the thread in this existing folder of the project: a linked worktree of the
+     * repository (made outside ccx, see ProjectWorktree / BranchInfo.external) or the project
+     * folder itself. ccx owns nothing there (deleting the thread never removes it or deletes
+     * its branch). Not with worktree/branch/baseRef/useExistingBranch/fetch.
+     */
+    worktreePath?: string;
 }
 
 /**
@@ -2626,7 +2738,8 @@ export type ForkThreadResponse = {
  * all three true. Asking to remove a folder or delete a branch ccx did not create is 400;
  * removing a dirty worktree without discardChanges is 409 `worktree_dirty`; deleting an
  * unmerged owned branch is allowed when asked for (aheadBy commits are dropped from that
- * name).
+ * name). Workspace threads: `removeLanes` / `deleteLaneBranches` (lanes attributed to the
+ * thread only; 400 otherwise).
  */
 export type DeleteThreadRequest = {
     /**
@@ -2634,10 +2747,22 @@ export type DeleteThreadRequest = {
      */
     deleteBranch?: boolean;
     /**
+     * Workspace threads: lane ids (also in removeLanes) whose branch is deleted too (also when
+     * unmerged: it is an explicit choice).
+     */
+    deleteLaneBranches?: string[];
+    /**
      * Removing a worktree with uncommitted changes discards them (`git worktree remove
      * --force`).
      */
     discardChanges?: boolean;
+    /**
+     * Workspace threads: lane ids (attributed to this thread, see ThreadDeletePreview.lanes)
+     * whose worktree is removed. Never checked by default: the session or a skill made them,
+     * not ccx. A dirty one needs discardChanges (409 worktree_dirty). Never a child repo's main
+     * checkout.
+     */
+    removeLanes?: string[];
     /**
      * Remove the thread's worktree folder (only one ccx created).
      */
@@ -2701,6 +2826,11 @@ export type ThreadDeletePreview = {
      */
     conversationKept: boolean;
     kind:             ThreadKind;
+    /**
+     * Workspace threads: the lanes attributed to the thread and what happens to each (default:
+     * all kept).
+     */
+    lanes?: DeleteLanePlan[];
     /**
      * Always false: deleting never touches the project folder, its files or its branch.
      */
@@ -2766,6 +2896,12 @@ export type BranchInfo = {
      * Tip commit (40 hex).
      */
     commit: string;
+    /**
+     * `checkedOutAt` is a linked worktree ccx did not create (made by hand or by a tool): offer
+     * "Open thread in <folder>" (CreateThreadRequest.worktreePath) instead of checking the
+     * branch out again.
+     */
+    external?: boolean;
     /**
      * Remote branches: a local branch of that name already exists (pick the local one).
      */
@@ -2834,6 +2970,15 @@ export type MoveWorktreeResponse = {
     moved:  boolean;
     thread: Thread;
     to:     string;
+}
+
+/**
+ * GET /v1/projects/:id/worktrees: the repo project's linked worktrees now (read from git on
+ * request).
+ */
+export type ListWorktreesResponse = {
+    projectId: string;
+    worktrees: ProjectWorktree[];
 }
 
 /**
@@ -3361,6 +3506,7 @@ export type Event =
   | LaneUpdatedEvent
   | LaneRemovedEvent
   | LaneConflictEvent
+  | ProjectWorktreesEvent
   | PairingRequestedEvent
   | PairingResolvedEvent
   | DeviceRevokedEvent
@@ -3395,6 +3541,7 @@ export const EVENT_TYPES = [
   "lane.updated",
   "lane.removed",
   "lane.conflict",
+  "project.worktrees",
   "pairing.requested",
   "pairing.resolved",
   "device.revoked",
