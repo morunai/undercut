@@ -75,6 +75,7 @@ struct ChatModelTests {
             case .code(let lang, let code): "code:\(lang ?? ""):\(code)"
             case .heading(let level, _): "h\(level)"
             case .quote: "q"
+            case .table: "table"
             case .rule: "hr"
             }
         }
