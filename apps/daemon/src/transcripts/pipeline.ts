@@ -10,6 +10,8 @@
  *   or when a new main file is first read; written to the Session row (`session.updated`).
  * - Discovered sessions (D10, Q2): a fork of a managed thread's session → ForkThreadSink.forkDetected;
  *   anything else → UnmanagedSessions.adopt.
+ * - Session names (threads/session-title.ts): the last `custom-title` / `ai-title` of a batch of a thread's main
+ *   transcript → SessionTitleSink.sessionTitled.
  * - D21: interruptSession re-reads the transcript for terminal records before interrupting open rows; a
  *   periodic sweep interrupts open rows of sessions whose process is gone (session ended, thread
  *   exited/dormant/failed/deleted).
@@ -52,6 +54,20 @@ export type PipelineStore = Pick<
 > &
   Partial<Pick<Store, "markSessionHasMessages">>;
 
+/** Receives session names read from a thread's main transcript (DaemonThreadService.sessionTitled). */
+export interface SessionTitleSink {
+  sessionTitled(t: {
+    threadId: string;
+    sessionId: string;
+    source: "custom-title" | "ai-title";
+    title: string;
+    /** A `/rename` command came in the same batch. */
+    explicit: boolean;
+    /** The file was born after the tailer started (read from its first byte). */
+    newFile: boolean;
+  }): void;
+}
+
 export interface TranscriptPipelineDeps {
   tailer: DefaultTranscriptTailer;
   store: PipelineStore;
@@ -60,6 +76,7 @@ export interface TranscriptPipelineDeps {
   forks: ForkDetector;
   forkSink?: ForkThreadSink;
   unmanaged?: UnmanagedSessions;
+  titles?: SessionTitleSink;
   clock?: Clock;
   log?: (message: string, err?: unknown) => void;
   /** Debounce for lineage re-runs (ms). Default 250. */
@@ -206,9 +223,33 @@ export class TranscriptPipeline {
       }
     }
 
+    if (!b.agentId && session && thread && this.d.titles) this.titles(b, thread.id);
+
     if (!b.agentId && session) {
       const derived = b.meta.some((m) => m.kind === "derived_from");
       if (derived || !this.lineageChecked.has(b.sessionId)) this.scheduleLineage(b.sessionId);
+    }
+  }
+
+  /** The batch's latest session name (custom-title) and AI title, for the thread's title. */
+  private titles(b: TailBatch, threadId: string): void {
+    const sink = this.d.titles;
+    if (!sink) return;
+    let custom: string | undefined;
+    let ai: string | undefined;
+    for (const m of b.meta) {
+      if (m.kind !== "title") continue;
+      if (m.source === "custom-title") custom = m.title;
+      else if (m.source === "ai-title") ai = m.title;
+    }
+    if (custom === undefined && ai === undefined) return;
+    const explicit = b.messages.some((m) => m.kind === "local_command" && /^\/rename(\s|$)/.test(m.command ?? ""));
+    const base = { threadId, sessionId: b.sessionId, explicit, newFile: b.newFile };
+    try {
+      if (ai !== undefined) sink.sessionTitled({ ...base, source: "ai-title", title: ai });
+      if (custom !== undefined) sink.sessionTitled({ ...base, source: "custom-title", title: custom });
+    } catch (err) {
+      this.log("session title not applied", err);
     }
   }
 

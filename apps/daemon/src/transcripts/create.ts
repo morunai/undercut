@@ -17,7 +17,7 @@ import type { ForkThreadSink } from "./fork-sink";
 import { DefaultForkDetector, fileBirthtime } from "./lineage";
 import { DefaultTranscriptNormalizer } from "./normalize";
 import { resolveClaudeProjectsDir } from "./paths";
-import { TranscriptPipeline } from "./pipeline";
+import { type SessionTitleSink, TranscriptPipeline } from "./pipeline";
 import { DefaultTranscriptTailer, type TailerOptions } from "./tailer";
 
 export interface CreateTranscriptsOptions {
@@ -30,6 +30,8 @@ export interface CreateTranscriptsOptions {
   env?: Readonly<Record<string, string | undefined>>;
   forkSink?: ForkThreadSink;
   unmanaged?: UnmanagedSessions;
+  /** Session names read from transcripts (threads/session-title.ts). */
+  titles?: SessionTitleSink;
   tailer?: Partial<Omit<TailerOptions, "projectsDir" | "store" | "clock" | "normalizer" | "log">>;
   sweepIntervalMs?: number;
   lineageDebounceMs?: number;
@@ -93,6 +95,7 @@ export function createTranscripts(opts: CreateTranscriptsOptions): Transcripts {
   };
   if (opts.forkSink) pipelineDeps.forkSink = opts.forkSink;
   if (opts.unmanaged) pipelineDeps.unmanaged = opts.unmanaged;
+  if (opts.titles) pipelineDeps.titles = opts.titles;
   if (opts.sweepIntervalMs !== undefined) pipelineDeps.sweepIntervalMs = opts.sweepIntervalMs;
   if (opts.lineageDebounceMs !== undefined) pipelineDeps.lineageDebounceMs = opts.lineageDebounceMs;
   const pipeline = new TranscriptPipeline(pipelineDeps);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Thread } from "@ccx/protocol";
 import { ManualClock } from "../clock";
@@ -8,8 +8,9 @@ import { createIdProvider } from "../ids";
 import type { BusEvent, UnmanagedSessionInfo } from "../interfaces";
 import { createStore, type SqliteStore } from "../store";
 import { makeProject, makeSession, makeThread, T0 } from "../store/fixtures";
-import { createTranscripts, type Transcripts } from "./create";
+import { type CreateTranscriptsOptions, createTranscripts, type Transcripts } from "./create";
 import { createStoreForkSink } from "./fork-sink";
+import type { SessionTitleSink } from "./pipeline";
 import {
   AGENTS,
   ASLUG,
@@ -38,7 +39,7 @@ let root: string;
 
 const BIRTH: Record<string, number> = { [PARENT]: 1, [F1]: 2, [F2]: 3, [BG]: 4 };
 
-async function boot(copy: string[]) {
+async function boot(copy: string[], extra: Partial<CreateTranscriptsOptions> = {}) {
   root = projectsRoot(copy);
   t = createTranscripts({
     store,
@@ -56,6 +57,7 @@ async function boot(copy: string[]) {
     sweepIntervalMs: 0,
     lineageDebounceMs: 0,
     birthtime: (p) => BIRTH[p.split("/").pop()?.replace(".jsonl", "") ?? ""],
+    ...extra,
   });
   await t.start();
 }
@@ -268,5 +270,44 @@ describe("D21 interrupted", () => {
     const swept = await t.pipeline.sweep(T0 + 2);
     expect(swept.length).toBe(1);
     expect(await t.pipeline.recoverAgents(T0 + 3)).toBe(0);
+  });
+});
+
+describe("session names (custom-title / ai-title)", () => {
+  test("a thread's main transcript: the batch's latest names reach the sink; a /rename in the batch is explicit", async () => {
+    const seen: Parameters<SessionTitleSink["sessionTitled"]>[0][] = [];
+    await boot([], { titles: { sessionTitled: (x) => seen.push(x) } });
+    const sid = "e0000000-0000-4000-8000-000000000001";
+    claim("thr_a", sid);
+    const line = (o: Record<string, unknown>) => `${JSON.stringify(o)}\n`;
+    const ts = new Date(T0).toISOString();
+    mkdirSync(join(root, SLUG), { recursive: true });
+    const file = join(root, SLUG, `${sid}.jsonl`);
+    writeFileSync(
+      file,
+      line({ type: "user", uuid: "u1", sessionId: sid, timestamp: ts, message: { role: "user", content: "hi" } }) +
+        line({
+          type: "system",
+          subtype: "local_command",
+          uuid: "u2",
+          sessionId: sid,
+          timestamp: ts,
+          content: "<command-name>/rename</command-name>\n<command-args>Fix cart</command-args>",
+        }) +
+        line({ type: "ai-title", aiTitle: "Cart bug", sessionId: sid }) +
+        line({ type: "custom-title", customTitle: "Fix cart", sessionId: sid }) +
+        line({ type: "agent-name", agentName: "Fix cart", sessionId: sid }),
+    );
+    await settle();
+    const base = { threadId: "thr_a", sessionId: sid, explicit: true, newFile: true };
+    expect(seen).toEqual([
+      { ...base, source: "ai-title", title: "Cart bug" },
+      { ...base, source: "custom-title", title: "Fix cart" },
+    ]);
+    // Claude re-appending the name every turn: not explicit.
+    appendFileSync(file, line({ type: "custom-title", customTitle: "Fix cart", sessionId: sid }));
+    await settle();
+    expect(seen.at(-1)).toEqual({ ...base, source: "custom-title", title: "Fix cart", explicit: false });
+    expect(seen).toHaveLength(3);
   });
 });
