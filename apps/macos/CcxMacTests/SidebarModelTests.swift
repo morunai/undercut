@@ -253,6 +253,73 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertTrue(items.filter { $0.id.hasPrefix("thr_") }.allSatisfy { $0.inGroupBody && $0.groupColor == .violet })
     }
 
+    // MARK: Keyboard
+
+    func testArrowsMoveOverHeadersRowsAndLanesSkippingDecorations() {
+        let s = state([t("thr_1", group: "grp_a"), t("thr_2", parent: "thr_1", created: 2_000), t("thr_3")])
+        let m = SidebarModel.build(state: s, groups: [auth])
+        let items = SidebarLayout.items(m, selected: "thr_2")
+        let nav = items.filter(SidebarKeyboard.isNavigable).map(\.id)
+        XCTAssertEqual(nav, ["h-prj_1", "g-grp_a", "thr_1", "thr_2", "thr_3"], "no gaps, no 'No group' label")
+        XCTAssertEqual(SidebarKeyboard.initialCursor(items, selectedThread: "thr_2"), "thr_2")
+        XCTAssertEqual(SidebarKeyboard.initialCursor(items, selectedThread: nil), "h-prj_1")
+        XCTAssertEqual(SidebarKeyboard.handle(.down, cursor: "thr_2", items: items), .move("thr_3"))
+        XCTAssertEqual(SidebarKeyboard.handle(.up, cursor: "thr_2", items: items), .move("thr_1"))
+        XCTAssertEqual(SidebarKeyboard.handle(.up, cursor: "h-prj_1", items: items), .none)
+        XCTAssertEqual(SidebarKeyboard.handle(.down, cursor: "thr_3", items: items), .none)
+        XCTAssertEqual(SidebarKeyboard.handle(.down, cursor: "gone", items: items), .move("h-prj_1"))
+    }
+
+    func testLeftRightCollapseExpandAndGoUpToTheHeader() {
+        let s = state([t("thr_1", group: "grp_a"), t("thr_3")])
+        let m = SidebarModel.build(state: s, groups: [auth])
+        let items = SidebarLayout.items(m, selected: nil)
+        XCTAssertEqual(SidebarKeyboard.handle(.left, cursor: "g-grp_a", items: items), .setGroupCollapsed("grp_a", true))
+        XCTAssertEqual(SidebarKeyboard.handle(.left, cursor: "thr_1", items: items), .move("g-grp_a"))
+        XCTAssertEqual(SidebarKeyboard.handle(.left, cursor: "thr_3", items: items), .move("h-prj_1"), "ungrouped → project")
+        XCTAssertEqual(SidebarKeyboard.handle(.left, cursor: "h-prj_1", items: items), .setProjectCollapsed("prj_1", true))
+        XCTAssertEqual(SidebarKeyboard.handle(.right, cursor: "g-grp_a", items: items), .move("thr_1"))
+        XCTAssertEqual(SidebarKeyboard.handle(.right, cursor: "thr_1", items: items), .none)
+
+        var collapsedAuth = auth
+        collapsedAuth.collapsed = true
+        let folded = SidebarLayout.items(SidebarModel.build(state: s, groups: [collapsedAuth]), selected: nil)
+        XCTAssertEqual(SidebarKeyboard.handle(.right, cursor: "g-grp_a", items: folded), .setGroupCollapsed("grp_a", false))
+        XCTAssertEqual(SidebarKeyboard.handle(.left, cursor: "g-grp_a", items: folded), .move("h-prj_1"))
+        let closedProject = SidebarLayout.items(m, selected: nil, collapsedProjects: ["prj_1"])
+        XCTAssertEqual(SidebarKeyboard.handle(.right, cursor: "h-prj_1", items: closedProject), .setProjectCollapsed("prj_1", false))
+    }
+
+    func testEnterOpensAndDeleteAsks() {
+        let s = state([t("thr_1", group: "grp_a"), t("thr_d", status: "done")])
+        let m = SidebarModel.build(state: s, groups: [auth])
+        let items = SidebarLayout.items(m, selected: nil)
+        XCTAssertEqual(SidebarKeyboard.handle(.enter, cursor: "thr_1", items: items), .openThread("thr_1"))
+        XCTAssertEqual(SidebarKeyboard.handle(.enter, cursor: "g-grp_a", items: items), .setGroupCollapsed("grp_a", true))
+        XCTAssertEqual(SidebarKeyboard.handle(.enter, cursor: "d-prj_1", items: items), .setDoneExpanded("prj_1", true))
+        XCTAssertEqual(SidebarKeyboard.handle(.delete, cursor: "thr_1", items: items), .deleteThread("thr_1"))
+        XCTAssertEqual(SidebarKeyboard.handle(.delete, cursor: "g-grp_a", items: items), .deleteGroup("grp_a"))
+        XCTAssertEqual(SidebarKeyboard.handle(.delete, cursor: "h-prj_1", items: items), .deleteProject("prj_1"))
+        XCTAssertEqual(SidebarKeyboard.handle(.delete, cursor: "d-prj_1", items: items), .none)
+        let open = SidebarLayout.items(m, selected: nil, expandedDone: ["prj_1"])
+        XCTAssertEqual(SidebarKeyboard.handle(.left, cursor: "thr_d", items: open), .move("d-prj_1"), "a done row goes up to Done")
+        XCTAssertEqual(SidebarKeyboard.handle(.left, cursor: "d-prj_1", items: open), .setDoneExpanded("prj_1", false))
+    }
+
+    func testRowAccessibilityLabelSaysStatusAndPorts() {
+        let s = state([t("thr_1", title: "Fix login", status: "needs_input", extra: ["ports": [5173]])])
+        let row = SidebarModel.build(state: s, groups: []).projects[0].ungrouped[0].rows[0]
+        let label = SidebarA11y.rowLabel(row, preview: false)
+        XCTAssertTrue(label.hasPrefix("Fix login, needs your input"), label)
+        XCTAssertTrue(label.contains("port 5173"), label)
+    }
+
+    func testDrawerTabClicksSelectThenRename() {
+        XCTAssertEqual(DrawerText.click(count: 1, editing: false), .select)
+        XCTAssertEqual(DrawerText.click(count: 2, editing: false), .rename)
+        XCTAssertEqual(DrawerText.click(count: 1, editing: true), .none, "clicks in the open name field stay there")
+    }
+
     func testNoGroupLabelOnlyWhenTheProjectHasGroups() {
         let plain = SidebarModel.build(state: state([t("thr_1")]), groups: [])
         XCTAssertFalse(SidebarLayout.items(plain, selected: nil).contains { if case .noGroup = $0.kind { true } else { false } })

@@ -79,6 +79,9 @@ final class AppModel {
     var renamingGroup: String?
     /// A group to bring into view (palette "Jump to group").
     var revealGroup: String?
+    /// Keyboard selection in the sidebar (an item id, SidebarKeyboard) and requests to give the sidebar focus (⌘⇧E).
+    var sidebarCursor: String?
+    var sidebarFocusRequest = 0
     /// Group a worktree thread made from the branch sheet goes into (project id → group id).
     @ObservationIgnored var pendingWorktreeGroup: [String: String] = [:]
     /// Child terminals drawer (§11): threads whose drawer is open, the terminal shown in each, its height.
@@ -529,6 +532,22 @@ final class AppModel {
     func toggleGroup(_ id: String) {
         guard let g = store.group(id) else { return }
         Task { await store.setGroupCollapsed(id, !g.collapsed) }
+    }
+
+    /// ⌘⇧E: keyboard focus to the sidebar (arrows move, Enter opens, Delete asks).
+    func focusSidebar() {
+        if columnVisibility == .detailOnly { columnVisibility = .all }
+        sidebarFocusRequest += 1
+    }
+
+    /// Delete Group… (menu, Delete key): asks first; the group's threads stay, ungrouped.
+    func askDeleteGroup(_ groupId: String) {
+        guard let g = store.group(groupId) else { return }
+        let threads = store.sidebar.project(g.projectId)?.groups.first { $0.id == g.id }?.trees.reduce(0) { $0 + $1.rows.count } ?? 0
+        let ok = confirmAlert(title: "Delete the group “\(g.name)”?",
+                              message: threads == 0 ? "It has no threads." : "Its \(threads) thread\(threads == 1 ? "" : "s") stay\(threads == 1 ? "s" : ""), ungrouped. Nothing is stopped or deleted.",
+                              button: "Delete Group")
+        if ok { Task { await store.deleteGroup(g.id) } }
     }
 
     func toggleDone(_ projectId: String) {

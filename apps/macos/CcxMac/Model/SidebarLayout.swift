@@ -102,3 +102,117 @@ enum SidebarLayout {
         return items.map(\.0)
     }
 }
+
+// MARK: Keyboard
+
+/// Keys the sidebar handles while it has keyboard focus.
+enum SidebarKey: Sendable {
+    case up, down, left, right, enter, delete
+}
+
+/// What a key does in the sidebar; the view applies it.
+enum SidebarKeyAction: Equatable, Sendable {
+    case none
+    /// Move the keyboard selection to this item.
+    case move(String)
+    case openThread(String)
+    case openLane(String)
+    case setGroupCollapsed(String, Bool)
+    case setProjectCollapsed(String, Bool)
+    case setDoneExpanded(String, Bool)
+    case deleteThread(String)
+    case deleteGroup(String)
+    case deleteProject(String)
+}
+
+/// Keyboard navigation of the custom sidebar (what `List` gave the old one): ↑/↓ move the selection over project,
+/// group and Done headers, threads and lanes; ← collapses a header or goes up to the one an item is under; → expands;
+/// Enter opens a thread or lane (toggles a header); Delete asks to delete the thread, group or project.
+enum SidebarKeyboard {
+    static func isNavigable(_ item: SidebarItem) -> Bool {
+        switch item.kind {
+        case .project, .group, .row, .lane, .freeLane, .done: true
+        case .groupEmpty, .noGroup, .worktree, .empty, .gap: false
+        }
+    }
+
+    /// The item the keyboard selection starts on: the selected thread's row, else the first item.
+    static func initialCursor(_ items: [SidebarItem], selectedThread: String?) -> String? {
+        if let s = selectedThread, let row = items.first(where: { item in
+            if case .row(let r, _) = item.kind { return r.id == s } else { return false }
+        }) { return row.id }
+        return items.first(where: isNavigable)?.id
+    }
+
+    static func handle(_ key: SidebarKey, cursor: String?, items: [SidebarItem]) -> SidebarKeyAction {
+        let nav = items.filter(isNavigable)
+        guard !nav.isEmpty else { return .none }
+        guard let cursor, let i = nav.firstIndex(where: { $0.id == cursor }),
+              let at = items.firstIndex(where: { $0.id == cursor }) else {
+            return .move((key == .up ? nav.last : nav.first)?.id ?? "")
+        }
+        let item = nav[i]
+        switch key {
+        case .up: return i > 0 ? .move(nav[i - 1].id) : .none
+        case .down: return i + 1 < nav.count ? .move(nav[i + 1].id) : .none
+        case .left:
+            switch item.kind {
+            case .project(let p, let collapsed):
+                return collapsed ? .none : .setProjectCollapsed(p.id, true)
+            case .group(let s, _) where !s.group.collapsed:
+                return .setGroupCollapsed(s.id, true)
+            case .done(let pid, _, let expanded) where expanded:
+                return .setDoneExpanded(pid, false)
+            default:
+                return parent(of: at, in: items).map { .move($0) } ?? .none
+            }
+        case .right:
+            switch item.kind {
+            case .project(let p, let collapsed) where collapsed: return .setProjectCollapsed(p.id, false)
+            case .group(let s, _) where s.group.collapsed: return .setGroupCollapsed(s.id, false)
+            case .done(let pid, _, let expanded) where !expanded: return .setDoneExpanded(pid, true)
+            case .project, .group, .done: return i + 1 < nav.count ? .move(nav[i + 1].id) : .none
+            default: return .none
+            }
+        case .enter:
+            switch item.kind {
+            case .row(let r, _): return .openThread(r.id)
+            case .lane(let l, _), .freeLane(let l): return .openLane(l.id)
+            case .project(let p, let collapsed): return .setProjectCollapsed(p.id, !collapsed)
+            case .group(let s, _): return .setGroupCollapsed(s.id, !s.group.collapsed)
+            case .done(let pid, _, let expanded): return .setDoneExpanded(pid, !expanded)
+            default: return .none
+            }
+        case .delete:
+            switch item.kind {
+            case .row(let r, _): return .deleteThread(r.id)
+            case .group(let s, _): return .deleteGroup(s.id)
+            case .project(let p, _): return .deleteProject(p.id)
+            default: return .none
+            }
+        }
+    }
+
+    /// The header an item sits under: its group (in a group's body, or a waiting row shown under a collapsed group),
+    /// else the project's Done header (Done rows) or the project header.
+    static func parent(of index: Int, in items: [SidebarItem]) -> String? {
+        let item = items[index]
+        let inGroup: Bool = {
+            if item.inGroupBody { return true }
+            if case .row(_, let preview) = item.kind { return preview }
+            return false
+        }()
+        var j = index - 1
+        while j >= 0 {
+            let candidate = items[j]
+            switch candidate.kind {
+            case .group: if inGroup { return candidate.id }
+            case .done: if !inGroup, item.groupColor == nil { return candidate.id }
+            case .project: return candidate.id
+            default: break
+            }
+            j -= 1
+        }
+        return nil
+    }
+}

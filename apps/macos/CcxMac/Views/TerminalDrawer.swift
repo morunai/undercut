@@ -135,8 +135,15 @@ private struct DrawerTab: View {
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(selected ? Chrome.tabSelected : hover ? Chrome.tabHover : .clear))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .gesture(TapGesture().onEnded { model.selectDrawerTerminal(terminal.threadID, terminal.id) })
-        .simultaneousGesture(TapGesture(count: 2).onEnded { beginRename() })
+        // One tap gesture reading the click count: a second gesture for the double click fired after the first
+        // click had already focused the terminal, which took the focus back from the name field at once.
+        .gesture(TapGesture().onEnded {
+            switch DrawerText.click(count: NSApp.currentEvent?.clickCount ?? 1, editing: editing) {
+            case .select: model.selectDrawerTerminal(terminal.threadID, terminal.id)
+            case .rename: beginRename()
+            case .none: break
+            }
+        })
         .overlay(MiddleClickCatcher { close() })
         .help(terminal.command.map { "\($0) — \(Format.shortPath(terminal.cwd))" } ?? Format.shortPath(terminal.cwd))
         .contextMenu {
@@ -146,12 +153,19 @@ private struct DrawerTab: View {
             Divider()
             Button("Close Terminal", role: .destructive) { close() }
         }
+        .accessibilityElement(children: editing ? .contain : .combine)
+        .accessibilityLabel("Terminal \(terminal.title)\(DrawerText.runningJob(terminal).map { ", running \($0)" } ?? "")")
+        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+        .accessibilityAction { model.selectDrawerTerminal(terminal.threadID, terminal.id) }
+        .accessibilityAction(named: "Rename") { beginRename() }
+        .accessibilityAction(named: "Close") { close() }
     }
 
     private func beginRename() {
         draft = terminal.title
         editing = true
-        DispatchQueue.main.async { focused = true }
+        // After the first click's terminal focus (selectDrawerTerminal focuses on the next run loop turns).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { if editing { focused = true } }
     }
 
     private func commit() {
@@ -173,6 +187,15 @@ private struct DrawerTab: View {
 }
 
 enum DrawerText {
+    enum Click: Equatable { case select, rename, none }
+
+    /// A tab click: the first selects (and focuses that terminal), a double click renames; clicks while the name
+    /// field is open stay in it.
+    static func click(count: Int, editing: Bool) -> Click {
+        if editing { return .none }
+        return count >= 2 ? .rename : .select
+    }
+
     /// "pnpm dev (port 5173)" while a job runs, nil at the prompt or after the shell exited.
     static func runningJob(_ t: AuxTerminal) -> String? {
         guard t.exited != true, let cmd = t.command, !cmd.isEmpty else { return nil }

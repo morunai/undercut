@@ -102,7 +102,11 @@ struct ThreadRow: View {
         } isTargeted: { dropTarget = $0 }
         .help(row.live.map { "\(row.title)\n\($0.verb) \($0.detail)" } ?? row.title)
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(SidebarA11y.rowLabel(row, preview: preview))
+        .accessibilityHint("Opens the thread")
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+        .accessibilityAction { model.open(.thread(row.id)) }
+        .accessibilityAction(named: "Delete") { model.sheet = .deleteThread(row.id) }
     }
 
     private var glyphSize: CGFloat { row.isFork && !preview ? 12 : 14 }
@@ -280,6 +284,11 @@ struct LaneRow: View {
         .onHover { hover = $0 }
         .onTapGesture { model.openLane(lane.id) }
         .help("\(lane.path)\nClick to open a shell in this lane")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Lane \(lane.repo), branch \(lane.branch)\(lane.dirty ? ", uncommitted changes" : "")")
+        .accessibilityHint("Opens a shell in this lane")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { model.openLane(lane.id) }
         .contextMenu {
             Button("Open Shell in Lane") { model.openLane(lane.id) }
             Button("Reveal in Finder") { model.revealInFinder(lane.path) }
@@ -457,7 +466,11 @@ struct GroupHeader: View {
             return false
         } isTargeted: { dropTarget = $0 }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Group \(g.name), \(section.count) threads\(g.collapsed ? ", collapsed" : "")")
+        .accessibilityLabel("Group \(g.name), \(section.count) thread\(section.count == 1 ? "" : "s"), \(g.collapsed ? "collapsed" : "expanded")\(section.waiting > 0 ? ", \(section.waiting) waiting" : "")")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityAction { model.toggleGroup(g.id) }
+        .accessibilityAction(named: "Rename") { model.renamingGroup = g.id }
+        .accessibilityAction(named: "Delete") { model.askDeleteGroup(g.id) }
     }
 
     private func commit() {
@@ -496,16 +509,8 @@ struct GroupMenuItems: View {
             Button("Move Down") { Task { await model.store.moveGroup(g.id, to: g.order + 1) } }.disabled(g.order >= count - 1)
             Divider()
             Button("New Group") { model.newGroup(projectId: projectId) }
-            Button("Delete Group…", role: .destructive) { confirmDelete(g) }
+            Button("Delete Group…", role: .destructive) { model.askDeleteGroup(g.id) }
         }
-    }
-
-    private func confirmDelete(_ g: GroupInfo) {
-        let threads = model.store.sidebar.project(projectId)?.groups.first { $0.id == g.id }?.trees.reduce(0) { $0 + $1.rows.count } ?? 0
-        let ok = confirmAlert(title: "Delete the group “\(g.name)”?",
-                              message: threads == 0 ? "It has no threads." : "Its \(threads) thread\(threads == 1 ? "" : "s") stay\(threads == 1 ? "s" : ""), ungrouped. Nothing is stopped or deleted.",
-                              button: "Delete Group")
-        if ok { Task { await model.store.deleteGroup(g.id) } }
     }
 }
 
@@ -580,6 +585,10 @@ struct DoneHeader: View {
             return true
         } isTargeted: { dropTarget = $0 }
         .help(expanded ? "Hide done threads" : "Show done threads")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Done, \(count) thread\(count == 1 ? "" : "s"), \(expanded ? "expanded" : "collapsed")")
+        .accessibilityAddTraits([.isHeader, .isButton])
+        .accessibilityAction { model.toggleDone(projectId) }
     }
 }
 
@@ -594,4 +603,33 @@ func confirmAlert(title: String, message: String, button: String) -> Bool {
     alert.addButton(withTitle: "Cancel")
     alert.buttons.first?.hasDestructiveAction = true
     return alert.runModal() == .alertFirstButtonReturn
+}
+
+/// VoiceOver text of sidebar rows.
+enum SidebarA11y {
+    static func rowLabel(_ row: SidebarRow, preview: Bool) -> String {
+        var parts = [row.title]
+        if row.isFork && !preview { parts.append("fork") }
+        parts.append(status(row.glyph))
+        if let live = row.live {
+            parts.append(live.detail.isEmpty ? live.verb : "\(live.verb) \(live.detail)")
+        }
+        if !row.ports.isEmpty { parts.append("port\(row.ports.count == 1 ? "" : "s") \(row.ports.map(String.init).joined(separator: ", "))") }
+        if row.runningAgents > 0 { parts.append("\(row.runningAgents) running in the background") }
+        if row.pinned { parts.append("pinned") }
+        return parts.joined(separator: ", ")
+    }
+
+    static func status(_ glyph: SidebarGlyph) -> String {
+        switch glyph {
+        case .working: "working"
+        case .waiting: "needs your input"
+        case .idle: "idle"
+        case .dormant: "resumes when opened"
+        case .exited: "ended"
+        case .failed: "failed"
+        case .done: "done"
+        case .shell: "shell"
+        }
+    }
 }

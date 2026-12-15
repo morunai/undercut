@@ -153,9 +153,11 @@ private struct TriageButton: View {
     }
 }
 
-/// The flattened, filtered sidebar in a lazy stack.
+/// The flattened, filtered sidebar in a lazy stack. Keyboard (SidebarKeyboard) while it has focus (⌘⇧E or a click
+/// on it): ↑/↓ move the selection, ←/→ collapse / expand, Enter opens, Delete asks to delete.
 private struct SidebarList: View {
     @Environment(AppModel.self) private var model
+    @FocusState private var focused: Bool
 
     var body: some View {
         let filter = model.sidebarFilter
@@ -170,7 +172,8 @@ private struct SidebarList: View {
                 TimelineView(.periodic(from: .now, by: 30)) { ctx in
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(items) { item in
-                            SidebarItemView(item: item, now: ctx.date).id(item.id)
+                            SidebarItemView(item: item, now: ctx.date, keyboard: focused && model.sidebarCursor == item.id)
+                                .id(item.id)
                         }
                         if items.isEmpty, filter != .all {
                             Text(filter == .input ? "Nothing is waiting for you." : "Claude isn't working anywhere right now.")
@@ -183,6 +186,24 @@ private struct SidebarList: View {
                 }
             }
             .scrollIndicators(.never)
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focused)
+            .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .return, .delete, .deleteForward]) { press in
+                guard let key = Self.key(press.key) else { return .ignored }
+                if model.sidebarCursor == nil || !items.contains(where: { $0.id == model.sidebarCursor }) {
+                    model.sidebarCursor = SidebarKeyboard.initialCursor(items, selectedThread: selected)
+                    if key == .up || key == .down { return .handled }
+                }
+                apply(SidebarKeyboard.handle(key, cursor: model.sidebarCursor, items: items), proxy: proxy)
+                return .handled
+            }
+            .onChange(of: focused) {
+                guard focused, !items.contains(where: { $0.id == model.sidebarCursor }) else { return }
+                model.sidebarCursor = SidebarKeyboard.initialCursor(items, selectedThread: selected)
+            }
+            .onChange(of: model.sidebarFocusRequest) { focused = true }
+            .accessibilityLabel("Threads")
             .onChange(of: model.revealGroup) {
                 guard let g = model.revealGroup else { return }
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("g-\(g)", anchor: .center) }
@@ -192,14 +213,58 @@ private struct SidebarList: View {
     }
 }
 
+extension SidebarList {
+    static func key(_ k: KeyEquivalent) -> SidebarKey? {
+        switch k {
+        case .upArrow: .up
+        case .downArrow: .down
+        case .leftArrow: .left
+        case .rightArrow: .right
+        case .return: .enter
+        case .delete, .deleteForward: .delete
+        default: nil
+        }
+    }
+
+    func apply(_ action: SidebarKeyAction, proxy: ScrollViewProxy) {
+        switch action {
+        case .none: break
+        case .move(let id):
+            model.sidebarCursor = id
+            proxy.scrollTo(id)
+        case .openThread(let id): model.open(.thread(id))
+        case .openLane(let id): model.openLane(id)
+        case .setGroupCollapsed(let id, let collapsed):
+            if model.store.group(id)?.collapsed != collapsed { model.toggleGroup(id) }
+        case .setProjectCollapsed(let id, let collapsed):
+            if collapsed { model.collapsedProjects.insert(id) } else { model.collapsedProjects.remove(id) }
+        case .setDoneExpanded(let id, let expanded):
+            if model.expandedDone.contains(id) != expanded { model.toggleDone(id) }
+        case .deleteThread(let id): model.sheet = .deleteThread(id)
+        case .deleteGroup(let id): model.askDeleteGroup(id)
+        case .deleteProject(let id): model.sheet = .deleteProject(id)
+        }
+    }
+}
+
 /// One item with its chrome: the group's indent and guide line, the selection box and bar, fork connectors.
 private struct SidebarItemView: View {
     var item: SidebarItem
     var now: Date
+    /// The sidebar's keyboard selection is on this item (and the sidebar has focus).
+    var keyboard = false
 
     var body: some View {
         content
+            .overlay {
+                if keyboard {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(SB.working.opacity(0.85), lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                }
+            }
             .modifier(ItemChrome(item: item))
+            .accessibilityAddTraits(keyboard ? .isSelected : [])
     }
 
     @ViewBuilder private var content: some View {
@@ -358,6 +423,13 @@ private struct ProjectHeader: View {
             return true
         } isTargeted: { dropTarget = $0 }
         .contextMenu { ProjectMenuItems(projectId: project.id) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Project \(project.name)\(project.subtitle.isEmpty ? "" : ", \(project.subtitle)"), \(collapsed ? "collapsed" : "expanded")")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityAction {
+            if model.collapsedProjects.contains(project.id) { model.collapsedProjects.remove(project.id) }
+            else { model.collapsedProjects.insert(project.id) }
+        }
     }
 }
 

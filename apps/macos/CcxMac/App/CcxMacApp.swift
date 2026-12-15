@@ -72,6 +72,7 @@ struct AppCommands: Commands {
         }
         CommandGroup(after: .sidebar) {
             Button("Toggle Sidebar") { model.toggleSidebar() }.keyboardShortcut("s", modifiers: [.command, .control])
+            Button("Focus Sidebar") { model.focusSidebar() }.keyboardShortcut("e", modifiers: [.command, .shift])
             Button("Agents Panel") { model.toggleRightPanel(.agents) }.keyboardShortcut("b")
             Button("Transcript") { model.toggleRightPanel(.transcript) }.keyboardShortcut("i", modifiers: [.command, .option])
             Button("Command Palette") { model.paletteOpen.toggle() }.keyboardShortcut("k")
