@@ -127,8 +127,8 @@ ccx thread list
 - **Fork:** "Fork thread" in the thread header (or `/branch` in the TUI, or `ccx thread fork <thread>`). The fork
   opens in a new tab.
 - **Lanes** (workspaces only): when a session runs `git worktree add` in a child repo, the worktree shows up under
-  that thread as a lane. Click a lane to open a shell in it. Undercut only watches lanes; it never creates or deletes
-  them. If two live threads use the same lane, you get a warning (nothing is blocked). `ccx lanes` lists them.
+  that thread as a lane; lanes no thread claimed fold under the workspace's **Worktrees** line. Click a lane to open
+  a shell in it. Undercut only watches lanes; it never creates or deletes them. If two live threads use the same lane, you get a warning (nothing is blocked). `ccx lanes` lists them.
 - **Delete keeps your work by default.** Delete Thread shows what will happen first, with two checkboxes:
   **Remove the folder** and **Delete the branch**. They start checked only when nothing can be lost:
   - the folder: only one Undercut created for the thread, with no uncommitted changes, no git-ignored files Git cannot

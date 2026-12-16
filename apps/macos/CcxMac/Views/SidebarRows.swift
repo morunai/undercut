@@ -298,12 +298,12 @@ struct LaneRow: View {
     }
 }
 
-/// A lane no thread claimed (workspace projects).
+/// A lane no thread claimed (workspace projects), under the Worktrees header and indented like a worktree row.
 struct FreeLaneRow: View {
     var lane: SidebarLane
 
     var body: some View {
-        LaneRow(lane: lane).padding(.leading, -2)
+        LaneRow(lane: lane).padding(.leading, 12)
     }
 }
 

@@ -77,4 +77,38 @@ final class WorktreeSidebarTests: XCTestCase {
         model.projectLanding = "prj_1"
         XCTAssertNil(model.worktreeLanding)
     }
+
+    // MARK: Workspaces
+
+    /// A plain folder of repos: its child repos' worktrees no thread claimed (lanes) fold under the same header.
+    private func workspace(lanes: [(repo: String, dirty: Bool)]) -> SidebarModel {
+        var project = Fixtures.projectJSON(name: "desk")
+        project["kind"] = "workspace"
+        var s = Fixtures.stateJSON(projects: [project], threads: [])
+        s["lanes"] = lanes.enumerated().map { i, l in
+            ["id": "lane_\(i)", "projectId": "prj_1", "repo": "/src/\(l.repo)", "branch": "fix/\(i)",
+             "head": String(repeating: "b", count: 40), "dirty": l.dirty,
+             "worktreePath": "/src/\(l.repo)/.claude/worktrees/\(i)"] as [String: Any]
+        }
+        let state = DaemonState(snapshot: try! WireCompat.decodeSnapshot(Fixtures.data(s)))
+        return SidebarModel.build(state: state, groups: [], worktrees: [:])
+    }
+
+    private func laneIds(_ items: [SidebarItem]) -> [String] {
+        items.compactMap { if case .freeLane(let l) = $0.kind { l.id } else { nil } }
+    }
+
+    func testWorkspaceLanesFoldUnderTheWorktreesHeader() {
+        let m = workspace(lanes: [("api", false), ("web", true), ("web", false)])
+        let closed = SidebarLayout.items(m, selected: nil)
+        guard case .worktrees("prj_1", 3, 1, false)? = closed.first(where: { $0.id == "wh-prj_1" })?.kind else {
+            return XCTFail("one folded header counting 3 lanes, 1 with changes")
+        }
+        XCTAssertTrue(laneIds(closed).isEmpty, "folded: no lane rows")
+
+        let open = SidebarLayout.items(m, selected: nil, expandedWorktrees: ["prj_1"])
+        XCTAssertEqual(laneIds(open), ["lane_1", "lane_0", "lane_2"], "changes first, then by repo")
+        XCTAssertEqual(SidebarKeyboard.handle(.left, cursor: "fl-lane_0", items: open), .move("wh-prj_1"),
+                       "← from a lane goes to its header")
+    }
 }
