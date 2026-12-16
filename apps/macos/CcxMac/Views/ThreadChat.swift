@@ -104,6 +104,9 @@ private struct ChatMessages: View {
                         ForEach(shown) { item in
                             ChatRow(item: item).id(item.id)
                         }
+                        if key.agentId == nil {
+                            ChatWorkingLine(threadId: key.threadId)
+                        }
                         Color.clear.frame(height: 1).id("chat-end")
                     }
                     .id("chat-start")
@@ -150,6 +153,23 @@ private struct ChatMessages: View {
         }
         .task(id: store.connectionEpoch) {
             await store.loadTranscript(threadId: key.threadId, agentId: key.agentId)
+        }
+    }
+}
+
+/// The end of Main, as in the TUI: "✶ Ideating… 17s · ↓ 1.5k tokens" while Claude works, "✻ Brewed for 36s" after.
+/// Not "Waiting for you": the bar under the chat already says when Claude needs the terminal.
+private struct ChatWorkingLine: View {
+    @Environment(AppModel.self) private var model
+    let threadId: String
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            if let thread = model.store.thread(threadId),
+               let indicator = model.store.indicator(for: thread, now: ctx.date), indicator.phase != .waiting {
+                WorkingLine(indicator: indicator, font: .system(size: 13))
+                    .accessibilityIdentifier("chat.working")
+            }
         }
     }
 }
