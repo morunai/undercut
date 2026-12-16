@@ -417,7 +417,8 @@ private struct ProjectHeader: View {
             }
         }
         .padding(.leading, 4)
-        .padding(.trailing, 6)
+        // A thread row's content ends 6 in; the ⎇ button's own 5 of padding (its hover fill) makes up the rest.
+        .padding(.trailing, project.idleWorktreeCount > 0 ? 1 : 6)
         .frame(height: 30)
         .background(RoundedRectangle(cornerRadius: 5).fill(dropTarget ? SB.working.opacity(0.12) : .clear))
         .contentShape(Rectangle())
@@ -457,15 +458,18 @@ private struct WorktreesButton: View {
         let open = !collapsed && model.expandedWorktrees.contains(project.id)
         let count = project.idleWorktreeCount, dirty = project.idleWorktreeDirty
         Button(action: toggle) {
-            HStack(spacing: 3) {
+            // Laid out like a thread row's "⎇ 28m" (same spacing, same "000m" column), so header and row marks share
+            // one column.
+            HStack(spacing: 5) {
                 Image(systemName: "arrow.triangle.branch").font(.system(size: 9.5, weight: .medium))
-                // Room for two digits and the dot either way, so the marks of every project line up.
                 ZStack(alignment: .trailing) {
-                    Text("00").font(SB.mono).hidden()
-                    Text("\(count)").font(SB.mono)
+                    Text("000m").font(SB.mono).hidden()
+                    HStack(spacing: 3) {
+                        Text("\(count)").font(SB.mono)
+                        if dirty > 0 { Circle().fill(SB.waiting).frame(width: 5, height: 5) }
+                    }
                 }
                 .fixedSize()
-                Circle().fill(SB.waiting).frame(width: 5, height: 5).opacity(dirty > 0 ? 1 : 0)
             }
             .foregroundStyle(open || hover ? SB.muted : SB.faint)
             .padding(.horizontal, 5)
