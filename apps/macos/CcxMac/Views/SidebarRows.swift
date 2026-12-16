@@ -150,7 +150,11 @@ struct ThreadRow: View {
                     .foregroundStyle(SB.faint)
                     .help(row.branch.map { "In its own worktree, on \($0)" } ?? "In its own worktree")
             }
-            status
+            // At least as wide as "000m": "8m", "28m", "now" and the hover ⋯ all keep the branch marks in one column.
+            ZStack(alignment: .trailing) {
+                Text("000m").font(SB.mono).hidden()
+                status
+            }
         }
     }
 

@@ -459,8 +459,12 @@ private struct WorktreesButton: View {
         Button(action: toggle) {
             HStack(spacing: 3) {
                 Image(systemName: "arrow.triangle.branch").font(.system(size: 9.5, weight: .medium))
-                Text("\(count)").font(SB.mono)
-                if dirty > 0 { Circle().fill(SB.waiting).frame(width: 5, height: 5) }
+                // Room for two digits and the dot either way, so the marks of every project line up.
+                ZStack(alignment: .trailing) {
+                    Text("00").font(SB.mono).hidden()
+                    Text("\(count)").font(SB.mono)
+                }
+                Circle().fill(SB.waiting).frame(width: 5, height: 5).opacity(dirty > 0 ? 1 : 0)
             }
             .foregroundStyle(open || hover ? SB.muted : SB.faint)
             .padding(.horizontal, 5)
