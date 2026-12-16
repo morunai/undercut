@@ -61,6 +61,12 @@ extension EnvironmentValues {
     @Entry var chatScale: CGFloat = 1
 }
 
+enum ChatLayout {
+    /// The widest the messages and the composer get, at 14 pt: about 125 characters a line, room for tables and
+    /// code. It grows with the text size, so ⌘+ keeps the same characters per line.
+    static let maxWidth: CGFloat = 900
+}
+
 extension TranscriptKey {
     /// A pending subagent has a tool call id but no transcript id yet. Never fetch Main on its behalf.
     init?(thread: CcxThread, agent: Agent?) {
@@ -71,6 +77,7 @@ extension TranscriptKey {
 
 private struct ChatMessages: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.chatScale) private var k
     let key: TranscriptKey
     @State private var position: ChatPosition?
     @State private var firstShown: String?
@@ -119,7 +126,7 @@ private struct ChatMessages: View {
                     }
                     .id("chat-start")
                     .textSelection(.enabled)
-                    .frame(maxWidth: 740, alignment: .leading)
+                    .frame(maxWidth: ChatLayout.maxWidth * k, alignment: .leading)
                     .padding(.horizontal, 24).padding(.top, 20)
                     .frame(maxWidth: .infinity)
                     .onGeometryChange(for: ChatPosition.self) { content in

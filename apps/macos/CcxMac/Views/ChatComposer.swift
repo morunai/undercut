@@ -98,7 +98,7 @@ struct ChatComposer: View {
                     .lineLimit(1).help(notice)
             }
         }
-        .frame(maxWidth: 740)
+        .frame(maxWidth: ChatLayout.maxWidth * k)
         .padding(.horizontal, 24).padding(.vertical, 12)
     }
 }
