@@ -122,8 +122,8 @@ ccx thread list
 - **Rename:** double-click a project, group or tab name (or right-click → Rename). A project's name is only what the
   sidebar shows; the folder is not touched.
 - **Worktrees no thread works in** (Claude's own, a tool's, made by hand) are hidden by default: the **⎇ N** button
-  at the right of the project header counts them (an amber dot: some have uncommitted changes) and lists them at the
-  bottom of the project. Click one to see it and start Claude or a terminal there.
+  at the right of the project header counts them (an amber dot: some have uncommitted changes) and lists them right
+  under the header. Click one to see it and start Claude or a terminal there.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **Fork:** "Fork thread" in the thread header, Fork in a row's right-click or ⋯ menu, `/branch` in the TUI, or
   `ccx thread fork <thread>`. The fork opens in a new tab.

@@ -48,6 +48,21 @@ enum SidebarLayout {
             let collapsed = collapsedProjects.contains(p.id) && !filtering
             out.append(SidebarItem(id: "h-\(p.id)", kind: .project(p, collapsed: collapsed)))
             if collapsed { continue }
+            // A repo's idle worktrees and a workspace's unclaimed lanes (its child repos' worktrees) fold the same way:
+            // folded (the default) they are only a count on the project header; shown, they open right under it,
+            // where its button was clicked, above the threads.
+            if p.idleWorktreeCount > 0, expandedWorktrees.contains(p.id) {
+                out.append(SidebarItem(id: "wh-\(p.id)", kind: .worktrees(projectId: p.id, count: p.idleWorktreeCount,
+                                                                         dirty: p.idleWorktreeDirty, expanded: true)))
+                // Unfinished work first; otherwise git's order (lanes: by repo).
+                for w in p.worktrees.filter(\.dirty) + p.worktrees.filter({ !$0.dirty }) {
+                    out.append(SidebarItem(id: "wt-\(w.path)", kind: .worktree(w)))
+                }
+                for l in p.lanes.filter(\.dirty) + p.lanes.filter({ !$0.dirty }) {
+                    out.append(SidebarItem(id: "fl-\(l.id)", kind: .freeLane(l)))
+                }
+                out.append(SidebarItem(id: "wg-\(p.id)", kind: .gap(6)))
+            }
             if p.hasNoThreads && p.groups.isEmpty {
                 out.append(SidebarItem(id: "e-\(p.id)", kind: .empty(projectId: p.id)))
             }
@@ -70,19 +85,6 @@ enum SidebarLayout {
                 out.append(SidebarItem(id: "ng-\(p.id)", kind: .noGroup(projectId: p.id)))
             }
             for t in p.ungrouped { out += treeItems(t, color: nil, inGroup: false, selected: selected) }
-            // A repo's idle worktrees and a workspace's unclaimed lanes (its child repos' worktrees) fold the same way:
-            // folded (the default) they are only a count on the project header.
-            if p.idleWorktreeCount > 0, expandedWorktrees.contains(p.id) {
-                out.append(SidebarItem(id: "wh-\(p.id)", kind: .worktrees(projectId: p.id, count: p.idleWorktreeCount,
-                                                                         dirty: p.idleWorktreeDirty, expanded: true)))
-                // Unfinished work first; otherwise git's order (lanes: by repo).
-                for w in p.worktrees.filter(\.dirty) + p.worktrees.filter({ !$0.dirty }) {
-                    out.append(SidebarItem(id: "wt-\(w.path)", kind: .worktree(w)))
-                }
-                for l in p.lanes.filter(\.dirty) + p.lanes.filter({ !$0.dirty }) {
-                    out.append(SidebarItem(id: "fl-\(l.id)", kind: .freeLane(l)))
-                }
-            }
             if !p.done.isEmpty {
                 let open = expandedDone.contains(p.id)
                 out.append(SidebarItem(id: "d-\(p.id)", kind: .done(projectId: p.id, count: p.doneCount, expanded: open)))

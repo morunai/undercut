@@ -35,6 +35,10 @@ final class WorktreeSidebarTests: XCTestCase {
         let m = model([wt("a"), wt("b", dirty: true), wt("c"), wt("d", dirty: true)])
         let items = SidebarLayout.items(m, selected: nil, expandedWorktrees: ["prj_1"])
         XCTAssertEqual(worktreeNames(items), ["b", "d", "a", "c"])
+        let ids = items.map(\.id)
+        XCTAssertEqual(Array(ids.prefix(2)), ["h-prj_1", "wh-prj_1"], "right under the header, where the button is")
+        XCTAssertLessThan(ids.firstIndex(of: "wt-/src/shop/.claude/worktrees/c")!, ids.firstIndex(of: "thr_1")!,
+                          "above the threads")
         guard case .worktrees(_, 4, 2, true)? = items.first(where: { $0.id == "wh-prj_1" })?.kind else {
             return XCTFail("open header")
         }

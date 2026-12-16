@@ -29,10 +29,6 @@ struct ThreadRow: View {
                 } else {
                     StatusGlyph(glyph: row.glyph, size: glyphSize, live: live)
                 }
-                if let icon = kindSymbol {
-                    Image(systemName: icon).font(.system(size: 10.5, weight: .medium)).foregroundStyle(SB.faint)
-                        .frame(width: 13).padding(.trailing, -3)
-                }
                 HStack(spacing: 4) {
                     if row.isFork && !preview {
                         Text("↳").foregroundStyle(SB.faint)
@@ -112,12 +108,13 @@ struct ThreadRow: View {
 
     private var glyphSize: CGFloat { row.isFork && !preview ? 12 : 14 }
 
-    private var kindSymbol: String? {
+    /// Drawn left of the time (`trailing`), never before the title, so every title starts in line.
+    private var kindMark: (symbol: String, help: String)? {
         switch row.kindIcon {
         case .none: nil
-        case .claude: "sparkle"
-        case .terminal: "apple.terminal"
-        case .branch: nil  // drawn left of the time (`trailing`), so every title starts in line
+        case .claude: ("sparkle", "Claude")
+        case .terminal: ("apple.terminal", "A terminal tab running Claude")
+        case .branch: ("arrow.triangle.branch", row.branch.map { "In its own worktree, on \($0)" } ?? "In its own worktree")
         }
     }
 
@@ -141,14 +138,14 @@ struct ThreadRow: View {
         return s / (s + 120)
     }
 
-    /// A worktree thread's branch mark, then the time / ports / tag, or the ⋯ menu while hovered (Fork lives there and
+    /// The kind mark (a worktree thread's branch, a terminal tab running Claude), then the time / ports / tag, or the ⋯ menu while hovered (Fork lives there and
     /// in the right-click menu: a hover button for it was easy to mistake and rarely used).
     private var trailing: some View {
         HStack(spacing: 5) {
-            if row.kindIcon == .branch {
-                Image(systemName: "arrow.triangle.branch").font(.system(size: 9.5, weight: .medium))
+            if let mark = kindMark {
+                Image(systemName: mark.symbol).font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(SB.faint)
-                    .help(row.branch.map { "In its own worktree, on \($0)" } ?? "In its own worktree")
+                    .help(mark.help)
             }
             // At least as wide as "000m": "8m", "28m", "now" and the hover ⋯ all keep the branch marks in one column.
             // Fixed size: a long title in a narrow sidebar must not squeeze it back to the time's own width.
