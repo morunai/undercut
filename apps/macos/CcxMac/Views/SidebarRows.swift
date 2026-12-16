@@ -151,10 +151,12 @@ struct ThreadRow: View {
                     .help(row.branch.map { "In its own worktree, on \($0)" } ?? "In its own worktree")
             }
             // At least as wide as "000m": "8m", "28m", "now" and the hover ⋯ all keep the branch marks in one column.
+            // Fixed size: a long title in a narrow sidebar must not squeeze it back to the time's own width.
             ZStack(alignment: .trailing) {
                 Text("000m").font(SB.mono).hidden()
                 status
             }
+            .fixedSize()
         }
     }
 

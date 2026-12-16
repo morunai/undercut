@@ -464,6 +464,7 @@ private struct WorktreesButton: View {
                     Text("00").font(SB.mono).hidden()
                     Text("\(count)").font(SB.mono)
                 }
+                .fixedSize()
                 Circle().fill(SB.waiting).frame(width: 5, height: 5).opacity(dirty > 0 ? 1 : 0)
             }
             .foregroundStyle(open || hover ? SB.muted : SB.faint)
