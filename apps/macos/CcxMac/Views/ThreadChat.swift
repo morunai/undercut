@@ -62,9 +62,9 @@ extension EnvironmentValues {
 }
 
 enum ChatLayout {
-    /// The widest the messages and the composer get, at 14 pt: about 125 characters a line, room for tables and
+    /// The widest the messages and the composer get, at 14 pt: about 150 characters a line, room for tables and
     /// code. It grows with the text size, so ⌘+ keeps the same characters per line.
-    static let maxWidth: CGFloat = 900
+    static let maxWidth: CGFloat = 1100
 }
 
 extension TranscriptKey {
