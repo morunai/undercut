@@ -42,6 +42,12 @@ struct ThreadRow: View {
                         .foregroundStyle(titleColor)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    // After the title, not before it: a leading icon pushed these titles out of line with the rest.
+                    if row.kindIcon == .branch {
+                        Image(systemName: "arrow.triangle.branch").font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(SB.faint)
+                            .help(row.branch.map { "In its own worktree, on \($0)" } ?? "In its own worktree")
+                    }
                     if row.pinned {
                         Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(SB.faint)
                     }
@@ -117,7 +123,7 @@ struct ThreadRow: View {
         case .none: nil
         case .claude: "sparkle"
         case .terminal: "apple.terminal"
-        case .branch: "arrow.triangle.branch"
+        case .branch: nil  // drawn after the title
         }
     }
 
