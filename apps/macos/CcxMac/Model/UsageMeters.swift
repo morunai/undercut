@@ -1,7 +1,7 @@
 import Foundation
 
-/// One rate-limit window of the account (5-hour, 7-day) as the newest statusline that reported it saw it.
-/// Limits belong to the account, not to a thread: any thread's sample is the latest word on them.
+/// One rate-limit window of the account (5-hour, 7-day) as the statuslines of all threads report it.
+/// Limits belong to the account, not to a thread: any thread's sample is a word on them.
 struct LimitWindow: Equatable, Sendable {
     /// Percentage used, 0…100, at `updatedAt`.
     var pct: Double
@@ -22,12 +22,27 @@ enum AccountLimits {
         window(lines, now: now, pct: \.limit7DPct, resetsAt: \.limit7DResetsAt)
     }
 
+    /// The current window (the latest reset time any sample carries) at its highest figure. A session's figure is
+    /// from its own last reply and its statusline keeps re-rendering it, so the newest sample can be a stale, lower
+    /// one (1% while another thread already saw 8%); within a window use only grows. Samples without a reset time
+    /// (a figure the daemon carried over) count only when none has one: then the newest wins.
     private static func window(_ lines: some Sequence<Statusline>, now: Date, pct: KeyPath<Statusline, Double?>,
                                resetsAt: KeyPath<Statusline, Int?>) -> LimitWindow? {
-        guard let newest = lines.filter({ $0[keyPath: pct]?.isFinite == true }).max(by: { $0.updatedAt < $1.updatedAt }),
-              let value = newest[keyPath: pct] else { return nil }
-        let reset = newest[keyPath: resetsAt].map { Date(timeIntervalSince1970: Double($0) / 1000) }
-        return LimitWindow(pct: value, resetsAt: reset, updatedAt: Date(timeIntervalSince1970: Double(newest.updatedAt) / 1000),
+        let known = lines.filter { $0[keyPath: pct]?.isFinite == true }
+        let latestReset = known.compactMap { $0[keyPath: resetsAt] }.max()
+        let pick: Statusline?
+        let updated: Int
+        if let latestReset {
+            let current = known.filter { $0[keyPath: resetsAt] == latestReset }
+            pick = current.max { ($0[keyPath: pct] ?? 0, $0.updatedAt) < ($1[keyPath: pct] ?? 0, $1.updatedAt) }
+            updated = current.map(\.updatedAt).max() ?? 0
+        } else {
+            pick = known.max { $0.updatedAt < $1.updatedAt }
+            updated = pick?.updatedAt ?? 0
+        }
+        guard let pick, let value = pick[keyPath: pct] else { return nil }
+        let reset = pick[keyPath: resetsAt].map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        return LimitWindow(pct: value, resetsAt: reset, updatedAt: Date(timeIntervalSince1970: Double(updated) / 1000),
                            rolledOver: reset.map { $0 <= now } ?? false)
     }
 

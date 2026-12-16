@@ -216,8 +216,10 @@ private struct ThreadHeader: View {
             let lines = store.state.statuslines.values
             let now = Date.now
             let fiveHour = AccountLimits.fiveHour(lines, now: now), sevenDay = AccountLimits.sevenDay(lines, now: now)
-            if s != nil || fiveHour != nil || sevenDay != nil {
-                Meters(statusline: s, fiveHour: fiveHour, sevenDay: sevenDay, now: now)
+            // A Claude thread always has its meters, `ctx –` until it reports, so the header does not jump.
+            if !store.isPlainShell(thread) || s != nil || fiveHour != nil || sevenDay != nil {
+                Meters(statusline: s, fiveHour: fiveHour, sevenDay: sevenDay, now: now,
+                       claude: !store.isPlainShell(thread))
             }
             if model.store.isPlainShell(thread) && TabExitState.of(thread) == nil {
                 Button { model.startClaude(thread.id) } label: {
@@ -270,13 +272,14 @@ private extension ThreadHeader {
 }
 
 /// model · ctx ▬▬── 42% · 5h ▬── 12% · 7d ▬▬▬ 92%: this session's context and the account's rate limits (from
-/// the newest statusline of any thread). Cost only where there are no limits (API backends). Narrow headers drop
-/// the model, then the bars, then the limits.
+/// the statuslines of all threads). Cost only where there are no limits (API backends). Narrow headers drop
+/// the model, then the bars, then the limits. A Claude thread whose context is unknown shows `ctx –`.
 private struct Meters: View {
     var statusline: Statusline?
     var fiveHour: LimitWindow?
     var sevenDay: LimitWindow?
     var now: Date
+    var claude = true
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -294,6 +297,11 @@ private struct Meters: View {
             }
             if let ctx = statusline?.contextPct, ctx.isFinite {
                 MeterBar(label: "ctx", pct: ctx, bar: bars, help: "Context: \(Int(min(max(ctx, 0), 100).rounded()))% of the window used")
+            } else if claude {
+                UnknownMeter(label: "ctx", help: statusline == nil
+                    ? "Context: not reported yet. Claude reports it after each reply; a session started before this "
+                        + "version of \(Brand.name) reports it once reopened."
+                    : "Context: unknown until Claude's next reply (a new session, /clear or /compact).")
             }
             if limits, let w = fiveHour {
                 MeterBar(label: "5h", pct: w.shownPct, bar: bars, help: AccountLimits.help("5-hour limit", w, now: now))
@@ -307,6 +315,23 @@ private struct Meters: View {
             }
         }
         .fixedSize()
+    }
+}
+
+/// "ctx –": a meter whose figure is not known yet (the hover says why).
+private struct UnknownMeter: View {
+    var label: String
+    var help: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label).foregroundStyle(Chrome.textTertiary)
+            Text("–").foregroundStyle(Chrome.textTertiary)
+        }
+        .font(.system(size: 11))
+        .help(help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(help)
     }
 }
 
