@@ -96,7 +96,7 @@ struct SidebarGroupSection: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Waiting / working / failed share of a project's open threads, for the header's distribution bar.
+/// Waiting / working / failed counts of a project's open threads (the triage filter row adds them up).
 struct SidebarDistribution: Equatable, Sendable {
     var waiting = 0
     var working = 0

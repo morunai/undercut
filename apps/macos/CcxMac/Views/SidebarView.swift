@@ -415,7 +415,6 @@ private struct ProjectHeader: View {
             if project.idleWorktreeCount > 0 {
                 WorktreesButton(project: project, collapsed: collapsed)
             }
-            DistributionBar(d: project.distribution)
         }
         .padding(.leading, 4)
         .padding(.trailing, 6)
@@ -524,29 +523,6 @@ private struct Monogram: View {
             .frame(width: 18, height: 18)
             .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .fill(LinearGradient(colors: [Color(sbHex: g.0), Color(sbHex: g.1)], startPoint: .topLeading, endPoint: .bottomTrailing)))
-    }
-}
-
-/// 46 × 5: waiting (amber), working (blue), failed (red), the rest (gray).
-private struct DistributionBar: View {
-    var d: SidebarDistribution
-
-    var body: some View {
-        let total = max(d.total, 1)
-        HStack(spacing: 1) {
-            if d.waiting > 0 { seg(SB.waiting, d.waiting, total) }
-            if d.working > 0 { seg(SB.working, d.working, total) }
-            if d.failed > 0 { seg(SB.failed, d.failed, total) }
-            Rectangle().fill(Color(sbHex: 0x3a3a40))
-        }
-        .frame(width: 46, height: 5)
-        .background(Color(sbHex: 0x222222))
-        .clipShape(RoundedRectangle(cornerRadius: 3))
-        .help("\(d.waiting) waiting · \(d.working) working · \(d.failed) failed · \(d.total) open")
-    }
-
-    private func seg(_ c: Color, _ n: Int, _ total: Int) -> some View {
-        Rectangle().fill(c).frame(width: max(3, 46 * CGFloat(n) / CGFloat(total)))
     }
 }
 

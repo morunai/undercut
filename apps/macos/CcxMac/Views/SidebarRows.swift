@@ -307,8 +307,8 @@ struct FreeLaneRow: View {
     }
 }
 
-/// "⌄ ⎇ Worktrees 29 ● 18" over the worktrees no thread works in while they are shown (the project header's ⎇ button
-/// shows them); a click hides them again.
+/// "Worktrees 29 ● 18 ───": a plain divider over the worktrees no thread works in while they are shown (the project
+/// header's ⎇ button shows and hides them; a click here hides them too).
 struct WorktreesHeader: View {
     @Environment(AppModel.self) private var model
     var projectId: String
@@ -318,14 +318,7 @@ struct WorktreesHeader: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                .font(.system(size: 8.5, weight: .bold)).foregroundStyle(SB.faint).frame(width: 14, height: 14)
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.triangle.branch").font(.system(size: 10.5, weight: .medium))
-                Text("Worktrees").font(.system(size: 11.5, weight: .semibold))
-            }
-            .foregroundStyle(SB.muted)
-            .padding(.leading, 2)
+            Text("Worktrees").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(SB.muted)
             Text("\(count)").font(SB.mono).foregroundStyle(SB.faint)
             if dirty > 0 {
                 HStack(spacing: 3) {
@@ -338,7 +331,7 @@ struct WorktreesHeader: View {
             LinearGradient(colors: [Color(sbHex: 0x2a2a2e), .clear], startPoint: .leading, endPoint: .trailing)
                 .frame(height: 1).frame(maxWidth: .infinity)
         }
-        .padding(.leading, 2)
+        .padding(.leading, 8)
         .padding(.trailing, 6)
         .frame(height: 28)
         .padding(.top, 2)

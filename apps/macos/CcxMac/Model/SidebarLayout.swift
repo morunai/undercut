@@ -19,7 +19,7 @@ struct SidebarItem: Identifiable, Equatable, Sendable {
         case noGroup(projectId: String)
         case done(projectId: String, count: Int, expanded: Bool)
         case freeLane(SidebarLane)
-        /// "⌄ ⎇ Worktrees 29 ● 18" over the worktrees no thread works in, shown only while they are open (the project
+        /// "Worktrees 29 ● 18 ───" over the worktrees no thread works in, shown only while they are open (the project
         /// header's ⎇ button opens them; folded, they take no line).
         case worktrees(projectId: String, count: Int, dirty: Int, expanded: Bool)
         case worktree(SidebarWorktree)
