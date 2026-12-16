@@ -412,6 +412,9 @@ private struct ProjectHeader: View {
                 .fixedSize()
                 .help("New in \(project.name)")
             }
+            if project.idleWorktreeCount > 0 {
+                WorktreesButton(project: project, collapsed: collapsed)
+            }
             DistributionBar(d: project.distribution)
         }
         .padding(.leading, 4)
@@ -439,6 +442,48 @@ private struct ProjectHeader: View {
     private func toggleCollapsed() {
         if model.collapsedProjects.contains(project.id) { model.collapsedProjects.remove(project.id) }
         else { model.collapsedProjects.insert(project.id) }
+    }
+}
+
+/// "⎇ 39 ●" at the right of a project header: the worktrees no thread works in (Claude's own, a tool's, a workspace's
+/// unclaimed lanes). Folded by default, since a worktree a thread works in already has its row; a click lists them at
+/// the bottom of the project. The amber dot: some have uncommitted changes.
+private struct WorktreesButton: View {
+    @Environment(AppModel.self) private var model
+    var project: SidebarProject
+    var collapsed: Bool
+    @State private var hover = false
+
+    var body: some View {
+        let open = !collapsed && model.expandedWorktrees.contains(project.id)
+        let count = project.idleWorktreeCount, dirty = project.idleWorktreeDirty
+        Button(action: toggle) {
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.triangle.branch").font(.system(size: 9.5, weight: .medium))
+                Text("\(count)").font(SB.mono)
+                if dirty > 0 { Circle().fill(SB.waiting).frame(width: 5, height: 5) }
+            }
+            .foregroundStyle(open || hover ? SB.muted : SB.faint)
+            .padding(.horizontal, 5)
+            .frame(height: 18)
+            .background(RoundedRectangle(cornerRadius: 4).fill(open ? SB.hover : hover ? SB.hover.opacity(0.6) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hover = $0 }
+        .help("\(count) worktree\(count == 1 ? "" : "s") no thread works in\(dirty > 0 ? ", \(dirty) with uncommitted changes" : "")"
+              + "\n\(open ? "Click to hide them" : "Click to show them")")
+        .accessibilityLabel("Worktrees, \(count)\(dirty > 0 ? ", \(dirty) with changes" : ""), \(open ? "shown" : "hidden")")
+    }
+
+    private func toggle() {
+        if collapsed {
+            model.collapsedProjects.remove(project.id)
+            if !model.expandedWorktrees.contains(project.id) { model.toggleWorktrees(project.id) }
+        } else {
+            model.toggleWorktrees(project.id)
+        }
     }
 }
 

@@ -307,8 +307,8 @@ struct FreeLaneRow: View {
     }
 }
 
-/// "⎇ Worktrees 29 · 18 changed": the worktrees no thread works in (Claude's own, a tool's, made by hand), folded by
-/// default so they do not push the threads down.
+/// "⌄ ⎇ Worktrees 29 ● 18" over the worktrees no thread works in while they are shown (the project header's ⎇ button
+/// shows them); a click hides them again.
 struct WorktreesHeader: View {
     @Environment(AppModel.self) private var model
     var projectId: String

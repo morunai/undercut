@@ -124,6 +124,9 @@ struct SidebarProject: Identifiable, Equatable, Sendable {
     /// No thread at all (offers "Start Claude or a terminal…").
     var hasNoThreads: Bool
     var doneCount: Int { done.reduce(0) { $0 + $1.rows.count } }
+    /// Worktrees no thread works in: a repo's idle worktrees, a workspace's unclaimed lanes (the header's ⎇ button).
+    var idleWorktreeCount: Int { worktrees.count + lanes.count }
+    var idleWorktreeDirty: Int { worktrees.count(where: \.dirty) + lanes.count(where: \.dirty) }
 }
 
 struct SidebarCounts: Equatable, Sendable {
@@ -312,10 +315,13 @@ struct SidebarModel: Equatable, Sendable {
         return String(first.prefix(2)).uppercased()
     }
 
-    /// Workspace: "3 repos · 1 lane" (child repos apart from lanes); repo: the branch of the main checkout (from a thread working
-    /// there), else nothing.
+    /// Workspace: "3 repos" (its lanes are counted on the header's ⎇ button); repo: the branch of the main checkout
+    /// (from a thread working there), else nothing.
     static func subtitle(_ p: Project, threads: [CcxThread], lanes: [Lane]) -> String {
-        if p.isWorkspace { return p.workspaceSummary(lanes: lanes) }
+        if p.isWorkspace {
+            let repos = p.childRepoCount ?? p.childRepos?.count ?? Set(lanes.filter { $0.projectID == p.id }.map(\.repoName)).count
+            return repos > 0 ? "\(repos) repo\(repos == 1 ? "" : "s")" : "workspace"
+        }
         let main = threads.filter { ($0.worktreePath ?? "").isEmpty && !($0.branch ?? "").isEmpty }
             .max { $0.updatedAt < $1.updatedAt }
         return main?.branch ?? ""

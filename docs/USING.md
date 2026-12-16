@@ -121,13 +121,14 @@ ccx thread list
 
 - **Rename:** double-click a project, group or tab name (or right-click → Rename). A project's name is only what the
   sidebar shows; the folder is not touched.
-- **Worktrees no thread works in** (Claude's own, a tool's, made by hand) fold under one **Worktrees** line per
-  project; the dot counts those with uncommitted changes. Click one to see it and start Claude or a terminal there.
+- **Worktrees no thread works in** (Claude's own, a tool's, made by hand) are hidden by default: the **⎇ N** button
+  at the right of the project header counts them (an amber dot: some have uncommitted changes) and lists them at the
+  bottom of the project. Click one to see it and start Claude or a terminal there.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **Fork:** "Fork thread" in the thread header (or `/branch` in the TUI, or `ccx thread fork <thread>`). The fork
   opens in a new tab.
 - **Lanes** (workspaces only): when a session runs `git worktree add` in a child repo, the worktree shows up under
-  that thread as a lane; lanes no thread claimed fold under the workspace's **Worktrees** line. Click a lane to open
+  that thread as a lane; lanes no thread claimed are behind the workspace header's **⎇ N** button. Click a lane to open
   a shell in it. Undercut only watches lanes; it never creates or deletes them. If two live threads use the same lane, you get a warning (nothing is blocked). `ccx lanes` lists them.
 - **Delete keeps your work by default.** Delete Thread shows what will happen first, with two checkboxes:
   **Remove the folder** and **Delete the branch**. They start checked only when nothing can be lost:

@@ -19,7 +19,8 @@ struct SidebarItem: Identifiable, Equatable, Sendable {
         case noGroup(projectId: String)
         case done(projectId: String, count: Int, expanded: Bool)
         case freeLane(SidebarLane)
-        /// "⎇ Worktrees 29 · 18 changed": the worktrees no thread works in, folded by default.
+        /// "⌄ ⎇ Worktrees 29 ● 18" over the worktrees no thread works in, shown only while they are open (the project
+        /// header's ⎇ button opens them; folded, they take no line).
         case worktrees(projectId: String, count: Int, dirty: Int, expanded: Bool)
         case worktree(SidebarWorktree)
         case empty(projectId: String)
@@ -69,21 +70,17 @@ enum SidebarLayout {
                 out.append(SidebarItem(id: "ng-\(p.id)", kind: .noGroup(projectId: p.id)))
             }
             for t in p.ungrouped { out += treeItems(t, color: nil, inGroup: false, selected: selected) }
-            // A repo's idle worktrees and a workspace's unclaimed lanes (its child repos' worktrees) fold the same way.
-            let idle = p.worktrees.count + p.lanes.count
-            if idle > 0 {
-                let open = expandedWorktrees.contains(p.id)
-                let dirty = p.worktrees.filter(\.dirty).count + p.lanes.filter(\.dirty).count
-                out.append(SidebarItem(id: "wh-\(p.id)", kind: .worktrees(projectId: p.id, count: idle,
-                                                                         dirty: dirty, expanded: open)))
-                if open {
-                    // Unfinished work first; otherwise git's order (lanes: by repo).
-                    for w in p.worktrees.filter(\.dirty) + p.worktrees.filter({ !$0.dirty }) {
-                        out.append(SidebarItem(id: "wt-\(w.path)", kind: .worktree(w)))
-                    }
-                    for l in p.lanes.filter(\.dirty) + p.lanes.filter({ !$0.dirty }) {
-                        out.append(SidebarItem(id: "fl-\(l.id)", kind: .freeLane(l)))
-                    }
+            // A repo's idle worktrees and a workspace's unclaimed lanes (its child repos' worktrees) fold the same way:
+            // folded (the default) they are only a count on the project header.
+            if p.idleWorktreeCount > 0, expandedWorktrees.contains(p.id) {
+                out.append(SidebarItem(id: "wh-\(p.id)", kind: .worktrees(projectId: p.id, count: p.idleWorktreeCount,
+                                                                         dirty: p.idleWorktreeDirty, expanded: true)))
+                // Unfinished work first; otherwise git's order (lanes: by repo).
+                for w in p.worktrees.filter(\.dirty) + p.worktrees.filter({ !$0.dirty }) {
+                    out.append(SidebarItem(id: "wt-\(w.path)", kind: .worktree(w)))
+                }
+                for l in p.lanes.filter(\.dirty) + p.lanes.filter({ !$0.dirty }) {
+                    out.append(SidebarItem(id: "fl-\(l.id)", kind: .freeLane(l)))
                 }
             }
             if !p.done.isEmpty {
