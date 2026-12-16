@@ -58,13 +58,14 @@ final class ChatDraft {
 struct ChatComposer: View {
     @Environment(AppModel.self) private var model
     let draft: ChatDraft
+    @Environment(\.chatScale) private var k
     @StateObject private var editor = ChatEditor()
 
     var body: some View {
         let enabled = draft.canSend(in: model)
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .bottom, spacing: 8) {
-                PromptField(editor: editor, text: draft.text, edit: { [draft] in draft.text = $0 },
+                PromptField(editor: editor, text: draft.text, fontSize: 14 * k, edit: { [draft] in draft.text = $0 },
                             send: { [model, draft] in draft.send(in: model) })
                     .overlay(alignment: .topLeading) {
                         if draft.text.isEmpty {
@@ -74,9 +75,9 @@ struct ChatComposer: View {
                     .padding(.vertical, 5)
                 Button { editor.submit() } label: {
                     Image(systemName: draft.sending ? "ellipsis" : "arrow.up")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 14 * k, weight: .semibold))
                         .foregroundStyle(enabled ? Color.ccxActionPrimaryFg : Chrome.textTertiary)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 28 * k, height: 28 * k)
                         .background(enabled ? Color.ccxActionPrimaryBg : Chrome.tabHover, in: Circle())
                 }
                 .buttonStyle(.plain)
@@ -93,7 +94,7 @@ struct ChatComposer: View {
                 return true
             }
             if let notice = draft.notice {
-                Text(notice).font(.system(size: 12)).foregroundStyle(Color.ccxStatusNeedsInputDot)
+                Text(notice).font(.system(size: 12 * k)).foregroundStyle(Color.ccxStatusNeedsInputDot)
                     .lineLimit(1).help(notice)
             }
         }
@@ -166,6 +167,7 @@ final class ChatEditor: NSTextView, ObservableObject {
 private struct PromptField: NSViewRepresentable {
     let editor: ChatEditor
     let text: String
+    let fontSize: CGFloat
     let edit: (String) -> Void
     let send: () -> Void
 
@@ -176,7 +178,7 @@ private struct PromptField: NSViewRepresentable {
         scroll.autohidesScrollers = true
         editor.isRichText = false
         editor.drawsBackground = false
-        editor.font = .systemFont(ofSize: 14)
+        editor.font = .systemFont(ofSize: fontSize)
         editor.textColor = .labelColor
         editor.isAutomaticQuoteSubstitutionEnabled = false
         editor.isAutomaticDashSubstitutionEnabled = false
@@ -195,6 +197,7 @@ private struct PromptField: NSViewRepresentable {
         editor.edit = edit
         editor.send = send
         if editor.string != text && !editor.hasMarkedText() { editor.string = text }
+        if editor.font?.pointSize != fontSize { editor.font = .systemFont(ofSize: fontSize) }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {

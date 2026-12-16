@@ -176,7 +176,8 @@ enum MarkdownParser {
         for run in s.runs {
             if run.inlinePresentationIntent?.contains(.code) == true {
                 #if os(macOS)
-                s[run.range].font = Font.system(size: 13, design: .monospaced)
+                // No fixed size: Text draws `code` in the monospaced face of the surrounding font, so it follows
+                // the chat's text size (⌘+ / ⌘−).
                 #else
                 s[run.range].font = ChatStyle.inlineCode
                 #endif

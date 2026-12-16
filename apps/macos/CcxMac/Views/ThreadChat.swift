@@ -3,10 +3,12 @@ import SwiftUI
 /// Only Main accepts replies. Questions and permission decisions still belong to the terminal.
 struct ThreadChat: View {
     @Environment(AppModel.self) private var model
+    @Environment(TerminalSettings.self) private var settings
     let thread: CcxThread
 
     var body: some View {
         let store = model.store
+        let k = settings.chatScale
         let agent = model.chatAgent(for: thread)
         VStack(spacing: 0) {
             if let agent {
@@ -19,7 +21,7 @@ struct ThreadChat: View {
                     Text("Agent: \(agent.label)").fontWeight(.medium).lineLimit(1).help(agent.label)
                     Spacer(minLength: 0)
                 }
-                .font(.system(size: 12)).padding(.horizontal, 14).frame(height: 34)
+                .font(.system(size: 12 * k)).padding(.horizontal, 14).frame(minHeight: 34)
                 .background(Chrome.tabHover)
             }
             if let key = TranscriptKey(thread: thread, agent: agent) {
@@ -36,7 +38,7 @@ struct ThreadChat: View {
             if let message = thread.chatWaitingMessage(hasPermission: hasPermission) {
                 HStack(spacing: 8) {
                     Image(systemName: "hand.raised").foregroundStyle(Color.ccxStatusNeedsInputDot)
-                    Text(message).font(.system(size: 12, weight: .medium))
+                    Text(message).font(.system(size: 12 * k, weight: .medium))
                     Spacer()
                     Button("Show Terminal") { model.toggleChat(thread) }.buttonStyle(SecondaryButtonStyle())
                 }
@@ -44,13 +46,19 @@ struct ThreadChat: View {
                 .background(Color.ccxStatusNeedsInputTint)
             }
         }
-        .font(.system(size: 14))
+        .font(.system(size: 14 * k))
+        .environment(\.chatScale, k)
         .foregroundStyle(Chrome.textPrimary)
         .background(Color.ccxSurfaceTerminal, in: .rect(cornerRadius: 10))
         .clipShape(.rect(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Chrome.hairline))
         .padding(.horizontal, 6).padding(.top, 2).padding(.bottom, 6)
     }
+}
+
+extension EnvironmentValues {
+    /// The chat's text size over its 14 pt design size (⌘+ / ⌘− while a chat shows).
+    @Entry var chatScale: CGFloat = 1
 }
 
 extension TranscriptKey {
@@ -161,13 +169,14 @@ private struct ChatMessages: View {
 /// Not "Waiting for you": the bar under the chat already says when Claude needs the terminal.
 private struct ChatWorkingLine: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.chatScale) private var k
     let threadId: String
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             if let thread = model.store.thread(threadId),
                let indicator = model.store.indicator(for: thread, now: ctx.date), indicator.phase != .waiting {
-                WorkingLine(indicator: indicator, font: .system(size: 13))
+                WorkingLine(indicator: indicator, font: .system(size: 13 * k))
                     .accessibilityIdentifier("chat.working")
             }
         }
@@ -212,6 +221,7 @@ struct ChatPosition: Equatable {
 }
 
 private struct ChatRow: View {
+    @Environment(\.chatScale) private var k
     let item: ChatItem
 
     var body: some View {
@@ -227,21 +237,21 @@ private struct ChatRow: View {
             ChatReply(message: m)
         case .activity(_, let items):
             Label(ChatItem.activityTitle(items), systemImage: "wrench.and.screwdriver")
-                .font(.system(size: 12)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
+                .font(.system(size: 12 * k)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
         case .tool(let m, _), .sentFiles(let m):
             Label(ToolSummary.title(toolName: m.name ?? "Tool", input: m.inputValue), systemImage: "sparkle")
-                .font(.system(size: 12)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
+                .font(.system(size: 12 * k)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
         case .boundary:
             HStack {
                 Rectangle().fill(Chrome.hairline).frame(height: 1)
-                Text("Context compacted").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                Text("Context compacted").font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary)
                 Rectangle().fill(Chrome.hairline).frame(height: 1)
             }
         case .timestamp(_, let date):
             Text(date.formatted(date: .abbreviated, time: .shortened))
-                .font(.system(size: 11)).foregroundStyle(Chrome.textTertiary).frame(maxWidth: .infinity)
+                .font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary).frame(maxWidth: .infinity)
         case .note(let m):
-            Text(m.noteText).font(.system(size: 12)).foregroundStyle(Chrome.textTertiary)
+            Text(m.noteText).font(.system(size: 12 * k)).foregroundStyle(Chrome.textTertiary)
         case .thinking, .orphanResult, .turnActions:
             // Grouped into activity, or replaced by a copy action per reply.
             EmptyView()
@@ -250,6 +260,7 @@ private struct ChatRow: View {
 }
 
 struct ChatReply: View {
+    @Environment(\.chatScale) private var k
     let message: TranscriptMessage
     var markdown: String { message.text ?? "" }
 
@@ -270,7 +281,7 @@ struct ChatReply: View {
         case .paragraph(let text):
             Text(text)
         case .heading(let level, let text):
-            Text(text).font(.system(size: level == 1 ? 21 : level == 2 ? 18 : 15, weight: .semibold))
+            Text(text).font(.system(size: (level == 1 ? 21 : level == 2 ? 18 : 15) * k, weight: .semibold))
         case .list(let items):
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(items) { item in
@@ -293,11 +304,11 @@ struct ChatReply: View {
         case .code(let language, let code):
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text(language ?? "Code").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                    Text(language ?? "Code").font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary)
                     Spacer()
                     ChatCopy(text: code, help: "Copy code")
                 }
-                Text(verbatim: code).font(.system(size: 13, design: .monospaced))
+                Text(verbatim: code).font(.system(size: 13 * k, design: .monospaced))
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             .background(Color.ccxChatWell, in: .rect(cornerRadius: 10))
@@ -309,6 +320,7 @@ struct ChatReply: View {
 }
 
 private struct ChatCopy: View {
+    @Environment(\.chatScale) private var k
     let text: String
     let help: String
     @State private var copied = false
@@ -319,9 +331,9 @@ private struct ChatCopy: View {
             copied = true
         } label: {
             Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 11 * k, weight: .medium))
                 .foregroundStyle(copied ? Color.ccxStatusDoneDot : Chrome.textSecondary)
-                .frame(width: 62, height: 18, alignment: .leading)
+                .frame(width: 62 * k, height: 18 * k, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

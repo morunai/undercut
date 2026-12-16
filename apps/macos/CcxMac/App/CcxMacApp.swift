@@ -81,10 +81,12 @@ struct AppCommands: Commands {
             Button(model.split == nil ? "Split Side by Side" : "Close Split") { model.toggleSplit() }.keyboardShortcut("d")
                 .disabled(model.selectedTab == nil)
             Divider()
-            Button("Bigger Text") { settings.bumpFontSize(1) }.keyboardShortcut("+")
-            Button("Bigger Text") { settings.bumpFontSize(1) }.keyboardShortcut("=")
-            Button("Smaller Text") { settings.bumpFontSize(-1) }.keyboardShortcut("-")
-            Button("Actual Size") { settings.resetFontSize() }.keyboardShortcut("0")
+            // The text on screen: a chat's own size while one shows, else the terminal's.
+            let chat = model.activeThread.map { model.showsChat($0) } ?? false
+            Button("Bigger Text") { chat ? settings.bumpChatFontSize(1) : settings.bumpFontSize(1) }.keyboardShortcut("+")
+            Button("Bigger Text") { chat ? settings.bumpChatFontSize(1) : settings.bumpFontSize(1) }.keyboardShortcut("=")
+            Button("Smaller Text") { chat ? settings.bumpChatFontSize(-1) : settings.bumpFontSize(-1) }.keyboardShortcut("-")
+            Button("Actual Size") { chat ? settings.resetChatFontSize() : settings.resetFontSize() }.keyboardShortcut("0")
         }
         CommandMenu("Thread") {
             let t = model.activeThread

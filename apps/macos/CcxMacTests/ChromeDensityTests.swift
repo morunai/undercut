@@ -26,6 +26,26 @@ final class ChromeDensityTests: XCTestCase {
         XCTAssertEqual(chosen.padding, 12)
     }
 
+    /// ⌘+ / ⌘− in a chat change the chat's own size, kept apart from the terminal's and across launches.
+    func testChatTextSizeIsItsOwnAndRemembered() {
+        let defaults = scratchDefaults()
+        let settings = TerminalSettings(defaults: defaults)
+        XCTAssertEqual(settings.chatFontSize, 14)
+        XCTAssertEqual(settings.chatScale, 1)
+        settings.bumpChatFontSize(1)
+        settings.bumpChatFontSize(1)
+        XCTAssertEqual(settings.chatFontSize, 16)
+        XCTAssertEqual(settings.chatScale, 16.0 / 14, accuracy: 0.0001)
+        XCTAssertEqual(settings.fontSize, 12, "the terminal's size is untouched")
+        XCTAssertEqual(TerminalSettings(defaults: defaults).chatFontSize, 16, "remembered")
+        for _ in 0..<30 { settings.bumpChatFontSize(-1) }
+        XCTAssertEqual(settings.chatFontSize, 10, "smallest")
+        for _ in 0..<30 { settings.bumpChatFontSize(1) }
+        XCTAssertEqual(settings.chatFontSize, 24, "largest")
+        settings.resetChatFontSize()
+        XCTAssertEqual(settings.chatFontSize, 14, "⌘0")
+    }
+
     /// The same terminal area holds more cells: rows about 1.25× the font size, as in Terminal.
     func testDefaultCellSize() {
         let view = CcxTerminalView(frame: CGRect(x: 0, y: 0, width: 496, height: 400))
