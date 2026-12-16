@@ -42,12 +42,6 @@ struct ThreadRow: View {
                         .foregroundStyle(titleColor)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    // After the title, not before it: a leading icon pushed these titles out of line with the rest.
-                    if row.kindIcon == .branch {
-                        Image(systemName: "arrow.triangle.branch").font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(SB.faint)
-                            .help(row.branch.map { "In its own worktree, on \($0)" } ?? "In its own worktree")
-                    }
                     if row.pinned {
                         Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(SB.faint)
                     }
@@ -123,7 +117,7 @@ struct ThreadRow: View {
         case .none: nil
         case .claude: "sparkle"
         case .terminal: "apple.terminal"
-        case .branch: nil  // drawn after the title
+        case .branch: nil  // drawn left of the time (`trailing`), so every title starts in line
         }
     }
 
@@ -147,12 +141,22 @@ struct ThreadRow: View {
         return s / (s + 120)
     }
 
-    @ViewBuilder private var trailing: some View {
+    /// A worktree thread's branch mark, then the time / ports / tag, or the ⋯ menu while hovered (Fork lives there and
+    /// in the right-click menu: a hover button for it was easy to mistake and rarely used).
+    private var trailing: some View {
+        HStack(spacing: 5) {
+            if row.kindIcon == .branch {
+                Image(systemName: "arrow.triangle.branch").font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(SB.faint)
+                    .help(row.branch.map { "In its own worktree, on \($0)" } ?? "In its own worktree")
+            }
+            status
+        }
+    }
+
+    @ViewBuilder private var status: some View {
         if hover && !preview {
             HStack(spacing: 1) {
-                if row.canFork {
-                    RowAction(symbol: "arrow.turn.down.right", help: "Fork") { model.fork(row.id) }
-                }
                 Menu {
                     ThreadRowMenu(threadId: row.id)
                 } label: {

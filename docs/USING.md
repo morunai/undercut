@@ -125,8 +125,8 @@ ccx thread list
   at the right of the project header counts them (an amber dot: some have uncommitted changes) and lists them at the
   bottom of the project. Click one to see it and start Claude or a terminal there.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
-- **Fork:** "Fork thread" in the thread header (or `/branch` in the TUI, or `ccx thread fork <thread>`). The fork
-  opens in a new tab.
+- **Fork:** "Fork thread" in the thread header, Fork in a row's right-click or ⋯ menu, `/branch` in the TUI, or
+  `ccx thread fork <thread>`. The fork opens in a new tab.
 - **Lanes** (workspaces only): when a session runs `git worktree add` in a child repo, the worktree shows up under
   that thread as a lane; lanes no thread claimed are behind the workspace header's **⎇ N** button. Click a lane to open
   a shell in it. Undercut only watches lanes; it never creates or deletes them. If two live threads use the same lane, you get a warning (nothing is blocked). `ccx lanes` lists them.
