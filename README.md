@@ -8,13 +8,13 @@ or crashing a window never kills them.
 > Personal tool, shared as-is. Unofficial, and not affiliated with or endorsed by Anthropic.
 
 <p align="center">
-  <img src="docs/media/hero.png" width="820" alt="Undercut main window. The sidebar lists projects, threads and a violet “Checkout v2” group. One thread is waiting for review, two are working, and the open tab shows Claude Code editing a file and running tests.">
+  <img src="docs/media/hero.png" width="100%" alt="Undercut main window. The sidebar lists projects, threads and a violet “Checkout v2” group. One thread is waiting for review, two are working, and the open tab shows Claude Code editing a file and running tests.">
 </p>
 
 ### Quit the app. Claude keeps working.
 
 <p align="center">
-  <img src="docs/media/survive.gif" width="720" alt="A Claude session is migrating components in Undercut. The app quits with ⌘Q and then reopens. The same session is still running, and its progress counter has moved on.">
+  <img src="docs/media/survive.gif" width="100%" alt="A Claude session is adding rate limiting in Undercut. The app quits with ⌘Q and then reopens. The same session is still running, and its progress counter has moved on.">
 </p>
 
 Sessions run in a private tmux server managed by a small background service, not inside the app window.
@@ -34,19 +34,19 @@ running. Anything started here can still be `claude --resume`d in a plain termin
 
 ### Workspaces and lanes
 
-<img src="docs/media/workspace-lanes.png" width="820" alt="A workspace project with two child repositories. Its thread created a git worktree (a lane) on the same branch in each repository. The sidebar lists both lanes under the thread, with dots for uncommitted changes.">
+<img src="docs/media/workspace-lanes.png" width="100%" alt="A workspace project with two child repositories. Its thread created a git worktree (a lane) on the same branch in each repository. The sidebar lists both lanes under the thread, with dots for uncommitted changes. A shell in one lane, on the right, shows its git status and tests.">
 
 ### Split panes and a terminal drawer
 
-<img src="docs/media/split-and-drawer.png" width="820" alt="Two panes side by side: Claude on the left and a shell with test results and git status on the right. Below Claude, a terminal drawer runs a dev server, and its tab shows the port chip :5173.">
+<img src="docs/media/split-and-drawer.png" width="100%" alt="Two panes side by side: Claude on the left and a shell with test results and git status on the right. Below Claude, a terminal drawer runs a dev server, and its tab shows the port chip :5173.">
 
 ### Deleting is never a surprise
 
-<img src="docs/media/delete-sheet.png" width="820" alt="The delete sheet for a worktree thread. It keeps the worktree folder because it holds an ignored .env.local file that Git can’t restore. It keeps the branch with the folder and confirms that the main folder is not touched.">
+<img src="docs/media/delete-sheet.png" width="100%" alt="The delete sheet for a worktree thread. It keeps the worktree folder because it holds an ignored .env.local file that Git can’t restore. It keeps the branch with the folder and confirms that the main folder is not touched.">
 
 ### Jump anywhere with ⌘K
 
-<img src="docs/media/palette.png" width="820" alt="The command palette lists threads with their status, project, group and branch, followed by workspace lanes and commands.">
+<img src="docs/media/palette.png" width="100%" alt="The command palette lists threads with their status, project, group and branch, followed by workspace lanes and commands.">
 
 ### On your iPhone
 
