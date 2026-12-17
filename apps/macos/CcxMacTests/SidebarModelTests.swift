@@ -194,6 +194,35 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(m.counts.working, 1)
     }
 
+    /// Claude ended its turn while subagents it started still run: the row stays working, with what they do.
+    /// A background shell alone (a dev server) does not keep a thread working.
+    func testRunningSubagentsKeepAnIdleThreadWorking() {
+        func agent(_ id: String, thread: String, kind: String = "subagent", label: String, started: Int,
+                   status: String = "running") -> [String: Any] {
+            ["id": id, "kind": kind, "label": label, "sessionId": "ses_\(thread)", "startedAt": started,
+             "status": status, "threadId": thread]
+        }
+        let s = state([
+            t("thr_bg"), t("thr_shell"), t("thr_done"), t("thr_exit", status: "exited"),
+        ], extra: ["agents": [
+            agent("tu_2", thread: "thr_bg", label: "Update notice handling", started: 7_000),
+            agent("tu_1", thread: "thr_bg", label: "Fix typing races", started: 5_000),
+            agent("tu_3", thread: "thr_shell", kind: "shell", label: "pnpm dev", started: 5_000),
+            agent("tu_4", thread: "thr_done", label: "Old review", started: 5_000, status: "done"),
+            agent("tu_5", thread: "thr_exit", label: "Orphan", started: 5_000),
+        ]])
+        let m = SidebarModel.build(state: s, groups: [])
+        let rows = Dictionary(m.projects[0].ungrouped.flatMap(\.rows).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        XCTAssertEqual(rows["thr_bg"]?.glyph, .working)
+        XCTAssertEqual(rows["thr_bg"]?.live, SidebarLive(verb: "2 agents running", detail: "Fix typing races", waiting: false))
+        XCTAssertEqual(rows["thr_bg"]?.workingSince, 5_000, "timed from the oldest running agent")
+        XCTAssertEqual(rows["thr_shell"]?.glyph, .idle)
+        XCTAssertEqual(rows["thr_shell"]?.runningAgents, 1, "the shell keeps its ◇ count")
+        XCTAssertEqual(rows["thr_done"]?.glyph, .idle)
+        XCTAssertEqual(rows["thr_exit"]?.glyph, .exited)
+        XCTAssertEqual(m.counts.working, 1)
+    }
+
     func testLanesNestUnderTheirThreadAndFreeLanesListedSeparately() {
         func lane(_ id: String, thread: String?) -> [String: Any] {
             var l: [String: Any] = ["id": id, "projectId": "prj_1", "repo": "/w/acme-web",
