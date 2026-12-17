@@ -32,7 +32,10 @@ enum DebugLaunch {
         let app = NSApplication.shared
         guard app.setActivationPolicy(.accessory) else { return }
         app.appearance = NSAppearance(named: .darkAqua)
-        let panel = PreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 1420, height: 860),
+        // CCX_AUTOMATION_SIZE=<width>x<height> in points (default 1420x860).
+        let size = (ProcessInfo.processInfo.environment["CCX_AUTOMATION_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
+        let (width, height) = size.count == 2 ? (size[0], size[1]) : (1420, 860)
+        let panel = PreviewPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                                  styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView, .resizable],
                                  backing: .buffered, defer: false)
         panel.titleVisibility = .hidden
