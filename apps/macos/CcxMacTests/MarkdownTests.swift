@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import XCTest
 @testable import Ccx
@@ -29,6 +30,20 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(table.rows.map { $0.map { String($0.characters) } },
                        [["Name", "State", "Count"], ["A | B", "Ready", "2"], ["C", "", "3"]])
         XCTAssertTrue(table.rows[1][1].runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+    }
+
+    /// A cell that wraps makes its row taller, instead of spilling its second line over the next row.
+    @MainActor func testWrappedTableCellGrowsItsRow() {
+        func height(_ cell: String) -> CGFloat {
+            guard case .table(let table) = MarkdownParser.parse("A | B\n--- | ---\n\(cell) | x\ny | z").first?.kind
+            else { XCTFail("Not a table"); return 0 }
+            let view = NSHostingView(rootView: MarkdownTableView(table: table).frame(width: 600))
+            view.layoutSubtreeIfNeeded()
+            return view.fittingSize.height
+        }
+        let short = height("one line")
+        let long = height(String(repeating: "a long cell that wraps ", count: 8))
+        XCTAssertGreaterThan(long, short + 30, "short \(short), long \(long)")
     }
 
     func testInvalidTablesRemainProse() {

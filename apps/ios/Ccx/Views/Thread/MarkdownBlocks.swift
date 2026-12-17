@@ -239,11 +239,12 @@ struct MarkdownTableView: View {
                 ForEach(table.rows.indices, id: \.self) { row in
                     GridRow(alignment: .top) {
                         ForEach(table.rows[row].indices, id: \.self) { col in
-                            Text(table.rows[row][col])
-                                .fontWeight(row == 0 ? .semibold : .regular)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: 320, alignment: Alignment(horizontal: table.columns[col], vertical: .top))
-                                .padding(.horizontal, 12).padding(.vertical, 7)
+                            CappedWidth(cap: 320) {
+                                Text(table.rows[row][col])
+                                    .fontWeight(row == 0 ? .semibold : .regular)
+                                    .frame(maxWidth: .infinity, alignment: Alignment(horizontal: table.columns[col], vertical: .top))
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 7)
                         }
                     }
                     .background(row == 0 ? Color.ccxSurfaceRaised : Color.clear)
@@ -255,5 +256,26 @@ struct MarkdownTableView: View {
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.ccxBorderDefault))
             .textSelection(.enabled)
         }
+    }
+}
+
+/// Measures its content at a width of at most `cap`, so a cell that wraps reports the height of all its lines.
+/// The table sits in a horizontal scroll view, which offers no width: `.frame(maxWidth:)` would cap the width
+/// but keep the one-line height, and the wrapped text would spill over the next row.
+private struct CappedWidth: Layout {
+    let cap: CGFloat
+
+    private func width(_ proposal: ProposedViewSize, _ view: LayoutSubview) -> CGFloat {
+        min(proposal.width ?? view.sizeThatFits(.unspecified).width, cap)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let w = width(proposal, view)
+        return CGSize(width: w, height: view.sizeThatFits(ProposedViewSize(width: w, height: nil)).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
     }
 }
