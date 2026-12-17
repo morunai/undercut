@@ -245,6 +245,9 @@ struct MarkdownTableView: View {
                                     .frame(maxWidth: .infinity, alignment: Alignment(horizontal: table.columns[col], vertical: .top))
                             }
                             .padding(.horizontal, 12).padding(.vertical, 7)
+                            // A row's background and rule are drawn per cell: each cell takes the row's full
+                            // height, so a short cell's rule lines up with a wrapped neighbour's.
+                            .frame(maxHeight: .infinity, alignment: .top)
                         }
                     }
                     .background(row == 0 ? Color.ccxSurfaceRaised : Color.clear)
