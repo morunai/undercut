@@ -13,6 +13,27 @@ function nonNeg(v: number | undefined): number | undefined {
   return v === undefined || v < 0 ? undefined : v;
 }
 
+/** `resets_at` (epoch seconds) as epoch ms; a value already in ms is taken as is. */
+function resetMs(v: number | undefined): number | undefined {
+  if (v === undefined || !Number.isFinite(v) || v <= 0) return undefined;
+  const ms = Math.round(v < 1e12 ? v * 1000 : v);
+  return ms < 1e14 ? ms : undefined; // past year 5000: garbage, and not a whole number the app could decode
+}
+
+/**
+ * Reset times of the rate-limit windows in a stored sample's `raw` (epoch ms). Read from `raw`, not stored in
+ * columns of their own: no schema migration, so a build without this field still opens the database. Only the
+ * windows the sample carries: a percentage carried over from an earlier sample has no reset time.
+ */
+export function limitResets(raw: Payload): { limit5hResetsAt?: number; limit7dResetsAt?: number } {
+  const limits = obj(raw, "rate_limits");
+  const five = limits ? obj(limits, "five_hour") : undefined;
+  const seven = limits ? obj(limits, "seven_day") : undefined;
+  const r5 = five ? resetMs(num(five, "resets_at")) : undefined;
+  const r7 = seven ? resetMs(num(seven, "resets_at")) : undefined;
+  return { ...(r5 !== undefined ? { limit5hResetsAt: r5 } : {}), ...(r7 !== undefined ? { limit7dResetsAt: r7 } : {}) };
+}
+
 export function parseStatusline(threadId: string, raw: Payload, now: number, prev?: Statusline): Statusline {
   const model = obj(raw, "model");
   const modelName = model ? (str(model, "display_name", 200) ?? str(model, "id", 200)) : str(raw, "model", 200);
@@ -41,6 +62,7 @@ export function parseStatusline(threadId: string, raw: Payload, now: number, pre
     ...(tokens !== undefined ? { contextTokens: Math.round(tokens) } : {}),
     ...(limit5h !== undefined ? { limit5hPct: limit5h } : {}),
     ...(limit7d !== undefined ? { limit7dPct: limit7d } : {}),
+    ...limitResets(raw),
     raw,
     updatedAt: now,
   };

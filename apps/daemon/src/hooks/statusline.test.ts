@@ -59,4 +59,18 @@ describe("parseStatusline", () => {
     expect(api.limit5hPct).toBeUndefined();
     expect(api.limit7dPct).toBeUndefined();
   });
+
+  test("reset times (epoch s → ms) come with the windows the sample carries", () => {
+    const sub = parseStatusline("thr_a", fixture("statusline-stdin.json"), 1);
+    expect(sub).toMatchObject({ limit5hResetsAt: 1700010000000, limit7dResetsAt: 1700300000000 });
+    // After a 5h reset the TUI sends only seven_day: the 5h percentage carries over (D35), without a reset time.
+    const raw = { rate_limits: { seven_day: { used_percentage: 12, resets_at: 1700400000 } } };
+    const next = parseStatusline("thr_a", raw, 2, sub);
+    expect(next).toMatchObject({ limit5hPct: 79, limit7dPct: 12, limit7dResetsAt: 1700400000000 });
+    expect(next.limit5hResetsAt).toBeUndefined();
+    // No resets_at, or a nonsense one: no reset time, the percentage still counts.
+    const bare = parseStatusline("thr_b", { rate_limits: { five_hour: { used_percentage: 5, resets_at: -1 } } }, 3);
+    expect(bare.limit5hPct).toBe(5);
+    expect(bare.limit5hResetsAt).toBeUndefined();
+  });
 });

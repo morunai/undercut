@@ -63,8 +63,8 @@ enum Make {
 
     static func statusline(_ thread: String, model: String, ctx: Double, h5: Double?, d7: Double?, cost: Double,
                            updatedAt: Int) -> Statusline {
-        Statusline(contextPct: ctx, contextTokens: Int(ctx * 2000), costUsd: cost, limit5HPct: h5, limit7DPct: d7,
-                   model: model, raw: [:], threadID: thread, updatedAt: updatedAt)
+        Statusline(contextPct: ctx, contextTokens: Int(ctx * 2000), costUsd: cost, limit5HPct: h5, limit5HResetsAt: nil,
+                   limit7DPct: d7, limit7DResetsAt: nil, model: model, raw: [:], threadID: thread, updatedAt: updatedAt)
     }
 
     static func permission(id: String, thread: String, tool: String, input: [String: JSONValue], summary: String,
