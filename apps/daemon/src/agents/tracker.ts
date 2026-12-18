@@ -190,6 +190,11 @@ export class DefaultAgentTracker implements AgentTracker {
           // Foreground agent: PostToolUse right after SubagentStop, no notification follows (D20).
           patch.status = "done";
           patch.endedAt = s.at;
+        } else if (s.status === undefined && !s.agentId) {
+          // Neither completed nor launched in the background: the user pressed Esc or denied it. Nothing follows,
+          // and the row may have its id from meta.json already, so close it here or the thread looks busy.
+          patch.status = "interrupted";
+          patch.endedAt = s.at;
         } else {
           if (s.status === "forked")
             this.once("forked", `agent ${a.id}: toolUseResult.status "forked" treated as async (Q16)`);

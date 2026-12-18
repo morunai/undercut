@@ -19,7 +19,8 @@ struct SidebarItem: Identifiable, Equatable, Sendable {
         case noGroup(projectId: String)
         case done(projectId: String, count: Int, expanded: Bool)
         case freeLane(SidebarLane)
-        /// "⎇ Worktrees 29 · 18 changed": the worktrees no thread works in, folded by default.
+        /// "Worktrees 29 ● 18 ───" over the worktrees no thread works in, shown only while they are open (the project
+        /// header's ⎇ button opens them; folded, they take no line).
         case worktrees(projectId: String, count: Int, dirty: Int, expanded: Bool)
         case worktree(SidebarWorktree)
         case empty(projectId: String)
@@ -47,6 +48,21 @@ enum SidebarLayout {
             let collapsed = collapsedProjects.contains(p.id) && !filtering
             out.append(SidebarItem(id: "h-\(p.id)", kind: .project(p, collapsed: collapsed)))
             if collapsed { continue }
+            // A repo's idle worktrees and a workspace's unclaimed lanes (its child repos' worktrees) fold the same way:
+            // folded (the default) they are only a count on the project header; shown, they open right under it,
+            // where its button was clicked, above the threads.
+            if p.idleWorktreeCount > 0, expandedWorktrees.contains(p.id) {
+                out.append(SidebarItem(id: "wh-\(p.id)", kind: .worktrees(projectId: p.id, count: p.idleWorktreeCount,
+                                                                         dirty: p.idleWorktreeDirty, expanded: true)))
+                // Unfinished work first; otherwise git's order (lanes: by repo).
+                for w in p.worktrees.filter(\.dirty) + p.worktrees.filter({ !$0.dirty }) {
+                    out.append(SidebarItem(id: "wt-\(w.path)", kind: .worktree(w)))
+                }
+                for l in p.lanes.filter(\.dirty) + p.lanes.filter({ !$0.dirty }) {
+                    out.append(SidebarItem(id: "fl-\(l.id)", kind: .freeLane(l)))
+                }
+                out.append(SidebarItem(id: "wg-\(p.id)", kind: .gap(6)))
+            }
             if p.hasNoThreads && p.groups.isEmpty {
                 out.append(SidebarItem(id: "e-\(p.id)", kind: .empty(projectId: p.id)))
             }
@@ -69,19 +85,6 @@ enum SidebarLayout {
                 out.append(SidebarItem(id: "ng-\(p.id)", kind: .noGroup(projectId: p.id)))
             }
             for t in p.ungrouped { out += treeItems(t, color: nil, inGroup: false, selected: selected) }
-            for l in p.lanes { out.append(SidebarItem(id: "fl-\(l.id)", kind: .freeLane(l))) }
-            if !p.worktrees.isEmpty {
-                let open = expandedWorktrees.contains(p.id)
-                let dirty = p.worktrees.filter(\.dirty).count
-                out.append(SidebarItem(id: "wh-\(p.id)", kind: .worktrees(projectId: p.id, count: p.worktrees.count,
-                                                                         dirty: dirty, expanded: open)))
-                if open {
-                    // Unfinished work first; otherwise git's order.
-                    for w in p.worktrees.filter(\.dirty) + p.worktrees.filter({ !$0.dirty }) {
-                        out.append(SidebarItem(id: "wt-\(w.path)", kind: .worktree(w)))
-                    }
-                }
-            }
             if !p.done.isEmpty {
                 let open = expandedDone.contains(p.id)
                 out.append(SidebarItem(id: "d-\(p.id)", kind: .done(projectId: p.id, count: p.doneCount, expanded: open)))
@@ -213,7 +216,7 @@ enum SidebarKeyboard {
     }
 
     /// The header an item sits under: its group (in a group's body, or a waiting row shown under a collapsed group),
-    /// else the project's Done header (Done rows) or the project header.
+    /// the Worktrees header (a lane folded under it), else the project's Done header (Done rows) or the project header.
     static func parent(of index: Int, in items: [SidebarItem]) -> String? {
         let item = items[index]
         let inGroup: Bool = {
@@ -227,6 +230,7 @@ enum SidebarKeyboard {
             switch candidate.kind {
             case .group: if inGroup { return candidate.id }
             case .done: if !inGroup, item.groupColor == nil { return candidate.id }
+            case .worktrees: if case .freeLane = item.kind { return candidate.id }
             case .project: return candidate.id
             default: break
             }

@@ -90,8 +90,11 @@ Guarantees (all covered by `test/installer.test.ts`):
 same hooks through `claude --settings $CCX_HOME/launch-settings.json` (written by the daemon at start,
 `renderLaunchSettings`), whose commands end in `--ccx-launch`, plus `CCX_LAUNCH_HOOKS=1` in their env. When both
 are present, the globally installed copy (no `--ccx-launch`) sees the env marker and stands down, so nothing is
-reported twice. The statusline relay is not injected (it would replace the user's `statusLine`); it needs
-`ccx install`.
+reported twice. The `--settings` file also carries the statusline relay (`ccx-statusline --ccx-launch`), which runs
+the user's own `statusLine` command: the daemon copies it from their settings.json to
+`$CCX_HOME/launch-statusline.cmd` before each launch, so the TUI shows what it showed and the app gets context and
+rate-limit meters without `ccx install`. A `statusLine` that is already the `ccx install` wrapper is left alone (it
+relays already); with none, the relay prints nothing.
 
 ## Install / verify / uninstall
 

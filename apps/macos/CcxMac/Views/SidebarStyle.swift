@@ -4,8 +4,13 @@ import SwiftUI
 /// Colours and metrics of the sidebar (docs/design/sidebar/b.html).
 enum SB {
     static let background = Color(sbHex: 0x131315)
+    /// How much of `background` lies over the translucent sidebar material: enough that faint text keeps its contrast
+    /// over a bright wallpaper, little enough that the desktop still shows through.
+    static let materialTint = 0.62
     static let edge = Color(sbHex: 0x262629)
-    static let field = Color(sbHex: 0x1c1c1f)
+    // Fills are white over whatever lies behind (the same colours over `background`), so they still show when the
+    // translucent material is lighter: over a bright wallpaper, in an inactive window, with Reduce Transparency.
+    static let field = Color.white.opacity(0.038)
     static let fieldStroke = Color(sbHex: 0x2a2a2e)
     static let kbd = Color(sbHex: 0x26262a)
     static let text = Color(sbHex: 0xdedee3)
@@ -15,10 +20,10 @@ enum SB {
     static let faint2 = Color(sbHex: 0x7d7d86)
     static let guide = Color(sbHex: 0x28282c)
     static let nest = Color(sbHex: 0x333338)
-    static let hover = Color(sbHex: 0x1c1c1f)
-    static let boxFill = Color(sbHex: 0x1d1d21)
+    static let hover = Color.white.opacity(0.038)
+    static let boxFill = Color.white.opacity(0.042)
     static let boxStroke = Color(sbHex: 0x2c2c31)
-    static let selFill = Color(sbHex: 0x26262b)
+    static let selFill = Color.white.opacity(0.08)
     static let working = Color(sbHex: 0x5b94ff)
     static let workingText = Color(sbHex: 0x8fb4ff)
     static let workingFg = Color(sbHex: 0x9cc0ff)

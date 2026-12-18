@@ -96,7 +96,7 @@ struct SidebarGroupSection: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Waiting / working / failed share of a project's open threads, for the header's distribution bar.
+/// Waiting / working / failed counts of a project's open threads (the triage filter row adds them up).
 struct SidebarDistribution: Equatable, Sendable {
     var waiting = 0
     var working = 0
@@ -124,6 +124,9 @@ struct SidebarProject: Identifiable, Equatable, Sendable {
     /// No thread at all (offers "Start Claude or a terminal…").
     var hasNoThreads: Bool
     var doneCount: Int { done.reduce(0) { $0 + $1.rows.count } }
+    /// Worktrees no thread works in: a repo's idle worktrees, a workspace's unclaimed lanes (the header's ⎇ button).
+    var idleWorktreeCount: Int { worktrees.count + lanes.count }
+    var idleWorktreeDirty: Int { worktrees.count(where: \.dirty) + lanes.count(where: \.dirty) }
 }
 
 struct SidebarCounts: Equatable, Sendable {
@@ -162,6 +165,14 @@ struct SidebarModel: Equatable, Sendable {
             let plainShell = t.kind == .terminal && t.claudeRunning != true
             let activelyWorking = t.status == .working || (activity?.state == .working && t.status != .needsInput
                 && t.status != .exited && t.status != .failed && t.status != .done)
+            // Claude ended its turn but subagents it started still run: it picks up again when they report, so the
+            // row stays working. Background shells don't count (a dev server can run for days); they keep the ◇ count.
+            // Only a background agent counts: it has its id and runs on. A foreground one that was interrupted or
+            // denied can stay open without an id until the session ends, and must not keep the row working.
+            let subagents = (agentsByThread[t.id] ?? [])
+                .filter { $0.kind == .subagent && $0.status == .running && $0.agentID?.isEmpty == false }
+                .sorted { $0.startedAt < $1.startedAt }
+            let awaitingAgents = !activelyWorking && t.status == .idle && !subagents.isEmpty
             let glyph: SidebarGlyph
             switch t.status {
             case .needsInput: glyph = .waiting
@@ -169,7 +180,7 @@ struct SidebarModel: Equatable, Sendable {
             case .done: glyph = .done
             case .exited: glyph = .exited
             case .dormant: glyph = activelyWorking ? .working : .dormant
-            case .working, .idle: glyph = activelyWorking ? .working : (plainShell ? .shell : .idle)
+            case .working, .idle: glyph = activelyWorking || awaitingAgents ? .working : (plainShell ? .shell : .idle)
             }
             let kindIcon: SidebarKindIcon = if t.kind == .terminal {
                 plainShell ? .none : .terminal
@@ -179,7 +190,10 @@ struct SidebarModel: Equatable, Sendable {
                 .none
             }
             var live: SidebarLive?
-            if glyph == .working {
+            if awaitingAgents {
+                let n = subagents.count
+                live = SidebarLive(verb: "\(n) agent\(n == 1 ? "" : "s") running", detail: subagents[0].label, waiting: false)
+            } else if glyph == .working {
                 let verb = activity?.state == .working ? activity?.verb ?? "Working" : "Working"
                 let agents = agentsByThread[t.id] ?? []
                 let detail = toolHints[t.id] ?? agents.min { $0.startedAt < $1.startedAt }?.label ?? ""
@@ -203,7 +217,8 @@ struct SidebarModel: Equatable, Sendable {
                 let code = t.exitCode ?? t.lastExit?.code
                 exitTag = code.map { "EXIT \($0)" } ?? "FAILED"
             }
-            let since: Int? = glyph == .working && activity?.state == .working ? activity?.startedAt : nil
+            let since: Int? = awaitingAgents ? subagents[0].startedAt
+                : glyph == .working && activity?.state == .working ? activity?.startedAt : nil
             let lanes = (lanesByThread[t.id] ?? []).sorted { $0.repoName < $1.repoName }.map(SidebarLane.init)
             return SidebarRow(id: t.id, projectId: t.projectID, groupId: groupId, rootId: rootId, title: t.title,
                               status: t.status, glyph: glyph, kindIcon: kindIcon, depth: depth, isTerminal: t.kind == .terminal,
@@ -312,10 +327,13 @@ struct SidebarModel: Equatable, Sendable {
         return String(first.prefix(2)).uppercased()
     }
 
-    /// Workspace: "3 repos · 1 lane" (child repos apart from lanes); repo: the branch of the main checkout (from a thread working
-    /// there), else nothing.
+    /// Workspace: "3 repos" (its lanes are counted on the header's ⎇ button); repo: the branch of the main checkout
+    /// (from a thread working there), else nothing.
     static func subtitle(_ p: Project, threads: [CcxThread], lanes: [Lane]) -> String {
-        if p.isWorkspace { return p.workspaceSummary(lanes: lanes) }
+        if p.isWorkspace {
+            let repos = p.childRepoCount ?? p.childRepos?.count ?? Set(lanes.filter { $0.projectID == p.id }.map(\.repoName)).count
+            return repos > 0 ? "\(repos) repo\(repos == 1 ? "" : "s")" : "workspace"
+        }
         let main = threads.filter { ($0.worktreePath ?? "").isEmpty && !($0.branch ?? "").isEmpty }
             .max { $0.updatedAt < $1.updatedAt }
         return main?.branch ?? ""

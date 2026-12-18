@@ -1855,8 +1855,12 @@ public struct Statusline: Codable {
     public let costUsd: Double?
     /// 0..100
     public let limit5HPct: Double?
+    /// Epoch ms the 5-hour window resets (rate_limits.five_hour.resets_at). Kept like limit5hPct.
+    public let limit5HResetsAt: Int?
     /// 0..100
     public let limit7DPct: Double?
+    /// Epoch ms the 7-day window resets (rate_limits.seven_day.resets_at). Kept like limit7dPct.
+    public let limit7DResetsAt: Int?
     public let model: String?
     /// Unmodified statusline stdin JSON.
     public let raw: [String: JSONAny]
@@ -1869,19 +1873,23 @@ public struct Statusline: Codable {
         case contextTokens = "contextTokens"
         case costUsd = "costUsd"
         case limit5HPct = "limit5hPct"
+        case limit5HResetsAt = "limit5hResetsAt"
         case limit7DPct = "limit7dPct"
+        case limit7DResetsAt = "limit7dResetsAt"
         case model = "model"
         case raw = "raw"
         case threadID = "threadId"
         case updatedAt = "updatedAt"
     }
 
-    public init(contextPct: Double?, contextTokens: Int?, costUsd: Double?, limit5HPct: Double?, limit7DPct: Double?, model: String?, raw: [String: JSONAny], threadID: String, updatedAt: Int) {
+    public init(contextPct: Double?, contextTokens: Int?, costUsd: Double?, limit5HPct: Double?, limit5HResetsAt: Int?, limit7DPct: Double?, limit7DResetsAt: Int?, model: String?, raw: [String: JSONAny], threadID: String, updatedAt: Int) {
         self.contextPct = contextPct
         self.contextTokens = contextTokens
         self.costUsd = costUsd
         self.limit5HPct = limit5HPct
+        self.limit5HResetsAt = limit5HResetsAt
         self.limit7DPct = limit7DPct
+        self.limit7DResetsAt = limit7DResetsAt
         self.model = model
         self.raw = raw
         self.threadID = threadID

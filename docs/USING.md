@@ -121,19 +121,28 @@ ccx thread list
 
 - **Rename:** double-click a project, group or tab name (or right-click → Rename). A project's name is only what the
   sidebar shows; the folder is not touched.
-- **Worktrees no thread works in** (Claude's own, a tool's, made by hand) fold under one **Worktrees** line per
-  project; the dot counts those with uncommitted changes. Click one to see it and start Claude or a terminal there.
+- **Worktrees no thread works in** (Claude's own, a tool's, made by hand) are hidden by default: the **⎇ N** button
+  at the right of the project header counts them (an amber dot: some have uncommitted changes) and lists them right
+  under the header (or Show Worktrees in the project's right-click menu). Click one to see it and start Claude or a
+  terminal there.
+- **Meters** in a thread's header: `ctx` (this session's context window), `5h` and `7d` (your account's rate limits,
+  the highest figure any session reported for the current window; hover for when they reset). Claude Code sends them
+  through its statusline; Undercut relays them and still runs your own statusline, so nothing changes in the terminal.
+  `ctx –` means the session has not reported yet: it does after each reply, and a session started before this version
+  does once reopened. A session that reports no limits (an API key, Bedrock) shows its cost instead. Undercut runs
+  the statusline of your user settings: a project's own `statusLine` (`.claude/settings.json` in the repo) does not
+  show in sessions Undercut starts.
 - **Chat** (⌥⌘T) switches a Claude thread between its terminal and chat. Copy a reply, code block or quote.
   In Main, Return sends, Shift-Return adds a line, and dropping files inserts their quoted paths.
   Answer questions and permissions in the terminal. Each thread remembers its view. In **Agents** (⌘B), select a
   subagent to read its chat or **Main** to return to the session. ⌘+ / ⌘− size the chat's text (its own size, apart
   from the terminal's).
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
-- **Fork:** "Fork thread" in the thread header (or `/branch` in the TUI, or `ccx thread fork <thread>`). The fork
-  opens in a new tab.
+- **Fork:** "Fork thread" in the thread header, Fork in a row's right-click or ⋯ menu, `/branch` in the TUI, or
+  `ccx thread fork <thread>`. The fork opens in a new tab.
 - **Lanes** (workspaces only): when a session runs `git worktree add` in a child repo, the worktree shows up under
-  that thread as a lane. Click a lane to open a shell in it. Undercut only watches lanes; it never creates or deletes
-  them. If two live threads use the same lane, you get a warning (nothing is blocked). `ccx lanes` lists them.
+  that thread as a lane; lanes no thread claimed are behind the workspace header's **⎇ N** button. Click a lane to open
+  a shell in it. Undercut only watches lanes; it never creates or deletes them. If two live threads use the same lane, you get a warning (nothing is blocked). `ccx lanes` lists them.
 - **Delete keeps your work by default.** Delete Thread shows what will happen first, with two checkboxes:
   **Remove the folder** and **Delete the branch**. They start checked only when nothing can be lost:
   - the folder: only one Undercut created for the thread, with no uncommitted changes, no git-ignored files Git cannot

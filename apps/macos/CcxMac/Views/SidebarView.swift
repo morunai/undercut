@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Projects → groups → threads (direction B of docs/design/sidebar): search, triage filter, project headers with a
@@ -24,9 +25,31 @@ struct SidebarView: View {
             SidebarList()
             SidebarFooter()
         }
-        .background(SB.background)
+        .background {
+            // The translucent sidebar of Finder, Notes or Xcode, darkened so the colours tuned for SB.background
+            // still read. AppKit makes it opaque by itself in an inactive window and with Reduce Transparency on.
+            ZStack {
+                SidebarMaterial()
+                SB.background.opacity(SB.materialTint)
+            }
+            .ignoresSafeArea()
+        }
         .overlay(alignment: .trailing) { Rectangle().fill(SB.edge).frame(width: 1) }
     }
+}
+
+/// macOS's own sidebar material, blurring what is behind the window.
+struct SidebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        view.state = .followsWindowActiveState
+        view.appearance = NSAppearance(named: .darkAqua)
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 /// Room for the traffic lights; "+" (new thread / group / project) and the sidebar toggle on the right.
@@ -243,6 +266,8 @@ extension SidebarList {
             if model.expandedDone.contains(id) != expanded { model.toggleDone(id) }
         case .setWorktreesExpanded(let id, let expanded):
             if model.expandedWorktrees.contains(id) != expanded { model.toggleWorktrees(id) }
+            // Hiding removes the row the cursor is on: keep it on the project, not wherever the next key would reset it.
+            if !expanded { model.sidebarCursor = "h-\(id)" }
         case .deleteThread(let id): model.sheet = .deleteThread(id)
         case .deleteGroup(let id): model.askDeleteGroup(id)
         case .deleteProject(let id): model.sheet = .deleteProject(id)
@@ -412,10 +437,13 @@ private struct ProjectHeader: View {
                 .fixedSize()
                 .help("New in \(project.name)")
             }
-            DistributionBar(d: project.distribution)
+            if project.idleWorktreeCount > 0 {
+                WorktreesButton(project: project, collapsed: collapsed)
+            }
         }
         .padding(.leading, 4)
-        .padding(.trailing, 6)
+        // A thread row's content ends 6 in; the ⎇ button's own 5 of padding (its hover fill) makes up the rest.
+        .padding(.trailing, project.idleWorktreeCount > 0 ? 1 : 6)
         .frame(height: 30)
         .background(RoundedRectangle(cornerRadius: 5).fill(dropTarget ? SB.working.opacity(0.12) : .clear))
         .contentShape(Rectangle())
@@ -428,7 +456,7 @@ private struct ProjectHeader: View {
             Task { await model.store.moveThread(id, under: nil) }
             return true
         } isTargeted: { dropTarget = $0 }
-        .contextMenu { ProjectMenuItems(projectId: project.id) }
+        .contextMenu { ProjectMenuItems(projectId: project.id, worktrees: project.idleWorktreeCount) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Project \(project.name)\(project.subtitle.isEmpty ? "" : ", \(project.subtitle)"), \(collapsed ? "collapsed" : "expanded")")
         .accessibilityAddTraits(.isHeader)
@@ -442,14 +470,72 @@ private struct ProjectHeader: View {
     }
 }
 
+/// "⎇ 39 ●" at the right of a project header: the worktrees no thread works in (Claude's own, a tool's, a workspace's
+/// unclaimed lanes). Folded by default, since a worktree a thread works in already has its row; a click (or Show
+/// Worktrees in the project's menu) lists them under the header. The amber dot: some have uncommitted changes.
+private struct WorktreesButton: View {
+    @Environment(AppModel.self) private var model
+    var project: SidebarProject
+    var collapsed: Bool
+    @State private var hover = false
+
+    var body: some View {
+        let open = !collapsed && model.expandedWorktrees.contains(project.id)
+        let count = project.idleWorktreeCount, dirty = project.idleWorktreeDirty
+        Button(action: toggle) {
+            // Laid out like a thread row's "⎇ 28m" (same spacing, same "000m" column), so header and row marks share
+            // one column.
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.triangle.branch").font(.system(size: 9.5, weight: .medium))
+                ZStack(alignment: .trailing) {
+                    Text("000m").font(SB.mono).hidden()
+                    HStack(spacing: 3) {
+                        Text("\(count)").font(SB.mono)
+                        if dirty > 0 { Circle().fill(SB.waiting).frame(width: 5, height: 5) }
+                    }
+                }
+                .fixedSize()
+            }
+            .foregroundStyle(open || hover ? SB.muted : SB.faint)
+            .padding(.horizontal, 5)
+            .frame(height: 18)
+            .background(RoundedRectangle(cornerRadius: 4).fill(open ? SB.hover : hover ? SB.hover.opacity(0.6) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hover = $0 }
+        .help("\(count) worktree\(count == 1 ? "" : "s") no thread works in\(dirty > 0 ? ", \(dirty) with uncommitted changes" : "")"
+              + "\n\(open ? "Click to hide them" : "Click to show them")")
+        .accessibilityLabel("Worktrees, \(count)\(dirty > 0 ? ", \(dirty) with changes" : ""), \(open ? "shown" : "hidden")")
+    }
+
+    private func toggle() {
+        if collapsed {
+            model.collapsedProjects.remove(project.id)
+            model.toggleWorktreesShown(project.id, true)
+        } else {
+            model.toggleWorktrees(project.id)
+        }
+    }
+}
+
 private struct ProjectMenuItems: View {
     @Environment(AppModel.self) private var model
     var projectId: String
+    var worktrees = 0
 
     var body: some View {
         if let project = model.store.project(projectId) {
             NewThreadMenuItems(projectId: project.id)
             Button("New Group") { model.newGroup(projectId: project.id) }
+            if worktrees > 0 {
+                let shown = model.expandedWorktrees.contains(project.id) && !model.collapsedProjects.contains(project.id)
+                Button(shown ? "Hide Worktrees" : "Show Worktrees (\(worktrees))") {
+                    model.collapsedProjects.remove(project.id)
+                    model.toggleWorktreesShown(project.id, !shown)
+                }
+            }
             Divider()
             Button("Rename Project…") { model.sheet = .renameProject(project.id) }
             Button("Reveal in Finder") { model.revealInFinder(project.repoPath) }
@@ -479,29 +565,6 @@ private struct Monogram: View {
             .frame(width: 18, height: 18)
             .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .fill(LinearGradient(colors: [Color(sbHex: g.0), Color(sbHex: g.1)], startPoint: .topLeading, endPoint: .bottomTrailing)))
-    }
-}
-
-/// 46 × 5: waiting (amber), working (blue), failed (red), the rest (gray).
-private struct DistributionBar: View {
-    var d: SidebarDistribution
-
-    var body: some View {
-        let total = max(d.total, 1)
-        HStack(spacing: 1) {
-            if d.waiting > 0 { seg(SB.waiting, d.waiting, total) }
-            if d.working > 0 { seg(SB.working, d.working, total) }
-            if d.failed > 0 { seg(SB.failed, d.failed, total) }
-            Rectangle().fill(Color(sbHex: 0x3a3a40))
-        }
-        .frame(width: 46, height: 5)
-        .background(Color(sbHex: 0x222222))
-        .clipShape(RoundedRectangle(cornerRadius: 3))
-        .help("\(d.waiting) waiting · \(d.working) working · \(d.failed) failed · \(d.total) open")
-    }
-
-    private func seg(_ c: Color, _ n: Int, _ total: Int) -> some View {
-        Rectangle().fill(c).frame(width: max(3, 46 * CGFloat(n) / CGFloat(total)))
     }
 }
 
