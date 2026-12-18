@@ -198,18 +198,22 @@ final class SidebarModelTests: XCTestCase {
     /// A background shell alone (a dev server) does not keep a thread working.
     func testRunningSubagentsKeepAnIdleThreadWorking() {
         func agent(_ id: String, thread: String, kind: String = "subagent", label: String, started: Int,
-                   status: String = "running") -> [String: Any] {
-            ["id": id, "kind": kind, "label": label, "sessionId": "ses_\(thread)", "startedAt": started,
-             "status": status, "threadId": thread]
+                   status: String = "running", agentId: String? = "a_id") -> [String: Any] {
+            var a: [String: Any] = ["id": id, "kind": kind, "label": label, "sessionId": "ses_\(thread)",
+                                    "startedAt": started, "status": status, "threadId": thread]
+            if let agentId { a["agentId"] = agentId }
+            return a
         }
         let s = state([
-            t("thr_bg"), t("thr_shell"), t("thr_done"), t("thr_exit", status: "exited"),
+            t("thr_bg"), t("thr_shell"), t("thr_done"), t("thr_exit", status: "exited"), t("thr_esc"),
         ], extra: ["agents": [
             agent("tu_2", thread: "thr_bg", label: "Update notice handling", started: 7_000),
             agent("tu_1", thread: "thr_bg", label: "Fix typing races", started: 5_000),
             agent("tu_3", thread: "thr_shell", kind: "shell", label: "pnpm dev", started: 5_000),
             agent("tu_4", thread: "thr_done", label: "Old review", started: 5_000, status: "done"),
             agent("tu_5", thread: "thr_exit", label: "Orphan", started: 5_000),
+            // A foreground agent the user stopped with Esc: left open without an id, it must not keep the row working.
+            agent("tu_6", thread: "thr_esc", label: "Interrupted", started: 5_000, agentId: nil),
         ]])
         let m = SidebarModel.build(state: s, groups: [])
         let rows = Dictionary(m.projects[0].ungrouped.flatMap(\.rows).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -220,6 +224,7 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(rows["thr_shell"]?.runningAgents, 1, "the shell keeps its ◇ count")
         XCTAssertEqual(rows["thr_done"]?.glyph, .idle)
         XCTAssertEqual(rows["thr_exit"]?.glyph, .exited)
+        XCTAssertEqual(rows["thr_esc"]?.glyph, .idle)
         XCTAssertEqual(m.counts.working, 1)
     }
 
