@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Projects → groups → threads (direction B of docs/design/sidebar): search, triage filter, project headers with a
@@ -24,9 +25,31 @@ struct SidebarView: View {
             SidebarList()
             SidebarFooter()
         }
-        .background(SB.background)
+        .background {
+            // The translucent sidebar of Finder, Notes or Xcode, darkened so the colours tuned for SB.background
+            // still read. AppKit makes it opaque by itself in an inactive window and with Reduce Transparency on.
+            ZStack {
+                SidebarMaterial()
+                SB.background.opacity(SB.materialTint)
+            }
+            .ignoresSafeArea()
+        }
         .overlay(alignment: .trailing) { Rectangle().fill(SB.edge).frame(width: 1) }
     }
+}
+
+/// macOS's own sidebar material, blurring what is behind the window.
+struct SidebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        view.state = .followsWindowActiveState
+        view.appearance = NSAppearance(named: .darkAqua)
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 /// Room for the traffic lights; "+" (new thread / group / project) and the sidebar toggle on the right.
