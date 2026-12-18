@@ -39,13 +39,21 @@ jobs:
           # Keep in lockstep with the local toolchain (Bun 1.4.x); bump together with bun.lock.
           bun-version: 1.4.4
 
-      - name: Install tmux (ubuntu)
+      - name: Install tmux and zsh (ubuntu)
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -y -q tmux
+        # Terminal tabs start the user's login shell; the tests use zsh, as a Mac does.
+        run: sudo apt-get update -q && sudo apt-get install -y -q tmux zsh
 
       - name: Install tmux (macOS)
         if: runner.os == 'macOS'
         run: command -v tmux || brew install tmux
+
+      - name: Room for terminals (macOS)
+        if: runner.os == 'macOS'
+        # The daemon tests open many tmux panes at once.
+        run: |
+          sysctl kern.tty.ptmx_max
+          sudo sysctl -w kern.tty.ptmx_max=999
 
       - name: Toolchain versions
         run: |
