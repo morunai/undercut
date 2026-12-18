@@ -44,7 +44,9 @@ final class ChatDraft {
                 case .pending:
                     notice = "Your message is waiting in the terminal."
                 case .launched:
-                    notice = "Claude started with your message. Check the terminal before resending."
+                    // Claude starts with it as its first message: keeping the draft would invite a second send.
+                    if text == prompt { text = "" }
+                    notice = "Claude started with your message."
                 case nil:
                     notice = "Delivery unconfirmed. Check the terminal before resending."
                 }
@@ -196,7 +198,11 @@ private struct PromptField: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         editor.edit = edit
         editor.send = send
-        if editor.string != text && !editor.hasMarkedText() { editor.string = text }
+        if editor.string != text && !editor.hasMarkedText() {
+            editor.string = text
+            // A programmatic change leaves typing undo pointing at the old text (⌘Z would raise a range exception).
+            editor.undoManager?.removeAllActions()
+        }
         if editor.font?.pointSize != fontSize { editor.font = .systemFont(ofSize: fontSize) }
     }
 

@@ -202,10 +202,19 @@ final class ThreadChatTests: XCTestCase {
         return (model, draft)
     }
 
-    func testOnlySubmittedClearsTheDraft() async {
+    func testLaunchedClearsTheDraftAndSaysSo() async {
         let api = FakeAPI()
         let (model, draft) = composer(api)
-        for delivery: PromptDelivery? in [.pending, .launched, nil] {
+        api.promptResult = PromptResponse(delivery: .launched, ok: true)
+        await draft.send(in: model)?.value
+        XCTAssertEqual(draft.text, "")
+        XCTAssertEqual(draft.notice, "Claude started with your message.")
+    }
+
+    func testOnlyDeliveredClearsTheDraft() async {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        for delivery: PromptDelivery? in [.pending, nil] {
             api.promptResult = PromptResponse(delivery: delivery, ok: true)
             await draft.send(in: model)?.value
             XCTAssertEqual(draft.text, "Dự án mới")
@@ -217,7 +226,7 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertEqual(draft.text, "")
         XCTAssertNil(draft.notice)
         XCTAssertFalse(draft.sending)
-        XCTAssertEqual(api.calls, Array(repeating: "prompt thr_1 Dự án mới", count: 4))
+        XCTAssertEqual(api.calls, Array(repeating: "prompt thr_1 Dự án mới", count: 3))
     }
 
     func testRefusalAndConnectionFailureKeepDraft() async {
