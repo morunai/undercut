@@ -61,6 +61,8 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Model/ChatItems.swift
         group: Shared
+      - path: ../ios/Ccx/Views/Thread/MarkdownBlocks.swift
+        group: Shared
       - path: ../ios/Ccx/Design/DesignTokens.swift
         group: Shared
       - path: ../ios/Ccx/Model/Brand.swift

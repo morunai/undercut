@@ -2,17 +2,6 @@ import AppKit
 import Observation
 import SwiftUI
 
-enum RightPanel: String, CaseIterable, Identifiable {
-    case agents, transcript
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .agents: "Agents"
-        case .transcript: "Transcript"
-        }
-    }
-}
-
 /// Confirmation and edit sheets.
 enum SheetRequest: Identifiable, Equatable {
     case renameThread(String)
@@ -61,8 +50,10 @@ final class AppModel {
     var sheet: SheetRequest? {
         didSet { if sheet != oldValue { InputCapture.shared.refresh() } }
     }
-    var rightPanel: RightPanel?
-    var selectedAgentId: String?
+    var agentsPanelOpen = false
+    /// Per-thread tool call id. The Claude transcript id can arrive later, on SubagentStart.
+    private var chatAgentIds: [String: String] = [:]
+    @ObservationIgnored private var chatDrafts: [String: ChatDraft] = [:]
     var columnVisibility: NavigationSplitViewVisibility = .all
     /// Project the "+" menu targets when no tab is selected.
     var focusedProjectId: String?
@@ -83,6 +74,10 @@ final class AppModel {
     var selectionHintVisible = false
     /// A tab whose title is being edited in place (double-click, or Rename Tab).
     var renamingTab: TabID?
+    /// Claude tabs last viewed as chat, including closed tabs.
+    private var chatThreads: Set<String> = [] {
+        didSet { defaults.set(Array(chatThreads), forKey: "ccx.chatThreads") }
+    }
     /// Sidebar: the triage filter, Done sections opened, projects folded, a group whose name is being edited.
     var sidebarFilter: TriageFilter = .all
     var expandedDone: Set<String> = []
@@ -137,6 +132,7 @@ final class AppModel {
         let w = defaults.double(forKey: "ccx.drawerWidth")
         drawerWidth = w >= 240 && w <= 1200 ? w : 420
         drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
+        chatThreads = Set(defaults.stringArray(forKey: "ccx.chatThreads") ?? [])
         expandedDone = Set(defaults.stringArray(forKey: "ccx.expandedDone") ?? [])
         expandedWorktrees = Set(defaults.stringArray(forKey: "ccx.expandedWorktrees") ?? [])
         let manager = self.daemon
@@ -379,6 +375,57 @@ final class AppModel {
         return nil
     }
 
+    // MARK: Chat
+
+    func showsChat(_ thread: CcxThread) -> Bool {
+        thread.canShowChat && chatThreads.contains(thread.id)
+    }
+
+    /// Keep unsent text across tab, agent and terminal switches, in memory only.
+    func chatDraft(for threadId: String) -> ChatDraft {
+        if let draft = chatDrafts[threadId] { return draft }
+        let draft = ChatDraft(threadId: threadId)
+        chatDrafts[threadId] = draft
+        return draft
+    }
+
+    func chatAgent(for thread: CcxThread) -> Agent? {
+        guard showsChat(thread), let id = chatAgentIds[thread.id] else { return nil }
+        return store.state.agents.first { $0.threadID == thread.id && $0.id == id && $0.kind == .subagent }
+    }
+
+    func showChat(_ thread: CcxThread, agent: Agent? = nil) {
+        guard thread.canShowChat else { return }
+        if let agent, agent.threadID != thread.id || agent.kind != .subagent { return }
+        projectLanding = nil
+        worktreeLanding = nil
+        splitFocused = split == .thread(thread.id)
+        chatAgentIds[thread.id] = agent?.id
+        guard !showsChat(thread) else { return }
+        // The focused view reports focus-out when detached. If a different control owns
+        // focus, mark this view unfocused too so tmux keeps copy mode on the next focus-in.
+        if let view = terminals.existing(.thread(thread.id))?.view, let window = view.window,
+           window.firstResponder !== view {
+            view.reportFocusLost()
+        }
+        chatThreads.insert(thread.id)
+    }
+
+    func toggleChat(_ thread: CcxThread) {
+        if showsChat(thread) {
+            splitFocused = split == .thread(thread.id)
+            leaveChat(thread.id)
+            focusMain(thread.id)
+        } else {
+            showChat(thread)
+        }
+    }
+
+    private func leaveChat(_ threadId: String) {
+        chatAgentIds[threadId] = nil
+        chatThreads.remove(threadId)
+    }
+
     // MARK: History / find (⌘F)
 
     func history(_ threadId: String) -> ThreadHistory {
@@ -407,12 +454,12 @@ final class AppModel {
     }
 
     func openFind() {
-        guard let t = activeThread, !t.isUnmanaged else { return }
+        guard let t = activeThread, !t.isUnmanaged, !showsChat(t) else { return }
         history(t.id).open()
     }
 
     func findNext(backwards: Bool) {
-        guard let t = activeThread else { return }
+        guard let t = activeThread, !showsChat(t) else { return }
         let h = history(t.id)
         if !h.findOpen { h.open() }
         backwards ? h.previous() : h.next()
@@ -420,6 +467,7 @@ final class AppModel {
 
     /// "Show Terminal" / Review for a question only the terminal can answer: open the tab, back to live, keyboard in.
     func showTerminal(_ threadId: String) {
+        leaveChat(threadId)
         open(.thread(threadId))
         let h = history(threadId)
         if h.isScrolledBack { Task { await h.jumpToLive() } }
@@ -428,7 +476,7 @@ final class AppModel {
     }
 
     func jumpToLive() {
-        guard let t = activeThread else { return }
+        guard let t = activeThread, !showsChat(t) else { return }
         let h = history(t.id)
         Task { await h.jumpToLive() }
         terminals.existing(.thread(t.id))?.scrolledBack = false
@@ -537,7 +585,10 @@ final class AppModel {
 
     private func focusSelectedTerminal() {
         guard let sel = tabs.selected else { return }
-        DispatchQueue.main.async { [weak self] in self?.terminals.existing(sel.ptyTarget)?.focus() }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.tabs.selected == sel, self.selectedThread.map(self.showsChat) != true else { return }
+            self.terminals.existing(sel.ptyTarget)?.focus()
+        }
     }
 
     private func pruneTabs() {
@@ -547,6 +598,8 @@ final class AppModel {
             if case .terminal(let id) = s.target, !liveTerminals.contains(id) { terminals.close(s.target) }
         }
         let threads = Set(store.state.threads.map(\.id))
+        chatDrafts = chatDrafts.filter { threads.contains($0.key) }
+        for id in chatThreads.subtracting(threads) { leaveChat(id) }
         let lanes = Set(store.state.lanes.map(\.id))
         let before = tabs.tabs
         tabs.prune { tab in
@@ -814,8 +867,8 @@ final class AppModel {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
-    func toggleRightPanel(_ panel: RightPanel = .agents) {
-        rightPanel = rightPanel == panel ? nil : panel
+    func toggleAgentsPanel() {
+        agentsPanelOpen.toggle()
     }
 
     func toggleSidebar() {

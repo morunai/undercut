@@ -132,6 +132,11 @@ ccx thread list
   does once reopened. A session that reports no limits (an API key, Bedrock) shows its cost instead. Undercut runs
   the statusline of your user settings: a project's own `statusLine` (`.claude/settings.json` in the repo) does not
   show in sessions Undercut starts.
+- **Chat** (⌥⌘T) switches a Claude thread between its terminal and chat. Copy a reply, code block or quote.
+  In Main, Return sends, Shift-Return adds a line, and dropping files inserts their quoted paths.
+  Answer questions and permissions in the terminal. Each thread remembers its view. In **Agents** (⌘B), select a
+  subagent to read its chat or **Main** to return to the session. ⌘+ / ⌘− size the chat's text (its own size, apart
+  from the terminal's).
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **Fork:** "Fork thread" in the thread header, Fork in a row's right-click or ⋯ menu, `/branch` in the TUI, or
   `ccx thread fork <thread>`. The fork opens in a new tab.

@@ -41,56 +41,32 @@ private struct Gone: View {
     }
 }
 
+extension CcxThread {
+    var canShowChat: Bool {
+        guard kind != .terminal, case .terminal = ThreadPaneContent.of(self) else { return false }
+        return true
+    }
+
+    func chatWaitingMessage(hasPermission: Bool) -> String? {
+        guard TabExitState.of(self) == nil else { return nil }
+        if awaitingTrust == true { return "Claude is asking whether to trust this folder" }
+        if hasPermission { return "Claude is waiting for permission" }
+        if terminalQuestion(hasPermission: false) != nil { return "Claude has a question for you" }
+        // A permission notification can arrive before the dialog details.
+        return status == .needsInput ? "Claude is waiting for you" : nil
+    }
+}
+
 struct ThreadPane: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
 
     var body: some View {
-        let store = model.store
         VStack(spacing: 0) {
             ThreadHeader(thread: thread)
-            VStack(spacing: 6) {
-                // Only while the terminal is attached; otherwise OpenElsewhereNotice says it in the pane itself.
-                if let elsewhere = store.openElsewhere(thread.id), case .terminal = ThreadPaneContent.of(thread) {
-                    Banner(symbol: "rectangle.on.rectangle", tint: .ccxStatusNeedsInputDot,
-                           title: elsewhere.duplicate
-                               ? "This session is open in two places — \(Brand.name) and \(elsewhere.place)"
-                               : "This session is open in \(elsewhere.place)",
-                           detail: elsewhere.duplicate
-                               ? "Both write to the same conversation. Take it over so only this tab keeps going."
-                               : "Take it over to keep working here. The claude in the other terminal will be closed.") {
-                        Button("Take Over…") { model.sheet = .takeover(thread.id) }
-                            .buttonStyle(PrimaryButtonStyle())
-                    }
-                }
-                if thread.awaitingTrust == true, TabExitState.of(thread) == nil {
-                    Banner(symbol: "lock.shield", tint: .ccxStatusNeedsInputDot,
-                           title: "Claude asks whether to trust this folder",
-                           detail: thread.workingDirectory.map(Format.shortPath)) {
-                        Text("or answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
-                        Button("Trust Folder") { Task { await store.trust(thread.id) } }
-                            .buttonStyle(PrimaryButtonStyle())
-                    }
-                } else if let p = store.state.pendingPermission(forThread: thread.id) {
-                    Banner(symbol: "hand.raised", tint: .ccxStatusNeedsInputDot,
-                           title: "Claude wants to use \(p.toolName)",
-                           detail: p.summary) {
-                        Text("or answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
-                        Button("Deny") { decide(p, allow: false) }.buttonStyle(SecondaryButtonStyle())
-                        Button("Allow") { decide(p, allow: true) }.buttonStyle(PrimaryButtonStyle())
-                    }
-                } else if let q = thread.terminalQuestion(hasPermission: false) {
-                    // No card can answer it (Esc, an expired request): say what it asks and go to the terminal.
-                    Banner(symbol: "terminal", tint: .ccxStatusNeedsInputDot,
-                           title: "Claude is asking in the terminal", detail: q.text) {
-                        Button("Show Terminal") { model.showTerminal(thread.id) }.buttonStyle(PrimaryButtonStyle())
-                    }
-                    .accessibilityIdentifier("banner.pendingInput")
-                }
-                ExitBanner(thread: thread)
+            if !model.showsChat(thread) {
+                banners
             }
-            .padding(.horizontal, 10)
-            .padding(.top, hasBanner ? 8 : 0)
 
             switch ThreadPaneContent.of(thread) {
             case .unmanaged:
@@ -101,6 +77,52 @@ struct ThreadPane: View {
                 ThreadTerminalArea(thread: thread)
             }
         }
+    }
+
+    private var banners: some View {
+        let store = model.store
+        return VStack(spacing: 6) {
+            // Only while the terminal is attached; otherwise OpenElsewhereNotice says it in the pane itself.
+            if let elsewhere = store.openElsewhere(thread.id), case .terminal = ThreadPaneContent.of(thread) {
+                Banner(symbol: "rectangle.on.rectangle", tint: .ccxStatusNeedsInputDot,
+                       title: elsewhere.duplicate
+                           ? "This session is open in two places — \(Brand.name) and \(elsewhere.place)"
+                           : "This session is open in \(elsewhere.place)",
+                       detail: elsewhere.duplicate
+                           ? "Both write to the same conversation. Take it over so only this tab keeps going."
+                           : "Take it over to keep working here. The claude in the other terminal will be closed.") {
+                    Button("Take Over…") { model.sheet = .takeover(thread.id) }
+                        .buttonStyle(PrimaryButtonStyle())
+                }
+            }
+            if thread.awaitingTrust == true, TabExitState.of(thread) == nil {
+                Banner(symbol: "lock.shield", tint: .ccxStatusNeedsInputDot,
+                       title: "Claude asks whether to trust this folder",
+                       detail: thread.workingDirectory.map(Format.shortPath)) {
+                    Text("or answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                    Button("Trust Folder") { Task { await store.trust(thread.id) } }
+                        .buttonStyle(PrimaryButtonStyle())
+                }
+            } else if let p = store.state.pendingPermission(forThread: thread.id) {
+                Banner(symbol: "hand.raised", tint: .ccxStatusNeedsInputDot,
+                       title: "Claude wants to use \(p.toolName)",
+                       detail: p.summary) {
+                    Text("or answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                    Button("Deny") { decide(p, allow: false) }.buttonStyle(SecondaryButtonStyle())
+                    Button("Allow") { decide(p, allow: true) }.buttonStyle(PrimaryButtonStyle())
+                }
+            } else if let q = thread.terminalQuestion(hasPermission: false) {
+                // No card can answer it (Esc, an expired request): say what it asks and go to the terminal.
+                Banner(symbol: "terminal", tint: .ccxStatusNeedsInputDot,
+                       title: "Claude is asking in the terminal", detail: q.text) {
+                    Button("Show Terminal") { model.showTerminal(thread.id) }.buttonStyle(PrimaryButtonStyle())
+                }
+                .accessibilityIdentifier("banner.pendingInput")
+            }
+            ExitBanner(thread: thread)
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, hasBanner ? 8 : 0)
     }
 
     private func decide(_ p: PermissionRequest, allow: Bool) {
@@ -251,8 +273,16 @@ private struct ThreadHeader: View {
                 }
                 .accessibilityIdentifier("drawer-button")
             }
+            if thread.canShowChat {
+                let chat = model.showsChat(thread)
+                BarButton(symbol: chat ? "apple.terminal" : "bubble.left.and.text.bubble.right",
+                          help: chat ? "Show Terminal (⌥⌘T)" : "Show Chat (⌥⌘T)") {
+                    model.toggleChat(thread)
+                }
+                .accessibilityIdentifier("thread.toggleChat")
+            }
             BarButton(symbol: "magnifyingglass", help: "Find in History (⌘F)") { model.history(thread.id).open() }
-                .disabled(thread.isUnmanaged)
+                .disabled(thread.isUnmanaged || model.showsChat(thread))
             Menu {
                 ThreadMenuItems(thread: thread)
             } label: {

@@ -36,8 +36,8 @@ struct TabBarView: View {
             }
             PlusMenuButton()
             WindowDragArea().frame(minWidth: 24, maxWidth: .infinity, maxHeight: .infinity)
-            BarButton(symbol: "sidebar.right", help: "Agents & Transcript (⌘B)", active: model.rightPanel != nil) {
-                model.toggleRightPanel()
+            BarButton(symbol: "sidebar.right", help: "Agents Panel (⌘B)", active: model.agentsPanelOpen) {
+                model.toggleAgentsPanel()
             }
             .padding(.trailing, 8)
         }

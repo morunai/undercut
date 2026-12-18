@@ -53,6 +53,8 @@ protocol DaemonAPI: Sendable {
     /// `processes`: exactly the `openElsewhere.processes` the user confirmed; 409 when that set changed.
     func takeoverThread(id: String, processes: [ProcessIdentity]) async throws -> CcxThread?
 
+    /// `POST /v1/threads/:id/prompt`: ordinary prompt text, including a leading slash.
+    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse
     /// `GET /v1/threads/:id/transcript[?agentId][&cursor]`: the newest page (`cursor == nil`) or the page before
     /// `cursor`; `nextCursor` is absent at the start of the chain.
     func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage

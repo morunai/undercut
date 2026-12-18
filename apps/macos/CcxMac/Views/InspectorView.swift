@@ -1,25 +1,18 @@
 import SwiftUI
 
-/// Right panel: the thread's subagents and background shells (SPEC §5 agent strip + background panel) and a read-only
-/// transcript of the main session or a selected subagent.
+/// Subagents and background shells for the focused pane. Transcripts open in Chat.
 struct InspectorView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        @Bindable var model = model
         VStack(spacing: 0) {
-            Picker("", selection: Binding(get: { model.rightPanel ?? .agents }, set: { model.rightPanel = $0 })) {
-                ForEach(RightPanel.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(10)
+            Text("Agents")
+                .font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).frame(height: 40)
             Divider().opacity(0.4)
-            if let t = model.selectedThread {
-                switch model.rightPanel ?? .agents {
-                case .agents: AgentsList(thread: t)
-                case .transcript: TranscriptList(threadId: t.id, agentId: selectedAgentClaudeId(t))
-                }
+            if let t = model.activeThread {
+                AgentsList(thread: t)
             } else {
                 Text("Open a thread to see its agents.")
                     .font(.system(size: 12)).foregroundStyle(Chrome.textTertiary)
@@ -28,11 +21,6 @@ struct InspectorView: View {
         }
         .background(Color.ccxSurfacePanel.opacity(0.6))
     }
-
-    private func selectedAgentClaudeId(_ t: CcxThread) -> String? {
-        guard let id = model.selectedAgentId else { return nil }
-        return model.store.state.agents.first { $0.id == id && $0.threadID == t.id }?.agentID
-    }
 }
 
 private struct AgentsList: View {
@@ -40,15 +28,16 @@ private struct AgentsList: View {
     var thread: CcxThread
 
     var body: some View {
+        let selected = model.chatAgent(for: thread)
         let agents = model.store.recentAgents(threadId: thread.id)
         let all = model.store.state.agents(forThread: thread.id)
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
                 AgentRow(title: "Main", subtitle: thread.status.label, symbol: "sparkle",
-                         status: nil, threadStatus: thread.status, selected: model.selectedAgentId == nil) {
-                    model.selectedAgentId = nil
-                    model.rightPanel = .transcript
+                         status: nil, threadStatus: thread.status, selected: model.showsChat(thread) && selected == nil) {
+                    model.showChat(thread)
                 }
+                .disabled(!thread.canShowChat)
                 if agents.isEmpty {
                     Text("No subagents or background shells in the last hour.")
                         .font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary)
@@ -56,11 +45,10 @@ private struct AgentsList: View {
                 }
                 ForEach(agents, id: \.id) { a in
                     AgentRow(title: a.label, subtitle: subtitle(a), symbol: a.kind == .shell ? "apple.terminal" : "diamond",
-                             status: a.status, threadStatus: nil, selected: model.selectedAgentId == a.id) {
-                        guard a.kind == .subagent else { return }
-                        model.selectedAgentId = a.id
-                        model.rightPanel = .transcript
+                             status: a.status, threadStatus: nil, selected: selected?.id == a.id) {
+                        model.showChat(thread, agent: a)
                     }
+                    .disabled(!thread.canShowChat || a.kind != .subagent)
                 }
                 let done = all.count { $0.status == .done }, failed = all.count { $0.status == .failed }
                 if done + failed > 0 {
@@ -114,89 +102,5 @@ private struct AgentRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-    }
-}
-
-/// Read-only transcript (rendered from the session jsonl through the daemon), newest at the bottom.
-private struct TranscriptList: View {
-    @Environment(AppModel.self) private var model
-    var threadId: String
-    var agentId: String?
-
-    var body: some View {
-        let messages = model.store.transcript(threadId: threadId, agentId: agentId)
-        let items = ChatItem.grouped(from: messages)
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if agentId != nil {
-                        Button { model.selectedAgentId = nil } label: {
-                            Label("Back to main", systemImage: "chevron.left").font(.system(size: 11.5))
-                        }
-                        .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink)
-                    }
-                    if model.store.hasOlderTranscript(threadId: threadId, agentId: agentId) {
-                        Button("Load earlier messages") {
-                            Task { await model.store.loadOlderTranscript(threadId: threadId, agentId: agentId) }
-                        }
-                        .buttonStyle(.plain).font(.system(size: 11.5)).foregroundStyle(Color.ccxTextLink)
-                        .frame(maxWidth: .infinity)
-                    }
-                    if items.isEmpty {
-                        Text("No messages yet.").font(.system(size: 12)).foregroundStyle(Chrome.textTertiary)
-                    }
-                    ForEach(items) { item in
-                        TranscriptItemView(item: item).id(item.id)
-                    }
-                }
-                .padding(12)
-            }
-            // Follow new messages at the end (loading an earlier page must not jump to the bottom).
-            .onChange(of: items.last?.id) { _, _ in
-                if let last = items.last { proxy.scrollTo(last.id, anchor: .bottom) }
-            }
-            .onAppear { if let last = items.last { proxy.scrollTo(last.id, anchor: .bottom) } }
-        }
-        .task(id: "\(threadId)|\(agentId ?? "")|\(model.store.connectionEpoch)") {
-            await model.store.loadTranscript(threadId: threadId, agentId: agentId)
-        }
-    }
-}
-
-private struct TranscriptItemView: View {
-    var item: ChatItem
-
-    var body: some View {
-        switch item {
-        case .user(let m):
-            Text(m.text ?? "")
-                .font(.system(size: 12.5))
-                .foregroundStyle(Chrome.textPrimary)
-                .textSelection(.enabled)
-                .padding(.horizontal, 10).padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.07)))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        case .assistant(let m):
-            Text(LocalizedStringKey(m.text ?? ""))
-                .font(.system(size: 12.5))
-                .foregroundStyle(Chrome.textPrimary)
-                .textSelection(.enabled)
-        case .activity(_, let items):
-            HStack(spacing: 6) {
-                Image(systemName: "wrench.and.screwdriver").font(.system(size: 10))
-                Text(ChatItem.activitySummary(items)).font(.system(size: 11.5))
-            }
-            .foregroundStyle(Chrome.textTertiary)
-        case .boundary:
-            HStack { Rectangle().fill(Chrome.hairline).frame(height: 1); Text("Context compacted").font(.system(size: 10.5)); Rectangle().fill(Chrome.hairline).frame(height: 1) }
-                .foregroundStyle(Chrome.textTertiary)
-        case .note(let m):
-            Text(m.noteText).font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
-        case .tool(let use, _):
-            Text("\(use.name ?? "Tool") \(ToolSummary.summary(toolName: use.name ?? "", input: use.inputValue))")
-                .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Chrome.textTertiary).lineLimit(2)
-        default:
-            EmptyView()
-        }
     }
 }
