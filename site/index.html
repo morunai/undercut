@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Undercut: a native Mac home for Claude Code</title>
+<meta name="description" content="A native Mac and iPhone home for the real Claude Code CLI. Sessions live in a private tmux server, so closing or crashing a window never kills them.">
+<meta property="og:title" content="Undercut">
+<meta property="og:description" content="A native Mac and iPhone home for the real Claude Code CLI. Quit the app. Claude keeps working.">
+<meta property="og:image" content="media/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="media/icon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --bg: #111214;
+    --bg-2: #18191c;
+    --line: rgba(255,255,255,.09);
+    --text: #ececef;
+    --dim: #9a9ca3;
+    --amber: #f5b83d;
+    --radius: 14px;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 17px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; }
+  code { font: .88em ui-monospace, "SF Mono", Menlo, monospace; background: rgba(255,255,255,.07); padding: .12em .4em; border-radius: 5px; }
+  .wrap { max-width: 1160px; margin: 0 auto; padding: 0 28px; }
+
+  header.top { display: flex; align-items: center; justify-content: space-between; padding: 22px 0; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; text-decoration: none; letter-spacing: -.01em; }
+  .brand img { width: 28px; height: 28px; }
+  nav a { color: var(--dim); text-decoration: none; margin-left: 22px; font-size: 15px; }
+  nav a:hover { color: var(--text); }
+
+  .hero { text-align: center; padding: 64px 0 40px; }
+  .hero img.icon { width: 112px; height: 112px; filter: drop-shadow(0 18px 30px rgba(0,0,0,.45)); }
+  h1 { font-size: clamp(40px, 6vw, 64px); line-height: 1.05; letter-spacing: -.035em; margin: 22px 0 14px; font-weight: 700; }
+  .lede { font-size: clamp(18px, 2.1vw, 21px); color: var(--dim); max-width: 680px; margin: 0 auto; }
+  .lede strong { color: var(--text); font-weight: 600; }
+  .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin: 30px 0 10px; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 22px; border-radius: 999px; font-weight: 600; font-size: 16px; text-decoration: none; border: 1px solid var(--line); }
+  .btn.primary { background: var(--amber); color: #1a1407; border-color: transparent; }
+  .btn.primary:hover { filter: brightness(1.06); }
+  .btn.ghost:hover { background: rgba(255,255,255,.05); }
+  .fine { color: var(--dim); font-size: 13.5px; margin-top: 10px; }
+
+  .shot { margin: 34px auto 0; border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); box-shadow: 0 40px 90px rgba(0,0,0,.55); background: var(--bg-2); }
+  .shot img { display: block; width: 100%; height: auto; }
+
+  section { padding: 92px 0 0; }
+  .kicker { color: var(--amber); font-size: 14px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; margin: 0 0 10px; }
+  h2 { font-size: clamp(30px, 4vw, 42px); line-height: 1.1; letter-spacing: -.025em; margin: 0 0 14px; }
+  .sub { color: var(--dim); max-width: 720px; margin: 0; }
+  .center { text-align: center; }
+  .center .sub { margin: 0 auto; }
+
+  .tour { display: grid; gap: 80px; margin-top: 50px; }
+  .row h3 { font-size: 24px; letter-spacing: -.015em; margin: 0 0 6px; }
+  .row p { color: var(--dim); margin: 0; max-width: 760px; }
+  .row .shot { margin-top: 22px; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 40px; }
+  .card { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px 22px 20px; }
+  .card h3 { font-size: 17px; margin: 0 0 6px; }
+  .card p { color: var(--dim); font-size: 15.5px; margin: 0; }
+
+  .phone { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 56px; align-items: center; }
+  .phone img { width: 100%; border-radius: 34px; border: 1px solid var(--line); box-shadow: 0 30px 70px rgba(0,0,0,.5); }
+  @media (max-width: 760px) { .phone { grid-template-columns: 1fr; } .phone img { max-width: 300px; margin: 0 auto; display: block; } }
+
+  .install { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 30px; margin-top: 36px; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 28px; }
+  .install h3 { margin: 0 0 8px; font-size: 17px; }
+  .install ol, .install ul { margin: 0; padding-left: 20px; color: var(--dim); font-size: 15.5px; }
+  .install li { margin: 4px 0; }
+  pre { background: #0b0c0e; border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; overflow-x: auto; font: 13.5px/1.6 ui-monospace, "SF Mono", Menlo, monospace; color: #d7d8dc; margin: 10px 0 0; }
+
+  footer { margin: 110px 0 0; padding: 30px 0 50px; border-top: 1px solid var(--line); color: var(--dim); font-size: 14px; display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+  footer a { color: var(--dim); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="./"><img src="media/icon.svg" alt="">Undercut</a>
+    <nav>
+      <a href="#tour">Tour</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/morunai/undercut">GitHub</a>
+    </nav>
+  </header>
+
+  <div class="hero">
+    <img class="icon" src="media/icon.svg" alt="Undercut icon">
+    <h1>Quit the app.<br>Claude keeps working.</h1>
+    <p class="lede">A native Mac and iPhone home for the <strong>real Claude Code CLI</strong>. Sessions live in a private
+      tmux server, so closing or crashing a window never kills them.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/morunai/undercut/releases/latest">Download for Mac</a>
+      <a class="btn ghost" href="https://github.com/morunai/undercut">View the source</a>
+    </div>
+    <p class="fine">Free and open source · macOS 14+ on Apple silicon · not signed with a Developer ID</p>
+    <div class="shot"><img src="media/hero.png" width="1920" height="1080" alt="Undercut main window. The sidebar lists projects, threads and a violet “Checkout v2” group. One thread is waiting for review, two are working, and the open tab shows Claude Code editing a file and running tests."></div>
+  </div>
+
+  <section class="center">
+    <p class="kicker">Crash-proof</p>
+    <h2>Close it, crash it, update it.</h2>
+    <p class="sub">A small background service keeps every session in its own tmux server, outside the app window.
+      Reopen Undercut and every thread is where you left it. After a reboot, a dormant thread resumes its
+      conversation when you open it.</p>
+    <div class="shot"><img src="media/survive.gif" width="1920" height="1080" loading="lazy" alt="A Claude session is adding rate limiting in Undercut. The app quits with ⌘Q and then reopens. The same session is still running, and its progress counter has moved on."></div>
+  </section>
+
+  <section id="tour">
+    <div class="center">
+      <p class="kicker">Tour</p>
+      <h2>The terminal you already use, with a home around it.</h2>
+      <p class="sub">Every tab is the untouched Claude Code TUI: every flag, slash command, hook and plugin works as it
+        does in a terminal. Undercut adds the tree, the status and the safety net.</p>
+    </div>
+    <div class="tour">
+      <div class="row">
+        <h3>Workspaces and lanes</h3>
+        <p>Point a project at a folder of repos. The git worktrees a session creates show up as lanes under its
+          thread, with a dot for uncommitted changes, and you can open a shell in any of them.</p>
+        <div class="shot"><img src="media/workspace-lanes.png" width="1920" height="1080" loading="lazy" alt="A workspace project with two child repositories. Its thread created a git worktree (a lane) on the same branch in each repository. The sidebar lists both lanes under the thread."></div>
+      </div>
+      <div class="row">
+        <h3>Split panes and a terminal drawer</h3>
+        <p>Put Claude next to a shell, and keep a dev server in the drawer below. Its tab shows the port it listens on.</p>
+        <div class="shot"><img src="media/split-and-drawer.png" width="1920" height="1080" loading="lazy" alt="Two panes side by side: Claude on the left and a shell with test results and git status on the right. Below Claude, a terminal drawer runs a dev server, and its tab shows the port chip :5173."></div>
+      </div>
+      <div class="row">
+        <h3>Deleting is never a surprise</h3>
+        <p>A preview says exactly what goes. Dirty worktrees, ignored files Git can’t restore and unmerged branches
+          stay unless you say otherwise.</p>
+        <div class="shot"><img src="media/delete-sheet.png" width="1920" height="1080" loading="lazy" alt="The delete sheet for a worktree thread. It keeps the worktree folder because it holds an ignored .env.local file that Git can’t restore, and keeps the branch with it."></div>
+      </div>
+      <div class="row">
+        <h3>Jump anywhere with ⌘K</h3>
+        <p>Threads with their status, project, group and branch, workspace lanes and commands, one keystroke away.</p>
+        <div class="shot"><img src="media/palette.png" width="1920" height="1080" loading="lazy" alt="The command palette lists threads with their status, project, group and branch, followed by workspace lanes and commands."></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="phone">
+      <div>
+        <p class="kicker">iPhone</p>
+        <h2>Answer Claude from your phone.</h2>
+        <p class="sub">Pair over your own Tailscale network with a QR code. See which threads need you, read the chat,
+          tap Allow or Deny on a permission prompt, or open the real TUI in a terminal tab. Each phone gets its own
+          revocable key, and it works with any Claude Code backend.</p>
+      </div>
+      <img src="media/ios.png" loading="lazy" alt="The iPhone app lists a project’s threads. Two need input and show Review buttons, one is working with a subagent, and a fork is idle.">
+    </div>
+  </section>
+
+  <section>
+    <div class="center">
+      <p class="kicker">Details</p>
+      <h2>Small, native, and careful.</h2>
+    </div>
+    <div class="grid">
+      <div class="card"><h3>Project → thread → fork</h3><p>A fork opens in a new tab and keeps its place in the tree. Threads name themselves through a small MCP server.</p></div>
+      <div class="card"><h3>Live status</h3><p>Working, needs input or idle, from hooks and the TUI’s own spinner line. Context and rate-limit meters from the statusline.</p></div>
+      <div class="card"><h3>Sessions started elsewhere</h3><p>Sees <code>claude</code> sessions from any terminal, and can take one over into a tab. Anything started here still <code>--resume</code>s in a plain terminal.</p></div>
+      <div class="card"><h3>Native through and through</h3><p>SwiftUI and AppKit with a native terminal view. No Electron, no web view, no hosted relay.</p></div>
+      <div class="card"><h3>Any backend</h3><p>Subscription, API key, Bedrock, Vertex or a compatible endpoint. Undercut never signs in on its own.</p></div>
+      <div class="card"><h3>A CLI too</h3><p><code>ccx attach "fix login"</code> drops any terminal into the same session.</p></div>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="center">
+      <p class="kicker">Install</p>
+      <h2>Get started</h2>
+    </div>
+    <div class="install">
+      <div>
+        <h3>Download</h3>
+        <ol>
+          <li>Get the DMG from <a href="https://github.com/morunai/undercut/releases/latest">the latest release</a> (Apple silicon).</li>
+          <li>Drag <code>ccx.app</code> to Applications.</li>
+          <li>It isn’t signed with a Developer ID: the first time, choose <em>Open Anyway</em> in System Settings → Privacy &amp; Security.</li>
+        </ol>
+      </div>
+      <div>
+        <h3>You’ll need</h3>
+        <ul>
+          <li>macOS 14 or later</li>
+          <li><code>tmux</code> and <code>git</code></li>
+          <li>Claude Code (<code>claude</code>) on your <code>PATH</code>, signed in</li>
+          <li>For the phone: Tailscale on the Mac and the iPhone</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Or build it</h3>
+        <pre>git clone https://github.com/morunai/undercut.git
+cd undercut && bun install
+cd apps/macos && xcodegen generate</pre>
+        <p class="fine">Full steps in the <a href="https://github.com/morunai/undercut#build-from-source">README</a>.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <span>Undercut is a personal tool, shared as-is. Unofficial, and not affiliated with or endorsed by Anthropic.</span>
+    <span><a href="https://github.com/morunai/undercut">Source</a> · <a href="https://github.com/morunai/undercut/blob/main/docs/USING.md">Guide</a> · <a href="https://github.com/morunai/undercut/blob/main/docs/adr/0002-security.md">Security</a></span>
+  </footer>
+</div>
+</body>
+</html>
