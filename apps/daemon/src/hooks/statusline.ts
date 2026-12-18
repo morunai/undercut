@@ -16,7 +16,8 @@ function nonNeg(v: number | undefined): number | undefined {
 /** `resets_at` (epoch seconds) as epoch ms; a value already in ms is taken as is. */
 function resetMs(v: number | undefined): number | undefined {
   if (v === undefined || !Number.isFinite(v) || v <= 0) return undefined;
-  return Math.round(v < 1e12 ? v * 1000 : v);
+  const ms = Math.round(v < 1e12 ? v * 1000 : v);
+  return ms < 1e14 ? ms : undefined; // past year 5000: garbage, and not a whole number the app could decode
 }
 
 /**

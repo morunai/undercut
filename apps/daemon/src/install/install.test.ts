@@ -272,4 +272,22 @@ describe("ensureLaunchSettings: the statusline relay runs the user's own statusL
     ensureLaunchSettings(ccxHome, { binDir, shell: null, userSettingsPath });
     expect(JSON.parse(read(path)).statusLine).toBeUndefined();
   });
+
+  test("after `ccx install`, claudes launched before it keep the user's statusline (the stashed original)", () => {
+    const dir = tempDir("launch-");
+    const ccxHome = join(dir, "ccx");
+    const userSettingsPath = join(dir, "settings.json");
+    writeFileSync(userSettingsPath, JSON.stringify({ statusLine: { type: "command", command: "echo mine" } }));
+    ensureLaunchSettings(ccxHome, { binDir, shell: null, userSettingsPath });
+    expect(read(join(ccxHome, "launch-statusline.cmd"))).toBe("echo mine\n");
+
+    // `ccx install` stashes the original and wraps the user's statusLine.
+    writeFileSync(join(ccxHome, "statusline.original.cmd"), "echo mine\n");
+    writeFileSync(
+      userSettingsPath,
+      JSON.stringify({ statusLine: { type: "command", command: "/x/ccx-statusline # ccx:managed" } }),
+    );
+    ensureLaunchSettings(ccxHome, { binDir, shell: null, userSettingsPath });
+    expect(read(join(ccxHome, "launch-statusline.cmd"))).toBe("echo mine\n");
+  });
 });

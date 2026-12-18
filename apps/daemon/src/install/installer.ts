@@ -271,9 +271,22 @@ export function ensureLaunchSettings(
   const shell = opts.shell === undefined ? defaultShell() : opts.shell;
   const userSettingsPath =
     opts.userSettingsPath ?? join(claudeConfigDir(process.env.HOME ?? homedir(), process.env), "settings.json");
-  const { statusLine, originalCommand } = launchStatusline({ binDir, shell }, readUserSettings(userSettingsPath));
-  ensureFile(ccxHome, join(ccxHome, LAUNCH_STATUSLINE_CMD), originalCommand === null ? "" : `${originalCommand}\n`);
+  const { statusLine, originalCommand, managed } = launchStatusline(
+    { binDir, shell },
+    readUserSettings(userSettingsPath),
+  );
+  // Claudes already running keep the relay of their launch: after `ccx install` they run the stashed original.
+  const command = managed ? readText(join(ccxHome, STASH_CMD)) : originalCommand === null ? "" : `${originalCommand}\n`;
+  ensureFile(ccxHome, join(ccxHome, LAUNCH_STATUSLINE_CMD), command);
   return ensureFile(ccxHome, launchSettingsPath(ccxHome), renderLaunchSettings({ binDir, shell }, statusLine));
+}
+
+function readText(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
 }
 
 /** The user's settings.json, parsed; undefined when missing or not JSON (then: no statusLine of theirs to run). */

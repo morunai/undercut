@@ -223,16 +223,17 @@ export function launchStatuslineCommand(opts: Pick<Options, "binDir" | "shell">)
  * What the `--settings` file does with the statusline, given the user's settings.json (parsed; anything else is
  * treated as having no statusLine). `--settings` replaces the user's statusLine, so the relay runs the user's
  * command itself (LAUNCH_STATUSLINE_CMD), with the same other fields (padding…): the TUI shows what it showed.
- * - The user's statusLine is already the ccx wrapper (`ccx install`): leave it alone (it relays already).
+ * - The user's statusLine is already the ccx wrapper (`ccx install`): leave it alone (it relays already); `managed`
+ *   says so, and the launch command file then gets the stashed original, for claudes started before the install.
  * - A statusLine that is not a command (a future type): leave it alone, no relay.
  * - No statusLine: relay only (prints nothing, as `ccx install` does).
  */
 export function launchStatusline(
   opts: Pick<Options, "binDir" | "shell">,
   userSettings: unknown,
-): { statusLine?: Obj; originalCommand: string | null } {
+): { statusLine?: Obj; originalCommand: string | null; managed?: true } {
   const cur = isObj(userSettings) ? userSettings.statusLine : undefined;
-  if (isManagedCommand(cur)) return { originalCommand: null };
+  if (isManagedCommand(cur)) return { originalCommand: null, managed: true };
   const command = launchStatuslineCommand(opts);
   if (cur === undefined || cur === null) return { statusLine: { type: "command", command }, originalCommand: null };
   if (!isObj(cur) || (cur.type !== undefined && cur.type !== "command") || typeof cur.command !== "string") {

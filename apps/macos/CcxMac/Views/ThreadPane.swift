@@ -215,7 +215,11 @@ private struct ThreadHeader: View {
             }
             let lines = store.state.statuslines.values
             let now = Date.now
-            let fiveHour = AccountLimits.fiveHour(lines, now: now), sevenDay = AccountLimits.sevenDay(lines, now: now)
+            // A thread that replied without limits of its own (an API key, Bedrock) shows its cost, not limits other
+            // threads report. Before its first reply it can't tell: the account's limits show.
+            let ownsLimits = s.map { $0.limit5HPct != nil || $0.limit7DPct != nil || $0.contextPct == nil } ?? true
+            let fiveHour = ownsLimits ? AccountLimits.fiveHour(lines, now: now) : nil
+            let sevenDay = ownsLimits ? AccountLimits.sevenDay(lines, now: now) : nil
             // A Claude thread always has its meters, `ctx –` until it reports, so the header does not jump.
             if !store.isPlainShell(thread) || s != nil || fiveHour != nil || sevenDay != nil {
                 Meters(statusline: s, fiveHour: fiveHour, sevenDay: sevenDay, now: now,

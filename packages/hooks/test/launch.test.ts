@@ -149,7 +149,7 @@ describe("launch statusline: the relay runs the user's own statusLine", () => {
 
   test("already the ccx wrapper (`ccx install`): left alone, it relays already", () => {
     const user = { statusLine: { type: "command", command: `/bin/sh /x/ccx-statusline ${MANAGED_MARKER}` } };
-    expect(launchStatusline(opts, user)).toEqual({ originalCommand: null });
+    expect(launchStatusline(opts, user)).toEqual({ originalCommand: null, managed: true });
   });
 
   test("no statusLine: relay only (prints nothing); anything unexpected: left alone", () => {
