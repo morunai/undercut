@@ -1,0 +1,94 @@
+# Builds the Mac app (daemon bundled) and packs it into a DMG: an artifact of the run on every push to main that
+# touches the code, and a GitHub release when a version tag (v1.2.3) is pushed. Ad-hoc signed, not notarized:
+# macOS blocks the first launch (README, "Download").
+name: dmg
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "docs/**", "apps/ios/**"]
+  pull_request:
+    paths: [".github/workflows/dmg.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dmg-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dmg:
+    runs-on: macos-latest  # macOS 26 on Apple silicon, with Xcode 26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the daemon's build id comes from `git describe`
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Xcode 26
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Name and version
+        id: meta
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#v}
+          else
+            version=$(sed -n 's/^ *MARKETING_VERSION: "\(.*\)"/\1/p' apps/macos/project.yml)-$(git rev-parse --short HEAD)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dmg=Undercut-$version-arm64.dmg" >> "$GITHUB_OUTPUT"
+
+      - name: Build the app
+        run: |
+          xcodebuild -project apps/macos/CcxMac.xcodeproj -scheme Ccx -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/dd" -destination 'generic/platform=macOS' \
+            ARCHS=arm64 MARKETING_VERSION="${{ steps.meta.outputs.version }}" build
+          codesign --verify --deep --strict "$RUNNER_TEMP/dd/Build/Products/Release/ccx.app"
+
+      - name: Pack the DMG
+        run: |
+          root="$RUNNER_TEMP/dmg"
+          mkdir -p "$root"
+          ditto "$RUNNER_TEMP/dd/Build/Products/Release/ccx.app" "$root/ccx.app"
+          ln -s /Applications "$root/Applications"
+          hdiutil create -volname Undercut -srcfolder "$root" -fs HFS+ -format UDZO -ov "${{ steps.meta.outputs.dmg }}"
+          hdiutil verify "${{ steps.meta.outputs.dmg }}"
+          shasum -a 256 "${{ steps.meta.outputs.dmg }}" | tee "${{ steps.meta.outputs.dmg }}.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.dmg }}
+          path: |
+            ${{ steps.meta.outputs.dmg }}
+            ${{ steps.meta.outputs.dmg }}.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: dmg
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Undercut $GITHUB_REF_NAME" --generate-notes Undercut-*.dmg Undercut-*.dmg.sha256

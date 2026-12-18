@@ -30,6 +30,14 @@
       "type": "number",
       "description": "0..100"
     },
+    "limit5hResetsAt": {
+      "type": "integer",
+      "description": "Epoch ms the 5-hour window resets (rate_limits.five_hour.resets_at). Kept like limit5hPct."
+    },
+    "limit7dResetsAt": {
+      "type": "integer",
+      "description": "Epoch ms the 7-day window resets (rate_limits.seven_day.resets_at). Kept like limit7dPct."
+    },
     "raw": {
       "type": "object",
       "description": "Unmodified statusline stdin JSON."

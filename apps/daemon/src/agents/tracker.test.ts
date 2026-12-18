@@ -322,6 +322,20 @@ describe("rules", () => {
     expect(ended.payload.agent).toMatchObject({ status: "done", endedAt: T0 + 1 });
   });
 
+  test("a foreground agent stopped with Esc (a result with neither status nor id) is interrupted, not left running", () => {
+    tracker.apply(tu());
+    tracker.apply({
+      kind: "agent_meta",
+      sessionId: "ses_a",
+      agentId: "a1",
+      meta: { toolUseId: "toolu_1" },
+      transcriptPath: "/t",
+      at: T0 + 1,
+    });
+    tracker.apply({ kind: "tool_result", sessionId: "ses_a", toolUseId: "toolu_1", at: T0 + 2 });
+    expect(store.getAgent("toolu_1")).toMatchObject({ status: "interrupted", endedAt: T0 + 2 });
+  });
+
   test("buffered signals expire", () => {
     tracker.apply({ kind: "subagent_start", sessionId: "ses_a", agentId: "ghost", at: T0 });
     expect(tracker.bufferedCount).toBe(1);

@@ -8,6 +8,7 @@ import { tempDir } from "../testing";
 import {
   type CcxInstallOptions,
   defaultHookBins,
+  ensureLaunchSettings,
   ensureMcpConfig,
   mcpConfigPath,
   renderMcpConfig,
@@ -224,5 +225,69 @@ describe("ensureMcpConfig (for the launcher's --mcp-config)", () => {
     });
     expect(existsSync(MCP_ENTRY)).toBe(true);
     expect(JSON.stringify(server)).not.toMatch(/token|CCX_/i);
+  });
+});
+
+describe("ensureLaunchSettings: the statusline relay runs the user's own statusLine", () => {
+  const binDir = "/opt/ccx/hooks";
+
+  test("copies the user's command for the relay and puts the relay in --settings, refreshed on change", () => {
+    const dir = tempDir("launch-");
+    const ccxHome = join(dir, "ccx");
+    const userSettingsPath = join(dir, "settings.json");
+    writeFileSync(
+      userSettingsPath,
+      JSON.stringify({ statusLine: { type: "command", command: "echo mine", padding: 1 } }),
+    );
+    const path = ensureLaunchSettings(ccxHome, { binDir, shell: null, userSettingsPath });
+    const settings = JSON.parse(read(path));
+    expect(settings.statusLine).toEqual({
+      type: "command",
+      command: `${binDir}/ccx-statusline --ccx-launch`,
+      padding: 1,
+    });
+    expect(Object.keys(settings.hooks).length).toBeGreaterThan(0);
+    expect(read(join(ccxHome, "launch-statusline.cmd"))).toBe("echo mine\n");
+    expect(statSync(join(ccxHome, "launch-statusline.cmd")).mode & 0o777).toBe(0o600);
+
+    // The user changes their statusline: the next launch runs the new one.
+    writeFileSync(userSettingsPath, JSON.stringify({ statusLine: { type: "command", command: "echo new" } }));
+    ensureLaunchSettings(ccxHome, { binDir, shell: null, userSettingsPath });
+    expect(read(join(ccxHome, "launch-statusline.cmd"))).toBe("echo new\n");
+    expect(JSON.parse(read(path)).statusLine.padding).toBeUndefined();
+  });
+
+  test("no settings file or no statusLine: relay only, prints nothing; `ccx install` wrapper: left to it", () => {
+    const dir = tempDir("launch-");
+    const ccxHome = join(dir, "ccx");
+    const userSettingsPath = join(dir, "settings.json");
+    const path = ensureLaunchSettings(ccxHome, { binDir, shell: null, userSettingsPath });
+    expect(JSON.parse(read(path)).statusLine.command).toBe(`${binDir}/ccx-statusline --ccx-launch`);
+    expect(read(join(ccxHome, "launch-statusline.cmd"))).toBe("");
+
+    writeFileSync(
+      userSettingsPath,
+      JSON.stringify({ statusLine: { type: "command", command: "/x/ccx-statusline # ccx:managed" } }),
+    );
+    ensureLaunchSettings(ccxHome, { binDir, shell: null, userSettingsPath });
+    expect(JSON.parse(read(path)).statusLine).toBeUndefined();
+  });
+
+  test("after `ccx install`, claudes launched before it keep the user's statusline (the stashed original)", () => {
+    const dir = tempDir("launch-");
+    const ccxHome = join(dir, "ccx");
+    const userSettingsPath = join(dir, "settings.json");
+    writeFileSync(userSettingsPath, JSON.stringify({ statusLine: { type: "command", command: "echo mine" } }));
+    ensureLaunchSettings(ccxHome, { binDir, shell: null, userSettingsPath });
+    expect(read(join(ccxHome, "launch-statusline.cmd"))).toBe("echo mine\n");
+
+    // `ccx install` stashes the original and wraps the user's statusLine.
+    writeFileSync(join(ccxHome, "statusline.original.cmd"), "echo mine\n");
+    writeFileSync(
+      userSettingsPath,
+      JSON.stringify({ statusLine: { type: "command", command: "/x/ccx-statusline # ccx:managed" } }),
+    );
+    ensureLaunchSettings(ccxHome, { binDir, shell: null, userSettingsPath });
+    expect(read(join(ccxHome, "launch-statusline.cmd"))).toBe("echo mine\n");
   });
 });

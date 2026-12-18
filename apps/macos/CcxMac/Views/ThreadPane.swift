@@ -213,8 +213,17 @@ private struct ThreadHeader: View {
             } else if let cwd = thread.workingDirectory {
                 Chip(text: (cwd as NSString).lastPathComponent, symbol: "folder").help(cwd)
             }
-            if let s {
-                Meters(statusline: s)
+            let lines = store.state.statuslines.values
+            let now = Date.now
+            // A thread that replied without limits of its own (an API key, Bedrock) shows its cost, not limits other
+            // threads report. Before its first reply it can't tell: the account's limits show.
+            let ownsLimits = s.map { $0.limit5HPct != nil || $0.limit7DPct != nil || $0.contextPct == nil } ?? true
+            let fiveHour = ownsLimits ? AccountLimits.fiveHour(lines, now: now) : nil
+            let sevenDay = ownsLimits ? AccountLimits.sevenDay(lines, now: now) : nil
+            // A Claude thread always has its meters, `ctx –` until it reports, so the header does not jump.
+            if !store.isPlainShell(thread) || s != nil || fiveHour != nil || sevenDay != nil {
+                Meters(statusline: s, fiveHour: fiveHour, sevenDay: sevenDay, now: now,
+                       claude: !store.isPlainShell(thread))
             }
             if model.store.isPlainShell(thread) && TabExitState.of(thread) == nil {
                 Button { model.startClaude(thread.id) } label: {
@@ -266,47 +275,95 @@ private extension ThreadHeader {
     }
 }
 
-/// model · ctx 42% · $3.84 — only the fields the backend reported.
+/// model · ctx ▬▬── 42% · 5h ▬── 12% · 7d ▬▬▬ 92%: this session's context and the account's rate limits (from
+/// the statuslines of all threads). Cost only where there are no limits (API backends). Narrow headers drop
+/// the model, then the bars, then the limits. A Claude thread whose context is unknown shows `ctx –`.
 private struct Meters: View {
-    var statusline: Statusline
+    var statusline: Statusline?
+    var fiveHour: LimitWindow?
+    var sevenDay: LimitWindow?
+    var now: Date
+    var claude = true
 
     var body: some View {
-        HStack(spacing: 8) {
-            if let model = statusline.model {
+        ViewThatFits(in: .horizontal) {
+            row(model: true, bars: true, limits: true)
+            row(model: false, bars: true, limits: true)
+            row(model: false, bars: false, limits: true)
+            row(model: false, bars: false, limits: false)
+        }
+    }
+
+    private func row(model showModel: Bool, bars: Bool, limits: Bool) -> some View {
+        HStack(spacing: 10) {
+            if showModel, let model = statusline?.model {
                 Text(model).font(.system(size: 11, weight: .medium)).foregroundStyle(Chrome.textSecondary).lineLimit(1)
             }
-            if let ctx = statusline.contextPct, ctx.isFinite {
-                MeterBar(label: "ctx", pct: ctx)
+            if let ctx = statusline?.contextPct, ctx.isFinite {
+                MeterBar(label: "ctx", pct: ctx, bar: bars, help: "Context: \(Int(min(max(ctx, 0), 100).rounded()))% of the window used")
+            } else if claude {
+                UnknownMeter(label: "ctx", help: statusline == nil
+                    ? "Context: not reported yet. Claude reports it after each reply; a session started before this "
+                        + "version of \(Brand.name) reports it once reopened."
+                    : "Context: unknown until Claude's next reply (a new session, /clear or /compact).")
             }
-            if let l5 = statusline.limit5HPct, l5.isFinite {
-                MeterBar(label: "5h", pct: l5)
+            if limits, let w = fiveHour {
+                MeterBar(label: "5h", pct: w.shownPct, bar: bars, help: AccountLimits.help("5-hour limit", w, now: now))
             }
-            if let cost = statusline.costUsd, cost.isFinite {
+            if limits, let w = sevenDay {
+                MeterBar(label: "7d", pct: w.shownPct, bar: bars, help: AccountLimits.help("Weekly limit", w, now: now))
+            }
+            if fiveHour == nil, sevenDay == nil, let cost = statusline?.costUsd, cost.isFinite {
                 Text(Format.usd(cost)).font(.system(size: 11, weight: .medium)).monospacedDigit()
                     .foregroundStyle(Chrome.textSecondary)
             }
         }
+        .fixedSize()
+    }
+}
+
+/// "ctx –": a meter whose figure is not known yet (the hover says why).
+private struct UnknownMeter: View {
+    var label: String
+    var help: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label).foregroundStyle(Chrome.textTertiary)
+            Text("–").foregroundStyle(Chrome.textTertiary)
+        }
+        .font(.system(size: 11))
+        .help(help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(help)
     }
 }
 
 private struct MeterBar: View {
     var label: String
     var pct: Double
+    var bar = true
+    var help: String
 
     var body: some View {
         let v = min(max(pct, 0), 100)
         let color: Color = v >= 90 ? .ccxMeterCritical : v >= 70 ? .ccxMeterWarn : .ccxMeterFill
         HStack(spacing: 4) {
             Text(label).foregroundStyle(Chrome.textTertiary)
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.ccxMeterTrack)
-                Capsule().fill(color).frame(width: 26 * v / 100)
+            if bar {
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.ccxMeterTrack)
+                    Capsule().fill(color).frame(width: 26 * v / 100)
+                }
+                .frame(width: 26, height: 4)
             }
-            .frame(width: 26, height: 4)
-            Text("\(Int(v.rounded()))%").foregroundStyle(Chrome.textSecondary).monospacedDigit()
+            Text("\(Int(v.rounded()))%").foregroundStyle(v >= 90 ? Color.ccxMeterCritical : v >= 70 ? Color.ccxMeterWarn : Chrome.textSecondary)
+                .monospacedDigit()
         }
         .font(.system(size: 11))
-        .help("\(label) \(Int(v.rounded()))%")
+        .help(help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(help)
     }
 }
 

@@ -1339,10 +1339,18 @@ export type Statusline = {
      */
     limit5hPct?: number;
     /**
+     * Epoch ms the 5-hour window resets (rate_limits.five_hour.resets_at). Kept like limit5hPct.
+     */
+    limit5hResetsAt?: number;
+    /**
      * 0..100
      */
     limit7dPct?: number;
-    model?:      string;
+    /**
+     * Epoch ms the 7-day window resets (rate_limits.seven_day.resets_at). Kept like limit7dPct.
+     */
+    limit7dResetsAt?: number;
+    model?:           string;
     /**
      * Unmodified statusline stdin JSON.
      */
