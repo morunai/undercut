@@ -1,8 +1,8 @@
 import XCTest
 @testable import Ccx
 
-/// Worktrees no thread works in (Claude's own, a tool's, made by hand) are folded under one "Worktrees" header so they
-/// do not push the threads down; a click on one shows it in the detail instead of doing nothing.
+/// Worktrees no thread works in (Claude's own, a tool's, made by hand) are hidden by default behind a count on the
+/// project header so they do not push the threads down; a click on one shows it in the detail instead of doing nothing.
 @MainActor
 final class WorktreeSidebarTests: XCTestCase {
     private func wt(_ name: String, dirty: Bool = false, threads: [String] = []) -> ProjectWorktree {
@@ -21,13 +21,12 @@ final class WorktreeSidebarTests: XCTestCase {
         items.compactMap { if case .worktree(let w) = $0.kind { w.name } else { nil } }
     }
 
-    func testIdleWorktreesAreFoldedUnderOneHeaderByDefault() {
+    func testIdleWorktreesAreOnlyACountOnTheProjectHeaderByDefault() {
         let m = model([wt("a"), wt("b", dirty: true), wt("c", dirty: true), wt("busy", threads: ["thr_1"])])
+        XCTAssertEqual(m.projects[0].idleWorktreeCount, 3, "the busy one has its thread row")
+        XCTAssertEqual(m.projects[0].idleWorktreeDirty, 2)
         let items = SidebarLayout.items(m, selected: nil)
-        let header = items.first { if case .worktrees = $0.kind { true } else { false } }
-        guard case .worktrees("prj_1", 3, 2, false)? = header?.kind else {
-            return XCTFail("one folded header counting the 3 idle worktrees, 2 with changes: \(String(describing: header?.kind))")
-        }
+        XCTAssertFalse(items.contains { if case .worktrees = $0.kind { true } else { false } }, "folded: not even a line")
         XCTAssertTrue(worktreeNames(items).isEmpty, "folded: no worktree rows")
         XCTAssertTrue(items.contains { $0.id == "thr_1" }, "threads are still there")
     }
@@ -36,6 +35,10 @@ final class WorktreeSidebarTests: XCTestCase {
         let m = model([wt("a"), wt("b", dirty: true), wt("c"), wt("d", dirty: true)])
         let items = SidebarLayout.items(m, selected: nil, expandedWorktrees: ["prj_1"])
         XCTAssertEqual(worktreeNames(items), ["b", "d", "a", "c"])
+        let ids = items.map(\.id)
+        XCTAssertEqual(Array(ids.prefix(2)), ["h-prj_1", "wh-prj_1"], "right under the header, where the button is")
+        XCTAssertLessThan(ids.firstIndex(of: "wt-/src/shop/.claude/worktrees/c")!, ids.firstIndex(of: "thr_1")!,
+                          "above the threads")
         guard case .worktrees(_, 4, 2, true)? = items.first(where: { $0.id == "wh-prj_1" })?.kind else {
             return XCTFail("open header")
         }
@@ -46,13 +49,10 @@ final class WorktreeSidebarTests: XCTestCase {
         XCTAssertFalse(items.contains { $0.id == "wh-prj_1" })
     }
 
-    func testKeyboardFoldsAndUnfoldsTheHeader() {
-        let m = model([wt("a")])
-        let closed = SidebarLayout.items(m, selected: nil)
-        XCTAssertEqual(SidebarKeyboard.handle(.right, cursor: "wh-prj_1", items: closed), .setWorktreesExpanded("prj_1", true))
-        XCTAssertEqual(SidebarKeyboard.handle(.enter, cursor: "wh-prj_1", items: closed), .setWorktreesExpanded("prj_1", true))
-        let open = SidebarLayout.items(m, selected: nil, expandedWorktrees: ["prj_1"])
+    func testKeyboardHidesShownWorktrees() {
+        let open = SidebarLayout.items(model([wt("a")]), selected: nil, expandedWorktrees: ["prj_1"])
         XCTAssertEqual(SidebarKeyboard.handle(.left, cursor: "wh-prj_1", items: open), .setWorktreesExpanded("prj_1", false))
+        XCTAssertEqual(SidebarKeyboard.handle(.enter, cursor: "wh-prj_1", items: open), .setWorktreesExpanded("prj_1", false))
     }
 
     func testFoldStateIsRememberedAndAWorktreeClickShowsIt() {
@@ -98,12 +98,13 @@ final class WorktreeSidebarTests: XCTestCase {
         items.compactMap { if case .freeLane(let l) = $0.kind { l.id } else { nil } }
     }
 
-    func testWorkspaceLanesFoldUnderTheWorktreesHeader() {
+    func testWorkspaceLanesAreHiddenLikeWorktrees() {
         let m = workspace(lanes: [("api", false), ("web", true), ("web", false)])
+        XCTAssertEqual(m.projects[0].idleWorktreeCount, 3)
+        XCTAssertEqual(m.projects[0].idleWorktreeDirty, 1)
+        XCTAssertEqual(m.projects[0].subtitle, "2 repos", "lanes are counted on the button, not in the subtitle")
         let closed = SidebarLayout.items(m, selected: nil)
-        guard case .worktrees("prj_1", 3, 1, false)? = closed.first(where: { $0.id == "wh-prj_1" })?.kind else {
-            return XCTFail("one folded header counting 3 lanes, 1 with changes")
-        }
+        XCTAssertFalse(closed.contains { $0.id == "wh-prj_1" })
         XCTAssertTrue(laneIds(closed).isEmpty, "folded: no lane rows")
 
         let open = SidebarLayout.items(m, selected: nil, expandedWorktrees: ["prj_1"])

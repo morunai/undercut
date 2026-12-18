@@ -645,6 +645,10 @@ final class AppModel {
         defaults.set(Array(expandedWorktrees), forKey: "ccx.expandedWorktrees")
     }
 
+    func toggleWorktreesShown(_ projectId: String, _ shown: Bool) {
+        if expandedWorktrees.contains(projectId) != shown { toggleWorktrees(projectId) }
+    }
+
     /// A worktree no thread works in, shown in the detail (path, branch, changes) with what to open there.
     func showWorktree(_ path: String, projectId: String) {
         worktreeLanding = path
