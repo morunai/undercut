@@ -249,7 +249,9 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
       description:
         "Start a brand-new, independent Claude Code session in a new ccx thread (its own tab), " +
         "optionally in a different project. In a repo project the thread gets a new git worktree on a new branch " +
-        "named after `title`, so it never shares this checkout; in a workspace project it runs at the workspace " +
+        "named after `title`, cut from the project's last commit, so it never shares this checkout (uncommitted " +
+        "changes and untracked files are not there: commit first, or describe them in `prompt`); in a workspace " +
+        "project it runs at the workspace " +
         "root, as every workspace thread does. Unlike spawn_fork it does NOT inherit this conversation, so `prompt` " +
         'must be fully self-contained: state the goal, relevant files/paths, constraints and what "done" means. ' +
         "`project` is a project name or id as shown by list_threads; omit it to use this thread's project. " +
@@ -314,7 +316,7 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
         });
         const what = t ? describeThread(t) : `"${cleanTitle}" (the daemon did not return its id; see list_threads)`;
         const where = t?.worktreePath
-          ? ` It works in its own git worktree at ${t.worktreePath}.`
+          ? ` It works in its own git worktree at ${t.worktreePath}, from the last commit: uncommitted changes are not there.`
           : isWorkspace
             ? " It runs at the workspace root."
             : "";
