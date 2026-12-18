@@ -29,10 +29,6 @@ struct ThreadRow: View {
                 } else {
                     StatusGlyph(glyph: row.glyph, size: glyphSize, live: live)
                 }
-                if let icon = kindSymbol {
-                    Image(systemName: icon).font(.system(size: 10.5, weight: .medium)).foregroundStyle(SB.faint)
-                        .frame(width: 13).padding(.trailing, -3)
-                }
                 HStack(spacing: 4) {
                     if row.isFork && !preview {
                         Text("↳").foregroundStyle(SB.faint)
@@ -112,12 +108,13 @@ struct ThreadRow: View {
 
     private var glyphSize: CGFloat { row.isFork && !preview ? 12 : 14 }
 
-    private var kindSymbol: String? {
+    /// Drawn left of the time (`trailing`), never before the title, so every title starts in line.
+    private var kindMark: (symbol: String, help: String)? {
         switch row.kindIcon {
         case .none: nil
-        case .claude: "sparkle"
-        case .terminal: "apple.terminal"
-        case .branch: "arrow.triangle.branch"
+        case .claude: ("sparkle", "Claude")
+        case .terminal: ("apple.terminal", "A terminal tab running Claude")
+        case .branch: ("arrow.triangle.branch", row.branch.map { "In its own worktree, on \($0)" } ?? "In its own worktree")
         }
     }
 
@@ -141,12 +138,28 @@ struct ThreadRow: View {
         return s / (s + 120)
     }
 
-    @ViewBuilder private var trailing: some View {
+    /// The kind mark (a worktree thread's branch, a terminal tab running Claude), then the time / ports / tag, or the ⋯ menu while hovered (Fork lives there and
+    /// in the right-click menu: a hover button for it was easy to mistake and rarely used).
+    private var trailing: some View {
+        HStack(spacing: 5) {
+            if let mark = kindMark {
+                Image(systemName: mark.symbol).font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(SB.faint)
+                    .help(mark.help)
+            }
+            // At least as wide as "000m": "8m", "28m", "now" and the hover ⋯ all keep the branch marks in one column.
+            // Fixed size: a long title in a narrow sidebar must not squeeze it back to the time's own width.
+            ZStack(alignment: .trailing) {
+                Text("000m").font(SB.mono).hidden()
+                status
+            }
+            .fixedSize()
+        }
+    }
+
+    @ViewBuilder private var status: some View {
         if hover && !preview {
             HStack(spacing: 1) {
-                if row.canFork {
-                    RowAction(symbol: "arrow.turn.down.right", help: "Fork") { model.fork(row.id) }
-                }
                 Menu {
                     ThreadRowMenu(threadId: row.id)
                 } label: {
@@ -307,8 +320,8 @@ struct FreeLaneRow: View {
     }
 }
 
-/// "⎇ Worktrees 29 · 18 changed": the worktrees no thread works in (Claude's own, a tool's, made by hand), folded by
-/// default so they do not push the threads down.
+/// "Worktrees 29 ● 18 ───": a plain divider over the worktrees no thread works in while they are shown (the project
+/// header's ⎇ button shows and hides them; a click here hides them too).
 struct WorktreesHeader: View {
     @Environment(AppModel.self) private var model
     var projectId: String
@@ -318,14 +331,7 @@ struct WorktreesHeader: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                .font(.system(size: 8.5, weight: .bold)).foregroundStyle(SB.faint).frame(width: 14, height: 14)
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.triangle.branch").font(.system(size: 10.5, weight: .medium))
-                Text("Worktrees").font(.system(size: 11.5, weight: .semibold))
-            }
-            .foregroundStyle(SB.muted)
-            .padding(.leading, 2)
+            Text("Worktrees").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(SB.muted)
             Text("\(count)").font(SB.mono).foregroundStyle(SB.faint)
             if dirty > 0 {
                 HStack(spacing: 3) {
@@ -338,7 +344,7 @@ struct WorktreesHeader: View {
             LinearGradient(colors: [Color(sbHex: 0x2a2a2e), .clear], startPoint: .leading, endPoint: .trailing)
                 .frame(height: 1).frame(maxWidth: .infinity)
         }
-        .padding(.leading, 2)
+        .padding(.leading, 8)
         .padding(.trailing, 6)
         .frame(height: 28)
         .padding(.top, 2)
