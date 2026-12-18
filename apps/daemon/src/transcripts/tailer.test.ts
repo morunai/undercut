@@ -3,6 +3,7 @@ import {
   appendFileSync,
   cpSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   symlinkSync,
@@ -309,9 +310,12 @@ describe("tailing (D23, D24)", () => {
     claim(store, "thr_a", PARENT);
     const old = join(root, LSLUG, "10000000-0000-4000-8000-0000000000bb.jsonl");
     const recent = join(root, LSLUG, "10000000-0000-4000-8000-0000000000cc.jsonl");
-    cpSync(old, recent);
+    // A fresh checkout gives every fixture a recent mtime: age them all, then add the recent one.
     const hoursAgo = new Date(Date.now() - 3 * 3600_000);
-    utimesSync(old, hoursAgo, hoursAgo);
+    for (const f of readdirSync(join(root, LSLUG))) {
+      if (f.endsWith(".jsonl")) utimesSync(join(root, LSLUG, f), hoursAgo, hoursAgo);
+    }
+    cpSync(old, recent);
     await tailer.start();
     await tailer.flush();
     // No append needed: reported from the start-up scan (the pipeline reads its cwd and title itself).

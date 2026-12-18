@@ -171,7 +171,7 @@ describe("output pacing (QA 2026-12-15 P1)", () => {
     const text = () => Buffer.concat(frames).toString("utf8");
     await waitUntil(() => text().includes("FLOOD-DONE"), 20_000);
     expect(ttys).toHaveLength(1);
-    expect(ttys[0]).toMatch(/^\/dev\/tty/);
+    expect(ttys[0]).toMatch(/^\/dev\/(tty|pts\/)/); // macOS ttys…, Linux pts/…
     expect(stops).toBeGreaterThan(0);
     // Every suspension was lifted (the screen kept updating to the end).
     await waitUntil(() => resumes >= stops);
