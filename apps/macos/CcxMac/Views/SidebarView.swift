@@ -243,6 +243,8 @@ extension SidebarList {
             if model.expandedDone.contains(id) != expanded { model.toggleDone(id) }
         case .setWorktreesExpanded(let id, let expanded):
             if model.expandedWorktrees.contains(id) != expanded { model.toggleWorktrees(id) }
+            // Hiding removes the row the cursor is on: keep it on the project, not wherever the next key would reset it.
+            if !expanded { model.sidebarCursor = "h-\(id)" }
         case .deleteThread(let id): model.sheet = .deleteThread(id)
         case .deleteGroup(let id): model.askDeleteGroup(id)
         case .deleteProject(let id): model.sheet = .deleteProject(id)
@@ -431,7 +433,7 @@ private struct ProjectHeader: View {
             Task { await model.store.moveThread(id, under: nil) }
             return true
         } isTargeted: { dropTarget = $0 }
-        .contextMenu { ProjectMenuItems(projectId: project.id) }
+        .contextMenu { ProjectMenuItems(projectId: project.id, worktrees: project.idleWorktreeCount) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Project \(project.name)\(project.subtitle.isEmpty ? "" : ", \(project.subtitle)"), \(collapsed ? "collapsed" : "expanded")")
         .accessibilityAddTraits(.isHeader)
@@ -446,8 +448,8 @@ private struct ProjectHeader: View {
 }
 
 /// "⎇ 39 ●" at the right of a project header: the worktrees no thread works in (Claude's own, a tool's, a workspace's
-/// unclaimed lanes). Folded by default, since a worktree a thread works in already has its row; a click lists them at
-/// the bottom of the project. The amber dot: some have uncommitted changes.
+/// unclaimed lanes). Folded by default, since a worktree a thread works in already has its row; a click (or Show
+/// Worktrees in the project's menu) lists them under the header. The amber dot: some have uncommitted changes.
 private struct WorktreesButton: View {
     @Environment(AppModel.self) private var model
     var project: SidebarProject
@@ -488,7 +490,7 @@ private struct WorktreesButton: View {
     private func toggle() {
         if collapsed {
             model.collapsedProjects.remove(project.id)
-            if !model.expandedWorktrees.contains(project.id) { model.toggleWorktrees(project.id) }
+            model.toggleWorktreesShown(project.id, true)
         } else {
             model.toggleWorktrees(project.id)
         }
@@ -498,11 +500,19 @@ private struct WorktreesButton: View {
 private struct ProjectMenuItems: View {
     @Environment(AppModel.self) private var model
     var projectId: String
+    var worktrees = 0
 
     var body: some View {
         if let project = model.store.project(projectId) {
             NewThreadMenuItems(projectId: project.id)
             Button("New Group") { model.newGroup(projectId: project.id) }
+            if worktrees > 0 {
+                let shown = model.expandedWorktrees.contains(project.id) && !model.collapsedProjects.contains(project.id)
+                Button(shown ? "Hide Worktrees" : "Show Worktrees (\(worktrees))") {
+                    model.collapsedProjects.remove(project.id)
+                    model.toggleWorktreesShown(project.id, !shown)
+                }
+            }
             Divider()
             Button("Rename Project…") { model.sheet = .renameProject(project.id) }
             Button("Reveal in Finder") { model.revealInFinder(project.repoPath) }
