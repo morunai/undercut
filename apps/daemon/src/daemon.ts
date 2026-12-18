@@ -16,7 +16,7 @@
 
 import { existsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { RecoveryInfo, RecoveryTerminal, ShellCount, Thread } from "@ccx/protocol";
 import { FolderAccess, type FolderProbe, folderGate, setFolderGate } from "./access";
 import { agentSignalsFromHook } from "./agents";
@@ -29,7 +29,7 @@ import { InMemoryEventBus } from "./events";
 import { createWorktreeManager } from "./git";
 import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
-import { ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
+import { claudeConfigDir, ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
 import { defaultExec } from "./install/doctor";
 import { OutsideSessions } from "./install/outside";
 import { checkPrerequisites, PrerequisiteCache } from "./install/prereqs";
@@ -200,10 +200,13 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
 
     // What every launched claude gets (D27, D33, hooks for managed threads). Written once per start.
     // Hook scripts on disk: packages/hooks/bin from source; the binary's embedded copies in $CCX_HOME/hooks.
+    const hookBinDir = opts.launchHooks === false ? undefined : dirname(extractHookBins(config.home).hookBin);
+    // The user's own Claude Code settings (their statusLine is what the launch relay runs).
+    const userSettingsPath = join(claudeConfigDir(env.HOME ?? homedir(), env), "settings.json");
     const settingsPath =
-      opts.launchHooks === false
+      hookBinDir === undefined
         ? undefined
-        : ensureLaunchSettings(config.home, { binDir: dirname(extractHookBins(config.home).hookBin) });
+        : ensureLaunchSettings(config.home, { binDir: hookBinDir, userSettingsPath });
     let mcpConfig: string | undefined;
     if (opts.mcp !== false) {
       try {
@@ -219,7 +222,18 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       log("terminal shim not written; terminal threads are unavailable", err);
     }
     let url = config.daemonUrl;
-    const launch = (): LaunchContext => ({
+    const launch = (): LaunchContext => {
+      // The user's statusLine may have changed since the last launch (the relay runs their command).
+      if (hookBinDir !== undefined) {
+        try {
+          ensureLaunchSettings(config.home, { binDir: hookBinDir, userSettingsPath });
+        } catch (err) {
+          log("launch settings not refreshed; claude starts with the previous ones", err);
+        }
+      }
+      return launchContext();
+    };
+    const launchContext = (): LaunchContext => ({
       ...(terminal ? { terminal } : {}),
       claudeBin: config.claudeBin,
       daemonUrl: url,

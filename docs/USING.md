@@ -123,6 +123,13 @@ ccx thread list
   sidebar shows; the folder is not touched.
 - **Worktrees no thread works in** (Claude's own, a tool's, made by hand) fold under one **Worktrees** line per
   project; the dot counts those with uncommitted changes. Click one to see it and start Claude or a terminal there.
+- **Meters** in a thread's header: `ctx` (this session's context window), `5h` and `7d` (your account's rate limits,
+  the highest figure any session reported for the current window; hover for when they reset). Claude Code sends them
+  through its statusline; Undercut relays them and still runs your own statusline, so nothing changes in the terminal.
+  `ctx –` means the session has not reported yet: it does after each reply, and a session started before this version
+  does once reopened. A session that reports no limits (an API key, Bedrock) shows its cost instead. Undercut runs
+  the statusline of your user settings: a project's own `statusLine` (`.claude/settings.json` in the repo) does not
+  show in sessions Undercut starts.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **Fork:** "Fork thread" in the thread header (or `/branch` in the TUI, or `ccx thread fork <thread>`). The fork
   opens in a new tab.
