@@ -273,7 +273,26 @@ describe("spawn_thread", () => {
       title: "Invoice CSV",
       kind: "task",
       prompt: "Add CSV export.",
+      worktree: true,
     });
+    expect(r.text).toContain("It works in its own git worktree at /tmp/wt/");
+  });
+
+  test("a workspace project gets no worktree: its threads run at the workspace root", async () => {
+    must(daemon.state.projects.find((p) => p.id === "p2")).kind = "workspace";
+    const s = await connect(ccxEnv());
+    const r = await call(s, "spawn_thread", { project: "p2", title: "Invoice CSV", prompt: "go" });
+    expect(r.isError).toBe(false);
+    expect(daemon.requests[1]?.body).not.toHaveProperty("worktree");
+    expect(r.text).toContain("It runs at the workspace root.");
+    expect(r.text).not.toContain("worktree at");
+  });
+
+  test("an explicit repo kind gets a worktree too", async () => {
+    must(daemon.state.projects.find((p) => p.id === "p1")).kind = "repo";
+    const s = await connect(ccxEnv());
+    await call(s, "spawn_thread", { title: "Docs pass", prompt: "Update README." });
+    expect((must(daemon.requests[1]).body as { worktree?: boolean }).worktree).toBe(true);
   });
 
   test("resolves project by id and by repo directory name", async () => {
