@@ -129,6 +129,11 @@ export class FakeDaemon {
         kind: (body.kind as Thread["kind"]) ?? "task",
         status: body.prompt ? "working" : "idle",
       });
+      // Like the daemon: no worktree (claude in repoPath) unless the request asks for one.
+      if (body.worktree !== true) {
+        delete t.worktreePath;
+        delete t.branch;
+      }
       this.state.threads.push(t);
       const project = this.state.projects.find((p) => p.id === t.projectId);
       return Response.json({ project, thread: t }, { status: 201 }); // CreateThreadResponse

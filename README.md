@@ -149,6 +149,18 @@ flowchart LR
 - To build the apps: Xcode 26 and [XcodeGen](https://github.com/yonaskolb/XcodeGen)
 - For the phone: [Tailscale](https://tailscale.com) on the Mac and the iPhone, with the same account
 
+## Download
+
+Each [release](https://github.com/morunai/undercut/releases) has a DMG for Apple silicon Macs. It is not signed
+with an Apple Developer ID, so macOS blocks the first launch. Drag `ccx.app` to Applications, open it once, then
+choose **Open Anyway** in System Settings → Privacy & Security. Or clear the download flag in a terminal:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/ccx.app
+```
+
+The app bundles the daemon, so Bun is not needed. You still need `tmux`, `git` and Claude Code.
+
 ## Build from source
 
 ```sh

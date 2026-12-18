@@ -15,6 +15,7 @@
  * allow rules (ADR 0002 D15).
  */
 import { mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   type ApplyResult,
@@ -28,7 +29,9 @@ import {
   HOOK_EVENTS,
   InstallerError,
   isCompiledBinary,
+  LAUNCH_STATUSLINE_CMD,
   launchSettingsPath,
+  launchStatusline,
   MCP_CONFIG_FILE,
   type McpServerSpec,
   mcpConfigPath,
@@ -255,9 +258,42 @@ function ensureFile(ccxHome: string, path: string, want: string): string {
  * For the launcher: `$CCX_HOME/launch-settings.json`, the `claude --settings` file carrying ccx's hooks for
  * every claude the daemon starts (docs/architecture/daemon.md "Hooks for managed threads"). Same scripts as
  * `ccx install`, marked with LAUNCH_HOOK_ARG; a global install stands down in those processes.
+ *
+ * It also carries the statusline relay, so the app gets context and rate-limit meters without `ccx install`:
+ * the relay runs the user's own statusLine command (copied to LAUNCH_STATUSLINE_CMD), so the TUI shows what it
+ * showed. Called before every launch: a statusline the user changed applies to the next claude.
  */
-export function ensureLaunchSettings(ccxHome: string, opts: { binDir?: string; shell?: string | null } = {}): string {
+export function ensureLaunchSettings(
+  ccxHome: string,
+  opts: { binDir?: string; shell?: string | null; userSettingsPath?: string } = {},
+): string {
   const binDir = opts.binDir ?? defaultBinDir();
   const shell = opts.shell === undefined ? defaultShell() : opts.shell;
-  return ensureFile(ccxHome, launchSettingsPath(ccxHome), renderLaunchSettings({ binDir, shell }));
+  const userSettingsPath =
+    opts.userSettingsPath ?? join(claudeConfigDir(process.env.HOME ?? homedir(), process.env), "settings.json");
+  const { statusLine, originalCommand, managed } = launchStatusline(
+    { binDir, shell },
+    readUserSettings(userSettingsPath),
+  );
+  // Claudes already running keep the relay of their launch: after `ccx install` they run the stashed original.
+  const command = managed ? readText(join(ccxHome, STASH_CMD)) : originalCommand === null ? "" : `${originalCommand}\n`;
+  ensureFile(ccxHome, join(ccxHome, LAUNCH_STATUSLINE_CMD), command);
+  return ensureFile(ccxHome, launchSettingsPath(ccxHome), renderLaunchSettings({ binDir, shell }, statusLine));
+}
+
+function readText(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+/** The user's settings.json, parsed; undefined when missing or not JSON (then: no statusLine of theirs to run). */
+function readUserSettings(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
 }
