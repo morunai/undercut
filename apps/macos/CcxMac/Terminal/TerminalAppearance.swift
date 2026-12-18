@@ -120,11 +120,15 @@ final class TerminalSettings {
     /// Terminal.app's Basic profile): bold keeps its colour and uses the bold face, so `git:(main)` in
     /// oh-my-zsh's robbyrussell stays the same blue as the rest of the prompt.
     var boldIsBright: Bool { didSet { save() } }
+    /// Chat text size (⌘+ / ⌘− while a chat shows). Its own size: chat uses the proportional system font, whose
+    /// comfortable size differs from the terminal's monospaced one.
+    var chatFontSize: Double { didSet { save() } }
 
     static let systemMono = "SF Mono"
     static let defaultFontSize = 12.0
     static let defaultLineSpacing = 1.0
     static let defaultPadding = 8.0
+    static let defaultChatFontSize = 14.0
     @ObservationIgnored private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -140,6 +144,7 @@ final class TerminalSettings {
         optionAsMeta = defaults.object(forKey: "term.optionAsMeta") as? Bool ?? true
         padding = defaults.object(forKey: "term.padding") as? Double ?? Self.defaultPadding
         boldIsBright = defaults.object(forKey: "term.boldIsBright") as? Bool ?? false
+        chatFontSize = defaults.object(forKey: "chat.fontSize") as? Double ?? Self.defaultChatFontSize
     }
 
     private func save() {
@@ -152,6 +157,7 @@ final class TerminalSettings {
         defaults.set(optionAsMeta, forKey: "term.optionAsMeta")
         defaults.set(padding, forKey: "term.padding")
         defaults.set(boldIsBright, forKey: "term.boldIsBright")
+        defaults.set(chatFontSize, forKey: "chat.fontSize")
     }
 
     var theme: TerminalTheme { TerminalTheme.named(themeId) }
@@ -185,6 +191,10 @@ final class TerminalSettings {
 
     func bumpFontSize(_ delta: Double) { fontSize = min(max(fontSize + delta, 9), 28) }
     func resetFontSize() { fontSize = Self.defaultFontSize }
+    func bumpChatFontSize(_ delta: Double) { chatFontSize = min(max(chatFontSize + delta, 10), 24) }
+    func resetChatFontSize() { chatFontSize = Self.defaultChatFontSize }
+    /// Every chat size is its 14 pt design size times this.
+    var chatScale: CGFloat { CGFloat(chatFontSize / Self.defaultChatFontSize) }
 
     /// Installed fixed-pitch families, SF Mono first.
     static func monospacedFamilies() -> [String] {

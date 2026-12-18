@@ -1,6 +1,53 @@
 #if DEBUG
 import AppKit
 import Foundation
+import SwiftUI
+
+/// Screenshot runs opt in before SwiftUI creates its normal, keyable Window.
+@main
+@MainActor
+enum DebugLaunch {
+    static let background = ProcessInfo.processInfo.environment["CCX_AUTOMATION_BACKGROUND"] == "1"
+
+    static func main() {
+        if AppModel.isUnitTestHost {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.prohibited)
+            app.run()
+        } else if background {
+            backgroundWindow()
+        } else {
+            CcxMacApp.main()
+        }
+    }
+
+    private final class PreviewPanel: NSPanel {
+        override var canBecomeKey: Bool { false }
+        override var canBecomeMain: Bool { false }
+    }
+
+    private static func backgroundWindow() {
+        let config = DaemonConfig.fromEnvironment()
+        guard config.isIsolated, config.isolationProblem == nil, config.daemonHome != nil else { return }
+        let app = NSApplication.shared
+        guard app.setActivationPolicy(.accessory) else { return }
+        app.appearance = NSAppearance(named: .darkAqua)
+        // CCX_AUTOMATION_SIZE=<width>x<height> in points (default 1420x860).
+        let size = (ProcessInfo.processInfo.environment["CCX_AUTOMATION_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
+        let (width, height) = size.count == 2 ? (size[0], size[1]) : (1420, 860)
+        let panel = PreviewPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                                 styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView, .resizable],
+                                 backing: .buffered, defer: false)
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.hidesOnDeactivate = false
+        panel.ignoresMouseEvents = true
+        panel.contentView = NSHostingView(rootView: MainView().environment(AppModel.live()).environment(TerminalSettings.shared))
+        panel.center()
+        panel.orderBack(nil)
+        withExtendedLifetime(panel) { app.run() }
+    }
+}
 
 /// Debug-build automation for screenshot and perf runs (never compiled into Release):
 ///
@@ -14,7 +61,10 @@ enum Automation {
         let center = DistributedNotificationCenter.default()
         center.addObserver(forName: name, object: nil, queue: .main) { note in
             guard let command = note.object as? String else { return }
-            MainActor.assumeIsolated { run(command, model: model) }
+            MainActor.assumeIsolated {
+                if DebugLaunch.background && !command.hasPrefix("isolated:") { return }
+                run(command, model: model)
+            }
         }
         // AppKit holds distributed notifications back while the app is in the background and delivers them in a
         // burst later: commands would run out of step with the test that sends them. Keep delivery on.
@@ -27,6 +77,92 @@ enum Automation {
     static func run(_ command: String, model: AppModel) {
         let parts = command.split(separator: ":", maxSplits: 2).map(String.init)
         switch parts.first ?? "" {
+        case "isolated":
+            // Address just this background instance when several Debug builds are listening.
+            guard model.config.isIsolated, parts.count == 3,
+                  parts[1] == String(ProcessInfo.processInfo.processIdentifier) else { return }
+            run(parts[2], model: model)
+        case "toggle-chat":
+            if model.config.isIsolated, let t = model.activeThread { model.toggleChat(t) }
+        case "chat-draft", "chat-submit":
+            // Exercise the editor in the non-key preview without moving the keyboard to it.
+            guard DebugLaunch.background, model.config.isIsolated, model.split == nil,
+                  let content = mainWindow?.contentView else { return }
+            func findEditor(_ view: NSView) -> ChatEditor? {
+                if let editor = view as? ChatEditor { return editor }
+                for child in view.subviews {
+                    if let editor = findEditor(child) { return editor }
+                }
+                return nil
+            }
+            guard let editor = findEditor(content) else { return }
+            if command == "chat-submit" {
+                editor.submit()
+            } else if command.hasPrefix("chat-draft:") {
+                let text = String(command.dropFirst("chat-draft:".count)).replacingOccurrences(of: "\\n", with: "\n")
+                editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            }
+        case "chat-agent":
+            guard model.config.isIsolated, let thread = model.activeThread else { return }
+            if parts.count == 1 {
+                model.showChat(thread)
+            } else if let agent = model.store.state.agents(forThread: thread.id).first(where: { $0.id == parts[1] }) {
+                model.showChat(thread, agent: agent)
+            }
+        case "fake-transcript":
+            // fake-transcript:<thread>[:<agent id>]: append a sample turn to Main or a subagent.
+            guard model.config.isIsolated, parts.count > 1, let thread = model.store.thread(parts[1]) else { return }
+            let session = thread.activeSessionID ?? "demo"
+            let agentId = parts.count > 2 ? parts[2] : nil
+            if let agentId {
+                let agent = Agent(agentID: agentId, agentType: nil, backgroundTaskID: nil, endedAt: nil, exitCode: nil,
+                                  id: "tool-\(agentId)", kind: .subagent, label: "Review payment retries", outputPath: nil,
+                                  parentAgentID: nil, sessionID: session, startedAt: Date().epochMs, status: .running,
+                                  summary: nil, threadID: thread.id, transcriptPath: nil, turnEndedAt: nil)
+                model.store.apply(.agentUpserted(agent))
+            }
+            let turn = UUID().uuidString
+            let reply = """
+            ## Checkout update
+            The new flow is ready for **review**. See the [release notes](https://example.com/checkout).
+
+            - Added a retry button for failed payments.
+            - Kept the cart intact after a timeout.
+
+            | Area | Change | Tests |
+            | :--- | :--- | ---: |
+            | Cart | Restore items | 8 |
+            | Payment | Retry on timeout | 12 |
+
+            Run the `checkout` suite locally:
+
+            ```sh
+            bun test checkout
+            ```
+
+            > Checkout now keeps your cart if a payment times out.
+            > You can retry without entering your details again.
+            """
+            var rows: [[String: Any]] = [
+                ["kind": "user", "text": "Summarize the checkout changes and draft a release note."],
+                ["kind": "tool_use", "name": "Read", "toolUseId": turn, "input": ["file_path": "checkout.ts"]],
+                ["kind": "tool_result", "toolUseId": turn, "content": "OK"],
+                ["kind": "assistant_text", "text": reply],
+            ]
+            if agentId != nil {
+                rows[0]["text"] = "Check retry behavior after a timeout."
+                rows[3]["text"] = "## Retry review\nThe cart stays intact. The retry reuses the original `paymentId`."
+            }
+            for i in rows.indices {
+                rows[i]["agentId"] = agentId
+                rows[i]["uuid"] = "\(turn)-\(i)"
+                rows[i]["sessionId"] = session
+                rows[i]["ts"] = Date().epochMs + i
+            }
+            if let data = try? JSONSerialization.data(withJSONObject: rows),
+               let messages = try? JSONDecoder().decode([TranscriptMessage].self, from: data) {
+                model.store.apply(.transcriptAppended(threadId: thread.id, agentId: agentId, messages: messages))
+            }
         case "finish-onboarding": model.daemon.finishOnboarding()
         case "open-thread": if parts.count > 1 { model.open(.thread(parts[1])) }
         case "open-lane": if parts.count > 1 { model.openLane(parts[1]) }
@@ -35,7 +171,7 @@ enum Automation {
         case "palette": model.paletteOpen = true
         case "palette-query":
             model.paletteOpen = true
-        case "panel": model.rightPanel = parts.count > 1 ? RightPanel(rawValue: parts[1]) : nil
+        case "panel": model.agentsPanelOpen = parts.count > 1 && parts[1] == "agents"
         case "sheet":
             guard parts.count > 2 else { return }
             let id = parts[2]
@@ -71,6 +207,7 @@ enum Automation {
         case "recheck": Task { await model.daemon.recheckPrerequisites() }
         case "settings-tab": if parts.count > 1 { AppModel.sharedDefaults.set(parts[1], forKey: "ccx.settingsTab") }
         case "settings":
+            guard !DebugLaunch.background else { return }
             if parts.count > 1 { AppModel.sharedDefaults.set(parts[1], forKey: "ccx.settingsTab") }
             NSApp.activate(ignoringOtherApps: true)
             if let menu = NSApp.mainMenu?.items.first?.submenu,
@@ -238,6 +375,7 @@ enum Automation {
                   let e = NSEvent(cgEvent: cg) else { return }
             view.scrollWheel(with: e)
         case "activate":
+            guard !DebugLaunch.background else { return }
             NSApp.activate(ignoringOtherApps: true)
             mainWindow?.makeKeyAndOrderFront(nil)
         case "menu-dump":
@@ -330,6 +468,10 @@ enum Automation {
         }
         let field = InputCapture.shared.topField
         let json: [String: Any] = [
+            "isActive": NSApp.isActive,
+            "canBecomeKey": window?.canBecomeKey ?? false,
+            "agentsPanelOpen": model.agentsPanelOpen,
+            "chatAgent": model.activeThread.flatMap { model.chatAgent(for: $0)?.agentID } ?? "",
             "keyWindow": NSApp.keyWindow.map { $0.isSheet ? "sheet" : "main" } ?? "none",
             "firstResponder": responderDesc,
             "captured": InputCapture.shared.isCaptured,

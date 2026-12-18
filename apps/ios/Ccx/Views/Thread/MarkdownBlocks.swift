@@ -1,0 +1,284 @@
+import SwiftUI
+
+struct MarkdownBlock: Identifiable, Sendable {
+    enum Kind: Sendable {
+        case paragraph(AttributedString)
+        case heading(Int, AttributedString)
+        case list([ListItem])
+        case quote(AttributedString, source: String)
+        case table(MarkdownTable)
+        case code(String?, String)
+        case rule
+    }
+
+    struct ListItem: Identifiable, Sendable {
+        let id: Int
+        let marker: String
+        let ordered: Bool
+        let depth: Int
+        let text: AttributedString
+    }
+
+    let id: Int
+    let kind: Kind
+}
+
+enum MarkdownCache {
+    private final class Box: NSObject {
+        let blocks: [MarkdownBlock]
+        init(_ blocks: [MarkdownBlock]) { self.blocks = blocks }
+    }
+
+    nonisolated(unsafe) private static let cache: NSCache<NSString, Box> = {
+        let c = NSCache<NSString, Box>()
+        c.countLimit = 4000
+        return c
+    }()
+
+    static func blocks(for text: String) -> [MarkdownBlock] {
+        let key = text as NSString
+        if let hit = cache.object(forKey: key) { return hit.blocks }
+        let blocks = MarkdownParser.parse(text)
+        cache.setObject(Box(blocks), forKey: key)
+        return blocks
+    }
+}
+
+enum MarkdownParser {
+    static func parse(_ text: String) -> [MarkdownBlock] {
+        var blocks: [MarkdownBlock] = []
+        var paragraph: [String] = []
+        var listItems: [MarkdownBlock.ListItem] = []
+        var quote: [String] = []
+        var lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")[...]
+
+        func add(_ kind: MarkdownBlock.Kind) { blocks.append(MarkdownBlock(id: blocks.count, kind: kind)) }
+        func flushParagraph() {
+            guard !paragraph.isEmpty else { return }
+            add(.paragraph(inline(paragraph.joined(separator: "\n"))))
+            paragraph = []
+        }
+        func flushList() {
+            guard !listItems.isEmpty else { return }
+            add(.list(listItems))
+            listItems = []
+        }
+        func flushQuote() {
+            guard !quote.isEmpty else { return }
+            let source = quote.joined(separator: "\n")
+            add(.quote(inline(source), source: source))
+            quote = []
+        }
+        func flushAll() { flushParagraph(); flushList(); flushQuote() }
+
+        while let raw = lines.popFirst() {
+            let line = raw
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                flushAll()
+                let fence = trimmed.prefix { $0 == trimmed.first }
+                let language = String(trimmed.dropFirst(fence.count)).trimmingCharacters(in: .whitespaces)
+                var code: [String] = []
+                while let next = lines.popFirst() {
+                    let end = next.trimmingCharacters(in: .whitespaces)
+                    if end.hasPrefix(fence), end.allSatisfy({ $0 == fence.first }) { break }
+                    code.append(next)
+                }
+                add(.code(language.isEmpty ? nil : language, code.joined(separator: "\n")))
+                continue
+            }
+            if trimmed.isEmpty {
+                flushAll()
+                continue
+            }
+            if let heading = headingLevel(trimmed) {
+                flushAll()
+                add(.heading(heading.level, inline(heading.text)))
+                continue
+            }
+            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                flushAll()
+                add(.rule)
+                continue
+            }
+            if trimmed.hasPrefix(">") {
+                flushParagraph(); flushList()
+                // Strip just the marker and its optional space. Preserve draft formatting for Copy.
+                let body = line.drop(while: { $0.isWhitespace }).dropFirst()
+                quote.append(String(body.first == " " ? body.dropFirst() : body))
+                continue
+            }
+            if let item = listItem(line) {
+                flushParagraph(); flushQuote()
+                listItems.append(MarkdownBlock.ListItem(id: listItems.count, marker: item.marker, ordered: item.ordered,
+                                                        depth: item.depth, text: inline(item.text)))
+                continue
+            }
+            if line.contains("|"), let separator = lines.first,
+               let columns = MarkdownTable.columns(separator), let header = MarkdownTable.cells(line),
+               columns.count == header.count {
+                flushAll()
+                lines.removeFirst()
+                var rows = [header.map(inline)]
+                while let next = lines.first, let cells = MarkdownTable.cells(next),
+                      !next.trimmingCharacters(in: .whitespaces).hasPrefix(">"),
+                      headingLevel(next) == nil, listItem(next) == nil {
+                    rows.append(cells.prefix(columns.count).map(inline))
+                    lines.removeFirst()
+                }
+                add(.table(MarkdownTable(columns: columns, rows: rows)))
+                continue
+            }
+            if !listItems.isEmpty, line.first == " " {
+                // Continuation of the previous list item.
+                let last = listItems.removeLast()
+                var text = last.text
+                text.append(AttributedString(" "))
+                text.append(inline(trimmed))
+                listItems.append(MarkdownBlock.ListItem(id: last.id, marker: last.marker, ordered: last.ordered,
+                                                        depth: last.depth, text: text))
+                continue
+            }
+            flushList(); flushQuote()
+            paragraph.append(line)
+        }
+        flushAll()
+        return blocks
+    }
+
+    private static func headingLevel(_ line: String) -> (level: Int, text: String)? {
+        let hashes = line.prefix { $0 == "#" }.count
+        guard (1...6).contains(hashes), line.dropFirst(hashes).first == " " else { return nil }
+        return (hashes, String(line.dropFirst(hashes + 1)))
+    }
+
+    private static func listItem(_ line: String) -> (marker: String, ordered: Bool, depth: Int, text: String)? {
+        let indent = line.prefix { $0 == " " || $0 == "\t" }.count
+        let body = line.dropFirst(indent)
+        let depth = min(indent / 2, 3)
+        if let first = body.first, "-*+".contains(first), body.dropFirst().first == " " {
+            return ("•", false, depth, String(body.dropFirst(2)))
+        }
+        let digits = body.prefix { $0.isNumber }
+        if !digits.isEmpty, digits.count <= 3 {
+            let rest = body.dropFirst(digits.count)
+            if let dot = rest.first, dot == "." || dot == ")", rest.dropFirst().first == " " {
+                return ("\(digits).", true, depth, String(rest.dropFirst(2)))
+            }
+        }
+        return nil
+    }
+
+    /// Inline markdown (bold, italic, `code`, links); keeps line breaks.
+    static func inline(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        var s = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        for run in s.runs {
+            if run.inlinePresentationIntent?.contains(.code) == true {
+                #if os(macOS)
+                // No fixed size: Text draws `code` in the monospaced face of the surrounding font, so it follows
+                // the chat's text size (⌘+ / ⌘−).
+                #else
+                s[run.range].font = ChatStyle.inlineCode
+                #endif
+            }
+            if run.link != nil {
+                s[run.range].foregroundColor = Color.ccxTextLink
+                s[run.range].underlineStyle = .single
+            }
+        }
+        return s
+    }
+}
+
+/// GFM tables have optional outside pipes and a delimiter cell for each header cell.
+struct MarkdownTable: Sendable {
+    let columns: [HorizontalAlignment]
+    let rows: [[AttributedString]]
+
+    static func columns(_ line: String) -> [HorizontalAlignment]? {
+        guard line.contains("-"), let parts = cells(line) else { return nil }
+        var result: [HorizontalAlignment] = []
+        for part in parts {
+            let left = part.hasPrefix(":"), right = part.hasSuffix(":")
+            let dashes = part.dropFirst(left ? 1 : 0).dropLast(right ? 1 : 0)
+            guard !dashes.isEmpty, dashes.allSatisfy({ $0 == "-" }) else { return nil }
+            result.append(right ? (left ? .center : .trailing) : .leading)
+        }
+        return result
+    }
+
+    static func cells(_ line: String) -> [String]? {
+        guard line.contains("|") else { return nil }
+        var cells: [String] = []
+        var part = ""
+        var escaped = false
+        for ch in line.trimmingCharacters(in: .whitespaces) {
+            if ch == "|", !escaped {
+                cells.append(part)
+                part = ""
+            } else {
+                if ch == "|", escaped { part.removeLast() }
+                part.append(ch)
+            }
+            escaped = ch == "\\" && !escaped
+        }
+        guard !cells.isEmpty else { return nil }
+        if cells.first == "" { cells.removeFirst() }
+        if !part.isEmpty { cells.append(part) }
+        return cells.isEmpty ? nil : cells.map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+}
+
+struct MarkdownTableView: View {
+    let table: MarkdownTable
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                ForEach(table.rows.indices, id: \.self) { row in
+                    GridRow(alignment: .top) {
+                        ForEach(table.rows[row].indices, id: \.self) { col in
+                            CappedWidth(cap: 320) {
+                                Text(table.rows[row][col])
+                                    .fontWeight(row == 0 ? .semibold : .regular)
+                                    .frame(maxWidth: .infinity, alignment: Alignment(horizontal: table.columns[col], vertical: .top))
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            // A row's background and rule are drawn per cell: each cell takes the row's full
+                            // height, so a short cell's rule lines up with a wrapped neighbour's.
+                            .frame(maxHeight: .infinity, alignment: .top)
+                        }
+                    }
+                    .background(row == 0 ? Color.ccxSurfaceRaised : Color.clear)
+                    .overlay(alignment: .bottom) { Divider() }
+                }
+            }
+            .foregroundStyle(Color.ccxTextPrimary)
+            .clipShape(.rect(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.ccxBorderDefault))
+            .textSelection(.enabled)
+        }
+    }
+}
+
+/// Measures its content at a width of at most `cap`, so a cell that wraps reports the height of all its lines.
+/// The table sits in a horizontal scroll view, which offers no width: `.frame(maxWidth:)` would cap the width
+/// but keep the one-line height, and the wrapped text would spill over the next row.
+private struct CappedWidth: Layout {
+    let cap: CGFloat
+
+    private func width(_ proposal: ProposedViewSize, _ view: LayoutSubview) -> CGFloat {
+        min(proposal.width ?? view.sizeThatFits(.unspecified).width, cap)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let w = width(proposal, view)
+        return CGSize(width: w, height: view.sizeThatFits(ProposedViewSize(width: w, height: nil)).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}

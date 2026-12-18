@@ -159,7 +159,7 @@ struct CommandPalette: View {
             case "add-project": model.addProject()
             case "fork": if let t = model.selectedThread { model.fork(t.id) }
             case "rename": if let t = model.selectedThread { model.sheet = .renameThread(t.id) }
-            case "panel": model.toggleRightPanel()
+            case "panel": model.toggleAgentsPanel()
             case "settings": openSettings()
             case "new-group": model.newGroup()
             case "drawer": model.toggleDrawer()

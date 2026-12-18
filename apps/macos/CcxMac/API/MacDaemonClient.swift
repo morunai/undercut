@@ -176,6 +176,12 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return try? Self.decodeThread(from: data)
     }
 
+    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
+        let body = PromptRequest(asCommand: nil, submit: nil, text: text)
+        let data = try await send("POST", "v1/threads/\(escape(threadId))/prompt", body: body)
+        return try JSONDecoder().decode(PromptResponse.self, from: data)
+    }
+
     func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
         let data = try await send("GET", "v1/threads/\(escape(threadId))/transcript",
                                   query: LiveDaemonClient.transcriptQuery(agentId: agentId, cursor: cursor))

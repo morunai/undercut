@@ -130,12 +130,20 @@ enum TextComposition {
             guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.hasMarkedText() else {
                 continue
             }
+            return commit(in: editor)
+        }
+        return nil
+    }
+
+    /// A multiline editor owns its composition directly, without a shared field editor.
+    @discardableResult
+    static func commit(in editor: NSTextView) -> String {
+        if editor.hasMarkedText() {
             editor.unmarkText()
             editor.inputContext?.discardMarkedText()
             editor.didChangeText()
-            return editor.string
         }
-        return nil
+        return editor.string
     }
 }
 

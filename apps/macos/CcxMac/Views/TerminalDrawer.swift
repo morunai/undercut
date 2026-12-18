@@ -7,13 +7,25 @@ struct ThreadTerminalArea: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
 
+    // As on a tab switch, only detach the host. The pool keeps the view, PTY and scrollback alive.
+    @ViewBuilder private var mainPane: some View {
+        if model.showsChat(thread) {
+            ThreadChat(thread: thread).id(thread.id)
+        } else {
+            TerminalWell(target: .thread(thread.id), thread: thread, focusOnAppear: !drawerVisible)
+        }
+    }
+
+    private var drawerVisible: Bool {
+        model.isDrawerOpen(thread.id) && !model.store.terminals(forThread: thread.id).isEmpty
+    }
+
     var body: some View {
         @Bindable var model = model
-        let open = model.isDrawerOpen(thread.id) && !model.store.terminals(forThread: thread.id).isEmpty
-        if open {
+        if drawerVisible {
             if model.drawerOnRight {
                 HStack(spacing: 0) {
-                    TerminalWell(target: .thread(thread.id), thread: thread, focusOnAppear: false)
+                    mainPane
                         .padding(.trailing, -8)
                     TerminalDrawer(thread: thread)
                         .frame(width: model.drawerWidth)
@@ -21,7 +33,7 @@ struct ThreadTerminalArea: View {
                 }
             } else {
                 VStack(spacing: 0) {
-                    TerminalWell(target: .thread(thread.id), thread: thread, focusOnAppear: false)
+                    mainPane
                         .padding(.bottom, -8)
                     TerminalDrawer(thread: thread)
                         .frame(height: model.drawerHeight)
@@ -29,7 +41,7 @@ struct ThreadTerminalArea: View {
                 }
             }
         } else {
-            TerminalWell(target: .thread(thread.id), thread: thread)
+            mainPane
         }
     }
 }

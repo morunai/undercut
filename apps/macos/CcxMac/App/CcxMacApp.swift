@@ -1,7 +1,9 @@
 import AppKit
 import SwiftUI
 
+#if !DEBUG
 @main
+#endif
 struct CcxMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel.live()
@@ -47,14 +49,15 @@ struct AppCommands: Commands {
                 .keyboardShortcut("p", modifiers: [.command, .shift])
         }
         CommandGroup(after: .textEditing) {
+            let hasTerminal = model.activeThread.map { !model.showsChat($0) } ?? false
             Button("Find in Terminal History…") { model.openFind() }.keyboardShortcut("f")
-                .disabled(model.activeThread == nil)
+                .disabled(!hasTerminal)
             Button("Find Next") { model.findNext(backwards: false) }.keyboardShortcut("g")
-                .disabled(model.activeThread == nil)
+                .disabled(!hasTerminal)
             Button("Find Previous") { model.findNext(backwards: true) }.keyboardShortcut("g", modifiers: [.command, .shift])
-                .disabled(model.activeThread == nil)
+                .disabled(!hasTerminal)
             Button("Jump to Live") { model.jumpToLive() }.keyboardShortcut(.downArrow, modifiers: [.command])
-                .disabled(model.activeThread == nil)
+                .disabled(!hasTerminal)
         }
         CommandGroup(replacing: .newItem) {
             Button("New Terminal") { model.newThread(.terminal) }.keyboardShortcut("t")
@@ -73,16 +76,17 @@ struct AppCommands: Commands {
         CommandGroup(after: .sidebar) {
             Button("Toggle Sidebar") { model.toggleSidebar() }.keyboardShortcut("s", modifiers: [.command, .control])
             Button("Focus Sidebar") { model.focusSidebar() }.keyboardShortcut("e", modifiers: [.command, .shift])
-            Button("Agents Panel") { model.toggleRightPanel(.agents) }.keyboardShortcut("b")
-            Button("Transcript") { model.toggleRightPanel(.transcript) }.keyboardShortcut("i", modifiers: [.command, .option])
+            Button("Agents Panel") { model.toggleAgentsPanel() }.keyboardShortcut("b")
             Button("Command Palette") { model.paletteOpen.toggle() }.keyboardShortcut("k")
             Button(model.split == nil ? "Split Side by Side" : "Close Split") { model.toggleSplit() }.keyboardShortcut("d")
                 .disabled(model.selectedTab == nil)
             Divider()
-            Button("Bigger Text") { settings.bumpFontSize(1) }.keyboardShortcut("+")
-            Button("Bigger Text") { settings.bumpFontSize(1) }.keyboardShortcut("=")
-            Button("Smaller Text") { settings.bumpFontSize(-1) }.keyboardShortcut("-")
-            Button("Actual Size") { settings.resetFontSize() }.keyboardShortcut("0")
+            // The text on screen: a chat's own size while one shows, else the terminal's.
+            let chat = model.activeThread.map { model.showsChat($0) } ?? false
+            Button("Bigger Text") { chat ? settings.bumpChatFontSize(1) : settings.bumpFontSize(1) }.keyboardShortcut("+")
+            Button("Bigger Text") { chat ? settings.bumpChatFontSize(1) : settings.bumpFontSize(1) }.keyboardShortcut("=")
+            Button("Smaller Text") { chat ? settings.bumpChatFontSize(-1) : settings.bumpFontSize(-1) }.keyboardShortcut("-")
+            Button("Actual Size") { chat ? settings.resetChatFontSize() : settings.resetFontSize() }.keyboardShortcut("0")
         }
         CommandMenu("Thread") {
             let t = model.activeThread
@@ -103,6 +107,10 @@ struct AppCommands: Commands {
             .disabled(t == nil)
             Button("Reveal in Finder") { model.revealInFinder(t?.workingDirectory) }.disabled(t == nil)
             Divider()
+            if let t, t.canShowChat {
+                Button(model.showsChat(t) ? "Show Terminal" : "Show Chat") { model.toggleChat(t) }
+                    .keyboardShortcut("t", modifiers: [.command, .option])
+            }
             Button("Toggle Terminals") { model.toggleDrawer() }
                 .keyboardShortcut("`", modifiers: .control)
                 .disabled(t == nil || t?.isUnmanaged == true)
