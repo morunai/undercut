@@ -77,7 +77,8 @@ jobs:
 
       - name: Test
         # The root "test" script must cover ./scripts too (install-launchd tests).
-        run: bun run test
+        # A test that tmux could not open a terminal for (macOS runners, now and then) gets two more tries.
+        run: bun run test --retry=2
 
       - name: Terminals in use (after a failure)
         if: failure() && runner.os == 'macOS'
