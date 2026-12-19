@@ -196,4 +196,58 @@ final class TerminalColorTests: XCTestCase {
         XCTAssertTrue(NSFontManager.shared.traits(of: bold).contains(.boldFontMask))
         XCTAssertTrue(CcxTerminalView(frame: CGRect(x: 0, y: 0, width: 100, height: 40)).fontSmoothing)
     }
+
+    /// Below 100%: the terminal's default background is clear (the host draws the tint over the blur), coloured
+    /// cells stay opaque; a theme change keeps it clear; back at 100% it is opaque again. The opacity is remembered
+    /// and clamped.
+    @MainActor
+    func testTranslucentBackgroundLeavesColouredCellsOpaque() {
+        let defaults = scratchDefaults()
+        let settings = TerminalSettings(defaults: defaults)
+        XCTAssertEqual(settings.backgroundOpacity, 1)
+        XCTAssertFalse(settings.isTranslucent)
+        let view = CcxTerminalView(frame: CGRect(x: 0, y: 0, width: 400, height: 120))
+        view.apply(settings)
+        XCTAssertEqual(view.backgroundOpacity, 1)
+
+        settings.backgroundOpacity = 0.6
+        view.apply(settings)
+        XCTAssertEqual(view.backgroundOpacity, 0)
+        XCTAssertEqual(settings.wellBackground.alphaComponent, 0.6, accuracy: 0.001)
+        settings.themeId = TerminalTheme.terminalApp.id
+        view.apply(settings)
+        XCTAssertEqual(view.backgroundOpacity, 0, "a new theme's background stays clear")
+        XCTAssertEqual(TerminalSettings(defaults: defaults).backgroundOpacity, 0.6, accuracy: 0.001, "remembered")
+
+        settings.backgroundOpacity = 0.05
+        XCTAssertEqual(settings.opacity, 0.3, "never below 30%")
+        settings.backgroundBlur = 0
+        XCTAssertEqual(settings.blurRadius, 8, "never so light that the 1/8 samples show as blocks")
+        settings.backgroundOpacity = 1
+        view.apply(settings)
+        XCTAssertEqual(view.backgroundOpacity, 1)
+    }
+
+    /// The blur radius reaches the material's backdrop layer, and the material's own colour is gone (the host's tint
+    /// is the background). If a future macOS has no such layer, this fails: the blur then is not adjustable.
+    @MainActor
+    func testBlurRadiusReachesTheBackdrop() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        let blur = TerminalBlurView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        blur.material = .underWindowBackground
+        blur.blendingMode = .behindWindow
+        blur.state = .active
+        window.contentView = blur
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        blur.radius = 8
+        func layers(_ l: CALayer) -> [CALayer] { [l] + (l.sublayers ?? []).flatMap(layers) }
+        let all = layers(try XCTUnwrap(blur.layer))
+        let backdrop = try XCTUnwrap(all.first { NSStringFromClass(type(of: $0)).contains("Backdrop") })
+        XCTAssertEqual(backdrop.value(forKeyPath: "filters.gaussianBlur.inputRadius") as? CGFloat, 8)
+        XCTAssertEqual(backdrop.value(forKey: "scale") as? CGFloat, 0.125, "the window server's own sampling, untouched")
+        XCTAssertEqual(all.filter { $0.name == "fill" }.map(\.opacity), [0])
+    }
 }

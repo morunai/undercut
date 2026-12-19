@@ -211,8 +211,12 @@ final class CcxTerminalView: TerminalView {
             caretColor = NSColor(hex: theme.cursor)
             caretTextColor = NSColor(hex: theme.background)
             selectedTextBackgroundColor = NSColor(hex: theme.selection, alpha: theme.selectionAlpha)
-            layer?.backgroundColor = NSColor(hex: theme.background).cgColor
         }
+        // Translucent: the host's tint over the blur is the background, padding included, so the terminal's own
+        // default background is clear (two translucent layers would darken the cells). After the theme: a new
+        // background colour comes opaque. Text, the caret and coloured cells stay opaque.
+        let opacity: CGFloat = settings.isTranslucent ? 0 : 1
+        if abs(backgroundOpacity - opacity) > 0.001 { backgroundOpacity = opacity }
         // Wheel reports while tmux owns the mouse; plain scrollback otherwise (scrollSensitivity scales both).
         updateScrollSensitivity()
         needsDisplay = true

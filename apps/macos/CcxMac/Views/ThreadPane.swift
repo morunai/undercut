@@ -413,7 +413,7 @@ struct TerminalWell: View {
         let history = thread.map { model.history($0.id) }
         ZStack {
             TerminalContainer(session: session, padding: CGFloat(settings.padding),
-                              background: NSColor(hex: theme.background), focusOnAppear: focusOnAppear,
+                              background: settings.wellBackground, blur: settings.blurRadius, focusOnAppear: focusOnAppear,
                               onScroll: { history?.noteScrolled() },
                               onDrag: { model.noteTerminalDrag() })
             if thread.map({ TabExitState.of($0) == nil }) ?? true {
