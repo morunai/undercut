@@ -196,4 +196,33 @@ final class TerminalColorTests: XCTestCase {
         XCTAssertTrue(NSFontManager.shared.traits(of: bold).contains(.boldFontMask))
         XCTAssertTrue(CcxTerminalView(frame: CGRect(x: 0, y: 0, width: 100, height: 40)).fontSmoothing)
     }
+
+    /// Below 100%: the terminal's default background is clear (the host draws the tint over the blur), coloured
+    /// cells stay opaque; a theme change keeps it clear; back at 100% it is opaque again. The opacity is remembered
+    /// and clamped.
+    @MainActor
+    func testTranslucentBackgroundLeavesColouredCellsOpaque() {
+        let defaults = scratchDefaults()
+        let settings = TerminalSettings(defaults: defaults)
+        XCTAssertEqual(settings.backgroundOpacity, 1)
+        XCTAssertFalse(settings.isTranslucent)
+        let view = CcxTerminalView(frame: CGRect(x: 0, y: 0, width: 400, height: 120))
+        view.apply(settings)
+        XCTAssertEqual(view.backgroundOpacity, 1)
+
+        settings.backgroundOpacity = 0.6
+        view.apply(settings)
+        XCTAssertEqual(view.backgroundOpacity, 0)
+        XCTAssertEqual(settings.wellBackground.alphaComponent, 0.6, accuracy: 0.001)
+        settings.themeId = TerminalTheme.terminalApp.id
+        view.apply(settings)
+        XCTAssertEqual(view.backgroundOpacity, 0, "a new theme's background stays clear")
+        XCTAssertEqual(TerminalSettings(defaults: defaults).backgroundOpacity, 0.6, accuracy: 0.001, "remembered")
+
+        settings.backgroundOpacity = 0.05
+        XCTAssertEqual(settings.opacity, 0.3, "never below 30%")
+        settings.backgroundOpacity = 1
+        view.apply(settings)
+        XCTAssertEqual(view.backgroundOpacity, 1)
+    }
 }
