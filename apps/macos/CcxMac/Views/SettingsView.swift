@@ -76,12 +76,12 @@ private struct TerminalSettingsPane: View {
                 }
                 LabeledContent("Blur") {
                     HStack {
-                        Slider(value: $settings.backgroundBlur, in: 0...60, step: 1)
+                        Slider(value: $settings.backgroundBlur, in: TerminalSettings.minBlur...TerminalSettings.maxBlur, step: 1)
                         Text("\(Int(settings.backgroundBlur))").monospacedDigit().frame(width: 52, alignment: .trailing)
                     }
                 }
                 .disabled(!settings.isTranslucent)
-                Text("Below 100%, the desktop behind the window shows through the terminal, blurred (0: no blur). Text stays opaque.")
+                Text("Below 100%, the desktop behind the window shows through the terminal, blurred. Text stays opaque.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 Toggle("Use bright colours for bold text", isOn: $settings.boldIsBright)
                 Text("Off: bold text keeps its colour and is drawn with the bold font, like Terminal.app.")

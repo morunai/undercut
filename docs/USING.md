@@ -139,7 +139,7 @@ ccx thread list
   from the terminal's).
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **Translucent terminal:** Settings → Terminal → Background opacity. Below 100%, the desktop behind the window shows
-  through the terminals, blurred as much as **Blur** says (0: sharp); text and coloured cells stay opaque.
+  through the terminals, blurred as much as **Blur** says; text and coloured cells stay opaque.
 - **Fork:** "Fork thread" in the thread header, Fork in a row's right-click or ⋯ menu, `/branch` in the TUI, or
   `ccx thread fork <thread>`. The fork opens in a new tab.
 - **Lanes** (workspaces only): when a session runs `git worktree add` in a child repo, the worktree shows up under

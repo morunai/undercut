@@ -126,9 +126,12 @@ final class TerminalSettings {
     /// Opacity of the terminal's default background (1 = opaque). Below 1 the desktop behind the window shows
     /// through, blurred, as with Terminal.app's opacity and blur; text and coloured cells stay opaque.
     var backgroundOpacity: Double { didSet { save() } }
-    /// Blur radius of the desktop behind a translucent terminal, in points (0 = sharp, as through glass).
+    /// Blur radius of the desktop behind a translucent terminal, in points. Not below minBlur: the desktop is
+    /// sampled at 1/8 resolution, which a lighter blur shows as blocks.
     var backgroundBlur: Double { didSet { save() } }
     static let defaultBlur = 30.0
+    static let minBlur = 8.0
+    static let maxBlur = 60.0
 
     static let systemMono = "SF Mono"
     static let defaultFontSize = 12.0
@@ -175,7 +178,7 @@ final class TerminalSettings {
     var isTranslucent: Bool { opacity < 0.995 }
     /// The terminal wells' background: the theme's, at the chosen opacity.
     var wellBackground: NSColor { NSColor(hex: theme.background).withAlphaComponent(opacity) }
-    var blurRadius: CGFloat { CGFloat(min(max(backgroundBlur, 0), 60)) }
+    var blurRadius: CGFloat { CGFloat(min(max(backgroundBlur, Self.minBlur), Self.maxBlur)) }
 
     var theme: TerminalTheme { TerminalTheme.named(themeId) }
 
