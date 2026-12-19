@@ -188,10 +188,20 @@ final class TerminalBlurView: NSVisualEffectView {
                 if (layer.value(forKeyPath: "filters.gaussianBlur.inputRadius") as? CGFloat) != radius {
                     layer.setValue(radius, forKeyPath: "filters.gaussianBlur.inputRadius")
                 }
+                // The backdrop samples the desktop at 1/8 resolution, hidden by a wide blur; a small radius would
+                // show it as 8-pixel blocks. Sample finer as the blur narrows (full resolution when sharp).
+                let scale = Self.sampleScale(radius)
+                if (layer.value(forKey: "scale") as? CGFloat) != scale { layer.setValue(scale, forKey: "scale") }
             } else if ["fill", "tone", "desktop tint"].contains(layer.name ?? "") {
                 layer.opacity = 0
             }
         }
+    }
+
+    /// Sampling scale of the backdrop for a blur radius: about two samples per radius point, between the system's
+    /// 1/8 and full resolution.
+    static func sampleScale(_ radius: CGFloat) -> CGFloat {
+        radius <= 0 ? 1 : min(1, max(0.125, 2 / radius))
     }
 
     private static func walk(_ layer: CALayer, _ body: (CALayer) -> Void) {
