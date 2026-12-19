@@ -123,6 +123,9 @@ final class TerminalSettings {
     /// Chat text size (⌘+ / ⌘− while a chat shows). Its own size: chat uses the proportional system font, whose
     /// comfortable size differs from the terminal's monospaced one.
     var chatFontSize: Double { didSet { save() } }
+    /// Opacity of the terminal's default background (1 = opaque). Below 1 the desktop behind the window shows
+    /// through, blurred, as with Terminal.app's opacity and blur; text and coloured cells stay opaque.
+    var backgroundOpacity: Double { didSet { save() } }
 
     static let systemMono = "SF Mono"
     static let defaultFontSize = 12.0
@@ -145,6 +148,7 @@ final class TerminalSettings {
         padding = defaults.object(forKey: "term.padding") as? Double ?? Self.defaultPadding
         boldIsBright = defaults.object(forKey: "term.boldIsBright") as? Bool ?? false
         chatFontSize = defaults.object(forKey: "chat.fontSize") as? Double ?? Self.defaultChatFontSize
+        backgroundOpacity = defaults.object(forKey: "term.backgroundOpacity") as? Double ?? 1
     }
 
     private func save() {
@@ -158,7 +162,14 @@ final class TerminalSettings {
         defaults.set(padding, forKey: "term.padding")
         defaults.set(boldIsBright, forKey: "term.boldIsBright")
         defaults.set(chatFontSize, forKey: "chat.fontSize")
+        defaults.set(backgroundOpacity, forKey: "term.backgroundOpacity")
     }
+
+    /// The opacity in use: clamped, so a hand-edited default cannot make text float on nothing.
+    var opacity: CGFloat { CGFloat(min(max(backgroundOpacity, 0.3), 1)) }
+    var isTranslucent: Bool { opacity < 0.995 }
+    /// The terminal wells' background: the theme's, at the chosen opacity.
+    var wellBackground: NSColor { NSColor(hex: theme.background).withAlphaComponent(opacity) }
 
     var theme: TerminalTheme { TerminalTheme.named(themeId) }
 

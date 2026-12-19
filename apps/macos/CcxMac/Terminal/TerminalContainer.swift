@@ -85,7 +85,9 @@ final class TerminalHostView: NSView {
 
     @MainActor
     func install(session: TerminalSession, padding: CGFloat, background: NSColor, focus: Bool) {
-        layer?.backgroundColor = background.cgColor
+        setBlur(background.alphaComponent < 0.995)
+        layer?.backgroundColor = blur == nil ? background.cgColor : NSColor.clear.cgColor
+        tint?.layer?.backgroundColor = background.cgColor
         let changed = self.session !== session || self.padding != padding
         self.padding = padding
         if self.session !== session {
@@ -100,6 +102,37 @@ final class TerminalHostView: NSView {
                 guard let self, self.window != nil, let session = self.session else { return }
                 MainActor.assumeIsolated { session.focus() }
             }
+        }
+    }
+
+    /// Under a translucent background: the desktop behind the window, blurred (the window itself stays opaque; a
+    /// behind-window material shows what is under it). It stays blurred in an inactive window, as Terminal's does.
+    private var blur: NSVisualEffectView?
+    /// The theme colour at the chosen opacity, over the blur and under the terminal.
+    private var tint: NSView?
+
+    private func setBlur(_ on: Bool) {
+        if on, blur == nil {
+            let view = NSVisualEffectView()
+            view.material = .underWindowBackground
+            view.blendingMode = .behindWindow
+            view.state = .active
+            view.appearance = NSAppearance(named: .darkAqua)
+            let tint = NSView()
+            tint.wantsLayer = true
+            for v in [view, tint] as [NSView] {
+                v.autoresizingMask = [.width, .height]
+                v.frame = bounds
+            }
+            addSubview(view, positioned: .below, relativeTo: nil)
+            addSubview(tint, positioned: .above, relativeTo: view)
+            blur = view
+            self.tint = tint
+        } else if !on, let view = blur {
+            view.removeFromSuperview()
+            tint?.removeFromSuperview()
+            blur = nil
+            tint = nil
         }
     }
 

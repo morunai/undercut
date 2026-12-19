@@ -67,6 +67,15 @@ private struct TerminalSettingsPane: View {
                 }
                 .padding(.vertical, 4)
                 Preview(settings: settings)
+                LabeledContent("Background opacity") {
+                    HStack {
+                        Slider(value: $settings.backgroundOpacity, in: 0.3...1, step: 0.05)
+                        Text("\(Int((settings.backgroundOpacity * 100).rounded()))%").monospacedDigit()
+                            .frame(width: 52, alignment: .trailing)
+                    }
+                }
+                Text("Below 100%, the desktop behind the window shows through the terminal, blurred. Text stays opaque.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
                 Toggle("Use bright colours for bold text", isOn: $settings.boldIsBright)
                 Text("Off: bold text keeps its colour and is drawn with the bold font, like Terminal.app.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)

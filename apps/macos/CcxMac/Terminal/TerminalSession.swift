@@ -83,6 +83,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         withObservationTracking {
             _ = settings.fontFamily; _ = settings.fontSize; _ = settings.lineSpacing; _ = settings.themeId
             _ = settings.cursorShape; _ = settings.cursorBlink; _ = settings.optionAsMeta; _ = settings.boldIsBright
+            _ = settings.backgroundOpacity
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }

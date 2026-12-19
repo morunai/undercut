@@ -85,7 +85,7 @@ struct TerminalDrawer: View {
                 let session = model.terminalSession(.terminal(current.id))
                 ZStack {
                     TerminalContainer(session: session, padding: CGFloat(max(6, settings.padding - 4)),
-                                      background: NSColor(hex: theme.background), focusOnAppear: false)
+                                      background: settings.wellBackground, focusOnAppear: false)
                     DrawerConnectionOverlay(session: session)
                 }
                 .id(current.id)
