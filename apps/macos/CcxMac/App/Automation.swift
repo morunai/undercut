@@ -44,8 +44,53 @@ enum DebugLaunch {
         panel.ignoresMouseEvents = true
         panel.contentView = NSHostingView(rootView: MainView().environment(AppModel.live()).environment(TerminalSettings.shared))
         panel.center()
+        // CCX_AUTOMATION_BACKDROP=<image>: a wallpaper window right behind the panel, so a translucent terminal blurs
+        // that image in screenshots, never the desktop or windows of the machine taking them.
         panel.orderBack(nil)
-        withExtendedLifetime(panel) { app.run() }
+        var backdrop: NSWindow?
+        if let path = ProcessInfo.processInfo.environment["CCX_AUTOMATION_BACKDROP"], let image = NSImage(contentsOfFile: path) {
+            // The panel's frame once ordered in (AppKit may have fitted it to the screen).
+            let window = NSWindow(contentRect: panel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            let view = NSImageView(image: image)
+            view.imageScaling = .scaleAxesIndependently
+            window.contentView = view
+            window.ignoresMouseEvents = true
+            // One level under normal windows: always behind the panel, still above the desktop.
+            window.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+            window.orderBack(nil)
+            backdrop = window
+        }
+        previewWindows = (panel, backdrop)
+        withExtendedLifetime((panel, backdrop)) { app.run() }
+    }
+
+    /// The background preview and its backdrop (CCX_AUTOMATION_BACKDROP).
+    nonisolated(unsafe) static var previewWindows: (panel: NSPanel, backdrop: NSWindow?)?
+
+    /// `move:<x>,<y>`: the preview's top-left corner, in points from the screen's top-left (clear of the menu bar and
+    /// anything drawn around the notch, for a screenshot of a screen region).
+    @MainActor
+    static func move(to point: NSPoint) {
+        guard let (panel, backdrop) = previewWindows, let screen = panel.screen ?? NSScreen.main else { return }
+        let topLeft = NSPoint(x: screen.frame.minX + point.x, y: screen.frame.maxY - point.y)
+        panel.setFrameTopLeftPoint(topLeft)
+        backdrop?.setFrameTopLeftPoint(topLeft)
+    }
+
+    /// `raise` / `lower`: a covered window gets no live blur, so a screenshot of a translucent terminal raises the
+    /// pair above other windows for the shot (never key or active: keyboard focus stays where it is), then lowers it.
+    @MainActor
+    static func setRaised(_ raised: Bool) {
+        guard let (panel, backdrop) = previewWindows else { return }
+        backdrop?.level = raised ? .floating : NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+        panel.level = raised ? NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1) : .normal
+        if raised {
+            backdrop?.orderFrontRegardless()
+            panel.orderFrontRegardless()
+        } else {
+            panel.orderBack(nil)
+            backdrop?.orderBack(nil)
+        }
     }
 }
 
@@ -200,6 +245,11 @@ enum Automation {
         case "find-close": if let t = model.activeThread { model.history(t.id).close() }
         case "live": model.jumpToLive()
         case "split": model.toggleSplit()
+        case "move":
+            let xy = (parts.count > 1 ? parts[1] : "").split(separator: ",").compactMap { Double($0) }
+            if xy.count == 2 { DebugLaunch.move(to: NSPoint(x: xy[0], y: xy[1])) }
+        case "raise": DebugLaunch.setRaised(true)
+        case "lower": DebugLaunch.setRaised(false)
         case "rename-tab": model.renamingTab = model.selectedTab
         case "landing": if parts.count > 1 { model.projectLanding = parts[1] }
         case "add-project": if parts.count > 1 { Task { await model.addProject(path: String(command.dropFirst("add-project:".count))) } }
