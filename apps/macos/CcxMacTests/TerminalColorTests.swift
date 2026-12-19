@@ -225,4 +225,26 @@ final class TerminalColorTests: XCTestCase {
         view.apply(settings)
         XCTAssertEqual(view.backgroundOpacity, 1)
     }
+
+    /// The blur radius reaches the material's backdrop layer, and the material's own colour is gone (the host's tint
+    /// is the background). If a future macOS has no such layer, this fails: the blur then is not adjustable.
+    @MainActor
+    func testBlurRadiusReachesTheBackdrop() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        let blur = TerminalBlurView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        blur.material = .underWindowBackground
+        blur.blendingMode = .behindWindow
+        blur.state = .active
+        window.contentView = blur
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        blur.radius = 8
+        func layers(_ l: CALayer) -> [CALayer] { [l] + (l.sublayers ?? []).flatMap(layers) }
+        let all = layers(try XCTUnwrap(blur.layer))
+        let backdrop = try XCTUnwrap(all.first { NSStringFromClass(type(of: $0)).contains("Backdrop") })
+        XCTAssertEqual(backdrop.value(forKeyPath: "filters.gaussianBlur.inputRadius") as? CGFloat, 8)
+        XCTAssertEqual(all.filter { $0.name == "fill" }.map(\.opacity), [0])
+    }
 }

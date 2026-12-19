@@ -126,6 +126,9 @@ final class TerminalSettings {
     /// Opacity of the terminal's default background (1 = opaque). Below 1 the desktop behind the window shows
     /// through, blurred, as with Terminal.app's opacity and blur; text and coloured cells stay opaque.
     var backgroundOpacity: Double { didSet { save() } }
+    /// Blur radius of the desktop behind a translucent terminal, in points (0 = sharp, as through glass).
+    var backgroundBlur: Double { didSet { save() } }
+    static let defaultBlur = 30.0
 
     static let systemMono = "SF Mono"
     static let defaultFontSize = 12.0
@@ -149,6 +152,7 @@ final class TerminalSettings {
         boldIsBright = defaults.object(forKey: "term.boldIsBright") as? Bool ?? false
         chatFontSize = defaults.object(forKey: "chat.fontSize") as? Double ?? Self.defaultChatFontSize
         backgroundOpacity = defaults.object(forKey: "term.backgroundOpacity") as? Double ?? 1
+        backgroundBlur = defaults.object(forKey: "term.backgroundBlur") as? Double ?? Self.defaultBlur
     }
 
     private func save() {
@@ -163,6 +167,7 @@ final class TerminalSettings {
         defaults.set(boldIsBright, forKey: "term.boldIsBright")
         defaults.set(chatFontSize, forKey: "chat.fontSize")
         defaults.set(backgroundOpacity, forKey: "term.backgroundOpacity")
+        defaults.set(backgroundBlur, forKey: "term.backgroundBlur")
     }
 
     /// The opacity in use: clamped, so a hand-edited default cannot make text float on nothing.
@@ -170,6 +175,7 @@ final class TerminalSettings {
     var isTranslucent: Bool { opacity < 0.995 }
     /// The terminal wells' background: the theme's, at the chosen opacity.
     var wellBackground: NSColor { NSColor(hex: theme.background).withAlphaComponent(opacity) }
+    var blurRadius: CGFloat { CGFloat(min(max(backgroundBlur, 0), 60)) }
 
     var theme: TerminalTheme { TerminalTheme.named(themeId) }
 
