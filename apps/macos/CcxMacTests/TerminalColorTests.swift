@@ -221,6 +221,8 @@ final class TerminalColorTests: XCTestCase {
 
         settings.backgroundOpacity = 0.05
         XCTAssertEqual(settings.opacity, 0.3, "never below 30%")
+        settings.backgroundBlur = 0
+        XCTAssertEqual(settings.blurRadius, 8, "never so light that the 1/8 samples show as blocks")
         settings.backgroundOpacity = 1
         view.apply(settings)
         XCTAssertEqual(view.backgroundOpacity, 1)
@@ -245,11 +247,7 @@ final class TerminalColorTests: XCTestCase {
         let all = layers(try XCTUnwrap(blur.layer))
         let backdrop = try XCTUnwrap(all.first { NSStringFromClass(type(of: $0)).contains("Backdrop") })
         XCTAssertEqual(backdrop.value(forKeyPath: "filters.gaussianBlur.inputRadius") as? CGFloat, 8)
-        XCTAssertEqual(backdrop.value(forKey: "scale") as? CGFloat, 0.25, "sampled finer than the system's 1/8")
-        blur.radius = 0
-        XCTAssertEqual(backdrop.value(forKey: "scale") as? CGFloat, 1, "sharp: full resolution, no blocks")
-        blur.radius = 30
-        XCTAssertEqual(backdrop.value(forKey: "scale") as? CGFloat, 0.125, "the system's own for a wide blur")
+        XCTAssertEqual(backdrop.value(forKey: "scale") as? CGFloat, 0.125, "the window server's own sampling, untouched")
         XCTAssertEqual(all.filter { $0.name == "fill" }.map(\.opacity), [0])
     }
 }
