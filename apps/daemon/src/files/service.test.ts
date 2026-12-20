@@ -7,6 +7,7 @@ import { CcxError } from "../errors";
 import { InMemoryEventBus } from "../events";
 import { FakeThreadService } from "../server/fake";
 import { createFetchHandler } from "../server/http";
+import { readJson } from "../server/validate";
 import { RemoteFiles, resolveClientPath, safeUploadName } from "./service";
 
 const TOKEN = "t".repeat(43);
@@ -174,6 +175,35 @@ describe("uploads", () => {
     expect(removed).toBeGreaterThanOrEqual(1);
     expect(await Bun.file(old.path).exists()).toBe(false);
     expect(await Bun.file(fresh.path).exists()).toBe(true);
+  });
+});
+
+describe("hardening", () => {
+  test("a chunked JSON body over the cap is refused without reading it all", async () => {
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        pulled++;
+        if (pulled > 1000) return c.close();
+        c.enqueue(new Uint8Array(64 * 1024));
+      },
+    });
+    const req = new Request("http://127.0.0.1/x", { method: "POST", body, duplex: "half" } as RequestInit);
+    expect(await code(readJson(req, 256 * 1024))).toBe("bad_request");
+    expect(pulled).toBeLessThan(20);
+  });
+
+  test("sweep touches only its own upload folders, in real folders", async () => {
+    const own = join(root, "sweep-own");
+    const outside = join(root, "sweep-outside");
+    mkdirSync(join(own, "uploads", "thr_x", "2024-notes"), { recursive: true });
+    mkdirSync(join(own, "uploads", "thr_x", "0000000000001-0123abcd"), { recursive: true });
+    mkdirSync(join(outside, "1000000000000-0123abcd"), { recursive: true });
+    symlinkSync(outside, join(own, "uploads", "linked"));
+    const sweeper = new RemoteFiles({ home, uploadsDir: join(own, "uploads"), clock: { now: () => now } });
+    expect(await sweeper.sweep()).toBe(1);
+    expect(readdirSync(join(own, "uploads", "thr_x"))).toEqual(["2024-notes"]);
+    expect(readdirSync(outside)).toEqual(["1000000000000-0123abcd"]);
   });
 });
 
