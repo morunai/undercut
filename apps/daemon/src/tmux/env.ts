@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
 /**
  * Environment hygiene for the dedicated tmux server and the claude processes it runs (ADR 0001 D27, D34;
  * DECISIONS-2026-12-13 "Backend env").
@@ -43,6 +46,53 @@ export const TRUECOLOR_ENV: Readonly<Record<string, string>> = {
   COLORTERM: "truecolor",
   CLAUDE_CODE_TMUX_TRUECOLOR: "1",
 };
+
+/**
+ * launchd starts the daemon with no LANG / LC_*, and the tmux server and everything in it inherit that. In the
+ * "C" locale macOS tools take bytes as MacRoman: `pbcopy` (Claude Code's copy, a shell's `| pbcopy`) turns "có"
+ * into "c√≥". When nothing sets a locale, LANG gets a UTF-8 one, as Terminal.app does: the Mac's own region when
+ * the system has a UTF-8 locale for it, otherwise en_US.UTF-8. A locale the user chose (any LC_ALL, LC_CTYPE or
+ * LANG) is left alone.
+ */
+export function utf8LocaleEnv(
+  source: Readonly<Record<string, string | undefined>>,
+  opts: { appleLocale?: string | undefined; hasLocale?: (name: string) => boolean } = {},
+): Record<string, string> {
+  if (source.LC_ALL || source.LC_CTYPE || source.LANG) return {};
+  const hasLocale = opts.hasLocale ?? ((name: string) => existsSync(join("/usr/share/locale", name)));
+  // "de_DE@calendar=…" → "de_DE"; "zh-Hans_CN" → "zh_CN" (the script is not part of a POSIX locale name).
+  const region = ("appleLocale" in opts ? opts.appleLocale : macRegion())
+    ?.split("@")[0]
+    ?.trim()
+    .replace(/^([A-Za-z]{2,3})-[A-Za-z]{4}(?=_|$)/, "$1");
+  const candidates = [
+    ...(region && /^[A-Za-z]{2,3}(_[A-Za-z]{2,4})?$/.test(region) ? [`${region}.UTF-8`] : []),
+    "en_US.UTF-8",
+  ];
+  return { LANG: candidates.find(hasLocale) ?? "en_US.UTF-8" };
+}
+
+let cachedRegion: string | undefined | null = null;
+
+/** The Mac's region setting (`en_VN`, `vi_VN`, `de_DE@calendar=…`), read once; undefined off macOS. */
+function macRegion(): string | undefined {
+  if (cachedRegion !== null) return cachedRegion;
+  cachedRegion = undefined;
+  if (process.platform === "darwin") {
+    try {
+      // Synchronous at daemon start: a hung cfprefsd must not hold it up.
+      const r = Bun.spawnSync(["/usr/bin/defaults", "read", "-g", "AppleLocale"], {
+        stdout: "pipe",
+        stderr: "ignore",
+        timeout: 1000,
+      });
+      if (r.exitCode === 0) cachedRegion = r.stdout.toString().trim() || undefined;
+    } catch {
+      // no region: en_US.UTF-8
+    }
+  }
+  return cachedRegion;
+}
 
 /**
  * Per-window ccx variables: they describe one thread's window (its id, its claude shim, the session to resume).
