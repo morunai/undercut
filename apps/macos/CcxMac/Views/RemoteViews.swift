@@ -30,6 +30,8 @@ struct RemoteWindow: View {
             } else if let model {
                 MainView()
                     .environment(model)
+                    // A new model (paired again) is a new view: its onAppear starts it.
+                    .id(ObjectIdentifier(model))
                     .navigationTitle(model.remote?.name ?? "Another Mac")
             } else {
                 EmptyState(symbol: "desktopcomputer.trianglebadge.exclamationmark", title: "This Mac isn't paired anymore",

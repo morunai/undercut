@@ -61,9 +61,11 @@ final class InputCapture {
         if disabled { return false }
         owners.removeAll { $0.field?.window == nil }
         extras.removeAll { $0.owner == nil }
-        func mine(_ w: NSWindow?) -> Bool { w == nil || w === window || w?.attachedSheet === window || window.sheetParent === w }
+        func mine(_ w: NSWindow?) -> Bool { w != nil && (w === window || window.sheetParent === w) }
+        // A model whose window is not known yet (or closed) cannot block another window's terminals.
+        let local = modelWindow()
         return owners.contains { mine($0.field?.window) }
-            || (mine(modelWindow()) && modelCaptured())
+            || ((local == nil ? extras.isEmpty : mine(local)) && modelCaptured())
             || extras.contains { mine($0.window()) && $0.captured() }
     }
 
