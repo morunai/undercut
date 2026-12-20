@@ -151,7 +151,9 @@ flowchart LR
 
 ## Download
 
-Each [release](https://github.com/morunai/undercut/releases) has a DMG for Apple silicon Macs. It is not signed
+**[Download the latest DMG](https://github.com/morunai/undercut/releases/latest/download/Undercut.dmg)** (Apple silicon).
+Every change to `main` is released as the next version ([all releases](https://github.com/morunai/undercut/releases)),
+so this link always gets the newest build. It is not signed
 with an Apple Developer ID, so macOS blocks the first launch. Drag `ccx.app` to Applications, open it once, then
 choose **Open Anyway** in System Settings → Privacy & Security. Or clear the download flag in a terminal:
 
