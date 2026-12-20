@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Bottom overlay of the chat: the card that takes the composer slot (permission, trust dialog, resume)
 /// above a floating glass composer. Both are system Liquid Glass and morph into each other via `glassEffectID`.
@@ -93,13 +95,22 @@ private struct Composer: View {
     /// The user asked for a slash command (menu, or typed "/" into an empty field): sent with `asCommand`.
     @State private var commandMode = false
     @State private var sending = false
-    /// Why the daemon refused the last send (gate: busy, dialog, permission); cleared on the next edit.
+    /// Why the daemon refused the last send (gate: busy, dialog, permission) or an upload failed; cleared on the
+    /// next edit.
     @State private var refusal: String?
     @FocusState private var focused: Bool
+    /// Photos and files for the next prompt, each sent to the Mac as soon as it is picked.
+    @State private var attachments: [ComposerAttachment] = []
+    @State private var showPhotos = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showCamera = false
+    @State private var showFiles = false
 
     var body: some View {
         let readOnly = readOnlyReason != nil
-        let canSend = !readOnly && !sending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let uploading = attachments.contains { $0.path == nil }
+        let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSend = !readOnly && !sending && !uploading && (hasText || !attachments.isEmpty)
         VStack(alignment: .leading, spacing: CCXSpace.s6) {
             if let refusal {
                 Label(refusal, systemImage: "hand.raised")
@@ -109,6 +120,13 @@ private struct Composer: View {
                     .transition(.opacity)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("composer.refusal")
+            }
+            VStack(alignment: .leading, spacing: CCXSpace.s8) {
+            if !attachments.isEmpty {
+                AttachmentStrip(attachments: attachments) { id in
+                    withAnimation(.snappy) { attachments.removeAll { $0.id == id } }
+                }
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
             HStack(alignment: .bottom, spacing: CCXSpace.s10) {
                 plusMenu
@@ -123,13 +141,36 @@ private struct Composer: View {
                     .accessibilityIdentifier("composer.field")
                 sendButton(canSend: canSend)
             }
+            }
             .padding(CCXSpace.s8)
             .background(Color.ccxChatComposer, in: .rect(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous)
                 .stroke(Color.ccxBorderDefault, lineWidth: Metrics.hairline))
         }
         .animation(.snappy, value: refusal)
+        .animation(.snappy, value: attachments)
         .animation(.snappy(duration: 0.18), value: canSend)
+        .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: Attachments.maxCount,
+                      matching: .images)
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            photoItems = []
+            Task { await addPhotos(items) }
+        }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { image in addCameraPhoto(image) }
+                .ignoresSafeArea()
+        }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { addFiles(urls) }
+        }
+        .task {
+            // Screenshots: a sample photo and file in the draft (`-ccxDraftAttachments`, mock daemon only).
+            guard store.client is MockDaemonClient, UserDefaults.standard.bool(forKey: "ccxDraftAttachments"),
+                  attachments.isEmpty else { return }
+            if let photo = Attachments.sampleImage() { addImage(photo, name: "Photo.jpg") }
+            add(name: "crash-log.txt", data: Data("sample".utf8), thumbnail: nil)
+        }
         .onChange(of: text) { old, new in
             refusal = nil
             commandMode = SlashCommandIntent.after(edit: old, to: new, wasCommand: commandMode)
@@ -138,6 +179,19 @@ private struct Composer: View {
 
     private var plusMenu: some View {
         Menu {
+            Section {
+                Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
+                    .accessibilityIdentifier("composer.photos")
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    Button("Camera", systemImage: "camera") { showCamera = true }
+                }
+                Button("Files", systemImage: "folder") { showFiles = true }
+                    .accessibilityIdentifier("composer.files")
+                if UIPasteboard.general.hasImages {
+                    Button("Paste Image", systemImage: "doc.on.clipboard") { pasteImage() }
+                }
+            }
+            .disabled(readOnlyReason != nil)
             Button("Slash command", systemImage: "slash.circle") {
                 if !text.hasPrefix("/") { text = "/" + text }
                 commandMode = true
@@ -178,15 +232,19 @@ private struct Composer: View {
     }
 
     private func send() {
-        let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let paths = attachments.compactMap(\.path)
+        guard paths.count == attachments.count else { return }
+        let prompt = Attachments.prompt(text: text, paths: paths)
         guard !prompt.isEmpty, readOnlyReason == nil else { return }
         sending = true
         refusal = nil
+        let asCommand = commandMode && paths.isEmpty && prompt.hasPrefix("/")
         Task {
             // Keep the draft unless it was delivered.
-            switch await store.sendPrompt(prompt, to: thread.id, asCommand: commandMode && prompt.hasPrefix("/")) {
+            switch await store.sendPrompt(prompt, to: thread.id, asCommand: asCommand) {
             case .sent:
                 text = ""
+                attachments = []
                 commandMode = false
                 focused = false // a prompt starts a turn: get the keyboard out of the way of the reply
             case .refused(let why):
@@ -196,6 +254,183 @@ private struct Composer: View {
             }
             sending = false
         }
+    }
+}
+
+// MARK: - Attachments
+
+extension Composer {
+    /// Adds the chip and sends the bytes to the Mac; a failure removes the chip and says why above the field.
+    fileprivate func add(name: String, data: Data, thumbnail: Data?) {
+        guard attachments.count < Attachments.maxCount else {
+            refusal = "Up to \(Attachments.maxCount) photos or files per message."
+            return
+        }
+        guard data.count <= Attachments.maxBytes else {
+            refusal = "Couldn't send \(name): it's over 50 MB."
+            return
+        }
+        refusal = nil
+        let item = ComposerAttachment(name: Attachments.uniqueName(name, taken: attachments.map(\.name)),
+                                      thumbnail: thumbnail)
+        attachments.append(item)
+        Task {
+            do {
+                let path = try await store.upload(data, name: item.name, threadId: thread.id)
+                if let i = attachments.firstIndex(where: { $0.id == item.id }) { attachments[i].state = .ready(path: path) }
+            } catch {
+                attachments.removeAll { $0.id == item.id }
+                refusal = Attachments.failure(item.name, error)
+            }
+        }
+    }
+
+    fileprivate func addImage(_ data: Data, name: String) {
+        let jpeg = Attachments.jpeg(from: data) ?? data
+        add(name: name, data: jpeg, thumbnail: Attachments.jpeg(from: data, maxPixel: 168, quality: 0.7))
+    }
+
+    fileprivate func addPhotos(_ items: [PhotosPickerItem]) async {
+        for item in items {
+            guard let data = try? await item.loadTransferable(type: Data.self) else {
+                refusal = "Couldn't read that photo."
+                continue
+            }
+            addImage(data, name: "Photo.jpg")
+        }
+    }
+
+    fileprivate func addCameraPhoto(_ image: UIImage) {
+        guard let data = image.jpegData(compressionQuality: 0.9) else { return }
+        addImage(data, name: "Photo.jpg")
+    }
+
+    fileprivate func pasteImage() {
+        guard let image = UIPasteboard.general.image, let data = image.pngData() else { return }
+        add(name: "Pasted Image.png", data: data, thumbnail: Attachments.jpeg(from: data, maxPixel: 168, quality: 0.7))
+    }
+
+    /// Files from the Files app (iCloud Drive, On My iPhone, other apps' providers), sent as they are.
+    fileprivate func addFiles(_ urls: [URL]) {
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let name = url.lastPathComponent
+            if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > Attachments.maxBytes {
+                refusal = "Couldn't send \(name): it's over 50 MB."
+                continue
+            }
+            guard let data = try? Data(contentsOf: url) else {
+                refusal = "Couldn't read \(name)."
+                continue
+            }
+            let isImage = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true
+            add(name: name, data: data,
+                thumbnail: isImage ? Attachments.jpeg(from: data, maxPixel: 168, quality: 0.7) : nil)
+        }
+    }
+}
+
+/// The chips above the field: a thumbnail for a photo, an icon and the name for a file, a spinner while it is
+/// on its way to the Mac, and a remove button.
+private struct AttachmentStrip: View {
+    let attachments: [ComposerAttachment]
+    let remove: (UUID) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: CCXSpace.s8) {
+                ForEach(attachments) { chip($0) }
+            }
+            .padding(.top, CCXSpace.s4)
+            .padding(.horizontal, CCXSpace.s4)
+        }
+        .scrollIndicators(.hidden)
+        .accessibilityIdentifier("composer.attachments")
+    }
+
+    private func chip(_ a: ComposerAttachment) -> some View {
+        Group {
+            if let thumb = a.thumbnail.flatMap(UIImage.init(data:)) {
+                Image(uiImage: thumb)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 56, height: 56)
+                    .clipShape(.rect(cornerRadius: 12, style: .continuous))
+            } else {
+                HStack(spacing: CCXSpace.s6) {
+                    Image(systemName: "doc")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color.ccxTextSecondary)
+                    Text(a.name)
+                        .font(ChatStyle.meta)
+                        .foregroundStyle(Color.ccxTextPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 140, alignment: .leading)
+                }
+                .padding(.horizontal, CCXSpace.s12)
+                .frame(height: 56)
+                .background(Color.ccxChatControl, in: .rect(cornerRadius: 12, style: .continuous))
+            }
+        }
+        .overlay {
+            if a.path == nil {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.black.opacity(0.35), in: .rect(cornerRadius: 12, style: .continuous))
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            Button { remove(a.id) } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Color.ccxTextPrimary)
+                    .frame(width: 20, height: 20)
+                    .background(Color.ccxChatComposer, in: .circle)
+                    .overlay(Circle().stroke(Color.ccxBorderDefault, lineWidth: Metrics.hairline))
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .offset(x: 16, y: -16)
+            .accessibilityLabel("Remove \(a.name)")
+        }
+        .padding(.trailing, CCXSpace.s4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(a.path == nil ? "\(a.name), sending" : a.name)
+    }
+}
+
+/// The system camera, for a photo to send (only offered where there is a camera).
+private struct CameraPicker: UIViewControllerRepresentable {
+    let taken: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: CameraPicker
+        init(_ parent: CameraPicker) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let image = info[.originalImage] as? UIImage { parent.taken(image) }
+            parent.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
     }
 }
 

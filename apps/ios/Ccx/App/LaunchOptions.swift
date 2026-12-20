@@ -20,6 +20,7 @@ import Foundation
 ///     -ccxMockAcme YES       the mock daemon also has `acme-ws`, a workspace organised in groups
 ///     -ccxFilter input|working|all  the thread list's triage filter
 ///     -ccxNoNotificationPrompt YES  never ask for notification permission (UI tests)
+///     -ccxDraftAttachments YES  the composer starts with a sample photo and file attached (mock screenshots)
 ///
 /// Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN` pre-fill the connect screen (UI tests pass the sandbox
 /// daemon this way; nothing is saved until Connect succeeds). Without `-ccxMockScript` the app talks to the

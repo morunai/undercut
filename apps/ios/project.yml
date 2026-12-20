@@ -58,7 +58,7 @@ targets:
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Undercut connects to Undercut on your Mac (same machine or over Tailscale)."
-        INFOPLIST_KEY_NSCameraUsageDescription: "Undercut uses the camera to scan the pairing code shown on your Mac."
+        INFOPLIST_KEY_NSCameraUsageDescription: "Undercut uses the camera to scan the pairing code shown on your Mac, and to take photos you send to Claude."
   CcxTests:
     type: bundle.unit-test
     platform: iOS

@@ -134,7 +134,7 @@ struct ChatTranscriptView: View {
         .showsTranscript(TranscriptKey(threadId: threadId, agentId: agentId))
     }
 
-    /// `-ccxSheet tool|steps|agent` (screenshots, UI tests).
+    /// `-ccxSheet tool|steps|agent|background|usage` (screenshots, UI tests).
     private func openDeepLinkedSheet(_ feed: TranscriptFeed) {
         guard agentId == nil, let which = router.pendingSheet else { return }
         router.pendingSheet = nil
@@ -156,6 +156,7 @@ struct ChatTranscriptView: View {
             }
         }
         if kind == "background" { return openSheet(.background(threadId: threadId)) }
+        if kind == "usage" { return openSheet(.usage(threadId: threadId)) }
         if kind == "agentsteps", case .agent(_, let toolUseId)? = candidates.first,
            let agentId = store.state.agents.first(where: { $0.id == toolUseId })?.agentID {
             return openSheet(.steps(TranscriptKey(threadId: threadId, agentId: agentId), groupId: nil))

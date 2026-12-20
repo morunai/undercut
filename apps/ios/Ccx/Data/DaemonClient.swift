@@ -32,6 +32,10 @@ protocol DaemonClient: Sendable {
     /// protects slash-leading text (a pasted path) by sending it as an ordinary prompt.
     func sendPrompt(threadId: String, text: String, asCommand: Bool) async throws -> PromptResponse
 
+    /// `POST /v1/uploads?name&threadId` (capability `files`): a photo or file for the prompt, saved in a temporary
+    /// folder on the Mac. Returns its path there. 404 from a daemon too old to take files.
+    func upload(_ data: Data, name: String, threadId: String?) async throws -> String
+
     /// `POST /v1/permissions/:id`, bound to id + threadId + inputDigest (ADR 0002 D15).
     func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws
 
@@ -143,6 +147,7 @@ extension DaemonClient {
     func sendPrompt(threadId: String, text: String, asCommand: Bool) async throws -> PromptResponse {
         try await sendPrompt(threadId: threadId, text: text)
     }
+    func upload(_ data: Data, name: String, threadId: String?) async throws -> String { throw DaemonClientError.unsupported }
     func moveThread(threadId: String, parentThreadId: String?) async throws { throw DaemonClientError.unsupported }
     func renameThread(threadId: String, title: String) async throws { throw DaemonClientError.unsupported }
     func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws { throw DaemonClientError.unsupported }
