@@ -179,8 +179,8 @@ struct PolishTests {
     @Test func permissionCardShowsTheWholeCommand() {
         let long = "launchctl bootstrap gui/501 /very/long/path/that/a/summary/would/shorten/dev.example.plist"
         #expect(ToolSummary.approvalDetail(toolName: "Bash", input: .object(["command": .string(long)])) == long)
-        #expect(ToolSummary.approvalDetail(toolName: "Edit", input: .object(["file_path": .string("/Users/x/a/b.swift")]))
-            == "~/a/b.swift")
+        #expect(ToolSummary.approvalDetail(toolName: "Edit", input: .object(["file_path": .string("/Users/Shared/a/b.swift")]))
+            == "/Users/Shared/a/b.swift")
         #expect(ToolSummary.approvalDetail(toolName: "Grep", input: .object(["pattern": .string("x")])) == nil)
     }
 }
