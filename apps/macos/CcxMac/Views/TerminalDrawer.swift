@@ -21,10 +21,6 @@ struct ThreadTerminalArea: View {
     }
 
     var body: some View {
-        WithMarkdownPane(owner: thread.id) { area }
-    }
-
-    @ViewBuilder private var area: some View {
         @Bindable var model = model
         if drawerVisible {
             if model.drawerOnRight {
@@ -262,7 +258,7 @@ private struct DrawerHeightHandle: View {
     }
 }
 
-struct DrawerWidthHandle: View {
+private struct DrawerWidthHandle: View {
     @Binding var width: CGFloat
     @State private var start: CGFloat?
     @State private var hover = false

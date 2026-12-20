@@ -24,11 +24,14 @@ struct TabContent: View {
                         Text(Format.shortPath(lane.worktreePath)).font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary)
                             .lineLimit(1).truncationMode(.middle)
                     } trailing: { EmptyView() }
-                    WithMarkdownPane(owner: id) { TerminalWell(target: .lane(id)) }
+                    TerminalWell(target: .lane(id))
                 }
             } else {
                 Gone(text: "This lane no longer exists (its worktree was removed).")
             }
+        case .file(let path):
+            MarkdownFileView(url: URL(fileURLWithPath: path))
+                .id(path)
         }
     }
 }

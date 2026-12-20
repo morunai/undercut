@@ -52,7 +52,7 @@ final class MarkdownLinkTests: XCTestCase {
         XCTAssertEqual(terminal.link(at: .screen(Position(col: 25, row: 1)), mode: .explicitAndImplicit), "~/notes/todo.md")
     }
 
-    func testThreadAndChildTerminalLinksOpenThePaneOfTheirThread() throws {
+    func testTerminalLinksOpenTheFileInItsOwnTab() throws {
         let defaults = scratchDefaults()
         let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47996"])
         let api = FakeAPI()
@@ -62,22 +62,32 @@ final class MarkdownLinkTests: XCTestCase {
         state["terminals"] = [["id": "trm_1", "threadId": "thr_1", "cwd": root.appendingPathComponent("shell").path,
                                "title": "zsh", "createdAt": 1, "ports": []]]
         model.store.load(try WireCompat.decodeSnapshot(Fixtures.data(state)))
+        model.open(.thread("thr_1"))
 
         XCTAssertFalse(model.openTerminalLink("main.ts", from: .thread("thr_1")))
         XCTAssertFalse(model.openTerminalLink("https://example.com", from: .thread("thr_1")))
-        XCTAssertNil(model.markdownFiles["thr_1"])
+        XCTAssertEqual(model.tabs.tabs, [.thread("thr_1")])
 
         XCTAssertTrue(model.openTerminalLink("docs/PLAN.md", from: .thread("thr_1")))
-        XCTAssertEqual(model.markdownFiles["thr_1"], plan)
+        XCTAssertEqual(model.tabs.tabs, [.thread("thr_1"), .file(plan.path)], "a tab next to the thread's")
+        XCTAssertEqual(model.selectedTab, .file(plan.path))
+        XCTAssertNil(model.selectedTab?.ptyTarget, "no terminal")
 
-        // The drawer terminal's own folder first, then its thread's.
+        // A drawer terminal's own folder first, then its thread's; the same file again selects its tab.
+        let here = root.appendingPathComponent("shell/HERE.markdown").standardizedFileURL.path
         XCTAssertTrue(model.openTerminalLink("HERE.markdown", from: .terminal("trm_1")))
-        XCTAssertEqual(model.markdownFiles["thr_1"], root.appendingPathComponent("shell/HERE.markdown").standardizedFileURL)
-        XCTAssertTrue(model.openTerminalLink("docs/PLAN.md", from: .terminal("trm_1")))
-        XCTAssertEqual(model.markdownFiles["thr_1"], plan)
+        XCTAssertEqual(model.selectedTab, .file(here))
+        XCTAssertTrue(model.openTerminalLink("docs/PLAN.md:3", from: .terminal("trm_1")))
+        XCTAssertEqual(model.selectedTab, .file(plan.path))
+        XCTAssertEqual(model.tabs.tabs.count, 3)
 
-        model.closeMarkdown("thr_1")
-        XCTAssertNil(model.markdownFiles["thr_1"])
+        // Remembered across launches, and kept when the daemon's threads change.
+        let restored = AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, bundled: nil, defaults: defaults),
+                                defaults: defaults)
+        XCTAssertTrue(restored.tabs.tabs.contains(.file(plan.path)))
+        XCTAssertEqual(TabDrag.decode(TabDrag.encode(.file(plan.path))), .file(plan.path))
+        model.close(.file(plan.path))
+        XCTAssertFalse(model.tabs.tabs.contains(.file(plan.path)))
     }
 
     func testFileContent() throws {

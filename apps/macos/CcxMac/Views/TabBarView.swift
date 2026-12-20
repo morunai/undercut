@@ -206,12 +206,12 @@ private struct TabItem: View {
         if !name.isEmpty, name != model.store.thread(id)?.title {
             Task { await model.store.renameThread(id, to: name) }
         }
-        model.terminals.existing(tab.ptyTarget)?.focus()
+        tab.ptyTarget.flatMap(model.terminals.existing)?.focus()
     }
 
     private func cancelRename() {
         editing = false
-        model.terminals.existing(tab.ptyTarget)?.focus()
+        tab.ptyTarget.flatMap(model.terminals.existing)?.focus()
     }
 
     @ViewBuilder private var icon: some View {
@@ -231,6 +231,8 @@ private struct TabItem: View {
             }
         case .lane:
             Image(systemName: "arrow.triangle.branch").font(.system(size: 10, weight: .semibold)).foregroundStyle(Chrome.textTertiary)
+        case .file:
+            Image(systemName: "doc.richtext").font(.system(size: 10, weight: .semibold)).foregroundStyle(Chrome.textTertiary)
         }
     }
 
@@ -240,6 +242,7 @@ private struct TabItem: View {
         case .lane(let id):
             guard let lane = model.store.state.lanes.first(where: { $0.id == id }) else { return "Lane" }
             return "\(lane.repoName) · \(lane.branch)"
+        case .file(let path): return (path as NSString).lastPathComponent
         }
     }
 }
@@ -252,6 +255,7 @@ enum TabDrag {
         switch tab {
         case .thread(let id): prefix + "thread:" + id
         case .lane(let id): prefix + "lane:" + id
+        case .file(let path): prefix + "file:" + path
         }
     }
 
@@ -260,6 +264,7 @@ enum TabDrag {
         let rest = s.dropFirst(prefix.count)
         if rest.hasPrefix("thread:") { return .thread(String(rest.dropFirst(7))) }
         if rest.hasPrefix("lane:") { return .lane(String(rest.dropFirst(5))) }
+        if rest.hasPrefix("file:") { return .file(String(rest.dropFirst(5))) }
         return nil
     }
 }

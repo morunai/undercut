@@ -4,17 +4,21 @@ import Foundation
 enum TabID: Hashable, Codable, Sendable {
     case thread(String)
     case lane(String)
+    /// A Markdown file read in its own tab (absolute path), opened by ⌘-clicking its path in a terminal.
+    case file(String)
 
     var rawId: String {
         switch self {
-        case .thread(let id), .lane(let id): id
+        case .thread(let id), .lane(let id), .file(let id): id
         }
     }
 
-    var ptyTarget: PtyTarget {
+    /// The tab's terminal; a file tab has none.
+    var ptyTarget: PtyTarget? {
         switch self {
         case .thread(let id): .thread(id)
         case .lane(let id): .lane(id)
+        case .file: nil
         }
     }
 }
