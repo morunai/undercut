@@ -37,14 +37,20 @@ struct TabsModel: Equatable, Codable, Sendable {
 
     /// Open (or focus) a tab. New tabs go right after the selected one, like Safari/Warp.
     mutating func open(_ id: TabID) {
+        add(id)
+        selected = id
+    }
+
+    /// Add a tab without selecting it (right after the selected one), or leave it where it is.
+    mutating func add(_ id: TabID) {
         if !tabs.contains(id) {
             if let sel = selected, let i = tabs.firstIndex(of: sel) {
                 tabs.insert(id, at: i + 1)
             } else {
                 tabs.append(id)
             }
+            if selected == nil { selected = id }
         }
-        selected = id
     }
 
     mutating func select(_ id: TabID) {
