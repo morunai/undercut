@@ -119,14 +119,22 @@ enum StagedFile {
     static var root: URL { FileManager.default.temporaryDirectory.appending(path: "ccx-attachments", directoryHint: .isDirectory) }
 
     static func write(_ data: Data, name: String) throws -> URL {
-        let url = try folder().appending(path: safe(name))
-        try data.write(to: url, options: .completeFileProtection)
-        return url
+        try staged(name) { try data.write(to: $0, options: .completeFileProtectionUntilFirstUserAuthentication) }
     }
 
     static func copy(_ source: URL, name: String) throws -> URL {
+        try staged(name) { try FileManager.default.copyItem(at: source, to: $0) }
+    }
+
+    /// A new folder with `name` in it, made by `fill`; nothing is left behind when that throws (disk full).
+    private static func staged(_ name: String, _ fill: (URL) throws -> Void) throws -> URL {
         let url = try folder().appending(path: safe(name))
-        try FileManager.default.copyItem(at: source, to: url)
+        do {
+            try fill(url)
+        } catch {
+            discard(url)
+            throw error
+        }
         return url
     }
 
