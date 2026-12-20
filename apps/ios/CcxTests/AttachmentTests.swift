@@ -42,7 +42,9 @@ struct AttachmentTests {
 
     @Test func mockDaemonKeepsTheNameInAThreadFolder() async throws {
         let mock = MockDaemonClient(fixture: MockFixture.standard(), options: .init(script: .none))
-        let path = try await mock.upload(Data([1, 2, 3]), name: "Photo.jpg", threadId: "thr_x")
+        let file = try StagedFile.write(Data([1, 2, 3]), name: "Photo.jpg")
+        defer { StagedFile.discard(file) }
+        let path = try await mock.upload(fileAt: file, name: "Photo.jpg", threadId: "thr_x")
         #expect(path.hasPrefix("~/.ccx/uploads/thr_x/"))
         #expect(path.hasSuffix("/Photo.jpg"))
     }
@@ -52,7 +54,9 @@ struct AttachmentTests {
         config.protocolClasses = [UploadStub.self]
         let endpoint = DaemonEndpoint(baseURL: URL(string: "http://127.0.0.1:47800")!, token: "tok123")
         let client = LiveDaemonClient(endpoint: endpoint, session: URLSession(configuration: config))
-        let path = try await client.upload(Data("hello".utf8), name: "My File.txt", threadId: "thr_1")
+        let file = try StagedFile.write(Data("hello".utf8), name: "My File.txt")
+        defer { StagedFile.discard(file) }
+        let path = try await client.upload(fileAt: file, name: "My File.txt", threadId: "thr_1")
         #expect(path == "/u/.ccx/uploads/thr_1/1-ab/My File.txt")
         let req = try #require(UploadStub.last)
         #expect(req.httpMethod == "POST")
@@ -62,7 +66,28 @@ struct AttachmentTests {
         #expect(items.contains(URLQueryItem(name: "threadId", value: "thr_1")))
         #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer tok123")
         #expect(req.value(forHTTPHeaderField: "Content-Type") == "application/octet-stream")
-        #expect(UploadStub.lastBody == Data("hello".utf8))
+        // An upload task's body reaches a URLProtocol only on some OS versions; when it does, it is the file.
+        if let body = UploadStub.lastBody { #expect(body == Data("hello".utf8)) }
+    }
+
+    @Test func stagedFilesKeepTheNameInAFolderOfTheirOwn() throws {
+        let a = try StagedFile.write(Data("a".utf8), name: "../notes.md")
+        let b = try StagedFile.write(Data("b".utf8), name: "notes.md")
+        #expect(a.lastPathComponent == "notes.md")
+        #expect(a.deletingLastPathComponent() != b.deletingLastPathComponent())
+        #expect(a.path.hasPrefix(StagedFile.root.path))
+        StagedFile.discard(a)
+        #expect(!FileManager.default.fileExists(atPath: a.deletingLastPathComponent().path))
+        #expect(FileManager.default.fileExists(atPath: b.path))
+        StagedFile.discard(b)
+    }
+
+    @Test func imagesClaudeCantReadAreRenamedToJPEG() {
+        #expect(Attachments.claudeReads(.png))
+        #expect(Attachments.claudeReads(.jpeg))
+        #expect(!Attachments.claudeReads(.heic))
+        #expect(Attachments.jpegName("IMG_0042.HEIC") == "IMG_0042.jpg")
+        #expect(Attachments.jpegName(".heic") == "Photo.jpg")
     }
 
     static func png(width: Int, height: Int) throws -> Data {

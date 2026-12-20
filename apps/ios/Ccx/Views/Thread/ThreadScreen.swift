@@ -95,10 +95,13 @@ struct ThreadScreen: View {
                 }
                 .onTapGesture { renaming = .thread(id: thread.id, title: thread.title) }
             }
-            if let statusline, statusline.contextPct != nil || statusline.contextTokens != nil || statusline.limit5HPct != nil {
+            // The ring opens Usage: shown once anything is known, this thread's context or the account's limits
+            // (reported by any thread).
+            if statusline?.contextPct != nil || statusline?.contextTokens != nil
+                || store.state.statuslines.values.contains(where: { $0.limit5HPct != nil || $0.limit7DPct != nil }) {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { sheet = .usage(threadId: thread.id) } label: { ContextRing(percent: statusline.contextPct) }
-                        .accessibilityLabel(statusline.contextPct.map { "Usage, context \(Format.pct($0))" } ?? "Usage")
+                    Button { sheet = .usage(threadId: thread.id) } label: { ContextRing(percent: statusline?.contextPct) }
+                        .accessibilityLabel(statusline?.contextPct.map { "Usage, context \(Format.pct($0))" } ?? "Usage")
                         .accessibilityIdentifier("thread.context")
                 }
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)

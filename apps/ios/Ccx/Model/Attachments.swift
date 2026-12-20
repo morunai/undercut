@@ -51,7 +51,15 @@ enum Attachments {
 
     /// A photo as Claude can read it: JPEG (HEIC is not), at most `maxPixel` on the long side, upright.
     static func jpeg(from data: Data, maxPixel: Int = 2048, quality: Double = 0.85) -> Data? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        CGImageSourceCreateWithData(data as CFData, nil).flatMap { jpeg($0, maxPixel: maxPixel, quality: quality) }
+    }
+
+    /// The same from a file, without reading all of it into memory.
+    static func jpeg(fromFile url: URL, maxPixel: Int = 2048, quality: Double = 0.85) -> Data? {
+        CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { jpeg($0, maxPixel: maxPixel, quality: quality) }
+    }
+
+    private static func jpeg(_ source: CGImageSource, maxPixel: Int, quality: Double) -> Data? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -62,6 +70,17 @@ enum Attachments {
         guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         return CGImageDestinationFinalize(dest) ? out as Data : nil
+    }
+
+    /// Image types Claude reads as they are; any other image (HEIC, TIFF, RAW…) is sent as JPEG.
+    static func claudeReads(_ type: UTType) -> Bool {
+        [UTType.jpeg, .png, .gif, .webP].contains { type.conforms(to: $0) }
+    }
+
+    /// "IMG_0042.HEIC" → "IMG_0042.jpg".
+    static func jpegName(_ name: String) -> String {
+        let base = (name as NSString).deletingPathExtension
+        return (base.isEmpty || base.hasPrefix(".") ? "Photo" : base) + ".jpg"
     }
 
     /// Why an upload failed, for the line above the composer.
@@ -91,5 +110,44 @@ enum Attachments {
         guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dest, image, nil)
         return CGImageDestinationFinalize(dest) ? out as Data : nil
+    }
+}
+
+/// Copies of what is being sent, in a folder of their own under the app's temporary directory: uploads stream
+/// from them (a 50 MB file is never held in memory), and they are deleted once the upload is done.
+enum StagedFile {
+    static var root: URL { FileManager.default.temporaryDirectory.appending(path: "ccx-attachments", directoryHint: .isDirectory) }
+
+    static func write(_ data: Data, name: String) throws -> URL {
+        let url = try folder().appending(path: safe(name))
+        try data.write(to: url, options: .completeFileProtection)
+        return url
+    }
+
+    static func copy(_ source: URL, name: String) throws -> URL {
+        let url = try folder().appending(path: safe(name))
+        try FileManager.default.copyItem(at: source, to: url)
+        return url
+    }
+
+    /// Removes the file and its folder.
+    static func discard(_ url: URL) {
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
+    /// Leftovers of a run that ended mid-upload.
+    static func sweep() {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private static func folder() throws -> URL {
+        let url = root.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private static func safe(_ name: String) -> String {
+        let last = (name as NSString).lastPathComponent.replacingOccurrences(of: ":", with: "-")
+        return last.isEmpty || last.hasPrefix(".") ? "file" + last : last
     }
 }

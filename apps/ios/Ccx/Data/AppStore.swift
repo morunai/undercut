@@ -356,14 +356,14 @@ final class AppStore {
         }
     }
 
+    /// A photo or file for the next prompt, saved on the Mac; returns its path there.
+    func upload(fileAt file: URL, name: String, threadId: String) async throws -> String {
+        try await client.upload(fileAt: file, name: name, threadId: threadId)
+    }
+
     /// Sends a composer prompt. A refusal is not an alert: the composer shows it inline and keeps the draft.
     /// `asCommand`: the user chose a slash command (menu or typed "/" into an empty composer), so `/clear` runs
     /// as a Claude command instead of reaching the model as text.
-    /// A photo or file for the next prompt, saved on the Mac; returns its path there.
-    func upload(_ data: Data, name: String, threadId: String) async throws -> String {
-        try await client.upload(data, name: name, threadId: threadId)
-    }
-
     func sendPrompt(_ text: String, to threadId: String, asCommand: Bool = false) async -> PromptOutcome {
         do {
             let response = try await client.sendPrompt(threadId: threadId, text: text, asCommand: asCommand)

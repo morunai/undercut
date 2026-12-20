@@ -125,15 +125,15 @@ final class LiveDaemonClient: DaemonClient {
         return try JSONDecoder().decode(PromptResponse.self, from: data)
     }
 
-    func upload(_ data: Data, name: String, threadId: String?) async throws -> String {
+    func upload(fileAt file: URL, name: String, threadId: String?) async throws -> String {
         var query = [URLQueryItem(name: "name", value: name)]
         if let threadId { query.append(URLQueryItem(name: "threadId", value: threadId)) }
         var req = try request("v1/uploads", method: "POST", query: query)
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         // 50 MB over a phone link takes longer than the 15 s of ordinary requests.
         req.timeoutInterval = 120
-        req.httpBody = data
-        return try JSONDecoder().decode(UploadResponse.self, from: try await send(req)).path
+        let (data, response) = try await session.upload(for: req, fromFile: file)
+        return try JSONDecoder().decode(UploadResponse.self, from: try check(data, response)).path
     }
 
     func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {
@@ -326,6 +326,10 @@ final class LiveDaemonClient: DaemonClient {
 
     private func send(_ req: URLRequest) async throws -> Data {
         let (data, response) = try await session.data(for: req)
+        return try check(data, response)
+    }
+
+    private func check(_ data: Data, _ response: URLResponse) throws -> Data {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let body = (try? JSONDecoder().decode(ErrorResponse.self, from: data))?.error

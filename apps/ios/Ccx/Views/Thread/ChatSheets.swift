@@ -816,11 +816,12 @@ private struct UsagePage: View {
                         if let five { meter("Current session", five.shownPct, caption: reset(five, now: now)) }
                         if let seven { meter("Weekly", seven.shownPct, caption: reset(seven, now: now)) }
                     }
-                    if let line, line.contextPct != nil || line.contextTokens != nil {
+                    let hasContext = line.map { $0.contextPct != nil || $0.contextTokens != nil } ?? false
+                    if let line, hasContext {
                         label("This thread").padding(.top, five != nil || seven != nil ? CCXSpace.s12 : 0)
                         meter("Context window", line.contextPct, caption: ContextWindow.caption(line))
                     }
-                    if five == nil && seven == nil && line?.contextPct == nil {
+                    if five == nil && seven == nil && !hasContext {
                         Text("Claude reports usage after its next reply.")
                             .font(ChatStyle.body)
                             .foregroundStyle(ChatStyle.muted)
