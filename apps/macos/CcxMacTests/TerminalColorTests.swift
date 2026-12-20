@@ -204,9 +204,10 @@ final class TerminalColorTests: XCTestCase {
     func testTranslucentBackgroundLeavesColouredCellsOpaque() {
         let defaults = scratchDefaults()
         let settings = TerminalSettings(defaults: defaults)
-        XCTAssertEqual(settings.backgroundOpacity, 1)
-        XCTAssertFalse(settings.isTranslucent)
+        XCTAssertEqual(settings.backgroundOpacity, 0.85, "translucent out of the box, so the blur is seen")
+        XCTAssertTrue(settings.isTranslucent)
         let view = CcxTerminalView(frame: CGRect(x: 0, y: 0, width: 400, height: 120))
+        settings.backgroundOpacity = 1
         view.apply(settings)
         XCTAssertEqual(view.backgroundOpacity, 1)
 

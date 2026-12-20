@@ -129,6 +129,8 @@ final class TerminalSettings {
     /// Blur radius of the desktop behind a translucent terminal, in points. Not below minBlur: the desktop is
     /// sampled at 1/8 resolution, which a lighter blur shows as blocks.
     var backgroundBlur: Double { didSet { save() } }
+    /// Out of the box a little of the desktop shows through, so the blur is seen; 100% turns it off.
+    static let defaultOpacity = 0.85
     static let defaultBlur = 30.0
     static let minBlur = 8.0
     static let maxBlur = 60.0
@@ -154,7 +156,7 @@ final class TerminalSettings {
         padding = defaults.object(forKey: "term.padding") as? Double ?? Self.defaultPadding
         boldIsBright = defaults.object(forKey: "term.boldIsBright") as? Bool ?? false
         chatFontSize = defaults.object(forKey: "chat.fontSize") as? Double ?? Self.defaultChatFontSize
-        backgroundOpacity = defaults.object(forKey: "term.backgroundOpacity") as? Double ?? 1
+        backgroundOpacity = defaults.object(forKey: "term.backgroundOpacity") as? Double ?? Self.defaultOpacity
         backgroundBlur = defaults.object(forKey: "term.backgroundBlur") as? Double ?? Self.defaultBlur
     }
 
