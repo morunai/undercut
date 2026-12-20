@@ -258,7 +258,7 @@ private struct DrawerHeightHandle: View {
     }
 }
 
-private struct DrawerWidthHandle: View {
+struct DrawerWidthHandle: View {
     @Binding var width: CGFloat
     @State private var start: CGFloat?
     @State private var hover = false

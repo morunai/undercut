@@ -29,6 +29,9 @@ struct TabContent: View {
             } else {
                 Gone(text: "This lane no longer exists (its worktree was removed).")
             }
+        case .file(let path):
+            MarkdownFileView(url: URL(fileURLWithPath: path))
+                .id(path)
         }
     }
 }

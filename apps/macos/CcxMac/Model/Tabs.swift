@@ -4,17 +4,21 @@ import Foundation
 enum TabID: Hashable, Codable, Sendable {
     case thread(String)
     case lane(String)
+    /// A Markdown file read in its own tab (absolute path), opened by ⌘-clicking its path in a terminal.
+    case file(String)
 
     var rawId: String {
         switch self {
-        case .thread(let id), .lane(let id): id
+        case .thread(let id), .lane(let id), .file(let id): id
         }
     }
 
-    var ptyTarget: PtyTarget {
+    /// The tab's terminal; a file tab has none.
+    var ptyTarget: PtyTarget? {
         switch self {
         case .thread(let id): .thread(id)
         case .lane(let id): .lane(id)
+        case .file: nil
         }
     }
 }
@@ -33,14 +37,20 @@ struct TabsModel: Equatable, Codable, Sendable {
 
     /// Open (or focus) a tab. New tabs go right after the selected one, like Safari/Warp.
     mutating func open(_ id: TabID) {
+        add(id)
+        selected = id
+    }
+
+    /// Add a tab without selecting it (right after the selected one), or leave it where it is.
+    mutating func add(_ id: TabID) {
         if !tabs.contains(id) {
             if let sel = selected, let i = tabs.firstIndex(of: sel) {
                 tabs.insert(id, at: i + 1)
             } else {
                 tabs.append(id)
             }
+            if selected == nil { selected = id }
         }
-        selected = id
     }
 
     mutating func select(_ id: TabID) {

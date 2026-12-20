@@ -67,6 +67,8 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     @ObservationIgnored private var dropTimes: [Date] = []
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var closedByUser = false
+    /// A ⌘-clicked link goes here first (a Markdown file opens in the app); false: the terminal's own handling.
+    @ObservationIgnored var openLink: ((String) -> Bool)?
     /// Another Mac's terminal: that Mac's address (links to localhost go there; file links are not opened here).
     @ObservationIgnored var remoteHost: String?
 
@@ -382,6 +384,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
 
     nonisolated func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
         MainActor.assumeIsolated {
+            if openLink?(link) == true { return }
             if let url = Self.linkToOpen(link, remoteHost: remoteHost) { NSWorkspace.shared.open(url) }
         }
     }
@@ -423,6 +426,10 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
 final class TerminalPool {
     private var sessions: [PtyTarget: TerminalSession] = [:]
     private let api: any DaemonAPI
+    /// ⌘-clicked links from every terminal (AppModel opens Markdown files).
+    var onLink: ((String, PtyTarget) -> Bool)?
+    /// A plain click in any terminal (AppModel sends a Markdown card behind it).
+    var onClick: (() -> Void)?
 
     init(api: any DaemonAPI) {
         self.api = api
@@ -431,6 +438,8 @@ final class TerminalPool {
     func session(for target: PtyTarget) -> TerminalSession {
         if let s = sessions[target] { return s }
         let s = TerminalSession(target: target, api: api)
+        s.openLink = { [weak self] link in self?.onLink?(link, target) ?? false }
+        s.view.onClick = { [weak self] in self?.onClick?() }
         s.view.uploader = uploader(for: target)
         if let remote = (api as? MacDaemonClient)?.remote { s.remoteHost = remote.baseURL.host() }
         sessions[target] = s
