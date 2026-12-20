@@ -24,7 +24,7 @@ struct TabContent: View {
                         Text(Format.shortPath(lane.worktreePath)).font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary)
                             .lineLimit(1).truncationMode(.middle)
                     } trailing: { EmptyView() }
-                    TerminalWell(target: .lane(id))
+                    WithMarkdownPane(owner: id) { TerminalWell(target: .lane(id)) }
                 }
             } else {
                 Gone(text: "This lane no longer exists (its worktree was removed).")

@@ -105,6 +105,11 @@ final class AppModel {
     var drawerOnRight: Bool {
         didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") }
     }
+    /// Markdown files shown beside a thread's (or lane's) terminal, opened by ⌘-clicking a path: owner id → file.
+    var markdownFiles: [String: URL] = [:]
+    var markdownWidth: CGFloat {
+        didSet { defaults.set(Double(markdownWidth), forKey: "ccx.markdownWidth") }
+    }
     /// Debug automation hooks for the branch picker (screenshots).
     var automationBranchQuery: String?
     var automationBranchCreate = 0
@@ -132,11 +137,14 @@ final class AppModel {
         let w = defaults.double(forKey: "ccx.drawerWidth")
         drawerWidth = w >= 240 && w <= 1200 ? w : 420
         drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
+        let mw = defaults.double(forKey: "ccx.markdownWidth")
+        markdownWidth = mw >= 240 && mw <= 1200 ? mw : 520
         chatThreads = Set(defaults.stringArray(forKey: "ccx.chatThreads") ?? [])
         expandedDone = Set(defaults.stringArray(forKey: "ccx.expandedDone") ?? [])
         expandedWorktrees = Set(defaults.stringArray(forKey: "ccx.expandedWorktrees") ?? [])
         let manager = self.daemon
         store.onUnavailable = { Task { await manager.refreshHealth() } }
+        terminals.onLink = { [weak self] link, target in self?.openTerminalLink(link, from: target) ?? false }
     }
 
     /// The keyboard belongs to an overlay (palette, sheet) or a field: terminals take no input (`InputCapture`).
@@ -717,6 +725,37 @@ final class AppModel {
     }
 
     func groupColor(forThread id: String) -> GroupColor? { store.sidebar.threadColors[id] }
+
+    // MARK: Markdown pane
+
+    /// A ⌘-clicked link in a terminal: a Markdown file opens in the pane beside the terminal of its thread (a lane's
+    /// beside the lane's). Relative paths are taken from the terminal's folder, then its thread's. Anything else is
+    /// left to the terminal (false).
+    func openTerminalLink(_ link: String, from target: PtyTarget) -> Bool {
+        let owner: String
+        var folders: [String] = []
+        switch target {
+        case .thread(let id):
+            owner = id
+            if let dir = store.thread(id)?.workingDirectory { folders.append(dir) }
+        case .terminal(let id):
+            guard let term = store.state.terminals.first(where: { $0.id == id }) else { return false }
+            owner = term.threadID
+            folders.append(term.cwd)
+            if let dir = store.thread(term.threadID)?.workingDirectory { folders.append(dir) }
+        case .lane(let id):
+            guard let lane = store.state.lanes.first(where: { $0.id == id }) else { return false }
+            owner = id
+            folders.append(lane.worktreePath)
+        }
+        guard let file = MarkdownLink.file(for: link, in: folders) else { return false }
+        markdownFiles[owner] = file
+        return true
+    }
+
+    func closeMarkdown(_ owner: String) {
+        markdownFiles[owner] = nil
+    }
 
     // MARK: Child terminals drawer (§11)
 
