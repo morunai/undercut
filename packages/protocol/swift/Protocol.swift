@@ -92,6 +92,10 @@
 //   let outsideSessionsSettings = try? JSONDecoder().decode(OutsideSessionsSettings.self, from: jsonData)
 //   let outsideSessionsRequest = try? JSONDecoder().decode(OutsideSessionsRequest.self, from: jsonData)
 //   let listLanesResponse = try? JSONDecoder().decode(ListLanesResponse.self, from: jsonData)
+//   let dirEntry = try? JSONDecoder().decode(DirEntry.self, from: jsonData)
+//   let dirListResponse = try? JSONDecoder().decode(DirListResponse.self, from: jsonData)
+//   let pathStatResponse = try? JSONDecoder().decode(PathStatResponse.self, from: jsonData)
+//   let uploadResponse = try? JSONDecoder().decode(UploadResponse.self, from: jsonData)
 //   let laneShellResponse = try? JSONDecoder().decode(LaneShellResponse.self, from: jsonData)
 //   let permissionDecision = try? JSONDecoder().decode(PermissionDecision.self, from: jsonData)
 //   let permissionDecisionRequest = try? JSONDecoder().decode(PermissionDecisionRequest.self, from: jsonData)
@@ -4241,6 +4245,124 @@ public struct ListLanesResponse: Codable {
 
     public init(lanes: [Lane]) {
         self.lanes = lanes
+    }
+}
+
+/// GET /v1/fs/list?path= (FS_PARAMS): the folders and files of a folder on the daemon's Mac
+/// (a paired device's folder picker). Folders first, then by name. A device that can open a
+/// shell there can list it anyway: this adds no access.
+// MARK: - DirListResponse
+public struct DirListResponse: Codable {
+    public let entries: [DirEntry]
+    /// The daemon user's home folder (where a picker starts).
+    public let home: String
+    /// Absent at `/`.
+    public let parent: String?
+    /// The folder, absolute and normalized (`~` expanded).
+    public let path: String
+    /// More than FS_LIST_MAX entries: the rest are left out.
+    public let truncated: Bool
+
+    public enum CodingKeys: String, CodingKey {
+        case entries = "entries"
+        case home = "home"
+        case parent = "parent"
+        case path = "path"
+        case truncated = "truncated"
+    }
+
+    public init(entries: [DirEntry], home: String, parent: String?, path: String, truncated: Bool) {
+        self.entries = entries
+        self.home = home
+        self.parent = parent
+        self.path = path
+        self.truncated = truncated
+    }
+}
+
+/// One entry of GET /v1/fs/list. A symbolic link is reported as what it points to (`dir` or
+/// `file`); a broken one is left out.
+// MARK: - DirEntry
+public struct DirEntry: Codable {
+    /// The name starts with a dot.
+    public let hidden: Bool?
+    public let kind: DirEntryKind
+    /// Epoch ms.
+    public let modifiedAt: Int?
+    public let name: String
+    /// Bytes (files only).
+    public let size: Int?
+
+    public enum CodingKeys: String, CodingKey {
+        case hidden = "hidden"
+        case kind = "kind"
+        case modifiedAt = "modifiedAt"
+        case name = "name"
+        case size = "size"
+    }
+
+    public init(hidden: Bool?, kind: DirEntryKind, modifiedAt: Int?, name: String, size: Int?) {
+        self.hidden = hidden
+        self.kind = kind
+        self.modifiedAt = modifiedAt
+        self.name = name
+        self.size = size
+    }
+}
+
+public enum DirEntryKind: String, Codable {
+    case dir = "dir"
+    case file = "file"
+}
+
+/// GET /v1/fs/stat?path= (FS_PARAMS): whether a path exists on the daemon's Mac and what it
+/// is (404 when it does not).
+// MARK: - PathStatResponse
+public struct PathStatResponse: Codable {
+    public let kind: DirEntryKind
+    /// Epoch ms.
+    public let modifiedAt: Int
+    /// Absolute and normalized (`~` expanded).
+    public let path: String
+    public let size: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case kind = "kind"
+        case modifiedAt = "modifiedAt"
+        case path = "path"
+        case size = "size"
+    }
+
+    public init(kind: DirEntryKind, modifiedAt: Int, path: String, size: Int) {
+        self.kind = kind
+        self.modifiedAt = modifiedAt
+        self.path = path
+        self.size = size
+    }
+}
+
+/// POST /v1/uploads?name=&threadId= (UPLOAD_PARAMS), raw bytes as the body (at most
+/// UPLOAD_MAX_BYTES): a file dropped or pasted on another Mac, saved under the daemon's
+/// uploads folder (removed after UPLOAD_KEEP_DAYS). The client types `path` into the
+/// terminal.
+// MARK: - UploadResponse
+public struct UploadResponse: Codable {
+    /// The file name as saved (made safe: no slashes, no leading dot).
+    public let name: String
+    /// Absolute path of the saved file on the daemon's Mac.
+    public let path: String
+    public let size: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case name = "name"
+        case path = "path"
+        case size = "size"
+    }
+
+    public init(name: String, path: String, size: Int) {
+        self.name = name
+        self.path = path
+        self.size = size
     }
 }
 

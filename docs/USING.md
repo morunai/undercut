@@ -187,7 +187,7 @@ If Warp crashes, just attach again. Plain `tmux -L ccx attach -t ccx` also works
 2. Build the app to your phone: open `apps/ios/Ccx.xcodeproj` in Xcode. For a free Personal Team, first create
    `apps/ios/Config/Local.xcconfig` with your `DEVELOPMENT_TEAM` and a unique `CCX_BUNDLE_ID_PREFIX`
    (see `apps/ios/Config/Signing.xcconfig`). Select your iPhone, Run.
-3. On the Mac: **Pair iPhone…** (app menu, ⇧⌘P). It shows a QR code and the same code as text. If
+3. On the Mac: **Pair Device…** (app menu, ⇧⌘P). It shows a QR code and the same code as text. If
    the phone could not reach the Mac (Tailscale off, not connected yet), it says so instead.
 4. On the iPhone: **Scan Code** (or **Enter Code** and type it). The phone checks it reached the Mac it
    scanned and waits.
@@ -213,7 +213,35 @@ daemon with `CCX_PAIRING_ALLOW_LOOPBACK=1` to pair the simulator at `http://127.
 Phone lost? Revoke it in Settings (paired devices). The Mac's own token is separate: if it leaked, `ccx token rotate` (the Mac
 app picks the new one up by itself; paired devices keep their own keys).
 
-## 9. What survives what
+## 9. Another Mac
+
+Work on one Mac's Claude sessions and terminals from another Mac, over Tailscale (no SSH, no screen sharing: the
+terminal text is streamed and drawn here, so it stays sharp and light on the network).
+
+1. Both Macs: Tailscale on, same account, Undercut running.
+2. On the Mac whose sessions you want: **Pair Device…** (⇧⌘P), then **Copy Link for Another Mac**.
+3. On the other Mac: **Connect to Another Mac…** (app menu), paste the link (or type the code and the first Mac's
+   Tailscale name), **Connect**. Click **Allow** on the first Mac. Its window opens here; reopen it later from
+   **Other Macs** in the app menu.
+
+That window works like the app on that Mac: sidebar, tabs, split, drawer terminals, chat, permissions, usage meters.
+Menus and shortcuts act on the window in front. The sidebar footer shows that Mac's name and the round trip. Closing
+the window disconnects; everything keeps running there.
+
+Files:
+- **Drop files** on a terminal, or paste copied files or an image (⌘V; ⌃V in Claude Code): they are sent to that Mac
+  (`~/.ccx/uploads/<thread>/` there, removed after 7 days, up to 50 MB each) and their paths there are typed.
+  Folders are not sent.
+- **Add Project…** browses that Mac's folders.
+- **Reveal in Finder** is off (the folder is on the other Mac). A port's link opens that Mac's Tailscale address,
+  which works only if the server listens beyond `localhost`.
+
+This Mac's key for the other one is kept in `~/Library/Application Support/ccx/remotes.json`, readable only by you.
+Revoke it on the other Mac (Settings › Devices) to cut it off: the window then says so and offers to pair again.
+**Forget <name>** (app menu, with that Mac's window in front) removes it here; pairing again keeps its window and tabs.
+Links clicked in its terminals open there: `localhost` becomes that Mac's address, and `file:` links are not opened.
+
+## 10. What survives what
 
 | What dies | What happens |
 |---|---|
@@ -224,13 +252,14 @@ app picks the new one up by itself; paired devices keep their own keys).
 | The tmux server, or a reboot | Threads come back **dormant**. Opening one (tab, phone, `ccx attach`) resumes its Claude session with `--resume`. Pinned threads restart by themselves, one by one. |
 | A shell you opened yourself inside tmux session `ccx` | Undercut never touches it (no recovery, no kill). |
 
-## 10. Known limits
+## 11. Known limits
 
 - **No push notifications.** Permission cards appear on the phone only while the app is open. The TUI prompt is
   always there too; the first answer wins. The permission hook gives up after ~10 minutes.
 - **Pairing needs Tailscale** for a real phone: the daemon never listens on the LAN. Each paired device has its own
   key (revoke it in Settings); the Mac's own token is only for the Mac.
-- The Mac app talks only to the local daemon (no remote Mac).
+- Another Mac's window: typing waits for the round trip to that Mac (fine on Tailscale's direct connections; slower
+  through a relay). Chat mode's composer is local, so it never lags.
 - **Sessions started outside Undercut** (plain `claude` in another terminal) are shown, but get no phone permission cards
   and no terminal.
 - **Trust dialog**: the first run in a new folder asks "do you trust this folder?". Undercut never answers for you; click

@@ -69,6 +69,8 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     @ObservationIgnored private var closedByUser = false
     /// A ⌘-clicked link goes here first (a Markdown file opens in the app); false: the terminal's own handling.
     @ObservationIgnored var openLink: ((String) -> Bool)?
+    /// Another Mac's terminal: that Mac's address (links to localhost go there; file links are not opened here).
+    @ObservationIgnored var remoteHost: String?
 
     init(target: PtyTarget, api: any DaemonAPI, settings: TerminalSettings = .shared) {
         self.target = target
@@ -383,10 +385,23 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     nonisolated func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
         MainActor.assumeIsolated {
             if openLink?(link) == true { return }
-            if let url = URL(string: link), let scheme = url.scheme, ["http", "https", "file", "mailto"].contains(scheme) {
-                NSWorkspace.shared.open(url)
-            }
+            if let url = Self.linkToOpen(link, remoteHost: remoteHost) { NSWorkspace.shared.open(url) }
         }
+    }
+
+    /// What a ⌘-clicked link opens. In another Mac's terminal a `file:` link names a file over there (never opened
+    /// here), and `localhost` is that Mac: its Tailscale address instead.
+    static func linkToOpen(_ link: String, remoteHost: String?) -> URL? {
+        guard var url = URL(string: link), let scheme = url.scheme?.lowercased(),
+              ["http", "https", "file", "mailto"].contains(scheme) else { return nil }
+        guard let remoteHost else { return url }
+        if scheme == "file" { return nil }
+        if ["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"].contains(url.host()?.lowercased() ?? ""),
+           var c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            c.host = remoteHost
+            url = c.url ?? url
+        }
+        return url
     }
 
     nonisolated func bell(source: TerminalView) {}
@@ -425,11 +440,41 @@ final class TerminalPool {
         let s = TerminalSession(target: target, api: api)
         s.openLink = { [weak self] link in self?.onLink?(link, target) ?? false }
         s.view.onClick = { [weak self] in self?.onClick?() }
+        s.view.uploader = uploader(for: target)
+        if let remote = (api as? MacDaemonClient)?.remote { s.remoteHost = remote.baseURL.host() }
         sessions[target] = s
         return s
     }
 
     func existing(_ target: PtyTarget) -> TerminalSession? { sessions[target] }
+
+    /// For another Mac's target: sends local files there and gives their paths there. nil: this Mac (type local paths).
+    func uploader(for target: PtyTarget) -> (@MainActor ([URL]) async -> [String]?)? {
+        guard let client = api as? MacDaemonClient, client.remote != nil else { return nil }
+        return { [weak self] urls in await self?.upload(urls, through: client, for: target) }
+    }
+
+    /// Something went wrong sending a dropped or pasted file to another Mac (AppModel shows it).
+    var onUploadProblem: ((String) -> Void)?
+
+    /// Send dropped / pasted files to the other Mac (into the terminal's own uploads folder there); their paths there.
+    private func upload(_ urls: [URL], through client: MacDaemonClient, for target: PtyTarget) async -> [String]? {
+        var paths: [String] = []
+        for url in urls {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                onUploadProblem?("“\(url.lastPathComponent)” is a folder: only files can be sent to another Mac.")
+                continue
+            }
+            do {
+                paths.append(try await client.upload(url, threadId: target.id))
+            } catch {
+                onUploadProblem?("Couldn't send “\(url.lastPathComponent)” to the other Mac: \(error.localizedDescription)")
+                return nil
+            }
+        }
+        return paths
+    }
 
     func close(_ target: PtyTarget) {
         sessions.removeValue(forKey: target)?.close()
