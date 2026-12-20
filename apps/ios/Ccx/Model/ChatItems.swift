@@ -485,6 +485,25 @@ extension TranscriptMessage {
     }
 }
 
+extension ChatItem {
+    /// Activity rows (tool groups, single tool calls, agents) shown as grey one-line disclosures.
+    var isActivityLine: Bool {
+        switch self {
+        case .activity, .tool, .thinking: return true
+        default: return false
+        }
+    }
+
+    /// Ids of rows that directly follow another activity row: drawn closer to it.
+    static func tightRows(_ items: [ChatItem]) -> Set<String> {
+        var out = Set<String>()
+        for (prev, item) in zip(items, items.dropFirst()) where prev.isActivityLine && item.isActivityLine {
+            out.insert(item.id)
+        }
+        return out
+    }
+}
+
 /// One-line, human summary of a tool call's input, shared by tool rows and the
 /// permission card.
 enum ToolSummary {
@@ -510,6 +529,18 @@ enum ToolSummary {
             return s("query") ?? compact(input)
         default:
             return compact(input)
+        }
+    }
+
+    /// What a permission card shows: the whole command or path, never shortened, since the user is approving
+    /// exactly that. Other tools: their summary.
+    static func approvalDetail(toolName: String, input: JSONValue?) -> String? {
+        func s(_ k: String) -> String? { input?[k]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } }
+        switch toolName {
+        case "Bash": return s("command")
+        case "Read", "Write", "Edit", "MultiEdit", "NotebookEdit": return s("file_path")
+        case "WebFetch": return s("url")
+        default: return nil
         }
     }
 

@@ -59,7 +59,12 @@ built around Claude Code alone.
 
 ### On your iPhone
 
-<img src="docs/media/ios.png" width="300" alt="The iPhone app lists a project’s threads. Two need input and show Review buttons, one is working with a subagent, and a fork is idle.">
+<p>
+<img src="docs/media/ios-threads.png" width="24%" alt="The iPhone app lists a workspace’s threads in coloured groups. Two need input, several are working, and a folded group still shows its waiting thread.">
+<img src="docs/media/ios-chat.png" width="24%" alt="A thread’s chat on the iPhone: Claude’s reply with grouped tool activity, two agents running, and a photo and a log file attached in the composer.">
+<img src="docs/media/ios-permission.png" width="24%" alt="A permission card on the iPhone shows the whole Bash command with Deny and Allow once, and how long is left to answer.">
+<img src="docs/media/ios-usage.png" width="24%" alt="The Usage sheet on the iPhone: current session and weekly limits with reset times, and the thread’s context window in tokens.">
+</p>
 
 ## Features
 
@@ -73,8 +78,8 @@ built around Claude Code alone.
 - **Live status.** Working, needs input, or idle comes from hooks plus the TUI's own spinner line. Context and
   rate-limit meters come from the statusline. Subagents and background tasks get their own views.
 - **Phone access over Tailscale.** Pair with a QR code and approve on the Mac. Each phone gets its own revocable
-  key. On the phone you get a chat view of the transcript, permission cards (Allow / Deny), and the real TUI in a
-  terminal tab.
+  key. On the phone you get a chat view of the transcript, permission cards (Allow / Deny), photos and files sent
+  straight to the Mac, usage limits, and the real TUI in a terminal tab.
 - **Deletes keep your work.** A preview says exactly what will be removed. Dirty worktrees and unmerged branches
   stay unless you say otherwise.
 - **Works with any Claude Code backend**: subscription, API key, Bedrock, Vertex, or another compatible endpoint.

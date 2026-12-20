@@ -201,6 +201,13 @@ A paired phone can see and use your threads but cannot pair or revoke devices.
 What you get: thread list with live status, chat view with a composer, permission cards (Allow / Deny), and a
 **Terminal** tab with the real TUI. Workspaces have a lanes menu that opens a shell in a lane.
 
+- **Photos and files.** **+** in the composer offers Photos, Camera, Files and Paste Image. Each one is sent to the
+  Mac as soon as you pick it (`~/.ccx/uploads/<thread>/`, removed after 7 days), and the prompt carries its path
+  there, so Claude reads it like any file on the Mac. Photos go as JPEG (Claude can't read HEIC); up to 50 MB and 10
+  files per message. The Mac needs Undercut 0.2.1 or later.
+- **Usage.** Tap the context ring in a thread's title bar: the 5-hour and weekly limits with their reset times, and
+  the thread's context window. The figures are what Claude Code's statusline last reported.
+
 Plain `http://` is accepted only for loopback, `100.64.0.0/10` and full `*.ts.net` names (not a short name like
 `http://mymac:47800`); Tailscale encrypts the traffic.
 
