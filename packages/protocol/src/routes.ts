@@ -12,6 +12,7 @@ import type {
   DeleteTerminalResponse,
   DeleteThreadRequest,
   DeleteThreadResponse,
+  DirListResponse,
   FolderAccessResponse,
   ForkThreadRequest,
   ForkThreadResponse,
@@ -42,6 +43,7 @@ import type {
   PairingPendingResponse,
   PairingPollRequest,
   PairingPollResponse,
+  PathStatResponse,
   PermissionDecisionRequest,
   PermissionDecisionResponse,
   PermissionHookOutput,
@@ -66,6 +68,7 @@ import type {
   UpdateTerminalRequest,
   UpdateThreadRequest,
   UpdateThreadResponse,
+  UploadResponse,
 } from "./generated/types";
 
 /** Default daemon port (overridable with CCX_PORT). */
@@ -162,6 +165,24 @@ export const DELETE_CHOICE_PARAMS = {
 
 /** DELETE /v1/threads/:id query parameter: DeleteThreadRequest.branchTip (the body wins). */
 export const DELETE_BRANCH_TIP_PARAM = "branchTip";
+
+/**
+ * GET /v1/fs/list, /v1/fs/stat, /v1/fs/file query parameters. `path` is absolute or starts with `~` (the daemon
+ * user's home); `hidden=1` lists dot files too. These routes serve a paired device (another Mac's folder picker,
+ * Markdown reader) with what its terminal could already read: they add no access.
+ */
+export const FS_PARAMS = { path: "path", hidden: "hidden" } as const;
+/** Entries of one GET /v1/fs/list answer at most (DirListResponse.truncated says when more were left out). */
+export const FS_LIST_MAX = 5000;
+/** GET /v1/fs/file serves files up to this size (413 above). */
+export const FS_FILE_MAX_BYTES = 25 * 1024 * 1024;
+
+/** POST /v1/uploads query parameters: the file's name, and the thread it was dropped on (its own folder). */
+export const UPLOAD_PARAMS = { name: "name", threadId: "threadId" } as const;
+/** Largest upload (413 above). */
+export const UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
+/** Uploads are removed this many days after they were saved. */
+export const UPLOAD_KEEP_DAYS = 7;
 
 /** GET /v1/lanes query parameters (both optional, combined with AND). */
 export const LANE_PARAMS = { threadId: "threadId", projectId: "projectId" } as const;
@@ -350,6 +371,14 @@ export const ROUTES = {
   /** WS PTY bridge to the lane's shell window (created on demand); same frames as `pty`. */
   lanePty: { method: "GET", path: "/v1/lanes/:id/pty" },
   decidePermission: { method: "POST", path: "/v1/permissions/:id" },
+  /** A folder of the daemon's Mac (FS_PARAMS): another Mac's folder picker. */
+  fsList: { method: "GET", path: "/v1/fs/list" },
+  /** Whether a path exists there and what it is (404 when not). */
+  fsStat: { method: "GET", path: "/v1/fs/stat" },
+  /** The bytes of a file there (at most FS_FILE_MAX_BYTES), with an ETag; If-None-Match → 304. */
+  fsFile: { method: "GET", path: "/v1/fs/file" },
+  /** Raw bytes of a file dropped or pasted on another Mac (UPLOAD_PARAMS) → 201 UploadResponse. */
+  upload: { method: "POST", path: "/v1/uploads" },
   /** Pairing (loopback, the Mac's own token): open the pairing window (code + QR payload + reachability). */
   pairingOffer: { method: "POST", path: "/v1/pairing" },
   /** Close the pairing window. */
@@ -429,6 +458,10 @@ export interface RouteBodies {
   laneShell: { request: undefined; response: LaneShellResponse };
   lanePty: { request: undefined; response: undefined };
   decidePermission: { request: PermissionDecisionRequest; response: PermissionDecisionResponse };
+  fsList: { request: undefined; response: DirListResponse };
+  fsStat: { request: undefined; response: PathStatResponse };
+  fsFile: { request: undefined; response: undefined };
+  upload: { request: undefined; response: UploadResponse };
   pairingOffer: { request: undefined; response: PairingOffer };
   pairingCancel: { request: undefined; response: OkResponse };
   pairingClaim: { request: PairingClaimRequest; response: PairingClaimResponse };

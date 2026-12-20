@@ -129,20 +129,49 @@ export function warmValidators(): void {
 export const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 /**
+ * The body's bytes, at most `maxBytes`: stops reading (and cancels the stream) as soon as more arrive, so a chunked
+ * body with no Content-Length cannot make the daemon buffer up to the listener's own limit (50 MB, for uploads).
+ */
+export async function readCapped(
+  req: Request,
+  maxBytes: number,
+  tooLarge: () => CcxError = () => new CcxError("bad_request", `body exceeds ${maxBytes} bytes`),
+): Promise<Uint8Array> {
+  const declared = Number(req.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > maxBytes) throw tooLarge();
+  if (!req.body) return new Uint8Array(0);
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.byteLength;
+  }
+  return out;
+}
+
+/**
  * Read a JSON body with a size cap. Empty bodies count as `{}` so routes whose fields are all
  * optional (fork) can be called without a body. Throws CcxError("bad_request").
  */
 export async function readJson(req: Request, maxBytes = DEFAULT_MAX_BODY_BYTES): Promise<unknown> {
-  const declared = Number(req.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    throw new CcxError("bad_request", `body exceeds ${maxBytes} bytes`);
-  }
   const contentType = req.headers.get("content-type");
   if (contentType && !/^application\/(?:[\w.+-]+\+)?json\b/i.test(contentType)) {
     throw new CcxError("bad_request", "content-type must be application/json");
   }
-  const buf = await req.arrayBuffer();
-  if (buf.byteLength > maxBytes) throw new CcxError("bad_request", `body exceeds ${maxBytes} bytes`);
+  const buf = await readCapped(req, maxBytes);
   if (buf.byteLength === 0) return {};
   const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
   if (text.trim() === "") return {};

@@ -19,6 +19,7 @@ import {
 } from "@ccx/protocol";
 import { CcxError, toCcxError } from "../errors";
 import type { Clock, HookIngest } from "../interfaces";
+import { readCapped } from "../server/validate";
 import { isHookEventName, isPlainObject, TMUX_PANE_RE } from "./payload";
 
 /** 0002 D14 body cap for hook and statusline ingest. */
@@ -58,13 +59,10 @@ function errorJson(err: CcxError): Response {
 }
 
 async function readObject(req: Request, max: number): Promise<Record<string, unknown>> {
-  const declared = Number(req.headers.get("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > max) throw new CcxError("payload_too_large", "hook body too large");
   const type = req.headers.get("content-type");
   if (type && !/^application\/json\b/i.test(type))
     throw new CcxError("bad_request", "content-type must be application/json");
-  const buf = await req.arrayBuffer();
-  if (buf.byteLength > max) throw new CcxError("payload_too_large", "hook body too large");
+  const buf = await readCapped(req, max, () => new CcxError("payload_too_large", "hook body too large"));
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buf));
