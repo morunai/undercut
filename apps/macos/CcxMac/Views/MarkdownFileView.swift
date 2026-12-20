@@ -1,12 +1,15 @@
 import AppKit
 import SwiftUI
 
-/// A Markdown file in its own tab, opened by ⌘-clicking its path in a terminal (AppModel.openTerminalLink).
-/// Read-only, drawn like a chat reply, and kept up to date: when Claude rewrites a plan, the tab follows.
+/// A Markdown file, opened by ⌘-clicking its path in a terminal (AppModel.openTerminalLink): in the peek card over
+/// the terminal, or full size in its own tab. Read-only, drawn like a chat reply, and kept up to date: when Claude
+/// rewrites a plan, the view follows.
 struct MarkdownFileView: View {
     @Environment(AppModel.self) private var model
     @Environment(TerminalSettings.self) private var settings
     let url: URL
+    /// In the peek card: Open as Tab and Close in the header, links open in the card.
+    var peek = false
     @State private var content: MarkdownFileContent?
     @State private var stamp: String?
 
@@ -26,6 +29,12 @@ struct MarkdownFileView: View {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 }
                 BarButton(symbol: "arrow.up.forward.app", help: "Open in Default App") { NSWorkspace.shared.open(url) }
+                if peek {
+                    BarButton(symbol: "arrow.up.left.and.arrow.down.right", help: "Open as Tab") { model.expandPeek() }
+                        .accessibilityIdentifier("peek.expand")
+                    BarButton(symbol: "xmark", help: "Close") { model.closePeek() }
+                        .accessibilityIdentifier("peek.close")
+                }
             }
 
             Group {
@@ -37,8 +46,8 @@ struct MarkdownFileView: View {
                             .environment(\.chatScale, k)
                             .textSelection(.enabled)
                             .frame(maxWidth: 820 * k, alignment: .leading)
-                            .padding(.horizontal, 28)
-                            .padding(.vertical, 22)
+                            .padding(.horizontal, peek ? 20 : 28)
+                            .padding(.vertical, peek ? 16 : 22)
                             .frame(maxWidth: .infinity)
                     }
                     .environment(\.openURL, OpenURLAction { open($0) })
@@ -53,10 +62,10 @@ struct MarkdownFileView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.ccxSurfaceTerminal, in: .rect(cornerRadius: 10))
-            .padding(.horizontal, 6).padding(.top, 2).padding(.bottom, 6)
+            .background(peek ? Color.clear : Color.ccxSurfaceTerminal, in: .rect(cornerRadius: 10))
+            .padding(.horizontal, peek ? 0 : 6).padding(.top, peek ? 0 : 2).padding(.bottom, peek ? 0 : 6)
         }
-        .accessibilityIdentifier("markdown-file")
+        .accessibilityIdentifier(peek ? "markdown-peek" : "markdown-file")
         .task(id: url) { await follow() }
     }
 
@@ -79,18 +88,42 @@ struct MarkdownFileView: View {
         }
     }
 
-    /// A link in the document: another Markdown file (relative to this one) opens in its own tab; web links go to the
-    /// browser; other files to their app.
+    /// A link in the document: another Markdown file (relative to this one) opens in the card, or in its own tab from a
+    /// tab; web links go to the browser; other files to their app.
     private func open(_ link: URL) -> OpenURLAction.Result {
         guard link.scheme == nil || link.isFileURL else { return .systemAction }
         let path = link.isFileURL ? link.path : link.path.removingPercentEncoding ?? link.path
         guard !path.isEmpty else { return .discarded }
         if let file = MarkdownLink.file(for: path, in: [url.deletingLastPathComponent().path]) {
-            model.open(.file(file.path))
+            if peek { model.peek(file.path) } else { model.open(.file(file.path)) }
             return .handled
         }
         let other = URL(fileURLWithPath: path, relativeTo: url.deletingLastPathComponent())
         if FileManager.default.fileExists(atPath: other.path) { NSWorkspace.shared.open(other) }
         return .handled
+    }
+}
+
+/// The peek card: a Markdown file floating over the right of the selected tab, as wide as the user dragged it (never
+/// wider than most of the window), with a shadow so the terminal under it reads as behind.
+struct MarkdownPeek: View {
+    @Environment(AppModel.self) private var model
+    let path: String
+
+    var body: some View {
+        @Bindable var model = model
+        GeometryReader { geo in
+            MarkdownFileView(url: URL(fileURLWithPath: path), peek: true)
+                .id(path)
+                .background(Color.ccxSurfaceTerminal)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.1)))
+                .shadow(color: .black.opacity(0.45), radius: 24, x: -6, y: 8)
+                .frame(width: min(model.peekWidth, max(geo.size.width - 60, 280)))
+                .overlay(alignment: .leading) { DrawerWidthHandle(width: $model.peekWidth).offset(x: -4) }
+                .padding(.vertical, 12)
+                .padding(.trailing, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        }
     }
 }

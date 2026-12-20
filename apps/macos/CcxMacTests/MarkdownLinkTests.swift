@@ -52,7 +52,7 @@ final class MarkdownLinkTests: XCTestCase {
         XCTAssertEqual(terminal.link(at: .screen(Position(col: 25, row: 1)), mode: .explicitAndImplicit), "~/notes/todo.md")
     }
 
-    func testTerminalLinksOpenTheFileInItsOwnTab() throws {
+    func testTerminalLinksPeekAndOpenATab() throws {
         let defaults = scratchDefaults()
         let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47996"])
         let api = FakeAPI()
@@ -68,18 +68,39 @@ final class MarkdownLinkTests: XCTestCase {
         XCTAssertFalse(model.openTerminalLink("https://example.com", from: .thread("thr_1")))
         XCTAssertEqual(model.tabs.tabs, [.thread("thr_1")])
 
+        // Peeks over the terminal, which keeps the selection (and the keyboard); its tab is added next to it.
         XCTAssertTrue(model.openTerminalLink("docs/PLAN.md", from: .thread("thr_1")))
         XCTAssertEqual(model.tabs.tabs, [.thread("thr_1"), .file(plan.path)], "a tab next to the thread's")
-        XCTAssertEqual(model.selectedTab, .file(plan.path))
-        XCTAssertNil(model.selectedTab?.ptyTarget, "no terminal")
+        XCTAssertEqual(model.selectedTab, .thread("thr_1"))
+        XCTAssertEqual(model.visiblePeek, plan.path)
 
-        // A drawer terminal's own folder first, then its thread's; the same file again selects its tab.
+        // A drawer terminal's own folder first, then its thread's; the card shows the last file clicked.
         let here = root.appendingPathComponent("shell/HERE.markdown").standardizedFileURL.path
         XCTAssertTrue(model.openTerminalLink("HERE.markdown", from: .terminal("trm_1")))
-        XCTAssertEqual(model.selectedTab, .file(here))
+        XCTAssertEqual(model.visiblePeek, here)
         XCTAssertTrue(model.openTerminalLink("docs/PLAN.md:3", from: .terminal("trm_1")))
-        XCTAssertEqual(model.selectedTab, .file(plan.path))
+        XCTAssertEqual(model.visiblePeek, plan.path)
         XCTAssertEqual(model.tabs.tabs.count, 3)
+        XCTAssertEqual(model.selectedTab, .thread("thr_1"))
+
+        // Open as Tab: full size, the card goes; selecting the file's tab hides the card over it.
+        model.expandPeek()
+        XCTAssertEqual(model.selectedTab, .file(plan.path))
+        XCTAssertNil(model.selectedTab?.ptyTarget, "no terminal")
+        XCTAssertNil(model.visiblePeek)
+        model.select(.thread("thr_1"))
+        model.peek(here)
+        XCTAssertEqual(model.visiblePeek, here)
+        model.select(.file(here))
+        XCTAssertNil(model.visiblePeek, "not over its own tab")
+        model.select(.thread("thr_1"))
+        XCTAssertEqual(model.visiblePeek, here)
+        model.closePeek()
+        XCTAssertNil(model.visiblePeek)
+        XCTAssertTrue(model.tabs.tabs.contains(.file(here)), "closing the card keeps the tab")
+        model.peek(here)
+        model.close(.file(here))
+        XCTAssertNil(model.visiblePeek, "closing the tab closes the card")
 
         // Remembered across launches, and kept when the daemon's threads change.
         let restored = AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, bundled: nil, defaults: defaults),

@@ -108,17 +108,25 @@ private struct DetailBody: View {
         } else if let path = model.worktreeLanding, let worktree = store.worktree(at: path) {
             WorktreeLanding(worktree: worktree)
         } else if let tab = model.selectedTab {
-            if let split = model.split {
-                HStack(spacing: 0) {
-                    SplitPane(tab: tab, focused: !model.splitFocused, isSplit: false)
-                        .frame(minWidth: 280, maxWidth: .infinity)
-                    Rectangle().fill(Chrome.hairline).frame(width: 1)
-                    SplitPane(tab: split, focused: model.splitFocused, isSplit: true)
-                        .frame(minWidth: 280, maxWidth: .infinity)
+            ZStack(alignment: .trailing) {
+                if let split = model.split {
+                    HStack(spacing: 0) {
+                        SplitPane(tab: tab, focused: !model.splitFocused, isSplit: false)
+                            .frame(minWidth: 280, maxWidth: .infinity)
+                        Rectangle().fill(Chrome.hairline).frame(width: 1)
+                        SplitPane(tab: split, focused: model.splitFocused, isSplit: true)
+                            .frame(minWidth: 280, maxWidth: .infinity)
+                    }
+                } else {
+                    TabContent(tab: tab)
                 }
-            } else {
-                TabContent(tab: tab)
+                // A Markdown file over the right of the terminal, which keeps its size (no reflow) and the keyboard.
+                if let path = model.visiblePeek {
+                    MarkdownPeek(path: path)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
+            .animation(.snappy(duration: 0.22), value: model.visiblePeek)
         } else {
             EmptyState(symbol: "terminal", title: "Nothing open",
                        text: "Pick a thread in the sidebar, or start something new.") {

@@ -105,6 +105,12 @@ final class AppModel {
     var drawerOnRight: Bool {
         didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") }
     }
+    /// A Markdown file peeking over the right of the selected tab: a floating card that leaves the terminal as it is
+    /// (its own tab is in the tab bar too, for reading it full size).
+    var peekFile: String?
+    var peekWidth: CGFloat {
+        didSet { defaults.set(Double(peekWidth), forKey: "ccx.peekWidth") }
+    }
     /// Debug automation hooks for the branch picker (screenshots).
     var automationBranchQuery: String?
     var automationBranchCreate = 0
@@ -132,6 +138,8 @@ final class AppModel {
         let w = defaults.double(forKey: "ccx.drawerWidth")
         drawerWidth = w >= 240 && w <= 1200 ? w : 420
         drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
+        let pw = defaults.double(forKey: "ccx.peekWidth")
+        peekWidth = pw >= 320 && pw <= 1400 ? pw : 560
         chatThreads = Set(defaults.stringArray(forKey: "ccx.chatThreads") ?? [])
         expandedDone = Set(defaults.stringArray(forKey: "ccx.expandedDone") ?? [])
         expandedWorktrees = Set(defaults.stringArray(forKey: "ccx.expandedWorktrees") ?? [])
@@ -302,6 +310,7 @@ final class AppModel {
 
     func close(_ tab: TabID) {
         if split == tab { split = nil }
+        if case .file(let path) = tab, peekFile == path { peekFile = nil }
         tabs.close(tab)
         if let target = tab.ptyTarget { terminals.close(target) }
         focusSelectedTerminal()
@@ -720,10 +729,11 @@ final class AppModel {
 
     func groupColor(forThread id: String) -> GroupColor? { store.sidebar.threadColors[id] }
 
-    // MARK: Markdown file tabs
+    // MARK: Markdown files
 
-    /// A ⌘-clicked link in a terminal: a Markdown file opens in its own tab, next to the current one. Relative paths
-    /// are taken from the terminal's folder, then its thread's. Anything else is left to the terminal (false).
+    /// A ⌘-clicked link in a terminal: a Markdown file peeks over the right of the terminal, and gets its own tab next
+    /// to the current one (not selected: the keyboard stays in the terminal). Relative paths are taken from the
+    /// terminal's folder, then its thread's. Anything else is left to the terminal (false).
     func openTerminalLink(_ link: String, from target: PtyTarget) -> Bool {
         var folders: [String] = []
         switch target {
@@ -738,8 +748,34 @@ final class AppModel {
             folders.append(lane.worktreePath)
         }
         guard let file = MarkdownLink.file(for: link, in: folders) else { return false }
-        open(.file(file.path))
+        peek(file.path)
         return true
+    }
+
+    /// Show a file in the peek card (its tab added, not selected). Already its tab's selected: nothing to do.
+    func peek(_ path: String) {
+        if tabs.selected == .file(path) { return }
+        tabs.add(.file(path))
+        peekFile = path
+    }
+
+    /// The card's file, full size in its tab.
+    func expandPeek() {
+        guard let path = peekFile else { return }
+        peekFile = nil
+        open(.file(path))
+    }
+
+    /// Hide the card (its tab stays) and give the keyboard back to the terminal.
+    func closePeek() {
+        peekFile = nil
+        focusSelectedTerminal()
+    }
+
+    /// Shown over the selected tab, unless that tab is the file itself.
+    var visiblePeek: String? {
+        guard let path = peekFile, tabs.selected != .file(path), split != .file(path) else { return nil }
+        return path
     }
 
     // MARK: Child terminals drawer (§11)
