@@ -267,16 +267,29 @@ private struct ChatRow: View {
 }
 
 struct ChatReply: View {
-    @Environment(\.chatScale) private var k
     let message: TranscriptMessage
     var markdown: String { message.text ?? "" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MarkdownBody(markdown: markdown)
+            ChatCopy(text: markdown, help: "Copy reply as Markdown")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Markdown drawn as in a chat reply (also the Markdown pane beside a terminal). Sized by `chatScale` around a
+/// 14 pt body font set by the caller.
+struct MarkdownBody: View {
+    @Environment(\.chatScale) private var k
+    let markdown: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(MarkdownCache.blocks(for: markdown)) { block in
                 render(block.kind)
             }
-            ChatCopy(text: markdown, help: "Copy reply as Markdown")
         }
         .lineSpacing(3)
         .tint(Color.ccxTextLink)

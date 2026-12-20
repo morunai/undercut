@@ -117,6 +117,14 @@ final class AppModel {
     var drawerOnRight: Bool {
         didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") }
     }
+    /// A Markdown file peeking over the right of the selected tab: a floating card that leaves the terminal as it is
+    /// (its own tab is in the tab bar too, for reading it full size).
+    var peekFile: String?
+    /// The card is behind the terminal (a click in the terminal sent it there): only its handle shows at the edge.
+    var peekBehind = false
+    var peekWidth: CGFloat {
+        didSet { defaults.set(Double(peekWidth), forKey: "ccx.peekWidth") }
+    }
     /// Debug automation hooks for the branch picker (screenshots).
     var automationBranchQuery: String?
     var automationBranchCreate = 0
@@ -146,12 +154,19 @@ final class AppModel {
         let w = defaults.double(forKey: "ccx.drawerWidth")
         drawerWidth = w >= 240 && w <= 1200 ? w : 420
         drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
+        let pw = defaults.double(forKey: "ccx.peekWidth")
+        peekWidth = pw >= 320 && pw <= 1400 ? pw : 560
         chatThreads = Set(defaults.stringArray(forKey: Self.stateKey("ccx.chatThreads", remote)) ?? [])
         expandedDone = Set(defaults.stringArray(forKey: Self.stateKey("ccx.expandedDone", remote)) ?? [])
         expandedWorktrees = Set(defaults.stringArray(forKey: Self.stateKey("ccx.expandedWorktrees", remote)) ?? [])
         let manager = self.daemon
         store.onUnavailable = { Task { await manager.refreshHealth() } }
         terminals.onUploadProblem = { [weak self] message in self?.store.toast = Toast(message: message) }
+        terminals.onLink = { [weak self] link, target in self?.openTerminalLink(link, from: target) ?? false }
+        terminals.onClick = { [weak self] in
+            guard let self, self.visiblePeek != nil, !self.peekBehind else { return }
+            self.peekBehind = true
+        }
     }
 
     /// The keyboard belongs to an overlay (palette, sheet) or a field: terminals take no input (`InputCapture`).
@@ -187,7 +202,7 @@ final class AppModel {
             if let v = shown(requested) ?? shown(previous) {
                 v.window?.makeFirstResponder(v)
             } else if let tab = self.activeTab {
-                self.terminals.existing(tab.ptyTarget)?.focus()
+                tab.ptyTarget.flatMap(self.terminals.existing)?.focus()
             }
         }
         // After SwiftUI has finished closing the overlay (a sheet hands the window back first).
@@ -401,8 +416,9 @@ final class AppModel {
 
     func close(_ tab: TabID) {
         if split == tab { split = nil }
+        if case .file(let path) = tab, peekFile == path { peekFile = nil }
         tabs.close(tab)
-        terminals.close(tab.ptyTarget)
+        if let target = tab.ptyTarget { terminals.close(target) }
         focusSelectedTerminal()
     }
 
@@ -411,7 +427,7 @@ final class AppModel {
     }
 
     func closeOtherTabs(_ tab: TabID) {
-        for t in tabs.tabs where t != tab { terminals.close(t.ptyTarget) }
+        for t in tabs.tabs where t != tab { if let target = t.ptyTarget { terminals.close(target) } }
         tabs.closeOthers(tab)
     }
 
@@ -687,7 +703,7 @@ final class AppModel {
         guard let sel = tabs.selected else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.tabs.selected == sel, self.selectedThread.map(self.showsChat) != true else { return }
-            self.terminals.existing(sel.ptyTarget)?.focus()
+            sel.ptyTarget.flatMap(self.terminals.existing)?.focus()
         }
     }
 
@@ -706,9 +722,10 @@ final class AppModel {
             switch tab {
             case .thread(let id): threads.contains(id)
             case .lane(let id): lanes.contains(id)
+            case .file: true
             }
         }
-        for t in before where !tabs.tabs.contains(t) { terminals.close(t.ptyTarget) }
+        for t in before where !tabs.tabs.contains(t) { if let target = t.ptyTarget { terminals.close(target) } }
     }
 
     private func persistTabs() {
@@ -817,6 +834,63 @@ final class AppModel {
     }
 
     func groupColor(forThread id: String) -> GroupColor? { store.sidebar.threadColors[id] }
+
+    // MARK: Markdown files
+
+    /// A ⌘-clicked link in a terminal: a Markdown file peeks over the right of the terminal, and gets its own tab next
+    /// to the current one (not selected: the keyboard stays in the terminal). Relative paths are taken from the
+    /// terminal's folder, then its thread's. Anything else is left to the terminal (false).
+    func openTerminalLink(_ link: String, from target: PtyTarget) -> Bool {
+        // Another Mac's paths are not files here (reading them over its daemon comes later): leave the link alone.
+        guard !isRemote else { return false }
+        var folders: [String] = []
+        switch target {
+        case .thread(let id):
+            if let dir = store.thread(id)?.workingDirectory { folders.append(dir) }
+        case .terminal(let id):
+            guard let term = store.state.terminals.first(where: { $0.id == id }) else { return false }
+            folders.append(term.cwd)
+            if let dir = store.thread(term.threadID)?.workingDirectory { folders.append(dir) }
+        case .lane(let id):
+            guard let lane = store.state.lanes.first(where: { $0.id == id }) else { return false }
+            folders.append(lane.worktreePath)
+        }
+        guard let file = MarkdownLink.file(for: link, in: folders) else { return false }
+        peek(file.path)
+        return true
+    }
+
+    /// Show a file in the peek card (its tab added, not selected). Already its tab's selected: nothing to do.
+    func peek(_ path: String) {
+        if tabs.selected == .file(path) { return }
+        tabs.add(.file(path))
+        peekFile = path
+        peekBehind = false
+    }
+
+    /// The card back over the terminal (its handle was clicked).
+    func bringPeekForward() {
+        peekBehind = false
+    }
+
+    /// The card's file, full size in its tab.
+    func expandPeek() {
+        guard let path = peekFile else { return }
+        peekFile = nil
+        open(.file(path))
+    }
+
+    /// Hide the card (its tab stays) and give the keyboard back to the terminal.
+    func closePeek() {
+        peekFile = nil
+        focusSelectedTerminal()
+    }
+
+    /// Shown over the selected tab, unless that tab is the file itself.
+    var visiblePeek: String? {
+        guard let path = peekFile, tabs.selected != .file(path), split != .file(path) else { return nil }
+        return path
+    }
 
     // MARK: Child terminals drawer (§11)
 
