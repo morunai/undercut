@@ -3824,6 +3824,89 @@ export type ListLanesResponse = {
 }
 
 /**
+ * GET /v1/fs/list?path= (FS_PARAMS): the folders and files of a folder on the daemon's Mac
+ * (a paired device's folder picker). Folders first, then by name. A device that can open a
+ * shell there can list it anyway: this adds no access.
+ */
+export type DirListResponse = {
+    entries: DirEntry[];
+    /**
+     * The daemon user's home folder (where a picker starts).
+     */
+    home: string;
+    /**
+     * Absent at `/`.
+     */
+    parent?: string;
+    /**
+     * The folder, absolute and normalized (`~` expanded).
+     */
+    path: string;
+    /**
+     * More than FS_LIST_MAX entries: the rest are left out.
+     */
+    truncated: boolean;
+}
+
+/**
+ * One entry of GET /v1/fs/list. A symbolic link is reported as what it points to (`dir` or
+ * `file`); a broken one is left out.
+ */
+export type DirEntry = {
+    /**
+     * The name starts with a dot.
+     */
+    hidden?: boolean;
+    kind:    DirEntryKind;
+    /**
+     * Epoch ms.
+     */
+    modifiedAt?: number;
+    name:        string;
+    /**
+     * Bytes (files only).
+     */
+    size?: number;
+}
+
+export type DirEntryKind = "dir" | "file";
+
+/**
+ * GET /v1/fs/stat?path= (FS_PARAMS): whether a path exists on the daemon's Mac and what it
+ * is (404 when it does not).
+ */
+export type PathStatResponse = {
+    kind: DirEntryKind;
+    /**
+     * Epoch ms.
+     */
+    modifiedAt: number;
+    /**
+     * Absolute and normalized (`~` expanded).
+     */
+    path: string;
+    size: number;
+}
+
+/**
+ * POST /v1/uploads?name=&threadId= (UPLOAD_PARAMS), raw bytes as the body (at most
+ * UPLOAD_MAX_BYTES): a file dropped or pasted on another Mac, saved under the daemon's
+ * uploads folder (removed after UPLOAD_KEEP_DAYS). The client types `path` into the
+ * terminal.
+ */
+export type UploadResponse = {
+    /**
+     * The file name as saved (made safe: no slashes, no leading dot).
+     */
+    name: string;
+    /**
+     * Absolute path of the saved file on the daemon's Mac.
+     */
+    path: string;
+    size: number;
+}
+
+/**
  * POST /v1/lanes/:id/shell. Ensures a shell window (the user's $SHELL, not claude) in the
  * lane's worktree inside tmux session `ccx`; attach to it with WS /v1/lanes/:id/pty or `ccx
  * attach <laneId>`.
