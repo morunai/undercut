@@ -97,7 +97,9 @@ private struct DetailBody: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if case .unavailable(let why) = model.daemon.phase, !store.isConnected {
-            EmptyState(symbol: "bolt.horizontal.circle", title: "\(Brand.name)'s background service isn't running", text: why) {
+            EmptyState(symbol: "bolt.horizontal.circle",
+                       title: model.remote.map { "Can't reach \($0.name)" } ?? "\(Brand.name)'s background service isn't running",
+                       text: why) {
                 Button("Try Again") { Task { await model.daemon.start() } }.buttonStyle(PrimaryButtonStyle())
             }
         } else if store.state.projects.isEmpty && store.isConnected {

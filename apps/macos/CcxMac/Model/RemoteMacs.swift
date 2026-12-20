@@ -3,7 +3,8 @@ import Observation
 
 /// Another Mac this one is paired with: its daemon over Tailscale, and this Mac's own device key there.
 struct RemoteMac: Codable, Hashable, Identifiable, Sendable {
-    /// This Mac's device id on the other Mac (`dev_…`): one per pairing.
+    /// The other Mac (`mac-` + its pairing fingerprint, the same at every pairing), so pairing again keeps its window
+    /// and tabs. This Mac's own device id there is `endpoint.deviceId`.
     var id: String
     /// The other Mac's name (from pairing), shown on its window.
     var name: String
@@ -38,7 +39,7 @@ final class RemoteMacs {
 
     func mac(_ id: String) -> RemoteMac? { all.first { $0.id == id } }
 
-    /// Add or replace (pairing again with the same Mac gives a new device id: the old entry for that address goes).
+    /// Add or replace (pairing again with the same Mac replaces its key; an old entry for that address goes too).
     func save(_ mac: RemoteMac) throws {
         var list = all.filter { $0.id != mac.id && $0.endpoint.baseURL != mac.endpoint.baseURL }
         list.append(mac)

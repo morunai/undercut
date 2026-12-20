@@ -33,7 +33,12 @@ final class RemoteMacTests: XCTestCase {
         let dirAttrs = try FileManager.default.attributesOfItem(atPath: dir.path)
         XCTAssertEqual((dirAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
 
-        // Pairing again with the same Mac gives a new device id: the old entry for that address goes.
+        // Pairing again with the same Mac (same id) replaces its key; another entry for the same address goes too.
+        var again = mac("dev_a")
+        again.endpoint.token = "ccxd_new.secret"
+        try store.save(again)
+        XCTAssertEqual(store.all.map(\.id), ["dev_b", "dev_a"])
+        XCTAssertEqual(store.mac("dev_a")?.endpoint.token, "ccxd_new.secret")
         try store.save(mac("dev_c"))
         XCTAssertEqual(store.all.map(\.id), ["dev_b", "dev_c"])
         store.remove("dev_b")
@@ -82,20 +87,65 @@ final class RemoteMacTests: XCTestCase {
         XCTAssertTrue(studio.daemon.foldersNeedingAccess.isEmpty, "its privacy prompts are answered there")
     }
 
-    func testAnotherWindowsOverlayHoldsTheKeyboardToo() {
+    func testAnOverlayHoldsOnlyItsOwnWindowsKeyboard() {
         let capture = InputCapture()
+        func window() -> (NSWindow, NSView) {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
+            let v = NSView(frame: w.contentLayoutRect)
+            w.contentView = v
+            return (w, v)
+        }
+        let (mainWindow, mainTerminal) = window()
+        let (studioWindow, studioTerminal) = window()
         let owner = NSObject()
-        var open = false
+        var studioSheet = false
+        var mainSheet = false
         var released = 0
-        capture.register(owner, captured: { open }, release: { _, _ in released += 1 })
-        XCTAssertFalse(capture.isCaptured)
-        open = true
+        capture.modelWindow = { mainWindow }
+        capture.modelCaptured = { mainSheet }
+        capture.register(owner, window: { studioWindow }, captured: { studioSheet }, release: { _, _ in released += 1 })
+        XCTAssertTrue(capture.allowsInput(to: mainTerminal))
+        studioSheet = true
         capture.refresh()
-        XCTAssertTrue(capture.isCaptured)
-        open = false
+        XCTAssertFalse(capture.allowsInput(to: studioTerminal), "its own window")
+        XCTAssertTrue(capture.allowsInput(to: mainTerminal), "the other window keeps typing")
+        studioSheet = false
+        mainSheet = true
         capture.refresh()
-        XCTAssertFalse(capture.isCaptured)
-        XCTAssertEqual(released, 1, "told when the capture ends")
+        XCTAssertFalse(capture.allowsInput(to: mainTerminal))
+        XCTAssertTrue(capture.allowsInput(to: studioTerminal))
+        mainSheet = false
+        capture.refresh()
+        XCTAssertEqual(released, 1, "told when a capture ends")
+        withExtendedLifetime((mainWindow, studioWindow, owner)) {}
+    }
+
+    func testEachWindowKeepsItsOwnChatAndExpansionState() {
+        let defaults = scratchDefaults()
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47990"])
+        let api = FakeAPI()
+        func model(_ remote: RemoteMac?) -> AppModel {
+            AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, bundled: nil, defaults: defaults),
+                     defaults: defaults, remote: remote)
+        }
+        XCTAssertEqual(AppModel.stateKey("ccx.chatThreads", nil), "ccx.chatThreads", "this Mac's key as before")
+        XCTAssertEqual(AppModel.stateKey("ccx.chatThreads", mac("mac-1")), "ccx.chatThreads.remote.mac-1")
+        defaults.set(["thr_local"], forKey: "ccx.chatThreads")
+        defaults.set(["thr_remote"], forKey: "ccx.chatThreads.remote.mac-1")
+        XCTAssertTrue(model(nil).chatThreads == ["thr_local"])
+        XCTAssertTrue(model(mac("mac-1")).chatThreads == ["thr_remote"])
+    }
+
+    func testLinksInAnotherMacsTerminalOpenThere() {
+        let host = "studio.tail1234.ts.net"
+        XCTAssertEqual(TerminalSession.linkToOpen("http://localhost:3000/a?b=1", remoteHost: host)?.absoluteString,
+                       "http://studio.tail1234.ts.net:3000/a?b=1")
+        XCTAssertEqual(TerminalSession.linkToOpen("http://127.0.0.1:5173", remoteHost: host)?.host(), host)
+        XCTAssertEqual(TerminalSession.linkToOpen("https://example.com/x", remoteHost: host)?.absoluteString, "https://example.com/x")
+        XCTAssertNil(TerminalSession.linkToOpen("file:///Applications/Calculator.app", remoteHost: host), "never a local file")
+        XCTAssertEqual(TerminalSession.linkToOpen("http://localhost:3000", remoteHost: nil)?.host(), "localhost", "this Mac: as is")
+        XCTAssertNotNil(TerminalSession.linkToOpen("file:///tmp/x.txt", remoteHost: nil))
+        XCTAssertNil(TerminalSession.linkToOpen("javascript:alert(1)", remoteHost: nil))
     }
 
     func testRemoteNotificationsNameTheMac() {

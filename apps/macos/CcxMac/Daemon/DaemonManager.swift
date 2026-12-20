@@ -93,6 +93,10 @@ final class DaemonManager {
 
     /// Another Mac's daemon (a remote window): nothing is installed or started from here, only checked.
     @ObservationIgnored var remoteName: String?
+    @ObservationIgnored private var remoteRetry: Task<Void, Never>?
+
+    /// Another Mac's window closed.
+    func stopRemote() { remoteRetry?.cancel() }
     var isRemote: Bool { remoteName != nil }
 
     func start() async {
@@ -103,6 +107,16 @@ final class DaemonManager {
                 phase = .ready
             } else {
                 phase = .unavailable("\(remoteName) doesn't answer. Check that it's awake, that \(Brand.name) runs on it, and that Tailscale is on on both Macs.")
+                // Asleep or offline now: ready as soon as it answers (the store reconnects by itself).
+                remoteRetry?.cancel()
+                remoteRetry = Task { [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .seconds(5))
+                        guard let self, !Task.isCancelled else { return }
+                        if self.phase == .ready { return }
+                        await self.refreshHealth()
+                    }
+                }
             }
             return
         }
@@ -371,7 +385,10 @@ final class DaemonManager {
 
     /// Re-read health (after a reconnect, a new project) so a new protected folder shows up.
     func refreshHealth() async {
-        if let h = try? await api.health() { note(h) }
+        if let h = try? await api.health() {
+            note(h)
+            if isRemote { phase = .ready }
+        }
         if !isRemote, !foldersNeedingAccess.isEmpty { pollFolderAccess() }
     }
 

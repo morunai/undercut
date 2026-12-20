@@ -112,6 +112,17 @@ final class Notifier {
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
+    /// The window closed: its notifications go (an answer could no longer reach that Mac).
+    func uninstall() {
+        if Self.byScope[scope]?.notifier === self { Self.byScope[scope] = nil }
+        guard let center else { return }
+        let scope = scope
+        center.getDeliveredNotifications { delivered in
+            let ids = delivered.filter { $0.request.content.userInfo["scope"] as? String == scope }.map(\.request.identifier)
+            center.removeDeliveredNotifications(withIdentifiers: ids)
+        }
+    }
+
     // MARK: Answers (through Router)
 
     fileprivate func respond(action: String, info: [AnyHashable: Any]) async {
@@ -138,7 +149,11 @@ final class Notifier {
             nonisolated(unsafe) let sendable = info
             completionHandler()
             Task { @MainActor in
-                guard let notifier = Notifier.byScope[scope]?.notifier ?? Notifier.byScope["local"]?.notifier else { return }
+                // Another Mac's window was closed: its ids mean nothing to this Mac's daemon, so nothing is done.
+                guard let notifier = Notifier.byScope[scope]?.notifier else {
+                    NSApp.activate(ignoringOtherApps: true)
+                    return
+                }
                 await notifier.respond(action: action, info: sendable)
             }
         }
