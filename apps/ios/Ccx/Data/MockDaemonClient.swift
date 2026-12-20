@@ -94,8 +94,9 @@ actor MockDaemonClient: DaemonClient {
     private(set) var uploads: [(name: String, bytes: Int)] = []
 
     /// Like the daemon: a fresh folder per upload under the uploads folder, the name kept.
-    func upload(_ data: Data, name: String, threadId: String?) async throws -> String {
-        uploads.append((name, data.count))
+    func upload(fileAt file: URL, name: String, threadId: String?) async throws -> String {
+        let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        uploads.append((name, size))
         return "~/.ccx/uploads/\(threadId ?? "drops")/\(uploads.count)/\(name)"
     }
 
