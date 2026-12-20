@@ -752,10 +752,17 @@ private struct SidebarFooter: View {
     }
 
     private var statusText: String {
+        if let remote = model.remote {
+            switch model.store.connection {
+            case .connected: return model.latencyMs.map { "\(remote.name) · \($0) ms" } ?? remote.name
+            case .connecting: return "\(remote.name) · connecting…"
+            case .offline: return "\(remote.name) · offline"
+            }
+        }
         switch model.store.connection {
-        case .connected: model.daemon.runningVersion.map { "daemon \($0)" } ?? "connected"
-        case .connecting: "connecting…"
-        case .offline: "daemon offline"
+        case .connected: return model.daemon.runningVersion.map { "daemon \($0)" } ?? "connected"
+        case .connecting: return "connecting…"
+        case .offline: return "daemon offline"
         }
     }
 

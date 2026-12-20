@@ -28,6 +28,27 @@ final class InputCapture {
     /// began, `requested` the last terminal something asked to focus meanwhile (a tab opened from the palette).
     var onRelease: (@MainActor (_ previous: NSView?, _ requested: NSView?) -> Void)?
 
+    /// More windows' models (another Mac's window): their captures count too, and each hears the release.
+    private final class Extra {
+        weak var owner: AnyObject?
+        let captured: @MainActor () -> Bool
+        let release: @MainActor (_ previous: NSView?, _ requested: NSView?) -> Void
+        init(owner: AnyObject, captured: @escaping @MainActor () -> Bool,
+             release: @escaping @MainActor (NSView?, NSView?) -> Void) {
+            self.owner = owner
+            self.captured = captured
+            self.release = release
+        }
+    }
+    private var extras: [Extra] = []
+
+    /// Register another model's capture (kept while `owner` lives).
+    func register(_ owner: AnyObject, captured: @escaping @MainActor () -> Bool,
+                  release: @escaping @MainActor (_ previous: NSView?, _ requested: NSView?) -> Void) {
+        extras.removeAll { $0.owner == nil || $0.owner === owner }
+        extras.append(Extra(owner: owner, captured: captured, release: release))
+    }
+
     private(set) var wasCaptured = false
     private weak var previousResponder: NSView?
     private weak var requestedFocus: NSView?
@@ -50,7 +71,8 @@ final class InputCapture {
     var isCaptured: Bool {
         if disabled { return false }
         owners.removeAll { $0.field?.window == nil }
-        return !owners.isEmpty || modelCaptured()
+        extras.removeAll { $0.owner == nil }
+        return !owners.isEmpty || modelCaptured() || extras.contains { $0.captured() }
     }
 
     /// The field that owns typing now (nil: captured by a sheet / an overlay whose field is not there yet).
@@ -90,6 +112,7 @@ final class InputCapture {
             previousResponder = nil
             requestedFocus = nil
             onRelease?(previous, requested)
+            for extra in extras where extra.owner != nil { extra.release(previous, requested) }
             return
         }
         wasCaptured = now
@@ -156,5 +179,6 @@ final class InputCapture {
         blockedCount = 0
         modelCaptured = { false }
         onRelease = nil
+        extras.removeAll()
     }
 }

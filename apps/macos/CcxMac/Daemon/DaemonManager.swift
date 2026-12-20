@@ -91,7 +91,21 @@ final class DaemonManager {
 
     func supports(_ capability: String) -> Bool { capabilities.contains(capability) }
 
+    /// Another Mac's daemon (a remote window): nothing is installed or started from here, only checked.
+    @ObservationIgnored var remoteName: String?
+    var isRemote: Bool { remoteName != nil }
+
     func start() async {
+        if let remoteName {
+            phase = .checking
+            if let health = await probe(attempts: 2) {
+                note(health)
+                phase = .ready
+            } else {
+                phase = .unavailable("\(remoteName) doesn't answer. Check that it's awake, that \(Brand.name) runs on it, and that Tailscale is on on both Macs.")
+            }
+            return
+        }
         phase = .checking
         let health = await probe(attempts: 2)
         if let health { note(health) }
@@ -352,12 +366,13 @@ final class DaemonManager {
     // MARK: Folder access (docs/api-changes-2026-12.md §6)
 
     /// Folders the daemon cannot read yet: `pending` (macOS has not asked, or the prompt is up) or `denied`.
-    var foldersNeedingAccess: [FolderAccess] { folderAccess.filter { $0.status != .ok } }
+    /// Only this Mac's: another Mac's privacy prompts are answered on that Mac.
+    var foldersNeedingAccess: [FolderAccess] { isRemote ? [] : folderAccess.filter { $0.status != .ok } }
 
     /// Re-read health (after a reconnect, a new project) so a new protected folder shows up.
     func refreshHealth() async {
         if let h = try? await api.health() { note(h) }
-        if !foldersNeedingAccess.isEmpty { pollFolderAccess() }
+        if !isRemote, !foldersNeedingAccess.isEmpty { pollFolderAccess() }
     }
 
     /// "Allow Access…": make the daemon probe again (the macOS prompt appears), then poll health until answered.
