@@ -163,13 +163,12 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     }
     // Truecolor for every claude in this server, also panes respawned without ccx's launch env (TRUECOLOR_ENV).
     for (const [name, value] of Object.entries(TRUECOLOR_ENV)) args.push(";", "set-environment", "-g", name, value);
-    // A UTF-8 LANG for new windows, also in a server started before the daemon set one (`utf8LocaleEnv`).
-    for (const [name, value] of Object.entries(this.localeEnv)) args.push(";", "set-environment", "-g", name, value);
     const r = await this.run(args);
     if (r.code !== 0) throw tmuxError("configure", r);
     // Its own call: tmux < 3.3 has no client-focus hooks, and the tables before them still apply.
     await this.run(copyModeArgs());
     await this.scrubServerEnv();
+    await this.ensureServerLocale();
   }
 
   /**
@@ -177,6 +176,26 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
    * session markers / ORCA_* / per-window CCX_* variables in its global or session environment. Runs on every
    * daemon start, so a tmux server that outlived the daemon is cleaned too (new windows and respawns read it).
    */
+  /**
+   * A UTF-8 LANG for new windows of a server that has no locale at all: one started by an older daemon under
+   * launchd keeps running across daemon restarts (`utf8LocaleEnv`). A locale the server already has is kept.
+   */
+  private async ensureServerLocale(): Promise<void> {
+    const lang = this.serverLang;
+    if (!lang) return;
+    const r = await this.run(["show-environment", "-g"]);
+    if (r.code !== 0) return;
+    const set = new Set(
+      r.stdout
+        .split("\n")
+        .filter((line) => !line.startsWith("-"))
+        .map((line) => line.split("=", 1)[0]),
+    );
+    if (["LC_ALL", "LC_CTYPE", "LANG"].some((name) => set.has(name))) return;
+    const u = await this.run(["set-environment", "-g", "LANG", lang]);
+    if (u.code !== 0) throw tmuxError("set-environment", u);
+  }
+
   private async scrubServerEnv(): Promise<void> {
     const args: string[] = [];
     for (const scope of [["-g"], ["-t", `=${this.sessionName}`]]) {

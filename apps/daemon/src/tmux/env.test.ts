@@ -114,6 +114,15 @@ describe("UTF-8 locale for a daemon started by launchd", () => {
     expect(utf8LocaleEnv({}, { appleLocale: "../../etc", hasLocale: () => true })).toEqual({ LANG: "en_US.UTF-8" });
   });
 
+  test("a script in the region is dropped; empty values count as unset", () => {
+    expect(utf8LocaleEnv({}, { appleLocale: "zh-Hans_CN", hasLocale: has(["zh_CN.UTF-8"]) })).toEqual({
+      LANG: "zh_CN.UTF-8",
+    });
+    expect(utf8LocaleEnv({ LANG: "", LC_ALL: "" }, { appleLocale: undefined, hasLocale: has([]) })).toEqual({
+      LANG: "en_US.UTF-8",
+    });
+  });
+
   test("a locale the user chose is left alone", () => {
     const any = { appleLocale: "vi_VN", hasLocale: () => true };
     expect(utf8LocaleEnv({ LANG: "fr_FR.UTF-8" }, any)).toEqual({});
