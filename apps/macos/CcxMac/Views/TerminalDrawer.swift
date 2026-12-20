@@ -158,7 +158,7 @@ private struct DrawerTab: View {
         .contextMenu {
             Button("Rename…") { beginRename() }
             if let p = terminal.ports.first { Button("Open localhost:\(String(p))") { model.openPort(p) } }
-            Button("Reveal Folder in Finder") { model.revealInFinder(terminal.cwd) }
+            Button("Reveal Folder in Finder") { model.revealInFinder(terminal.cwd) }.disabled(!model.canRevealInFinder)
             Divider()
             Button("Close Terminal", role: .destructive) { close() }
         }

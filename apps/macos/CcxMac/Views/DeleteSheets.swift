@@ -261,7 +261,7 @@ struct ConsequenceList: View {
                         Text(line.text).font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                         if let path = line.revealPath {
-                            Button("Reveal in Finder") { model.revealInFinder(path) }
+                            Button("Reveal in Finder") { model.revealInFinder(path) }.disabled(!model.canRevealInFinder)
                                 .buttonStyle(.link).font(.system(size: 11.5))
                         }
                     }
@@ -505,7 +505,7 @@ struct IgnoredFilesWarning: View {
                 Text("and \(total - min(files.count, 5)) more").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
                     .padding(.leading, 20)
             }
-            Button("Reveal in Finder") { model.revealInFinder(worktree.path) }
+            Button("Reveal in Finder") { model.revealInFinder(worktree.path) }.disabled(!model.canRevealInFinder)
                 .buttonStyle(.link).font(.system(size: 11.5)).padding(.leading, 20)
         }
         .accessibilityIdentifier("delete.ignoredFiles")

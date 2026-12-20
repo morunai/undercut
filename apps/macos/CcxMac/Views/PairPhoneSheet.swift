@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// "Pair iPhone" (Q1): a QR code the iPhone app scans (or the 8-character code typed by hand), whether the phone can
+/// "Pair a Device" (Q1): a QR code the iPhone app scans (or the 8-character code typed by hand), whether the phone can
 /// reach this Mac and what to do if not, then "Allow “Alex's iPhone” to control ccx?" when a phone claims it.
 struct PairPhoneSheet: View {
     @Environment(AppModel.self) private var model
@@ -36,8 +36,8 @@ private struct PairingOfferView: View {
                     .font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.ccxAccentDefault)
                     .frame(width: 30, height: 30).background(Circle().fill(Color.ccxAccentDefault.opacity(0.14)))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Pair iPhone").font(.system(size: 15, weight: .semibold))
-                    Text("Follow your Claude sessions, answer permissions and send prompts from your phone.")
+                    Text("Pair a Device").font(.system(size: 15, weight: .semibold))
+                    Text("Use your Claude sessions from your iPhone, or from another Mac with \(Brand.name).")
                         .font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
                 }
             }
@@ -52,7 +52,7 @@ private struct PairingOfferView: View {
                     HStack(alignment: .center, spacing: 18) {
                         QRCodeView(text: offer.qr, dimmed: expired || !offer.reachability.ok)
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("On your iPhone, open \(Brand.name) and tap **Scan Code**. Or type this code:")
+                            Text("On your iPhone, open \(Brand.name) and tap **Scan Code**. On another Mac, choose **Connect to Another Mac…** and paste the link. Or type this code:")
                                 .font(.system(size: 12)).foregroundStyle(Chrome.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(PairingModel.formattedCode(offer.code))
@@ -68,7 +68,15 @@ private struct PairingOfferView: View {
                                 Label("Expires in \(s / 60):\(String(format: "%02d", s % 60))", systemImage: "clock")
                                     .font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary).monospacedDigit()
                             }
-                            Text("You confirm the phone here before it gets access.")
+                            Button {
+                                copy(offer.qr)
+                            } label: {
+                                Label("Copy Link for Another Mac", systemImage: "link")
+                            }
+                            .buttonStyle(.link).font(.system(size: 11.5))
+                            .disabled(expired)
+                            .accessibilityIdentifier("pairing.copyLink")
+                            Text("You confirm the device here before it gets access.")
                                 .font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -226,7 +234,7 @@ private struct PairedConfirmation: View {
         VStack(spacing: 12) {
             Image(systemName: "checkmark.circle.fill").font(.system(size: 36)).foregroundStyle(Color.ccxStatusDoneDot)
             Text("“\(device.name)” is paired").font(.system(size: 15, weight: .semibold))
-            Text("Your phone now shows your projects. Remove it any time in Settings › Devices.")
+            Text("It now shows your projects. Remove it any time in Settings › Devices.")
                 .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary).multilineTextAlignment(.center)
             Button("Done", action: done).keyboardShortcut(.defaultAction).buttonStyle(PrimaryButtonStyle())
         }

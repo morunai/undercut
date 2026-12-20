@@ -538,7 +538,7 @@ private struct ProjectMenuItems: View {
             }
             Divider()
             Button("Rename Project…") { model.sheet = .renameProject(project.id) }
-            Button("Reveal in Finder") { model.revealInFinder(project.repoPath) }
+            Button("Reveal in Finder") { model.revealInFinder(project.repoPath) }.disabled(!model.canRevealInFinder)
             Button("Copy Path") { copy(project.repoPath) }
             Divider()
             Button("Remove Project…", role: .destructive) { model.sheet = .deleteProject(project.id) }
@@ -679,7 +679,7 @@ struct ThreadMenuItems: View {
             }
         }
         Divider()
-        Button("Reveal in Finder") { model.revealInFinder(t.workingDirectory) }
+        Button("Reveal in Finder") { model.revealInFinder(t.workingDirectory) }.disabled(!model.canRevealInFinder)
         if WorktreeFolder.mismatched(t) {
             Button("Rename Folder to Match Branch…") { model.sheet = .moveWorktree(t.id) }
         }
@@ -752,10 +752,17 @@ private struct SidebarFooter: View {
     }
 
     private var statusText: String {
+        if let remote = model.remote {
+            switch model.store.connection {
+            case .connected: return model.latencyMs.map { "\(remote.name) · \($0) ms" } ?? remote.name
+            case .connecting: return "\(remote.name) · connecting…"
+            case .offline: return "\(remote.name) · offline"
+            }
+        }
         switch model.store.connection {
-        case .connected: model.daemon.runningVersion.map { "daemon \($0)" } ?? "connected"
-        case .connecting: "connecting…"
-        case .offline: "daemon offline"
+        case .connected: return model.daemon.runningVersion.map { "daemon \($0)" } ?? "connected"
+        case .connecting: return "connecting…"
+        case .offline: return "daemon offline"
         }
     }
 

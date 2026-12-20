@@ -217,7 +217,7 @@ private struct ThreadHeader: View {
             if let branch = thread.branch, !branch.isEmpty {
                 Menu {
                     Button("Copy Branch Name") { copy(branch) }
-                    Button("Reveal Folder in Finder") { model.revealInFinder(thread.workingDirectory) }
+                    Button("Reveal Folder in Finder") { model.revealInFinder(thread.workingDirectory) }.disabled(!model.canRevealInFinder)
                     if WorktreeFolder.mismatched(thread) {
                         Divider()
                         Button("Rename Folder to Match Branch…") { model.sheet = .moveWorktree(thread.id) }

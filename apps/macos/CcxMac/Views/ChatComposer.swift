@@ -12,7 +12,7 @@ final class ChatDraft {
     private(set) var sending = false
     private(set) var notice: String?
 
-    private let threadId: String
+    let threadId: String
 
     init(threadId: String) { self.threadId = threadId }
 
@@ -102,6 +102,7 @@ struct ChatComposer: View {
         }
         .frame(maxWidth: ChatLayout.maxWidth * k)
         .padding(.horizontal, 24).padding(.vertical, 12)
+        .onAppear { editor.uploader = model.terminals.uploader(for: .thread(draft.threadId)) }
     }
 }
 
@@ -159,7 +160,18 @@ final class ChatEditor: NSTextView, ObservableObject {
         return true
     }
 
+    /// Another Mac's thread: dropped files are sent there first and their paths there inserted (TerminalPool).
+    var uploader: (@MainActor ([URL]) async -> [String]?)?
+
     func insertFiles(_ files: [URL]) {
+        if let uploader {
+            Task { @MainActor [weak self] in
+                guard let self, let paths = await uploader(files), !paths.isEmpty else { return }
+                TextComposition.commit(in: self)
+                self.insertText(paths.map(TerminalDrop.shellQuoted).joined(separator: " "), replacementRange: self.selectedRange())
+            }
+            return
+        }
         guard let paths = TerminalDrop.text(forFiles: files) else { return }
         TextComposition.commit(in: self)
         insertText(paths, replacementRange: selectedRange())

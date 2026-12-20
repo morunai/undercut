@@ -31,6 +31,8 @@ struct SheetHost: View {
                 NewWorktreeSheet(projectId: projectId)
             case .moveWorktree(let id):
                 MoveWorktreeSheet(threadId: id)
+            case .remoteFolder:
+                RemoteFolderSheet()
             }
         }
         .frame(width: request.width)
