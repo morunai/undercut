@@ -90,6 +90,15 @@ actor MockDaemonClient: DaemonClient {
         return PromptResponse(delivery: .submitted, ok: true)
     }
 
+    /// Uploads (tests): name and size of each file sent.
+    private(set) var uploads: [(name: String, bytes: Int)] = []
+
+    /// Like the daemon: a fresh folder per upload under the uploads folder, the name kept.
+    func upload(_ data: Data, name: String, threadId: String?) async throws -> String {
+        uploads.append((name, data.count))
+        return "~/.ccx/uploads/\(threadId ?? "drops")/\(uploads.count)/\(name)"
+    }
+
     /// Like the daemon: same project, not itself, not under one of its own descendants; `nil` = top level and
     /// remembered (`userDetached`).
     func moveThread(threadId: String, parentThreadId: String?) async throws {

@@ -20,7 +20,6 @@ struct ThreadScreen: View {
 
     @State private var tab: ThreadTab = .chat
     @State private var sheet: ChatSheet?
-    @State private var showStats = false
     @State private var laneTerminal: Lane?
     @State private var renaming: ManagedObject?
     @State private var deleting: ManagedObject?
@@ -96,18 +95,11 @@ struct ThreadScreen: View {
                 }
                 .onTapGesture { renaming = .thread(id: thread.id, title: thread.title) }
             }
-            if let ctx = statusline?.contextPct {
+            if let statusline, statusline.contextPct != nil || statusline.contextTokens != nil || statusline.limit5HPct != nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { showStats = true } label: { ContextRing(percent: ctx) }
-                        .accessibilityLabel("Context \(Format.pct(ctx))")
+                    Button { sheet = .usage(threadId: thread.id) } label: { ContextRing(percent: statusline.contextPct) }
+                        .accessibilityLabel(statusline.contextPct.map { "Usage, context \(Format.pct($0))" } ?? "Usage")
                         .accessibilityIdentifier("thread.context")
-                        .popover(isPresented: $showStats) {
-                            if let statusline {
-                                StatuslineText(statusline: statusline, stale: store.isOffline)
-                                    .padding(CCXSpace.s16)
-                                    .presentationCompactAdaptation(.popover)
-                            }
-                        }
                 }
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
             }
@@ -229,17 +221,19 @@ struct ThreadScreen: View {
 
 /// Small ring with the context percentage inside (amber / red at the meter thresholds).
 private struct ContextRing: View {
-    let percent: Double
+    /// nil: not reported yet (new session, after /clear or /compact): an empty ring with a dash.
+    let percent: Double?
 
     var body: some View {
-        let fraction = min(max(percent / 100, 0), 1)
-        let color: Color = percent >= CCXMeter.critical ? .ccxMeterCritical : percent >= CCXMeter.warn ? .ccxMeterWarn : .ccxAccentDefault
+        let p = percent ?? 0
+        let fraction = min(max(p / 100, 0), 1)
+        let color: Color = p >= CCXMeter.critical ? .ccxMeterCritical : p >= CCXMeter.warn ? .ccxMeterWarn : .ccxAccentDefault
         ZStack {
             Circle().stroke(Color.ccxBorderDefault, lineWidth: 2.5)
             Circle().trim(from: 0, to: fraction)
                 .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-            Text("\(Int(percent.rounded()))")
+            Text(percent.map { "\(Int($0.rounded()))" } ?? "–")
                 .font(.system(size: 10, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Color.ccxTextPrimary)
         }
@@ -263,39 +257,5 @@ private struct ChatTab: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 ComposerArea(thread: thread, selection: .main, showTerminal: showTerminal)
             }
-    }
-}
-
-/// "Opus 4.5 · ctx 42% · 5h 31% · 7d 12% · $3.84". Missing fields are left out; a value turns amber/red only
-/// at `meter.threshold.warn` / `.critical` (patterns §20). Dims when the daemon is offline.
-struct StatuslineText: View {
-    let statusline: Statusline
-    var stale = false
-
-    var body: some View {
-        let s = statusline
-        let sep = Text(" · ").foregroundStyle(Color.ccxTextTertiary)
-        var parts: [Text] = []
-        if let model = s.model { parts.append(Text(model).foregroundStyle(Color.ccxTextSecondary)) }
-        if let v = s.contextPct { parts.append(metric("ctx", v)) }
-        if let v = s.limit5HPct { parts.append(metric("5h", v)) }
-        if let v = s.limit7DPct { parts.append(metric("7d", v)) }
-        if let cost = s.costUsd { parts.append(Text(Format.usd(cost)).foregroundStyle(Color.ccxTextSecondary)) }
-        let line = parts.dropFirst().reduce(parts.first ?? Text("")) { Text("\($0)\(sep)\($1)") }
-        return line
-            .font(CCXFont.monoId)
-            .monospacedDigit()
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .contentTransition(.numericText())
-            .opacity(stale ? CCXOpacity.stale : 1)
-            .animation(.snappy, value: Format.statusline(s))
-            .accessibilityLabel(Format.statusline(s))
-    }
-
-    private func metric(_ name: String, _ v: Double) -> Text {
-        let color: Color = v >= CCXMeter.critical ? .ccxMeterCritical : v >= CCXMeter.warn ? .ccxMeterWarn : .ccxTextSecondary
-        let value = Text(Format.pct(v)).foregroundStyle(color)
-        return Text("\(Text(name).foregroundStyle(Color.ccxTextTertiary)) \(value)")
     }
 }
