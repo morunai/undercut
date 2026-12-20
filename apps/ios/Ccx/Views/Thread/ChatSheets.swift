@@ -45,7 +45,8 @@ struct ChatSheetHost: View {
 
     init(root: ChatSheet) {
         self.root = root
-        _detent = State(initialValue: root.prefersLarge ? .large : .medium)
+        // Every sheet opens at half height (short lists leave no empty screen); drag up for more.
+        _detent = State(initialValue: .medium)
     }
 
     var body: some View {
@@ -61,21 +62,11 @@ struct ChatSheetHost: View {
                 .navigationDestination(for: ChatSheet.self) { ChatSheetPage(sheet: $0) }
         }
         .environment(\.openChatSheet, { path.append($0) })
-        .onChange(of: path) { _, new in
-            if new.last?.prefersLarge == true { withAnimation(.snappy) { detent = .large } }
-        }
         .tint(Color.ccxTextPrimary)
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
         .presentationBackground(Color.ccxSurfaceBase)
         .presentationCornerRadius(38)
-    }
-}
-
-private extension ChatSheet {
-    var prefersLarge: Bool {
-        if case .steps = self { return true }
-        return false
     }
 }
 
@@ -565,7 +556,9 @@ private struct AgentPage: View {
             .padding(.top, CCXSpace.s8)
             .padding(.bottom, CCXSpace.s32)
         }
-        .navigationTitle("Agent")
+        // The agent's own name ("Explore: reconcile"), as it was tapped.
+        .navigationTitle([agent?.label, call?.use.inputValue?["description"]?.stringValue]
+            .compactMap { $0 }.first { !$0.isEmpty } ?? "Agent")
         .task(id: agentKey) {
             if let agentKey { await store.loadTranscript(threadId: threadId, agentId: agentKey.agentId) }
         }
@@ -757,6 +750,9 @@ private struct TaskCard: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            // A shell task with nothing to open is not a button, to touch or to VoiceOver.
+            .allowsHitTesting(destination != nil)
+            .accessibilityRemoveTraits(destination == nil ? .isButton : [])
 
             // No stop control: stopping one task has no API yet (SPEC §1 "Later"), so none is drawn (QA P1 #10).
             if !agent.isLive {

@@ -39,9 +39,12 @@ struct ChatTranscriptView: View {
                             }
                     }
                     let lastId = feed.rows.last?.id
+                    let tight = ChatItem.tightRows(shown.map(\.item))
                     ForEach(shown) { row in
                         ChatRow(item: row.item, key: TranscriptKey(threadId: threadId, agentId: agentId),
                                 isLast: row.id == lastId)
+                            // Activity lines in a run read as one block, not as paragraphs.
+                            .padding(.top, tight.contains(row.item.id) ? ChatStyle.activitySpacing - ChatStyle.rowSpacing : 0)
                     }
                     if agentId == nil {
                         TranscriptTail(threadId: threadId)
@@ -355,7 +358,7 @@ private struct TurnActions: View {
     @State private var speech = Speech.shared
 
     var body: some View {
-        HStack(spacing: CCXSpace.s20) {
+        HStack(spacing: 0) {
             Button {
                 UIPasteboard.general.string = text
                 copied = true
@@ -366,6 +369,8 @@ private struct TurnActions: View {
             } label: {
                 Image(systemName: copied ? "checkmark" : "square.on.square")
                     .contentTransition(.symbolEffect(.replace))
+                    .frame(width: Metrics.minTap, height: Metrics.minTap)
+                    .contentShape(.rect)
             }
             .accessibilityLabel("Copy")
             .sensoryFeedback(.success, trigger: copied) { _, new in new }
@@ -375,12 +380,17 @@ private struct TurnActions: View {
             } label: {
                 Image(systemName: speech.speaking == text ? "stop" : "play")
                     .contentTransition(.symbolEffect(.replace))
+                    .frame(width: Metrics.minTap, height: Metrics.minTap)
+                    .contentShape(.rect)
             }
             .accessibilityLabel(speech.speaking == text ? "Stop reading" : "Read aloud")
         }
         .font(.system(size: 15))
         .foregroundStyle(ChatStyle.muted)
         .buttonStyle(.plain)
+        // 44 pt targets around 15 pt glyphs: the first glyph stays on the text's edge, the row keeps its height.
+        .padding(.horizontal, -(Metrics.minTap - 15) / 2)
+        .padding(.vertical, -(Metrics.minTap - 15) / 2)
         .padding(.top, -CCXSpace.s6)
     }
 }

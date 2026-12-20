@@ -167,3 +167,20 @@ struct UsageFigureTests {
         #expect(ContextWindow.tokens(1_200_000) == "1.2M")
     }
 }
+
+@Suite("iOS polish")
+struct PolishTests {
+    @Test func pluralCounts() {
+        #expect(Format.count(1, "thread") == "1 thread")
+        #expect(Format.count(0, "thread") == "0 threads")
+        #expect(Format.count(3, "thread") == "3 threads")
+    }
+
+    @Test func permissionCardShowsTheWholeCommand() {
+        let long = "launchctl bootstrap gui/501 /very/long/path/that/a/summary/would/shorten/dev.example.plist"
+        #expect(ToolSummary.approvalDetail(toolName: "Bash", input: .object(["command": .string(long)])) == long)
+        #expect(ToolSummary.approvalDetail(toolName: "Edit", input: .object(["file_path": .string("/Users/Shared/a/b.swift")]))
+            == "/Users/Shared/a/b.swift")
+        #expect(ToolSummary.approvalDetail(toolName: "Grep", input: .object(["pattern": .string("x")])) == nil)
+    }
+}

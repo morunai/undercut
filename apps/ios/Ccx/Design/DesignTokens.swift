@@ -358,14 +358,14 @@ extension PermissionStatus {
 /// `text-style.*` as Dynamic Type fonts (`$extensions.ccx.iosTextStyle`). Fixed pixel sizes are not used on iOS.
 enum CCXFont {
     static let eyebrow = Font.system(.caption2, weight: .semibold)
-    static let meta = Font.system(.caption2)
+    static let meta = Font.system(.caption)
     static let label = Font.system(.caption, weight: .medium)
     static let row = Font.system(.footnote)
     static let body = Font.system(.subheadline)
     static let bodyStrong = Font.system(.subheadline, weight: .medium)
     static let heading = Font.system(.headline, weight: .semibold)
     static let title = Font.system(.title3, weight: .semibold)
-    static let monoId = Font.system(.caption2, design: .monospaced)
+    static let monoId = Font.system(.caption, design: .monospaced)
     static let monoMeter = Font.system(.caption, design: .monospaced, weight: .medium)
     static let monoCode = Font.system(.footnote, design: .monospaced)
 }

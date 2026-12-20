@@ -79,11 +79,11 @@ final class GroupsUITests: XCTestCase {
         XCTAssertTrue(app.element("thread.row.thr_sk_1395").waitForExistence(timeout: 5))
     }
 
-    /// "Review" on a folded group's waiting thread opens it on its permission card.
+    /// A folded group's waiting thread opens on its permission card.
     @MainActor
-    func testReviewOpensThePermissionCard() {
+    func testWaitingThreadOpensThePermissionCard() {
         let app = launch()
-        let review = app.element("thread.review.thr_sk_1400")
+        let review = app.element("thread.waiting.thr_sk_1400")
         XCTAssertTrue(review.exists)
         review.tap()
         XCTAssertTrue(app.element("permission.allow").waitForExistence(timeout: 10))
