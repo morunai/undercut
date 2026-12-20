@@ -615,7 +615,8 @@ struct PermissionCard: View {
 
     var body: some View {
         let input = request.input
-        let summary = request.summary ?? ToolSummary.summary(toolName: request.toolName, input: input)
+        let summary = ToolSummary.approvalDetail(toolName: request.toolName, input: input)
+            ?? request.summary ?? ToolSummary.summary(toolName: request.toolName, input: input)
         let description = input["description"]?.stringValue
 
         SlotCard(status: .needsInput, symbol: "shield.lefthalf.filled", eyebrow: "Permission required") {
@@ -630,7 +631,7 @@ struct PermissionCard: View {
                     Text(description)
                         .font(CCXFont.row)
                         .foregroundStyle(Color.ccxTextSecondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
             }
 
@@ -658,6 +659,7 @@ struct PermissionCard: View {
                     Label("Allow once", systemImage: "checkmark").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(Color.ccxAccentSolid) // white on the solid accent passes AA; on the default blue it doesn't
                 .accessibilityIdentifier("permission.allow")
             }
             .controlSize(.large)
@@ -665,9 +667,10 @@ struct PermissionCard: View {
 
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 let left = max(0, request.expiresDate.timeIntervalSince(ctx.date))
-                Text("The terminal can also answer · phone can answer for \(Format.countdown(left))")
+                // How long the phone has is the part that matters: it leads, in the card's colour.
+                Text("\(Text(Format.countdown(left)).foregroundStyle(CCXStatus.needsInput.fg).fontWeight(.semibold)) left to answer here · the terminal can answer too")
                     .font(CCXFont.meta)
-                    .foregroundStyle(Color.ccxTextTertiary)
+                    .foregroundStyle(Color.ccxTextSecondary)
                     .monospacedDigit()
             }
         }
