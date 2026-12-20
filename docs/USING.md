@@ -138,7 +138,8 @@ ccx thread list
   subagent to read its chat or **Main** to return to the session. ⌘+ / ⌘− size the chat's text (its own size, apart
   from the terminal's).
 - **Markdown files:** ⌘-click a `.md` path in a terminal (`docs/PLAN.md`, `~/notes/todo.md:12`) to read it in a card
-  over the right of the terminal; the terminal keeps its size and the keyboard. The file also gets its own tab:
+  over the right of the terminal; the terminal keeps its size and the keyboard. Click the terminal and it comes to the
+  front, leaving a handle at the edge that brings the card back. The file also gets its own tab:
   **Open as Tab** (or its tab) shows it full size. It follows the file as it changes, so a plan Claude is writing
   stays current.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.

@@ -83,6 +83,20 @@ final class MarkdownLinkTests: XCTestCase {
         XCTAssertEqual(model.tabs.tabs.count, 3)
         XCTAssertEqual(model.selectedTab, .thread("thr_1"))
 
+        // A click in a terminal sends the card behind (only once one shows); its handle, or another file, brings it back.
+        model.terminals.session(for: .thread("thr_1")).view.mouseDown(with: try XCTUnwrap(click()))
+        XCTAssertTrue(model.peekBehind)
+        XCTAssertEqual(model.visiblePeek, plan.path, "still there, behind")
+        model.bringPeekForward()
+        XCTAssertFalse(model.peekBehind)
+        model.terminals.session(for: .thread("thr_1")).view.mouseDown(with: try XCTUnwrap(click(command: true)))
+        XCTAssertFalse(model.peekBehind, "a ⌘-click may open a link: the card stays in front")
+        model.terminals.session(for: .thread("thr_1")).view.mouseDown(with: try XCTUnwrap(click()))
+        XCTAssertTrue(model.peekBehind)
+        model.peek(here)
+        XCTAssertFalse(model.peekBehind, "a ⌘-clicked file comes to the front")
+        model.peek(plan.path)
+
         // Open as Tab: full size, the card goes; selecting the file's tab hides the card over it.
         model.expandPeek()
         XCTAssertEqual(model.selectedTab, .file(plan.path))
@@ -109,6 +123,11 @@ final class MarkdownLinkTests: XCTestCase {
         XCTAssertEqual(TabDrag.decode(TabDrag.encode(.file(plan.path))), .file(plan.path))
         model.close(.file(plan.path))
         XCTAssertFalse(model.tabs.tabs.contains(.file(plan.path)))
+    }
+
+    private func click(command: Bool = false) -> NSEvent? {
+        NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 10, y: 10), modifierFlags: command ? .command : [],
+                           timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
     }
 
     func testFileContent() throws {
