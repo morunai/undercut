@@ -41,7 +41,7 @@ struct DevicesPane: View {
             }
             Section {
                 HStack {
-                    Button("Pair iPhone…") {
+                    Button("Pair Device…") {
                         model.sheet = .pairPhone
                         NSApp.windows.first { $0.identifier?.rawValue == "main" }?.makeKeyAndOrderFront(nil)
                     }

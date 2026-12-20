@@ -16,6 +16,8 @@ enum SheetRequest: Identifiable, Equatable {
     case newWorktree(String)
     /// Rename a worktree folder to match its branch.
     case moveWorktree(String)
+    /// Add Project on another Mac: pick one of its folders.
+    case remoteFolder
 
     var id: String {
         switch self {
@@ -28,6 +30,7 @@ enum SheetRequest: Identifiable, Equatable {
         case .pairPhone: "pair"
         case .newWorktree(let id): "nw-\(id)"
         case .moveWorktree(let id): "mw-\(id)"
+        case .remoteFolder: "remote-folder"
         }
     }
 }
@@ -37,6 +40,15 @@ enum SheetRequest: Identifiable, Equatable {
 @Observable
 final class AppModel {
     let config: DaemonConfig
+    /// Another Mac this window works on (its daemon over Tailscale); nil: this Mac.
+    let remote: RemoteMac?
+    var isRemote: Bool { remote != nil }
+    /// This model's window (set by MainView): notifications are skipped while it is the key window.
+    @ObservationIgnored weak var window: NSWindow?
+    /// Round trip to another Mac's daemon (health, every few seconds), for its window's title.
+    private(set) var latencyMs: Int?
+    /// Another Mac removed this Mac's key (Settings › Devices there): its window offers pairing again.
+    private(set) var remoteRevoked = false
     let store: MacStore
     let daemon: DaemonManager
     @ObservationIgnored let terminals: TerminalPool
@@ -75,8 +87,8 @@ final class AppModel {
     /// A tab whose title is being edited in place (double-click, or Rename Tab).
     var renamingTab: TabID?
     /// Claude tabs last viewed as chat, including closed tabs.
-    private var chatThreads: Set<String> = [] {
-        didSet { defaults.set(Array(chatThreads), forKey: "ccx.chatThreads") }
+    private(set) var chatThreads: Set<String> = [] {
+        didSet { defaults.set(Array(chatThreads), forKey: Self.stateKey("ccx.chatThreads", remote)) }
     }
     /// Sidebar: the triage filter, Done sections opened, projects folded, a group whose name is being edited.
     var sidebarFilter: TriageFilter = .all
@@ -118,29 +130,42 @@ final class AppModel {
     /// How often store observation reacted (reconnect / prune); tests check that ordinary events do not.
     @ObservationIgnored private(set) var storeReactions = 0
 
-    init(config: DaemonConfig, api: any DaemonAPI, daemon: DaemonManager? = nil, defaults: UserDefaults = .standard) {
+    init(config: DaemonConfig, api: any DaemonAPI, daemon: DaemonManager? = nil, defaults: UserDefaults = .standard,
+         remote: RemoteMac? = nil) {
         self.config = config
+        self.remote = remote
         self.defaults = defaults
         store = MacStore(api: api)
         self.api = api
         pairing = PairingModel(api: api)
         self.daemon = daemon ?? DaemonManager(config: config, api: api)
         terminals = TerminalPool(api: api)
-        tabs = Self.loadTabs(defaults: defaults, key: "ccx.tabs.\(config.port)")
+        tabs = Self.loadTabs(defaults: defaults, key: "ccx.tabs.\(Self.scope(config, remote))")
         let h = defaults.double(forKey: "ccx.drawerHeight")
         drawerHeight = h >= 80 && h <= 2000 ? h : 220
         let w = defaults.double(forKey: "ccx.drawerWidth")
         drawerWidth = w >= 240 && w <= 1200 ? w : 420
         drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
-        chatThreads = Set(defaults.stringArray(forKey: "ccx.chatThreads") ?? [])
-        expandedDone = Set(defaults.stringArray(forKey: "ccx.expandedDone") ?? [])
-        expandedWorktrees = Set(defaults.stringArray(forKey: "ccx.expandedWorktrees") ?? [])
+        chatThreads = Set(defaults.stringArray(forKey: Self.stateKey("ccx.chatThreads", remote)) ?? [])
+        expandedDone = Set(defaults.stringArray(forKey: Self.stateKey("ccx.expandedDone", remote)) ?? [])
+        expandedWorktrees = Set(defaults.stringArray(forKey: Self.stateKey("ccx.expandedWorktrees", remote)) ?? [])
         let manager = self.daemon
         store.onUnavailable = { Task { await manager.refreshHealth() } }
+        terminals.onUploadProblem = { [weak self] message in self?.store.toast = Toast(message: message) }
     }
 
     /// The keyboard belongs to an overlay (palette, sheet) or a field: terminals take no input (`InputCapture`).
     func installInputCapture(_ capture: InputCapture = .shared) {
+        if isRemote {
+            capture.register(self, window: { [weak self] in self?.window }, captured: { [weak self] in
+                guard let self else { return false }
+                return self.paletteOpen || self.sheet != nil
+            }, release: { [weak self] previous, requested in
+                self?.restoreTerminalFocus(previous: previous, requested: requested)
+            })
+            return
+        }
+        capture.modelWindow = { [weak self] in self?.window }
         capture.modelCaptured = { [weak self] in
             guard let self else { return false }
             return self.paletteOpen || self.sheet != nil
@@ -158,7 +183,7 @@ final class AppModel {
             return v
         }
         let apply = { [weak self] in
-            guard let self, !InputCapture.shared.isCaptured else { return }
+            guard let self, !InputCapture.shared.isCaptured(in: self.window) else { return }
             if let v = shown(requested) ?? shown(previous) {
                 v.window?.makeFirstResponder(v)
             } else if let tab = self.activeTab {
@@ -186,6 +211,27 @@ final class AppModel {
         config.isIsolated ? (UserDefaults(suiteName: "dev.ccx.mac.\(config.label).\(config.port)") ?? .standard) : .standard
     }
 
+    /// What keys this window's saved state (tabs, recovery notice): this Mac's port, or the other Mac.
+    nonisolated static func scope(_ config: DaemonConfig, _ remote: RemoteMac?) -> String {
+        remote.map { "remote.\($0.id)" } ?? "\(config.port)"
+    }
+    var scope: String { Self.scope(config, remote) }
+
+    /// A saved-state key of this window: this Mac's as before, another Mac's with its own suffix (each window prunes
+    /// ids its daemon does not know, so sharing one key would erase the other's).
+    nonisolated static func stateKey(_ base: String, _ remote: RemoteMac?) -> String {
+        remote.map { "\(base).remote.\($0.id)" } ?? base
+    }
+
+    /// A window on another Mac: its daemon over Tailscale with this Mac's device key; nothing installed or started.
+    static func remote(_ mac: RemoteMac) -> AppModel {
+        let config = DaemonConfig.fromEnvironment()
+        let api = MacDaemonClient(config: config, remote: mac.endpoint)
+        let daemon = DaemonManager(config: config, api: api, bundled: nil, defaults: sharedDefaults)
+        daemon.remoteName = mac.name
+        return AppModel(config: config, api: api, daemon: daemon, defaults: sharedDefaults, remote: mac)
+    }
+
     static func live() -> AppModel {
         let config = DaemonConfig.fromEnvironment()
         let suite = Self.defaults(for: config)
@@ -199,17 +245,71 @@ final class AppModel {
         started = true
         installInputCapture()
         #if DEBUG
-        Automation.install(model: self)
+        if !isRemote { Automation.install(model: self) }
         #endif
         installNotifier()
-        Task {
+        runTask = Task {
             await daemon.start()
             await store.run()
         }
         observeStore()
+        if isRemote { measureLatency() }
+    }
+
+    @ObservationIgnored private var runTask: Task<Void, Never>?
+    @ObservationIgnored private var latencyTask: Task<Void, Never>?
+
+    /// Another Mac's window closed: disconnect (its threads keep running there).
+    func stop() {
+        runTask?.cancel()
+        latencyTask?.cancel()
+        store.stop()
+        notifier.uninstall()
+        daemon.stopRemote()
+        for s in terminals.all { terminals.close(s.target) }
+        started = false
+    }
+
+    /// Another Mac's round trip, every 5 s while its window is open (a health request: tiny, no auth work).
+    private func measureLatency() {
+        latencyTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let api = self?.api else { return }
+                let start = ContinuousClock.now
+                var ok = false
+                var revoked = false
+                do {
+                    _ = try await api.health()
+                    ok = true
+                } catch let error as DaemonClientError {
+                    revoked = error.status == 401
+                } catch {}
+                let elapsed = ContinuousClock.now - start
+                guard let self else { return }
+                if revoked {
+                    // Not worth retrying: the key is gone for good. Stop and offer pairing again.
+                    self.remoteRevoked = true
+                    self.store.stop()
+                    return
+                }
+                let ms = Int((Double(elapsed.components.attoseconds) / 1e15).rounded()) + Int(elapsed.components.seconds) * 1000
+                self.latencyMs = ok ? ms : nil
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
     }
 
     private func installNotifier() {
+        if let remote {
+            notifier.scope = "remote.\(remote.id)"
+            notifier.titlePrefix = remote.name
+        }
+        notifier.isWindowKey = { [weak self] in
+            guard let window = self?.window else { return NSApp.isActive && NSApp.keyWindow != nil }
+            // A sheet of this window is key while it is up: the user is still looking at this window.
+            return NSApp.isActive && (window.isKeyWindow || window.attachedSheet?.isKeyWindow == true)
+        }
+        notifier.showWindow = { [weak self] in self?.window?.makeKeyAndOrderFront(nil) }
         notifier.install()
         notifier.openThread = { [weak self] id in self?.open(.thread(id)) }
         notifier.openPairing = { [weak self] in self?.sheet = .pairPhone }
@@ -223,7 +323,7 @@ final class AppModel {
             guard let self else { return }
             self.notifier.handle(event, statusBefore: before, store: self.store)
             self.noteClaudeActivity()
-            if case .pairingRequested = event, self.sheet == nil { self.sheet = .pairPhone }
+            if case .pairingRequested = event, self.sheet == nil, !self.isRemote { self.sheet = .pairPhone }
             if case .pairingResolved(let claim, let device) = event, claim.status == .approved { self.pairing.noteApproved(device) }
         }
     }
@@ -547,14 +647,14 @@ final class AppModel {
     /// The recovery notice: shown once per recovery (`at`).
     var recoveryToShow: RecoveryInfo? {
         _ = recoveryDismissals
-        guard let r = store.recovery, r.at > defaults.integer(forKey: "ccx.recoveryShownAt.\(config.port)") else { return nil }
+        guard let r = store.recovery, r.at > defaults.integer(forKey: "ccx.recoveryShownAt.\(scope)") else { return nil }
         guard !r.stopped.isEmpty || !r.resumable.isEmpty else { return nil }
         return r
     }
 
     func dismissRecovery() {
         guard let r = store.recovery else { return }
-        defaults.set(r.at, forKey: "ccx.recoveryShownAt.\(config.port)")
+        defaults.set(r.at, forKey: "ccx.recoveryShownAt.\(scope)")
         recoveryDismissals += 1
     }
 
@@ -612,7 +712,7 @@ final class AppModel {
     }
 
     private func persistTabs() {
-        if let data = try? JSONEncoder().encode(tabs) { defaults.set(data, forKey: "ccx.tabs.\(config.port)") }
+        if let data = try? JSONEncoder().encode(tabs) { defaults.set(data, forKey: "ccx.tabs.\(scope)") }
     }
 
     private static func loadTabs(defaults: UserDefaults, key: String) -> TabsModel {
@@ -690,12 +790,12 @@ final class AppModel {
 
     func toggleDone(_ projectId: String) {
         if expandedDone.contains(projectId) { expandedDone.remove(projectId) } else { expandedDone.insert(projectId) }
-        defaults.set(Array(expandedDone), forKey: "ccx.expandedDone")
+        defaults.set(Array(expandedDone), forKey: Self.stateKey("ccx.expandedDone", remote))
     }
 
     func toggleWorktrees(_ projectId: String) {
         if expandedWorktrees.contains(projectId) { expandedWorktrees.remove(projectId) } else { expandedWorktrees.insert(projectId) }
-        defaults.set(Array(expandedWorktrees), forKey: "ccx.expandedWorktrees")
+        defaults.set(Array(expandedWorktrees), forKey: Self.stateKey("ccx.expandedWorktrees", remote))
     }
 
     func toggleWorktreesShown(_ projectId: String, _ shown: Bool) {
@@ -823,7 +923,9 @@ final class AppModel {
     }
 
     func openPort(_ port: Int) {
-        if let url = URL(string: "http://localhost:\(port)") { NSWorkspace.shared.open(url) }
+        // On another Mac the server listens there: its Tailscale address (if the server listens beyond loopback).
+        let host = remote?.host ?? "localhost"
+        if let url = URL(string: "http://\(host):\(port)") { NSWorkspace.shared.open(url) }
     }
 
     func addProject() {
@@ -833,6 +935,8 @@ final class AppModel {
             return
         }
         #endif
+        // Another Mac's folders are not in this Mac's open panel: browse them through its daemon.
+        if isRemote { return sheet = .remoteFolder }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -862,8 +966,11 @@ final class AppModel {
         Task { if await store.openLaneShell(laneId) { open(.lane(laneId)) } }
     }
 
+    /// This Mac's paths only: another Mac's folder is not in this Finder.
+    var canRevealInFinder: Bool { !isRemote }
+
     func revealInFinder(_ path: String?) {
-        guard let path else { return }
+        guard let path, canRevealInFinder else { return }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 

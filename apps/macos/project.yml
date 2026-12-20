@@ -67,6 +67,10 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Model/Brand.swift
         group: Shared
+      - path: ../ios/Ccx/Data/Pairing.swift
+        group: Shared
+      - path: ../ios/Ccx/App/PairingFlow.swift
+        group: Shared
       # The daemon the app installs (scripts/bundle-daemon.sh fills it before the build; folder reference).
       - path: CcxMac/Resources/daemon
         type: folder

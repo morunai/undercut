@@ -5,7 +5,7 @@ import UserNotifications
 /// resolve it), a thread waiting for input, a finished turn, a phone asking to pair. Clicking one brings the window
 /// forward on that thread.
 @MainActor
-final class Notifier: NSObject, UNUserNotificationCenterDelegate {
+final class Notifier {
     enum Kind: String { case permission, needsInput, finished, pairing }
 
     static let permissionCategory = "ccx.permission"
@@ -18,6 +18,19 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     var decide: (_ permissionId: String, _ threadId: String, _ digest: String, _ allow: Bool) async -> Void = { _, _, _, _ in }
     /// Whether the user is looking at ccx right now (no notification then).
     var isWindowKey: () -> Bool = { NSApp.isActive && NSApp.keyWindow != nil }
+    /// Which window's model posts (this Mac's, or another Mac's): a click goes back to that window.
+    var scope = "local"
+    /// Another Mac's name, put before the title ("Studio: Claude wants to use Bash").
+    var titlePrefix: String?
+    /// Bring this notifier's window forward (a clicked notification).
+    var showWindow: () -> Void = {
+        NSApp.windows.first { $0.identifier?.rawValue == "main" || $0.title == Brand.name }?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Every window's notifier by scope: the system has one delegate, which hands each answer to the right one.
+    private final class Weak { weak var notifier: Notifier?; init(_ n: Notifier) { notifier = n } }
+    private static var byScope: [String: Weak] = [:]
+    private static let router = Router()
 
     private var notifiedPermissions: Set<String> = []
     private var center: UNUserNotificationCenter? {
@@ -30,8 +43,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     private(set) var posted: [(kind: Kind, title: String, body: String)] = []
 
     func install() {
+        Self.byScope[scope] = Weak(self)
         guard let center else { return }
-        center.delegate = self
+        center.delegate = Self.router
         let allow = UNNotificationAction(identifier: Self.allowAction, title: "Allow", options: [])
         let deny = UNNotificationAction(identifier: Self.denyAction, title: "Deny", options: [.destructive])
         center.setNotificationCategories([
@@ -85,42 +99,68 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     private func post(_ kind: Kind, id: String, title: String, body: String, info: [String: String], category: String? = nil) {
         guard !isWindowKey() else { return }
+        let title = titlePrefix.map { "\($0): \(title)" } ?? title
         posted.append((kind, title, body))
         guard let center else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        content.userInfo = info
+        content.userInfo = info.merging(["scope": scope]) { a, _ in a }
         content.sound = kind == .finished ? nil : .default
         if let category { content.categoryIdentifier = category }
         content.threadIdentifier = info["threadId"] ?? kind.rawValue
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
-    // MARK: UNUserNotificationCenterDelegate
+    /// The window closed: its notifications go (an answer could no longer reach that Mac).
+    func uninstall() {
+        if Self.byScope[scope]?.notifier === self { Self.byScope[scope] = nil }
+        guard let center else { return }
+        let scope = scope
+        center.getDeliveredNotifications { delivered in
+            let ids = delivered.filter { $0.request.content.userInfo["scope"] as? String == scope }.map(\.request.identifier)
+            center.removeDeliveredNotifications(withIdentifiers: ids)
+        }
+    }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
-                                            withCompletionHandler completionHandler: @escaping () -> Void) {
-        let info = response.notification.request.content.userInfo
-        let action = response.actionIdentifier
+    // MARK: Answers (through Router)
+
+    fileprivate func respond(action: String, info: [AnyHashable: Any]) async {
         let threadId = info["threadId"] as? String
         let permissionId = info["permissionId"] as? String
         let digest = info["digest"] as? String
         let pairing = info["pairing"] as? String
-        completionHandler()
-        Task { @MainActor in
-            if let permissionId, let threadId, let digest, action == Self.allowAction || action == Self.denyAction {
-                await self.decide(permissionId, threadId, digest, action == Self.allowAction)
-            } else {
-                NSApp.activate(ignoringOtherApps: true)
-                NSApp.windows.first { $0.identifier?.rawValue == "main" || $0.title == Brand.name }?.makeKeyAndOrderFront(nil)
-                if pairing != nil { self.openPairing() } else if let threadId { self.openThread(threadId) }
-            }
+        if let permissionId, let threadId, let digest, action == Self.allowAction || action == Self.denyAction {
+            await decide(permissionId, threadId, digest, action == Self.allowAction)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            showWindow()
+            if pairing != nil { openPairing() } else if let threadId { openThread(threadId) }
         }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
-                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .sound])
+    /// The one `UNUserNotificationCenter` delegate: an answer goes to the notifier of the window that posted it.
+    private final class Router: NSObject, UNUserNotificationCenterDelegate {
+        nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                                withCompletionHandler completionHandler: @escaping () -> Void) {
+            let info = response.notification.request.content.userInfo
+            let action = response.actionIdentifier
+            let scope = info["scope"] as? String ?? "local"
+            nonisolated(unsafe) let sendable = info
+            completionHandler()
+            Task { @MainActor in
+                // Another Mac's window was closed: its ids mean nothing to this Mac's daemon, so nothing is done.
+                guard let notifier = Notifier.byScope[scope]?.notifier else {
+                    NSApp.activate(ignoringOtherApps: true)
+                    return
+                }
+                await notifier.respond(action: action, info: sendable)
+            }
+        }
+
+        nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+            completionHandler([.banner, .sound])
+        }
     }
 }
