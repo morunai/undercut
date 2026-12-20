@@ -413,6 +413,8 @@ final class TerminalPool {
     private let api: any DaemonAPI
     /// ⌘-clicked links from every terminal (AppModel opens Markdown files).
     var onLink: ((String, PtyTarget) -> Bool)?
+    /// A plain click in any terminal (AppModel sends a Markdown card behind it).
+    var onClick: (() -> Void)?
 
     init(api: any DaemonAPI) {
         self.api = api
@@ -422,6 +424,7 @@ final class TerminalPool {
         if let s = sessions[target] { return s }
         let s = TerminalSession(target: target, api: api)
         s.openLink = { [weak self] link in self?.onLink?(link, target) ?? false }
+        s.view.onClick = { [weak self] in self?.onClick?() }
         sessions[target] = s
         return s
     }

@@ -105,25 +105,68 @@ struct MarkdownFileView: View {
 }
 
 /// The peek card: a Markdown file floating over the right of the selected tab, as wide as the user dragged it (never
-/// wider than most of the window), with a shadow so the terminal under it reads as behind.
+/// wider than most of the window), with a shadow so the terminal under it reads as behind. A click in the terminal
+/// sends it behind (Stage Manager style): it slides off to the right, leaving a handle that brings it back. It stays
+/// in the hierarchy meanwhile, so it comes back where it was scrolled to.
 struct MarkdownPeek: View {
     @Environment(AppModel.self) private var model
     let path: String
 
     var body: some View {
         @Bindable var model = model
+        let behind = model.peekBehind
         GeometryReader { geo in
-            MarkdownFileView(url: URL(fileURLWithPath: path), peek: true)
-                .id(path)
-                .background(Color.ccxSurfaceTerminal)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.1)))
-                .shadow(color: .black.opacity(0.45), radius: 24, x: -6, y: 8)
-                .frame(width: min(model.peekWidth, max(geo.size.width - 60, 280)))
-                .overlay(alignment: .leading) { DrawerWidthHandle(width: $model.peekWidth).offset(x: -4) }
-                .padding(.vertical, 12)
-                .padding(.trailing, 12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            let width = min(model.peekWidth, max(geo.size.width - 60, 280))
+            ZStack(alignment: .trailing) {
+                MarkdownFileView(url: URL(fileURLWithPath: path), peek: true)
+                    .id(path)
+                    .background(Color.ccxSurfaceTerminal)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.1)))
+                    .shadow(color: .black.opacity(0.45), radius: 24, x: -6, y: 8)
+                    .frame(width: width)
+                    .overlay(alignment: .leading) { DrawerWidthHandle(width: $model.peekWidth).offset(x: -4) }
+                    .padding(.vertical, 12)
+                    .padding(.trailing, 12)
+                    .offset(x: behind ? width + 40 : 0)
+                    .opacity(behind ? 0 : 1)
+                    .allowsHitTesting(!behind)
+                    .accessibilityHidden(behind)
+                if behind {
+                    PeekHandle(name: (path as NSString).lastPathComponent) { model.bringPeekForward() }
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            .animation(.snappy(duration: 0.25), value: behind)
         }
+    }
+}
+
+/// What is left of a card sent behind the terminal: a small tab at the right edge; a click brings the card back.
+private struct PeekHandle: View {
+    let name: String
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 7) {
+                Image(systemName: "doc.richtext").font(.system(size: 12, weight: .medium))
+                Image(systemName: "chevron.left").font(.system(size: 8.5, weight: .bold))
+            }
+            .foregroundStyle(hover ? Chrome.textPrimary : Chrome.textSecondary)
+            .frame(width: 26, height: 70)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.ccxSurfaceTerminal))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(hover ? 0.2 : 0.1)))
+            .shadow(color: .black.opacity(0.4), radius: 10, x: -3, y: 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help("Show \(name)")
+        .accessibilityLabel("Show \(name)")
+        .accessibilityIdentifier("peek.handle")
+        .padding(.trailing, 6)
     }
 }

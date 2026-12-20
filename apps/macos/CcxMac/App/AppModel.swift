@@ -108,6 +108,8 @@ final class AppModel {
     /// A Markdown file peeking over the right of the selected tab: a floating card that leaves the terminal as it is
     /// (its own tab is in the tab bar too, for reading it full size).
     var peekFile: String?
+    /// The card is behind the terminal (a click in the terminal sent it there): only its handle shows at the edge.
+    var peekBehind = false
     var peekWidth: CGFloat {
         didSet { defaults.set(Double(peekWidth), forKey: "ccx.peekWidth") }
     }
@@ -146,6 +148,10 @@ final class AppModel {
         let manager = self.daemon
         store.onUnavailable = { Task { await manager.refreshHealth() } }
         terminals.onLink = { [weak self] link, target in self?.openTerminalLink(link, from: target) ?? false }
+        terminals.onClick = { [weak self] in
+            guard let self, self.visiblePeek != nil, !self.peekBehind else { return }
+            self.peekBehind = true
+        }
     }
 
     /// The keyboard belongs to an overlay (palette, sheet) or a field: terminals take no input (`InputCapture`).
@@ -757,6 +763,12 @@ final class AppModel {
         if tabs.selected == .file(path) { return }
         tabs.add(.file(path))
         peekFile = path
+        peekBehind = false
+    }
+
+    /// The card back over the terminal (its handle was clicked).
+    func bringPeekForward() {
+        peekBehind = false
     }
 
     /// The card's file, full size in its tab.

@@ -236,8 +236,12 @@ final class CcxTerminalView: TerminalView {
         super.scrollWheel(with: event)
     }
 
+    /// A plain click (not ⌘, which may open a link): the terminal comes to the front over a Markdown card.
+    var onClick: (() -> Void)?
+
     // Keep keyboard focus on the terminal when it is clicked inside a SwiftUI hierarchy.
     override func mouseDown(with event: NSEvent) {
+        if !event.modifierFlags.contains(.command) { onClick?() }
         if window?.firstResponder !== self, InputCapture.shared.allowsInput(to: self) { window?.makeFirstResponder(self) }
         super.mouseDown(with: event)
     }
