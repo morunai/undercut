@@ -363,7 +363,7 @@ enum Automation {
             let text = command.dropFirst("type:".count)
                 .replacingOccurrences(of: "\\r", with: "\r")
                 .replacingOccurrences(of: "\\n", with: "\n")
-            model.terminals.existing(tab.ptyTarget)?.view.send(txt: text)
+            tab.ptyTarget.flatMap(model.terminals.existing)?.view.send(txt: text)
         case "new":
             if parts.count > 1, let kind = NewThreadChoice(rawValue: parts[1]) { model.newThread(kind) }
         case "fake-open-elsewhere":
@@ -420,7 +420,7 @@ enum Automation {
         case "wheel":
             // `wheel:<lines>`: a wheel turn over the selected tab's terminal (positive scrolls back), as the mouse does.
             guard parts.count > 1, let lines = Int32(parts[1]), let tab = model.selectedTab,
-                  let view = model.terminals.existing(tab.ptyTarget)?.view,
+                  let view = tab.ptyTarget.flatMap(model.terminals.existing)?.view,
                   let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0),
                   let e = NSEvent(cgEvent: cg) else { return }
             view.scrollWheel(with: e)
