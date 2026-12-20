@@ -47,7 +47,7 @@ struct TriageBar: View {
                     }
                     .font(CCXFont.label)
                     .foregroundStyle(status?.fg ?? (selected ? Color.ccxTextPrimary : Color.ccxTextSecondary))
-                    .frame(maxWidth: .infinity, minHeight: CCXSize.controlMd)
+                    .frame(maxWidth: .infinity, minHeight: Metrics.minTap - 4) // 40 pt: easy to hit one-handed
                     .background(selected ? (status?.tint ?? Color.ccxFillPressed) : Color.ccxSurfacePanel,
                                 in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: CCXRadius.md, style: .continuous)
@@ -111,6 +111,8 @@ struct GroupHeader: View {
                     .font(.system(size: Metrics.glyphMedium, weight: .semibold))
                     .frame(width: CCXSize.controlSm, height: CCXSize.controlSm)
                     .background(Color.ccxFillSelected, in: .circle)
+                    .frame(width: Metrics.minTap, height: Metrics.minTap) // 44 pt to hit, 28 pt to see
+                    .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color.ccxTextSecondary)
@@ -145,7 +147,8 @@ struct GroupHeader: View {
                     .font(.system(size: Metrics.glyphMedium, weight: .semibold))
                     .frame(width: CCXSize.controlSm, height: CCXSize.controlSm)
                     .background(Color.ccxFillSelected, in: .circle)
-                    .contentShape(.circle)
+                    .frame(width: Metrics.minTap, height: Metrics.minTap)
+                    .contentShape(.rect)
             }
             .foregroundStyle(Color.ccxTextSecondary)
             .disabled(offline)

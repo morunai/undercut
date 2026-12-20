@@ -21,6 +21,8 @@ enum ChatStyle {
     static let listMarkerGap: CGFloat = 0
     /// Vertical space between transcript rows.
     static let rowSpacing: CGFloat = 22
+    /// Between activity lines that follow each other ("Searched…", "Running agent…", "Ran 1 command…").
+    static let activitySpacing: CGFloat = 10
     static let margin: CGFloat = CCXSpace.s16
 
     // Shapes.

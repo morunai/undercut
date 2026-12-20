@@ -85,10 +85,9 @@ private struct ProjectRow: View {
                     .foregroundStyle(Color.ccxTextTertiary)
                     .lineLimit(1)
                 HStack(spacing: CCXSpace.s8) {
-                    Text("\(threads.count) threads")
-                    if project.isWorkspace {
-                        Text(project.workspaceSummary(lanes: store.state.lanes))
-                    }
+                    Text(([Format.count(threads.count, "thread")]
+                          + (project.isWorkspace ? [project.workspaceSummary(lanes: store.state.lanes)] : []))
+                        .joined(separator: " · "))
                     if working > 0 {
                         Label("\(working) working", systemImage: "circle.fill")
                             .labelStyle(DotLabelStyle(color: CCXStatus.working.dot))
@@ -103,7 +102,7 @@ private struct ProjectRow: View {
 
             if needsInput > 0 {
                 // Status chip recipe: tint fill, border, fg text (patterns §1.1).
-                Label("\(needsInput)", systemImage: CCXStatus.needsInput.symbolName)
+                Label("\(needsInput) waiting", systemImage: CCXStatus.needsInput.symbolName)
                     .font(CCXFont.label.monospacedDigit())
                     .foregroundStyle(CCXStatus.needsInput.fg)
                     .padding(.horizontal, CCXSpace.s8)
@@ -114,6 +113,8 @@ private struct ProjectRow: View {
             }
         }
         .padding(.vertical, CCXSpace.s4)
+        // The separator starts under the name, not under the badge's text.
+        .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + Metrics.projectIconColumn + CCXSpace.s12 }
     }
 }
 

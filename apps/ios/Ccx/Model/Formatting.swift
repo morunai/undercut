@@ -12,6 +12,9 @@ enum Format {
 
     static func pct(_ v: Double) -> String { "\(Int(v.rounded()))%" }
 
+    /// "1 thread", "2 threads".
+    static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
+
     static func usd(_ v: Double) -> String {
         v.formatted(.currency(code: "USD").precision(.fractionLength(2)).locale(Locale(identifier: "en_US")))
     }

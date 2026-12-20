@@ -160,9 +160,8 @@ struct ThreadListView: View {
     }
 
     private func threadRow(_ row: ThreadTreeRow, preview: Bool) -> some View {
-        let waiting = ThreadSections.needsYou(row.thread)
-        return NavigationLink(value: Route.thread(row.id)) {
-            ThreadRow(row: row, review: waiting ? { router.path.append(.thread(row.id)) } : nil)
+        NavigationLink(value: Route.thread(row.id)) {
+            ThreadRow(row: row)
         }
         .listRowBackground(preview ? AnyView(WaitingRowBackground()) : AnyView(Color.ccxSurfacePanel))
         .listRowSeparatorTint(Color.ccxBorderSubtle)
@@ -215,7 +214,6 @@ private struct ThreadRow: View {
     @Environment(AppStore.self) private var store
     var row: ThreadTreeRow
     /// Set on a thread that waits for you: the "Review" button opens it (its permission card is in the chat).
-    var review: (() -> Void)?
 
     var body: some View {
         let t = row.thread
@@ -287,16 +285,6 @@ private struct ThreadRow: View {
                 .foregroundStyle(Color.ccxTextSecondary)
                 .accessibilityLabel("\(running.count) running in background")
             }
-            if let review {
-                Button("Review", action: review)
-                    .font(CCXFont.label.weight(.semibold))
-                    .foregroundStyle(Color.ccxTextInverse)
-                    .padding(.horizontal, CCXSpace.s10)
-                    .padding(.vertical, CCXSpace.s4 + 1)
-                    .background(CCXStatus.needsInput.dot, in: .capsule)
-                    .buttonStyle(.borderless)
-                    .accessibilityIdentifier("thread.review.\(t.id)")
-            }
         }
         .padding(.vertical, CCXSpace.s8 + 2)
     }
@@ -308,7 +296,10 @@ private struct ThreadRow: View {
         case .needsInput:
             return ("Needs input · " + ThreadSections.wants(t, permission: permission), CCXStatus.needsInput.fg)
         case .failed: return ("Failed · could not start", CCXStatus.failed.fg)
-        case .exited: return ("Exited · code \(t.exitCode.map(String.init) ?? "?")", CCXStatus.interrupted.fg)
+        case .exited:
+            // A clean exit is quiet; a non-zero code reads as a failure.
+            let color = t.exitCode == 0 ? CCXStatus.interrupted.fg : CCXStatus.failed.fg
+            return ("Exited · code \(t.exitCode.map(String.init) ?? "?")", color)
         case .dormant: return ("Resumes when opened", Color.ccxTextTertiary)
         case .idle where t.kind == .terminal:
             return (t.claudeRunning == true ? "Terminal · claude running" : "Terminal", Color.ccxTextSecondary)
