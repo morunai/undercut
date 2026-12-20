@@ -24,9 +24,57 @@ final class InputCapture {
     private var owners: [Owner] = []
     /// Model-level captures (AppModel: a sheet is open, the palette is open). Call `refresh()` when they change.
     var modelCaptured: @MainActor () -> Bool = { false }
+    /// The window `modelCaptured` belongs to (this Mac's main window): its sheet blocks only that window's terminals.
+    var modelWindow: @MainActor () -> NSWindow? = { nil }
     /// Gives the keyboard back when the last capture ends. `previous` is the terminal that had it when the capture
     /// began, `requested` the last terminal something asked to focus meanwhile (a tab opened from the palette).
     var onRelease: (@MainActor (_ previous: NSView?, _ requested: NSView?) -> Void)?
+
+    /// More windows' models (another Mac's window): their captures count too, and each hears the release.
+    private final class Extra {
+        weak var owner: AnyObject?
+        let window: @MainActor () -> NSWindow?
+        let captured: @MainActor () -> Bool
+        let release: @MainActor (_ previous: NSView?, _ requested: NSView?) -> Void
+        init(owner: AnyObject, window: @escaping @MainActor () -> NSWindow?, captured: @escaping @MainActor () -> Bool,
+             release: @escaping @MainActor (NSView?, NSView?) -> Void) {
+            self.owner = owner
+            self.window = window
+            self.captured = captured
+            self.release = release
+        }
+    }
+    private var extras: [Extra] = []
+
+    /// Register another model's capture (kept while `owner` lives).
+    func register(_ owner: AnyObject, window: @escaping @MainActor () -> NSWindow? = { nil },
+                  captured: @escaping @MainActor () -> Bool,
+                  release: @escaping @MainActor (_ previous: NSView?, _ requested: NSView?) -> Void) {
+        extras.removeAll { $0.owner == nil || $0.owner === owner }
+        extras.append(Extra(owner: owner, window: window, captured: captured, release: release))
+    }
+
+    /// Captured for the terminals of `window`: a field in that window, or a sheet / palette of that window's model
+    /// (another window's overlay leaves them alone). nil: any capture anywhere (a view not in a window yet).
+    func isCaptured(in window: NSWindow?) -> Bool {
+        guard let window else { return isCaptured }
+        if disabled { return false }
+        owners.removeAll { $0.field?.window == nil }
+        extras.removeAll { $0.owner == nil }
+        func mine(_ w: NSWindow?) -> Bool { w != nil && (w === window || window.sheetParent === w) }
+        // A model whose window is not known yet (or closed) cannot block another window's terminals.
+        let local = modelWindow()
+        return owners.contains { mine($0.field?.window) }
+            || ((local == nil ? extras.isEmpty : mine(local)) && modelCaptured())
+            || extras.contains { mine($0.window()) && $0.captured() }
+    }
+
+    /// The field that owns typing for `window` (its own, else nil).
+    func topField(in window: NSWindow?) -> CaptureTextField? {
+        guard let window else { return topField }
+        owners.removeAll { $0.field?.window == nil }
+        return owners.last { $0.field?.window === window || $0.field?.window?.sheetParent === window }?.field
+    }
 
     private(set) var wasCaptured = false
     private weak var previousResponder: NSView?
@@ -50,7 +98,8 @@ final class InputCapture {
     var isCaptured: Bool {
         if disabled { return false }
         owners.removeAll { $0.field?.window == nil }
-        return !owners.isEmpty || modelCaptured()
+        extras.removeAll { $0.owner == nil }
+        return !owners.isEmpty || modelCaptured() || extras.contains { $0.captured() }
     }
 
     /// The field that owns typing now (nil: captured by a sheet / an overlay whose field is not there yet).
@@ -60,7 +109,7 @@ final class InputCapture {
     }
 
     /// Whether a terminal view may take typed input (or first responder).
-    func allowsInput(to view: NSView) -> Bool { !isCaptured }
+    func allowsInput(to view: NSView) -> Bool { !isCaptured(in: view.window) }
 
     // MARK: Registration
 
@@ -90,6 +139,7 @@ final class InputCapture {
             previousResponder = nil
             requestedFocus = nil
             onRelease?(previous, requested)
+            for extra in extras where extra.owner != nil { extra.release(previous, requested) }
             return
         }
         wasCaptured = now
@@ -115,9 +165,9 @@ final class InputCapture {
     /// A key event reached a terminal view. Returns true when it was taken away from the terminal: handed to the
     /// capturing field (focused first), or held until that field exists.
     func intercept(_ event: NSEvent, from view: NSView) -> Bool {
-        guard isCaptured else { return false }
+        guard isCaptured(in: view.window) else { return false }
         blockedCount += 1
-        if let field = topField, field.takeFocus(), let responder = field.window?.firstResponder, responder !== view {
+        if let field = topField(in: view.window), field.takeFocus(), let responder = field.window?.firstResponder, responder !== view {
             responder.keyDown(with: event)
         } else if event.type == .keyDown {
             pending.append(event)
@@ -129,9 +179,9 @@ final class InputCapture {
     /// Typed text (IME commit, services) or a paste reached a terminal while captured: drop it from the terminal and
     /// give it to the field when there is one.
     func interceptText(_ text: String, from view: NSView) -> Bool {
-        guard isCaptured else { return false }
+        guard isCaptured(in: view.window) else { return false }
         blockedCount += 1
-        if let field = topField, field.takeFocus(), let editor = field.currentEditor() as? NSTextView {
+        if let field = topField(in: view.window), field.takeFocus(), let editor = field.currentEditor() as? NSTextView {
             editor.insertText(text, replacementRange: editor.selectedRange())
         }
         return true
@@ -155,6 +205,8 @@ final class InputCapture {
         wasCaptured = false
         blockedCount = 0
         modelCaptured = { false }
+        modelWindow = { nil }
         onRelease = nil
+        extras.removeAll()
     }
 }

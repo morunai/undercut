@@ -49,6 +49,20 @@ enum TerminalDrop {
     private static let safe: Set<Unicode.Scalar> = Set(
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+,:@%=".unicodeScalars)
 
+    /// An image on the pasteboard (a screenshot copied with ⌃⇧⌘4, an image copied in Preview), as PNG.
+    static func pastedImagePNG(_ pasteboard: NSPasteboard) -> Data? {
+        if let png = pasteboard.data(forType: .png) { return png }
+        guard let tiff = pasteboard.data(forType: .tiff), let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    /// A pasted image as a file to send ("Pasted Image.png" in a fresh temporary folder).
+    static func writePasted(_ png: Data) throws -> URL {
+        let file = try promiseDestination().appending(path: "Pasted Image.png")
+        try png.write(to: file)
+        return file
+    }
+
     /// Where promised files are written before their paths are typed: a fresh folder per drop in the temporary
     /// directory, so two drops of "Screenshot.png" never overwrite each other.
     static func promiseDestination() throws -> URL {

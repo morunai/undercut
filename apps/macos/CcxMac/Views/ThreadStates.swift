@@ -245,8 +245,10 @@ struct WorktreeLanding: View {
                 LandingChoice(symbol: "terminal", title: "Open Terminal", subtitle: "A shell in this folder") {
                     model.openInWorktree(worktree.path, projectId: worktree.projectID, kind: .terminal)
                 }
-                LandingChoice(symbol: "folder", title: "Reveal in Finder", subtitle: "Open the folder") {
-                    model.revealInFinder(worktree.path)
+                if model.canRevealInFinder {
+                    LandingChoice(symbol: "folder", title: "Reveal in Finder", subtitle: "Open the folder") {
+                        model.revealInFinder(worktree.path)
+                    }
                 }
             }
             .padding(.top, 6)
@@ -362,6 +364,24 @@ struct PrerequisiteActions: View {
     var body: some View {
         let daemon = model.daemon
         HStack(spacing: 8) {
+            if let remote = model.remote, !(tool.name == .claude && (tool.ok || tool.path != nil) && canSignInHere) {
+                // Installing happens on that Mac; this one can only check again.
+                Text("Install it on \(remote.name)").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+            } else {
+                tools(daemon)
+            }
+            Button(daemon.rechecking ? "Checking…" : "Recheck") { Task { await daemon.recheckPrerequisites() } }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(daemon.rechecking)
+        }
+    }
+
+    /// Signing in runs claude in a thread of the app (on whichever Mac the window is on).
+    private var canSignInHere: Bool {
+        model.store.isConnected && model.currentProjectId != nil && model.daemon.blockingTools.allSatisfy { $0.name != .tmux }
+    }
+
+    @ViewBuilder private func tools(_ daemon: DaemonManager) -> some View {
             switch tool.name {
             case .tmux:
                 if DaemonManager.brewPath() != nil {
@@ -384,14 +404,10 @@ struct PrerequisiteActions: View {
             case .git:
                 Button("Install Developer Tools") { daemon.installCommandLineTools() }.buttonStyle(PrimaryButtonStyle())
             }
-            Button(daemon.rechecking ? "Checking…" : "Recheck") { Task { await daemon.recheckPrerequisites() } }
-                .buttonStyle(SecondaryButtonStyle())
-                .disabled(daemon.rechecking)
-        }
     }
 
     private func signIn() {
-        if model.store.isConnected, model.currentProjectId != nil, model.daemon.blockingTools.allSatisfy({ $0.name != .tmux }) {
+        if canSignInHere {
             if model.daemon.showsOnboarding { model.daemon.finishOnboarding() }
             model.openClaudeTerminal()
         } else {

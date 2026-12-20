@@ -26,6 +26,7 @@ import { LOOPBACK_V4, resolveBindAddresses, tailscaleFromCli } from "./config/bi
 import { servesDaemonPort, TailscaleWhois, tailscaleJsonRunner } from "./config/whois";
 import { CcxError } from "./errors";
 import { InMemoryEventBus } from "./events";
+import { RemoteFiles } from "./files/service";
 import { createWorktreeManager } from "./git";
 import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
@@ -493,6 +494,17 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       prerequisites.start();
       cleanups.push(() => prerequisites.stop());
     }
+    // Files for a paired Mac (its folder picker, Markdown reader, drops); uploads older than a week are removed.
+    const remoteFiles = new RemoteFiles({
+      home: env.HOME || homedir(),
+      uploadsDir: join(config.home, "uploads"),
+      clock,
+    });
+    const sweepUploads = () => void remoteFiles.sweep().catch((err: unknown) => log("upload sweep failed", err));
+    sweepUploads();
+    const uploadSweep = setInterval(sweepUploads, 6 * 60 * 60 * 1000);
+    uploadSweep.unref?.();
+    cleanups.push(() => clearInterval(uploadSweep));
     server = startServer({
       hostnames: config.bindAddresses,
       port: opts.port ?? config.port,
@@ -516,6 +528,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       folderAccess: { list: () => folderAccess.list(), refresh: () => folderAccess.refresh() },
       pairing,
       outsideSessions: new OutsideSessions({ home: env.HOME || homedir(), ccxHome: config.home, env }),
+      files: remoteFiles,
       history: new HistoryService({ store, tmux }),
       prerequisites,
       jobs,

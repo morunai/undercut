@@ -74,6 +74,8 @@ struct MainView: View {
         }
         .overlay(alignment: .bottom) { ToastView() }
         .frame(minWidth: 820, minHeight: 480)
+        .focusedSceneValue(\.appModel, model)
+        .background(WindowReader { model.window = $0 })
         .onAppear {
             if !widthLoaded { sidebarWidth = model.initialSidebarWidth; widthLoaded = true }
             model.start()
@@ -95,7 +97,9 @@ private struct DetailBody: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if case .unavailable(let why) = model.daemon.phase, !store.isConnected {
-            EmptyState(symbol: "bolt.horizontal.circle", title: "\(Brand.name)'s background service isn't running", text: why) {
+            EmptyState(symbol: "bolt.horizontal.circle",
+                       title: model.remote.map { "Can't reach \($0.name)" } ?? "\(Brand.name)'s background service isn't running",
+                       text: why) {
                 Button("Try Again") { Task { await model.daemon.start() } }.buttonStyle(PrimaryButtonStyle())
             }
         } else if store.state.projects.isEmpty && store.isConnected {
@@ -232,7 +236,7 @@ private struct ToastView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 12) {
                         if let path = toast.revealPath {
-                            Button("Reveal in Finder") { model.revealInFinder(path) }.buttonStyle(.link).font(.system(size: 11.5))
+                            Button("Reveal in Finder") { model.revealInFinder(path) }.disabled(!model.canRevealInFinder).buttonStyle(.link).font(.system(size: 11.5))
                         }
                         if toast.details != nil {
                             Button(showDetails ? "Hide Details" : "Details") { showDetails.toggle() }

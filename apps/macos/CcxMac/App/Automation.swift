@@ -42,7 +42,12 @@ enum DebugLaunch {
         panel.titlebarAppearsTransparent = true
         panel.hidesOnDeactivate = false
         panel.ignoresMouseEvents = true
-        panel.contentView = NSHostingView(rootView: MainView().environment(AppModel.live()).environment(TerminalSettings.shared))
+        // CCX_AUTOMATION_OPEN_REMOTE=<id>: a paired Mac's window (RemoteMacs) instead of this Mac's.
+        if let remote = ProcessInfo.processInfo.environment["CCX_AUTOMATION_OPEN_REMOTE"] {
+            panel.contentView = NSHostingView(rootView: RemoteWindow(id: remote).environment(TerminalSettings.shared))
+        } else {
+            panel.contentView = NSHostingView(rootView: MainView().environment(AppModel.live()).environment(TerminalSettings.shared))
+        }
         panel.center()
         // CCX_AUTOMATION_BACKDROP=<image>: a wallpaper window right behind the panel, so a translucent terminal blurs
         // that image in screenshots, never the desktop or windows of the machine taking them.

@@ -232,7 +232,7 @@ private struct ShortcutsPane: View {
         ("Rename Thread", "⌘R"), ("Toggle Sidebar", "⌃⌘S"), ("Agents Panel", "⌘B"),
         ("Bigger / Smaller Text", "⌘+ / ⌘−"), ("Copy / Paste", "⌘C / ⌘V"),
         ("Find in Terminal History", "⌘F"), ("Next / Previous Match", "⌘G / ⇧⌘G"), ("Jump to Live", "⌘↓"),
-        ("Split Side by Side", "⌘D"), ("Rename Tab", "double-click the tab"), ("Pair iPhone", "⇧⌘P"),
+        ("Split Side by Side", "⌘D"), ("Rename Tab", "double-click the tab"), ("Pair Device", "⇧⌘P"),
         ("Select and copy (tmux)", "drag, copied on release"),
         ("Mac selection (while tmux owns the mouse)", "⇧ drag, then ⌘C"),
     ]
