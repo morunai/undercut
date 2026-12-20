@@ -30,6 +30,15 @@ Undercut keeps each session inside a private tmux server (`tmux -L ccx`). A smal
 the Mac and iPhone apps are windows onto the **untouched Claude Code TUI**. If any window dies, the sessions keep
 running. Anything started here can still be `claude --resume`d in a plain terminal, and the other way round.
 
+### Undercut, Orca and T3 Code
+
+Undercut is not trying to replace [Orca](https://github.com/stablyai/orca) or [T3 Code](https://github.com/pingdotgg/t3code).
+It overlaps with both a lot, and both do more: several agents side by side, more platforms, and far more active
+maintenance. If you want a tool to rely on, use one of them; Orca is the one I would point you to.
+
+Undercut exists because I wanted something narrower: a native Mac and iPhone app that looks at home on a Mac and is
+built around Claude Code alone.
+
 ## Tour
 
 ### Workspaces and lanes
