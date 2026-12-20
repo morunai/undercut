@@ -137,6 +137,8 @@ describe("list / stat / file", () => {
     writeFileSync(join(home, "big.md"), "x".repeat(101));
     expect(await code(files.file("~/big.md", null))).toBe("payload_too_large");
     expect(await code(files.file("~/code", null))).toBe("bad_request");
+    Bun.spawnSync(["mkfifo", join(home, "pipe")]);
+    expect(await code(files.file("~/pipe", null))).toBe("bad_request");
   });
 });
 

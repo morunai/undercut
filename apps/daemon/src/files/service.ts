@@ -159,6 +159,11 @@ export class RemoteFiles {
    */
   async file(input: string | null, ifNoneMatch: string | null): Promise<Response> {
     const path = this.path(input);
+    // Check the kind before opening: opening a named pipe for reading would wait for a writer forever.
+    const kind = await stat(path).catch((err: unknown) => {
+      throw fsError(err, path);
+    });
+    if (!kind.isFile()) throw new CcxError("bad_request", `not a file: ${path}`);
     let handle: FileHandle;
     try {
       handle = await open(path, "r");
