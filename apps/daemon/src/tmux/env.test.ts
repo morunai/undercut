@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { buildLaunch } from "../threads/launch";
-import { isScrubbedClaudeVar, SESSION_MARKERS, scrubbedNames, tmuxClientEnv } from "./env";
+import { isScrubbedClaudeVar, SESSION_MARKERS, scrubbedNames, tmuxClientEnv, utf8LocaleEnv } from "./env";
 
 /** What a daemon started from a Claude Code shell on a Bedrock / Vertex / API-key setup inherits. */
 const inherited = {
@@ -91,5 +91,33 @@ describe("env scrub (D27, D34; backend vars kept)", () => {
     for (const name of ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "ORCA_AGENT_HOOK_PORT", "TMUX", "TMUX_PANE"]) {
       expect(env[name]).toBeUndefined();
     }
+  });
+});
+
+describe("UTF-8 locale for a daemon started by launchd", () => {
+  const has = (names: string[]) => (name: string) => names.includes(name);
+
+  test("no locale at all: the Mac's region when the system has it in UTF-8", () => {
+    expect(utf8LocaleEnv({}, { appleLocale: "vi_VN", hasLocale: has(["vi_VN.UTF-8", "en_US.UTF-8"]) })).toEqual({
+      LANG: "vi_VN.UTF-8",
+    });
+    expect(utf8LocaleEnv({}, { appleLocale: "de_DE@calendar=gregorian", hasLocale: has(["de_DE.UTF-8"]) })).toEqual({
+      LANG: "de_DE.UTF-8",
+    });
+  });
+
+  test("a region with no UTF-8 locale on the system, or none at all: en_US.UTF-8", () => {
+    expect(utf8LocaleEnv({}, { appleLocale: "en_VN", hasLocale: has(["en_US.UTF-8"]) })).toEqual({
+      LANG: "en_US.UTF-8",
+    });
+    expect(utf8LocaleEnv({}, { appleLocale: undefined, hasLocale: has([]) })).toEqual({ LANG: "en_US.UTF-8" });
+    expect(utf8LocaleEnv({}, { appleLocale: "../../etc", hasLocale: () => true })).toEqual({ LANG: "en_US.UTF-8" });
+  });
+
+  test("a locale the user chose is left alone", () => {
+    const any = { appleLocale: "vi_VN", hasLocale: () => true };
+    expect(utf8LocaleEnv({ LANG: "fr_FR.UTF-8" }, any)).toEqual({});
+    expect(utf8LocaleEnv({ LC_CTYPE: "UTF-8" }, any)).toEqual({});
+    expect(utf8LocaleEnv({ LC_ALL: "C" }, any)).toEqual({});
   });
 });
