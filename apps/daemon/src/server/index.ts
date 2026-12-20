@@ -28,6 +28,7 @@
  * Startup gate: with `ready`, every route but /v1/health answers 503 until it returns true, so start-up
  * recovery finishes before anything is served (hooks then fail safe).
  */
+import { UPLOAD_MAX_BYTES } from "@ccx/protocol";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import { systemClock } from "../clock";
 import { assertAllowedBindAddress, LOOPBACK_V4 } from "../config/bind";
@@ -92,6 +93,8 @@ export interface ServerOptions {
   history?: HttpDeps["history"];
   /** GET/PUT /v1/settings/outside-sessions. */
   outsideSessions?: HttpDeps["outsideSessions"];
+  /** GET /v1/fs/*, POST /v1/uploads (files/service.ts). */
+  files?: HttpDeps["files"];
   heartbeatMs?: number;
   maxBodyBytes?: number;
   /** Error sink; never receives the token or request headers. Default console.error. */
@@ -154,6 +157,7 @@ export function startServer(opts: ServerOptions): RunningServer {
       ...(opts.pairing ? { pairing: opts.pairing } : {}),
       ...(opts.outsideSessions ? { outsideSessions: opts.outsideSessions } : {}),
       ...(opts.history ? { history: opts.history } : {}),
+      ...(opts.files ? { files: opts.files } : {}),
       ...(opts.prerequisites ? { prerequisites: opts.prerequisites } : {}),
       ...(opts.jobs ? { jobs: opts.jobs } : {}),
       ...(opts.shells ? { shells: opts.shells } : {}),
@@ -179,7 +183,9 @@ export function startServer(opts: ServerOptions): RunningServer {
       hostname,
       port,
       development: false,
-      maxRequestBodySize: maxBodyBytes,
+      // Uploads stream past the JSON cap (files/service.ts stops them at UPLOAD_MAX_BYTES); JSON routes still read
+      // at most maxBodyBytes (readJson), and nothing is read before authentication.
+      maxRequestBodySize: Math.max(maxBodyBytes, UPLOAD_MAX_BYTES),
       fetch: handlerFor(hostname),
       websocket,
       error(err) {

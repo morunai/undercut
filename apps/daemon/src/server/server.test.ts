@@ -124,6 +124,10 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.devices.method, ROUTES.devices.path],
   [ROUTES.getJob.method, routePath("getJob", { id: "thr_a" })],
   [ROUTES.revokeDevice.method, routePath("revokeDevice", { id: "thr_a" })],
+  [ROUTES.fsList.method, `${ROUTES.fsList.path}?path=~`],
+  [ROUTES.fsStat.method, `${ROUTES.fsStat.path}?path=~`],
+  [ROUTES.fsFile.method, `${ROUTES.fsFile.path}?path=~`],
+  [ROUTES.upload.method, `${ROUTES.upload.path}?name=x`],
   [ROUTES.hooks.method, ROUTES.hooks.path, { hookEvent: "Stop", threadId: "thr_a", payload: {} }],
   ["POST", "/v1/hooks/Stop", {}],
   ["POST", STATUSLINE_PATH, {}],
@@ -133,7 +137,7 @@ const ALL: Array<[string, string, unknown?]> = [
 
 describe("auth", () => {
   test("covers every ROUTES entry", () => {
-    const covered = new Set(ALL.map(([m, p]) => `${m} ${p}`));
+    const covered = new Set(ALL.map(([m, p]) => `${m} ${p.split("?")[0]}`));
     for (const name of Object.keys(ROUTES) as Array<keyof typeof ROUTES>) {
       const path = ROUTES[name].path.includes(":")
         ? routePath(name, {

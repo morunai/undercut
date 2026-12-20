@@ -20,6 +20,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `groups` | thread groups (§10) |
 | `terminals`, `pty.autoSize` | child terminals, automatic size control (§11) |
 | `thread.pendingInput` | `Thread.pendingInput`, needs_input recomputed from the screen (§12) |
+| `files` | `GET /v1/fs/list`, `/v1/fs/stat`, `/v1/fs/file`, `POST /v1/uploads` (§13) |
 
 ---
 
@@ -1290,7 +1291,30 @@ exists in them. They are in `GET /v1/state` and in `project.updated` (published 
 rename). Subtitle: "3 repos · 1 lane" (count lanes from `lanes` with that `projectId`), never repos-with-lanes as
 "repos".
 
-### Client checklist (Branches, Workspaces)
+### 13. Files of the daemon's Mac, for another Mac (`files`)
+
+A paired Mac running the app works on this Mac's threads: its folder picker, ⌘-clicked Markdown files and dropped
+files must use this Mac's files. A paired device can already open a shell here, so these routes add no access; they
+spare typing `ls`, `cat` and `base64`. Both listeners, the Mac's token or a device token; paths are absolute or start
+with `~` (the daemon user's home); relative paths are 400.
+
+- `GET /v1/fs/list?path=&hidden=1` → `DirListResponse {path, parent?, home, entries: DirEntry[], truncated}`. Folders
+  first, then natural name order; symbolic links reported as what they point to (broken ones left out); dot files only
+  with `hidden=1`; at most `FS_LIST_MAX` (5000) entries. 404 missing, 400 not a folder, 403 not allowed.
+- `GET /v1/fs/stat?path=` → `PathStatResponse {path, kind: dir|file, size, modifiedAt}`; 404 when missing (resolve a
+  ⌘-clicked relative link by trying each candidate folder).
+- `GET /v1/fs/file?path=` → the bytes (`application/octet-stream`) with an `ETag` from the file's date, size and inode;
+  `If-None-Match` with that tag → 304, so a reader can poll every second cheaply. 413 above `FS_FILE_MAX_BYTES` (25 MB).
+- `POST /v1/uploads?name=&threadId=` with the raw bytes as the body → 201 `UploadResponse {path, name, size}`. Saved as
+  `$CCX_HOME/uploads/<threadId or drops>/<ms>-<random>/<name>` (the name made safe: last component, no control
+  characters, no leading dot), mode 0600 in 0700 folders. Streams to disk; 413 above `UPLOAD_MAX_BYTES` (50 MB), the
+  partial file removed. Removed `UPLOAD_KEEP_DAYS` (7) days later (checked at start and every 6 hours). The client
+  types `path` into the terminal, as for a local drop.
+
+The listeners now accept request bodies up to `UPLOAD_MAX_BYTES`; JSON routes still refuse more than 4 MB, and nothing
+is read before authentication.
+
+## Client checklist (Branches, Workspaces)
 
 - New capabilities: `branches`, `worktrees`, `workspace.laneDelete`.
 - New types: `BranchInfo`, `ListBranchesResponse`, `RenameBranchRequest`, `MoveWorktreeRequest/Response`,

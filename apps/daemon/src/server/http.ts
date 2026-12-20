@@ -9,6 +9,7 @@ import {
   type ErrorResponse,
   type FolderAccess,
   type FolderAccessResponse,
+  FS_PARAMS,
   type HealthResponse,
   HISTORY_LIMIT_MAX,
   HISTORY_PARAMS,
@@ -29,11 +30,13 @@ import {
   type ShellCount,
   type TakeoverResponse,
   type Thread,
+  UPLOAD_PARAMS,
   WS_SINCE_PARAM,
 } from "@ccx/protocol";
 import type { Server } from "bun";
 import type { PeerVerdict } from "../config/whois";
 import { CcxError, notImplemented, toCcxError } from "../errors";
+import type { RemoteFiles } from "../files/service";
 import { createHookRoutes, HOOK_MAX_BODY_BYTES } from "../hooks/routes";
 import { type PrerequisiteCache, readiness } from "../install/prereqs";
 import type {
@@ -126,6 +129,8 @@ export interface HttpDeps {
     get(): Promise<OutsideSessionsSettings>;
     set(enabled: boolean): Promise<OutsideSessionsSettings>;
   };
+  /** GET /v1/fs/list|stat|file, POST /v1/uploads (files/service.ts). Absent → 501. */
+  files?: Pick<RemoteFiles, "list" | "stat" | "file" | "upload">;
   maxBodyBytes?: number;
   /**
    * C15 (remote listener only): Tailscale whois login check of the peer address, before authentication.
@@ -543,6 +548,34 @@ export function createFetchHandler(deps: HttpDeps) {
     .add("GET", ROUTES.transcript.path, async ({ url }, { id }) => {
       if (!deps.transcripts) throw notImplemented("transcripts");
       return json(await handleTranscriptRequest(deps.transcripts, id as string, new URLSearchParams(url.search)));
+    })
+    .add("GET", ROUTES.fsList.path, async ({ url }) => {
+      if (!deps.files) throw notImplemented("files");
+      const q = url.searchParams;
+      return json(await deps.files.list(q.get(FS_PARAMS.path), q.get(FS_PARAMS.hidden) === "1"));
+    })
+    .add("GET", ROUTES.fsStat.path, async ({ url }) => {
+      if (!deps.files) throw notImplemented("files");
+      return json(await deps.files.stat(url.searchParams.get(FS_PARAMS.path)));
+    })
+    .add("GET", ROUTES.fsFile.path, async ({ req, url }) => {
+      if (!deps.files) throw notImplemented("files");
+      return deps.files.file(url.searchParams.get(FS_PARAMS.path), req.headers.get("if-none-match"));
+    })
+    .add("POST", ROUTES.upload.path, async ({ req, url }) => {
+      if (!deps.files) throw notImplemented("files");
+      const q = url.searchParams;
+      const length = req.headers.get("content-length");
+      const declared = length === null ? null : Number(length);
+      return json(
+        await deps.files.upload(
+          q.get(UPLOAD_PARAMS.name),
+          q.get(UPLOAD_PARAMS.threadId),
+          req.body,
+          declared !== null && Number.isFinite(declared) ? declared : null,
+        ),
+        201,
+      );
     })
     .add("POST", ROUTES.decidePermission.path, async ({ req }, { id }) => {
       const input = await body(req, "PermissionDecisionRequest");
