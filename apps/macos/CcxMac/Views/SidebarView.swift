@@ -538,7 +538,7 @@ private struct ProjectMenuItems: View {
             }
             Divider()
             Button("Rename Project…") { model.sheet = .renameProject(project.id) }
-            Button("Reveal in Finder") { model.revealInFinder(project.repoPath) }
+            Button("Reveal in Finder") { model.revealInFinder(project.repoPath) }.disabled(!model.canRevealInFinder)
             Button("Copy Path") { copy(project.repoPath) }
             Divider()
             Button("Remove Project…", role: .destructive) { model.sheet = .deleteProject(project.id) }
@@ -679,7 +679,7 @@ struct ThreadMenuItems: View {
             }
         }
         Divider()
-        Button("Reveal in Finder") { model.revealInFinder(t.workingDirectory) }
+        Button("Reveal in Finder") { model.revealInFinder(t.workingDirectory) }.disabled(!model.canRevealInFinder)
         if WorktreeFolder.mismatched(t) {
             Button("Rename Folder to Match Branch…") { model.sheet = .moveWorktree(t.id) }
         }

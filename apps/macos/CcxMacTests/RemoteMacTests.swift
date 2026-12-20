@@ -108,4 +108,80 @@ final class RemoteMacTests: XCTestCase {
         n.handle(.daemon(.threadStatus(threadId: "thr_1", status: .idle)), statusBefore: .working, store: store)
         XCTAssertTrue(n.posted.last?.title.hasPrefix("Studio: ") == true, n.posted.last?.title ?? "none")
     }
+
+    // MARK: Files on another Mac
+
+    private func stubbedRemoteClient() -> MacDaemonClient {
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test-nonexistent", "CCX_PORT": "47991"])
+        let c = URLSessionConfiguration.ephemeral
+        c.protocolClasses = [StubProtocol.self]
+        let session = URLSession(configuration: c)
+        let client = MacDaemonClient(config: config, remote: mac("dev_a").endpoint, session: session)
+        client.uploadSessionOverride = session
+        StubProtocol.requests = []
+        return client
+    }
+
+    func testUploadAndListGoToTheOtherMacWithItsKey() async throws {
+        let client = stubbedRemoteClient()
+        StubProtocol.handler = { req in
+            if req.url?.path == "/v1/uploads" { return (201, Data(#"{"path":"/Users/x/.ccx/uploads/thr_1/1-ab/shot 1.png","name":"shot 1.png","size":3}"#.utf8)) }
+            return (200, Data(#"{"path":"/Users/x","home":"/Users/x","truncated":false,"entries":[{"name":"code","kind":"dir"},{"name":"a.txt","kind":"file","size":1}]}"#.utf8))
+        }
+        let file = dir.appendingPathComponent("shot 1.png")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data([1, 2, 3]).write(to: file)
+        let path = try await client.upload(file, threadId: "thr_1")
+        XCTAssertEqual(path, "/Users/x/.ccx/uploads/thr_1/1-ab/shot 1.png")
+        let up = try XCTUnwrap(StubProtocol.requests.last)
+        XCTAssertEqual(up.httpMethod, "POST")
+        XCTAssertEqual(up.url?.host(), "studio.tail1234.ts.net")
+        let items = URLComponents(url: up.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(items.first { $0.name == "name" }?.value, "shot 1.png")
+        XCTAssertEqual(items.first { $0.name == "threadId" }?.value, "thr_1")
+        XCTAssertEqual(up.value(forHTTPHeaderField: "Authorization"), "Bearer ccxd_dev_a.secret")
+
+        let listing = try await client.listFolder("~", hidden: true)
+        XCTAssertEqual(listing.entries.map(\.name), ["code", "a.txt"])
+        let list = try XCTUnwrap(StubProtocol.requests.last)
+        XCTAssertEqual(list.url?.path, "/v1/fs/list")
+        let q = URLComponents(url: list.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(q.first { $0.name == "path" }?.value, "~")
+        XCTAssertEqual(q.first { $0.name == "hidden" }?.value, "1")
+
+        StubProtocol.handler = { _ in (413, Data(#"{"error":{"code":"payload_too_large","message":"uploads are at most 52428800 bytes"}}"#.utf8)) }
+        do {
+            _ = try await client.upload(file, threadId: nil)
+            XCTFail("413")
+        } catch let error as DaemonClientError {
+            XCTAssertEqual(error.status, 413)
+        }
+    }
+
+    func testPastingOnAnotherMacSendsFilesAndImagesNotText() throws {
+        let view = CcxTerminalView(frame: CGRect(x: 0, y: 0, width: 300, height: 100))
+        let board = NSPasteboard(name: NSPasteboard.Name("ccx-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        XCTAssertFalse(view.pasteUploadsIfRemote(board), "this Mac's terminal: pasted as usual")
+
+        var sent: [[URL]] = []
+        view.uploader = { urls in sent.append(urls); return urls.map { "/remote/\($0.lastPathComponent)" } }
+        board.clearContents()
+        board.setString("just text", forType: .string)
+        XCTAssertFalse(view.pasteUploadsIfRemote(board), "text is typed, not sent")
+
+        board.clearContents()
+        let image = NSImage(size: NSSize(width: 4, height: 4))
+        image.lockFocus(); NSColor.red.setFill(); NSRect(x: 0, y: 0, width: 4, height: 4).fill(); image.unlockFocus()
+        board.writeObjects([image])
+        XCTAssertTrue(view.pasteUploadsIfRemote(board), "a screenshot goes to the other Mac")
+        XCTAssertNotNil(TerminalDrop.pastedImagePNG(board))
+
+        board.clearContents()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("notes.txt")
+        try "x".write(to: file, atomically: true, encoding: .utf8)
+        board.writeObjects([file as NSURL])
+        XCTAssertTrue(view.pasteUploadsIfRemote(board), "copied files too")
+    }
 }

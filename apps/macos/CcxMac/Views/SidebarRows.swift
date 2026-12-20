@@ -305,7 +305,7 @@ struct LaneRow: View {
         .accessibilityAction { model.openLane(lane.id) }
         .contextMenu {
             Button("Open Shell in Lane") { model.openLane(lane.id) }
-            Button("Reveal in Finder") { model.revealInFinder(lane.path) }
+            Button("Reveal in Finder") { model.revealInFinder(lane.path) }.disabled(!model.canRevealInFinder)
             Button("Copy Branch Name") { copy(lane.branch) }
         }
     }
@@ -395,7 +395,7 @@ struct WorktreeRow: View {
             Button("Open Terminal Here") { open(.terminal) }
             Button("Start Claude Here") { open(.claude) }
             Divider()
-            Button("Reveal in Finder") { model.revealInFinder(worktree.path) }
+            Button("Reveal in Finder") { model.revealInFinder(worktree.path) }.disabled(!model.canRevealInFinder)
             Button("Copy Path") { copy(worktree.path) }
         }
     }
