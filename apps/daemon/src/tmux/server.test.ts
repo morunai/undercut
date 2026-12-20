@@ -56,7 +56,17 @@ beforeAll(async () => {
   tmux = createTmuxServer({
     socket,
     sessionName: "ccx",
-    env: { ...process.env, CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", ORCA_TEST: "1" },
+    // …and, like launchd, gives it no locale: the server gets a UTF-8 LANG.
+    env: {
+      ...process.env,
+      CLAUDECODE: "1",
+      CLAUDE_CODE_ENTRYPOINT: "cli",
+      ORCA_TEST: "1",
+      LANG: undefined,
+      LC_ALL: undefined,
+      LC_CTYPE: undefined,
+    },
+    localeEnv: { LANG: "en_US.UTF-8" },
   });
   await tmux.configureServer({ paneDiedCommand: "true #{window_name} #{pane_dead_status}" });
 });
@@ -80,6 +90,8 @@ describe("server configuration (D27, D29.5)", () => {
     // Claude Code caps itself to 256 colours inside tmux without this.
     expect(env).toMatch(/^CLAUDE_CODE_TMUX_TRUECOLOR=1$/m);
     expect(env).toMatch(/^COLORTERM=truecolor$/m);
+    // Without it, pbcopy in a window reads UTF-8 as MacRoman ("có" → "c√≥").
+    expect(env).toMatch(/^LANG=en_US\.UTF-8$/m);
   });
 
   test("a server that outlived the daemon loses stale per-window CCX_* vars (global and session env)", async () => {

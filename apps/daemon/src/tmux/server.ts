@@ -163,6 +163,8 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     }
     // Truecolor for every claude in this server, also panes respawned without ccx's launch env (TRUECOLOR_ENV).
     for (const [name, value] of Object.entries(TRUECOLOR_ENV)) args.push(";", "set-environment", "-g", name, value);
+    // A UTF-8 LANG for new windows, also in a server started before the daemon set one (`utf8LocaleEnv`).
+    for (const [name, value] of Object.entries(this.localeEnv)) args.push(";", "set-environment", "-g", name, value);
     const r = await this.run(args);
     if (r.code !== 0) throw tmuxError("configure", r);
     // Its own call: tmux < 3.3 has no client-focus hooks, and the tables before them still apply.

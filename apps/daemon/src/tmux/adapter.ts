@@ -18,7 +18,7 @@ import {
   type TmuxWindowInfo,
 } from "../interfaces";
 import { stripControl } from "../text";
-import { tmuxClientEnv } from "./env";
+import { tmuxClientEnv, utf8LocaleEnv } from "./env";
 import { type ExecResult, exec } from "./exec";
 
 export interface CreateTmuxOptions extends TmuxOptions {
@@ -33,6 +33,8 @@ export interface CreateTmuxOptions extends TmuxOptions {
    * Default process.env.
    */
   env?: Readonly<Record<string, string | undefined>>;
+  /** Tests: the locale variables to add (default: `utf8LocaleEnv(env)`). */
+  localeEnv?: Record<string, string>;
 }
 
 /** Window user option marking a lazy placeholder that still waits for its release (D29); value = channel suffix. */
@@ -125,6 +127,8 @@ export class CliTmux implements TmuxAdapter {
   protected readonly base: string[];
   protected readonly submitDelayMs: number;
   protected readonly clientEnv: Record<string, string>;
+  /** LANG for a daemon started without a locale (launchd): also set in the server's global env (`utf8LocaleEnv`). */
+  protected readonly localeEnv: Record<string, string>;
 
   constructor(opts: CreateTmuxOptions) {
     if (!/^[A-Za-z0-9_-]+$/.test(opts.sessionName)) {
@@ -138,7 +142,9 @@ export class CliTmux implements TmuxAdapter {
     // -F output and draws `❯` as `_` for attached clients.
     this.base = [this.tmuxBin, "-u", "-L", this.socket];
     this.submitDelayMs = opts.submitDelayMs ?? 300;
-    this.clientEnv = tmuxClientEnv(opts.env ?? process.env);
+    const source = opts.env ?? process.env;
+    this.localeEnv = opts.localeEnv ?? utf8LocaleEnv(source);
+    this.clientEnv = { ...tmuxClientEnv(source), ...this.localeEnv };
   }
 
   async serverRunning(): Promise<boolean> {
