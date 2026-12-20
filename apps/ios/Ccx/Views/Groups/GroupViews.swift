@@ -47,7 +47,7 @@ struct TriageBar: View {
                     }
                     .font(CCXFont.label)
                     .foregroundStyle(status?.fg ?? (selected ? Color.ccxTextPrimary : Color.ccxTextSecondary))
-                    .frame(maxWidth: .infinity, minHeight: Metrics.minTap - 4) // 40 pt: easy to hit one-handed
+                    .frame(maxWidth: .infinity, minHeight: CCXSize.controlMd)
                     .background(selected ? (status?.tint ?? Color.ccxFillPressed) : Color.ccxSurfacePanel,
                                 in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: CCXRadius.md, style: .continuous)
@@ -101,7 +101,7 @@ struct GroupHeader: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(group.name), \(section.count) threads")
+            .accessibilityLabel("\(group.name), \(Format.count(section.count, "thread"))")
             .accessibilityValue(section.collapsed ? "collapsed" : "expanded")
             .accessibilityHint(section.collapsed ? "Expands the group" : "Collapses the group")
             .accessibilityIdentifier("group.toggle.\(group.name)")
@@ -113,6 +113,7 @@ struct GroupHeader: View {
                     .background(Color.ccxFillSelected, in: .circle)
                     .frame(width: Metrics.minTap, height: Metrics.minTap) // 44 pt to hit, 28 pt to see
                     .contentShape(.rect)
+                    .padding(-(Metrics.minTap - CCXSize.controlSm) / 2) // the header keeps its height and spacing
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color.ccxTextSecondary)
@@ -149,6 +150,7 @@ struct GroupHeader: View {
                     .background(Color.ccxFillSelected, in: .circle)
                     .frame(width: Metrics.minTap, height: Metrics.minTap)
                     .contentShape(.rect)
+                    .padding(-(Metrics.minTap - CCXSize.controlSm) / 2)
             }
             .foregroundStyle(Color.ccxTextSecondary)
             .disabled(offline)

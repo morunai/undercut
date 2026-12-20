@@ -213,7 +213,6 @@ private struct WaitingRowBackground: View {
 private struct ThreadRow: View {
     @Environment(AppStore.self) private var store
     var row: ThreadTreeRow
-    /// Set on a thread that waits for you: the "Review" button opens it (its permission card is in the chat).
 
     var body: some View {
         let t = row.thread
@@ -298,7 +297,7 @@ private struct ThreadRow: View {
         case .failed: return ("Failed · could not start", CCXStatus.failed.fg)
         case .exited:
             // A clean exit is quiet; a non-zero code reads as a failure.
-            let color = t.exitCode == 0 ? CCXStatus.interrupted.fg : CCXStatus.failed.fg
+            let color = (t.exitCode ?? 0) == 0 ? CCXStatus.interrupted.fg : CCXStatus.failed.fg
             return ("Exited · code \(t.exitCode.map(String.init) ?? "?")", color)
         case .dormant: return ("Resumes when opened", Color.ccxTextTertiary)
         case .idle where t.kind == .terminal:
