@@ -71,3 +71,36 @@ enum AccountLimits {
         }
     }
 }
+
+/// The context window as one thread's statusline reports it.
+enum ContextWindow {
+    /// The window's size from the tokens used and the percentage, snapped to the sizes Claude models have
+    /// (200K, 1M); nil when the figures fit neither (too early in a session to tell, or a size not known here).
+    static func size(tokens: Int, pct: Double) -> Int? {
+        guard pct >= 1, tokens > 0 else { return nil }
+        let estimate = Double(tokens) * 100 / pct
+        return [200_000, 1_000_000].first { abs(estimate - Double($0)) / Double($0) < 0.1 }
+    }
+
+    /// "950", "17K", "173K", "1M", "1.2M".
+    static func tokens(_ n: Int) -> String {
+        switch n {
+        case ..<1000: return "\(n)"
+        case ..<1_000_000: return "\(Int((Double(n) / 1000).rounded()))K"
+        default:
+            let m = Double(n) / 1_000_000
+            return m == m.rounded() ? "\(Int(m))M" : String(format: "%.1fM", m)
+        }
+    }
+
+    /// "173K of 1M tokens", or "173K tokens" when the size is not known; nil without a token count. The size is
+    /// Claude Code's own `context_window.context_window_size` when the statusline carries it.
+    static func caption(_ s: Statusline) -> String? {
+        guard let used = s.contextTokens else { return nil }
+        var size: Int?
+        if case .number(let n)? = s.raw["context_window"]?.jsonValue["context_window_size"], n > 0 { size = Int(n) }
+        if size == nil, let pct = s.contextPct { size = self.size(tokens: used, pct: pct) }
+        guard let size else { return "\(tokens(used)) tokens" }
+        return "\(tokens(used)) of \(tokens(size)) tokens"
+    }
+}

@@ -8,6 +8,7 @@ struct CcxApp: App {
 
     init() {
         let options = LaunchOptions.fromProcess()
+        StagedFile.sweep() // attachments a previous run was still sending
         if UserDefaults.standard.bool(forKey: "ccxHitchLog") { HitchMonitor.shared.start() }
         let router = Router(options: options)
         _model = State(initialValue: AppModel(options: options))

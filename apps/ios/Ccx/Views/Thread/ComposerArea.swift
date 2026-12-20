@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Bottom overlay of the chat: the card that takes the composer slot (permission, trust dialog, resume)
 /// above a floating glass composer. Both are system Liquid Glass and morph into each other via `glassEffectID`.
@@ -93,13 +95,28 @@ private struct Composer: View {
     /// The user asked for a slash command (menu, or typed "/" into an empty field): sent with `asCommand`.
     @State private var commandMode = false
     @State private var sending = false
-    /// Why the daemon refused the last send (gate: busy, dialog, permission); cleared on the next edit.
+    /// Why the daemon refused the last send (gate: busy, dialog, permission) or an upload failed; cleared on the
+    /// next edit.
     @State private var refusal: String?
     @FocusState private var focused: Bool
+    /// Photos and files for the next prompt, each sent to the Mac as soon as it is picked.
+    @State private var attachments: [ComposerAttachment] = []
+    @State private var showPhotos = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showCamera = false
+    @State private var showFiles = false
+    /// Picks still being read or converted (a photo loading from iCloud), items left per batch: Send waits for
+    /// them too, and a batch can be cancelled from its chip.
+    @State private var picking: [UUID: Int] = [:]
+    @State private var pickTasks: [UUID: Task<Void, Never>] = [:]
+    /// Each chip's upload, cancelled when the chip is removed.
+    @State private var uploads: [UUID: Task<Void, Never>] = [:]
 
     var body: some View {
         let readOnly = readOnlyReason != nil
-        let canSend = !readOnly && !sending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let uploading = !picking.isEmpty || attachments.contains { $0.path == nil }
+        let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSend = !readOnly && !sending && !uploading && (hasText || !attachments.isEmpty)
         VStack(alignment: .leading, spacing: CCXSpace.s6) {
             if let refusal {
                 Label(refusal, systemImage: "hand.raised")
@@ -109,6 +126,15 @@ private struct Composer: View {
                     .transition(.opacity)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("composer.refusal")
+            }
+            VStack(alignment: .leading, spacing: CCXSpace.s8) {
+            if !attachments.isEmpty || !picking.isEmpty {
+                AttachmentStrip(attachments: attachments, pending: picking.keys.sorted { $0.uuidString < $1.uuidString },
+                                cancelPending: cancelBatch) { id in
+                    uploads[id]?.cancel()
+                    withAnimation(.snappy) { attachments.removeAll { $0.id == id } }
+                }
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
             HStack(alignment: .bottom, spacing: CCXSpace.s10) {
                 plusMenu
@@ -123,13 +149,40 @@ private struct Composer: View {
                     .accessibilityIdentifier("composer.field")
                 sendButton(canSend: canSend)
             }
+            }
             .padding(CCXSpace.s8)
             .background(Color.ccxChatComposer, in: .rect(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous)
                 .stroke(Color.ccxBorderDefault, lineWidth: Metrics.hairline))
         }
         .animation(.snappy, value: refusal)
+        .animation(.snappy, value: attachments)
         .animation(.snappy(duration: 0.18), value: canSend)
+        .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: Attachments.maxCount,
+                      matching: .images)
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            photoItems = []
+            startBatch(items.count) { await addPhotos(items, batch: $0) }
+        }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { image in startBatch(1) { await addImage(image, name: "Photo.jpg", batch: $0) } }
+                .ignoresSafeArea()
+        }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { startBatch(urls.count) { await addFiles(urls, batch: $0) } }
+        }
+        .task {
+            // Screenshots: a sample photo and file in the draft (`-ccxDraftAttachments`, mock daemon only).
+            guard store.client is MockDaemonClient, UserDefaults.standard.bool(forKey: "ccxDraftAttachments"),
+                  attachments.isEmpty else { return }
+            if let photo = Attachments.sampleImage(), let staged = await Self.stageImage(photo, name: "Photo.jpg") as Staged? {
+                _ = attach(staged)
+            }
+            if let file = try? StagedFile.write(Data("sample".utf8), name: "crash-log.txt") {
+                _ = attach(Staged(file: file, name: "crash-log.txt", thumbnail: nil))
+            }
+        }
         .onChange(of: text) { old, new in
             refusal = nil
             commandMode = SlashCommandIntent.after(edit: old, to: new, wasCommand: commandMode)
@@ -138,6 +191,17 @@ private struct Composer: View {
 
     private var plusMenu: some View {
         Menu {
+            Section {
+                Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
+                    .accessibilityIdentifier("composer.photos")
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    Button("Camera", systemImage: "camera") { showCamera = true }
+                }
+                Button("Files", systemImage: "folder") { showFiles = true }
+                    .accessibilityIdentifier("composer.files")
+                Button("Paste Image", systemImage: "doc.on.clipboard") { pasteImage() }
+            }
+            .disabled(readOnlyReason != nil)
             Button("Slash command", systemImage: "slash.circle") {
                 if !text.hasPrefix("/") { text = "/" + text }
                 commandMode = true
@@ -178,15 +242,22 @@ private struct Composer: View {
     }
 
     private func send() {
-        let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let paths = attachments.compactMap(\.path)
+        guard paths.count == attachments.count, picking.isEmpty else { return }
+        let sentIds = Set(attachments.map(\.id))
+        let sentText = text
+        let prompt = Attachments.prompt(text: text, paths: paths)
         guard !prompt.isEmpty, readOnlyReason == nil else { return }
         sending = true
         refusal = nil
+        let asCommand = commandMode && paths.isEmpty && prompt.hasPrefix("/")
         Task {
             // Keep the draft unless it was delivered.
-            switch await store.sendPrompt(prompt, to: thread.id, asCommand: commandMode && prompt.hasPrefix("/")) {
+            switch await store.sendPrompt(prompt, to: thread.id, asCommand: asCommand) {
             case .sent:
-                text = ""
+                if text == sentText { text = "" } // what was typed during the send stays
+                // Only what went out: a photo that arrived during the send stays for the next prompt.
+                attachments.removeAll { sentIds.contains($0.id) }
                 commandMode = false
                 focused = false // a prompt starts a turn: get the keyboard out of the way of the reply
             case .refused(let why):
@@ -196,6 +267,300 @@ private struct Composer: View {
             }
             sending = false
         }
+    }
+}
+
+// MARK: - Attachments
+
+/// A copy of a pick, ready to upload (`StagedFile`), with the chip's thumbnail.
+private struct Staged: Sendable {
+    let file: URL
+    let name: String
+    let thumbnail: Data?
+}
+
+private enum Staging: Sendable {
+    case ready(Staged)
+    case problem(String)
+}
+
+extension Composer {
+    /// Adds the chip and streams the copy to the Mac; the copy is deleted when that ends. Returns why it could not be
+    /// added. A failed upload removes its chip and says why above the field (unless the chip was removed first).
+    fileprivate func attach(_ staged: Staged) -> String? {
+        guard attachments.count < Attachments.maxCount else {
+            StagedFile.discard(staged.file)
+            return "Up to \(Attachments.maxCount) photos or files per message."
+        }
+        let item = ComposerAttachment(name: Attachments.uniqueName(staged.name, taken: attachments.map(\.name)),
+                                      thumbnail: staged.thumbnail)
+        attachments.append(item)
+        uploads[item.id] = Task {
+            defer {
+                StagedFile.discard(staged.file)
+                uploads[item.id] = nil
+            }
+            do {
+                let path = try await store.upload(fileAt: staged.file, name: item.name, threadId: thread.id)
+                if let i = attachments.firstIndex(where: { $0.id == item.id }) { attachments[i].state = .ready(path: path) }
+            } catch {
+                guard !Task.isCancelled, attachments.contains(where: { $0.id == item.id }) else { return }
+                attachments.removeAll { $0.id == item.id }
+                refusal = Attachments.failure(item.name, error)
+            }
+        }
+        return nil
+    }
+
+    /// Problems are added to what the line already says, each once (a later add never hides an earlier one).
+    fileprivate func report(_ problems: [String]) {
+        var all = refusal.map { [$0] } ?? []
+        for p in problems where !all.contains(where: { $0.contains(p) }) { all.append(p) }
+        if !all.isEmpty { refusal = all.joined(separator: " ") }
+    }
+
+    /// Runs one pick (photos, files, camera, paste) as a batch of `count` items that its chip can cancel.
+    fileprivate func startBatch(_ count: Int, _ work: @escaping @MainActor (UUID) async -> Void) {
+        guard count > 0 else { return }
+        let id = UUID()
+        picking[id] = count
+        pickTasks[id] = Task {
+            await work(id)
+            picking[id] = nil
+            pickTasks[id] = nil
+        }
+    }
+
+    /// Stops waiting for a batch at once (Send is free again); what it still produces is thrown away.
+    fileprivate func cancelBatch(_ id: UUID) {
+        pickTasks[id]?.cancel()
+        pickTasks[id] = nil
+        withAnimation(.snappy) { picking[id] = nil }
+    }
+
+    /// One item of a batch is done. False when the batch was cancelled: drop the item.
+    private func itemDone(_ batch: UUID) -> Bool {
+        guard let left = picking[batch], !Task.isCancelled else { return false }
+        picking[batch] = left - 1
+        return true
+    }
+
+    private var full: Bool { attachments.count >= Attachments.maxCount }
+    private var fullProblem: String { "Up to \(Attachments.maxCount) photos or files per message." }
+
+    fileprivate func addPhotos(_ items: [PhotosPickerItem], batch: UUID) async {
+        var problems: [String] = []
+        for item in items {
+            if full { problems.append(fullProblem); break }
+            var staged: Staged?
+            if let data = try? await item.loadTransferable(type: Data.self) {
+                staged = await Self.stageImage(data, name: "Photo.jpg")
+            }
+            guard itemDone(batch) else { staged.map { StagedFile.discard($0.file) }; return }
+            guard let staged else { problems.append("Couldn't read a photo."); continue }
+            if let problem = attach(staged) { problems.append(problem) }
+        }
+        report(problems)
+    }
+
+    fileprivate func pasteImage() {
+        guard let image = UIPasteboard.general.image else {
+            report(["There's no image on the clipboard."])
+            return
+        }
+        startBatch(1) { await addImage(image, name: "Pasted Image.jpg", batch: $0) }
+    }
+
+    /// A photo from the camera or the clipboard, encoded off the main thread (JPEG keeps its orientation, which
+    /// the conversion applies).
+    fileprivate func addImage(_ image: UIImage, name: String, batch: UUID) async {
+        if full { return report([fullProblem]) }
+        let staged = await Self.stageImage(image, name: name)
+        guard itemDone(batch) else { staged.map { StagedFile.discard($0.file) }; return }
+        guard let staged else { return report(["Couldn't read that image."]) }
+        report([attach(staged)].compactMap { $0 })
+    }
+
+    /// Files from the Files app (iCloud Drive, On My iPhone, other apps' providers): sent as they are, except
+    /// images Claude can't read (HEIC…), which go as JPEG.
+    fileprivate func addFiles(_ urls: [URL], batch: UUID) async {
+        var problems: [String] = []
+        for url in urls {
+            if full { problems.append(fullProblem); break }
+            let scoped = url.startAccessingSecurityScopedResource()
+            let result = await Self.stageFile(url)
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            guard itemDone(batch) else {
+                if case .ready(let staged) = result { StagedFile.discard(staged.file) }
+                return
+            }
+            switch result {
+            case .ready(let staged): if let problem = attach(staged) { problems.append(problem) }
+            case .problem(let problem): problems.append(problem)
+            }
+        }
+        report(problems)
+    }
+
+    /// Off the main thread: an upright JPEG of at most 2048 px, written to a staged file, and its thumbnail.
+    fileprivate nonisolated static func stageImage(_ data: Data, name: String) async -> Staged? {
+        await Task.detached(priority: .userInitiated) { () -> Staged? in
+            guard let jpeg = Attachments.jpeg(from: data), let file = try? StagedFile.write(jpeg, name: name) else { return nil }
+            return Staged(file: file, name: name, thumbnail: Attachments.jpeg(from: jpeg, maxPixel: 168, quality: 0.7))
+        }.value
+    }
+
+    fileprivate nonisolated static func stageImage(_ image: UIImage, name: String) async -> Staged? {
+        await Task.detached(priority: .userInitiated) { () -> Staged? in
+            guard let data = image.jpegData(compressionQuality: 0.95) else { return nil }
+            guard let jpeg = Attachments.jpeg(from: data), let file = try? StagedFile.write(jpeg, name: name) else { return nil }
+            return Staged(file: file, name: name, thumbnail: Attachments.jpeg(from: jpeg, maxPixel: 168, quality: 0.7))
+        }.value
+    }
+
+    /// Off the main thread: a copy of the file (streamed by the upload, never read whole), or a JPEG of an image
+    /// Claude can't read.
+    private nonisolated static func stageFile(_ url: URL) async -> Staging {
+        await Task.detached(priority: .userInitiated) { () -> Staging in
+            let name = url.lastPathComponent
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey, .isPackageKey])
+            if values?.isDirectory == true || values?.isPackage == true {
+                return .problem("Couldn't send \(name): folders can't be sent, zip it first.")
+            }
+            if let size = values?.fileSize, size > Attachments.maxBytes {
+                return .problem("Couldn't send \(name): it's over 50 MB.")
+            }
+            let type = UTType(filenameExtension: url.pathExtension)
+            // An image Claude can't read goes as JPEG; one ImageIO can't decode either (SVG) goes as it is.
+            if let type, type.conforms(to: .image), !Attachments.claudeReads(type), let jpeg = Attachments.jpeg(fromFile: url) {
+                let jpegName = Attachments.jpegName(name)
+                guard let file = try? StagedFile.write(jpeg, name: jpegName) else { return .problem("Couldn't read \(name).") }
+                return .ready(Staged(file: file, name: jpegName,
+                                     thumbnail: Attachments.jpeg(from: jpeg, maxPixel: 168, quality: 0.7)))
+            }
+            guard let file = try? StagedFile.copy(url, name: name) else { return .problem("Couldn't read \(name).") }
+            let thumbnail = type?.conforms(to: .image) == true
+                ? Attachments.jpeg(fromFile: file, maxPixel: 168, quality: 0.7) : nil
+            return .ready(Staged(file: file, name: name, thumbnail: thumbnail))
+        }.value
+    }
+}
+
+/// The chips above the field: a thumbnail for a photo, an icon and the name for a file, a spinner while it is
+/// on its way to the Mac, and a remove button.
+private struct AttachmentStrip: View {
+    let attachments: [ComposerAttachment]
+    /// Batches of picks still being read or converted, drawn as a spinner chip each, cancelled with its x.
+    var pending: [UUID] = []
+    var cancelPending: (UUID) -> Void = { _ in }
+    let remove: (UUID) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: CCXSpace.s8) {
+                ForEach(attachments) { chip($0) }
+                ForEach(pending, id: \.self) { id in
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 56, height: 56)
+                        .background(Color.ccxChatControl, in: .rect(cornerRadius: 12, style: .continuous))
+                        .overlay(alignment: .topTrailing) { removeButton("Stop preparing") { cancelPending(id) } }
+                        .padding(.trailing, CCXSpace.s4)
+                        .accessibilityLabel("Preparing")
+                }
+            }
+            .padding(.top, CCXSpace.s4)
+            .padding(.horizontal, CCXSpace.s4)
+        }
+        .scrollIndicators(.hidden)
+        .accessibilityIdentifier("composer.attachments")
+    }
+
+    /// A small x on a chip's corner, with a 44 pt target.
+    private func removeButton(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(Color.ccxTextPrimary)
+                .frame(width: 20, height: 20)
+                .background(Color.ccxChatComposer, in: .circle)
+                .overlay(Circle().stroke(Color.ccxBorderDefault, lineWidth: Metrics.hairline))
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .offset(x: 16, y: -16)
+        .accessibilityLabel(label)
+    }
+
+    private func chip(_ a: ComposerAttachment) -> some View {
+        Group {
+            if let thumb = a.thumbnail.flatMap(UIImage.init(data:)) {
+                Image(uiImage: thumb)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 56, height: 56)
+                    .clipShape(.rect(cornerRadius: 12, style: .continuous))
+            } else {
+                HStack(spacing: CCXSpace.s6) {
+                    Image(systemName: "doc")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color.ccxTextSecondary)
+                    Text(a.name)
+                        .font(ChatStyle.meta)
+                        .foregroundStyle(Color.ccxTextPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 140, alignment: .leading)
+                }
+                .padding(.horizontal, CCXSpace.s12)
+                .frame(height: 56)
+                .background(Color.ccxChatControl, in: .rect(cornerRadius: 12, style: .continuous))
+            }
+        }
+        .overlay {
+            if a.path == nil {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.black.opacity(0.35), in: .rect(cornerRadius: 12, style: .continuous))
+            }
+        }
+        .overlay(alignment: .topTrailing) { removeButton("Remove \(a.name)") { remove(a.id) } }
+        .padding(.trailing, CCXSpace.s4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(a.path == nil ? "\(a.name), sending" : a.name)
+    }
+}
+
+/// The system camera, for a photo to send (only offered where there is a camera).
+private struct CameraPicker: UIViewControllerRepresentable {
+    let taken: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: CameraPicker
+        init(_ parent: CameraPicker) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let image = info[.originalImage] as? UIImage { parent.taken(image) }
+            parent.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
     }
 }
 
@@ -250,7 +615,8 @@ struct PermissionCard: View {
 
     var body: some View {
         let input = request.input
-        let summary = request.summary ?? ToolSummary.summary(toolName: request.toolName, input: input)
+        let summary = ToolSummary.approvalDetail(toolName: request.toolName, input: input)
+            ?? request.summary ?? ToolSummary.summary(toolName: request.toolName, input: input)
         let description = input["description"]?.stringValue
 
         SlotCard(status: .needsInput, symbol: "shield.lefthalf.filled", eyebrow: "Permission required") {
@@ -265,7 +631,7 @@ struct PermissionCard: View {
                     Text(description)
                         .font(CCXFont.row)
                         .foregroundStyle(Color.ccxTextSecondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
             }
 
@@ -293,6 +659,7 @@ struct PermissionCard: View {
                     Label("Allow once", systemImage: "checkmark").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(Color.ccxAccentSolid) // white on the solid accent passes AA; on the default blue it doesn't
                 .accessibilityIdentifier("permission.allow")
             }
             .controlSize(.large)
@@ -300,9 +667,10 @@ struct PermissionCard: View {
 
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 let left = max(0, request.expiresDate.timeIntervalSince(ctx.date))
-                Text("The terminal can also answer · phone can answer for \(Format.countdown(left))")
+                // How long the phone has is the part that matters: it leads, in the card's colour.
+                Text("\(Text(Format.countdown(left)).foregroundStyle(CCXStatus.needsInput.fg).fontWeight(.semibold)) left to answer here · the terminal can answer too")
                     .font(CCXFont.meta)
-                    .foregroundStyle(Color.ccxTextTertiary)
+                    .foregroundStyle(Color.ccxTextSecondary)
                     .monospacedDigit()
             }
         }

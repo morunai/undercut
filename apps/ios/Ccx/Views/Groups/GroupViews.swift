@@ -101,7 +101,7 @@ struct GroupHeader: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(group.name), \(section.count) threads")
+            .accessibilityLabel("\(group.name), \(Format.count(section.count, "thread"))")
             .accessibilityValue(section.collapsed ? "collapsed" : "expanded")
             .accessibilityHint(section.collapsed ? "Expands the group" : "Collapses the group")
             .accessibilityIdentifier("group.toggle.\(group.name)")
@@ -111,6 +111,9 @@ struct GroupHeader: View {
                     .font(.system(size: Metrics.glyphMedium, weight: .semibold))
                     .frame(width: CCXSize.controlSm, height: CCXSize.controlSm)
                     .background(Color.ccxFillSelected, in: .circle)
+                    .frame(width: Metrics.minTap, height: Metrics.minTap) // 44 pt to hit, 28 pt to see
+                    .contentShape(.rect)
+                    .padding(-(Metrics.minTap - CCXSize.controlSm) / 2) // the header keeps its height and spacing
             }
             .buttonStyle(.plain)
             .foregroundStyle(Color.ccxTextSecondary)
@@ -145,7 +148,9 @@ struct GroupHeader: View {
                     .font(.system(size: Metrics.glyphMedium, weight: .semibold))
                     .frame(width: CCXSize.controlSm, height: CCXSize.controlSm)
                     .background(Color.ccxFillSelected, in: .circle)
-                    .contentShape(.circle)
+                    .frame(width: Metrics.minTap, height: Metrics.minTap)
+                    .contentShape(.rect)
+                    .padding(-(Metrics.minTap - CCXSize.controlSm) / 2)
             }
             .foregroundStyle(Color.ccxTextSecondary)
             .disabled(offline)

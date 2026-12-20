@@ -12,6 +12,8 @@ enum Metrics {
     static let treeIndent: CGFloat = CCXSpace.s16
     static let sendButton: CGFloat = CCXSize.controlMd
     static let hairline: CGFloat = CCXSize.border
+    /// Apple's minimum tap target: small controls keep their look and get this much room to hit.
+    static let minTap: CGFloat = 44
     static let toolRowMaxLines = 14
     /// SF Symbol point sizes for small inline glyphs (chevrons, badges, row icons).
     static let glyphTiny: CGFloat = 9

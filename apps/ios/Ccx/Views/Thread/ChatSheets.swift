@@ -13,6 +13,8 @@ enum ChatSheet: Hashable, Identifiable {
     case agent(threadId: String, toolUseId: String)
     case thinking(TranscriptKey, uuid: String)
     case background(threadId: String)
+    /// Context window and plan limits ("Usage"), from the statuslines.
+    case usage(threadId: String)
 
     var id: Self { self }
 
@@ -43,7 +45,8 @@ struct ChatSheetHost: View {
 
     init(root: ChatSheet) {
         self.root = root
-        _detent = State(initialValue: root.prefersLarge ? .large : .medium)
+        // Every sheet opens at half height (short lists leave no empty screen); drag up for more.
+        _detent = State(initialValue: .medium)
     }
 
     var body: some View {
@@ -59,21 +62,11 @@ struct ChatSheetHost: View {
                 .navigationDestination(for: ChatSheet.self) { ChatSheetPage(sheet: $0) }
         }
         .environment(\.openChatSheet, { path.append($0) })
-        .onChange(of: path) { _, new in
-            if new.last?.prefersLarge == true { withAnimation(.snappy) { detent = .large } }
-        }
         .tint(Color.ccxTextPrimary)
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
         .presentationBackground(Color.ccxSurfaceBase)
         .presentationCornerRadius(38)
-    }
-}
-
-private extension ChatSheet {
-    var prefersLarge: Bool {
-        if case .steps = self { return true }
-        return false
     }
 }
 
@@ -88,6 +81,7 @@ private struct ChatSheetPage: View {
             case .agent(let threadId, let toolUseId): AgentPage(threadId: threadId, toolUseId: toolUseId)
             case .thinking(let key, let uuid): ThinkingPage(key: key, uuid: uuid)
             case .background(let threadId): BackgroundTasksPage(threadId: threadId)
+            case .usage(let threadId): UsagePage(threadId: threadId)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -562,7 +556,9 @@ private struct AgentPage: View {
             .padding(.top, CCXSpace.s8)
             .padding(.bottom, CCXSpace.s32)
         }
-        .navigationTitle("Agent")
+        // The agent's own name ("Explore: reconcile"), as it was tapped.
+        .navigationTitle([agent?.label, call?.use.inputValue?["description"]?.stringValue]
+            .compactMap { $0 }.first { !$0.isEmpty } ?? "Agent")
         .task(id: agentKey) {
             if let agentKey { await store.loadTranscript(threadId: threadId, agentId: agentKey.agentId) }
         }
@@ -754,6 +750,9 @@ private struct TaskCard: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            // A shell task with nothing to open is not a button, to touch or to VoiceOver.
+            .allowsHitTesting(destination != nil)
+            .accessibilityRemoveTraits(destination == nil ? .isButton : [])
 
             // No stop control: stopping one task has no API yet (SPEC §1 "Later"), so none is drawn (QA P1 #10).
             if !agent.isLive {
@@ -787,6 +786,131 @@ private struct TaskCard: View {
         } else {
             Text(kind)
         }
+    }
+}
+
+// MARK: - Usage
+
+/// The Claude app's "Usage" sheet, from what Claude Code's statusline reports: this thread's context window, and
+/// the account's 5-hour and weekly limits (any thread's sample counts, `AccountLimits`). Nothing is invented: a
+/// figure Claude has not reported yet is left out.
+private struct UsagePage: View {
+    @Environment(AppStore.self) private var store
+    let threadId: String
+
+    var body: some View {
+        let line = store.state.statuslines[threadId]
+        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+            let now = ctx.date
+            let lines = store.state.statuslines.values
+            let five = AccountLimits.fiveHour(lines, now: now)
+            let seven = AccountLimits.sevenDay(lines, now: now)
+            ScrollView {
+                VStack(alignment: .leading, spacing: CCXSpace.s12) {
+                    if five != nil || seven != nil {
+                        label("Plan limits")
+                        if let five { meter("Current session", five.shownPct, caption: reset(five, now: now)) }
+                        if let seven { meter("Weekly", seven.shownPct, caption: reset(seven, now: now)) }
+                    }
+                    let hasContext = line.map { $0.contextPct != nil || $0.contextTokens != nil } ?? false
+                    if let line, hasContext {
+                        label("This thread").padding(.top, five != nil || seven != nil ? CCXSpace.s12 : 0)
+                        meter("Context window", line.contextPct, caption: ContextWindow.caption(line))
+                    }
+                    if five == nil && seven == nil && !hasContext {
+                        Text("Claude reports usage after its next reply.")
+                            .font(ChatStyle.body)
+                            .foregroundStyle(ChatStyle.muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, CCXSpace.s24)
+                    }
+                    footer(line, five: five, seven: seven, now: now)
+                }
+                .padding(.horizontal, CCXSpace.s16)
+                .padding(.top, CCXSpace.s20)
+                .padding(.bottom, CCXSpace.s32)
+            }
+            .opacity(store.isOffline ? CCXOpacity.stale : 1)
+        }
+        .navigationTitle("Usage")
+        .accessibilityIdentifier("sheet.usage")
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text)
+            .font(ChatStyle.sectionLabel)
+            .foregroundStyle(ChatStyle.muted)
+            .padding(.horizontal, CCXSpace.s8)
+    }
+
+    private func meter(_ title: String, _ pct: Double?, caption: String?) -> some View {
+        VStack(alignment: .leading, spacing: CCXSpace.s8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                    .font(ChatStyle.body)
+                    .foregroundStyle(Color.ccxTextPrimary)
+                Spacer(minLength: CCXSpace.s8)
+                if let pct {
+                    Text("\(Format.pct(pct)) used")
+                        .font(ChatStyle.meta)
+                        .monospacedDigit()
+                        .foregroundStyle(Color.ccxTextSecondary)
+                }
+            }
+            if let pct { UsageBar(pct: pct) }
+            if let caption {
+                Text(caption)
+                    .font(ChatStyle.meta)
+                    .monospacedDigit()
+                    .foregroundStyle(ChatStyle.muted)
+            }
+        }
+        .padding(CCXSpace.s16)
+        .background(ChatStyle.wellFill, in: .rect(cornerRadius: ChatStyle.cardRadius, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
+    /// "Resets in 3h 9m · 04:39", "Resets Thu 10:59", "Reset 5m ago".
+    private func reset(_ w: LimitWindow, now: Date) -> String? {
+        guard let r = w.resetsAt else { return nil }
+        if w.rolledOver { return "Reset \(AccountLimits.span(now.timeIntervalSince(r))) ago" }
+        let left = r.timeIntervalSince(now)
+        let time = r.formatted(date: .omitted, time: .shortened)
+        if left < 86_400 { return "Resets in \(AccountLimits.span(left)) · \(time)" }
+        return "Resets \(r.formatted(.dateTime.weekday(.abbreviated))) \(time)"
+    }
+
+    @ViewBuilder
+    private func footer(_ line: Statusline?, five: LimitWindow?, seven: LimitWindow?, now: Date) -> some View {
+        let updated = [five?.updatedAt, seven?.updatedAt, line.map { Date(timeIntervalSince1970: Double($0.updatedAt) / 1000) }]
+            .compactMap { $0 }.max()
+        let parts = [line?.model, line?.costUsd.map { "\(Format.usd($0)) this session" },
+                     updated.map { "updated \(Format.ago($0, now: now))" }].compactMap { $0 }
+        if !parts.isEmpty {
+            Text(parts.joined(separator: " · "))
+                .font(ChatStyle.meta)
+                .foregroundStyle(ChatStyle.muted)
+                .padding(.horizontal, CCXSpace.s8)
+                .padding(.top, CCXSpace.s4)
+        }
+    }
+}
+
+/// A rounded bar, amber and red at the meter thresholds.
+private struct UsageBar: View {
+    let pct: Double
+
+    var body: some View {
+        let fraction = min(max(pct / 100, 0), 1)
+        let color: Color = pct >= CCXMeter.critical ? .ccxMeterCritical : pct >= CCXMeter.warn ? .ccxMeterWarn : .ccxAccentDefault
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.ccxBorderDefault)
+                Capsule().fill(color).frame(width: max(fraction > 0 ? 6 : 0, geo.size.width * fraction))
+            }
+        }
+        .frame(height: 6)
+        .animation(.snappy, value: fraction)
     }
 }
 
