@@ -1,17 +1,21 @@
 import Foundation
 
-/// Live `DaemonAPI` over HTTP + WebSocket on loopback. The token is read from `$CCX_HOME/token` and re-read once when
-/// the daemon answers 401 (after `ccx token rotate`), so the app never asks the user for it.
+/// Live `DaemonAPI` over HTTP + WebSocket. This Mac's daemon: on loopback, with the token read from `$CCX_HOME/token`
+/// and re-read once when the daemon answers 401 (after `ccx token rotate`), so the app never asks the user for it.
+/// Another Mac's (`remote`): over Tailscale, with this Mac's device key from pairing (a 401 means it was revoked).
 final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
     let config: DaemonConfig
+    /// Another Mac's daemon and this Mac's key there; nil: this Mac's own daemon.
+    let remote: DaemonEndpoint?
     private let session: URLSession
     private let lock = NSLock()
     private var cachedToken: String?
 
     static let pingInterval: Duration = .seconds(20)
 
-    init(config: DaemonConfig, session: URLSession = MacDaemonClient.makeSession()) {
+    init(config: DaemonConfig, remote: DaemonEndpoint? = nil, session: URLSession = MacDaemonClient.makeSession()) {
         self.config = config
+        self.remote = remote
         self.session = session
     }
 
@@ -24,11 +28,15 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return URLSession(configuration: c)
     }
 
-    var label: String { "127.0.0.1:\(config.port)" }
+    var label: String {
+        if let remote { return remote.baseURL.host().map { "\($0):\(remote.baseURL.port ?? DaemonConfig.defaultPort)" } ?? remote.baseURL.absoluteString }
+        return "127.0.0.1:\(config.port)"
+    }
 
     // MARK: Token
 
     var token: String? {
+        if let remote { return remote.token }
         lock.lock()
         defer { lock.unlock() }
         if cachedToken == nil { cachedToken = config.readToken() }
@@ -36,13 +44,14 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
     }
 
     private func reloadToken() {
+        guard remote == nil else { return }
         lock.lock()
         cachedToken = config.readToken()
         lock.unlock()
     }
 
     private var endpoint: DaemonEndpoint {
-        DaemonEndpoint(baseURL: config.baseURL, token: token ?? "")
+        remote ?? DaemonEndpoint(baseURL: config.baseURL, token: token ?? "")
     }
 
     // MARK: DaemonAPI
@@ -258,7 +267,7 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         let req = try makeRequest(method, path, query: query, body: body)
         let (data, response) = try await session.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 401, retryOn401 {
+        if status == 401, retryOn401, remote == nil {
             reloadToken()
             return try await sendWithStatus(method, path, query: query, body: body, retryOn401: false)
         }

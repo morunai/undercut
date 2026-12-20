@@ -74,6 +74,8 @@ struct MainView: View {
         }
         .overlay(alignment: .bottom) { ToastView() }
         .frame(minWidth: 820, minHeight: 480)
+        .focusedSceneValue(\.appModel, model)
+        .background(WindowReader { model.window = $0 })
         .onAppear {
             if !widthLoaded { sidebarWidth = model.initialSidebarWidth; widthLoaded = true }
             model.start()

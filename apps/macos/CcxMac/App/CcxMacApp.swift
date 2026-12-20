@@ -17,7 +17,21 @@ struct CcxMacApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1240, height: 780)
-        .commands { AppCommands(model: model, settings: settings) }
+        .commands { AppCommands(main: model, settings: settings) }
+
+        // Another Mac's threads, one window per paired Mac (RemoteMacs), opened from the app menu.
+        WindowGroup("Another Mac", id: "remote", for: String.self) { $id in
+            RemoteWindow(id: id ?? "")
+                .environment(settings)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1240, height: 780)
+
+        Window("Connect to Another Mac", id: "connect") {
+            ConnectRemoteView()
+                .environment(settings)
+        }
+        .windowResizability(.contentSize)
 
         Settings {
             SettingsView()
@@ -40,13 +54,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 /// Menu bar commands and shortcuts.
 struct AppCommands: Commands {
-    var model: AppModel
+    var main: AppModel
     var settings: TerminalSettings
+    /// The focused window's model (this Mac's, or another Mac's window): menus and shortcuts act there.
+    @FocusedValue(\.appModel) private var focused
+    @Environment(\.openWindow) private var openWindow
+    private var model: AppModel { focused ?? main }
 
     var body: some Commands {
         CommandGroup(after: .appSettings) {
-            Button("Pair iPhone…") { model.sheet = .pairPhone }
+            Button("Pair Device…") { main.sheet = .pairPhone; NSApp.activate(ignoringOtherApps: true) }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
+            Button("Connect to Another Mac…") { openWindow(id: "connect") }
+            let remotes = RemoteMacs.shared.all
+            if !remotes.isEmpty {
+                Menu("Other Macs") {
+                    ForEach(remotes) { mac in
+                        Button(mac.name) { openWindow(id: "remote", value: mac.id) }
+                    }
+                }
+            }
         }
         CommandGroup(after: .textEditing) {
             let hasTerminal = model.activeThread.map { !model.showsChat($0) } ?? false
@@ -105,7 +132,7 @@ struct AppCommands: Commands {
                 if let t { Task { await model.store.setDone(t.id, t.status != .done) } }
             }
             .disabled(t == nil)
-            Button("Reveal in Finder") { model.revealInFinder(t?.workingDirectory) }.disabled(t == nil)
+            Button("Reveal in Finder") { model.revealInFinder(t?.workingDirectory) }.disabled(t == nil || !model.canRevealInFinder)
             Divider()
             if let t, t.canShowChat {
                 Button(model.showsChat(t) ? "Show Terminal" : "Show Chat") { model.toggleChat(t) }
