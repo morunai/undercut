@@ -232,7 +232,9 @@ Files:
   which works only if the server listens beyond `localhost`.
 
 This Mac's key for the other one is kept in `~/Library/Application Support/ccx/remotes.json`, readable only by you.
-Revoke it on the other Mac (Settings › Devices) to cut it off.
+Revoke it on the other Mac (Settings › Devices) to cut it off: the window then says so and offers to pair again.
+**Forget <name>** (app menu, with that Mac's window in front) removes it here; pairing again keeps its window and tabs.
+Links clicked in its terminals open there: `localhost` becomes that Mac's address, and `file:` links are not opened.
 
 ## 10. What survives what
 

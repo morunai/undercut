@@ -16,7 +16,18 @@ struct RemoteWindow: View {
 
     var body: some View {
         Group {
-            if let model {
+            if let model, model.remoteRevoked {
+                EmptyState(symbol: "person.crop.circle.badge.xmark", title: "\(model.remote?.name ?? "That Mac") removed this Mac",
+                           text: "Its key was revoked there (Settings › Devices). Pair again to keep working on its threads.") {
+                    HStack(spacing: 8) {
+                        Button("Pair Again…") { openWindow(id: "connect") }.buttonStyle(PrimaryButtonStyle())
+                        Button("Forget This Mac") { RemoteMacs.shared.remove(id); dismissWindow() }
+                            .buttonStyle(SecondaryButtonStyle())
+                    }
+                }
+                .frame(minWidth: 520, minHeight: 360)
+                .preferredColorScheme(.dark)
+            } else if let model {
                 MainView()
                     .environment(model)
                     .navigationTitle(model.remote?.name ?? "Another Mac")
@@ -33,6 +44,11 @@ struct RemoteWindow: View {
         .onAppear {
             if model == nil, let mac = RemoteMacs.shared.mac(id) { model = AppModel.remote(mac) }
         }
+        // Paired again (a new key) or forgotten: a new connection, or none.
+        .onChange(of: RemoteMacs.shared.mac(id)?.endpoint) { _, endpoint in
+            model?.stop()
+            model = endpoint != nil ? RemoteMacs.shared.mac(id).map(AppModel.remote) : nil
+        }
         .onDisappear { model?.stop() }
     }
 }
@@ -46,6 +62,7 @@ struct ConnectRemoteView: View {
     @State private var code = ""
     @State private var address = ""
     @State private var problem: String?
+    @State private var savedId: String?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
 
@@ -143,16 +160,18 @@ struct ConnectRemoteView: View {
         } else {
             target = PairingTarget.manual(code: code, address: address)
         }
-        flow.onApproved = { endpoint in
-            let mac = RemoteMac(id: endpoint.deviceId ?? UUID().uuidString, name: endpoint.macName ?? "Another Mac",
-                                endpoint: endpoint)
-            try RemoteMacs.shared.save(mac)
+        flow.onApproved = { [flow] endpoint in
+            // The pairing fingerprint identifies that Mac (its token's hash), the same at every pairing.
+            let fingerprint: String? = if case .waiting(let w) = flow.phase { w.fingerprint } else { nil }
+            let id = fingerprint.map { "mac-\($0)" } ?? endpoint.deviceId ?? UUID().uuidString
+            try RemoteMacs.shared.save(RemoteMac(id: id, name: endpoint.macName ?? "Another Mac", endpoint: endpoint))
+            savedId = id
         }
         flow.start(target, deviceName: deviceName)
     }
 
     private func finish(_ endpoint: DaemonEndpoint) {
-        guard let id = endpoint.deviceId ?? RemoteMacs.shared.all.first(where: { $0.endpoint == endpoint })?.id else { return }
+        guard let id = savedId ?? RemoteMacs.shared.all.first(where: { $0.endpoint == endpoint })?.id else { return }
         openWindow(id: "remote", value: id)
         flow.reset()
         link = ""

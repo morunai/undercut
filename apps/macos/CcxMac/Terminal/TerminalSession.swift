@@ -67,6 +67,8 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     @ObservationIgnored private var dropTimes: [Date] = []
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var closedByUser = false
+    /// Another Mac's terminal: that Mac's address (links to localhost go there; file links are not opened here).
+    @ObservationIgnored var remoteHost: String?
 
     init(target: PtyTarget, api: any DaemonAPI, settings: TerminalSettings = .shared) {
         self.target = target
@@ -380,10 +382,23 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
 
     nonisolated func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
         MainActor.assumeIsolated {
-            if let url = URL(string: link), let scheme = url.scheme, ["http", "https", "file", "mailto"].contains(scheme) {
-                NSWorkspace.shared.open(url)
-            }
+            if let url = Self.linkToOpen(link, remoteHost: remoteHost) { NSWorkspace.shared.open(url) }
         }
+    }
+
+    /// What a ⌘-clicked link opens. In another Mac's terminal a `file:` link names a file over there (never opened
+    /// here), and `localhost` is that Mac: its Tailscale address instead.
+    static func linkToOpen(_ link: String, remoteHost: String?) -> URL? {
+        guard var url = URL(string: link), let scheme = url.scheme?.lowercased(),
+              ["http", "https", "file", "mailto"].contains(scheme) else { return nil }
+        guard let remoteHost else { return url }
+        if scheme == "file" { return nil }
+        if ["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"].contains(url.host()?.lowercased() ?? ""),
+           var c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            c.host = remoteHost
+            url = c.url ?? url
+        }
+        return url
     }
 
     nonisolated func bell(source: TerminalView) {}
@@ -416,14 +431,19 @@ final class TerminalPool {
     func session(for target: PtyTarget) -> TerminalSession {
         if let s = sessions[target] { return s }
         let s = TerminalSession(target: target, api: api)
-        if let client = api as? MacDaemonClient, client.remote != nil {
-            s.view.uploader = { [weak self] urls in await self?.upload(urls, through: client, for: target) }
-        }
+        s.view.uploader = uploader(for: target)
+        if let remote = (api as? MacDaemonClient)?.remote { s.remoteHost = remote.baseURL.host() }
         sessions[target] = s
         return s
     }
 
     func existing(_ target: PtyTarget) -> TerminalSession? { sessions[target] }
+
+    /// For another Mac's target: sends local files there and gives their paths there. nil: this Mac (type local paths).
+    func uploader(for target: PtyTarget) -> (@MainActor ([URL]) async -> [String]?)? {
+        guard let client = api as? MacDaemonClient, client.remote != nil else { return nil }
+        return { [weak self] urls in await self?.upload(urls, through: client, for: target) }
+    }
 
     /// Something went wrong sending a dropped or pasted file to another Mac (AppModel shows it).
     var onUploadProblem: ((String) -> Void)?

@@ -63,7 +63,11 @@ struct AppCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .appSettings) {
-            Button("Pair Device…") { main.sheet = .pairPhone; NSApp.activate(ignoringOtherApps: true) }
+            Button("Pair Device…") {
+                // This Mac's sheet, in this Mac's window (brought forward, not left behind another Mac's window).
+                openWindow(id: "main")
+                main.sheet = .pairPhone
+            }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
             Button("Connect to Another Mac…") { openWindow(id: "connect") }
             let remotes = RemoteMacs.shared.all
@@ -72,6 +76,13 @@ struct AppCommands: Commands {
                     ForEach(remotes) { mac in
                         Button(mac.name) { openWindow(id: "remote", value: mac.id) }
                     }
+                }
+            }
+            if let remote = focused?.remote {
+                // Its key stays valid over there until revoked in its Settings › Devices.
+                Button("Forget \(remote.name)") {
+                    NSApp.keyWindow?.performClose(nil)
+                    RemoteMacs.shared.remove(remote.id)
                 }
             }
         }

@@ -317,7 +317,7 @@ final class CcxTerminalView: TerminalView {
     }
 
     override func paste(_ sender: Any) {
-        if InputCapture.shared.isCaptured {
+        if InputCapture.shared.isCaptured(in: window) {
             _ = InputCapture.shared.interceptText(NSPasteboard.general.string(forType: .string) ?? "", from: self)
             return
         }

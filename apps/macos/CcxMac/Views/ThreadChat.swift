@@ -150,7 +150,7 @@ private struct ChatMessages: View {
                     return .handled
                 }
                 .onAppear {
-                    if model.activeThread?.id == key.threadId && !InputCapture.shared.isCaptured { focused = true }
+                    if model.activeThread?.id == key.threadId && !InputCapture.shared.isCaptured(in: model.window) { focused = true }
                     proxy.scrollTo("chat-end", anchor: .bottom)
                 }
                 .onChange(of: shown.first?.id, initial: true) { old, new in
