@@ -226,7 +226,7 @@ private struct ToastView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 12) {
                         if let path = toast.revealPath {
-                            Button("Reveal in Finder") { model.revealInFinder(path) }.buttonStyle(.link).font(.system(size: 11.5))
+                            Button("Reveal in Finder") { model.revealInFinder(path) }.disabled(!model.canRevealInFinder).buttonStyle(.link).font(.system(size: 11.5))
                         }
                         if toast.details != nil {
                             Button(showDetails ? "Hide Details" : "Details") { showDetails.toggle() }

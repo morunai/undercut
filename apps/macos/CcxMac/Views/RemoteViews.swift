@@ -175,3 +175,89 @@ struct WindowReader: NSViewRepresentable {
         DispatchQueue.main.async { if let w = view.window { found(w) } }
     }
 }
+
+/// Add Project on another Mac: its folders, through its daemon (`GET /v1/fs/list`). Starts in its home folder; a
+/// path can be typed too.
+struct RemoteFolderSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var listing: DirListResponse?
+    @State private var path = "~"
+    @State private var problem: String?
+    @State private var showHidden = false
+    @State private var loading = false
+
+    private var client: MacDaemonClient? { model.api as? MacDaemonClient }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Add Project on \(model.remote?.name ?? "the Other Mac")").font(.system(size: 15, weight: .semibold))
+            Text("Choose a git repository, or a folder of repositories, on that Mac.")
+                .font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
+            HStack(spacing: 6) {
+                Button { if let parent = listing?.parent { load(parent) } } label: { Image(systemName: "chevron.left") }
+                    .disabled(listing?.parent == nil)
+                    .help("Enclosing Folder")
+                TextField("Path", text: $path)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { load(path) }
+                    .accessibilityIdentifier("remoteFolder.path")
+                Toggle("Hidden", isOn: $showHidden).toggleStyle(.checkbox).font(.system(size: 11.5))
+                    .onChange(of: showHidden) { _, _ in load(listing?.path ?? path) }
+            }
+            List {
+                ForEach(listing?.entries ?? [], id: \.name) { entry in
+                    let isDir = entry.kind == .dir
+                    HStack(spacing: 7) {
+                        Image(systemName: isDir ? "folder.fill" : "doc").foregroundStyle(isDir ? Color.ccxAccentDefault : Chrome.textTertiary)
+                        Text(entry.name).foregroundStyle(isDir ? Chrome.textPrimary : Chrome.textTertiary)
+                        Spacer()
+                    }
+                    .font(.system(size: 12.5))
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { if isDir, let base = listing?.path { load((base as NSString).appendingPathComponent(entry.name)) } }
+                }
+            }
+            .frame(minHeight: 280)
+            .overlay { if loading { ProgressView().controlSize(.small) } }
+            if listing?.truncated == true {
+                Text("Only the first entries are shown: type a path to go deeper.").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+            }
+            if let problem {
+                Text(problem).font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusNeedsInputFg)
+            }
+            HStack {
+                Text("Double-click a folder to open it.").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Add Project") {
+                    guard let folder = listing?.path else { return }
+                    dismiss()
+                    Task { await model.addProject(path: folder) }
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(listing == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
+        .onAppear { load(path) }
+    }
+
+    private func load(_ target: String) {
+        guard let client else { return }
+        loading = true
+        Task {
+            defer { loading = false }
+            do {
+                let res = try await client.listFolder(target, hidden: showHidden)
+                listing = res
+                path = res.path
+                problem = nil
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
+}

@@ -16,6 +16,8 @@ enum SheetRequest: Identifiable, Equatable {
     case newWorktree(String)
     /// Rename a worktree folder to match its branch.
     case moveWorktree(String)
+    /// Add Project on another Mac: pick one of its folders.
+    case remoteFolder
 
     var id: String {
         switch self {
@@ -28,6 +30,7 @@ enum SheetRequest: Identifiable, Equatable {
         case .pairPhone: "pair"
         case .newWorktree(let id): "nw-\(id)"
         case .moveWorktree(let id): "mw-\(id)"
+        case .remoteFolder: "remote-folder"
         }
     }
 }
@@ -146,6 +149,7 @@ final class AppModel {
         expandedWorktrees = Set(defaults.stringArray(forKey: "ccx.expandedWorktrees") ?? [])
         let manager = self.daemon
         store.onUnavailable = { Task { await manager.refreshHealth() } }
+        terminals.onUploadProblem = { [weak self] message in self?.store.toast = Toast(message: message) }
     }
 
     /// The keyboard belongs to an overlay (palette, sheet) or a field: terminals take no input (`InputCapture`).
@@ -906,6 +910,8 @@ final class AppModel {
             return
         }
         #endif
+        // Another Mac's folders are not in this Mac's open panel: browse them through its daemon.
+        if isRemote { return sheet = .remoteFolder }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false

@@ -416,11 +416,36 @@ final class TerminalPool {
     func session(for target: PtyTarget) -> TerminalSession {
         if let s = sessions[target] { return s }
         let s = TerminalSession(target: target, api: api)
+        if let client = api as? MacDaemonClient, client.remote != nil {
+            s.view.uploader = { [weak self] urls in await self?.upload(urls, through: client, for: target) }
+        }
         sessions[target] = s
         return s
     }
 
     func existing(_ target: PtyTarget) -> TerminalSession? { sessions[target] }
+
+    /// Something went wrong sending a dropped or pasted file to another Mac (AppModel shows it).
+    var onUploadProblem: ((String) -> Void)?
+
+    /// Send dropped / pasted files to the other Mac (into the terminal's own uploads folder there); their paths there.
+    private func upload(_ urls: [URL], through client: MacDaemonClient, for target: PtyTarget) async -> [String]? {
+        var paths: [String] = []
+        for url in urls {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                onUploadProblem?("“\(url.lastPathComponent)” is a folder: only files can be sent to another Mac.")
+                continue
+            }
+            do {
+                paths.append(try await client.upload(url, threadId: target.id))
+            } catch {
+                onUploadProblem?("Couldn't send “\(url.lastPathComponent)” to the other Mac: \(error.localizedDescription)")
+                return nil
+            }
+        }
+        return paths
+    }
 
     func close(_ target: PtyTarget) {
         sessions.removeValue(forKey: target)?.close()

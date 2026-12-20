@@ -245,6 +245,27 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
     }
 
+    /// `POST /v1/uploads` with the key, no body yet (the file is streamed by `upload(for:fromFile:)`).
+    func makeUploadRequest(query: [URLQueryItem]) throws -> URLRequest {
+        var req = URLRequest(url: endpoint.httpURL(path: "v1/uploads", query: query))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        authorize(&req)
+        return req
+    }
+
+    /// Tests: uploads through a stubbed session.
+    nonisolated(unsafe) var uploadSessionOverride: URLSession?
+
+    /// Uploads take longer than the 15 s of ordinary requests (50 MB over a slow link).
+    static let uploadSession: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 120
+        c.httpCookieStorage = nil
+        c.urlCache = nil
+        return URLSession(configuration: c)
+    }()
+
     private func makeRequest(_ method: String, _ path: String, query: [URLQueryItem], body: (any Encodable)?) throws -> URLRequest {
         var req = URLRequest(url: endpoint.httpURL(path: path, query: query))
         req.httpMethod = method

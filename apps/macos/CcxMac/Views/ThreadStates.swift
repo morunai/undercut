@@ -245,8 +245,10 @@ struct WorktreeLanding: View {
                 LandingChoice(symbol: "terminal", title: "Open Terminal", subtitle: "A shell in this folder") {
                     model.openInWorktree(worktree.path, projectId: worktree.projectID, kind: .terminal)
                 }
-                LandingChoice(symbol: "folder", title: "Reveal in Finder", subtitle: "Open the folder") {
-                    model.revealInFinder(worktree.path)
+                if model.canRevealInFinder {
+                    LandingChoice(symbol: "folder", title: "Reveal in Finder", subtitle: "Open the folder") {
+                        model.revealInFinder(worktree.path)
+                    }
                 }
             }
             .padding(.top, 6)

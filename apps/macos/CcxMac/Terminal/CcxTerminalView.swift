@@ -92,10 +92,18 @@ final class CcxTerminalView: TerminalView {
         return .copy
     }
 
+    /// Another Mac's terminal: local files are sent there first; this returns their paths there (nil: failed, said).
+    var uploader: (@MainActor ([URL]) async -> [String]?)?
+
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard InputCapture.shared.allowsInput(to: self) else { return false }
         let pasteboard = sender.draggingPasteboard
-        if let text = TerminalDrop.text(forFiles: TerminalDrop.files(from: pasteboard)) {
+        let files = TerminalDrop.files(from: pasteboard)
+        if !files.isEmpty, uploader != nil {
+            dropFiles(files)
+            return true
+        }
+        if let text = TerminalDrop.text(forFiles: files) {
             typeDropped(paths: text)
             return true
         }
@@ -118,6 +126,34 @@ final class CcxTerminalView: TerminalView {
         send(txt: " ")
     }
 
+    /// Files to type as paths: here, theirs; on another Mac, the paths of their copies there.
+    private func dropFiles(_ urls: [URL]) {
+        guard let uploader else {
+            if let text = TerminalDrop.text(forFiles: urls) { typeDropped(paths: text) }
+            return
+        }
+        focusForDrop()
+        Task { @MainActor [weak self] in
+            guard let paths = await uploader(urls), !paths.isEmpty else { return }
+            self?.typeDropped(paths: paths.map(TerminalDrop.shellQuoted).joined(separator: " "))
+        }
+    }
+
+    /// On another Mac, ⌘V or ⌃V with copied files or an image (a screenshot) sends them there and types their paths:
+    /// Claude Code over there would read that Mac's clipboard, not this one's. Text is pasted as usual.
+    func pasteUploadsIfRemote(_ pasteboard: NSPasteboard = .general) -> Bool {
+        guard uploader != nil else { return false }
+        let files = TerminalDrop.files(from: pasteboard)
+        if !files.isEmpty {
+            dropFiles(files)
+            return true
+        }
+        guard pasteboard.string(forType: .string) == nil, let png = TerminalDrop.pastedImagePNG(pasteboard),
+              let file = try? TerminalDrop.writePasted(png) else { return false }
+        dropFiles([file])
+        return true
+    }
+
     /// The drop lands where the pointer is: that terminal takes the keyboard, as a click would.
     private func focusForDrop() {
         if window?.firstResponder !== self { window?.makeFirstResponder(self) }
@@ -127,7 +163,7 @@ final class CcxTerminalView: TerminalView {
     private func receive(_ promises: [NSFilePromiseReceiver]) {
         guard let destination = try? TerminalDrop.promiseDestination() else { return }
         let drop = PromisedDrop(expected: promises.reduce(0) { $0 + max($1.fileTypes.count, 1) }) { [weak self] urls in
-            if let text = TerminalDrop.text(forFiles: urls) { self?.typeDropped(paths: text) }
+            self?.dropFiles(urls)
         }
         for (index, promise) in promises.enumerated() {
             promise.receivePromisedFiles(atDestination: destination, options: [:], operationQueue: Self.promiseQueue) { url, error in
@@ -258,6 +294,9 @@ final class CcxTerminalView: TerminalView {
 
     override func keyDown(with event: NSEvent) {
         if InputCapture.shared.intercept(event, from: self) { return }
+        // ⌃V is Claude Code's "paste image": on another Mac it would read that Mac's clipboard.
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .control,
+           event.charactersIgnoringModifiers == "v", pasteUploadsIfRemote() { return }
         super.keyDown(with: event)
     }
 
@@ -282,6 +321,7 @@ final class CcxTerminalView: TerminalView {
             _ = InputCapture.shared.interceptText(NSPasteboard.general.string(forType: .string) ?? "", from: self)
             return
         }
+        if pasteUploadsIfRemote() { return }
         super.paste(sender)
     }
 }
