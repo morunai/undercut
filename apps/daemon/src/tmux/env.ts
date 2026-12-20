@@ -60,7 +60,11 @@ export function utf8LocaleEnv(
 ): Record<string, string> {
   if (source.LC_ALL || source.LC_CTYPE || source.LANG) return {};
   const hasLocale = opts.hasLocale ?? ((name: string) => existsSync(join("/usr/share/locale", name)));
-  const region = ("appleLocale" in opts ? opts.appleLocale : macRegion())?.split("@")[0]?.trim();
+  // "de_DE@calendar=…" → "de_DE"; "zh-Hans_CN" → "zh_CN" (the script is not part of a POSIX locale name).
+  const region = ("appleLocale" in opts ? opts.appleLocale : macRegion())
+    ?.split("@")[0]
+    ?.trim()
+    .replace(/^([A-Za-z]{2,3})-[A-Za-z]{4}(?=_|$)/, "$1");
   const candidates = [
     ...(region && /^[A-Za-z]{2,3}(_[A-Za-z]{2,4})?$/.test(region) ? [`${region}.UTF-8`] : []),
     "en_US.UTF-8",
@@ -76,7 +80,12 @@ function macRegion(): string | undefined {
   cachedRegion = undefined;
   if (process.platform === "darwin") {
     try {
-      const r = Bun.spawnSync(["/usr/bin/defaults", "read", "-g", "AppleLocale"], { stdout: "pipe", stderr: "ignore" });
+      // Synchronous at daemon start: a hung cfprefsd must not hold it up.
+      const r = Bun.spawnSync(["/usr/bin/defaults", "read", "-g", "AppleLocale"], {
+        stdout: "pipe",
+        stderr: "ignore",
+        timeout: 1000,
+      });
       if (r.exitCode === 0) cachedRegion = r.stdout.toString().trim() || undefined;
     } catch {
       // no region: en_US.UTF-8

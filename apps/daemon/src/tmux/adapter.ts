@@ -127,8 +127,8 @@ export class CliTmux implements TmuxAdapter {
   protected readonly base: string[];
   protected readonly submitDelayMs: number;
   protected readonly clientEnv: Record<string, string>;
-  /** LANG for a daemon started without a locale (launchd): also set in the server's global env (`utf8LocaleEnv`). */
-  protected readonly localeEnv: Record<string, string>;
+  /** UTF-8 LANG given to a server that has no locale (`utf8LocaleEnv`, or the daemon's own UTF-8 LANG). */
+  protected readonly serverLang: string | undefined;
 
   constructor(opts: CreateTmuxOptions) {
     if (!/^[A-Za-z0-9_-]+$/.test(opts.sessionName)) {
@@ -143,8 +143,10 @@ export class CliTmux implements TmuxAdapter {
     this.base = [this.tmuxBin, "-u", "-L", this.socket];
     this.submitDelayMs = opts.submitDelayMs ?? 300;
     const source = opts.env ?? process.env;
-    this.localeEnv = opts.localeEnv ?? utf8LocaleEnv(source);
-    this.clientEnv = { ...tmuxClientEnv(source), ...this.localeEnv };
+    const localeEnv = opts.localeEnv ?? utf8LocaleEnv(source);
+    this.clientEnv = { ...tmuxClientEnv(source), ...localeEnv };
+    const own = !source.LC_ALL && !source.LC_CTYPE && /utf-?8/i.test(source.LANG ?? "") ? source.LANG : undefined;
+    this.serverLang = localeEnv.LANG ?? own;
   }
 
   async serverRunning(): Promise<boolean> {
