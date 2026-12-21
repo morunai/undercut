@@ -162,55 +162,56 @@ interface Known {
 const SETTLED_SEC = 60;
 const MAY_RUN_CLAUDE = /^(claude|node|bun|deno|(ba|da|z|k|tc|c|fi)?sh|\d+\.\d+\.\d+)$/;
 let known = new Map<number, Known>();
+/**
+ * How long a listing may keep everyone else waiting. Reading a command line touches the memory of that process: on a Mac
+ * that swaps, those of a thousand processes take half a second.
+ */
+const STEP_MS = 3;
 
-/** Every process with its command line. */
-async function describeAll(reader: ProcessReader, entries: readonly ProcessEntry[]): Promise<ProcessInfo[]> {
+/**
+ * ProcessInfo of kernel entries; `everyone`: all there are, so what is known of others can go. A start time keeps the
+ * words it was first given: they identify the process.
+ */
+async function describe(
+  reader: ProcessReader,
+  entries: readonly ProcessEntry[],
+  everyone: boolean,
+): Promise<ProcessInfo[]> {
   const settled = Date.now() / 1000 - SETTLED_SEC;
   const next = new Map<number, Known>();
+  const out: ProcessInfo[] = [];
+  const unread: number[] = [];
+  let since = performance.now();
   for (const p of entries) {
+    if (performance.now() - since > STEP_MS) {
+      await new Promise((ok) => setImmediate(ok));
+      since = performance.now();
+    }
     let k = known.get(p.pid);
     if (k?.startedAt !== p.startedAt || k.comm !== p.comm) {
       k = { startedAt: p.startedAt, started: lstart(p.startedAt), comm: p.comm };
     }
-    if (k.args === undefined && p.startedAt < settled && !MAY_RUN_CLAUDE.test(p.comm)) {
-      const args = reader.args(p.pid) ?? `(${p.comm})`;
-      if (!isClaudeCli({ comm: p.comm, args })) k.args = args;
-    }
     next.set(p.pid, k);
-  }
-  known = next;
-  return describe(reader, entries);
-}
-
-/** ProcessInfo of kernel entries. A start time keeps the words it was first given: they identify the process. */
-async function describe(reader: ProcessReader, entries: readonly ProcessEntry[]): Promise<ProcessInfo[]> {
-  const out: ProcessInfo[] = [];
-  const unread: number[] = [];
-  for (const p of entries) {
-    const seen = known.get(p.pid);
-    const k = seen?.startedAt === p.startedAt && seen.comm === p.comm ? seen : undefined;
-    const args = k?.args ?? reader.args(p.pid);
-    if (args === undefined && MAYBE_CLAUDE.test(p.comm)) {
-      unread.push(p.pid);
-      continue;
+    let args = k.args ?? reader.args(p.pid);
+    if (args === undefined) {
+      if (MAYBE_CLAUDE.test(p.comm)) {
+        unread.push(p.pid);
+        continue;
+      }
+      args = `(${p.comm})`;
     }
+    if (p.startedAt < settled && !MAY_RUN_CLAUDE.test(p.comm) && !isClaudeCli({ comm: p.comm, args })) k.args = args;
     const tty = p.terminal === undefined ? undefined : reader.terminalName(p.terminal);
-    out.push({
-      pid: p.pid,
-      ppid: p.ppid,
-      ...(tty ? { tty } : {}),
-      comm: p.comm,
-      args: args ?? `(${p.comm})`,
-      started: k?.started ?? lstart(p.startedAt),
-    });
+    out.push({ pid: p.pid, ppid: p.ppid, ...(tty ? { tty } : {}), comm: p.comm, args, started: k.started });
   }
+  if (everyone) known = next;
   return unread.length > 0 ? [...out, ...(await psProcessLister.listPids(unread))] : out;
 }
 
 export const systemProcessLister: ProcessLister = {
   async list() {
     const reader = processReader();
-    return reader ? describeAll(reader, reader.table().list()) : psProcessLister.list();
+    return reader ? describe(reader, reader.table().list(), true) : psProcessLister.list();
   },
   async listPids(pids) {
     const reader = processReader();
@@ -219,6 +220,7 @@ export const systemProcessLister: ProcessLister = {
     return describe(
       reader,
       pids.flatMap((pid) => table.get(pid) ?? []),
+      false,
     );
   },
 };
