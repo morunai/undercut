@@ -41,7 +41,14 @@ enum WireCompat {
         }
     }
 
+    /// Decoded as it is when it holds nothing unknown; else normalized first. An unknown value makes the closed enums
+    /// throw, so what decodes needs no shim.
     static func decodeSnapshot(_ data: Data) throws -> StateSnapshot {
+        if let s = try? JSONDecoder().decode(StateSnapshot.self, from: data) { return s }
+        return try decodeSnapshotNormalized(data)
+    }
+
+    static func decodeSnapshotNormalized(_ data: Data) throws -> StateSnapshot {
         guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return try JSONDecoder().decode(StateSnapshot.self, from: data)
         }
@@ -57,6 +64,11 @@ enum WireCompat {
 
     /// One wire event → the shared reducer's event, or nil (unknown type, malformed).
     static func decodeEvent(_ data: Data) -> DaemonEvent? {
+        if let wire = try? JSONDecoder().decode(Event.self, from: data) { return DaemonEvent(event: wire) }
+        return decodeEventNormalized(data)
+    }
+
+    static func decodeEventNormalized(_ data: Data) -> DaemonEvent? {
         guard var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let type = root["type"] as? String, EventType(rawValue: type) != nil else { return nil }
         var payload = root["payload"] as? [String: Any] ?? [:]
