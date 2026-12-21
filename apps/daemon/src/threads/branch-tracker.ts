@@ -8,6 +8,7 @@
  *
  * The change itself (and what it means for ownership) is ThreadService.syncBranch (threads/branches.ts).
  */
+import { letOthersRun } from "../clock";
 import type { Store } from "../interfaces";
 
 export interface BranchTrackerDeps {
@@ -71,6 +72,7 @@ export class BranchTracker {
         for (const id of this.worktreeThreads()) {
           if (this.stopped) return;
           await this.deps.sync(id).catch((err) => this.deps.log?.("branch sync failed", err));
+          await letOthersRun();
         }
       } finally {
         this.running = undefined;
