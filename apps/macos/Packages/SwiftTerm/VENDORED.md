@@ -35,4 +35,16 @@
 10. `Apple/AppleTerminalView.swift` (underline drawing): the curly underline (SGR 4:3) is stroked antialiased; aliased,
    the one-point wave drew as stair steps.
 
-To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–10, rebuild.
+11. Selection (`keepsSelectionDuringOutput`, `feedPrepare`, `feedFinish`, `linefeed`): with it on, output drops the
+   selection only when the selected text changed (upstream: with every byte). `keyDown` keeps it for ⌘ shortcuts.
+12. Mouse (`Mac/MacTerminalView.swift`): a press becomes a drag only after `dragThreshold` points, and a drag or hover
+   is reported once per cell, as xterm does (upstream: every movement, also within a cell, which tmux takes for an
+   empty selection and copies). `mouseProtocol` is readable in the module. Wheel, click and drag count as user input,
+   so the program's answer is drawn at once.
+13. Composing text (`Mac/MacTerminalView.swift`): the caret follows the input method's insertion point
+   (`layoutMarkedText`, called from `updateCursorPosition`); the input method sees every key first and a key it does
+   not use commits its text, then acts (`commitMarkedText`); a paste or a click commits too. `kittyIsComposing` is
+   reset by a commit. `doCommand` knows the word movements and deletions. Tests: `CcxMacTests/TerminalInputTests.swift`,
+   `TerminalSelectionTests.swift`.
+
+To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–13, rebuild.

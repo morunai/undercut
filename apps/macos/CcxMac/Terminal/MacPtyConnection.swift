@@ -36,6 +36,8 @@ final class MacPtyConnection: @unchecked Sendable {
     private var finished = false
     /// Frames and bytes received (perf diagnostics).
     private(set) var framesReceived = 0
+    /// tmux scrolls one line per wheel report here (from `ready`; false: five, an older daemon).
+    @MainActor private(set) var scrollsByLine = false
 
     init(request: URLRequest, session: URLSession = .shared) {
         self.request = request
@@ -166,6 +168,7 @@ final class MacPtyConnection: @unchecked Sendable {
             pendingSize = nil
             lock.unlock()
             onRole(msg.clientID, msg.role)
+            scrollsByLine = msg.lineScroll == true
             emit(.ready)
             if let size { resize(cols: size.cols, rows: size.rows) }
         case .role:

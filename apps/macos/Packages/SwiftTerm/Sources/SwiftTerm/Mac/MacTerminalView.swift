@@ -971,10 +971,16 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     
     open func linefeed(source: Terminal) {
         // Preserve manual selection while output is streaming when mouse reporting is disabled.
-        if allowMouseReporting {
+        if allowMouseReporting && !keepsSelectionDuringOutput {
             selection.selectNone()
         }
     }
+
+    /// Output leaves a selection alone as long as the selected text itself did not change (as Terminal.app does),
+    /// instead of dropping it with every byte that arrives. See `feedPrepare` / `feedFinish`.
+    public var keepsSelectionDuringOutput = false
+    /// The selected text before the feed in progress.
+    var selectedTextBeforeFeed: String?
     
     /// This vaiable controls whether mouse events are sent to the application running under the
     /// terminal if it has requested the data.   This poses a problem for selection, so users
@@ -1361,8 +1367,20 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     // of those keys.
     //
     open override func keyDown(with event: NSEvent) {
-        selection.active = false
+        // The input method sees every key first while it composes. A key it does not use (an arrow, ⌥←, Return, ⌃C)
+        // makes it commit its text; the key then acts on that text, below.
+        if hasMarkedText() {
+            isHandlingComposingKey = true
+            composingKeyIsUnused = false
+            pendingKittyKeyEvent = nil
+            interpretKeyEvents([event])
+            isHandlingComposingKey = false
+            guard composingKeyIsUnused else { return }
+            commitMarkedText()
+        }
         let eventFlags = event.modifierFlags
+        // ⌘ shortcuts act on the selection; only typing drops it.
+        if !eventFlags.contains(.command) { selection.active = false }
 
         if terminal.keyboardEnhancementFlags.isEmpty,
            eventFlags.contains(.command),
@@ -1547,7 +1565,22 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         super.keyUp(with: event)
     }
     
+    private var isHandlingComposingKey = false
+    private var composingKeyIsUnused = false
+
+    /// Sends the text being composed as it stands and tells the input method to start over.
+    public func commitMarkedText() {
+        guard let text = markedTextStorage?.string, !text.isEmpty else { return }
+        inputContext?.discardMarkedText()
+        pendingKittyKeyEvent = nil
+        insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
     public override func doCommand(by selector: Selector) {
+        if isHandlingComposingKey {
+            composingKeyIsUnused = true
+            return
+        }
         if !terminal.keyboardEnhancementFlags.isEmpty || !kittyIsComposing {
             let mods: KittyKeyboardModifiers
             if let pending = pendingKittyKeyEvent {
@@ -1658,6 +1691,14 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
             send (EscapeSequences.emacsBack)
         case #selector(moveToRightEndOfLine(_:)):
             send (EscapeSequences.emacsForward)
+        case #selector(moveWordLeft(_:)), #selector(moveWordBackward(_:)):
+            send (EscapeSequences.emacsBack)
+        case #selector(moveWordRight(_:)), #selector(moveWordForward(_:)):
+            send (EscapeSequences.emacsForward)
+        case #selector(deleteWordBackward(_:)):
+            send ([0x1b, 0x7f])
+        case #selector(deleteWordForward(_:)):
+            send ([0x1b, 0x64])
         default:
             print ("Unhandle selector \(selector)")
         }
@@ -1669,8 +1710,17 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     }
     
     func insertText(_ string: Any, replacementRange: NSRange, isPaste: Bool) {
+        // A key without a binding (⌃C) comes back as its control character: not text, the key is replayed.
+        if isHandlingComposingKey, let text = string as? String, text.unicodeScalars.count == 1,
+           let scalar = text.unicodeScalars.first, scalar.value < 0x20 || scalar.value == 0x7f {
+            composingKeyIsUnused = true
+            return
+        }
+        // Pasting while composing: the composed text goes in first, it is not lost.
+        if isPaste { commitMarkedText() }
         markedTextStorage = nil
         markedSelectedRange = NSRange(location: NSNotFound, length: 0)
+        kittyIsComposing = false
         updateMarkedTextOverlay()
         if let str = string as? NSString {
             if !terminal.keyboardEnhancementFlags.isEmpty {
@@ -1754,7 +1804,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
             markedTextStorage = nil
         }
         markedSelectedRange = selectedRange
-        kittyIsComposing = true
+        kittyIsComposing = markedTextStorage != nil
         updateMarkedTextOverlay()
     }
 
@@ -1762,10 +1812,21 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     /// (e.g. dictation hypotheses or IME composition) at the current cursor position.
     private func updateMarkedTextOverlay() {
         guard let markedTextStorage, markedTextStorage.length > 0 else {
+            guard markedTextOverlay != nil else { return }
             markedTextOverlay?.removeFromSuperview()
             markedTextOverlay = nil
+            // The caret goes back to the terminal's cursor.
+            updateCursorPosition()
             return
         }
+        // Lays the overlay out at the terminal's cursor, then moves the caret into it (`layoutMarkedText`).
+        updateCursorPosition()
+    }
+
+    /// The composed text at the terminal's cursor, and the caret where the input method has its insertion point
+    /// inside that text. Called by `updateCursorPosition`, with the caret at the terminal's cursor.
+    func layoutMarkedText() {
+        guard let markedTextStorage, markedTextStorage.length > 0 else { return }
 
         let overlay: DictationOverlayTextView
         if let existing = markedTextOverlay {
@@ -1780,10 +1841,10 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
             // Our subclass fills the background per-line-fragment instead of
             // over the whole frame, so turn off NSTextView's built-in fill.
             tv.drawsBackground = false
-            addSubview(tv, positioned: .above, relativeTo: nil)
             markedTextOverlay = tv
             overlay = tv
         }
+        if overlay.superview !== self { addSubview(overlay, positioned: .above, relativeTo: nil) }
 
         // Match the terminal's effective background so the overlay blends in
         // with whatever the rest of the view is rendering. `nativeBackgroundColor`
@@ -1845,6 +1906,26 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
             width: overlayWidth,
             height: overlayHeight
         )
+
+        // The caret after the composed text (or inside it, where the input method says), above the overlay; also when
+        // the program hides the terminal's own caret and draws one, which the overlay covers.
+        guard let layout = overlay.layoutManager, let container = overlay.textContainer else { return }
+        let location = markedSelectedRange.location == NSNotFound
+            ? display.length : min(max(0, markedSelectedRange.location), display.length)
+        let after = location >= display.length
+        let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: after ? display.length - 1 : location, length: 1),
+                                       actualCharacterRange: nil)
+        let glyph = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        let line = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+        let x = overlay.frame.minX + (after ? glyph.maxX : glyph.minX)
+        caretView.frame.origin = CGPoint(x: min(x, bounds.width - cellDimension.width), y: overlay.frame.maxY - line.minY - lineHeight)
+        caretView.frame.size.width = cellDimension.width
+        caretView.setText(ch: CharData.Null)
+        // Only when it is not there yet: adding it again would restart its blink.
+        let order = subviews
+        if let o = order.firstIndex(of: overlay), (order.firstIndex(of: caretView) ?? -1) < o {
+            addSubview(caretView, positioned: .above, relativeTo: overlay)
+        }
     }
 
     private func kittyEncoder() -> KittyKeyboardEncoder {
@@ -2594,6 +2675,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         let hit = calculateMouseHit(with: event)
         let buttonFlags = encodeMouseEvent(with: event)
         let screenRow = max (0, min (displayBuffer.rows - 1, hit.grid.row - displayBuffer.yDisp))
+        recordUserInput()
         terminal.sendEvent(buttonFlags: buttonFlags, x: hit.grid.col, y: screenRow, pixelX: hit.pixels.col, pixelY: hit.pixels.row)
     }
     
@@ -2671,7 +2753,29 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     /// apply.
     private(set) var semanticDeferralScheduleCount = 0
 
+    /// Where the button went down, the cell last reported to the program, and whether the pointer has moved far enough
+    /// to be a drag. A click with a small tremor is a click: reported as a drag, it makes the program (tmux) select
+    /// nothing, or one character, and copy that over whatever is on the clipboard.
+    private var mousePressPoint: CGPoint = .zero
+    private var lastReportedCell: Position?
+    private var reportedDrag = false
+    /// Points the pointer travels before a press becomes a drag.
+    var dragThreshold: CGFloat { max (4, (cellDimension?.width ?? 0) * 0.6) }
+
+    /// Whether a movement to `cell` is news for the program: only another cell is (xterm's rule), unless it asked for
+    /// pixels.
+    private func isNewMouseCell(_ cell: Position) -> Bool {
+        if terminal.mouseProtocol != .sgrPixel, lastReportedCell == cell { return false }
+        lastReportedCell = cell
+        return true
+    }
+
     open override func mouseDown(with event: NSEvent) {
+        // The click may move the program's cursor: what is being composed belongs where it was typed.
+        commitMarkedText()
+        mousePressPoint = convert(event.locationInWindow, from: nil)
+        lastReportedCell = calculateMouseHit(at: mousePressPoint).grid
+        reportedDrag = false
         pendingSemanticClick?.cancel()
         pendingSemanticClick = nil
         didSelectionDrag = false
@@ -2791,6 +2895,13 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         let hit = mouseHit.grid
         if allowMouseReporting && !shiftBypassesMouseReporting(for: event) {
             if terminal.mouseMode.sendButtonTracking() {
+                if !reportedDrag {
+                    let p = convert(event.locationInWindow, from: nil)
+                    guard hypot (p.x - mousePressPoint.x, p.y - mousePressPoint.y) >= dragThreshold else { return }
+                }
+                guard isNewMouseCell (hit) else { return }
+                reportedDrag = true
+                recordUserInput()
                 let flags = encodeMouseEvent(with: event)
                 let screenRow = max (0, min (displayBuffer.rows - 1, hit.row - displayBuffer.yDisp))
                 terminal.sendMotion(buttonFlags: flags, x: hit.col, y: screenRow, pixelX: mouseHit.pixels.col, pixelY: mouseHit.pixels.row)
@@ -2945,7 +3056,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         }
         updateHoverLink(at: hit.grid)
         
-        if terminal.mouseMode.sendMotionEvent() {
+        if terminal.mouseMode.sendMotionEvent(), isNewMouseCell (hit.grid) {
             let flags = encodeMouseEvent(with: event, overwriteRelease: true)
             // Report the viewport row, not the buffer-absolute row: with
             // scrollback present the absolute row is far outside the screen
@@ -3022,6 +3133,8 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         }
         let scrollingUp = lines > 0
         let magnitude = abs(lines)
+        // The program's answer is drawn at once, like a keystroke's echo.
+        recordUserInput()
 
         if allowMouseReporting && !shiftBypassesMouseReporting(for: event) && terminal.mouseMode != .off {
             let hit = calculateMouseHit(with: event)

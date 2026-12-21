@@ -125,6 +125,11 @@ ccx thread list
   at the right of the project header counts them (an amber dot: some have uncommitted changes) and lists them right
   under the header (or Show Worktrees in the project's right-click menu). Click one to see it and start Claude or a
   terminal there.
+- **Select and copy** in a terminal: drag, double-click or triple-click. It is copied when you let go and stays
+  selected until you click or type (⌘C copies it again). ⇧-drag selects what is on screen even in programs that use
+  the mouse; copy that with ⌘C.
+- **Right-click** in a terminal for Copy and Paste; on a file path also Open, Show in Finder and Copy Path (relative
+  paths are taken from the thread's folder), on a link Open Link and Copy Link.
 - **Meters** in a thread's header: `ctx` (this session's context window), `5h` and `7d` (your account's rate limits,
   the highest figure any session reported for the current window; hover for when they reset). Claude Code sends them
   through its statusline; Undercut relays them and still runs your own statusline, so nothing changes in the terminal.

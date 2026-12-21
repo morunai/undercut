@@ -55,6 +55,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     /// state instead of replaying seconds of scrolled-away lines.
     nonisolated static let resyncThreshold = 256 * 1024
     @ObservationIgnored private var resyncing = false
+    @ObservationIgnored private var clipboardScan = ClipboardScan()
     @ObservationIgnored private var lastResync = Date.distantPast
     @ObservationIgnored private var resetOnFirstOutput = false
     @ObservationIgnored private(set) var resyncCount = 0
@@ -152,6 +153,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
             case .connecting: if !quiet { self.phase = .connecting }
             case .ready:
                 self.phase = .ready
+                self.view.wheelLinesPerReport = conn.scrollsByLine ? 1 : CcxTerminalView.linesPerFiveLineReport
                 // Re-send the size: the view may have changed while connecting.
                 conn.resize(cols: self.view.getTerminal().cols, rows: self.view.getTerminal().rows)
             case .closed(let why):
@@ -212,7 +214,9 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         let bytes = pty.drain()
         guard !bytes.isEmpty else { return }
         if resyncing { return }
-        if bytes.count > Self.resyncThreshold, !Self.directFeed, phase == .ready {
+        // A long copy (OSC 52) is no flood: dropping it would lose what the user just selected.
+        let carriesCopy = clipboardScan.carriesCopy(bytes)
+        if bytes.count > Self.resyncThreshold, !carriesCopy, !Self.directFeed, phase == .ready {
             resync()
             return
         }
@@ -409,16 +413,36 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     /// OSC 52 from tmux (`set-clipboard on`): a selection made in tmux lands on the Mac clipboard.
     nonisolated func clipboardCopy(source: TerminalView, content: Data) {
         guard let text = String(data: content, encoding: .utf8) else { return }
-        MainActor.assumeIsolated {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
-        }
+        MainActor.assumeIsolated { view.copyFromProgram(text) }
     }
 
     /// Never let a program read the clipboard (OSC 52 query).
     nonisolated func clipboardRead(source: TerminalView) -> Data? { nil }
 
     nonisolated func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
+}
+
+/// Follows OSC 52 copies through the output's frames.
+struct ClipboardScan {
+    private static let start = Data("\u{1b}]52;".utf8)
+    /// The last frame ended inside a copy.
+    private(set) var isOpen = false
+
+    /// Whether `bytes` has a copy in it, or part of one.
+    mutating func carriesCopy(_ bytes: [UInt8]) -> Bool {
+        let data = Data(bytes)
+        let wasOpen = isOpen
+        var from = data.startIndex
+        if let last = data.range(of: Self.start, options: .backwards) {
+            isOpen = true
+            from = last.upperBound
+        } else if !wasOpen {
+            return false
+        }
+        // BEL or ESC \ ends it.
+        if data[from...].contains(where: { $0 == 0x07 || $0 == 0x1b }) { isOpen = false }
+        return true
+    }
 }
 
 /// Terminal sessions by tab, created on first show and closed with the tab.
@@ -428,6 +452,8 @@ final class TerminalPool {
     private let api: any DaemonAPI
     /// ⌘-clicked links from every terminal (AppModel opens Markdown files).
     var onLink: ((String, PtyTarget) -> Bool)?
+    /// Folders a target's relative paths are taken from; nil: another Mac's (AppModel).
+    var folders: ((PtyTarget) -> [String]?)?
     /// A plain click in any terminal (AppModel sends a Markdown card behind it).
     var onClick: (() -> Void)?
 
@@ -441,6 +467,10 @@ final class TerminalPool {
         s.openLink = { [weak self] link in self?.onLink?(link, target) ?? false }
         s.view.onClick = { [weak self] in self?.onClick?() }
         s.view.uploader = uploader(for: target)
+        s.view.fileFolders = { [weak self] in self?.folders?(target) }
+        s.view.openFile = { [weak self] file in
+            if self?.onLink?(file.absoluteString, target) != true { NSWorkspace.shared.open(file) }
+        }
         if let remote = (api as? MacDaemonClient)?.remote { s.remoteHost = remote.baseURL.host() }
         sessions[target] = s
         return s
