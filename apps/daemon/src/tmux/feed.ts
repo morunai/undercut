@@ -12,7 +12,7 @@
  * - when a window has several panes (split by hand): changing the active one leaves no trace in the processes;
  * - when it is older than MAX_AGE_MS, for what no process shows: a window renamed, or an option set, by hand.
  *
- * Without the process reader every call lists. Whoever acts on a window (open, send, delete) asks tmux itself.
+ * Without the process reader every tick lists. Whoever acts on a window (open, send, delete) asks tmux itself.
  */
 import { statSync } from "node:fs";
 import { type ProcessReader, processReader, TICK_MS } from "../system/processes";
@@ -39,7 +39,9 @@ interface Children {
 interface Listing {
   /** undefined: no server answered. */
   overview: TmuxOverview | undefined;
+  /** When it was asked for, and when it was there. */
   at: number;
+  read: number;
   /** The server's children right before the listing; undefined when it must not be reused. */
   children: string | undefined;
   /** Placeholders and their command lines: they become the program without a new process, maybe under one name. */
@@ -102,6 +104,7 @@ export class TmuxFeed {
 
   private async current(): Promise<TmuxOverview | undefined> {
     const last = this.last;
+    if (last && this.now() - last.read < TICK_MS) return last.overview; // the job before on the same tick asked
     if (last?.overview && last.children !== undefined && this.now() - last.at < MAX_AGE_MS) {
       const now = this.children(last.overview.pid);
       if (now?.key === last.children && [...last.waiting].every(([pid, args]) => now.args(pid) === args)) {
@@ -137,6 +140,7 @@ export class TmuxFeed {
     this.last = {
       overview,
       at,
+      read: this.now(),
       children: reusable ? before.key : undefined,
       waiting: new Map(waiting.map((pid) => [pid, argsBefore.get(pid)] as const)),
       socket: overview ? socketId(overview.socketPath) : undefined,

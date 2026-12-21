@@ -8,7 +8,6 @@ import { MAX_AGE_MS, TmuxFeed } from "./feed";
 import { type CliTmuxServer, createTmuxServer } from "./server";
 import { killTestServer, privateSocket, tmuxRaw, waitUntil } from "./testkit";
 
-/** Without the process reader every call lists: there is nothing to save, and nothing to get wrong. */
 const native = processReader() ? describe : describe.skip;
 
 let run = 0;
@@ -16,7 +15,7 @@ let socket: string;
 let tmux: CliTmuxServer;
 let feed: TmuxFeed;
 let listings: number;
-let now: number;
+let skew: number;
 let dir: string;
 
 beforeEach(async () => {
@@ -25,7 +24,7 @@ beforeEach(async () => {
   tmux = createTmuxServer({ socket, sessionName: "ccx" });
   await tmux.configureServer({ paneDiedCommand: "" });
   listings = 0;
-  now = 0;
+  skew = 0;
   feed = new TmuxFeed({
     tmux: {
       overview: () => {
@@ -34,7 +33,7 @@ beforeEach(async () => {
       },
       panePaths: () => tmux.panePaths(),
     },
-    now: () => now,
+    now: () => performance.now() + skew,
   });
 });
 
@@ -91,7 +90,7 @@ native("asks tmux only when something may have changed", () => {
     // Nothing shows that a window was renamed by hand: the next listing does.
     tmuxRaw(socket, "rename-window", "-t", "=ccx:=thr_a", "thr_b");
     expect(await window("thr_b")).toBeUndefined();
-    now += MAX_AGE_MS;
+    skew += MAX_AGE_MS;
     expect(await window("thr_b")).toBeDefined();
   });
 
@@ -170,6 +169,27 @@ native("asks tmux only when something may have changed", () => {
       new Map([...(await tmux.panePaths())].filter(([id]) => id === pane)) as Map<string, string>,
     );
   });
+});
+
+test("without the process reader every tick lists, once for all its jobs", async () => {
+  const plain = new TmuxFeed({
+    tmux: {
+      overview: () => {
+        listings++;
+        return tmux.overview();
+      },
+      panePaths: () => tmux.panePaths(),
+    },
+    processes: () => undefined,
+  });
+  await tmux.newWindow("thr_a", dir, {}, ["/bin/sleep", "60"]);
+  for (let tick = 1; tick <= 3; tick++) {
+    expect(await plain.serverRunning()).toBe(true);
+    expect((await plain.listWindows()).map((w) => w.name)).toEqual(["thr_a"]);
+    expect(listings).toBe(tick);
+    await nextTick();
+  }
+  expect((await plain.panePaths()).size).toBeGreaterThan(0);
 });
 
 describe("stillServing", () => {
