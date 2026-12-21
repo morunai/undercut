@@ -15,6 +15,7 @@ final class PermissionDetailTests: XCTestCase {
         XCTAssertFalse(bash.omitted)
         XCTAssertEqual(bash.full, "bun test\n")
         XCTAssertEqual(bash.note, "Run the tests")
+        XCTAssertNil(bash.rest)
         XCTAssertFalse(detail("Edit", ["file_path": "/r/a.ts", "old_string": "x"], summary: "Edit: /r/a.ts").omitted)
         XCTAssertFalse(detail("WebSearch", ["query": "swift popover"], summary: "WebSearch: swift popover").omitted)
         XCTAssertFalse(detail("ListMcpResources", [:], summary: "ListMcpResources").omitted)
@@ -30,6 +31,55 @@ final class PermissionDetailTests: XCTestCase {
         XCTAssertTrue(lines.omitted)
         XCTAssertEqual(lines.full, "cd /tmp #\nrm -rf x")
         XCTAssertTrue(detail("Bash", ["command": "ls"], summary: nil).omitted)
+    }
+
+    func testACommandOrPathComesWithItsOtherInputs() {
+        let edit = detail("Edit", ["file_path": "/r/a.ts", "old_string": "/r/a.ts", "new_string": "b\nc"], summary: "Edit: /r/a.ts")
+        XCTAssertEqual(edit.full, "/r/a.ts")
+        XCTAssertEqual(edit.rest, "new_string:\n  b\n  c\nold_string: /r/a.ts")
+        func bash(_ more: [String: Any]) -> PermissionDetail {
+            detail("Bash", ["command": "make", "description": "Build"].merging(more) { a, _ in a }, summary: "Bash: make")
+        }
+        XCTAssertEqual(bash(["timeout": 5000]).rest, "timeout: 5000")
+        XCTAssertFalse(bash(["timeout": 5000, "run_in_background": false]).omitted)
+        let unsafe = bash(["dangerouslyDisableSandbox": true])
+        XCTAssertTrue(unsafe.omitted, "the banner's line does not say it")
+        XCTAssertEqual(unsafe.full, "make")
+        XCTAssertEqual(unsafe.rest, "dangerouslyDisableSandbox: true")
+        XCTAssertTrue(bash(["run_in_background": true]).omitted)
+    }
+
+    /// Where each line on screen starts, at the popover's width.
+    private func starts(_ command: String) -> [(x: CGFloat, y: CGFloat)] {
+        let storage = NSTextStorage(attributedString: PermissionText.styled(detail("Bash", ["command": command], summary: nil)))
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 432, height: 10_000))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        var out: [(CGFloat, CGFloat)] = []
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, used, _, _, _ in
+            out.append((used.minX, used.minY))
+        }
+        return out
+    }
+
+    func testALineThatWrapsDoesNotLookLikeALineBreak() {
+        let wrapped = starts("echo " + String(repeating: "word ", count: 14) + "end")
+        XCTAssertEqual(wrapped.count, 2)
+        XCTAssertGreaterThan(wrapped[1].x, wrapped[0].x, "the rest of a line is indented")
+        // Spaces after a line break cannot imitate that: real breaks stand further apart.
+        let broken = starts("echo word\n    rm -rf x")
+        XCTAssertEqual(broken.count, 2)
+        XCTAssertGreaterThan(broken[1].y - broken[0].y, wrapped[1].y - wrapped[0].y + 3)
+    }
+
+    func testTextTallerThanThePopoverIsKnown() {
+        func text(_ command: String) -> NSAttributedString { PermissionText.styled(detail("Bash", ["command": command], summary: nil)) }
+        XCTAssertLessThan(PermissionText.height(text("ls"), width: 452), 50)
+        let long = text((0..<1500).map { "line \($0)" }.joined(separator: "\n"))
+        XCTAssertGreaterThan(PermissionText.height(long, width: 452), 320)
+        XCTAssertEqual(PermissionText.lineCount(long), 1500)
     }
 
     func testOtherToolsShowEveryInput() {
