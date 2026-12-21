@@ -84,6 +84,7 @@ const SOCKET = { size: 792, kind: 256, localPort: 268, tcpState: 344, kindTcp: 2
 const VNODE_PATHS = { size: 2352, cwd: 152, pathMax: 1024 };
 
 const S_IFCHR = 0o020000;
+const PTY_MAJOR = 16;
 /** KERN_ARGMAX of macOS: no command line is longer. */
 const ARGS_MAX = 1 << 20;
 
@@ -234,12 +235,10 @@ class DarwinProcesses implements ProcessReader {
   }
 
   terminalName(device: number): string | undefined {
-    let name = this.terminals.get(device);
-    if (name === undefined) {
-      name = this.lib.devname(device);
-      this.terminals.set(device, name);
-    }
-    return name;
+    // Every pseudo-terminal; asking for a name reads all of /dev first.
+    if (device >>> 24 === PTY_MAJOR) return `ttys${String(device & 0xffffff).padStart(3, "0")}`;
+    if (!this.terminals.has(device)) this.terminals.set(device, this.lib.devname(device));
+    return this.terminals.get(device);
   }
 
   args(pid: number): string | undefined {
