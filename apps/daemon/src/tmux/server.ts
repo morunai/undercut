@@ -403,7 +403,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
    * marker line separates the outputs. Throws when any pane is missing (tmux stops at the first failing command);
    * callers fall back to capturePane per pane.
    */
-  async capturePanes(paneIds: readonly string[]): Promise<Map<string, string>> {
+  async capturePanes(paneIds: readonly string[], opts: { ansi?: boolean } = {}): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     if (paneIds.length === 0) return out;
     const marker = `__ccx_capture_${process.pid}_${Date.now()}__`;
@@ -411,7 +411,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     for (const id of paneIds) {
       checkPaneId(id);
       if (args.length > 0) args.push(";");
-      args.push("capture-pane", "-p", "-t", id, ";", "display-message", "-p", marker);
+      args.push("capture-pane", "-p", ...(opts.ansi ? ["-e"] : []), "-t", id, ";", "display-message", "-p", marker);
     }
     const r = await this.run(args);
     if (r.code !== 0) throw paneError("capture-pane", r, paneIds.join(","));

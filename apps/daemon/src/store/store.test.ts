@@ -30,6 +30,21 @@ beforeEach(() => {
 
 afterEach(() => store.close());
 
+test("latestPermission: the newest of a thread with one of the statuses, not older than asked", () => {
+  store.insertThread(makeThread());
+  store.insertThread(makeThread({ id: "thr_b" }));
+  const add = (id: string, at: number, status: "pending" | "expired" | "cancelled" | "allowed", threadId = "thr_a") =>
+    store.insertPermission(makePermission({ id, threadId, status, createdAt: T0 + at }));
+  add("p1", 1, "expired");
+  add("p2", 2, "cancelled");
+  add("p3", 3, "allowed");
+  add("p4", 4, "expired", "thr_b");
+  const latest = (since: number) => store.latestPermission("thr_a", ["expired", "cancelled"], T0 + since)?.id;
+  expect(latest(0)).toBe("p2");
+  expect(latest(2)).toBe("p2");
+  expect(latest(3)).toBeUndefined();
+});
+
 describe("listThreads without a filter", () => {
   test("is as fresh as getThread after every kind of write, and its threads are the caller's", () => {
     const same = () => {
