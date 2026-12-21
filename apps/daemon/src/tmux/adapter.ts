@@ -199,13 +199,17 @@ export class CliTmux implements TmuxAdapter {
     const target = this.target(name);
     // One tmux invocation (commands separated by ";"), so the window gets remain-on-exit before the
     // real command runs: a command that exits instantly still leaves a dead pane to inspect/respawn.
-    const r = await this.run([
-      ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, "--", ...HOLD_CMD, ";"],
-      ...windowOptions(target, opts.kind ?? "thread"),
-      ...["respawn-pane", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
-    ]);
+    const undo = () => this.run(["kill-window", "-t", target]);
+    const r = await this.runForking(
+      [
+        ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, "--", ...HOLD_CMD, ";"],
+        ...windowOptions(target, opts.kind ?? "thread"),
+        ...["respawn-pane", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
+      ],
+      undo,
+    );
     if (r.code !== 0) {
-      await this.run(["kill-window", "-t", target]);
+      await undo();
       throw tmuxError("new-window", r);
     }
   }
@@ -219,7 +223,7 @@ export class CliTmux implements TmuxAdapter {
     const win = (await this.listWindows()).find((w) => w.name === name);
     // Never respawn a window ccx did not create (a user shell that happens to carry the name).
     if (!win?.managed) throw new CcxError("not_found", `tmux window "${name}" not found`);
-    const r = await this.run([
+    const r = await this.runForking([
       ...windowOptions(target, win.ccxKind ?? "thread"),
       // The window no longer runs a placeholder: a later window switch must not signal a channel
       // nobody waits on (that latch would release the next placeholder of this thread at once, D29.4).
@@ -334,6 +338,21 @@ export class CliTmux implements TmuxAdapter {
   /** Exact-match target for a window of our session. */
   protected target(name: string): string {
     return `=${this.sessionName}:=${name}`;
+  }
+
+  /**
+   * `run` for a command list that starts a process in a pane. macOS now and then refuses the new pane's terminal with
+   * "Device not configured" although plenty are free, when others are being closed; a moment later it works. So only a
+   * refusal that lasts is reported (ptyExhausted). `undo` removes what a failed attempt left behind.
+   */
+  protected async runForking(args: readonly string[], undo?: () => Promise<unknown>): Promise<ExecResult> {
+    for (const wait of [100, 300]) {
+      const r = await this.run(args);
+      if (r.code === 0 || !ptyExhausted(r.stderr)) return r;
+      await undo?.();
+      await Bun.sleep(wait);
+    }
+    return this.run(args);
   }
 
   /** Every tmux call: argv only, scrubbed env (D27), never a shell. */
