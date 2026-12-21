@@ -64,12 +64,18 @@ enum WorkIcon: Hashable, Sendable {
         return plain
     }
 
-    /// The icon of a thread (derives: keep it, see `ThreadIcons`). A terminal no claude ran in keeps the terminal mark
-    /// unless an icon was chosen: "Dev server" is a shell first.
+    /// The icon of a thread (derives: keep it, see `ThreadIcons`).
     static func of(_ thread: CcxThread) -> WorkIcon {
-        let shell = thread.kind == .terminal && thread.activeSessionID == nil && thread.claudeRunning != true
+        let shell = isShell(thread)
         return resolve(chosen: thread.icon?.kind, title: shell ? "" : thread.title, branch: shell ? nil : thread.branch,
                        plain: plain(for: thread))
+    }
+
+    /// A terminal that keeps the terminal mark unless an icon was chosen: no claude ran in it ("Dev server" is a shell
+    /// first), or its title is the command in the foreground, which would change the icon with every command typed.
+    static func isShell(_ thread: CcxThread) -> Bool {
+        guard thread.kind == .terminal else { return false }
+        return thread.titleSource == .job || (thread.activeSessionID == nil && thread.claudeRunning != true)
     }
 
     /// The plain mark of a thread: a terminal, a worktree of its own, or Claude in the project folder.
@@ -92,14 +98,14 @@ struct ThreadIcons: Sendable {
         var title: String
         var branch: String?
         var chosen: String?
-        var ran: Bool
+        var shell: Bool
         var plain: WorkIcon
 
         init(_ t: CcxThread) {
             title = t.title
             branch = t.branch
             chosen = t.icon?.kind
-            ran = t.activeSessionID != nil || t.claudeRunning == true
+            shell = WorkIcon.isShell(t)
             plain = .plain(for: t)
         }
     }
