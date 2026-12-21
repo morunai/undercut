@@ -319,6 +319,33 @@ describe("large files", () => {
     expect(held()).toBeLessThan(1000);
   });
 
+  test("after a line of many megabytes the event loop still runs every few lines", async () => {
+    const path = join(tempDir("inc-"), "s.jsonl");
+    large(path, 3000); // 4 KB each
+    const blob = JSON.stringify({ type: "api-request-blob", blob: "a".repeat(9 << 20) });
+    writeFileSync(path, `${blob}\n${readFileSync(path, "utf8")}`);
+    let sinceTurn = 0;
+    let most = 0;
+    const cache = new TranscriptFileCache({
+      normalizeLine: (l: unknown, c: LineContext) => {
+        most = Math.max(most, ++sinceTurn);
+        return norm.normalizeLine(l, c);
+      },
+    });
+    let parsing = true;
+    const turn = () => {
+      sinceTurn = 0;
+      if (parsing) setImmediate(turn);
+    };
+    setImmediate(turn);
+    const parsed = await cache.read(path, ctx);
+    parsing = false;
+    expect(most).toBeGreaterThan(0);
+    // One read is about 130 lines.
+    expect(most).toBeLessThan(500);
+    expect(facts(parsed)).toEqual(facts(scratch(path)));
+  });
+
   test("readers at the same time share one parse; one that comes after an append sees it", async () => {
     const path = join(tempDir("inc-"), "s.jsonl");
     large(path, 2000);
