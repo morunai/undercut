@@ -457,6 +457,11 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
     return this.pathFor(sessionId, session?.transcriptPath, query.agentId);
   }
 
+  /** Where the line with `uuid` probably is in the transcript at `path`; undefined when it was not parsed lately. */
+  lineHint(path: string, uuid: string): { start: number; length: number } | undefined {
+    return this.cache.place(path, uuid);
+  }
+
   private async pathFor(sessionId: string, known: string | undefined, agentId: string | undefined) {
     if (agentId !== undefined) return this.locateSubagent(sessionId, agentId);
     return known && isFile(known) && classifyTranscriptPath(this.projectsDir, known) ? known : this.locate(sessionId);
