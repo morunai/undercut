@@ -171,7 +171,7 @@ native("asks tmux only when something may have changed", () => {
   });
 });
 
-test("without the process reader every tick lists, once for all its jobs", async () => {
+test("without the process reader every call lists", async () => {
   const plain = new TmuxFeed({
     tmux: {
       overview: () => {
@@ -183,13 +183,38 @@ test("without the process reader every tick lists, once for all its jobs", async
     processes: () => undefined,
   });
   await tmux.newWindow("thr_a", dir, {}, ["/bin/sleep", "60"]);
-  for (let tick = 1; tick <= 3; tick++) {
-    expect(await plain.serverRunning()).toBe(true);
+  for (let call = 1; call <= 3; call++) {
     expect((await plain.listWindows()).map((w) => w.name)).toEqual(["thr_a"]);
-    expect(listings).toBe(tick);
-    await nextTick();
+    expect(listings).toBe(call);
   }
   expect((await plain.panePaths()).size).toBeGreaterThan(0);
+});
+
+test("a call made while a listing is under way does not miss what happened since that began", async () => {
+  await feed.listWindows();
+  let release = () => {};
+  const held = new Promise<void>((ok) => {
+    release = ok;
+  });
+  let hold = true;
+  const slow = new TmuxFeed({
+    tmux: {
+      overview: async () => {
+        const seen = await tmux.overview();
+        if (hold) await held;
+        return seen;
+      },
+      panePaths: () => tmux.panePaths(),
+    },
+  });
+  const first = slow.listWindows();
+  await Bun.sleep(100);
+  await tmux.newWindow("thr_a", dir, {}, ["/bin/sleep", "60"]);
+  const second = slow.listWindows();
+  hold = false;
+  release();
+  expect(await first).toEqual([]);
+  expect((await second).map((w) => w.name)).toEqual(["thr_a"]);
 });
 
 describe("stillServing", () => {
