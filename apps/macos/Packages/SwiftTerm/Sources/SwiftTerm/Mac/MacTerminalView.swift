@@ -1393,6 +1393,15 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
            !eventFlags.contains(.command),
            (!eventFlags.contains(.option) || optionAsMetaKey),
            let functionKey = kittyFunctionalKey(from: event) {
+            // ⌥←, ⌥→ and ⌥⌦ as Terminal.app sends them (ESC b, f, d): shells bind those to words, not `CSI 1;3D`.
+            if eventFlags.intersection([.option, .shift, .control, .command]) == .option {
+                switch functionKey {
+                case .left: send (EscapeSequences.emacsBack); return
+                case .right: send (EscapeSequences.emacsForward); return
+                case .delete: send ([0x1b, 0x64]); return
+                default: break
+                }
+            }
             let modifiers = kittyModifiers(from: event, includeOption: optionAsMetaKey)
             let isUnmodifiedPageKey = (functionKey == .pageUp || functionKey == .pageDown)
                 && modifiers.intersection([.shift, .alt, .ctrl]).isEmpty
