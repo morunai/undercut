@@ -99,6 +99,23 @@ describe("locate (D2)", () => {
   });
 });
 
+describe("locateAll", () => {
+  test("finds what locate() finds, leaves out unknown and duplicate ids", async () => {
+    const { tailer, root } = setup();
+    mkdirSync(join(root, "-other"), { recursive: true });
+    cpSync(join(root, SLUG, `${COMPACT}.jsonl`), join(root, "-other", `${COMPACT}.jsonl`));
+    const gone = "ffffffff-0000-4000-8000-000000000000";
+    const found = await tailer.locateAll([PARENT, BASIC, COMPACT, gone, "../etc"]);
+    expect([...found].sort()).toEqual(
+      [
+        [PARENT, join(root, LSLUG, `${PARENT}.jsonl`)],
+        [BASIC, join(root, SLUG, `${BASIC}.jsonl`)],
+      ].sort() as [string, string][],
+    );
+    expect(tailer.locate(COMPACT)).rejects.toThrow(CcxError);
+  });
+});
+
 describe("page (GET /v1/threads/:id/transcript, D7)", () => {
   test("active chain only: the abandoned rewind branch is skipped; oldest first", async () => {
     const { tailer, store } = setup({ copy: [SLUG] });

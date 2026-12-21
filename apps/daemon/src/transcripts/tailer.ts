@@ -25,6 +25,7 @@ import {
   statSync,
   watch,
 } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
   TRANSCRIPT_PAGE_DEFAULT,
@@ -369,6 +370,35 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
     if (hit) this.located.set(sessionId, hit);
     else this.located.delete(sessionId);
     return hit;
+  }
+
+  /** locate() for many sessions: the project folders are listed once. Unknown and duplicate ids are left out. */
+  async locateAll(sessionIds: readonly string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const missing = new Map<string, string[]>();
+    const slice = new WorkSlice();
+    for (const id of sessionIds) {
+      const cached = this.located.get(id);
+      if (cached && isFile(cached)) out.set(id, cached);
+      else if (isSafeId(id)) missing.set(`${id}.jsonl`, []);
+      await slice.pause();
+    }
+    if (missing.size === 0) return out;
+    for (const slug of listDirs(this.projectsDir)) {
+      const dir = join(this.projectsDir, slug);
+      for (const name of await readdir(dir).catch(() => [])) missing.get(name)?.push(join(dir, name));
+    }
+    for (const [name, paths] of missing) {
+      const files = paths.filter(isFile);
+      const id = name.slice(0, -".jsonl".length);
+      if (files.length !== 1) {
+        this.located.delete(id);
+        continue;
+      }
+      this.located.set(id, files[0] as string);
+      out.set(id, files[0] as string);
+    }
+    return out;
   }
 
   /** Subagent transcript of a session (flat or nested under workflows/). */
