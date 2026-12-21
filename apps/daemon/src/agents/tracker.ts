@@ -262,7 +262,7 @@ export class DefaultAgentTracker implements AgentTracker {
 
   private onBackgroundTasks(s: Extract<AgentSignal, { kind: "background_tasks" }>, changed: Map<string, Agent>): void {
     const listed = new Map(s.tasks.map((t) => [t.id, t]));
-    const workflowRuns = s.tasks.some((t) => t.type === "workflow");
+    const workflowRuns = s.tasks.some((t) => t.type === "workflow" && !NOTIFICATION_STATUS[t.status ?? ""]);
     for (const a of this.store.listAgents({ sessionId: s.sessionId, status: OPEN_AGENT_STATUSES })) {
       const key = a.kind === "shell" ? a.backgroundTaskId : a.agentId;
       // Rows without their id yet (PostToolUse not seen) cannot be compared.

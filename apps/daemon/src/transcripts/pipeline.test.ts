@@ -273,6 +273,37 @@ describe("D21 interrupted", () => {
   });
 });
 
+describe("a workflow's agents whose SubagentStop was missed (the daemon was down)", () => {
+  test("sweep closes those with a result in the run's journal, not a restarted or half-written one", async () => {
+    await boot([]);
+    const sid = "e0000000-0000-4000-8000-00000000000f";
+    claim("thr_a", sid);
+    const run = join(root, SLUG, sid, "subagents", "workflows", "wf_1");
+    mkdirSync(run, { recursive: true });
+    const ids = ["a0000000000000w11", "a0000000000000w12", "a0000000000000w13", "a0000000000000w14"] as const;
+    for (const id of ids) {
+      t.agents.apply({
+        kind: "agent_meta",
+        sessionId: sid,
+        agentId: id,
+        meta: { description: id, agentType: "workflow-subagent" },
+        transcriptPath: join(run, `agent-${id}.jsonl`),
+        at: T0,
+      });
+    }
+    const entry = (type: string, agentId: string) => `${JSON.stringify({ type, agentId, result: "x" })}\n`;
+    writeFileSync(
+      join(run, "journal.jsonl"),
+      `${JSON.stringify({ type: "launched" })}\n${ids.map((id) => entry("started", id)).join("")}` +
+        `${entry("result", ids[0])}${entry("result", ids[1])}${entry("started", ids[1])}` +
+        entry("result", ids[2]).slice(0, 30),
+    );
+    expect((await t.pipeline.sweep(T0 + 9)).map((a) => a.agentId)).toEqual([ids[0]]);
+    expect(store.getAgent(`agent:${ids[0]}`)).toMatchObject({ status: "done", endedAt: T0 + 9 });
+    for (const id of ids.slice(1)) expect(store.getAgent(`agent:${id}`)?.status).toBe("running");
+  });
+});
+
 describe("session names (custom-title / ai-title)", () => {
   test("a thread's main transcript: the batch's latest names reach the sink; a /rename in the batch is explicit", async () => {
     const seen: Parameters<SessionTitleSink["sessionTitled"]>[0][] = [];

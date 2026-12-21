@@ -331,7 +331,7 @@ export class HookAgentTracker implements AgentTracker {
 
   private reconcile(s: Extract<AgentSignal, { kind: "background_tasks" }>): Agent[] {
     const listed = new Map(s.tasks.map((t) => [t.id, t]));
-    const workflowRuns = s.tasks.some((t) => t.type === "workflow");
+    const workflowRuns = s.tasks.some((t) => t.type === "workflow" && !NOTIFICATION_STATUS[t.status ?? ""]);
     const out: Agent[] = [];
     for (const row of this.deps.store.listAgents({ sessionId: s.sessionId, status: OPEN })) {
       const key = row.kind === "subagent" ? row.agentId : row.backgroundTaskId;
