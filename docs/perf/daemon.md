@@ -171,3 +171,58 @@ with unchanged values, one move of the spinner.
 
 CPU meanwhile: daemon 4.60 / 3.94 %, the programs it starts 8.01 / 7.32 %, tmux server 0.60 / 0.66 %. The daemon writes 84 /
 85 KB/s to its files. Health p99 2.1 / 86 ms, worst 10 / 133 ms (run 4 competed with other work for the cores).
+
+## 2026-12-21: transcripts are parsed once
+
+Against the baseline above (`89fd621`), same Mac, from source, old and new code run in turns. Each cell is run 1 / run 2.
+The Mac was in use (load average 6 to 12).
+
+`bun scripts/perf/daemon-scenarios.ts transcripts`, 50 MB per session:
+
+| Request | Clients | Time p50, before | after | Health worst, before | after |
+|---|---|---|---|---|---|
+| Cold | 1 | 125 / 88 ms | 83 / 80 ms | 115 / 78 ms | 2.9 / 2.4 ms |
+| Warm, 10 times | 1 | 2.1 / 2.4 ms | 0.9 / 0.6 ms | 1.6 / 1.0 ms | 0.5 / 0.3 ms |
+| Ten older pages | 1 | 2.3 / 2.3 ms | 1.8 / 1.4 ms | 2.5 / 3.3 ms | 0.7 / 0.6 ms |
+| Right after an append, 5 times | 1 | 73 / 87 ms | 1.1 / 1.1 ms | 76 / 121 ms | 7.3 / 1.3 ms |
+| When the append's event arrives, 5 times | 1 | 82 / 69 ms | 1.1 / 0.8 ms | 124 / 75 ms | 4.7 / 2.3 ms |
+| Cold | 2 | 217 / 200 ms | 71 / 60 ms | 208 / 190 ms | 4.2 / 1.1 ms |
+| Warm, 10 times | 2 | 5.7 / 5.0 ms | 0.8 / 0.6 ms | 8.4 / 5.0 ms | 0.9 / 0.3 ms |
+| Ten older pages | 2 | 5.7 / 4.8 ms | 2.1 / 1.6 ms | 7.4 / 5.3 ms | 2.2 / 1.0 ms |
+| Right after an append, 5 times | 2 | 152 / 211 ms | 1.3 / 1.2 ms | 210 / 644 ms | 4.5 / 6.6 ms |
+| When the append's event arrives, 5 times | 2 | 143 / 130 ms | 1.1 / 1.0 ms | 151 / 133 ms | 1.2 / 1.9 ms |
+
+Five appends with their pages cost 47 to 74 ms of daemon CPU instead of 490 to 1088 ms. Peak RSS is 183 / 182 MB instead of
+1070 / 1842 MB. Single stalls of 17 to 20 ms were seen in the append rows of another run.
+
+`bun scripts/perf/daemon-scenarios.ts lineage`, 20 unrelated transcripts of 50 MB in the project folder, one run each:
+
+| New session | Health worst, before | after | Daemon CPU, before | after | Peak RSS, before | after |
+|---|---|---|---|---|---|---|
+| First | 1121 ms | 9.4 ms | 874 ms | 535 ms | 1348 MB | 91 MB |
+| Second | 588 ms | 15.8 ms | 728 ms | 464 ms | 1538 MB | 87 MB |
+| Third | 663 ms | 4.6 ms | 799 ms | 384 ms | 1487 MB | 89 MB |
+
+Measured with one-off scripts:
+
+| Metric | Before | After |
+|---|---|---|
+| A 50 MB history copied into the projects tree: health worst | 123 / 99 ms | 16.6 / 8.3 ms |
+| The same: peak RSS | 430 / 429 MB | 190 / 208 MB |
+| The same: `transcript.appended` events for its 15 050 messages | 31 | 191 |
+| One transcript image, before any page was read, p50 of 10 | 11.6 / 12.1 ms | 0.5 / 0.4 ms |
+| Find in a terminal's history, one line wrapped over 10 000 rows | 198 / 193 ms | 3.1 / 3.2 ms |
+| Find, a log of 50 000 lines | 14.7 / 13.9 ms | 6.0 / 5.3 ms |
+
+What changed:
+
+1. **An index instead of whole parses** (`transcripts/cache.ts`). The daemon keeps one small entry per line and the
+   messages at the end of the file. After an append only the new bytes are parsed; older messages are read again from
+   their place. A file that did anything but grow is parsed again in full, 512 KB per turn of the event loop, also when
+   it holds a line of many megabytes.
+2. **Large appends in steps** of 256 KB (`transcripts/tailer.ts`), and the 30 s rescan pauses too.
+3. **The search for a session's origin** (`transcripts/create.ts`, `search.ts`) skips files that are younger than the
+   session or were last written before the copied line, and searches the others as bytes, without holding the event loop.
+4. **Images** are read from the place of their line, and **Find** compares every row once.
+
+The `events` scenario is unchanged within noise (daemon CPU 4.49 / 4.36 % before, 3.85 / 3.77 % after): its costs are elsewhere.
