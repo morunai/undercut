@@ -325,6 +325,27 @@ describe("mouse selection (real tmux client in a PTY)", () => {
     await expectTyped("k", "k");
   });
 
+  test("another client's leaving does not end it", async () => {
+    const bridge = new TmuxPtyBridge({ tmux, resolveWindow: (id) => id });
+    const other = await bridge.open(WINDOW, { cols: 80, rows: 24 }, () => {});
+    try {
+      other.write("\x1b[I");
+      await Bun.sleep(400);
+      session.write(DRAG);
+      await waitUntil(selected);
+      await Bun.sleep(300);
+      other.write("\x1b[O");
+      await Bun.sleep(300);
+      expect(selected()).toBe(true);
+      session.write("\x1b[O");
+      await waitUntil(async () => !(await inMode()));
+      session.write("\x1b[I");
+      await Bun.sleep(300);
+    } finally {
+      await other.close();
+    }
+  });
+
   test.skipIf(tmuxVersion >= 3.8)("leaving the terminal keeps a selection in the history", async () => {
     await scrollBack();
     session.write(DRAG);

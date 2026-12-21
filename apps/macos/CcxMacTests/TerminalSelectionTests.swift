@@ -155,14 +155,44 @@ final class TerminalSelectionTests: XCTestCase {
     // MARK: Wheel
 
     func testTheWheelSendsOneReportPerLineToAProgramThatOwnsTheMouse() {
-        func reports(_ mode: String) -> Int {
+        func reports(_ mode: String, perReport: CGFloat? = nil) -> Int {
             let (view, sink, _) = makeView(mouse: mode)
+            if let perReport { view.wheelLinesPerReport = perReport }
             let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 10, wheel2: 0, wheel3: 0)!
             view.scrollWheel(with: NSEvent(cgEvent: cg)!)
             return sink.text.components(separatedBy: "\u{1b}[<64;").count - 1
         }
         XCTAssertEqual(reports(programMouse), 10)
         XCTAssertEqual(reports(tmuxMouse), 4, "tmux scrolls several lines per report")
+        XCTAssertEqual(reports(tmuxMouse, perReport: 1), 30, "three lines a notch where it scrolls one per report")
+    }
+
+    // MARK: Another app
+
+    func testSwitchingAppsWithASelectionTellsTmuxOnceAndOnlyThen() {
+        let (view, sink, window) = makeView(mouse: tmuxMouse + "\u{1b}[?1004h")
+        XCTAssertTrue(window.makeFirstResponder(view))
+        func key(_ name: Notification.Name) { NotificationCenter.default.post(name: name, object: window) }
+        func select() {
+            view.mouseDown(with: mouse(.leftMouseDown, point(view, 1, 1), window))
+            view.mouseDragged(with: mouse(.leftMouseDragged, point(view, 8, 1), window))
+            view.mouseUp(with: mouse(.leftMouseUp, point(view, 8, 1), window))
+            view.copyFromProgram("picked")
+            sink.sent = []
+        }
+        sink.sent = []
+        key(NSWindow.didResignKeyNotification); key(NSWindow.didBecomeKeyNotification)
+        XCTAssertEqual(sink.text, "", "nothing selected")
+        select()
+        key(NSWindow.didResignKeyNotification); key(NSWindow.didBecomeKeyNotification)
+        XCTAssertEqual(sink.text, "\u{1b}[O\u{1b}[I")
+        XCTAssertFalse(view.canCopy)
+        // In the history the selection stays, and so does what ⌘C copies.
+        view.isScrolledBack = { true }
+        select()
+        key(NSWindow.didResignKeyNotification); key(NSWindow.didBecomeKeyNotification)
+        XCTAssertEqual(sink.text, "")
+        XCTAssertTrue(view.canCopy)
     }
 
     // MARK: Menu

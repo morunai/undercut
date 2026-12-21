@@ -458,6 +458,8 @@ final class TerminalPool {
     var onLink: ((String, PtyTarget) -> Bool)?
     /// Folders a target's relative paths are taken from; nil: another Mac's (AppModel).
     var folders: ((PtyTarget) -> [String]?)?
+    /// Whether a target shows its history (AppModel).
+    var isScrolledBack: ((PtyTarget) -> Bool)?
     /// A plain click in any terminal (AppModel sends a Markdown card behind it).
     var onClick: (() -> Void)?
 
@@ -472,6 +474,7 @@ final class TerminalPool {
         s.view.onClick = { [weak self] in self?.onClick?() }
         s.view.uploader = uploader(for: target)
         s.view.fileFolders = { [weak self] in self?.folders?(target) }
+        s.view.isScrolledBack = { [weak self] in self?.isScrolledBack?(target) ?? false }
         s.view.openFile = { [weak self] file in
             if self?.onLink?(file.absoluteString, target) != true { NSWorkspace.shared.open(file) }
         }
