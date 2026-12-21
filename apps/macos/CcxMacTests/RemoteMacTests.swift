@@ -46,6 +46,17 @@ final class RemoteMacTests: XCTestCase {
         XCTAssertEqual(store.mac("dev_c")?.host, "studio.tail1234.ts.net")
     }
 
+    func testAppTransportSecurityAllowsBothTailscalePairingAddresses() throws {
+        // Check the built app. URLSession otherwise rejects the request before the daemon sees it.
+        let ats = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "NSAppTransportSecurity") as? [String: Any])
+        XCTAssertNotEqual(ats["NSAllowsArbitraryLoads"] as? Bool, true)
+        let domains = try XCTUnwrap(ats["NSExceptionDomains"] as? [String: [String: Any]])
+        XCTAssertEqual(Set(domains.keys), ["100.64.0.0/10", "ts.net"])
+        XCTAssertEqual(domains["100.64.0.0/10"]?["NSExceptionAllowsInsecureHTTPLoads"] as? Bool, true)
+        XCTAssertEqual(domains["ts.net"]?["NSExceptionAllowsInsecureHTTPLoads"] as? Bool, true)
+        XCTAssertEqual(domains["ts.net"]?["NSIncludesSubdomains"] as? Bool, true)
+    }
+
     func testRemoteClientUsesItsDeviceKeyAndAddress() async throws {
         let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test-nonexistent", "CCX_PORT": "47993"])
         let remote = mac("dev_a").endpoint
