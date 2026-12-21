@@ -4,7 +4,7 @@
  * copy mode, and the next key must leave it AND reach the program, while mouse selection, wheel scrolling and focus
  * reports keep the scrolled-back view. The program is a raw-mode recorder (every byte it reads goes to a file).
  */
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PtySession } from "../interfaces";
@@ -257,6 +257,16 @@ describe("mouse selection (real tmux client in a PTY)", () => {
     [...screen.matchAll(/\]52;[^;]*;([A-Za-z0-9+/=]*)/g)].map((m) => Buffer.from(m[1] as string, "base64").toString());
   const selected = () => tmuxRaw(socket, "display-message", "-p", "-t", paneId, "#{selection_present}").trim() === "1";
   const offset = async () => (await tmux.panePosition(paneId)).offset;
+  /** The drag is over for tmux: copied, and pinned. */
+  const pinned = () =>
+    tmuxRaw(socket, "display-message", "-p", "-t", paneId, "#{selection_present}#{selection_active}").trim() === "10";
+
+  beforeEach(async () => {
+    session.write("\x1b[I");
+    await tmux.scrollPane(paneId, { kind: "live" });
+    // Not the previous gesture's second click.
+    await Bun.sleep(400);
+  });
 
   test("scrolled back: a drag copies, stays selected in the same view, and a click drops it", async () => {
     await scrollBack();
@@ -277,8 +287,7 @@ describe("mouse selection (real tmux client in a PTY)", () => {
   test("scrolling after a drag leaves the selection as it was", async () => {
     await scrollBack();
     session.write(DRAG);
-    await waitUntil(selected);
-    await Bun.sleep(200);
+    await waitUntil(pinned);
     const ends = () =>
       tmuxRaw(
         socket,

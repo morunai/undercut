@@ -206,7 +206,14 @@ export class CliTmux implements TmuxAdapter {
         ...windowOptions(target, opts.kind ?? "thread"),
         ...["respawn-pane", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
       ],
-      undo,
+      {
+        undo,
+        // tmux runs the whole list before it looks at an exit, so the options still come first.
+        direct: [
+          ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, ...envArgs, "--", ...argv],
+          ...[";", ...windowOptions(target, opts.kind ?? "thread").slice(0, -1)],
+        ],
+      },
     );
     if (r.code !== 0) {
       await undo();
@@ -341,18 +348,24 @@ export class CliTmux implements TmuxAdapter {
   }
 
   /**
-   * `run` for a command list that starts a process in a pane. macOS now and then refuses the new pane's terminal with
-   * "Device not configured" although plenty are free, when others are being closed; a moment later it works. So only a
-   * refusal that lasts is reported (ptyExhausted). `undo` removes what a failed attempt left behind.
+   * `run` for a command list that starts a process in a pane. respawn-pane gives its pane's terminal back and asks for
+   * a new one at once; macOS then hands out the same one and refuses it ("Device not configured") while the process
+   * just killed still has it open. So a refusal is tried again a moment later, and only one that lasts is reported
+   * (ptyExhausted). A new window tries again without the respawn: `undo` removes the failed one, `direct` starts the
+   * command in it right away.
    */
-  protected async runForking(args: readonly string[], undo?: () => Promise<unknown>): Promise<ExecResult> {
+  protected async runForking(
+    args: readonly string[],
+    newWindow?: { undo: () => Promise<unknown>; direct: readonly string[] },
+  ): Promise<ExecResult> {
+    let r = await this.run(args);
     for (const wait of [100, 300]) {
-      const r = await this.run(args);
       if (r.code === 0 || !ptyExhausted(r.stderr)) return r;
-      await undo?.();
+      await newWindow?.undo();
       await Bun.sleep(wait);
+      r = await this.run(newWindow?.direct ?? args);
     }
-    return this.run(args);
+    return r;
   }
 
   /** Every tmux call: argv only, scrubbed env (D27), never a shell. */
