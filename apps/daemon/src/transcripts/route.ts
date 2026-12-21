@@ -12,6 +12,7 @@ import { TRANSCRIPT_PARAMS, type TranscriptPage } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { TranscriptQuery, TranscriptTailer } from "../interfaces";
 import { parseMediaQuery, readMedia } from "./media";
+import type { DefaultTranscriptTailer } from "./tailer";
 
 export function parseTranscriptQuery(threadId: string, params: URLSearchParams): TranscriptQuery {
   const q: TranscriptQuery = { threadId };
@@ -40,14 +41,14 @@ export async function handleTranscriptRequest(
 
 /** GET /v1/threads/:id/media: one image referenced by the transcript (see transcripts/media.ts). */
 export async function handleMediaRequest(
-  tailer: Pick<TranscriptTailer, "resolvePath">,
+  tailer: Pick<TranscriptTailer, "resolvePath"> & Partial<Pick<DefaultTranscriptTailer, "lineHint">>,
   threadId: string,
   params: URLSearchParams,
 ): Promise<Response> {
   const q = parseMediaQuery(threadId, params);
   const path = await tailer.resolvePath(q.transcript);
   if (!path) throw new CcxError("not_found", "this thread has no transcript yet");
-  const { body, contentType } = await readMedia(path, q);
+  const { body, contentType } = await readMedia(path, q, tailer.lineHint?.(path, q.uuid));
   return new Response(body, {
     headers: { "content-type": contentType, "cache-control": "private, max-age=86400, immutable" },
   });
