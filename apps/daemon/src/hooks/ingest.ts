@@ -67,7 +67,7 @@ import {
   TMUX_PANE_RE,
 } from "./payload";
 import { DEFAULT_HOOK_RATE_LIMIT, type RateLimitOptions, TokenBucketLimiter } from "./ratelimit";
-import { parseStatusline } from "./statusline";
+import { StatuslineRelay } from "./statusline-relay";
 import { createUnmanagedSessions, unmanagedTitle } from "./unmanaged";
 
 export interface HookIngestServiceDeps {
@@ -138,6 +138,7 @@ export class DaemonHookIngest implements HookIngest {
   /** Q2: last SessionEnd(reason=resume) per thread, the parent of the next unknown-id SessionStart(fork). */
   private readonly branchEnds = new Map<string, { sessionId: string; at: number }>();
   private readonly background = new Set<Promise<unknown>>();
+  private readonly statuslines: StatuslineRelay;
 
   constructor(private readonly deps: HookIngestServiceDeps) {
     const rl = deps.rateLimit === undefined ? DEFAULT_HOOK_RATE_LIMIT : deps.rateLimit;
@@ -148,6 +149,7 @@ export class DaemonHookIngest implements HookIngest {
     this.exporter =
       deps.exporter ?? createStopExporter({ fallbackDir: deps.exportsDir, ...(deps.log ? { log: deps.log } : {}) });
     this.pusher = deps.pusher ?? noopPusher;
+    this.statuslines = new StatuslineRelay(deps);
     this.exists = deps.fileExists ?? existsSync;
     this.maxPending = deps.maxPendingPerThread ?? 16;
   }
@@ -246,6 +248,11 @@ export class DaemonHookIngest implements HookIngest {
   /** Resolves when every background Stop export started so far has finished (tests, shutdown). */
   async whenIdle(): Promise<void> {
     while (this.background.size > 0) await Promise.allSettled([...this.background]);
+  }
+
+  /** Shutdown: samples still held go to the store. */
+  close(): void {
+    this.statuslines.close();
   }
 
   // -- thread resolution (D8, S9) ---------------------------------------------------------------
@@ -656,8 +663,7 @@ export class DaemonHookIngest implements HookIngest {
 
   private onStatusline(thread: Thread, sid: string | undefined, p: Payload, now: number): void {
     const { store, bus } = this.deps;
-    const statusline = store.upsertStatusline(parseStatusline(thread.id, p, now, store.getStatusline(thread.id)));
-    bus.publish("statusline", { statusline }, thread.id);
+    this.statuslines.take(thread.id, p, now);
     // Unmanaged threads take the session name as their title until the user renames them.
     const name = str(p, "session_name", 200);
     if (thread.unmanaged && sid && name && thread.title === unmanagedTitle(sid)) {
