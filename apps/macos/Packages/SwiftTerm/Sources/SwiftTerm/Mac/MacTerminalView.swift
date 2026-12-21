@@ -316,6 +316,10 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     var colors: [NSColor?] = Array(repeating: nil, count: 256)
     var trueColors: [Attribute.Color:NSColor] = [:]
     var transparent = TTColor.transparent ()
+    /// The rows as last laid out (RowPictures.swift).
+    let rowPictures = RowPictures()
+    /// Counts changes of the fonts and colours that pictures were laid out with.
+    var renderGeneration = 0
     var isBigSur = true
     
     /// This flag is automatically set to true after the initializer is called, if running on a system older than BigSur.
@@ -595,6 +599,8 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
 
     open override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        // Nothing is drawn meanwhile: no pictures to keep.
+        if window == nil { rowPictures.clear() }
         startWindowMouseMovedFallback()
         updateTextBlinkLifecycle()
 #if canImport(MetalKit)
