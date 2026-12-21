@@ -145,7 +145,9 @@ Swift: `ThreadActivity` with `threadID`, `elapsedSEC`, `startedAt`, `tokensDirec
    "glyph": "✻", "elapsedSec": 36, "text": "✻ Brewed for 36s", "updatedAt": 1797270036000}}}
 ```
 `payload.activity` **absent** = clear the indicator (new turn starting, claude exited, nothing on screen).
-Sent only when verb / tokens / elapsed / state change (in practice about once a second per working thread).
+Sent when the verb, the tokens or the state change, or when the elapsed time no longer fits `startedAt` (the Mac slept);
+not for every second that passes: tick the timer locally from `startedAt`. `StateSnapshot.activities` always has the
+latest reading.
 Keep a `threadId → ThreadActivity` map; do not store it on `Thread` (it is not part of `thread.updated`).
 
 ### `StateSnapshot.activities` (new, optional)
@@ -1119,7 +1121,7 @@ none. `ccx setup` carries it into the LaunchAgent like `CCX_WORKTREE_ROOT`.
 When Claude (or the user) runs `git branch -m`, `git switch`, `git checkout -b` … in a thread's worktree,
 `Thread.branch` follows and a `thread.updated` is published: right after a PostToolUse Bash hook whose command
 mentions `git … branch|switch|checkout|…` (~300 ms), and by a HEAD read of every thread worktree every 15 s
-(`git symbolic-ref`; folders without access are skipped). Before a delete (and its preview) the branch is read again.
+(folders without access are skipped). Before a delete (and its preview) the branch is read again.
 
 | What happened | `branch` | `ownsBranch` |
 |---|---|---|

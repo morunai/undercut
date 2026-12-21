@@ -99,6 +99,7 @@ before this change). A shell window the user opens inside session `ccx` is never
   assume a thread has a worktree or branch (desktop header, iOS composer/thread screen).
 - Store schema v3: `projects.kind`, `threads.cwd` (back-filled from `worktree_path`), absent worktree/branch stored as
   `''`, table `lane_owners`.
-- Cost: one `git worktree list` per child repo every 30 s plus one `git status` per lane. A workspace with tens of repos
-  is fine; hundreds would want the fswatch variant.
+- Cost: at most one `git worktree list` per child repo every 30 s plus one `git status` per lane. While refs, index and
+  config are the same and the file system reported no change in the lane, neither runs (`git/watch.ts`; git status at
+  least every 5 min).
 - Fixtures and tests use a synthetic workspace `acme/` with child repos `api/` and `web/`.
