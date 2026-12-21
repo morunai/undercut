@@ -211,7 +211,7 @@ private struct ThreadHeader: View {
                 .buttonStyle(.plain)
             }
             if store.indicator(for: thread, now: .now) != nil {
-                LiveWorkingLine(thread: thread, font: .system(size: 12))
+                LiveWorkingLine(thread: thread, size: 12)
             }
         } trailing: {
             if let mode = thread.permissionMode, mode != "default" {
