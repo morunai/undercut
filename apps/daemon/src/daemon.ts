@@ -28,6 +28,7 @@ import { CcxError } from "./errors";
 import { InMemoryEventBus } from "./events";
 import { RemoteFiles } from "./files/service";
 import { createWorktreeManager } from "./git";
+import { WorktreeWatch } from "./git/watch";
 import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
 import { claudeConfigDir, ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
@@ -254,10 +255,13 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       (await transcripts?.tailer.locate(sessionId).catch(() => undefined)) !== undefined;
 
     const worktrees = createWorktreeManager();
+    // The trackers' periodic passes: git runs only when a worktree, its branch or its files may have changed.
+    const watchedWorktrees = new WorktreeWatch({ git: worktrees, log });
+    cleanups.push(() => watchedWorktrees.stop());
     // ADR 0003: lanes of workspace projects (observed git worktrees; never created or removed by ccx).
     const lanes = new LaneTracker({
       store,
-      git: worktrees,
+      git: watchedWorktrees,
       bus,
       clock,
       tmux,
@@ -288,6 +292,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const worktreeTracker = new WorktreeTracker({
       store,
       git: worktrees,
+      watched: watchedWorktrees,
       bus,
       ...(opts.laneScanMs !== undefined ? { intervalMs: opts.laneScanMs } : {}),
       log,

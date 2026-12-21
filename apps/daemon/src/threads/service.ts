@@ -63,6 +63,7 @@ import { folderGate } from "../access";
 import { CcxError } from "../errors";
 import { type BranchGit, createBranchGit } from "../git/branches";
 import { checkoutOf } from "../git/common-dir";
+import { headBranch } from "../git/head";
 import { folderNameForBranch, isFolderName } from "../git/worktrees";
 import type {
   Clock,
@@ -1611,13 +1612,14 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (!project || project.kind === "workspace") return thread;
     if (!folderGate().mayTouch(path) || !existsSync(path)) return thread;
     try {
-      const head = await this.git.head(path);
+      const read = headBranch(path);
+      const branch = read === undefined ? (await this.git.head(path)).branch : read;
       const patch = await branchChange(
         this.git,
         project.repoPath,
         thread,
         this.deps.store.getBranchRecord(threadId),
-        head.branch,
+        branch,
       );
       if (!patch) return thread;
       const updated = this.deps.store.updateThread(threadId, patch);
