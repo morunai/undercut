@@ -21,8 +21,32 @@ enum GridSearch {
     static let maxHits = 2000
 
     static func hits(in terminal: Terminal, query: GridQuery) -> [GridHit] {
+        var rows = Rows()
+        return hits(in: terminal, query: query, rows: &rows)
+    }
+
+    /// What the rows held at the last search: one whose line did not change since is not searched again.
+    struct Rows {
+        fileprivate struct Row {
+            let line: BufferLine
+            let generation: UInt64
+            let hits: [GridHit]
+        }
+        fileprivate var query: GridQuery?
+        fileprivate var cols = 0
+        fileprivate var rows: [Row?] = []
+        /// Rows searched so far (tests).
+        fileprivate(set) var searched = 0
+    }
+
+    static func hits(in terminal: Terminal, query: GridQuery, rows: inout Rows) -> [GridHit] {
         let needle = query.text
         guard !needle.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
+        if rows.query != query || rows.cols != terminal.cols || rows.rows.count != terminal.rows {
+            rows.query = query
+            rows.cols = terminal.cols
+            rows.rows = Array(repeating: nil, count: terminal.rows)
+        }
         var regex: NSRegularExpression?
         if query.regex {
             guard let r = try? NSRegularExpression(pattern: needle, options: query.caseSensitive ? [] : [.caseInsensitive])
@@ -31,15 +55,21 @@ enum GridSearch {
         }
         var out: [GridHit] = []
         for row in 0..<terminal.rows {
-            guard let (text, colOf) = rowText(in: terminal, row: row) else { continue }
-            let ns = text as NSString
-            for r in ranges(of: needle, in: ns, regex: regex, caseSensitive: query.caseSensitive) {
-                let start = colOf[r.location]
-                let end = colOf[min(r.location + r.length, colOf.count - 1)]
-                guard end > start else { continue }
-                out.append(GridHit(row: row, col: start, cols: end - start))
-                if out.count >= maxHits { return out }
+            guard let line = terminal.getLine(row: row) else { continue }
+            var found: [GridHit] = []
+            if let known = rows.rows[row], known.line === line, known.generation == line.generation {
+                found = known.hits
+            } else if let (text, colOf) = rowText(in: terminal, row: row) {
+                for r in ranges(of: needle, in: text as NSString, regex: regex, caseSensitive: query.caseSensitive) {
+                    let start = colOf[r.location]
+                    let end = colOf[min(r.location + r.length, colOf.count - 1)]
+                    if end > start { found.append(GridHit(row: row, col: start, cols: end - start)) }
+                }
+                rows.rows[row] = Rows.Row(line: line, generation: line.generation, hits: found)
+                rows.searched += 1
             }
+            out += found
+            if out.count >= maxHits { return Array(out.prefix(maxHits)) }
         }
         return out
     }

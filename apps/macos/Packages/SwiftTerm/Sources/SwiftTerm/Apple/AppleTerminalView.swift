@@ -2736,8 +2736,12 @@ extension TerminalView {
         // Preserve manual selection while output is streaming when mouse reporting is disabled.
         if allowMouseReporting {
             #if os(macOS)
-            selectedTextBeforeFeed = keepsSelectionDuringOutput && selection.active ? selection.getSelectedText() : nil
-            if selectedTextBeforeFeed == nil { selection.active = false }
+            if keepsSelectionDuringOutput && selection.active {
+                if !selectionTextIsCurrent { selectionText = readSelectionText() }
+            } else {
+                selectionText = nil
+                selection.active = false
+            }
             #else
             selection.active = false
             #endif
@@ -2749,9 +2753,14 @@ extension TerminalView {
     {
         #if os(macOS)
         // Lines the selection sits on scrolled with it (`adjustForInPlaceScroll`); if they were rewritten, it is gone.
-        if let before = selectedTextBeforeFeed {
-            selectedTextBeforeFeed = nil
-            if selection.active, !didSelectionDrag, selection.getSelectedText() != before { selection.active = false }
+        if let before = selectionText {
+            if !selection.active {
+                selectionText = nil
+            } else if !didSelectionDrag, !selectionTextIsCurrent {
+                let now = readSelectionText()
+                selectionText = now.text == before.text ? now : nil
+                if now.text != before.text { selection.active = false }
+            }
         }
         #endif
         suspendDisplayUpdates ()
