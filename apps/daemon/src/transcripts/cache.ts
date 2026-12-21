@@ -234,7 +234,8 @@ export class TranscriptFileCache {
         buf = larger;
       }
       const at = file.offset + have;
-      const want = Math.min(buf.length - have, size - at);
+      // The buffer may have grown for a long line: what follows that line still comes in chunks.
+      const want = Math.min(CHUNK_BYTES, buf.length - have, size - at);
       const got = small ? readSync(fd, buf, have, want, at) : await readAsync(fd, buf, have, want, at);
       if (got <= 0) return false;
       const chunk = buf.subarray(0, have + got);
