@@ -206,6 +206,26 @@ final class WorkKindTests: XCTestCase {
         XCTAssertEqual(WorkIcon.of(thread("Dev server", kind: "terminal", ["icon": ["kind": "game", "setBy": "claude"]])), .kind(.game))
     }
 
+    /// After claude ended (its session stays on the thread) the daemon titles a terminal by its foreground job again:
+    /// that must not change the icon with every command.
+    func testATerminalTitledByItsJobKeepsTheTerminalMark() {
+        var state = DaemonState()
+        func icon(_ title: String, _ source: String, claudeRunning: Bool = false, _ extra: [String: Any] = [:]) -> WorkIcon? {
+            var fields: [String: Any] = ["activeSessionId": "s1", "titleSource": source, "claudeRunning": claudeRunning, "branch": "fix/login"]
+            fields.merge(extra) { $1 }
+            state.apply(.threadUpserted(thread(title, kind: "terminal", fields)))
+            return state.icons["thr_1"]
+        }
+        XCTAssertEqual(icon("claude — shop", "job", claudeRunning: true), .terminal, "a folder's name is not the work")
+        XCTAssertEqual(icon("Fix login redirect", "prompt", claudeRunning: true), .kind(.auth))
+        for job in ["zsh — shop", "npm test", "git status", "vim notes.md", "ssh prod"] {
+            XCTAssertEqual(icon(job, "job"), .terminal, job)
+        }
+        XCTAssertEqual(icon("npm test", "job", ["icon": ["kind": "game", "setBy": "user"]]), .kind(.game))
+        // Renamed: the title stays, so it says what the tab is for.
+        XCTAssertEqual(icon("Fix login redirect", "user"), .kind(.auth))
+    }
+
     /// The shared state keeps the icons: a new title or choice changes one, a status does not, a deleted thread is gone.
     func testTheStateKeepsEachThreadsIcon() {
         var state = DaemonState()
@@ -249,6 +269,39 @@ final class WorkKindTests: XCTestCase {
         XCTAssertEqual(WorkKind.matching("zzz"), [])
         // The start of a word, not its middle.
         XCTAssertFalse(WorkKind.matching("est").contains(.test))
+    }
+
+    /// ↑ ↓ move by a row, ← → by a cell; at an edge the mark stays.
+    func testArrowKeysMoveThroughThePickersGrid() {
+        let row = ThreadIconPicker.columns, count = row * 2 + 3
+        func step(_ from: Int?, _ by: Int) -> Int? { ThreadIconPicker.step(from: from, by: by, of: count) }
+        XCTAssertEqual(step(nil, row), 0)
+        XCTAssertEqual(step(1, row), row + 1)
+        XCTAssertEqual(step(row + 1, -row), 1)
+        XCTAssertEqual(step(1, -row), 1)
+        XCTAssertEqual(step(0, 1), 1)
+        XCTAssertEqual(step(0, -1), 0)
+        XCTAssertEqual(step(row * 2 - 1, row), count - 1, "the last row is shorter")
+        XCTAssertEqual(step(count - 1, row), count - 1)
+        XCTAssertEqual(step(count - 1, 1), count - 1)
+        XCTAssertNil(ThreadIconPicker.step(from: 0, by: row, of: 0))
+    }
+
+    /// The search field hands the arrow keys over, and keeps ← → for its text cursor when they are not taken.
+    @MainActor func testTheSearchFieldHandsOverTheArrowKeys() {
+        var moves: [String] = []
+        var taken = true
+        let field = CaptureField(captureId: "test", placeholder: "", text: .constant(""),
+                                 onMove: { moves.append("row \($0)"); return true },
+                                 onMoveSideways: { moves.append("cell \($0)"); return taken })
+        let coordinator = field.makeCoordinator()
+        func press(_ key: Selector) -> Bool { coordinator.control(NSTextField(), textView: NSTextView(), doCommandBy: key) }
+        XCTAssertTrue(press(#selector(NSResponder.moveUp(_:))))
+        XCTAssertTrue(press(#selector(NSResponder.moveDown(_:))))
+        XCTAssertTrue(press(#selector(NSResponder.moveLeft(_:))))
+        taken = false
+        XCTAssertFalse(press(#selector(NSResponder.moveRight(_:))))
+        XCTAssertEqual(moves, ["row -1", "row 1", "cell -1", "cell 1"])
     }
 
     /// The names go over the wire and into the database: a renamed case would lose people's choices.

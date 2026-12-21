@@ -23,7 +23,7 @@ private struct IconPickerPopover: ViewModifier {
 }
 
 /// "Change Icon…": every kind of work as a small grid with a search field, and Automatic (the icon that follows from the
-/// title). Typing filters, ↑ ↓ move, Return picks, Esc closes. A pick is the user's: Claude leaves it alone.
+/// title). Typing filters, the arrow keys move, Return picks, Esc closes. A pick is the user's: Claude leaves it alone.
 struct ThreadIconPicker: View {
     @Environment(AppModel.self) private var model
     var threadId: String
@@ -31,7 +31,7 @@ struct ThreadIconPicker: View {
     @State private var index: Int?
     @State private var hovered: WorkKind?
 
-    private static let columns = 8
+    static let columns = 8
     private static let cell: CGFloat = 30
 
     var body: some View {
@@ -47,8 +47,14 @@ struct ThreadIconPicker: View {
                                  font: .systemFont(ofSize: 12.5), accessibilityId: "icon-picker.search",
                                  onSubmit: { _ in if let marked, marked < kinds.count { pick(kinds[marked]) } },
                                  onEscape: { model.iconPicker = nil },
-                                 onMove: { delta in
-                                     index = min(max((marked ?? -1) + delta, 0), max(kinds.count - 1, 0))
+                                 onMove: { rows in
+                                     index = Self.step(from: marked, by: rows * Self.columns, of: kinds.count)
+                                     return true
+                                 },
+                                 onMoveSideways: { cells in
+                                     // In typed text ← → stay with the text cursor until ↑ or ↓ entered the grid.
+                                     guard query.isEmpty || index != nil else { return false }
+                                     index = Self.step(from: marked, by: cells, of: kinds.count)
                                      return true
                                  })
                         .frame(height: 18)
@@ -83,6 +89,17 @@ struct ThreadIconPicker: View {
             .frame(width: CGFloat(Self.columns) * (Self.cell + 2) - 2 + 20)
             .onChange(of: query) { index = nil }
         }
+    }
+
+    /// The cell an arrow key leads to: `delta` is ±1 or ± a row. The first key marks the first cell; at an edge the mark
+    /// stays, and ↓ above the empty end of the last row takes the last cell.
+    static func step(from marked: Int?, by delta: Int, of count: Int) -> Int? {
+        guard count > 0 else { return nil }
+        guard let marked, marked < count else { return 0 }
+        let next = marked + delta
+        if next < 0 { return marked }
+        if next < count { return next }
+        return marked / columns < (count - 1) / columns ? count - 1 : marked
     }
 
     private func cell(_ kind: WorkKind, chosen: Bool, marked: Bool) -> some View {
