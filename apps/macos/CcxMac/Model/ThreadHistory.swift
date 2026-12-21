@@ -170,7 +170,7 @@ final class ThreadHistory {
 
     /// Poll the scroll position while the find bar is open or the view is scrolled back (the wheel scrolls tmux too).
     func startPolling(interval: Duration = .milliseconds(700)) {
-        guard pollTask == nil else { return }
+        guard pollTask == nil, isShown else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -178,13 +178,31 @@ final class ThreadHistory {
                 if !self.findOpen && !self.isScrolledBack { break }
                 try? await Task.sleep(for: interval)
             }
-            self?.pollTask = nil
+            // Cancelled: a later poll may already be in its place.
+            if !Task.isCancelled { self?.pollTask = nil }
         }
     }
 
     func stopPolling() {
         pollTask?.cancel()
         pollTask = nil
+    }
+
+    /// Whether the thread's terminal can be seen: a position nobody sees is not polled (each read starts tmux twice).
+    @ObservationIgnored var isShown = true {
+        didSet {
+            guard isShown != oldValue else { return }
+            if !isShown { stopPolling() } else if findOpen || isScrolledBack { startPolling() }
+        }
+    }
+
+    /// The tab is closed: nothing asks the daemon any more.
+    func dispose() {
+        isShown = false
+        findOpen = false
+        searchTask?.cancel()
+        scrollTask?.cancel()
+        scrolledSinceRead = false
     }
 
     /// The wheel moved the terminal: read the position soon (tmux enters copy mode on the first wheel-up). One read at a

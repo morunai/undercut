@@ -163,6 +163,9 @@ final class AppModel {
         store.onUnavailable = { Task { await manager.refreshHealth() } }
         terminals.onUploadProblem = { [weak self] message in self?.store.toast = Toast(message: message) }
         terminals.onLink = { [weak self] link, target in self?.openTerminalLink(link, from: target) ?? false }
+        terminals.onClose = { [weak self] target in
+            if case .thread(let id) = target { self?.histories.removeValue(forKey: id)?.dispose() }
+        }
         terminals.folders = { [weak self] target in self?.folders(of: target) }
         terminals.onClick = { [weak self] in
             guard let self, self.visiblePeek != nil, !self.peekBehind else { return }
@@ -553,9 +556,12 @@ final class AppModel {
         return h
     }
 
-    /// Typing while scrolled back jumps to live first; the wheel refreshes the position indicator.
+    /// Typing while scrolled back jumps to live first; the wheel refreshes the position indicator, which is polled only
+    /// while the terminal is on screen.
     func wire(_ session: TerminalSession, to history: ThreadHistory) {
         session.jumpToLive = { [weak history] in await history?.jumpToLive() }
+        session.onShownChange = { [weak history] shown in history?.isShown = shown }
+        history.isShown = session.isShown
     }
 
     func terminalSession(_ target: PtyTarget) -> TerminalSession {

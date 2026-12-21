@@ -534,8 +534,12 @@ final class TerminalPool {
         return paths
     }
 
+    /// A tab's terminal is closed (also one that was never opened): AppModel drops what it kept for it.
+    var onClose: ((PtyTarget) -> Void)?
+
     func close(_ target: PtyTarget) {
         sessions.removeValue(forKey: target)?.close()
+        onClose?(target)
     }
 
     /// Drop sessions whose tab is gone.

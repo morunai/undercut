@@ -273,6 +273,64 @@ final class ThreadHistoryTests: XCTestCase {
         XCTAssertFalse(h.isScrolledBack)
     }
 
+    private func polls(_ api: FakeAPI) -> Int { api.calls.filter { $0 == "scrollPosition thr_1" }.count }
+
+    func testThePositionIsPolledOnlyWhileTheTerminalIsShown() async throws {
+        let api = FakeAPI()
+        let h = ThreadHistory(threadId: "thr_1", api: api)
+        h.findOpen = true
+        h.startPolling(interval: .milliseconds(20))
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertGreaterThan(polls(api), 2)
+        h.isShown = false
+        try await Task.sleep(for: .milliseconds(50))
+        let hidden = polls(api)
+        h.startPolling(interval: .milliseconds(20))
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(polls(api), hidden)
+        h.isShown = true
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(polls(api), hidden + 1, "read at once when it is seen again")
+        h.close()
+    }
+
+    /// Hidden and shown again while a read was under way: the stopped poll must not make room for a second one.
+    func testStoppingAndStartingLeavesOnePoll() async throws {
+        let api = FakeAPI()
+        let h = ThreadHistory(threadId: "thr_1", api: api)
+        h.findOpen = true
+        for _ in 0..<5 {
+            h.startPolling(interval: .milliseconds(20))
+            await Task.yield()
+            h.stopPolling()
+        }
+        h.startPolling(interval: .milliseconds(20))
+        try await Task.sleep(for: .milliseconds(100))
+        h.startPolling(interval: .milliseconds(20))
+        h.stopPolling()
+        try await Task.sleep(for: .milliseconds(50))
+        let stopped = polls(api)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(polls(api), stopped, "none is left that nothing can stop")
+    }
+
+    func testClosingATabEndsItsPolling() async throws {
+        let api = FakeAPI()
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
+        let model = AppModel(config: config, api: api, defaults: scratchDefaults())
+        model.open(.thread("thr_1"))
+        weak var history = model.history("thr_1")
+        history?.open()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertGreaterThan(polls(api), 0)
+        model.close(.thread("thr_1"))
+        try await Task.sleep(for: .milliseconds(800))
+        let closed = polls(api)
+        XCTAssertLessThanOrEqual(closed, 1)
+        XCTAssertNil(history, "gone with its tab")
+        XCTAssertFalse(model.history("thr_1").findOpen)
+    }
+
     func testPositionText() {
         XCTAssertTrue(ThreadHistory.linesBack(Fixtures.position(live: false, offset: 1234)).hasSuffix("234 lines back"))
         XCTAssertEqual(Fixtures.position(live: true).fraction, 1)
