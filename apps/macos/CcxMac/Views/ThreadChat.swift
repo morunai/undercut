@@ -183,7 +183,7 @@ private struct ChatWorkingLine: View {
         TimelineView(.aligned(every: 1)) { ctx in
             if let thread = model.store.thread(threadId),
                let indicator = model.store.indicator(for: thread, now: ctx.date), indicator.phase != .waiting {
-                WorkingLine(indicator: indicator, font: .system(size: 13 * k))
+                WorkingLine(indicator: indicator, size: 13 * k)
                     .accessibilityIdentifier("chat.working")
             }
         }

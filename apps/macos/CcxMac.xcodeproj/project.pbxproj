@@ -66,6 +66,7 @@
 		8C55546452B1EAE6EDEF64DA /* CaptureField.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA79724B01977F342A8FC8D0 /* CaptureField.swift */; };
 		9309AEE1F8385548F8399B62 /* SidebarStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A28C5CF853B7AD6EC4B8F11 /* SidebarStyle.swift */; };
 		9443AE187AEB8910FD8FA3BD /* MarkdownLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F5FD3636580B1A4C2898111 /* MarkdownLinkTests.swift */; };
+		95F11434F28136C577EC4602 /* LayerAnimations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D388F72BC92101BF86A5BC2 /* LayerAnimations.swift */; };
 		986D2377BBA182B17B5378CC /* MainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A38A8C93DF27CA435756CBD2 /* MainView.swift */; };
 		9A3E5069FAF26C6ED8920F57 /* StoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B48CDF192CD945C28FFD66C /* StoreTests.swift */; };
 		9C7CE529A544100EAAE44478 /* HumanError.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F57F079DE3CFD4DCC665104 /* HumanError.swift */; };
@@ -93,6 +94,7 @@
 		C228F2EB62D739CA0DF8E0CA /* ThreadStates.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFEBBC0799F0826903D71113 /* ThreadStates.swift */; };
 		C25893E36B21A186292DC1FD /* UsageMeters.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE5004786E5B7E61B76FA2F4 /* UsageMeters.swift */; };
 		C39A026248CCFD15B43D6327 /* TerminalContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10CAA28D823646FBF222B480 /* TerminalContainer.swift */; };
+		C84B1969DD69C9E3A08B46AF /* LayerAnimationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F368C2195EB3FF634B3D500 /* LayerAnimationTests.swift */; };
 		CB2EAABD8FFF4D8B5F0D99A2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3FC39ECF59933A687229D162 /* Assets.xcassets */; };
 		CF63ABE1135FEA1B4715031C /* ErrorText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CABDB2ACB0283FA1ADA2763 /* ErrorText.swift */; };
 		D1B177C9651F2E15E715E8C4 /* WorktreeSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB41566F20B421D0E0AD646F /* WorktreeSheets.swift */; };
@@ -169,7 +171,9 @@
 		65A6F87E177277F3476A9BD1 /* WireCompat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireCompat.swift; sourceTree = "<group>"; };
 		6AF40D6300889914242BFE67 /* Clock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Clock.swift; path = ../ios/Ccx/Design/Clock.swift; sourceTree = "<group>"; };
 		6C18DC63E5C36AD1DC14F6B2 /* TerminalInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalInputTests.swift; sourceTree = "<group>"; };
+		6D388F72BC92101BF86A5BC2 /* LayerAnimations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayerAnimations.swift; sourceTree = "<group>"; };
 		6E51936CDF954803FB784873 /* Pairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Pairing.swift; path = ../ios/Ccx/Data/Pairing.swift; sourceTree = "<group>"; };
+		6F368C2195EB3FF634B3D500 /* LayerAnimationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayerAnimationTests.swift; sourceTree = "<group>"; };
 		703C248E6EC074AFA038BE0D /* CommandPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPalette.swift; sourceTree = "<group>"; };
 		75664F41CD49B7D4A29C50A0 /* DaemonConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DaemonConfig.swift; path = ../ios/Ccx/Data/DaemonConfig.swift; sourceTree = "<group>"; };
 		7976218F5A7B24A08C08879B /* WorkingIndicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkingIndicator.swift; sourceTree = "<group>"; };
@@ -269,6 +273,7 @@
 				7C447853C1C254C3B58C2A4F /* Fixtures.swift */,
 				95438CDCFA778D13FA823B9F /* InputCaptureTests.swift */,
 				FF8A4FDC1C1278E0E2B2E6E3 /* InstallerTests.swift */,
+				6F368C2195EB3FF634B3D500 /* LayerAnimationTests.swift */,
 				D00F52E9F9A02E27605A2384 /* MacDaemonClientTests.swift */,
 				5F5FD3636580B1A4C2898111 /* MarkdownLinkTests.swift */,
 				326EAE79256137AE505B9F1F /* MarkdownTests.swift */,
@@ -440,6 +445,7 @@
 				8EF775A48A711CF557FF55B4 /* Components.swift */,
 				A74EA97C8D57D7F519E25E9C /* DeleteSheets.swift */,
 				7E5794660B9979C43EBC6C44 /* InspectorView.swift */,
+				6D388F72BC92101BF86A5BC2 /* LayerAnimations.swift */,
 				A38A8C93DF27CA435756CBD2 /* MainView.swift */,
 				8149BBCB85E0ED452F32277B /* MarkdownFileView.swift */,
 				1BC2970DE010194C1247D324 /* OnboardingView.swift */,
@@ -624,6 +630,7 @@
 				9C7CE529A544100EAAE44478 /* HumanError.swift in Sources */,
 				8878B02E0F1E5BBE7816EC7F /* InputCapture.swift in Sources */,
 				048518A33E9B17315AB22EFB /* InspectorView.swift in Sources */,
+				95F11434F28136C577EC4602 /* LayerAnimations.swift in Sources */,
 				DCA7EAB5D2A8B64065F510A6 /* LiveDaemonClient.swift in Sources */,
 				E194B3393681F956299CA1F3 /* MacDaemonClient+Files.swift in Sources */,
 				27901402BA52A2A0FB7B83CE /* MacDaemonClient+Groups.swift in Sources */,
@@ -685,6 +692,7 @@
 				77BA502EF1094DA1473F6F0E /* Fixtures.swift in Sources */,
 				85C0ED53BFDC6B6AD95FC953 /* InputCaptureTests.swift in Sources */,
 				1D5376CB2905C3C925F09B44 /* InstallerTests.swift in Sources */,
+				C84B1969DD69C9E3A08B46AF /* LayerAnimationTests.swift in Sources */,
 				3A5D5B0D82B71E5384B3597B /* MacDaemonClientTests.swift in Sources */,
 				9443AE187AEB8910FD8FA3BD /* MarkdownLinkTests.swift in Sources */,
 				DDD868FA6B4F75EB8593A0D7 /* MarkdownTests.swift in Sources */,
