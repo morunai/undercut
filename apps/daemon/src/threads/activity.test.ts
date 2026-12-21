@@ -198,6 +198,34 @@ describe("ActivityMonitor", () => {
     await s.monitor.stop();
   });
 
+  test("time passing is not news: clients count from startedAt, snapshots stay current", async () => {
+    const line = (sec: number, tokens: number) =>
+      `✶ Ideating… (${sec}s · ↓ ${tokens} tokens · esc to interrupt)\n\n${"─".repeat(40)}\n❯ `;
+    const s = setup({ "%1": line(17, 100) });
+    s.monitor.start();
+    s.setStatus("thr_a", "working");
+    await s.monitor.tick();
+    const startedAt = payloads(s.events)[0]?.startedAt as number;
+    for (let sec = 18; sec < 30; sec++) {
+      s.clock.advance(1000);
+      s.screens["%1"] = line(sec, 100);
+      await s.monitor.tick();
+    }
+    expect(s.events).toHaveLength(1);
+    expect(s.monitor.list()).toMatchObject([{ elapsedSec: 29, startedAt, text: expect.stringContaining("29s") }]);
+    // More tokens, or a clock that does not fit the start clients count from (the Mac slept): published.
+    s.screens["%1"] = line(30, 200);
+    s.clock.advance(1000);
+    await s.monitor.tick();
+    expect(payloads(s.events)).toMatchObject([{ elapsedSec: 17 }, { tokens: 200, startedAt, elapsedSec: 30 }]);
+    s.screens["%1"] = line(31, 200);
+    s.clock.advance(60_000);
+    await s.monitor.tick();
+    expect(payloads(s.events).at(-1)).toMatchObject({ elapsedSec: 31, startedAt: s.clock.now() - 31_000 });
+    expect(s.events).toHaveLength(3);
+    await s.monitor.stop();
+  });
+
   test("a stale spinner is cleared when no done line shows up; exit clears at once", async () => {
     const s = setup({ "%1": pane("working-ideating.txt") });
     s.monitor.start();

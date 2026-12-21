@@ -17,6 +17,8 @@ import type { EventBus, Store, Unsubscribe, WorktreeManager } from "../interface
 export interface WorktreeTrackerDeps {
   store: Pick<Store, "listProjects" | "getProject" | "listThreads">;
   git: Pick<WorktreeManager, "list" | "isDirty">;
+  /** The same for the periodic pass, asking git only when something may have changed (git/watch.ts); default: `git`. */
+  watched?: Pick<WorktreeManager, "list" | "isDirty">;
   bus: Pick<EventBus, "publish" | "subscribe">;
   /** Default 30000 ms; 0 disables the timer. */
   intervalMs?: number;
@@ -89,7 +91,8 @@ export class WorktreeTracker {
       try {
         for (const p of this.deps.store.listProjects()) {
           if (this.stopped) return;
-          if (p.kind !== "workspace") await this.refresh(p.id).catch((err) => this.deps.log?.("worktrees scan", err));
+          if (p.kind !== "workspace")
+            await this.pass(p.id, this.deps.watched).catch((err) => this.deps.log?.("worktrees scan", err));
         }
       } finally {
         this.running = undefined;
@@ -99,10 +102,14 @@ export class WorktreeTracker {
   }
 
   /** Read one project's worktrees now (GET /v1/projects/:id/worktrees); publishes when the list changed. */
-  async refresh(projectId: string): Promise<ProjectWorktree[]> {
+  refresh(projectId: string): Promise<ProjectWorktree[]> {
+    return this.pass(projectId);
+  }
+
+  private async pass(projectId: string, git = this.deps.git): Promise<ProjectWorktree[]> {
     const project = this.deps.store.getProject(projectId);
     if (!project || project.kind === "workspace") return [];
-    const list = await this.read(project);
+    const list = await this.read(project, git);
     const key = JSON.stringify(list);
     if (this.keys.get(projectId) !== key) {
       this.keys.set(projectId, key);
@@ -124,17 +131,17 @@ export class WorktreeTracker {
     this.pending.set(projectId, t);
   }
 
-  private async read(project: Project): Promise<ProjectWorktree[]> {
+  private async read(project: Project, git: WorktreeTrackerDeps["git"]): Promise<ProjectWorktree[]> {
     if (!folderGate().mayTouch(project.repoPath) || !existsSync(project.repoPath))
       return this.lists.get(project.id) ?? [];
     const threads = this.deps.store.listThreads({ projectId: project.id }).filter((t) => !t.unmanaged);
     const out: ProjectWorktree[] = [];
-    for (const wt of (await this.deps.git.list(project.repoPath)).slice(1)) {
+    for (const wt of (await git.list(project.repoPath)).slice(1)) {
       if (!folderGate().mayTouch(wt.path) || !existsSync(wt.path)) continue;
       const users = threads.filter((t) => t.worktreePath !== undefined && same(t.worktreePath, wt.path));
       let dirty: boolean | undefined;
       try {
-        dirty = await this.deps.git.isDirty(wt.path);
+        dirty = await git.isDirty(wt.path);
       } catch {
         dirty = undefined;
       }

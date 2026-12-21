@@ -285,16 +285,13 @@ export class ActivityMonitor {
   private publish(thread: Thread, p: ParsedActivity): void {
     const now = this.deps.clock.now();
     const prev = this.current.get(thread.id);
-    if (
-      prev &&
+    const alike =
+      prev !== undefined &&
       prev.state === p.state &&
       prev.verb === p.verb &&
-      prev.elapsedSec === p.elapsedSec &&
       prev.tokens === p.tokens &&
-      prev.tokensDirection === p.tokensDirection
-    ) {
-      return;
-    }
+      prev.tokensDirection === p.tokensDirection;
+    if (alike && prev.elapsedSec === p.elapsedSec) return;
     const activity: ThreadActivity = {
       threadId: thread.id,
       state: p.state,
@@ -308,12 +305,16 @@ export class ActivityMonitor {
       updatedAt: now,
     };
     // Keep the turn's start stable while the timer runs (no jitter from capture timing).
+    let sameTurn = false;
     if (prev?.state === "working" && activity.state === "working" && prev.startedAt !== undefined) {
       if (activity.startedAt !== undefined && Math.abs(activity.startedAt - prev.startedAt) < 2000) {
         activity.startedAt = prev.startedAt;
+        sameTurn = true;
       }
     }
     this.current.set(thread.id, activity);
+    // Only time passed: clients count from `startedAt` themselves. Snapshots still get the latest.
+    if (alike && sameTurn) return;
     this.deps.bus.publish("thread.activity", { threadId: thread.id, activity }, thread.id);
   }
 

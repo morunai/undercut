@@ -144,4 +144,39 @@ describe("ThreadService titles", () => {
     expect(store.getThread("thr_t")).toMatchObject({ title: "zsh — shop", titleSource: "job" });
     expect(store.getThread("thr_u")?.title).toBe("Logs");
   });
+
+  test("the monitor changes nothing while titles are right, and numbers move up in the pass that frees one", async () => {
+    const { store, svc } = setup();
+    for (const id of ["thr_1", "thr_2", "thr_3"]) {
+      store.insertThread(makeThread({ id, kind: "terminal", title: "Terminal", titleSource: "default" }));
+    }
+    const job = new Map([1, 2, 3].map((pid) => [pid, "zsh"]));
+    let applied = 0;
+    const monitor = new TitleMonitor({
+      store,
+      tmux: {
+        listWindows: async () =>
+          [1, 2, 3].map((n) => ({ name: `thr_${n}`, paneId: `%${n}`, panePid: n, paneDead: false })),
+        panePaths: async () => new Map([1, 2, 3].map((n) => [`%${n}`, "/src/shop"])),
+      },
+      paneInspector: async (pid) => ({
+        leader: leader("zsh", pid, job.get(pid) === "zsh" ? pid : 40),
+        processes: [{ pid: 40, pgid: 40, comm: "make", args: job.get(pid) as string }],
+      }),
+      autoTitle: (id, title, source) => {
+        applied++;
+        svc.autoTitle(id, title, source);
+      },
+      intervalMs: 0,
+    });
+    const titles = () => store.listThreads().map((t) => t.title);
+    await monitor.check();
+    expect(titles()).toEqual(["zsh — shop", "zsh — shop 2", "zsh — shop 3"]);
+    applied = 0;
+    await monitor.check();
+    expect(applied).toBe(0);
+    job.set(1, "make all");
+    await monitor.check();
+    expect(titles()).toEqual(["make all", "zsh — shop", "zsh — shop 2"]);
+  });
 });

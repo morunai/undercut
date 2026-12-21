@@ -322,6 +322,8 @@ export interface Store {
   getBranchRecord(threadId: string): BranchRecord | undefined;
   getThread(id: string): Thread | undefined;
   listThreads(filter?: ThreadFilter): Thread[];
+  /** Titles of a project's threads. */
+  threadTitles(projectId: string): { id: string; title: string }[];
   updateThread(id: string, patch: ThreadPatch): Thread;
   deleteThread(id: string): boolean;
 
@@ -353,6 +355,8 @@ export interface Store {
   insertPermission(permission: PermissionRequest): PermissionRequest;
   getPermission(id: string): PermissionRequest | undefined;
   listPermissions(filter?: PermissionFilter): PermissionRequest[];
+  /** The newest request of a thread with one of `status`, made at `since` or later. */
+  latestPermission(threadId: string, status: readonly PermissionStatus[], since: number): PermissionRequest | undefined;
   updatePermission(id: string, patch: PermissionPatch): PermissionRequest;
   /**
    * One-shot transition out of `pending` in a single IMMEDIATE transaction

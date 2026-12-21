@@ -119,10 +119,12 @@ export function createBranchGit(gitBin = "git"): BranchGit {
     },
 
     async head(path) {
-      const sym = await git(path, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+      const sym = await git(path, ["symbolic-ref", "--quiet", "HEAD"]);
       const commit = await git(path, ["rev-parse", "--verify", "--quiet", "HEAD"]);
       const sha = commit.code === 0 ? commit.stdout.trim() : undefined;
-      if (sym.code === 0 && sym.stdout.trim()) return { branch: sym.stdout.trim(), ...(sha ? { commit: sha } : {}) };
+      // Not --short: that says `heads/x` when a tag is named x too.
+      const branch = sym.stdout.trim().replace(/^refs\/heads\//, "");
+      if (sym.code === 0 && branch) return { branch, ...(sha ? { commit: sha } : {}) };
       if (sym.code === 1 && sha) return { branch: null, commit: sha };
       throw new CcxError("internal", `cannot read HEAD of ${path}: ${sym.stderr.trim() || commit.stderr.trim()}`);
     },
