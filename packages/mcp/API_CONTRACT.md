@@ -65,7 +65,7 @@ Response `200`:
 ```
 
 `{ "state": { "projects": [...], "threads": [...] } }` is also accepted.
-Fields read: `Project.{id,name,repoPath,kind}`, `Thread.{id,projectId,title,status,parentThreadId,statusNote}`.
+Fields read: `Project.{id,name,repoPath,kind}`, `Thread.{id,projectId,title,status,parentThreadId,statusNote,icon}`.
 
 ### `POST /v1/threads` — existing (SPEC §4.7)
 
@@ -118,7 +118,7 @@ ready to accept `tmux send-keys`.
 
 ### `PATCH /v1/threads/:id` — `ROUTES.updateThread` (`UpdateThreadRequest`)
 
-Used by `rename_thread` and `set_status_note`. Partial update; absent keys are
+Used by `rename_thread`, `set_status_note` and `set_icon`. Partial update; absent keys are
 left unchanged.
 
 Request (one or both keys):
@@ -127,10 +127,14 @@ Request (one or both keys):
 { "title": "Fix cart rounding" }   // rename_thread: single line, 1–80 chars
 { "statusNote": "running e2e" }    // set_status_note: single line, ≤ 80 chars
 { "statusNote": null }             // set_status_note(""): clear the note
+{ "icon": "auth" }                 // set_icon: a kind of work (THREAD_ICON_KINDS)
 ```
 
 Response `200`: `UpdateThreadResponse` `{ "thread": Thread }`. `404` if the thread does not exist. The daemon emits
 `thread.updated` so the desktop/iOS tab title and note update live. `Thread.statusNote` is in the protocol schema.
+
+The daemon sees from `X-Ccx-Thread-Id` that an `icon` comes from Claude. It keeps an icon the user picked and answers
+with the thread as it is (`Thread.icon.setBy: "user"`), which `set_icon` reports.
 
 ## Limits
 

@@ -181,6 +181,10 @@ export class FakeDaemon {
           if (body.statusNote === null) delete existing.statusNote;
           else existing.statusNote = String(body.statusNote);
         }
+        // As the daemon does for a request that names a calling thread.
+        if (typeof body.icon === "string" && existing.icon?.setBy !== "user") {
+          existing.icon = { kind: body.icon, setBy: "claude" };
+        }
         return Response.json({ thread: existing }); // UpdateThreadResponse
       }
     }
