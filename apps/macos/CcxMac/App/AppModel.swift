@@ -269,6 +269,7 @@ final class AppModel {
             await store.run()
         }
         observeStore()
+        if Self.ownsDockBadge(config, remote) { observeDockBadge() }
         if isRemote { measureLatency() }
     }
 
@@ -373,6 +374,33 @@ final class AppModel {
                 self.observeMembership()
             }
         }
+    }
+
+    // MARK: Dock badge
+
+    /// Only this Mac's own window badges the icon: not another Mac's, not a test or preview instance.
+    nonisolated static func ownsDockBadge(_ config: DaemonConfig, _ remote: RemoteMac?) -> Bool {
+        remote == nil && !config.isIsolated
+    }
+
+    /// How many threads wait for you, the sidebar's Input count; none at zero, and none while disconnected (the count
+    /// would be stale).
+    var dockBadge: String? {
+        let waiting = store.isConnected ? store.sidebar.counts.input : 0
+        return waiting > 0 ? "\(waiting)" : nil
+    }
+
+    @ObservationIgnored var setDockBadge: @MainActor (String?) -> Void = { NSApp.dockTile.badgeLabel = $0 }
+    @ObservationIgnored private var shownDockBadge: String?
+
+    /// Reads the badge again after a change it depends on; the icon is touched only when the badge differs.
+    func observeDockBadge() {
+        let badge = withObservationTracking { dockBadge } onChange: {
+            Task { @MainActor [weak self] in self?.observeDockBadge() }
+        }
+        guard badge != shownDockBadge else { return }
+        shownDockBadge = badge
+        setDockBadge(badge)
     }
 
     // MARK: Tabs
