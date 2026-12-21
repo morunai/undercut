@@ -73,6 +73,8 @@ export const COPY_MODE_ANY = [
   ...["if-shell", "-F", IS_KEY, "send-keys -X cancel ; send-keys"],
   `if-shell -F "${FOCUSED}" "set-option -u ${FOCUS_OPTION}"`,
 ];
+/** On the view session a selection was made in: only that client's leaving ends it, not another one's. */
+const SELECTED_OPTION = "@ccx_selected";
 /**
  * A mouse selection is copied when the button is released and stays highlighted, in the view it was made in (stock
  * tmux clears it and jumps to live at once). A click drops it; so does typing (`Any`). At the live screen the click
@@ -85,6 +87,7 @@ export const COPY_MODE_ANY = [
 const COPY = [
   ...["run-shell", "-d", "0.1", "\\;"],
   ...["if-shell", "-F", "#{selection_present}", "send-keys -X copy-pipe-no-clear ; send-keys -X stop-selection"],
+  ...["\\;", "set-option", SELECTED_OPTION, "1"],
 ];
 const DROP_SELECTION = ["if-shell", "-F", "#{scroll_position}", "send-keys -X clear-selection", "send-keys -X cancel"];
 /** The drag came back to where it started: nothing is selected, and copying it would empty the clipboard. */
@@ -108,12 +111,12 @@ const COPY_MODE_MOUSE: readonly (readonly [string, ...string[]])[] = [
 ];
 
 /** Copy mode at the live screen: only a selection keeps it there. */
-const SELECTING_LIVE = "#{&&:#{pane_in_mode},#{==:#{scroll_position},0}}";
+const SELECTING_LIVE = `#{&&:#{${SELECTED_OPTION}},#{&&:#{pane_in_mode},#{==:#{scroll_position},0}}}`;
 
 /**
- * The wheel over a program with the mouse on. One that asks for every movement (Claude Code) scrolls a line per
- * report and gets them all. Others (vim, `less --mouse`) scroll about three, so a line-scroll client's reports reach
- * them one in three.
+ * The wheel over a program with the mouse on. One that asks for every movement (Claude Code) gets every report. Others
+ * expect one per wheel notch (vim scrolls three lines for it), so a line-scroll client's reports, one per line of
+ * travel and three per notch, reach them one in three.
  */
 const WHEEL_COUNT_OPTION = "@ccx_wheel_count";
 const COARSE_PROGRAM = `#{&&:#{${LINE_SCROLL_OPTION}},#{&&:#{mouse_any_flag},#{!:#{mouse_all_flag}}}}`;
@@ -156,6 +159,7 @@ export function copyModeArgs(): string[] {
   // Session of the hook's client (its view session); tmux 3.3+ (on 3.2 a focus report leaves copy mode).
   args.push("set-hook", "-g", "client-focus-out", `set-option ${FOCUS_OPTION} 1`, ";");
   args.push("set-hook", "-g", "client-focus-out[1]", `if-shell -F "${SELECTING_LIVE}" "send-keys -X cancel"`, ";");
+  args.push("set-hook", "-g", "client-focus-out[2]", `set-option -u ${SELECTED_OPTION}`, ";");
   args.push("set-hook", "-g", "client-focus-in", `if-shell -F "#{?pane_in_mode,0,1}" "set-option -u ${FOCUS_OPTION}"`);
   return args;
 }
