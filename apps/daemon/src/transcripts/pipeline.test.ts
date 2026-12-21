@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Thread } from "@ccx/protocol";
 import { ManualClock } from "../clock";
@@ -204,6 +204,39 @@ describe("auto-detected forks (D5/D6, D10, Q2)", () => {
     expect(store.getThread("thr_f")).toMatchObject({ forkPointMessageUuid: "p-s2", forkPointMessageIndex: 4 });
     expect(events.some((e) => e.type === "session.updated")).toBe(true);
     expect(events.some((e) => e.type === "thread.updated" && e.threadId === "thr_f")).toBe(true);
+  });
+});
+
+describe("the search for a parent (D5.2)", () => {
+  const line = (uuid: string, at: number, content = "x") =>
+    `${JSON.stringify({ type: "user", uuid, timestamp: new Date(at).toISOString(), message: { content } })}\n`;
+  const [parent, child] = ["e1000000-0000-4000-8000-000000000001", "e1000000-0000-4000-8000-000000000002"];
+
+  async function forked(parentWrittenAt: number): Promise<void> {
+    await boot([], { birthtime: (p) => (p.includes(parent) ? 1 : 2) });
+    claim("thr_a", child);
+    const dir = join(root, SLUG);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `${parent}.jsonl`);
+    writeFileSync(file, line("first", T0) + line("own", T0 + 1000));
+    utimesSync(file, parentWrittenAt / 1000, parentWrittenAt / 1000);
+    writeFileSync(join(dir, `${child}.jsonl`), line("first", T0) + line("new", T0 + 2000));
+    await settle();
+  }
+
+  test("a transcript that holds the copied line is found by it", async () => {
+    await forked(T0 + 1000);
+    expect(store.getSession(child)).toMatchObject({ parentSessionId: parent, forkPointMessageUuid: "first" });
+  });
+
+  test("a clock that was set back a little does not hide it", async () => {
+    await forked(T0 - 60_000);
+    expect(store.getSession(child)?.parentSessionId).toBe(parent);
+  });
+
+  test("a transcript last written long before the line cannot hold it and is not searched", async () => {
+    await forked(T0 - 24 * 3600_000);
+    expect(store.getSession(child)?.parentSessionId).toBeUndefined();
   });
 });
 

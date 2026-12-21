@@ -15,7 +15,8 @@
 import { statSync } from "node:fs";
 import type { SessionLineageVia } from "@ccx/protocol";
 import type { ForkDetector, LineageResult } from "../interfaces";
-import type { ParsedTranscript } from "./file";
+import type { ParsedTranscript } from "./parsed";
+import { WorkSlice } from "./slices";
 
 /** D5.1 `via` preference for the chosen id (`/branch` writes both `branch` and `fork`). */
 export const VIA_PREFERENCE: readonly SessionLineageVia[] = ["branch", "fork", "background", "clear"];
@@ -159,8 +160,8 @@ export interface ForkDetectorDeps {
    */
   candidates(childPath: string, childSessionId: string): Promise<{ sessionId: string; path: string }[]>;
   birthtime?(path: string): number | undefined;
-  /** Cheap pre-filter before a full parse (e.g. raw text includes the uuid). */
-  mayContain?(path: string, uuid: string): Promise<boolean>;
+  /** Cheap pre-filter before a full parse (e.g. raw text includes the uuid). `writtenAt`: the line's timestamp. */
+  mayContain?(path: string, uuid: string, writtenAt?: number): Promise<boolean>;
 }
 
 export class DefaultForkDetector implements ForkDetector {
@@ -206,17 +207,24 @@ export class DefaultForkDetector implements ForkDetector {
     // D5.2
     if (!child.firstMessageUuid) return { method: "none" };
     const loaded: OverlapCandidate[] = [];
+    const born = this.birthtime(path);
+    const slice = new WorkSlice();
     for (const c of await this.deps.candidates(path, sessionId)) {
       if (c.sessionId === sessionId || c.path === path) continue;
-      if (this.deps.mayContain && !(await this.deps.mayContain(c.path, child.firstMessageUuid))) continue;
+      await slice.pause();
+      // A parent is always older than its forks: known without reading the file (overlapParent checks it too).
+      const b = this.birthtime(c.path);
+      if (usable(born) && usable(b) && b > born) continue;
+      if (this.deps.mayContain && !(await this.deps.mayContain(c.path, child.firstMessageUuid, child.firstMessageTs))) {
+        continue;
+      }
       const parsed = await this.deps.read(c.path, c.sessionId);
       if (!parsed?.uuids.has(child.firstMessageUuid)) continue;
-      const b = this.birthtime(c.path);
       loaded.push(
         b === undefined ? { sessionId: c.sessionId, parsed } : { sessionId: c.sessionId, parsed, birthtime: b },
       );
     }
-    const r = overlapParent(child, loaded, this.birthtime(path));
+    const r = overlapParent(child, loaded, born);
     if (r.parent) {
       const result: LineageResult = { method: "uuid-overlap", parentSessionId: r.parent.sessionId, via: "fork" };
       this.addForkPoint(result, child, r.parent.parsed);
