@@ -4,6 +4,26 @@
 <!-- Merged into the generated Info.plist (GENERATE_INFOPLIST_FILE). The privacy texts macOS shows when Undercut's
      background service first opens a project in a protected folder (docs/api-changes-2026-12.md §6). -->
 <dict>
+	<!-- Paired Macs use HTTP and WebSockets over Tailscale. Limit ATS exceptions to
+	     the Tailscale IPv4 range and MagicDNS names accepted by DaemonURLPolicy. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>100.64.0.0/10</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+			<key>ts.net</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
 	<!-- Finder and the Dock show the localized CFBundleDisplayName (Support/en.lproj/InfoPlist.strings: Undercut)
 	     instead of the bundle's file name, ccx.app. -->
 	<key>LSHasLocalizedDisplayName</key>
