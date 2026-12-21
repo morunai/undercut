@@ -148,12 +148,48 @@ export function lstart(epochSeconds: number): string {
 /** Names a claude that runs as another user has, whose command line only `ps` (setuid root) can read. */
 const MAYBE_CLAUDE = /^(claude|node|\d+\.\d+\.\d+)$/;
 
-/** ProcessInfo of kernel entries. */
+/**
+ * What does not change about the Mac's other programs (hundreds, the same for days), kept between scans. Their command
+ * line is one such thing, but never that of a claude, of something that may become or run one (interpreters, shells),
+ * or of a process that just started: a program may still be replaced by another, or rewrite its command line.
+ */
+interface Known {
+  startedAt: number;
+  started: string;
+  comm: string;
+  args?: string;
+}
+const SETTLED_SEC = 60;
+const MAY_RUN_CLAUDE = /^(claude|node|bun|deno|(ba|da|z|k|tc|c|fi)?sh|\d+\.\d+\.\d+)$/;
+let known = new Map<number, Known>();
+
+/** Every process with its command line. */
+async function describeAll(reader: ProcessReader, entries: readonly ProcessEntry[]): Promise<ProcessInfo[]> {
+  const settled = Date.now() / 1000 - SETTLED_SEC;
+  const next = new Map<number, Known>();
+  for (const p of entries) {
+    let k = known.get(p.pid);
+    if (k?.startedAt !== p.startedAt || k.comm !== p.comm) {
+      k = { startedAt: p.startedAt, started: lstart(p.startedAt), comm: p.comm };
+    }
+    if (k.args === undefined && p.startedAt < settled && !MAY_RUN_CLAUDE.test(p.comm)) {
+      const args = reader.args(p.pid) ?? `(${p.comm})`;
+      if (!isClaudeCli({ comm: p.comm, args })) k.args = args;
+    }
+    next.set(p.pid, k);
+  }
+  known = next;
+  return describe(reader, entries);
+}
+
+/** ProcessInfo of kernel entries. A start time keeps the words it was first given: they identify the process. */
 async function describe(reader: ProcessReader, entries: readonly ProcessEntry[]): Promise<ProcessInfo[]> {
   const out: ProcessInfo[] = [];
   const unread: number[] = [];
   for (const p of entries) {
-    const args = reader.args(p.pid);
+    const seen = known.get(p.pid);
+    const k = seen?.startedAt === p.startedAt && seen.comm === p.comm ? seen : undefined;
+    const args = k?.args ?? reader.args(p.pid);
     if (args === undefined && MAYBE_CLAUDE.test(p.comm)) {
       unread.push(p.pid);
       continue;
@@ -165,7 +201,7 @@ async function describe(reader: ProcessReader, entries: readonly ProcessEntry[])
       ...(tty ? { tty } : {}),
       comm: p.comm,
       args: args ?? `(${p.comm})`,
-      started: lstart(p.startedAt),
+      started: k?.started ?? lstart(p.startedAt),
     });
   }
   return unread.length > 0 ? [...out, ...(await psProcessLister.listPids(unread))] : out;
@@ -174,15 +210,15 @@ async function describe(reader: ProcessReader, entries: readonly ProcessEntry[])
 export const systemProcessLister: ProcessLister = {
   async list() {
     const reader = processReader();
-    return reader ? describe(reader, reader.list()) : psProcessLister.list();
+    return reader ? describeAll(reader, reader.table().list()) : psProcessLister.list();
   },
   async listPids(pids) {
     const reader = processReader();
     if (!reader) return psProcessLister.listPids(pids);
-    const found = pids.filter((p) => Number.isInteger(p) && p > 0).map((p) => reader.get(p));
+    const table = reader.table();
     return describe(
       reader,
-      found.filter((p) => p !== undefined),
+      pids.flatMap((pid) => table.get(pid) ?? []),
     );
   },
 };

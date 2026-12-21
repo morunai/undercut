@@ -19,6 +19,7 @@ import {
   parsePs,
   sessionIdsInArgs,
   systemKiller,
+  systemProcessLister,
   writtenSessionsInArgs,
 } from "./elsewhere";
 
@@ -525,3 +526,27 @@ describe("ElsewhereTracker", () => {
     expect(s.calls).toEqual(["open thr_a"]);
   });
 });
+
+test.if(process.platform === "darwin")(
+  "a process list never repeats an old command line for a shell or a claude",
+  async () => {
+    // Interpreters exec into other programs without a new pid: listed as they are now, every time.
+    const child = Bun.spawn(
+      ["/bin/bash", "-c", "read x; exec -a claude /bin/bash -c 'read y; :' claude --resume s-1"],
+      {
+        stdin: "pipe",
+      },
+    );
+    try {
+      const argsOf = async () => (await systemProcessLister.list()).find((p) => p.pid === child.pid)?.args;
+      expect(await argsOf()).toStartWith("/bin/bash -c read x");
+      child.stdin.write("\n");
+      child.stdin.flush();
+      const deadline = Date.now() + 5000;
+      while (!(await argsOf())?.startsWith("claude ") && Date.now() < deadline) await Bun.sleep(20);
+      expect(await argsOf()).toBe("claude -c read y; : claude --resume s-1");
+    } finally {
+      child.kill();
+    }
+  },
+);

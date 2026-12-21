@@ -15,7 +15,7 @@
  * Without the process reader every call lists. Whoever acts on a window (open, send, delete) asks tmux itself.
  */
 import { statSync } from "node:fs";
-import { type ProcessReader, processReader } from "../system/processes";
+import { type ProcessReader, processReader, TICK_MS } from "../system/processes";
 import type { CcxTmuxWindowInfo, CliTmux, TmuxOverview } from "./adapter";
 
 /** A little over the ten seconds of the shell count, whose refresh then serves everyone. */
@@ -27,12 +27,23 @@ export interface TmuxFeedDeps {
   now?: () => number;
 }
 
+/** The processes in the server's windows. */
+interface Children {
+  /** Who they are: every pid with its start time, terminal and program. */
+  key: string;
+  /** pid → command line. */
+  args(pid: number): string | undefined;
+  has(pid: number | undefined): boolean;
+}
+
 interface Listing {
   /** undefined: no server answered. */
   overview: TmuxOverview | undefined;
   at: number;
   /** The server's children right before the listing; undefined when it must not be reused. */
   children: string | undefined;
+  /** Placeholders and their command lines: they become the program without a new process, maybe under one name. */
+  waiting: ReadonlyMap<number, string | undefined>;
   /** The socket the server answered on (a file; replaced when another server takes the name). */
   socket: string | undefined;
 }
@@ -62,10 +73,12 @@ export class TmuxFeed {
   async panePaths(): Promise<Map<string, string>> {
     const reader = this.reader();
     if (!reader) return this.deps.tmux.panePaths();
+    const windows = await this.listWindows();
+    const table = reader.table(TICK_MS);
     const out = new Map<string, string>();
-    for (const w of await this.listWindows()) {
+    for (const w of windows) {
       if (w.paneDead || !w.paneId || w.panePid === undefined) continue;
-      const foreground = reader.get(w.panePid)?.tpgid ?? 0;
+      const foreground = table.get(w.panePid)?.tpgid ?? 0;
       const cwd = foreground > 0 ? reader.cwd(foreground) : undefined;
       if (cwd) out.set(w.paneId, cwd);
     }
@@ -90,7 +103,10 @@ export class TmuxFeed {
   private async current(): Promise<TmuxOverview | undefined> {
     const last = this.last;
     if (last?.overview && last.children !== undefined && this.now() - last.at < MAX_AGE_MS) {
-      if (this.children(last.overview.pid)?.key === last.children) return last.overview;
+      const now = this.children(last.overview.pid);
+      if (now?.key === last.children && [...last.waiting].every(([pid, args]) => now.args(pid) === args)) {
+        return last.overview;
+      }
     }
     return (await this.refresh()).overview;
   }
@@ -108,31 +124,36 @@ export class TmuxFeed {
     // Before asking: what changes while tmux answers makes the next look differ, so it is never missed.
     const known = this.last?.overview?.pid;
     const before = known === undefined ? undefined : this.children(known);
+    const waited = (this.last?.overview?.windows ?? []).flatMap(placeholder);
+    const argsBefore = new Map(waited.map((pid) => [pid, before?.args(pid)] as const));
     const overview = await this.deps.tmux.overview();
+    const waiting = (overview?.windows ?? []).flatMap(placeholder);
     const reusable =
       before !== undefined &&
       overview?.pid === known &&
       !overview?.split &&
-      overview?.windows.every((w) => w.paneDead || (w.panePid !== undefined && before.pids.has(w.panePid)));
+      overview?.windows.every((w) => w.paneDead || before.has(w.panePid)) &&
+      waiting.every((pid) => argsBefore.get(pid) !== undefined);
     this.last = {
       overview,
       at,
       children: reusable ? before.key : undefined,
+      waiting: new Map(waiting.map((pid) => [pid, argsBefore.get(pid)] as const)),
       socket: overview ? socketId(overview.socketPath) : undefined,
     };
     return this.last;
   }
 
-  private children(serverPid: number): { key: string; pids: ReadonlySet<number> } | undefined {
+  private children(serverPid: number): Children | undefined {
     const reader = this.reader();
     if (!reader) return undefined;
-    try {
-      const list = reader.children(serverPid);
-      const key = list.map((p) => [p.pid, p.startedAt, p.terminal, p.comm, reader.args(p.pid)].join("\t")).join("\n");
-      return { key, pids: new Set(list.map((p) => p.pid)) };
-    } catch {
-      return undefined;
-    }
+    const list = reader.childrenOf(serverPid);
+    const pids = new Set(list.map((p) => p.pid));
+    return {
+      key: list.map((p) => `${p.pid}\t${p.startedAt}\t${p.terminal}\t${p.comm}`).join("\n"),
+      args: (pid) => (pids.has(pid) ? reader.args(pid) : undefined),
+      has: (pid) => pid !== undefined && pids.has(pid),
+    };
   }
 
   private reader(): ProcessReader | undefined {
@@ -142,6 +163,11 @@ export class TmuxFeed {
   private now(): number {
     return this.deps.now?.() ?? performance.now();
   }
+}
+
+/** The process of a window that waits to become its program. */
+function placeholder(w: CcxTmuxWindowInfo): number[] {
+  return !w.paneDead && (w.lazy || w.legacyDormant) && w.panePid !== undefined ? [w.panePid] : [];
 }
 
 function socketId(path: string): string | undefined {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, realpathSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { processReader } from "../system/processes";
+import { processReader, TICK_MS } from "../system/processes";
 import { tempDir } from "../testing";
 import type { TmuxOverview } from "./adapter";
 import { MAX_AGE_MS, TmuxFeed } from "./feed";
@@ -40,12 +40,15 @@ beforeEach(async () => {
 
 afterEach(() => killTestServer(socket));
 
+/** Longer than two jobs of one tick share a look at the processes (TICK_MS). */
+const nextTick = () => Bun.sleep(TICK_MS + 10);
 const window = async (name: string) => (await feed.listWindows()).find((w) => w.name === name);
 /** The feed has seen the windows as they are and does not need tmux for them any more. */
 const settled = () =>
   waitUntil(async () => {
     await feed.listWindows();
     const before = listings;
+    await nextTick();
     await feed.listWindows();
     return listings === before;
   });
@@ -92,15 +95,17 @@ native("asks tmux only when something may have changed", () => {
     expect(await window("thr_b")).toBeDefined();
   });
 
-  test("a program that exits, a window killed or respawned by hand: seen at the next call", async () => {
+  test("a program that exits, a window killed or respawned by hand: seen on the next tick", async () => {
     await tmux.newWindow("thr_a", dir, {}, ["/bin/sh", "-c", "read x; exit 7"]);
     await tmux.newWindow("thr_b", dir, {}, ["/bin/sleep", "60"]);
     await settled();
     tmuxRaw(socket, "send-keys", "-t", "=ccx:=thr_a", "Enter");
     await waitUntil(async () => (await tmux.listWindows()).some((w) => w.paneDead));
+    await nextTick();
     expect(await window("thr_a")).toMatchObject({ paneDead: true, paneDeadStatus: 7 });
     await settled();
     tmuxRaw(socket, "respawn-pane", "-t", "=ccx:=thr_a", "/bin/sleep", "60");
+    await nextTick();
     expect((await window("thr_a"))?.paneDead).toBe(false);
     await settled();
     tmuxRaw(socket, "kill-window", "-t", "=ccx:=thr_b");
@@ -115,7 +120,7 @@ native("asks tmux only when something may have changed", () => {
       `trap '' HUP; (while [ ! -e "${hold}" ]; do sleep 0.05; done) & exit 5`,
     ]);
     const pid = (await window("thr_a"))?.panePid as number;
-    await waitUntil(() => processReader()?.get(pid) === undefined);
+    await waitUntil(() => processReader()?.table().get(pid) === undefined);
     // tmux still says alive; that answer must not be kept.
     const before = listings;
     const states = [await window("thr_a"), await window("thr_a")].map((w) => w?.paneDead);
@@ -136,6 +141,7 @@ native("asks tmux only when something may have changed", () => {
     const pid = (await window("thr_lazy"))?.panePid as number;
     await tmux.release("thr_lazy");
     await waitUntil(() => processReader()?.args(pid) === "/bin/sleep 60");
+    await nextTick();
     expect(await window("thr_lazy")).toMatchObject({ lazy: false, panePid: pid, paneDead: false });
   });
 
@@ -144,9 +150,11 @@ native("asks tmux only when something may have changed", () => {
     await settled();
     const first = (await window("thr_a"))?.paneId;
     tmuxRaw(socket, "split-window", "-t", "=ccx:=thr_a", "/bin/sleep", "60");
+    await nextTick();
     const second = (await window("thr_a"))?.paneId;
     expect(second).not.toBe(first);
     tmuxRaw(socket, "select-pane", "-t", first as string);
+    await nextTick();
     expect((await window("thr_a"))?.paneId).toBe(first as string);
   });
 

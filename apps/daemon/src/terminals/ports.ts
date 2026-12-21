@@ -7,7 +7,7 @@
  * claude process (recognised by its binary: `claude`, its version as the process name, or `node …/cli.js`) and
  * everything below it are left out, so only the user's processes count (a shell's jobs, a dev server).
  */
-import { processReader } from "../system/processes";
+import { processReader, TICK_MS } from "../system/processes";
 import { isClaudeCommand } from "../threads/foreground";
 
 export interface ProcessCommand {
@@ -19,9 +19,9 @@ export interface ProcessCommand {
 
 export interface ProcessTree {
   /** ppid → child pids. */
-  children: Map<number, number[]>;
+  children: { get(ppid: number): readonly number[] | undefined };
   /** pid → name and command line (absent when they cannot be read). */
-  commands: Pick<ReadonlyMap<number, ProcessCommand>, "get">;
+  commands: { get(pid: number): ProcessCommand | undefined };
 }
 
 /** Every process's parent, name and command line; undefined when they cannot be read. */
@@ -44,7 +44,7 @@ async function run(argv: string[]): Promise<{ code: number; out: string } | unde
  * Parse `ps -A -ww -o pid=PID,ppid=PPID,ucomm=UCOMM,args=ARGS`. The header gives the width of the UCOMM column
  * (process names may contain spaces: `Claude Helper`); lines without a header (pid and ppid only) parse too.
  */
-export function parseProcessTree(out: string): ProcessTree {
+export function parseProcessTree(out: string) {
   const tree = { children: new Map<number, number[]>(), commands: new Map<number, ProcessCommand>() };
   const lines = out.split("\n");
   const header = lines.find((l) => /\bUCOMM\b/.test(l) && /\bARGS\b/.test(l));
@@ -64,26 +64,19 @@ export function parseProcessTree(out: string): ProcessTree {
     const args = commWidth && commWidth > 0 ? rest.slice(commWidth + 1).trim() : rest.trim();
     tree.commands.set(pid, { comm, args });
   }
-  return tree;
+  return tree satisfies ProcessTree;
 }
 
 export const systemProcessTree: ProcessTreeProbe = async () => {
   const reader = processReader();
   if (!reader) return psProcessTree();
-  const children = new Map<number, number[]>();
-  const names = new Map<number, string>();
-  for (const p of reader.list()) {
-    names.set(p.pid, p.comm);
-    const list = children.get(p.ppid);
-    if (list) list.push(p.pid);
-    else children.set(p.ppid, [p.pid]);
-  }
+  const table = reader.table(TICK_MS);
   // Command lines are read one process at a time: only for the few that are asked about.
   const get = (pid: number): ProcessCommand | undefined => {
-    const comm = names.get(pid);
+    const comm = table.get(pid)?.comm;
     return comm === undefined ? undefined : { comm, args: reader.args(pid) ?? `(${comm})` };
   };
-  return { children, commands: { get } };
+  return { children: { get: (ppid) => table.children(ppid) }, commands: { get } };
 };
 
 /** The same through `ps -A`. */
