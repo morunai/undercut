@@ -66,11 +66,22 @@ private struct RefusingClient: DaemonClient {
     func adoptThread(threadId: String, force: Bool) async throws {}
     func openLaneShell(laneId: String) async throws {}
     func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int, role: PtyRole) -> URLRequest? { nil }
+    /// As a daemon from before Thread.icon answers.
+    func setThreadIcon(threadId: String, kind: String?) async throws {
+        throw DaemonClientError.http(status: 400, code: "bad_request", message: "UpdateThreadRequest: must NOT have additional properties")
+    }
 }
 
 @Suite("AppStore errors and offline")
 @MainActor
 struct AppStoreTests {
+    @Test func anOlderMacSaysToUpdateItWhenAnIconIsPicked() async {
+        let store = AppStore(client: RefusingClient(), autoReconnect: false)
+        #expect(await store.setIcon("thr_x", .game) == false)
+        #expect(store.lastError?.message.contains("too old for this") == true)
+        #expect(store.lastError?.message.contains("additional properties") == false)
+    }
+
     @Test func failedSnapshotGoesOfflineInsteadOfLookingEmpty() async {
         let store = AppStore(client: FlakyClient(), autoReconnect: false)
         await store.run()
