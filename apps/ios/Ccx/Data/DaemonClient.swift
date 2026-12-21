@@ -541,20 +541,6 @@ struct DaemonState: Sendable {
         return merged.keptOlder
     }
 
-    /// Keep only the messages of `session` (the active session changed: `/clear`, a resume into another one).
-    mutating func keepTranscript(for key: TranscriptKey, session: String) {
-        transcripts[key] = transcripts[key]?.filter { $0.sessionID == session }
-    }
-
-    /// An older page (fetched with a cursor) goes in front.
-    mutating func prependTranscript(_ older: [TranscriptMessage], for key: TranscriptKey) {
-        transcripts[key] = TranscriptMerge.older(older, before: transcripts[key] ?? [])
-    }
-
-    mutating func resetTranscript(for key: TranscriptKey) {
-        transcripts[key] = nil
-    }
-
     private static func upsert<T: Identifiable>(_ list: inout [T], _ item: T) where T.ID == String {
         if let i = list.firstIndex(where: { $0.id == item.id }) { list[i] = item } else { list.append(item) }
     }
