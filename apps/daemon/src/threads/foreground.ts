@@ -6,10 +6,11 @@
  * inspected: the pane's own process (the shell), the terminal's foreground process group, and every process on
  * that terminal (a suspended claude is still there, just not in the foreground).
  *
- * Cheap by construction: two `ps` calls, the second limited to the pane's terminal (`ps -t`), never the whole
- * process table.
+ * Cheap by construction: the pane's process, then only the processes on its terminal, never the whole process table.
+ * Read from the kernel (system/processes.ts); where that is unavailable, two `ps` calls (`-p`, `-t`).
  */
 import { basename } from "node:path";
+import { type ProcessReader, processReader } from "../system/processes";
 
 const INTERPRETERS = new Set(["sh", "bash", "dash", "zsh", "node", "bun", "deno"]);
 /** Names a login/interactive shell runs under (ucomm), with or without the login `-`. */
@@ -135,9 +136,30 @@ export function parseTerminalProcesses(out: string): PaneProcess[] {
   return list;
 }
 
-/** ps-based inspector (macOS/Linux): the leader, then only the processes on its terminal. */
+/** The leader, then only the processes on its terminal. */
 export const systemPaneInspector: PaneInspector = async (panePid) => {
   if (!Number.isInteger(panePid) || panePid <= 0) return undefined;
+  const reader = processReader();
+  return reader ? inspectPane(reader, panePid) : psPaneInspector(panePid);
+};
+
+/** One moment as the kernel sees it, except that a process may end between the reads. */
+async function inspectPane(reader: ProcessReader, panePid: number): Promise<PaneSnapshot | undefined> {
+  const leader = reader.get(panePid);
+  if (leader?.terminal === undefined) return undefined;
+  const processes: PaneProcess[] = [];
+  for (const p of reader.onTerminal(leader.terminal)) {
+    const args = reader.args(p.pid);
+    // Another user's (`sudo …`, `top`): only `ps`, which is setuid root, can say what it runs.
+    if (args === undefined) return psPaneInspector(panePid);
+    processes.push({ pid: p.pid, pgid: p.pgid, comm: p.comm, args });
+  }
+  if (!processes.some((p) => p.pid === panePid)) return undefined; // the terminal changed under us
+  return { leader: { pid: leader.pid, pgid: leader.pgid, tpgid: leader.tpgid, comm: leader.comm }, processes };
+}
+
+/** The same through `ps`. */
+export const psPaneInspector: PaneInspector = async (panePid) => {
   const leader = parseLeader((await run(["ps", "-o", "pid=,pgid=,tpgid=,tty=,ucomm=", "-p", String(panePid)])) ?? "");
   if (!leader || leader.pid !== panePid || leader.tty === "??" || leader.tty === "-" || !/^[\w/]+$/.test(leader.tty)) {
     return undefined;
