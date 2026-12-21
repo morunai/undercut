@@ -400,6 +400,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       log,
     });
     cleanups.push(() => hooks.whenIdle());
+    cleanups.push(() => hooks.close());
 
     const pty = new PtyWsHandler(
       new TmuxPtyBridge({

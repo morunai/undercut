@@ -731,6 +731,47 @@ describe("statusline (D35)", () => {
     expect(events.filter((e) => e.type === "statusline")).toHaveLength(2);
   });
 
+  test("a sample that only repeats is held; new figures go out at once; the last sample is never lost", async () => {
+    const raw = JSON.parse(readFileSync(join(FIXTURES, "statusline-stdin.json"), "utf8"));
+    const sample = (ms: number, over: Record<string, unknown> = {}) => {
+      clock.set(T0 + ms);
+      // Claude Code's durations differ in every sample.
+      const cost = { ...raw.cost, total_duration_ms: 59_893 + ms, total_api_duration_ms: 4149 + ms };
+      return hook("Statusline", { ...raw, cost, session_id: "s1", ...over });
+    };
+    const sent = () => events.flatMap((e) => (e.type === "statusline" ? [e.payload.statusline.updatedAt - T0] : []));
+    for (let ms = 0; ms < 10_000; ms += 300) await sample(ms);
+    expect(sent()).toEqual([0]);
+    await sample(10_200);
+    expect(sent()).toEqual([0, 10_200]); // not older than ten seconds while samples come
+    await sample(10_500);
+    await sample(10_800, { context_window: { ...raw.context_window, used_percentage: 15 } });
+    expect(sent()).toEqual([0, 10_200, 10_800]);
+    expect(store.getStatusline("thr_a")).toMatchObject({ contextPct: 15, updatedAt: T0 + 10_800 });
+    // Rate limits kept from before still count as the same figures.
+    const { rate_limits: _limits, ...bare } = { ...raw, session_id: "s1" };
+    clock.set(T0 + 11_000);
+    await hook("Statusline", bare);
+    await hook("Statusline", bare);
+    expect(sent()).toEqual([0, 10_200, 10_800, 11_000]);
+    clock.set(T0 + 12_000);
+    await hook("Statusline", bare);
+    store.deleteThread("thr_b");
+    ingest.close();
+    expect(sent()).toEqual([0, 10_200, 10_800, 11_000, 12_000]);
+    expect(store.getStatusline("thr_a")).toMatchObject({ limit5hPct: 79, updatedAt: T0 + 12_000 });
+    ingest.close();
+    expect(sent()).toHaveLength(5);
+  });
+
+  test("a held sample of a deleted thread is dropped", async () => {
+    await hook("Statusline", { session_id: "s1", model: "m" });
+    await hook("Statusline", { session_id: "s1", model: "m" });
+    store.deleteThread("thr_a");
+    ingest.close();
+    expect(events.filter((e) => e.type === "statusline")).toHaveLength(1);
+  });
+
   test("API / Bedrock / GLM backends (no rate_limits, no cost, null usage): stored and published without NaN", async () => {
     const raw = JSON.parse(readFileSync(join(FIXTURES, "statusline-stdin.api-backend.json"), "utf8"));
     await hook("Statusline", { ...raw, session_id: "s1" });
