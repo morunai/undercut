@@ -7,7 +7,7 @@ import { closeSync, openSync, readSync, type Stats, statSync } from "node:fs";
 export { TranscriptFileCache } from "./cache";
 export { type ParsedEntry, type ParsedTranscript, parseTranscriptText } from "./parsed";
 
-/** Read limits for one tail step. */
+/** Bytes per read call. */
 export const TAIL_CHUNK_BYTES = 1 << 20;
 /** A single line longer than this is dropped (api-request-blob lines can be huge, D24). */
 export const MAX_LINE_BYTES = 64 << 20;
@@ -19,6 +19,8 @@ export interface TailRead {
   reset: boolean;
   /** Lines over MAX_LINE_BYTES that were skipped. */
   dropped: number;
+  /** `maxBytes` ended the read before the end of the file: read again. */
+  more?: true;
 }
 
 /**
@@ -45,8 +47,8 @@ export class FileTail {
     return this.ino;
   }
 
-  /** Read whatever was appended since the last call. Missing file → no lines. */
-  read(): TailRead {
+  /** Read what was appended since the last call, at most `maxBytes` of it. Missing file → no lines. */
+  read(maxBytes = Number.POSITIVE_INFINITY): TailRead {
     const out: TailRead = { lines: [], reset: false, dropped: 0 };
     let st: Stats;
     try {
@@ -71,13 +73,15 @@ export class FileTail {
       return out;
     }
     try {
-      const buf = Buffer.allocUnsafe(TAIL_CHUNK_BYTES);
-      while (this.offset < st.size) {
-        const want = Math.min(TAIL_CHUNK_BYTES, st.size - this.offset);
+      const end = Math.min(st.size, this.offset + maxBytes);
+      const buf = Buffer.allocUnsafe(Math.min(TAIL_CHUNK_BYTES, end - this.offset));
+      while (this.offset < end) {
+        const want = Math.min(buf.length, end - this.offset);
         const got = readSync(fd, buf, 0, want, this.offset);
         if (got <= 0) break;
         this.offset += got;
         this.consume(buf.subarray(0, got), out);
+        if (this.offset === end && end < st.size) out.more = true;
       }
     } finally {
       closeSync(fd);
