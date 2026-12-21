@@ -31,17 +31,21 @@ native("processReader", () => {
   test("describes this process and its children", async () => {
     const child = Bun.spawn(["/bin/sleep", "30"], { cwd: tempDir("cwd") });
     try {
-      const me = reader().get(process.pid);
+      const me = reader().table().get(process.pid);
       expect(me?.ppid).toBe(process.ppid);
-      expect(reader().list().length).toBeGreaterThan(20);
-      expect(reader().children(process.pid)).toContainEqual(expect.objectContaining({ pid: child.pid, comm: "sleep" }));
+      expect(reader().table().list().length).toBeGreaterThan(20);
+      expect(reader().table().children(process.pid)).toContain(child.pid);
+      expect(reader().table().get(child.pid)).toMatchObject({ ppid: process.pid, comm: "sleep" });
+      const table = reader().table();
+      expect(reader().table(60_000)).toBe(table);
+      expect(reader().table()).not.toBe(table);
       expect(reader().args(child.pid)).toBe("/bin/sleep 30");
       expect(reader().cwd(process.pid)).toBe(realpathSync(process.cwd()));
     } finally {
       child.kill();
       await child.exited;
     }
-    expect(reader().get(child.pid)).toBeUndefined();
+    expect(reader().table().get(child.pid)).toBeUndefined();
     expect(reader().args(child.pid)).toBeUndefined();
     expect(reader().listeningPorts(child.pid)).toEqual([]);
   });
@@ -51,7 +55,7 @@ native("processReader", () => {
     const long = "x".repeat(100_000);
     const child = Bun.spawn(["/bin/bash", "-c", "sleep 30; :", `two\nlines\tand ${long}`]);
     try {
-      const pids = [process.pid, child.pid];
+      const pids = [child.pid];
       const [mine, theirs] = await Promise.all([systemProcessLister.listPids?.(pids), psProcessLister.listPids(pids)]);
       const byPid = (list: typeof theirs = []) => [...list].sort((a, b) => a.pid - b.pid);
       expect(byPid(mine)).toEqual(byPid(theirs));

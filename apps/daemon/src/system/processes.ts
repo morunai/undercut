@@ -23,14 +23,25 @@ export interface ProcessEntry {
   startedAt: number;
 }
 
-export interface ProcessReader {
-  /** Every process on the Mac. */
+/** Every process on the Mac at one moment. */
+export interface ProcessTable {
+  /** By pid. */
   list(): ProcessEntry[];
   get(pid: number): ProcessEntry | undefined;
-  /** Children of `ppid` right now, by pid. */
-  children(ppid: number): ProcessEntry[];
+  /** Pids of the children of `ppid`, ascending. */
+  children(ppid: number): readonly number[];
   /** Processes on a terminal (ProcessEntry.terminal), by pid. */
   onTerminal(device: number): ProcessEntry[];
+}
+
+/** Jobs whose timers fire together share a table this old (ProcessReader.table). */
+export const TICK_MS = 5;
+
+export interface ProcessReader {
+  /** The processes now, or as read up to `maxAgeMs` ago: jobs that run on the same tick read them once. */
+  table(maxAgeMs?: number): ProcessTable;
+  /** Children of `ppid` now, by pid, without reading everybody else. Another user's have their pid only. */
+  childrenOf(ppid: number): (Partial<ProcessEntry> & { pid: number })[];
   /** `ttys003`. */
   terminalName(device: number): string | undefined;
   /** `ps -o args -ww`; undefined when it cannot be read (gone, a zombie, another user's). */
@@ -45,14 +56,23 @@ export interface ProcessReader {
 const CTL_KERN = 1;
 const KERN_PROC = 14;
 const KERN_PROC_ALL = 0;
-const KERN_PROC_PID = 1;
-const KERN_PROC_TTY = 4;
 const KERN_PROCARGS2 = 49;
 /** `struct kinfo_proc`: the same on arm64 and x86_64 (`ps`, the ABI of every macOS since 10.5). */
 const KINFO = { size: 648, startedAt: 0, pid: 40, comm: 243, commMax: 16, ppid: 560, pgid: 564, tty: 572, tpgid: 576 };
 const NODEV = -1;
+/**
+ * What is kept of each process, in words: `struct kinfo_proc` fields, all aligned, and the five words the name is in (it
+ * starts at their fourth byte).
+ */
+const FIELDS = [KINFO.pid, KINFO.ppid, KINFO.pgid, KINFO.tpgid, KINFO.tty, KINFO.startedAt];
+const ROW = { size: FIELDS.length + 5, pid: 0, ppid: 1, pgid: 2, tpgid: 3, tty: 4, startedAt: 5, comm: FIELDS.length };
+const NAME_WORDS = KINFO.comm >> 2;
 
 // <sys/proc_info.h>
+const PROC_PPID_ONLY = 6;
+const PROC_PIDTBSDINFO = 3;
+/** `struct proc_bsdinfo`. */
+const BSDINFO = { size: 136, ppid: 16, comm: 48, commMax: 16, pgid: 100, tty: 108, tpgid: 112, startedAt: 120 };
 const PROC_PIDLISTFDS = 1;
 const PROC_PIDVNODEPATHINFO = 9;
 const PROC_PIDFDSOCKETINFO = 3;
@@ -69,6 +89,7 @@ const ARGS_MAX = 1 << 20;
 
 interface Lib {
   sysctl(mib: Int32Array, out: Uint8Array, size: BigUint64Array): number;
+  listPids(type: number, arg: number, out: Uint8Array): number;
   pidInfo(pid: number, flavor: number, out: Uint8Array): number;
   pidFdInfo(pid: number, fd: number, flavor: number, out: Uint8Array): number;
   devname(device: number): string | undefined;
@@ -80,12 +101,14 @@ function loadLib(): Lib {
   const { i32, u32, u64, ptr, cstring } = FFIType;
   const lib = dlopen("/usr/lib/libSystem.B.dylib", {
     sysctl: { args: [ptr, u32, ptr, ptr, ptr, u64], returns: i32 },
+    proc_listpids: { args: [u32, u32, ptr, i32], returns: i32 },
     proc_pidinfo: { args: [i32, i32, u64, ptr, i32], returns: i32 },
     proc_pidfdinfo: { args: [i32, i32, i32, ptr, i32], returns: i32 },
     devname: { args: [i32, i32], returns: cstring },
   });
   return {
     sysctl: (mib, out, size) => lib.symbols.sysctl(mib, mib.length, out, size, null, 0n),
+    listPids: (type, arg, out) => lib.symbols.proc_listpids(type, arg, out, out.length),
     pidInfo: (pid, flavor, out) => lib.symbols.proc_pidinfo(pid, flavor, 0n, out, out.length),
     pidFdInfo: (pid, fd, flavor, out) => lib.symbols.proc_pidfdinfo(pid, fd, flavor, out, out.length),
     devname: (device) => lib.symbols.devname(device, S_IFCHR)?.toString() || undefined,
@@ -97,31 +120,117 @@ const printable = (s: string): string =>
   // biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters meant.
   s.replace(/[\x00-\x1f\x7f]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, "0")}`);
 
+/** Names are decoded, and objects made, only for the processes somebody asks about. */
+class Table implements ProcessTable {
+  private readonly bytes: Buffer;
+  private index: Map<number, number> | undefined;
+  private byParent: Map<number, number[]> | undefined;
+
+  /** `rows`: ROW.size words per process, by pid. */
+  constructor(private readonly rows: Int32Array) {
+    this.bytes = Buffer.from(rows.buffer, rows.byteOffset, rows.byteLength);
+  }
+
+  list(): ProcessEntry[] {
+    const out: ProcessEntry[] = [];
+    for (let at = 0; at < this.rows.length; at += ROW.size) out.push(this.entry(at));
+    return out;
+  }
+
+  get(pid: number): ProcessEntry | undefined {
+    if (!this.index) {
+      this.index = new Map();
+      for (let at = 0; at < this.rows.length; at += ROW.size) this.index.set(this.rows[at + ROW.pid] as number, at);
+    }
+    const at = this.index.get(pid);
+    return at === undefined ? undefined : this.entry(at);
+  }
+
+  children(ppid: number): readonly number[] {
+    if (!this.byParent) {
+      this.byParent = new Map();
+      for (let at = 0; at < this.rows.length; at += ROW.size) {
+        const parent = this.rows[at + ROW.ppid] as number;
+        const list = this.byParent.get(parent);
+        if (list) list.push(this.rows[at + ROW.pid] as number);
+        else this.byParent.set(parent, [this.rows[at + ROW.pid] as number]);
+      }
+    }
+    return this.byParent.get(ppid) ?? [];
+  }
+
+  onTerminal(device: number): ProcessEntry[] {
+    const out: ProcessEntry[] = [];
+    for (let at = 0; at < this.rows.length; at += ROW.size) {
+      if (this.rows[at + ROW.tty] === device) out.push(this.entry(at));
+    }
+    return out;
+  }
+
+  private entry(at: number): ProcessEntry {
+    const word = (field: number) => this.rows[at + field] as number;
+    const terminal = word(ROW.tty);
+    return {
+      pid: word(ROW.pid),
+      ppid: word(ROW.ppid),
+      pgid: word(ROW.pgid),
+      tpgid: word(ROW.tpgid),
+      ...(terminal !== NODEV ? { terminal } : {}),
+      comm: cString(this.bytes, (at + ROW.comm) * 4 + (KINFO.comm & 3), KINFO.commMax),
+      // tv_sec, 64 bits: the low word lasts until 2106.
+      startedAt: word(ROW.startedAt) >>> 0,
+    };
+  }
+}
+
 class DarwinProcesses implements ProcessReader {
   private readonly size = new BigUint64Array(1);
   /** Room for the process table; grows with it. */
-  private table = Buffer.from(new ArrayBuffer(KINFO.size * 2048));
+  private raw = Buffer.from(new ArrayBuffer(KINFO.size * 2048));
+  private last: { table: ProcessTable; at: number } | undefined;
   private argsBuffer = Buffer.alloc(64 * 1024);
   private fds = Buffer.alloc(FDINFO.size * 256);
   private readonly socket = Buffer.alloc(SOCKET.size);
+  private readonly bsdinfo = Buffer.alloc(BSDINFO.size);
   private readonly terminals = new Map<number, string | undefined>();
 
   constructor(private readonly lib: Lib) {}
 
-  list(): ProcessEntry[] {
-    return this.read(KERN_PROC_ALL, 0);
+  table(maxAgeMs = 0): ProcessTable {
+    if (this.last && maxAgeMs > 0 && performance.now() - this.last.at <= maxAgeMs) return this.last.table;
+    const at = performance.now();
+    this.last = { table: this.read(), at };
+    return this.last.table;
   }
 
-  get(pid: number): ProcessEntry | undefined {
-    return this.read(KERN_PROC_PID, pid)[0];
-  }
-
-  children(ppid: number): ProcessEntry[] {
-    return this.read(KERN_PROC_ALL, 0, ppid);
-  }
-
-  onTerminal(device: number): ProcessEntry[] {
-    return this.read(KERN_PROC_TTY, device);
+  childrenOf(ppid: number): (Partial<ProcessEntry> & { pid: number })[] {
+    let pids = Buffer.alloc(4 * 256);
+    let n = this.lib.listPids(PROC_PPID_ONLY, ppid, pids);
+    while (n >= pids.length) {
+      pids = Buffer.alloc(pids.length * 4);
+      n = this.lib.listPids(PROC_PPID_ONLY, ppid, pids);
+    }
+    const out: (Partial<ProcessEntry> & { pid: number })[] = [];
+    const b = this.bsdinfo;
+    for (let i = 0; i + 4 <= n; i += 4) {
+      const pid = pids.readInt32LE(i);
+      if (pid <= 0) continue;
+      if (this.lib.pidInfo(pid, PROC_PIDTBSDINFO, b) < BSDINFO.size) {
+        out.push({ pid });
+        continue;
+      }
+      const terminal = b.readInt32LE(BSDINFO.tty);
+      out.push({
+        pid,
+        ppid: b.readInt32LE(BSDINFO.ppid),
+        pgid: b.readInt32LE(BSDINFO.pgid),
+        tpgid: b.readInt32LE(BSDINFO.tpgid),
+        ...(terminal !== NODEV ? { terminal } : {}),
+        comm: cString(b, BSDINFO.comm, BSDINFO.commMax),
+        startedAt: b.readUInt32LE(BSDINFO.startedAt),
+      });
+    }
+    return out.sort((x, y) => x.pid - y.pid);
   }
 
   terminalName(device: number): string | undefined {
@@ -189,37 +298,31 @@ class DarwinProcesses implements ProcessReader {
     return this.lib.sysctl(mib, out, this.size) === 0 ? Number(this.size[0]) : -1;
   }
 
-  /** Entries of one KERN_PROC query by pid, only the children of `ppid` when given. Throws when it cannot be read. */
-  private read(what: number, arg: number, ppid?: number): ProcessEntry[] {
-    const mib = new Int32Array([CTL_KERN, KERN_PROC, what, arg]);
-    let n = this.sysctl(mib, this.table);
+  /** Throws when the kernel does not answer. */
+  private read(): ProcessTable {
+    const mib = new Int32Array([CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]);
+    let n = this.sysctl(mib, this.raw);
     // Too small: more processes than ever before.
     for (let i = 0; n < 0 && i < 4; i++) {
-      this.table = Buffer.from(new ArrayBuffer(this.table.length * 2));
-      n = this.sysctl(mib, this.table);
+      this.raw = Buffer.from(new ArrayBuffer(this.raw.length * 2));
+      n = this.sysctl(mib, this.raw);
     }
-    if (n < 0) throw new Error("the process list could not be read (sysctl)");
-    const b = this.table;
-    // The fields are aligned: read as words, which matters with a thousand processes every few seconds.
-    const words = new Int32Array(b.buffer, b.byteOffset, n >> 2);
-    const word = (at: number, field: number) => words[(at + field) >> 2] as number;
-    const out: ProcessEntry[] = [];
-    for (let at = 0; at + KINFO.size <= n; at += KINFO.size) {
-      const parent = word(at, KINFO.ppid);
-      if (ppid !== undefined && parent !== ppid) continue;
-      const terminal = word(at, KINFO.tty);
-      out.push({
-        pid: word(at, KINFO.pid),
-        ppid: parent,
-        pgid: word(at, KINFO.pgid),
-        tpgid: word(at, KINFO.tpgid),
-        ...(terminal !== NODEV ? { terminal } : {}),
-        comm: cString(b, at + KINFO.comm, KINFO.commMax),
-        // tv_sec, 64 bits: the low word lasts until 2106.
-        startedAt: word(at, KINFO.startedAt) >>> 0,
-      });
+    if (n < KINFO.size) throw new Error("the process list could not be read (sysctl)");
+    const from = new Int32Array(this.raw.buffer, this.raw.byteOffset, n >> 2);
+    const stride = KINFO.size >> 2;
+    const count = Math.floor(from.length / stride);
+    // By pid: the position travels in the low digits.
+    const order = new Float64Array(count);
+    for (let i = 0; i < count; i++) order[i] = (from[i * stride + (KINFO.pid >> 2)] as number) * count + i;
+    order.sort();
+    const rows = new Int32Array(count * ROW.size);
+    let to = 0;
+    for (const key of order) {
+      const at = (key % count) * stride;
+      for (const field of FIELDS) rows[to++] = from[at + (field >> 2)] as number;
+      for (let i = 0; i < 5; i++) rows[to++] = from[at + NAME_WORDS + i] as number;
     }
-    return out.sort((x, y) => x.pid - y.pid);
+    return new Table(rows);
   }
 }
 
@@ -230,7 +333,7 @@ function cString(b: Buffer, at: number, max: number): string {
 
 /** The layouts above still fit this system: this process as it knows itself. */
 function describesSelf(reader: ProcessReader): boolean {
-  const me = reader.get(process.pid);
+  const me = reader.table().get(process.pid);
   return (
     me !== undefined &&
     me.pid === process.pid &&
@@ -238,8 +341,7 @@ function describesSelf(reader: ProcessReader): boolean {
     me.comm.length > 0 &&
     Math.abs(me.startedAt - (Date.now() / 1000 - process.uptime())) < 3600 &&
     (reader.args(process.pid)?.length ?? 0) > 0 &&
-    reader.cwd(process.pid) !== undefined &&
-    reader.list().some((p) => p.pid === process.pid)
+    reader.cwd(process.pid) !== undefined
   );
 }
 

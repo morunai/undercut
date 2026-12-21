@@ -30,7 +30,7 @@ import { CcxError } from "../errors";
 import type { Clock, EventBus, IdProvider, Store, TerminalPatch, TmuxAdapter, TmuxWindowInfo } from "../interfaces";
 import { isInside } from "../lanes/scan";
 import { singleLine } from "../text";
-import { type PaneInspector, systemPaneInspector } from "../threads/foreground";
+import { foregroundInspector, type PaneInspector } from "../threads/foreground";
 import { jobTitle } from "../threads/titles";
 import { isThreadWindow } from "../tmux/adapter";
 import { JobTitles } from "./job-title";
@@ -266,7 +266,7 @@ export class AuxTerminals {
       for (const [name, pids] of pidsOf) portsOf.set(name, portSet(pids.map((p) => listening.get(p) ?? [])));
     }
 
-    const inspect = this.deps.paneInspector ?? systemPaneInspector;
+    const inspect = this.deps.paneInspector ?? foregroundInspector;
     this.jobTitles.retain(terminals.map((t) => t.id));
     for (const t of terminals) {
       const current = this.deps.store.getTerminal(t.id);
@@ -301,11 +301,12 @@ export class AuxTerminals {
       if (Object.keys(patch).length > 0) this.update(current, patch);
     }
 
-    // Thread.ports: its main pane's ports plus its terminals'.
+    // Thread.ports (written nowhere else): its main pane's ports plus its terminals'.
+    const mine = Map.groupBy(this.deps.store.listTerminals(), (a) => a.threadId);
     for (const t of threads) {
-      const mine = this.deps.store.listTerminals(t.id).map((a) => a.ports);
-      const ports = portSet([portsOf.get(t.tmuxWindow) ?? [], ...mine]);
-      this.setThreadPorts(t.id, ports);
+      const own = portsOf.get(t.tmuxWindow) ?? [];
+      const ports = portSet([own, ...(mine.get(t.id) ?? []).map((a) => a.ports)]);
+      if (!samePorts(t.ports, ports)) this.setThreadPorts(t.id, ports);
     }
   }
 

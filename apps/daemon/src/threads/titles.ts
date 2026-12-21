@@ -11,7 +11,7 @@ import { basename } from "node:path";
 import type { Thread, TitleSource } from "@ccx/protocol";
 import type { Store } from "../interfaces";
 import { singleLine } from "../text";
-import { isClaudeCommand, isShellName, type PaneInspector, type PaneSnapshot, systemPaneInspector } from "./foreground";
+import { foregroundInspector, isClaudeCommand, isShellName, type PaneInspector, type PaneSnapshot } from "./foreground";
 
 /** Titles clients use as placeholders: replaced by a readable one. Compared case-insensitively, numbered forms too. */
 const PLACEHOLDERS = ["new thread", "terminal", "new terminal", "new claude thread", "claude", "terminal session"];
@@ -90,7 +90,7 @@ export function jobTitle(
 }
 
 /** `title`, or `title 2`, `title 3`… so it differs from every title in `taken`. */
-export function uniqueTitle(title: string, taken: ReadonlySet<string>): string {
+export function uniqueTitle(title: string, taken: Pick<ReadonlySet<string>, "has">): string {
   if (!taken.has(title)) return title;
   for (let n = 2; n < 1000; n++) {
     const candidate = `${title} ${n}`;
@@ -100,10 +100,10 @@ export function uniqueTitle(title: string, taken: ReadonlySet<string>): string {
 }
 
 /** Titles of the other threads of a project. */
-export function projectTitles(store: Pick<Store, "listThreads">, projectId: string, except?: string): Set<string> {
+export function projectTitles(store: Pick<Store, "threadTitles">, projectId: string, except?: string): Set<string> {
   return new Set(
     store
-      .listThreads({ projectId })
+      .threadTitles(projectId)
       .filter((t) => t.id !== except)
       .map((t) => t.title),
   );
@@ -155,24 +155,33 @@ export class TitleMonitor {
   }
 
   private async pass(): Promise<void> {
-    const threads = this.deps.store
-      .listThreads()
-      .filter((t: Thread) => t.kind === "terminal" && !t.unmanaged && t.titleSource !== "user");
-    if (threads.length === 0) return;
+    const automatic = (t: Thread) => t.kind === "terminal" && !t.unmanaged && t.titleSource !== "user";
+    if (!this.deps.store.listThreads().some(automatic)) return;
     const windows = new Map((await this.deps.tmux.listWindows()).map((w) => [w.name, w] as const));
     const paths = (await this.deps.tmux.panePaths?.().catch(() => undefined)) ?? new Map<string, string>();
-    const inspect = this.deps.paneInspector ?? systemPaneInspector;
-    for (const t of threads) {
+    const inspect = this.deps.paneInspector ?? foregroundInspector;
+    const all = this.deps.store.listThreads();
+    /** How many threads of a project have a title: autoTitle looks this up again when there is something to change. */
+    const titles = new Map<string, number>();
+    const key = (t: Thread, title: string) => `${t.projectId}\t${title}`;
+    const count = (t: Thread, by: number) => titles.set(key(t, t.title), (titles.get(key(t, t.title)) ?? 0) + by);
+    for (const t of all) count(t, 1);
+    for (const t of all.filter(automatic)) {
       const win = windows.get(t.tmuxWindow);
       if (!win || win.paneDead || win.panePid === undefined) continue;
       const snap = await inspect(win.panePid).catch(() => undefined);
       if (!snap) continue;
       const job = jobTitle(snap, (win.paneId && paths.get(win.paneId)) || t.cwd, this.deps.home);
       if (!job) continue;
+      const others = { has: (title: string) => (titles.get(key(t, title)) ?? 0) > (title === t.title ? 1 : 0) };
+      if (t.titleSource === "job" && uniqueTitle(job.title, others) === t.title) continue; // the usual case
       const current = this.deps.store.getThread(t.id);
       // claude in the foreground: its first prompt's title stays.
       if (!current || current.titleSource === "user" || (job.claude && current.titleSource === "prompt")) continue;
       this.deps.autoTitle(t.id, job.title, "job");
+      // The next thread may take the title this one gave up.
+      count(t, -1);
+      count(this.deps.store.getThread(t.id) ?? t, 1);
     }
   }
 }
