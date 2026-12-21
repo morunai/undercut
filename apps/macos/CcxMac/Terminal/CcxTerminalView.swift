@@ -430,17 +430,21 @@ final class CcxTerminalView: TerminalView {
         return super.resignFirstResponder()
     }
 
-    private func updateScrollSensitivity(precise: Bool = true) {
+    /// `notches`: a wheel's movement; 0 for a trackpad.
+    private func updateScrollSensitivity(notches: CGFloat = 0) {
         switch getTerminal().mouseMode {
         // tmux asks for every movement only while the program in the pane does: the wheel is that program's.
         case .off, .anyEvent: scrollSensitivity = 1
-        // A wheel notch is three lines of history, and one report to a program (tmux passes on one in three).
-        default: scrollSensitivity = !precise && wheelLinesPerReport == 1 ? 3 : 1 / max(wheelLinesPerReport, 0.1)
+        // A wheel notch is three lines of history, and one report to a program (tmux passes on one in three). A slow
+        // notch comes as a tenth of a line: it counts as a whole one.
+        case _ where notches != 0 && wheelLinesPerReport == 1:
+            scrollSensitivity = 3 * max(1, abs(notches).rounded()) / abs(notches)
+        default: scrollSensitivity = 1 / max(wheelLinesPerReport, 0.1)
         }
     }
 
     override func scrollWheel(with event: NSEvent) {
-        updateScrollSensitivity(precise: event.hasPreciseScrollingDeltas)
+        updateScrollSensitivity(notches: event.hasPreciseScrollingDeltas ? 0 : event.scrollingDeltaY)
         // Back down at the live screen tmux's selection ends.
         if event.scrollingDeltaY < 0, !isScrolledBack() { forgetProgramSelection() }
         super.scrollWheel(with: event)

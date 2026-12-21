@@ -30,10 +30,11 @@ export interface ToolResultFact {
 
 /**
  * A background Bash call's result as the model reads it. A subagent's transcript has only this for Bash, no
- * `toolUseResult`; without the id the command would look finished.
+ * `toolUseResult`; without the id the command would look finished. It is text any command could print, so a path
+ * counts only in Claude Code's own shape (`…/tasks/<id>.output`).
  */
 const BACKGROUND_SHELL_RE =
-  /^Command running in background with ID: ([A-Za-z0-9_-]{1,64})\.(?: Output is being written to: (\/.+?\.output)\.)?/;
+  /^Command running in background with ID: ([A-Za-z0-9_-]{1,64})\.(?: Output is being written to: (\/.+?\/tasks\/\1\.output)\.)?/;
 
 /** NormalizedLine plus what the tailer and fork detector need. Still a valid NormalizedLine. */
 export interface NormalizedLineEx extends NormalizedLine {
