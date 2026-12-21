@@ -21,6 +21,7 @@
  * before anything is signalled.
  */
 import type { OpenElsewhere, ProcessIdentity, Thread } from "@ccx/protocol";
+import { letOthersRun } from "../clock";
 import { CcxError } from "../errors";
 import type { BusEvent, Clock, EventBus, Store, TmuxAdapter, Unsubscribe } from "../interfaces";
 import { type ProcessEntry, type ProcessReader, processReader } from "../system/processes";
@@ -184,7 +185,7 @@ async function describe(
   let since = performance.now();
   for (const p of entries) {
     if (performance.now() - since > STEP_MS) {
-      await new Promise((ok) => setImmediate(ok));
+      await letOthersRun();
       since = performance.now();
     }
     let k = known.get(p.pid);
