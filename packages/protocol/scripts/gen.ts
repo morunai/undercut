@@ -163,7 +163,8 @@ function stringsFirst(src: string): string {
     return string + others;
   });
   const init = "        if var arrayContainer = try? decoder.unkeyedContainer() {";
-  if (moved !== 3 || out.split(init).length !== 2) throw new Error("quicktype's JSONAny changed: update stringsFirst()");
+  if (moved !== 3 || out.split(init).length !== 2)
+    throw new Error("quicktype's JSONAny changed: update stringsFirst()");
   out = out.replace(
     init,
     `        if let string = try? decoder.singleValueContainer().decode(String.self) {\n            self.value = string\n        } else if var arrayContainer = try? decoder.unkeyedContainer() {`,
