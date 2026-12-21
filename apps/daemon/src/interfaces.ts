@@ -322,6 +322,8 @@ export interface Store {
   getBranchRecord(threadId: string): BranchRecord | undefined;
   getThread(id: string): Thread | undefined;
   listThreads(filter?: ThreadFilter): Thread[];
+  /** Titles of a project's threads. */
+  threadTitles(projectId: string): { id: string; title: string }[];
   updateThread(id: string, patch: ThreadPatch): Thread;
   deleteThread(id: string): boolean;
 
