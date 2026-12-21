@@ -6,10 +6,11 @@
  * inspected: the pane's own process (the shell), the terminal's foreground process group, and every process on
  * that terminal (a suspended claude is still there, just not in the foreground).
  *
- * Cheap by construction: two `ps` calls, the second limited to the pane's terminal (`ps -t`), never the whole
- * process table.
+ * Cheap by construction: the pane's process, then only the processes on its terminal, never the whole process table.
+ * Read from the kernel (system/processes.ts); where that is unavailable, two `ps` calls (`-p`, `-t`).
  */
 import { basename } from "node:path";
+import { type ProcessReader, type ProcessTable, processReader, TICK_MS } from "../system/processes";
 
 const INTERPRETERS = new Set(["sh", "bash", "dash", "zsh", "node", "bun", "deno"]);
 /** Names a login/interactive shell runs under (ucomm), with or without the login `-`. */
@@ -135,8 +136,43 @@ export function parseTerminalProcesses(out: string): PaneProcess[] {
   return list;
 }
 
-/** ps-based inspector (macOS/Linux): the leader, then only the processes on its terminal. */
+/** The leader and the processes on its terminal, as they are now. */
 export const systemPaneInspector: PaneInspector = async (panePid) => {
+  const reader = processReader();
+  return reader ? inspectPane(reader, reader.table(), panePid) : psPaneInspector(panePid);
+};
+
+/**
+ * For the periodic jobs that title a tab after its foreground job (jobTitle): one process table serves every pane of a
+ * tick, and `processes` holds the foreground group only (nothing while the shell is at its prompt).
+ */
+export const foregroundInspector: PaneInspector = async (panePid) => {
+  const reader = processReader();
+  return reader ? inspectPane(reader, reader.table(TICK_MS), panePid, true) : psPaneInspector(panePid);
+};
+
+async function inspectPane(
+  reader: ProcessReader,
+  table: ProcessTable,
+  panePid: number,
+  foregroundOnly = false,
+): Promise<PaneSnapshot | undefined> {
+  const leader = table.get(panePid);
+  if (leader?.terminal === undefined) return undefined;
+  const processes: PaneProcess[] = [];
+  const atPrompt = leader.tpgid === leader.pgid;
+  for (const p of foregroundOnly && atPrompt ? [] : table.onTerminal(leader.terminal)) {
+    if (foregroundOnly && p.pgid !== leader.tpgid) continue;
+    const args = reader.args(p.pid);
+    // Another user's (`sudo …`, `top`), or gone since: only `ps`, which is setuid root, can say what it runs.
+    if (args === undefined) return psPaneInspector(panePid);
+    processes.push({ pid: p.pid, pgid: p.pgid, comm: p.comm, args });
+  }
+  return { leader: { pid: leader.pid, pgid: leader.pgid, tpgid: leader.tpgid, comm: leader.comm }, processes };
+}
+
+/** The same through `ps`. */
+export const psPaneInspector: PaneInspector = async (panePid) => {
   if (!Number.isInteger(panePid) || panePid <= 0) return undefined;
   const leader = parseLeader((await run(["ps", "-o", "pid=,pgid=,tpgid=,tty=,ucomm=", "-p", String(panePid)])) ?? "");
   if (!leader || leader.pid !== panePid || leader.tty === "??" || leader.tty === "-" || !/^[\w/]+$/.test(leader.tty)) {

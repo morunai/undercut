@@ -3,18 +3,23 @@
  * kill-server`, a crash, an OOM kill): every window and the processes in them are gone. Waiting for the next daemon
  * restart left pinned conversations "Exited" until then.
  *
- * The watchdog asks tmux for its server pid about once a second. The server is lost when no server answers any more,
- * or when another pid answers (something started a fresh server in between). Then it runs the same reconciliation
- * as start-up (lazy placeholders for every thread, D29), starts the pinned threads and the ones that were in the
- * middle of a turn right away (one at a time), and publishes a `recovery` event saying what stopped and which
- * conversations can be resumed. The state "before" is what the store said on the last tick the server was alive
+ * The watchdog looks about once a second whether the server it knows still runs and owns its socket (no program is
+ * started for that), and asks tmux for its server pid when that is not certain. The server is lost when no server
+ * answers any more, or when another pid answers (something started a fresh server in between). Then it runs the same
+ * reconciliation as start-up (lazy placeholders for every thread, D29), starts the pinned threads and the ones that
+ * were in the middle of a turn right away (one at a time), and publishes a `recovery` event saying what stopped and
+ * which conversations can be resumed. The state "before" is what the store said on the last tick the server was alive
  * (hooks arriving as claude dies, e.g. SessionEnd, must not erase what was running).
  */
 import type { RecoveryInfo, RecoveryResumable, RecoveryStopped, Thread } from "@ccx/protocol";
 import type { Clock, RecoveryReport, Store } from "../interfaces";
 
 export interface WatchdogDeps {
-  tmux: { serverPid(): Promise<number | undefined> };
+  tmux: {
+    serverPid(): Promise<number | undefined>;
+    /** true when server `pid` certainly still answers; false = ask serverPid() (tmux/feed.ts). */
+    stillServing?(pid: number): boolean;
+  };
   store: Pick<Store, "listThreads" | "getThread">;
   /** Run the reconciliation; `eager` threads start at once besides pinned ones. */
   recover(eager: (thread: Thread) => boolean): Promise<RecoveryReport>;
@@ -126,7 +131,8 @@ export class TmuxWatchdog {
 
   private async tick(): Promise<void> {
     if (this.stopped) return;
-    const pid = await this.deps.tmux.serverPid();
+    const { tmux } = this.deps;
+    const pid = this.pid !== undefined && tmux.stillServing?.(this.pid) ? this.pid : await tmux.serverPid();
     const lost = this.pid !== undefined && pid !== this.pid;
     if (!lost) {
       // Up and unchanged (or it was never up: nothing ran in it). Remember the state for a loss on a later tick.

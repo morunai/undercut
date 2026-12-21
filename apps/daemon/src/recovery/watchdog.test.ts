@@ -100,6 +100,44 @@ describe("TmuxWatchdog", () => {
     await dog.stop();
     store.close();
   });
+
+  test("tmux is asked only when the known server cannot be vouched for; a loss is found on that same tick", async () => {
+    const store = createStore({ path: ":memory:", clock: new ManualClock() });
+    store.insertProject(makeProject());
+    store.insertThread(makeThread({ id: "thr_w", status: "working" }));
+    let pid: number | undefined = 100;
+    let alive = true;
+    let asked = 0;
+    const infos: RecoveryInfo[] = [];
+    const dog = new TmuxWatchdog({
+      tmux: {
+        serverPid: async () => {
+          asked++;
+          return pid;
+        },
+        stillServing: (known) => alive && known === pid,
+      },
+      store,
+      clock: new ManualClock(),
+      intervalMs: 0,
+      recover: async () => report({ windowsRecreated: ["thr_w"] }),
+      onRecovered: (i) => infos.push(i),
+    });
+    await dog.start();
+    expect(asked).toBe(1);
+    for (let i = 0; i < 5; i++) await dog.check();
+    expect(asked).toBe(1);
+    // Not certain, but the same server answers: nothing was lost.
+    alive = false;
+    await dog.check();
+    expect(asked).toBe(2);
+    expect(infos).toEqual([]);
+    pid = undefined;
+    await dog.check();
+    expect(infos).toHaveLength(1);
+    await dog.stop();
+    store.close();
+  });
 });
 
 describe("the daemon", () => {

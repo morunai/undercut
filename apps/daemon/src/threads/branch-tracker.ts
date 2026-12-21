@@ -3,9 +3,8 @@
  * `git checkout -b`, a detached HEAD), by Claude or by the user:
  *
  * - right after a PostToolUse Bash hook whose command mentions `git … branch|switch|checkout` (debounced per thread),
- * - and a cheap periodic HEAD read (`git symbolic-ref HEAD`) of the threads that have a worktree of their own
- *   (repo projects, linked worktrees; at most one git call per thread per interval, skipped for folders that are not
- *   accessible). Workspace projects are covered by lanes (ADR 0003).
+ * - and a cheap periodic HEAD read (git/head.ts; git itself only where that cannot tell) of the threads that have a
+ *   worktree of their own (repo projects, linked worktrees; skipped for folders that are not accessible). Workspace projects are covered by lanes (ADR 0003).
  *
  * The change itself (and what it means for ownership) is ThreadService.syncBranch (threads/branches.ts).
  */
