@@ -11,13 +11,15 @@
  *   done | failed | stopped | interrupted from a terminal `<task-notification>` (completed / failed /
  *   stopped / killed), PostToolUse `completed` (foreground agent), `background_tasks[]` reconciliation
  *   (missing → done), the shell `.output` trailer, `meta.json finished` (Q16 rows only), or D21
- *   interruptOpen. SubagentStop only sets turnEndedAt (Q3). A later SubagentStart reopens the row.
+ *   interruptOpen. SubagentStop only sets turnEndedAt (Q3), except for a workflow's agents: it closes those, and
+ *   reconciliation leaves them open while the snapshot lists a workflow (isWorkflowAgentPath). A later SubagentStart
+ *   reopens the row.
  */
 import type { Agent, AgentKind, AgentStatus } from "@ccx/protocol";
 import { systemClock } from "../clock";
 import type { AgentPatch, AgentSignal, AgentTracker, BusEventType, Clock, EventBus, Store } from "../interfaces";
 import { exitCodeFromSummary, notificationKey } from "../transcripts/normalize";
-import { subagentTranscriptPath } from "../transcripts/paths";
+import { isWorkflowAgentPath, subagentTranscriptPath } from "../transcripts/paths";
 
 export type AgentStore = Pick<
   Store,
@@ -245,8 +247,13 @@ export class DefaultAgentTracker implements AgentTracker {
       return;
     }
     for (const a of rows) {
-      // Q3: the agent's turn ended; never a close signal.
+      // Q3: the agent's turn ended; not a close signal, except for a workflow's agent (nothing else follows).
       const patch: AgentPatch = {};
+      if (isOpen(a) && isWorkflowAgentPath(s.transcriptPath ?? a.transcriptPath)) {
+        patch.status = "done";
+        // The row starts when the agent's file was seen, which can be after a quick agent's end.
+        patch.endedAt = Math.max(s.at, a.startedAt);
+      }
       if (isOpen(a) && a.turnEndedAt !== s.at) patch.turnEndedAt = s.at;
       if (s.transcriptPath && !a.transcriptPath) patch.transcriptPath = s.transcriptPath;
       this.patch(a, patch, changed);
@@ -255,13 +262,14 @@ export class DefaultAgentTracker implements AgentTracker {
 
   private onBackgroundTasks(s: Extract<AgentSignal, { kind: "background_tasks" }>, changed: Map<string, Agent>): void {
     const listed = new Map(s.tasks.map((t) => [t.id, t]));
+    const workflowRuns = s.tasks.some((t) => t.type === "workflow" && !NOTIFICATION_STATUS[t.status ?? ""]);
     for (const a of this.store.listAgents({ sessionId: s.sessionId, status: OPEN_AGENT_STATUSES })) {
       const key = a.kind === "shell" ? a.backgroundTaskId : a.agentId;
       // Rows without their id yet (PostToolUse not seen) cannot be compared.
       if (!key || a.startedAt > s.at) continue;
       if (listed.has(key)) {
         if (a.status === "starting") this.patch(a, { status: "running" }, changed);
-      } else {
+      } else if (!(workflowRuns && isWorkflowAgentPath(a.transcriptPath))) {
         // D20 reconciliation: the task is no longer running and its notification was missed (or will
         // correct the status when it is read).
         this.patch(a, { status: "done", endedAt: s.at }, changed);
