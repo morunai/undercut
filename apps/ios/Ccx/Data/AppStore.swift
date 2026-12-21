@@ -521,6 +521,22 @@ final class AppStore {
         }
     }
 
+    /// The user's choice of icon, or nil for the automatic one.
+    @discardableResult
+    func setIcon(_ threadId: String, _ kind: WorkKind?) async -> Bool {
+        do {
+            try await client.setThreadIcon(threadId: threadId, kind: kind?.rawValue)
+            return true
+        } catch let DaemonClientError.http(400, code, message) {
+            // A daemon from before Thread.icon refuses the field: say what to do, like for a route it does not have.
+            lastError = AppError("Couldn't change the icon", DaemonClientError.http(status: 501, code: code, message: message))
+            return false
+        } catch {
+            lastError = AppError("Couldn't change the icon", error)
+            return false
+        }
+    }
+
     func deleteThread(_ threadId: String, force: Bool = false, request: DeleteThreadRequest? = nil) async -> DeleteOutcome {
         let title = state.thread(threadId)?.title ?? "Thread"
         do {

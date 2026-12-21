@@ -247,6 +247,10 @@ final class LiveDaemonClient: DaemonClient {
         _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH", body: body))
     }
 
+    func setThreadIcon(threadId: String, kind: String?) async throws {
+        _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH", body: ThreadIconBody(icon: kind)))
+    }
+
     func moveThread(threadId: String, parentThreadId: String?) async throws {
         _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH",
                                    body: ThreadMoveBody(parentThreadId: parentThreadId)))
@@ -349,6 +353,18 @@ struct ThreadMoveBody: Encodable, Sendable {
     func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(parentThreadId, forKey: .parentThreadId)
+    }
+}
+
+/// `PATCH /v1/threads/:id {icon}` with an explicit `null` for "automatic" (as in `ThreadMoveBody`).
+struct ThreadIconBody: Encodable, Sendable {
+    var icon: String?
+
+    enum CodingKeys: String, CodingKey { case icon }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(icon, forKey: .icon)
     }
 }
 

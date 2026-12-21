@@ -64,11 +64,62 @@ enum WorkIcon: Hashable, Sendable {
         return plain
     }
 
+    /// The icon of a thread (derives: keep it, see `ThreadIcons`). A terminal no claude ran in keeps the terminal mark
+    /// unless an icon was chosen: "Dev server" is a shell first.
+    static func of(_ thread: CcxThread) -> WorkIcon {
+        let shell = thread.kind == .terminal && thread.activeSessionID == nil && thread.claudeRunning != true
+        return resolve(chosen: thread.icon?.kind, title: shell ? "" : thread.title, branch: shell ? nil : thread.branch,
+                       plain: plain(for: thread))
+    }
+
     /// The plain mark of a thread: a terminal, a worktree of its own, or Claude in the project folder.
     static func plain(for thread: CcxThread) -> WorkIcon {
         if thread.kind == .terminal { return .terminal }
         return thread.ownsWorktree == true || !(thread.worktreePath ?? "").isEmpty ? .worktree : .claude
     }
+}
+
+extension CcxThread {
+    /// The icon the user picked for this thread, in words; nil when it is derived, Claude's or unknown here. The only
+    /// case in which VoiceOver says it: otherwise the icon repeats the title.
+    var pickedIconLabel: String? { icon?.setBy == .user ? icon.flatMap { WorkKind(rawValue: $0.kind) }?.label : nil }
+}
+
+/// The icon of every thread, part of the shared state: worked out when a thread arrives and again only when what it
+/// comes from changed (a title, not a status), so views just look it up.
+struct ThreadIcons: Sendable {
+    private struct Source: Equatable, Sendable {
+        var title: String
+        var branch: String?
+        var chosen: String?
+        var ran: Bool
+        var plain: WorkIcon
+
+        init(_ t: CcxThread) {
+            title = t.title
+            branch = t.branch
+            chosen = t.icon?.kind
+            ran = t.activeSessionID != nil || t.claudeRunning == true
+            plain = .plain(for: t)
+        }
+    }
+
+    private var held: [String: (source: Source, icon: WorkIcon)] = [:]
+
+    subscript(threadId: String) -> WorkIcon? { held[threadId]?.icon }
+
+    mutating func load(_ threads: [CcxThread]) {
+        let ids = Set(threads.map(\.id))
+        held = held.filter { ids.contains($0.key) }
+        for t in threads { update(t) }
+    }
+
+    mutating func update(_ thread: CcxThread) {
+        let source = Source(thread)
+        if held[thread.id]?.source != source { held[thread.id] = (source, .of(thread)) }
+    }
+
+    mutating func remove(_ threadId: String) { held[threadId] = nil }
 }
 
 // MARK: - Derivation
@@ -82,7 +133,9 @@ extension WorkKind {
     /// stays tellable apart. In order:
     /// 1. an activity the text starts with: "Research payment providers", "test: retry the upload";
     /// 2. the first subject; of English words side by side the last, their head noun ("login tests" are tests);
-    /// 3. the first generic verb ("Fix it", "Write it up").
+    /// 3. the first thing most apps have ("Move orders to the new schema" is about the schema, "Sort the orders" about
+    ///    orders), again the last of a pair ("user comments");
+    /// 4. the first generic verb ("Fix it", "Write it up").
     /// Words added after the subject therefore rarely change the icon.
     static func derive(title: String, branch: String? = nil) -> WorkKind? {
         match(title) ?? branch.flatMap(match)
@@ -91,26 +144,23 @@ extension WorkKind {
     private static func match(_ text: String) -> WorkKind? {
         // A title can be a whole pasted prompt: its beginning says enough.
         let (words, joined) = self.words(text.prefix(200).lowercased())
-        var subject: (term: Term, end: Int)?
-        var generic: WorkKind?
+        var found: [Weight: (term: Term, end: Int)] = [:]
         var i = 0
         scan: while i < words.count {
             for length in stride(from: min(longest[words[i]] ?? 0, words.count - i), through: 1, by: -1) {
                 guard joined[(i + 1)..<(i + length)].allSatisfy({ $0 }),
                       let term = terms[words[i..<(i + length)].joined(separator: " ")] else { continue }
-                if term.generic {
-                    generic = generic ?? term.kind
-                } else if i == 0, term.kind.isActivity {
-                    return term.kind
-                } else if subject.map({ $0.end == i && joined[i] && !$0.term.vietnamese && !term.vietnamese }) ?? true {
-                    subject = (term, i + length)
+                if i == 0, term.weight == .subject, term.kind.isActivity { return term.kind }
+                let headNoun = found[term.weight].map {
+                    term.weight != .verb && $0.end == i && joined[i] && !$0.term.vietnamese && !term.vietnamese
                 }
+                if headNoun ?? true { found[term.weight] = (term, i + length) }
                 i += length
                 continue scan
             }
             i += 1
         }
-        return subject?.term.kind ?? generic
+        return (found[.subject] ?? found[.thing] ?? found[.verb])?.term.kind
     }
 
     /// The words, and whether each belongs with the one before: only spaces, "-" or "_" between them ("sign-in"), not
@@ -138,10 +188,17 @@ extension WorkKind {
         return (words, joined)
     }
 
+    private enum Weight {
+        case subject
+        /// What nearly every app has ("orders", "users"): the work is often about something else.
+        case thing
+        /// A verb or a noun nearly any thread could use ("fix", "write"): counts only when nothing says more.
+        case verb
+    }
+
     private struct Term {
         var kind: WorkKind
-        /// A verb or a noun nearly any thread could use ("fix", "write"): counts only when nothing says more.
-        var generic: Bool
+        var weight: Weight
         /// Its head comes first ("kiểm thử đăng nhập"), the other way round from English.
         var vietnamese: Bool
     }
@@ -151,9 +208,9 @@ extension WorkKind {
         var out: [String: Term] = [:]
         for kind in allCases {
             let entry = kind.entry
-            for (list, generic) in [(entry.words, false), (entry.generic, true)] {
+            for (list, weight) in [(entry.words, Weight.subject), (entry.things, .thing), (entry.generic, .verb)] {
                 for word in split(list) {
-                    let term = Term(kind: kind, generic: generic, vietnamese: !word.allSatisfy(\.isASCII))
+                    let term = Term(kind: kind, weight: weight, vietnamese: !word.allSatisfy(\.isASCII))
                     out[word] = term
                     // Without accents only from two syllables on: "anh" and "tim" alone are other words.
                     if term.vietnamese, word.contains(" ") { out[unaccented(word)] = term }
@@ -176,10 +233,25 @@ extension WorkKind {
         s.folding(options: .diacriticInsensitive, locale: nil).replacingOccurrences(of: "đ", with: "d")
     }
 
-    /// Every word and phrase of the kind, without accents (the icon picker's search, the table's tests).
-    var searchTerms: [String] {
+    /// The kinds the icon picker shows for what is typed: every typed word starts one of the kind's words, with or
+    /// without accents. Kinds whose name starts with it come first.
+    static func matching(_ query: String) -> [WorkKind] {
+        let typed = unaccented(query.lowercased()).split(separator: " ")
+        guard !typed.isEmpty else { return allCases }
+        let hits = allCases.filter { kind in
+            let words = kind.searchTerms.flatMap { $0.split(separator: " ") }
+            return typed.allSatisfy { t in words.contains { $0.hasPrefix(t) } }
+        }
+        func named(_ kind: WorkKind) -> Bool {
+            unaccented(kind.label.lowercased()).hasPrefix(typed[0]) || kind.rawValue.hasPrefix(typed[0])
+        }
+        return hits.filter(named) + hits.filter { !named($0) }
+    }
+
+    /// Every word and phrase of the kind, without accents (the icon picker's search).
+    private var searchTerms: [String] {
         let e = entry
-        return ([rawValue, e.label.lowercased()] + Self.split(e.words) + Self.split(e.generic)).map(Self.unaccented)
+        return ([rawValue, e.label.lowercased()] + Self.split(e.words) + Self.split(e.things) + Self.split(e.generic)).map(Self.unaccented)
     }
 }
 
@@ -195,6 +267,9 @@ extension WorkKind {
         /// A title that starts with one of its words is about this activity, whatever follows.
         var activity = false
         var words: String
+        /// What nearly every app has: beaten by any of `words`.
+        var things = ""
+        /// Verbs and nouns nearly any thread could use: they count last.
         var generic = ""
     }
 
@@ -214,27 +289,30 @@ extension WorkKind {
             words: "review, reviews, reviewing, code review, audit, feedback, đánh giá, rà soát, xem lại")
         case .research: Entry(symbol: "binoculars.fill", label: "Research", scale: 0.92, activity: true,
             words: "research, investigate, investigating, investigation, compare, comparison, evaluate, evaluation, survey, nghiên cứu, tìm hiểu, điều tra, so sánh, khảo sát",
-            generic: "explore, understand, look into, find out")
-        case .experiment: Entry(symbol: "atom", label: "Experiment", activity: true,
+            generic: "explore, understand, look into, find out, explain, question, questions, giải thích, hỏi")
+        case .experiment: Entry(symbol: "lightbulb.fill", label: "Experiment", activity: true,
             words: "experiment, experiments, prototype, prototypes, prototyping, poc, spike, proof of concept, playground, thử nghiệm, thí nghiệm, nguyên mẫu",
             generic: "try, thử")
         case .plan: Entry(symbol: "list.bullet.clipboard.fill", label: "Plan", activity: true,
             words: "plan, plans, planning, roadmap, backlog, todo, todos, requirements, brainstorm, brainstorming, proposal, idea, ideas, kế hoạch, lộ trình, ý tưởng, đề xuất, yêu cầu")
         case .docs: Entry(symbol: "book.closed.fill", label: "Docs", activity: true,
-            words: "docs, doc, documentation, document, documents, readme, wiki, manual, handbook, guide, guides, tutorial, tutorials, pdf, report, reports, tài liệu, hướng dẫn, báo cáo")
+            words: "docs, doc, documentation, document, documents, readme, wiki, manual, handbook, guide, guides, tutorial, tutorials, pdf, report, reports, tài liệu, hướng dẫn, báo cáo",
+            things: "markdown")
         case .writing: Entry(symbol: "doc.text.fill", label: "Writing",
             words: "blog, blog post, article, articles, essay, copywriting, release notes, story, letter, bài viết",
+            things: "notes, ghi chú",
             generic: "write, writing, draft, rewrite, edit, viết, soạn")
         case .cleanup: Entry(symbol: "scissors", label: "Cleanup", activity: true,
             words: "cleanup, clean up, cleaning, tidy, tidy up, unused, dead code, prune, dọn dẹp, dọn",
-            generic: "clean, remove, removing, delete, trim, xóa, xoá")
+            generic: "clean, remove, removing, delete, drop, trim, xóa, xoá")
         case .refactor: Entry(symbol: "square.stack.3d.up.fill", label: "Refactoring", activity: true,
             words: "refactor, refactoring, restructure, reorganize, simplify, architecture, module, modules, monorepo, tái cấu trúc, cấu trúc lại, kiến trúc",
-            generic: "rename, extract, split")
+            generic: "rename, extract, split, replace")
         case .migration: Entry(symbol: "truck.box.fill", label: "Migration", scale: 0.9, activity: true,
-            words: "migrate, migrates, migrating, migration, migrations, upgrade, upgrades, upgrading, di trú, di chuyển, chuyển đổi, nâng cấp")
+            words: "migrate, migrates, migrating, migration, migrations, upgrade, upgrades, upgrading, di trú, chuyển đổi, nâng cấp",
+            generic: "move, moving, port, convert, switch, di chuyển, chuyển")
         case .performance: Entry(symbol: "bolt.fill", label: "Performance", activity: true,
-            words: "performance, perf, speed, speed up, faster, slow, optimize, optimise, optimization, latency, benchmark, benchmarks, profiling, memory leak, memory leaks, lag, hiệu năng, hiệu suất, tối ưu, tăng tốc, chậm")
+            words: "performance, perf, speed, speed up, faster, slow, optimize, optimise, optimization, latency, benchmark, benchmarks, profiling, memory leak, memory leaks, bundle size, cold start, concurrency, lag, hiệu năng, hiệu suất, tối ưu, tăng tốc, chậm")
         case .release: Entry(symbol: "shippingbox.fill", label: "Release", activity: true,
             words: "release, releases, releasing, changelog, app store, testflight, notarize, notarization, publish, publishing, phát hành, xuất bản, ra mắt",
             generic: "ship")
@@ -245,7 +323,7 @@ extension WorkKind {
             words: "ci, ci cd, pipeline, pipelines, builds, compile, compiler, xcode, webpack, vite, bundler, bundling, github actions, lint, linter, linting, eslint, biome, prettier, typecheck, type errors, typescript, biên dịch",
             generic: "build, building, xây dựng")
         case .git: Entry(symbol: "arrow.triangle.merge", label: "Git",
-            words: "git, github, gitlab, merge, merges, merging, rebase, pull request, pull requests, pr, prs, commit, commits, branch, branches, worktree, worktrees, merge conflict, merge conflicts, cherry pick, nhánh, gộp nhánh")
+            words: "git, github, gitlab, merge, merges, merging, rebase, pull request, pull requests, pr, prs, commit, commits, branch, branches, worktree, worktrees, merge conflict, merge conflicts, cherry pick, diff, diffs, nhánh, gộp nhánh")
         case .terminal: Entry(symbol: "apple.terminal.fill", label: "Terminal",
             words: "terminal, terminals, shell, cli, tmux, bash, zsh, tty, pty, repl, console, command line, dòng lệnh")
         case .config: Entry(symbol: "slider.horizontal.3", label: "Settings and setup",
@@ -254,18 +332,19 @@ extension WorkKind {
         case .packages: Entry(symbol: "puzzlepiece.fill", label: "Packages and plugins", scale: 0.88,
             words: "dependency, dependencies, deps, package, packages, npm, cocoapods, plugin, plugins, extension, extensions, addon, addons, thư viện, phụ thuộc, tiện ích",
             generic: "bump")
-        case .automation: Entry(symbol: "gearshape.2.fill", label: "Automation",
+        case .automation: Entry(symbol: "gearshape.fill", label: "Automation",
             words: "automation, automate, script, scripts, cron, bot, bots, hook, hooks, job, jobs, queue, queues, worker, workers, workflow, workflows, tự động hóa, tự động hoá, tự động, hàng đợi")
-        case .ai: Entry(symbol: "brain.fill", label: "AI", scale: 0.92,
-            words: "ai, llm, llms, ml, machine learning, prompt, prompts, embedding, embeddings, rag, agent, agents, subagent, subagents, mcp, chatbot, inference, trí tuệ nhân tạo, học máy, mô hình")
+        case .ai: Entry(symbol: "brain.fill", label: "AI",
+            words: "ai, llm, llms, ml, machine learning, prompt, prompts, embedding, embeddings, rag, agent, agents, subagent, subagents, mcp, chatbot, inference, fine tune, fine tuning, classifier, trí tuệ nhân tạo, học máy, mô hình")
         case .algorithm: Entry(symbol: "sum", label: "Algorithms",
             words: "algorithm, algorithms, math, parser, parsers, parsing, regex, tokenizer, sorting, thuật toán, toán")
         case .api: Entry(symbol: "curlybraces", label: "API",
             words: "api, apis, rest, graphql, grpc, endpoint, endpoints, json, sdk, sdks, openapi, trpc, protocol")
         case .server: Entry(symbol: "server.rack", label: "Server",
-            words: "server, servers, backend, daemon, microservice, microservices, nginx, máy chủ")
-        case .network: Entry(symbol: "point.3.filled.connected.trianglepath.dotted", label: "Network",
-            words: "network, networking, http, https, websocket, websockets, socket, sockets, tcp, dns, proxy, vpn, ssh, offline, wifi, reconnect, mạng, kết nối")
+            words: "server, servers, backend, daemon, microservice, microservices, nginx, rate limit, rate limits, rate limiting, máy chủ")
+        case .network: Entry(symbol: "wifi", label: "Network",
+            words: "network, networking, http, https, websocket, websockets, socket, sockets, tcp, dns, proxy, vpn, ssh, offline, wifi, reconnect, mạng, kết nối",
+            things: "retry, retries, retrying, backoff, timeout, timeouts")
         case .cloud: Entry(symbol: "cloud.fill", label: "Cloud and containers", scale: 0.92,
             words: "cloud, icloud, aws, gcp, azure, infra, infrastructure, terraform, cloudflare, s3, serverless, lambda, docker, docker image, docker images, container, containers, kubernetes, k8s, helm, đám mây, hạ tầng")
         case .integration: Entry(symbol: "link", label: "Integrations and sync",
@@ -278,7 +357,8 @@ extension WorkKind {
         case .security: Entry(symbol: "lock.shield.fill", label: "Security",
             words: "security, secure, security audit, security review, vulnerability, vulnerabilities, cve, encryption, encrypt, xss, csrf, permission, permissions, firewall, privacy, secrets, certificate, certificates, signing key, signing keys, bảo mật, an ninh, mã hóa, mã hoá, phân quyền, quyền riêng tư")
         case .auth: Entry(symbol: "key.fill", label: "Sign-in", scale: 1.05,
-            words: "auth, authentication, authorization, login, logins, logout, log in, log out, signin, signup, sign in, sign up, sign out, oauth, sso, password, passwords, passkey, passkeys, access token, access tokens, 2fa, mfa, credentials, đăng nhập, đăng ký, đăng xuất, mật khẩu, xác thực")
+            words: "auth, authentication, authorization, login, logins, logout, log in, log out, signin, signup, sign in, sign up, sign out, oauth, sso, password, passwords, passkey, passkeys, access token, access tokens, 2fa, mfa, two factor, credentials, đăng nhập, đăng ký, đăng xuất, mật khẩu, xác thực",
+            things: "session, sessions, token, tokens")
 
         case .database: Entry(symbol: "cylinder.split.1x2.fill", label: "Database",
             words: "database, databases, db, sql, sqlite, postgres, postgresql, mysql, mongodb, mongo, redis, query, queries, schema, schemas, orm, prisma, drizzle, cơ sở dữ liệu, truy vấn")
@@ -296,13 +376,15 @@ extension WorkKind {
         case .design: Entry(symbol: "paintpalette.fill", label: "Design",
             words: "design, designs, redesign, ui, ux, design system, design token, design tokens, figma, css, style, styles, styling, color, colors, theme, themes, dark mode, light mode, font, fonts, typography, mockup, mockups, giao diện, thiết kế, màu sắc, chế độ tối, phông chữ, kiểu chữ")
         case .layout: Entry(symbol: "rectangle.3.group.fill", label: "Interface parts", scale: 0.88,
-            words: "layout, layouts, sidebar, navbar, navigation, menu, menus, header, footer, toolbar, tab, tabs, tab bar, component, components, modal, dialog, dialogs, button, buttons, widget, widgets, screen, screens, responsive, bố cục, thanh bên, điều hướng, thành phần, màn hình, nút")
+            words: "layout, layouts, sidebar, navbar, navigation, menu, menus, header, footer, toolbar, tab, tabs, tab bar, component, components, modal, dialog, dialogs, button, buttons, widget, widgets, screen, screens, responsive, tooltip, tooltips, pagination, empty state, empty states, bố cục, thanh bên, điều hướng, thành phần, màn hình, nút, phân trang",
+            things: "list, lists, feed, column, columns, danh sách")
         case .image: Entry(symbol: "photo.fill", label: "Images",
             words: "image, images, photo, photos, icon, icons, logo, logos, picture, pictures, avatar, avatars, screenshot, screenshots, thumbnail, thumbnails, svg, illustration, illustrations, camera, gallery, hình ảnh, ảnh, biểu tượng, chụp màn hình, ảnh chụp màn hình")
-        case .motion: Entry(symbol: "hand.draw.fill", label: "Motion and gestures",
+        case .motion: Entry(symbol: "cursorarrow.motionlines", label: "Motion and gestures",
             words: "animation, animations, transition, transitions, motion, gesture, gestures, drag, drag and drop, scroll, scrolling, hiệu ứng, chuyển động, cuộn")
         case .form: Entry(symbol: "character.cursor.ibeam", label: "Forms and editing",
-            words: "form, forms, field, fields, text field, validation, editor, editors, input, inputs, composer, biểu mẫu, nhập liệu")
+            words: "form, forms, field, fields, text field, validation, editor, editors, input, inputs, composer, syntax highlighting, biểu mẫu, nhập liệu",
+            things: "undo, redo, hoàn tác")
         case .keyboard: Entry(symbol: "keyboard.fill", label: "Keyboard", scale: 0.92,
             words: "keyboard, shortcut, shortcuts, hotkey, hotkeys, keybinding, keybindings, key binding, key bindings, ime, telex, bàn phím, phím tắt, bộ gõ")
         case .browser: Entry(symbol: "macwindow", label: "Web",
@@ -312,22 +394,27 @@ extension WorkKind {
         case .mobile: Entry(symbol: "iphone", label: "Mobile",
             words: "mobile, ios, iphone, ipad, android, phone, phones, flutter, react native, điện thoại, di động")
         case .language: Entry(symbol: "character.bubble.fill", label: "Languages",
-            words: "i18n, l10n, localization, localisation, localize, locale, locales, translation, translations, translate, language, languages, bản dịch, dịch, ngôn ngữ, đa ngôn ngữ, tiếng việt, tiếng anh")
+            words: "i18n, l10n, localization, localisation, localize, locale, locales, rtl, right to left, translation, translations, translate, language, languages, bản dịch, dịch, ngôn ngữ, đa ngôn ngữ, tiếng việt, tiếng anh")
         case .accessibility: Entry(symbol: "figure.arms.open", label: "Accessibility",
             words: "accessibility, a11y, voiceover, screen reader, screen readers, trợ năng, khả năng tiếp cận")
 
         case .account: Entry(symbol: "person.fill", label: "People", scale: 1.05,
-            words: "user, users, account, accounts, profile, profiles, onboarding, member, members, team, teams, customer, customers, người dùng, tài khoản, hồ sơ, khách hàng, thành viên")
+            words: "account, accounts, profile, profiles, onboarding, tài khoản, hồ sơ",
+            things: "user, users, member, members, team, teams, customer, customers, contact, contacts, người dùng, khách hàng, thành viên")
         case .payments: Entry(symbol: "creditcard.fill", label: "Payments",
-            words: "payment, payments, billing, invoice, invoices, stripe, subscription, subscriptions, pricing, refund, refunds, tax, taxes, thanh toán, hóa đơn, hoá đơn, hoàn tiền, thuê bao")
+            words: "payment, payments, billing, invoice, invoices, stripe, subscription, subscriptions, pricing, refund, refunds, receipt, receipts, tax, taxes, thanh toán, hóa đơn, hoá đơn, hoàn tiền, thuê bao",
+            things: "transaction, transactions, giao dịch")
         case .shop: Entry(symbol: "cart.fill", label: "Shop",
-            words: "checkout, cart, shop, orders, product, products, catalog, ecommerce, inventory, giỏ hàng, đơn hàng, sản phẩm, cửa hàng, kho hàng")
+            words: "checkout, cart, shop, catalog, ecommerce, inventory, shipping, giỏ hàng, cửa hàng, kho hàng",
+            things: "orders, product, products, đơn hàng, sản phẩm")
         case .email: Entry(symbol: "envelope.fill", label: "Email",
             words: "email, emails, mail, inbox, smtp, newsletter, newsletters, thư điện tử, hộp thư")
         case .chat: Entry(symbol: "bubble.left.fill", label: "Chat",
-            words: "chat, chats, message, messages, messaging, comment, comments, conversation, conversations, sms, tin nhắn, trò chuyện, bình luận")
+            words: "chat, chats, messaging, sms, trò chuyện",
+            things: "message, messages, comment, comments, conversation, conversations, tin nhắn, bình luận")
         case .notifications: Entry(symbol: "bell.fill", label: "Notifications",
-            words: "notification, notifications, alert, alerts, push, push notification, push notifications, toast, toasts, thông báo, cảnh báo")
+            words: "notification, notifications, alert, alerts, push, push notification, push notifications, toast, toasts, thông báo, cảnh báo",
+            things: "badge, badges")
         case .schedule: Entry(symbol: "calendar", label: "Schedule",
             words: "calendar, calendars, schedule, schedules, scheduling, scheduler, booking, bookings, reminder, reminders, timezone, timezones, time zone, time zones, date picker, timer, timers, countdown, deadline, lịch, đặt lịch, lịch trình, nhắc nhở, múi giờ")
         case .video: Entry(symbol: "film.fill", label: "Video",
