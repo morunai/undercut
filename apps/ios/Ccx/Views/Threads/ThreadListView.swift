@@ -12,6 +12,7 @@ struct ThreadListView: View {
     @State private var deleting: ManagedObject?
     @State private var creating: NewThreadTarget?
     @State private var nesting: CcxThread?
+    @State private var changingIcon: CcxThread?
     @State private var regrouping: CcxThread?
     @State private var newGroup = false
     @State private var deletingGroup: ThreadGroup?
@@ -64,6 +65,7 @@ struct ThreadListView: View {
         }
         .manageActions(renaming: $renaming, deleting: $deleting)
         .sheet(item: $nesting) { thread in NestPicker(thread: thread) }
+        .sheet(item: $changingIcon) { thread in ThreadIconSheet(threadId: thread.id) }
         .sheet(item: $regrouping) { thread in MoveToGroupSheet(thread: thread) }
         .sheet(item: $creating) { target in
             NewThreadSheet(projectId: projectId, groupId: target.groupId) { id in router.path.append(.thread(id)) }
@@ -185,6 +187,7 @@ struct ThreadListView: View {
         }
         .contextMenu {
             Button("Rename…", systemImage: "pencil") { renaming = .thread(id: row.id, title: row.thread.title) }
+            Button("Change Icon…", systemImage: "square.grid.3x3") { changingIcon = row.thread }
             Button("Move to Group…", systemImage: "folder") { regrouping = row.thread }
             if ThreadNesting.isNested(row.thread, in: store.state.threads) {
                 Button("Move to Top Level", systemImage: "arrow.up.to.line") {
@@ -222,18 +225,13 @@ private struct ThreadRow: View {
 
         HStack(alignment: .center, spacing: CCXSpace.s8) {
             HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
-                if t.kind == .terminal {
-                    Image(systemName: "apple.terminal")
-                        .font(.system(size: Metrics.glyphRegular))
-                        .foregroundStyle(Color.ccxTextTertiary)
-                }
                 if row.isFork {
                     Text("↳")
                         .font(CCXFont.monoCode)
                         .foregroundStyle(Color.ccxTextTertiary)
                 }
-                StatusIndicator(status: t.status)
-                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+                ThreadMark(thread: t, activity: activity)
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 }
 
                 VStack(alignment: .leading, spacing: CCXSpace.s2 + 1) {
                     Text(t.title)
@@ -331,6 +329,56 @@ private struct RowActivityLine: View {
     }
 }
 
+/// A thread's icon with its status around it; VoiceOver says the status, and the icon only when the user picked it.
+struct ThreadMark: View {
+    @Environment(AppStore.self) private var store
+    var thread: CcxThread
+    /// The running turn, for the outline that fills with it (`RowActivityLine` shows the seconds).
+    var activity: ThreadActivity?
+
+    var body: some View {
+        if thread.status == .working {
+            TimelineView(.periodic(from: .now, by: 5)) { ctx in tile(.working(progress: progress(at: ctx.date))) }
+        } else {
+            tile(thread.status.iconState)
+        }
+    }
+
+    private func tile(_ state: ThreadIconState) -> some View {
+        ThreadIconTile(icon: store.state.icons[thread.id] ?? .of(thread), state: state, palette: .phone,
+                       size: Metrics.threadIcon, live: !store.isOffline,
+                       label: [thread.status.label, thread.pickedIconLabel.map { "icon: \($0)" }].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    /// Half at two minutes, as on the Mac.
+    private func progress(at date: Date) -> Double? {
+        guard let start = activity?.startedDate else { return nil }
+        let s = max(0, date.timeIntervalSince(start))
+        return s / (s + 120)
+    }
+}
+
+extension ThreadStatus {
+    var iconState: ThreadIconState {
+        switch self {
+        case .working: .working(progress: nil)
+        case .needsInput: .waiting
+        case .idle: .idle
+        case .exited: .exited
+        case .dormant: .dormant
+        case .done: .done
+        case .failed: .failed
+        }
+    }
+}
+
+extension ThreadIconPalette {
+    static let phone = ThreadIconPalette(
+        working: CCXStatus.working.dot, workingInk: CCXStatus.working.fg, waiting: CCXStatus.needsInput.dot, waitingInk: Color(white: 0.09),
+        failed: Color(.sRGB, red: 0.84, green: 0.247, blue: 0.235), failedInk: .white, done: CCXStatus.done.dot, doneInk: Color(white: 0.07),
+        exited: CCXStatus.interrupted.dot, quiet: Color.ccxTextTertiary)
+}
+
 /// "Nest Under…": threads of the same project that can hold this one (not itself, not one of its own forks).
 private struct NestPicker: View {
     @Environment(AppStore.self) private var store
@@ -347,7 +395,7 @@ private struct NestPicker: View {
                     }
                 } label: {
                     HStack(spacing: CCXSpace.s8) {
-                        StatusIndicator(status: c.status)
+                        ThreadMark(thread: c)
                         Text(c.title).foregroundStyle(Color.ccxTextPrimary).lineLimit(1)
                     }
                 }

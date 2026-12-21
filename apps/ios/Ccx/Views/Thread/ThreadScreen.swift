@@ -73,12 +73,15 @@ struct ThreadScreen: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
-                    Text(thread.title)
-                        .font(.headline)
-                        .foregroundStyle(Color.ccxTextPrimary)
-                        .lineLimit(1)
-                        .accessibilityIdentifier("thread.title")
-                        .accessibilityValue(thread.status.rawValue)
+                    HStack(spacing: CCXSpace.s4) {
+                        ThreadIconView(icon: store.state.icons[thread.id] ?? .of(thread), size: 12.5, box: 18)
+                        Text(thread.title)
+                            .font(.headline)
+                            .foregroundStyle(Color.ccxTextPrimary)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("thread.title")
+                            .accessibilityValue(thread.status.rawValue)
+                    }
                     // The worktree's branch, live (Claude may rename it): only for threads with a folder of their own.
                     if let branch = ownBranch(thread) {
                         HStack(spacing: 3) {

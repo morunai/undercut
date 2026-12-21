@@ -9,6 +9,8 @@ enum Metrics {
     static let toolIconColumn: CGFloat = CCXSize.iconMd
     static let rowIconColumn: CGFloat = CCXSpace.s20
     static let projectIconColumn: CGFloat = CCXSpace.s24
+    /// A thread's icon with its status (`ThreadIconTile`) in lists.
+    static let threadIcon: CGFloat = CCXSpace.s24
     static let treeIndent: CGFloat = CCXSpace.s16
     static let sendButton: CGFloat = CCXSize.controlMd
     static let hairline: CGFloat = CCXSize.border

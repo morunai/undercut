@@ -146,6 +146,38 @@ final class GroupsUITests: XCTestCase {
         wait(for: app.element("group.toggle.Sprint 47"), "label == %@", "Sprint 47, 2 threads", timeout: 5)
     }
 
+    /// Long press → Change Icon… → search → pick: the row says the picked icon after its status; Automatic takes it back.
+    @MainActor
+    func testChangeAThreadsIcon() {
+        let app = launch()
+        let row = app.element("thread.row.thr_sk_1302")
+        func openPicker() {
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.press(forDuration: 1.0)
+            let change = app.buttons["Change Icon…"].firstMatch
+            XCTAssertTrue(change.waitForExistence(timeout: 5))
+            change.tap()
+        }
+        XCTAssertFalse(row.label.contains("icon:"), "a derived icon is decoration: \(row.label)")
+        openPicker()
+        XCTAssertTrue(app.element("icon.fix").waitForExistence(timeout: 5))
+        screenshot(app, "icons-1-picker")
+        let search = app.searchFields.firstMatch
+        search.tap()
+        search.typeText("game")
+        let game = app.element("icon.game")
+        wait(for: app.element("icon.fix"), "exists == false", timeout: 5)
+        screenshot(app, "icons-2-search")
+        game.tap()
+        wait(for: row, "label CONTAINS %@", "Idle, icon: Games", timeout: 5)
+        screenshot(app, "icons-3-picked")
+        openPicker()
+        let automatic = app.element("icon.automatic")
+        XCTAssertTrue(automatic.waitForExistence(timeout: 5))
+        automatic.tap()
+        wait(for: row, "NOT label CONTAINS %@", "icon:", timeout: 5)
+    }
+
     /// "+" on a group's header: the + choices, and the new thread lands in that group.
     @MainActor
     func testNewThreadInsideAGroup() {
