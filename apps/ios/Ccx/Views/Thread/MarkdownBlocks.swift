@@ -32,15 +32,43 @@ enum MarkdownCache {
     nonisolated(unsafe) private static let cache: NSCache<NSString, Box> = {
         let c = NSCache<NSString, Box>()
         c.countLimit = 4000
+        c.totalCostLimit = 64 * 1024 * 1024
         return c
     }()
+
+    /// Bytes a parsed text takes, roughly: the text as key and source, and its attributed runs.
+    private static func cost(_ text: String) -> Int { 512 + text.utf8.count * 12 }
 
     static func blocks(for text: String) -> [MarkdownBlock] {
         let key = text as NSString
         if let hit = cache.object(forKey: key) { return hit.blocks }
         let blocks = MarkdownParser.parse(text)
-        cache.setObject(Box(blocks), forKey: key)
+        cache.setObject(Box(blocks), forKey: key, cost: cost(text))
         return blocks
+    }
+
+    /// Already parsed (tests).
+    static func isReady(_ text: String) -> Bool { cache.object(forKey: text as NSString) != nil }
+
+    /// Replies from this size are parsed before they reach a view; a shorter one costs less than a frame's share.
+    static let prepareFrom = 1_000
+
+    private static func long(_ messages: [TranscriptMessage]) -> [String] {
+        messages.compactMap { m in
+            guard m.kind == .assistantText || m.kind == .agentMessage, let text = m.text, text.utf8.count >= prepareFrom else { return nil }
+            return text
+        }
+    }
+
+    /// Parse the long replies among `messages` now, so the view that shows them finds them ready. Call it off the main
+    /// actor, before the messages are published: the chat then never shows a reply without its layout.
+    static func prepare(_ messages: [TranscriptMessage]) {
+        for text in long(messages) { _ = blocks(for: text) }
+    }
+
+    /// The same for a fetched page or rows about to be revealed: the newest replies, as many as a chat shows at once.
+    nonisolated static func prepareOffMain(_ messages: [TranscriptMessage]) async {
+        for text in long(messages).suffix(60) { _ = blocks(for: text) }
     }
 }
 
@@ -169,8 +197,28 @@ enum MarkdownParser {
         return nil
     }
 
+    /// Text the inline parser would give back as it is: no character that starts markup, an entity, an escape, or a link by
+    /// itself (`://`, `@`, `www.`). Most table cells and list items are, and the parser costs five times the copy.
+    static func isPlain(_ text: String) -> Bool {
+        var w = 0
+        for byte in text.utf8 {
+            switch byte {
+            case UInt8(ascii: "w"), UInt8(ascii: "W"):
+                w += 1
+                if w == 3 { return false }
+            case UInt8(ascii: "*"), UInt8(ascii: "_"), UInt8(ascii: "`"), UInt8(ascii: "["), UInt8(ascii: "]"), UInt8(ascii: "<"),
+                 UInt8(ascii: "&"), UInt8(ascii: "\\"), UInt8(ascii: "!"), UInt8(ascii: "~"), UInt8(ascii: ":"), UInt8(ascii: "@"), 0, 13:
+                return false
+            default:
+                w = 0
+            }
+        }
+        return true
+    }
+
     /// Inline markdown (bold, italic, `code`, links); keeps line breaks.
     static func inline(_ text: String) -> AttributedString {
+        if isPlain(text) { return AttributedString(text) }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         var s = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
         for run in s.runs {
