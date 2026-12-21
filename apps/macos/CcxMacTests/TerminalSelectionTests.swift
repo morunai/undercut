@@ -155,16 +155,19 @@ final class TerminalSelectionTests: XCTestCase {
     // MARK: Wheel
 
     func testTheWheelSendsOneReportPerLineToAProgramThatOwnsTheMouse() {
-        func reports(_ mode: String, perReport: CGFloat? = nil) -> Int {
+        func reports(_ mode: String, perReport: CGFloat? = nil, slow: Bool = false) -> Int {
             let (view, sink, _) = makeView(mouse: mode)
             if let perReport { view.wheelLinesPerReport = perReport }
             let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 10, wheel2: 0, wheel3: 0)!
+            if slow { cg.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: 0.1) }
             view.scrollWheel(with: NSEvent(cgEvent: cg)!)
             return sink.text.components(separatedBy: "\u{1b}[<64;").count - 1
         }
         XCTAssertEqual(reports(programMouse), 10)
         XCTAssertEqual(reports(tmuxMouse), 4, "tmux scrolls several lines per report")
         XCTAssertEqual(reports(tmuxMouse, perReport: 1), 30, "three lines a notch where it scrolls one per report")
+        XCTAssertEqual(reports(tmuxMouse, perReport: 1, slow: true), 3, "a slow notch is a whole one")
+        XCTAssertEqual(reports(programMouse, slow: true), 1)
     }
 
     // MARK: Another app

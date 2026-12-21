@@ -33,6 +33,7 @@ import {
   type TranscriptMessageOf,
   type TranscriptPage,
 } from "@ccx/protocol";
+import { folderGate } from "../access";
 import { systemClock } from "../clock";
 import { CcxError } from "../errors";
 import type {
@@ -675,7 +676,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
   private checkShell(path: string): void {
     const s = this.shells.get(path);
     if (!s) return;
-    if (this.clock.now() - s.since > SHELL_WATCH_MAX_MS) {
+    if (this.clock.now() - s.since > SHELL_WATCH_MAX_MS || !folderGate().mayTouch(path)) {
       this.shells.delete(path);
       return;
     }
