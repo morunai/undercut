@@ -15,7 +15,7 @@
  *   window is (re)started with the prompt as its first message (`launched`).
  * - openThread: release a lazy placeholder once (D29.4), respawn a dead pane, recreate a missing window, re-run a
  *   pending fork with the same session id (D4.5). trustThread: the human's trust answer (Q12).
- * - updateThread: title, statusNote, pinned, done (Q8), parentThreadId (move in the tree), groupId (move the tree
+ * - updateThread: title, statusNote, icon, pinned, done (Q8), parentThreadId (move in the tree), groupId (move the tree
  *   into a group).
  * - Groups (threads/groups.ts): user-made thread groups per project; forks follow their root's group.
  * - deleteThread: kill window; remove the worktree / delete the branch ccx created, per the user's choices

@@ -257,6 +257,15 @@ describe("migration v4 (terminal threads)", () => {
     expect(store.getThread("thr_p")?.pendingInput).toEqual(note);
     expect(store.updateThread("thr_p", { pendingInput: null }).pendingInput).toBeUndefined();
   });
+
+  test("icon round-trips as JSON and clears with null", () => {
+    store.insertThread(makeThread({ id: "thr_i" }));
+    expect(store.getThread("thr_i")?.icon).toBeUndefined();
+    const icon = { kind: "auth", setBy: "user" as const };
+    expect(store.updateThread("thr_i", { icon }).icon).toEqual(icon);
+    expect(store.getThread("thr_i")?.icon).toEqual(icon);
+    expect(store.updateThread("thr_i", { icon: null }).icon).toBeUndefined();
+  });
 });
 
 describe("workspace projects and threads (ADR 0003)", () => {
