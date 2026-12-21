@@ -102,7 +102,7 @@ final class TerminalInputTests: XCTestCase {
     func testAKeyTheInputMethodDoesNotUseCommitsTheTextFirst() {
         let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
         for (event, want) in [
-            (key(left, left, code: 123, [.option, .function, .numericPad]), "\u{1b}[1;3D"),
+            (key(left, left, code: 123, [.option, .function, .numericPad]), "\u{1b}b"),
             (key(left, left, code: 123, [.function, .numericPad]), "\u{1b}[D"),
             (key("\r", "\r", code: 36, []), "\r"),
             (key("\u{3}", "c", code: 8, .control), "\u{3}"),
@@ -124,7 +124,14 @@ final class TerminalInputTests: XCTestCase {
         sink.sent = []
         let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
         view.keyDown(with: key(left, left, code: 123, [.option, .function, .numericPad]))
-        XCTAssertEqual(sink.text, "\u{1b}[1;3D")
+        XCTAssertEqual(sink.text, "\u{1b}b")
+        sink.sent = []
+        let right = String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        view.keyDown(with: key(right, right, code: 124, [.option, .function, .numericPad]))
+        XCTAssertEqual(sink.text, "\u{1b}f")
+        sink.sent = []
+        view.keyDown(with: key(right, right, code: 124, [.option, .shift, .function, .numericPad]))
+        XCTAssertEqual(sink.text, "\u{1b}[1;4C", "with another modifier: the key itself")
     }
 
     func testCaretRectIsOnScreenForTheCandidateWindow() {

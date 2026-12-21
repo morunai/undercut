@@ -44,7 +44,8 @@
 13. Composing text (`Mac/MacTerminalView.swift`): the caret follows the input method's insertion point
    (`layoutMarkedText`, called from `updateCursorPosition`); the input method sees every key first and a key it does
    not use commits its text, then acts (`commitMarkedText`); a paste or a click commits too. `kittyIsComposing` is
-   reset by a commit. `doCommand` knows the word movements and deletions. Tests: `CcxMacTests/TerminalInputTests.swift`,
+   reset by a commit. `doCommand` knows the word movements and deletions; with Option as Meta, ⌥←, ⌥→ and ⌥⌦ send
+   ESC b, f and d as Terminal.app does (upstream: `CSI 1;3D`, which shells do not bind). Tests: `CcxMacTests/TerminalInputTests.swift`,
    `TerminalSelectionTests.swift`.
 
 To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–13, rebuild.
