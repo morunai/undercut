@@ -10,7 +10,7 @@ import type { TmuxAdapter } from "../interfaces";
 import { fakeClaudeBin, tempDir, testTmuxSocket } from "../testing";
 import { dormantCommand } from "../threads/launch";
 import { ptyExhausted, tmuxError } from "./adapter";
-import { createTmux } from "./server";
+import { CliTmuxServer, createTmux } from "./server";
 
 const socket = `${testTmuxSocket()}-tmux`;
 let tmux: TmuxAdapter;
@@ -299,6 +299,31 @@ describe("QA P2: pty exhaustion and the live shell count", () => {
     expect(ptyExhausted("forkpty: out of pty devices")?.code).toBe("unavailable");
     expect(ptyExhausted("duplicate session: ccx")).toBeUndefined();
     expect(tmuxError("new-window", { code: 1, stdout: "", stderr: "bad option" }).code).toBe("internal");
+  });
+
+  test("a refusal that passes is retried; one that lasts is reported, and no window stays behind", async () => {
+    const own = `${testTmuxSocket()}-refuse`;
+    class Refusing extends CliTmuxServer {
+      refusals = 0;
+      protected override async run(args: readonly string[], stdin?: string) {
+        const r = await super.run(args, stdin);
+        if (!args.includes("respawn-pane") || this.refusals === 0) return r;
+        this.refusals--;
+        return { ...r, code: 1, stderr: "respawn pane failed: fork failed: Device not configured" };
+      }
+    }
+    const t = new Refusing({ socket: own, sessionName: "ccx" });
+    const names = async () => (await t.listWindows()).map((w) => w.name);
+    try {
+      t.refusals = 2;
+      await t.newWindow("thr_a", dir, {}, ["/bin/sleep", "30"]);
+      expect(await names()).toEqual(["thr_a"]);
+      t.refusals = 3;
+      await expect(t.newWindow("thr_b", dir, {}, ["/bin/sleep", "30"])).rejects.toMatchObject({ code: "unavailable" });
+      expect(await names()).toEqual(["thr_a"]);
+    } finally {
+      spawnSync("tmux", ["-L", own, "kill-server"], { stdio: "ignore" });
+    }
   });
 
   test("livePanes counts live panes once (no server: 0)", async () => {

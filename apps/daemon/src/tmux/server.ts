@@ -302,14 +302,16 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     if (await this.hasWindow(name)) throw new CcxError("conflict", `tmux window "${name}" already exists`);
     const target = this.target(name);
     // The option is set before the placeholder runs, so a release can never be lost or doubled (D29.4).
-    const r = await this.run([
+    const undo = () => this.run(["kill-window", "-t", target]);
+    const args = [
       ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, "--", "sleep", "2147483647", ";"],
       ...windowOptions(target, "thread"),
       ...["set-option", "-w", "-t", target, LAZY_OPTION, name, ";"],
       ...["respawn-pane", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
-    ]);
+    ];
+    const r = await this.runForking(args, undo);
     if (r.code !== 0) {
-      await this.run(["kill-window", "-t", target]);
+      await undo();
       throw tmuxError("new-window", r);
     }
     const ref = await this.paneRef(name);
@@ -364,7 +366,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     const argv = commandArgv(launch.cmd);
     const envArgs = envFlags(launch.env);
     const dir = await accessibleCwd(launch.cwd);
-    const r = await this.run([
+    const r = await this.runForking([
       ...["set-option", "-w", "-q", "-u", "-t", paneId, LAZY_OPTION, ";"],
       ...["respawn-pane", ...(opts.kill ? ["-k"] : []), "-t", paneId, "-c", dir, ...envArgs, "--", ...argv],
     ]);
