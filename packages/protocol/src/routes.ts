@@ -133,7 +133,7 @@ export const TRANSCRIPT_PAGE_MAX = 1000;
  * (a `role` frame says so, also in `ready`); a primary that attaches later takes it back (`role: viewer` to the
  * viewer), and when the last primary leaves a viewer gets it again.
  */
-export const PTY_PARAMS = { cols: "cols", rows: "rows", role: "role" } as const;
+export const PTY_PARAMS = { cols: "cols", rows: "rows", role: "role", lineScroll: "lineScroll" } as const;
 
 /**
  * GET /v1/threads/:id/history query parameters. `q`: what to find (required, 1–500 characters); `regex=true`: `q` is a

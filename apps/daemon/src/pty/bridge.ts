@@ -23,7 +23,7 @@ import { OutputPacer, type TtyFlow, ttyFlow } from "./pacing";
 export interface PtyTmux
   extends Pick<
     TmuxViewSessions,
-    "createView" | "markAttached" | "selectWindow" | "killView" | "attachArgv" | "setIgnoreSize"
+    "createView" | "markAttached" | "selectWindow" | "killView" | "attachArgv" | "setIgnoreSize" | "setLineScroll"
   > {
   /** Clients attached to a view (to know when destroy-unattached is safe). Without it: a fixed delay. */
   viewClients?(view: string): Promise<number>;
@@ -111,7 +111,7 @@ export class TmuxPtyBridge implements PtyBridge {
     threadId: string,
     rawSize: PtySize,
     onData: (chunk: Uint8Array) => void,
-    opts: { role?: PtyRole } = {},
+    opts: { role?: PtyRole; lineScroll?: boolean } = {},
   ): Promise<PtySession> {
     const { tmux } = this.deps;
     const size = clampSize(rawSize);
@@ -138,6 +138,7 @@ export class TmuxPtyBridge implements PtyBridge {
     try {
       await this.awaitAttached(view, proc);
       await tmux.markAttached(view);
+      if (opts.lineScroll) await tmux.setLineScroll?.(view);
       const tty = await tmux.viewClientTty?.(view).catch(() => undefined);
       if (tty) pacer.setFlow((this.deps.ttyFlow ?? ttyFlow)(tty));
     } catch (err) {

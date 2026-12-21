@@ -4662,6 +4662,10 @@ public struct PtyServerMessage: Codable {
     /// This terminal connection's id (`pty-…`): what POST /v1/threads/:id/size-control takes.
     public let clientID: String?
     public let code: Int?
+    /// In `ready`, true when the client asked for it (`?lineScroll=true`): a wheel report
+    /// scrolls the history one line instead of five, so the client sends one per line and
+    /// scrolling is smooth.
+    public let lineScroll: Bool?
     public let message: String?
     public let role: PtyRole?
     public let threadID: String?
@@ -4672,6 +4676,7 @@ public struct PtyServerMessage: Codable {
     public enum CodingKeys: String, CodingKey {
         case clientID = "clientId"
         case code = "code"
+        case lineScroll = "lineScroll"
         case message = "message"
         case role = "role"
         case threadID = "threadId"
@@ -4679,9 +4684,10 @@ public struct PtyServerMessage: Codable {
         case viewSession = "viewSession"
     }
 
-    public init(clientID: String?, code: Int?, message: String?, role: PtyRole?, threadID: String?, type: PtyServerMessageType, viewSession: String?) {
+    public init(clientID: String?, code: Int?, lineScroll: Bool?, message: String?, role: PtyRole?, threadID: String?, type: PtyServerMessageType, viewSession: String?) {
         self.clientID = clientID
         self.code = code
+        self.lineScroll = lineScroll
         self.message = message
         self.role = role
         self.threadID = threadID
