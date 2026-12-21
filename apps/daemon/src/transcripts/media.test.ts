@@ -93,6 +93,20 @@ describe("readMedia", () => {
     ).rejects.toThrow(/only image files/);
   });
 
+  test("a hint is checked, not trusted: right, wrong, past the end", async () => {
+    const q = { transcript: { threadId: "t" }, uuid: "aaaaaaaa-1", index: 0, source: "block" } as const;
+    const length = Buffer.byteLength(JSON.stringify(lines[0]));
+    for (const hint of [
+      { start: 0, length },
+      { start: length + 1, length: 20 },
+      { start: length + 1, length: Buffer.byteLength(JSON.stringify(lines[1])) },
+      { start: 5, length },
+      { start: 1e9, length },
+    ]) {
+      expect(Buffer.from((await readMedia(transcript, q, hint)).body).toString("base64")).toBe(PNG_1PX);
+    }
+  });
+
   test("404s on unknown lines and indexes", async () => {
     await expect(
       readMedia(transcript, { transcript: { threadId: "t" }, uuid: "cccccccc-3", index: 0, source: "block" }),

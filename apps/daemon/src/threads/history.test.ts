@@ -30,6 +30,46 @@ describe("search", () => {
     ]);
   });
 
+  test("rows map as if each prefix of a wrapped line were compared whole; long lines take no longer", () => {
+    const squash = (t: string) => t.replace(/\s+/g, "");
+    const plain = (joined: string[], rows: string[]): number[] => {
+      const starts: number[] = [];
+      let k = 0;
+      for (const line of joined) {
+        starts.push(Math.min(k, Math.max(0, rows.length - 1)));
+        if (k >= rows.length) continue;
+        const want = squash(line);
+        let acc = squash(rows[k++] as string);
+        while (k < rows.length && acc !== want && acc.length < want.length) {
+          const next = acc + squash(rows[k] as string);
+          if (!want.startsWith(next)) break;
+          acc = next;
+          k++;
+        }
+      }
+      return starts;
+    };
+    let seed = 1;
+    const int = (n: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % n;
+    };
+    for (let round = 0; round < 300; round++) {
+      const joined = Array.from({ length: 1 + int(12) }, () =>
+        Array.from({ length: int(30) }, () => "ab  é"[int(5)]).join(""),
+      );
+      const rows = joined.flatMap((l) => (l === "" ? [""] : (l.match(/.{1,5}/g) ?? [])).map((r) => r.trimEnd()));
+      // Rows that do not belong to the line (the two captures of a moving pane), and missing ones.
+      if (int(3) === 0) rows.splice(int(rows.length), 1, "zz");
+      if (int(3) === 0) rows.splice(int(rows.length), 1);
+      expect([joined, rows, mapRows(joined, rows)]).toEqual([joined, rows, plain(joined, rows)]);
+    }
+    const cells = Array.from({ length: 40_000 }, (_, i) => String(i).padStart(50, "."));
+    const at = performance.now();
+    expect(mapRows([cells.join(""), "next"], [...cells, "next"])).toEqual([0, 40_000]);
+    expect(performance.now() - at).toBeLessThan(1000); // comparing whole prefixes: 40 GB
+  });
+
   test("case, regex, context, and the newest `limit` matches", () => {
     const lines = Array.from({ length: 30 }, (_, i) => (i % 3 === 0 ? `Error ${i}` : `ok ${i}`));
     const s = snap(lines);
@@ -50,6 +90,16 @@ describe("search", () => {
     expect(limited.matches.map((m) => m.text)).toEqual(["Error 24", "Error 27"]); // newest, oldest first
     // A literal query never acts as a pattern.
     expect(searchSnapshot(snap(["a.b", "axb"]), { q: "a.b" }).matches.map((m) => m.text)).toEqual(["a.b"]);
+  });
+
+  test("a search that runs out of its budget keeps the newest matches and says so", () => {
+    let clock = 0;
+    const lines = Array.from({ length: 2000 }, (_, i) => `Error ${i}`);
+    const { matches, truncated } = searchSnapshot(snap(lines), { q: "Error", limit: 1000 }, () => (clock += 200));
+    expect(truncated).toBe(true);
+    expect(matches.at(-1)?.text).toBe("Error 1999");
+    expect(matches.length).toBeGreaterThan(0);
+    expect(matches.length).toBeLessThan(1000);
   });
 
   test("bad and dangerous patterns are refused before searching", () => {

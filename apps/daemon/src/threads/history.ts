@@ -27,6 +27,8 @@ import type { HistorySnapshot, PanePosition } from "../tmux/server";
 const MAX_LINE = 4000;
 /** Wall-clock budget of one search. */
 const SEARCH_BUDGET_MS = 1500;
+/** Searched at a time; keystrokes and output of other terminals go in between. */
+const STEP_MS = 4;
 
 export interface HistoryTmux {
   paneRef(name: string): Promise<{ paneId: string } | undefined>;
@@ -58,13 +60,17 @@ export function mapRows(joined: readonly string[], rows: readonly string[]): num
   for (const line of joined) {
     starts.push(Math.min(k, Math.max(0, rows.length - 1)));
     if (k >= rows.length) continue;
+    const first = rows[k++] as string;
+    // Nearly every line: one row, not wrapped.
+    if (first === line) continue;
     const want = squash(line);
-    let acc = squash(rows[k] as string);
-    k++;
-    while (k < rows.length && acc !== want && acc.length < want.length) {
-      const next = acc + squash(rows[k] as string);
-      if (!want.startsWith(next)) break;
-      acc = next;
+    let at = squash(first);
+    // Characters of `want` the rows so far cover. Each row is compared at its own place only.
+    let covered = want.startsWith(at) ? at.length : want.length;
+    while (k < rows.length && covered < want.length) {
+      at = squash(rows[k] as string);
+      if (!want.startsWith(at, covered)) break;
+      covered += at.length;
       k++;
     }
   }
@@ -107,25 +113,48 @@ export function toScrollPosition(threadId: string, p: PanePosition): ScrollPosit
   };
 }
 
+type SearchResult = { matches: HistoryMatch[]; truncated: boolean };
+
 /** Pure search over a snapshot: newest `limit` matches, oldest first, each with its row and context. */
 export function searchSnapshot(
   snap: HistorySnapshot,
   query: HistoryQuery,
   now: () => number = () => performance.now(),
-): { matches: HistoryMatch[]; truncated: boolean } {
+): SearchResult {
+  const search = searchSteps(snap, query, now);
+  for (;;) {
+    const step = search.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** The search in steps of a few milliseconds: the caller may let other work run at each `yield`. */
+function* searchSteps(snap: HistorySnapshot, query: HistoryQuery, now: () => number): Generator<void, SearchResult> {
   const re = compileQuery(query);
   const limit = Math.min(Math.max(1, Math.floor(query.limit ?? HISTORY_LIMIT_DEFAULT)), HISTORY_LIMIT_MAX);
   const context = Math.min(Math.max(0, Math.floor(query.context ?? 2)), 10);
+  const began = now();
   const starts = mapRows(snap.joined, snap.rows);
-  const deadline = now() + SEARCH_BUDGET_MS;
+  yield;
+  // The budget is for searching: the waits in between do not count.
+  let left = SEARCH_BUDGET_MS - (now() - began);
+  let since = now();
   const found: number[] = [];
   const ranges = new Map<number, HistoryRange[]>();
   let timedOut = false;
   // Newest first, so the budget and the limit keep the most recent matches.
   for (let i = snap.joined.length - 1; i >= 0; i--) {
-    if ((i & 255) === 0 && now() > deadline) {
-      timedOut = true;
-      break;
+    if ((i & 63) === 0) {
+      const spent = now() - since;
+      if (spent > left) {
+        timedOut = true;
+        break;
+      }
+      if (spent > STEP_MS) {
+        left -= spent;
+        yield;
+        since = now();
+      }
     }
     const text = (snap.joined[i] as string).slice(0, MAX_LINE);
     re.lastIndex = 0;
@@ -161,6 +190,15 @@ export function searchSnapshot(
   }
 }
 
+async function searchInTurns(snap: HistorySnapshot, query: HistoryQuery): Promise<SearchResult> {
+  const search = searchSteps(snap, query, () => performance.now());
+  for (;;) {
+    const step = search.next();
+    if (step.done) return step.value;
+    await new Promise((ok) => setImmediate(ok));
+  }
+}
+
 /** Copy-mode offset that shows row `line` near the middle of the view (0 = live). */
 export function offsetForLine(line: number, p: Pick<PanePosition, "historySize" | "paneHeight">): number {
   const offset = p.historySize - line + Math.floor(p.paneHeight / 2);
@@ -174,7 +212,7 @@ export class HistoryService {
     compileQuery(query); // 400 before any tmux work
     const paneId = await this.pane(threadId);
     const snap = await this.deps.tmux.historySnapshot(paneId);
-    const { matches, truncated } = searchSnapshot(snap, query);
+    const { matches, truncated } = await searchInTurns(snap, query);
     return {
       threadId,
       query: query.q,
