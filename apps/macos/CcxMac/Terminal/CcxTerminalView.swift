@@ -322,6 +322,25 @@ final class CcxTerminalView: TerminalView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         hideScroller()
+        if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+        occlusionObserver = nil
+        if let window {
+            occlusionObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: nil) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.onVisibilityChange?() }
+                }
+        }
+        onVisibilityChange?()
+    }
+
+    /// In a window of which something can be seen.
+    var isOnScreen: Bool { window?.occlusionState.contains(.visible) ?? false }
+    /// `isOnScreen` may have changed.
+    var onVisibilityChange: (() -> Void)?
+    nonisolated(unsafe) private var occlusionObserver: (any NSObjectProtocol)?
+
+    deinit {
+        if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
     }
 
     /// Leaving the window while it has the keyboard (another tab selected, a split or drawer closed): AppKit makes the

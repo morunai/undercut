@@ -59,4 +59,30 @@ final class TerminalPerfTests: XCTestCase {
     func testStatusLineWhileFindIsOpen() throws {
         try measure("status", as: "status+find") { $0.view.findQuery = GridQuery(text: "value") }
     }
+
+    /// Ten tabs nobody looks at, each with a spinner: main-thread CPU for a second of their output.
+    func testHiddenTabs() async throws {
+        let frames = try TerminalStream("status").frames
+        let api = FakeAPI()
+        api.ptyURL = URL(string: "ws://127.0.0.1:9/v1/threads/t/pty")!
+        let sessions = (0..<10).map { TerminalSession(target: .thread("t\($0)"), api: api, settings: TerminalSettings(defaults: scratchDefaults())) }
+        defer { sessions.forEach { $0.close() } }
+        for s in sessions {
+            s.shouldReattach = { false }
+            s.connect()
+        }
+        try await Task.sleep(for: .milliseconds(1500))
+        for s in sessions { s.pty?.append(Data(frames[0])) }
+        try await Task.sleep(for: .milliseconds(300))
+        let start = cpu(), seconds = 4.0
+        // From another thread, as the socket's output comes.
+        let sockets = sessions.compactMap(\.pty)
+        await Task.detached {
+            for i in 0..<Int(seconds * 12) {
+                for socket in sockets { socket.append(Data(frames[1 + i % (frames.count - 1)])) }
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+        }.value
+        print(String(format: "TERMINAL-PERF hidden tabs=10 main-thread ms per second: %.2f", (cpu() - start) / seconds))
+    }
 }

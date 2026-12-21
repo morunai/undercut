@@ -43,7 +43,11 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     @ObservationIgnored private var heldInput: [UInt8] = []
     @ObservationIgnored private var jumping = false
     @ObservationIgnored private var displayLink: CADisplayLink?
-    @ObservationIgnored private var hiddenDrain: DispatchWorkItem?
+    @ObservationIgnored private var hiddenDrain: (work: DispatchWorkItem, soon: Bool)?
+    /// The terminal is in a window that can be seen. Hidden (another tab, a minimised window), its output is fed only
+    /// now and then, and in full before it is seen again.
+    @ObservationIgnored private(set) var isShown = false
+    @ObservationIgnored var onShownChange: ((Bool) -> Void)?
     @ObservationIgnored private var emptyCheckPending = false
     /// Perf probe (env `CCX_PERF_PROBE=1`): logs how long after a `PERFMARK <epoch ms>` line was printed it reached
     /// the screen. `CCX_PTY_DIRECT=1` feeds every frame as it arrives (the old path), for comparison.
@@ -81,6 +85,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         super.init()
         view.terminalDelegate = self
         view.apply(settings)
+        view.onVisibilityChange = { [weak self] in self?.setShown(self?.view.isOnScreen ?? false) }
         observeSettings()
     }
 
@@ -137,10 +142,11 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         }
         resyncing = false
         let conn = MacPtyConnection(request: request)
+        conn.isHidden = !isShown
         // The callbacks hold the connection weakly (it owns them) and ignore it once it is no longer current.
-        conn.onOutputAvailable = { [weak self, weak conn] in
+        conn.onOutputAvailable = { [weak self, weak conn] soon in
             guard let self, let conn, conn === self.pty else { return }
-            self.outputAvailable()
+            self.outputAvailable(soon: soon)
         }
         conn.onRole = { [weak self, weak conn] id, role in
             guard let self, let conn, conn === self.pty else { return }
@@ -175,23 +181,43 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
 
     // MARK: Output (coalesced per display refresh)
 
-    private func outputAvailable() {
+    /// How long output waits while the terminal is hidden; `soon` when tmux may be waiting for an answer or a lot came.
+    static let hiddenDelay = 1.0
+    static let hiddenSoonDelay = 0.1
+
+    private func outputAvailable(soon: Bool) {
         if Self.directFeed {
             flush()
             return
         }
         if view.window != nil, let link = ensureDisplayLink() {
             link.isPaused = false
-        } else if hiddenDrain == nil {
-            // Not on screen (background tab): no display link fires; drain a few times a second instead.
-            let work = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.hiddenDrain = nil
-                self.flush()
-            }
-            hiddenDrain = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+            if isShown { return }
         }
+        // Not on screen: the display link fires for a covered window, but not for a minimised one, one on another
+        // Space, or a background tab.
+        if let hiddenDrain {
+            guard soon, !hiddenDrain.soon else { return }
+            hiddenDrain.work.cancel()
+        }
+        let work = DispatchWorkItem { [weak self] in self?.flush() }
+        hiddenDrain = (work, soon)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (soon ? Self.hiddenSoonDelay : Self.hiddenDelay), execute: work)
+    }
+
+    /// Called when the view enters or leaves a window, or the window is covered or uncovered.
+    func setShown(_ shown: Bool) {
+        guard shown != isShown else { return }
+        isShown = shown
+        pty?.isHidden = !shown
+        if shown {
+            // What came meanwhile, before the first frame.
+            flush()
+            view.showNow()
+        } else {
+            if (pty?.pendingBytes ?? 0) > 0 { outputAvailable(soon: true) }
+        }
+        onShownChange?(shown)
     }
 
     private func ensureDisplayLink() -> CADisplayLink? {
@@ -210,6 +236,8 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
 
     /// Feed everything that arrived since the last frame in one go (or skip to the newest screen, see above).
     func flush() {
+        hiddenDrain?.work.cancel()
+        hiddenDrain = nil
         guard let pty else { return }
         let bytes = pty.drain()
         guard !bytes.isEmpty else { return }
@@ -349,7 +377,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         reconnectTask?.cancel()
         displayLink?.invalidate()
         displayLink = nil
-        hiddenDrain?.cancel()
+        hiddenDrain?.work.cancel()
         hiddenDrain = nil
         pty?.close()
         pty = nil
