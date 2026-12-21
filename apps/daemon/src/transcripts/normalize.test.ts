@@ -178,6 +178,9 @@ describe("notifications (D22)", () => {
       backgroundOutputPath: "/tmp/a b/tasks/b0y0wfcy0.output",
     });
     expect(fact(`log: ${text}`)?.backgroundTaskId).toBeUndefined();
+    const elsewhere =
+      "Command running in background with ID: x1. Output is being written to: /Volumes/share/a.output. If";
+    expect(fact(elsewhere)?.backgroundOutputPath).toBeUndefined();
     expect(fact(text, { is_error: true })?.backgroundTaskId).toBeUndefined();
   });
 
