@@ -176,6 +176,35 @@ describe("page (GET /v1/threads/:id/transcript, D7)", () => {
     expect((await tailer.page({ threadId: "thr_a" })).messages).toEqual([]);
   });
 
+  test("a page of a file replaced between its parse and the read of the lines comes from the new file", async () => {
+    const { tailer, store, root } = setup({ copy: [SLUG] });
+    claim(store, "thr_a", BASIC);
+    const p = join(root, SLUG, `${BASIC}.jsonl`);
+    const file = (tag: string) =>
+      Array.from({ length: 5 }, (_, i) =>
+        JSON.stringify({
+          type: "user",
+          uuid: `${tag}${i}`,
+          parentUuid: i > 0 ? `${tag}${i - 1}` : null,
+          message: { content: tag },
+        }),
+      ).join("\n");
+    writeFileSync(p, `${file("a")}\n`);
+    const messages = tailer.cache.messages.bind(tailer.cache);
+    let calls = 0;
+    tailer.cache.messages = async (parsed, entries) => {
+      for (const e of entries) e.messages = undefined;
+      writeFileSync(`${p}.new`, `${file(`b${++calls}`)}\n`);
+      renameSync(`${p}.new`, p);
+      return messages(parsed, entries);
+    };
+    // Replaced under every attempt: the last one reads the file in one go.
+    expect((await tailer.page({ threadId: "thr_a" })).messages.map((m) => m.uuid)).toEqual(
+      [0, 1, 2, 3, 4].map((i) => `b3${i}`),
+    );
+    expect(calls).toBe(3);
+  });
+
   test("subagent transcript, flat and nested under workflows/", async () => {
     const { tailer, store } = setup({ copy: [SUBSLUG, ASLUG] });
     claim(store, "thr_a", SUB);

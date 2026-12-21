@@ -60,7 +60,6 @@ export function pickExplicitParent(
 export function forkPoint(child: ParsedTranscript, parentUuids: ReadonlySet<string>): string | undefined {
   let last: string | undefined;
   for (const e of child.entries) {
-    if (!e.uuid) continue;
     if (parentUuids.has(e.uuid)) {
       last = e.uuid;
       continue;
@@ -82,7 +81,7 @@ export function forkPointIndex(parent: ParsedTranscript, uuid: string): number |
   const seen = new Set<string>();
   while (cur?.uuid && !seen.has(cur.uuid)) {
     seen.add(cur.uuid);
-    if (cur.messages.some((m) => m.kind === "user" || m.kind === "assistant_text")) count++;
+    if (cur.talk) count++;
     const next: string | undefined = cur.parentUuid ?? cur.logicalParentUuid;
     cur = next ? parent.byUuid.get(next) : undefined;
   }

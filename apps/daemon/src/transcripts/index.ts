@@ -32,7 +32,7 @@ export {
   parseTaskNotifications,
   type ToolResultFact,
 } from "./normalize";
-export { activeChain, decodeCursor, encodeCursor, pageChain } from "./page";
+export { activeChain, decodeCursor, encodeCursor, pageEntries, pageMessages } from "./page";
 export {
   CLAUDE_PROJECTS_DIR_ENV,
   classifyTranscriptPath,
