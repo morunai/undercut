@@ -353,11 +353,14 @@ final class StoreObservationTests: XCTestCase {
         m.store.apply(.threadStatus(threadId: "thr_1", status: .needsInput))
         await settle()
         XCTAssertEqual(shown, ["1", "2"])
+        XCTAssertEqual(m.waitingCount, 2)
         m.store.stop()
         feed.finish()
         await run.value
         await settle()
         XCTAssertEqual(shown, ["1", "2", nil], "disconnected: the count would be stale")
+        XCTAssertEqual(m.store.sidebar.counts.input, 2)
+        XCTAssertEqual(m.waitingCount, 0, "nor do the menu and the palette offer the next one")
     }
 
     func testOnlyThisMacsOwnAppBadgesTheDock() {

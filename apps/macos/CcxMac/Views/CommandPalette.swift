@@ -10,6 +10,8 @@ struct PaletteItem: Identifiable, Equatable {
     var symbol: String
     var status: ThreadStatus?
     var shortcut: String?
+    /// First in the list until something is typed.
+    var leads = false
 }
 
 /// Fuzzy-ish ranking: all query words must appear (title, then subtitle); prefix and title hits rank higher.
@@ -41,7 +43,7 @@ enum PaletteSearch {
 
     static func rank(_ items: [PaletteItem], query: String) -> [PaletteItem] {
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return items }
+        guard !q.isEmpty else { return items.filter(\.leads) + items.filter { !$0.leads } }
         return items.enumerated()
             .compactMap { i, item in score(item, query: q).map { (item, $0, i) } }
             .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.2 < $1.2 }
@@ -137,10 +139,10 @@ struct CommandPalette: View {
             ("panel", "Toggle Agents Panel", "sidebar.right", "⌘B"),
             ("settings", "Settings…", "gearshape", "⌘,"),
         ]
-        let waiting = store.sidebar.counts.input
+        let waiting = model.waitingCount
         if waiting > 0 {
             out.append(PaletteItem(id: "a-next-waiting", kind: .action("next-waiting"), title: "Go to Next Waiting Thread",
-                                   subtitle: "\(waiting) waiting", symbol: "exclamationmark.circle", shortcut: "⌃⌘↓"))
+                                   subtitle: "\(waiting) waiting", symbol: "exclamationmark.circle", shortcut: "⌃⌘↓", leads: true))
         }
         let projectName = model.currentProjectId.flatMap { store.project($0)?.name } ?? ""
         for a in actions {

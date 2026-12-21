@@ -385,12 +385,10 @@ final class AppModel {
         remote == nil && !config.isIsolated
     }
 
-    /// How many threads wait for you, the sidebar's Input count; none at zero, and none while disconnected (the count
-    /// would be stale).
-    var dockBadge: String? {
-        let waiting = store.isConnected ? store.sidebar.counts.input : 0
-        return waiting > 0 ? "\(waiting)" : nil
-    }
+    /// How many threads wait for you, the sidebar's Input count; none while disconnected (the count would be stale).
+    var waitingCount: Int { store.isConnected ? store.sidebar.counts.input : 0 }
+
+    var dockBadge: String? { waitingCount > 0 ? "\(waitingCount)" : nil }
 
     @ObservationIgnored var setDockBadge: @MainActor (String?) -> Void = { NSApp.dockTile.badgeLabel = $0 }
     @ObservationIgnored private var shownDockBadge: String?
