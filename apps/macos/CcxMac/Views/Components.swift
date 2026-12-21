@@ -223,6 +223,10 @@ struct Banner<Actions: View>: View {
     var detail: String?
     /// One slim row (title and detail side by side): for a standing notice above every terminal.
     var compact = false
+    /// A click on the detail shows all of it somewhere (nil: plain text).
+    var onDetail: (() -> Void)?
+    /// Whether the detail's two lines cut it off, now and whenever that changes (the window is resized).
+    var onDetailCut: ((Bool) -> Void)?
     @ViewBuilder var actions: Actions
 
     var body: some View {
@@ -258,7 +262,14 @@ struct Banner<Actions: View>: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
                 if let detail {
-                    Text(detail).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary).lineLimit(2)
+                    if let onDetail {
+                        Button(action: onDetail) { detailText(detail).contentShape(Rectangle()) }
+                            .buttonStyle(.plain)
+                            .help("Show the Full Text")
+                            .accessibilityHint("Shows the full text")
+                    } else {
+                        detailText(detail)
+                    }
                 }
             }
             Spacer(minLength: 8)
@@ -268,6 +279,22 @@ struct Banner<Actions: View>: View {
         .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(tint.opacity(0.10)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(tint.opacity(0.28)))
+    }
+}
+
+private extension Banner {
+    func detailText(_ detail: String) -> some View {
+        let text = Text(detail).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
+        return text.lineLimit(2)
+            .background {
+                if let onDetailCut {
+                    // The same text at the same width without the limit: taller when lines are missing.
+                    GeometryReader { shown in
+                        text.fixedSize(horizontal: false, vertical: true).hidden()
+                            .onGeometryChange(for: Bool.self) { $0.size.height > shown.size.height + 1 } action: { onDetailCut($0) }
+                    }
+                }
+            }
     }
 }
 

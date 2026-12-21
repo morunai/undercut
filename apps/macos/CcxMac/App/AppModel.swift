@@ -128,6 +128,8 @@ final class AppModel {
     /// Debug automation hooks for the branch picker (screenshots).
     var automationBranchQuery: String?
     var automationBranchCreate = 0
+    /// Same for the permission banner: open its popover.
+    var automationReview = 0
     let pairing: PairingModel
     @ObservationIgnored let notifier = Notifier()
     @ObservationIgnored private var histories: [String: ThreadHistory] = [:]
