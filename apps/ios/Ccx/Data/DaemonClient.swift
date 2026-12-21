@@ -107,6 +107,9 @@ protocol DaemonClient: Sendable {
     /// `PATCH /v1/threads/:id {title}`.
     func renameThread(threadId: String, title: String) async throws
 
+    /// `PATCH /v1/threads/:id {icon}`: the user's choice of icon (`WorkKind`), or `nil` = automatic.
+    func setThreadIcon(threadId: String, kind: String?) async throws
+
     /// `PATCH /v1/threads/:id {parentThreadId}`: nest under that thread (same project), or `nil` = top level
     /// (persisted, so fork detection does not nest it again).
     func moveThread(threadId: String, parentThreadId: String?) async throws
@@ -151,6 +154,7 @@ extension DaemonClient {
         throw DaemonClientError.unsupported
     }
     func moveThread(threadId: String, parentThreadId: String?) async throws { throw DaemonClientError.unsupported }
+    func setThreadIcon(threadId: String, kind: String?) async throws { throw DaemonClientError.unsupported }
     func renameThread(threadId: String, title: String) async throws { throw DaemonClientError.unsupported }
     func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws { throw DaemonClientError.unsupported }
     func adoptCheck(threadId: String) async throws -> AdoptCheckResponse { throw DaemonClientError.unsupported }
@@ -419,6 +423,8 @@ struct DaemonState: Sendable {
     var terminals: [AuxTerminal] = []
     /// Thread groups of every project (`StateSnapshot.groups`, daemons with the `groups` capability).
     var groups: [ThreadGroup] = []
+    /// What each thread is about, as an icon (kept in step with `threads` by `load` and `apply`).
+    private(set) var icons = ThreadIcons()
     var seq = 0
 
     init() {}
@@ -430,6 +436,7 @@ struct DaemonState: Sendable {
     mutating func load(_ s: StateSnapshot) {
         projects = s.projects
         threads = s.threads
+        icons.load(threads)
         sessions = s.sessions
         agents = s.agents
         statuslines = Dictionary(s.statuslines.map { ($0.threadID, $0) }, uniquingKeysWith: { _, b in b })
@@ -474,8 +481,10 @@ struct DaemonState: Sendable {
             groups.removeAll { $0.projectID == id }
         case .threadUpserted(let t):
             Self.upsert(&threads, t)
+            icons.update(t)
         case .threadRemoved(let id):
             activities[id] = nil
+            icons.remove(id)
             threads.removeAll { $0.id == id }
             sessions.removeAll { $0.threadID == id }
             agents.removeAll { $0.threadID == id }

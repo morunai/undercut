@@ -41,6 +41,8 @@ Each status provides four colours: `dot` for the marker, `fg` for its text, `tin
 
 **Dormant** is a thread whose tmux window exists, but `claude` has not been started yet (lazy recovery, SPEC §4.6). It uses the `idle` hollow ring with a dashed stroke. Its tooltip and subtitle read "Resumes when opened".
 
+**Threads show their status around an icon** (sidebar, tabs, palette, iOS list; `ThreadIconTile`), in one slot that never moves. The icon says what the thread is about (`WorkKind`). Each status has a shape of its own, so none depends on colour: a tinted tile whose outline fills with the turn (`working`), a solid bright tile with a dark icon and a "!" badge (`needs-input`), a solid deep tile with a light icon and an × badge (`failed`), an untinted icon with a ✓ or ■ badge (`done`, `exited`), an untinted icon in a dashed outline (`dormant`), the bare icon (`idle`).
+
 **Priority when several statuses apply** (project aggregate dot, collapsed rail tile, parent row of forks): `needs-input` > `failed` > `working` > `idle` > `done`.
 
 ### 1.2 Status replaces the subtitle

@@ -263,7 +263,7 @@ private struct NestThreadSheet: View {
             } else {
                 List(candidates, id: \.id, selection: $selection) { c in
                     HStack(spacing: 6) {
-                        StatusDot(status: c.status, live: store.isConnected).frame(width: 12, height: 12)
+                        ThreadMarkView(threadId: c.id)
                         Text(c.title).font(.system(size: 12.5)).lineLimit(1)
                     }
                     .tag(c.id)

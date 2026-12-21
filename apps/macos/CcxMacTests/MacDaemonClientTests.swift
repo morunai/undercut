@@ -115,6 +115,15 @@ final class MacDaemonClientTests: XCTestCase {
         XCTAssertNil(b["done"])
     }
 
+    func testSetIconSendsNullForAutomatic() async throws {
+        StubProtocol.handler = { _ in (200, Fixtures.data(["thread": Fixtures.threadJSON()])) }
+        try await client.setIcon(id: "thr_1", kind: "auth")
+        XCTAssertEqual(StubProtocol.requests.last?.httpMethod, "PATCH")
+        XCTAssertEqual(body(StubProtocol.requests.last!)["icon"] as? String, "auth")
+        try await client.setIcon(id: "thr_1", kind: nil)
+        XCTAssertTrue(body(StubProtocol.requests.last!)["icon"] is NSNull, "an absent key would mean unchanged")
+    }
+
     func testErrorMessageSurvivesUnknownErrorCode() async {
         StubProtocol.handler = { _ in (409, Fixtures.data(["error": ["code": "brand_new_code", "message": "branch has unmerged work"]])) }
         do {

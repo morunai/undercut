@@ -645,11 +645,16 @@ enum SidebarStatus {
 struct ThreadMenuItems: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
+    /// Where "Change Icon…" opens its picker (default: the thread's tab).
+    var iconPicker: IconPickerTarget?
 
     var body: some View {
         let t = thread
         Button("Open") { model.open(.thread(t.id)) }
         Button("Rename…") { model.sheet = .renameThread(t.id) }
+        if model.daemon.supports("thread.icon") {
+            Button("Change Icon…") { model.iconPicker = iconPicker ?? .tab(t.id) }
+        }
         if t.kind == .terminal, t.claudeRunning != true, t.status != .exited {
             Button("Start Claude") { model.startClaude(t.id) }
         }

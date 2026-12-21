@@ -53,6 +53,7 @@ import type {
   ThreadActivity,
   ThreadDeletePreview,
   ThreadGroup,
+  ThreadIconSetBy,
   ThreadStatus,
   TitleSource,
   UpdateGroupRequest,
@@ -1766,7 +1767,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return this.updateThread(threadId, { statusNote: note });
   }
 
-  updateThread(threadId: string, req: UpdateThreadRequest): Thread {
+  updateThread(threadId: string, req: UpdateThreadRequest, by: ThreadIconSetBy = "user"): Thread {
     const before = this.requireThread(threadId);
     const patch: ThreadPatch = {};
     if (req.title !== undefined) {
@@ -1778,6 +1779,14 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     }
     if (req.statusNote !== undefined)
       patch.statusNote = req.statusNote === null ? null : singleLine(req.statusNote).slice(0, 500) || null;
+    // The user's choice wins over Claude's; the same choice again changes nothing.
+    if (
+      req.icon !== undefined &&
+      !(by === "claude" && before.icon?.setBy === "user") &&
+      (req.icon === null ? before.icon !== undefined : before.icon?.kind !== req.icon || before.icon.setBy !== by)
+    ) {
+      patch.icon = req.icon === null ? null : { kind: req.icon, setBy: by };
+    }
     if (req.pinned !== undefined) patch.pinned = req.pinned;
     if (req.done === true && before.status !== "done") patch.status = "done";
     // Q8: `done` is user-set; clearing it falls back to idle (or exited after a recorded exit). The pane
@@ -1789,7 +1798,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (req.groupId !== undefined && req.groupId !== null) this.groups.check(req.groupId, before.projectId);
     const patched = Object.keys(patch).length > 0;
     if (!patched && req.groupId === undefined) {
-      if (req.done !== undefined) return before;
+      if (req.done !== undefined || req.icon !== undefined) return before;
       throw new CcxError("bad_request", "nothing to update");
     }
     // A move in the tree or to a group changes the group of other threads too (forks follow their root).

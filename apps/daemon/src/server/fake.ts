@@ -21,6 +21,7 @@ import type {
   StateSnapshot,
   Thread,
   ThreadDeletePreview,
+  ThreadIconSetBy,
   ThreadStatus,
   UpdateProjectRequest,
   UpdateThreadRequest,
@@ -202,14 +203,15 @@ export class FakeThreadService implements ThreadService {
     return this.update(threadId, note === null ? {} : { statusNote: note });
   }
 
-  updateThread(threadId: string, req: UpdateThreadRequest): Thread {
-    this.record("updateThread", threadId, req);
+  updateThread(threadId: string, req: UpdateThreadRequest, by: ThreadIconSetBy = "user"): Thread {
+    this.record("updateThread", threadId, req, by);
     const { statusNote, ...rest } = this.get(threadId);
     const base = req.statusNote === null ? rest : { ...rest, statusNote };
     const thread: Thread = {
       ...base,
       ...(req.title === undefined ? {} : { title: req.title }),
       ...(typeof req.statusNote === "string" ? { statusNote: req.statusNote } : {}),
+      ...(typeof req.icon === "string" ? { icon: { kind: req.icon, setBy: by } } : {}),
     };
     if (thread.statusNote === undefined) delete thread.statusNote;
     this.threads.set(threadId, thread);

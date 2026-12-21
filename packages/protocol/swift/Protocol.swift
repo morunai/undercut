@@ -2043,6 +2043,8 @@ public struct Thread: Codable {
     /// threads follow their root (moving a root moves its whole tree, nesting a thread under
     /// another puts it in that tree's group).
     public let groupID: String?
+    /// The icon chosen for this thread. Absent: apps derive one from its title and branch.
+    public let icon: ThreadIcon?
     /// Daemon-assigned id, e.g. thr_01j...; also the tmux window name.
     public let id: String
     public let kind: ThreadKind
@@ -2142,6 +2144,7 @@ public struct Thread: Codable {
         case forkPointMessageIndex = "forkPointMessageIndex"
         case forkPointMessageUUID = "forkPointMessageUuid"
         case groupID = "groupId"
+        case icon = "icon"
         case id = "id"
         case kind = "kind"
         case lastExit = "lastExit"
@@ -2171,7 +2174,7 @@ public struct Thread: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, groupID: String?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingInput: PendingInput?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, ports: [Int]?, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, groupID: String?, icon: ThreadIcon?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingInput: PendingInput?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, ports: [Int]?, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
@@ -2185,6 +2188,7 @@ public struct Thread: Codable {
         self.forkPointMessageIndex = forkPointMessageIndex
         self.forkPointMessageUUID = forkPointMessageUUID
         self.groupID = groupID
+        self.icon = icon
         self.id = id
         self.kind = kind
         self.lastExit = lastExit
@@ -2213,6 +2217,34 @@ public struct Thread: Codable {
         self.userDetached = userDetached
         self.worktreePath = worktreePath
     }
+}
+
+/// The icon chosen for this thread. Absent: apps derive one from its title and branch.
+///
+/// A chosen thread icon: a kind of work by name, never a symbol or file name.
+// MARK: - ThreadIcon
+public struct ThreadIcon: Codable {
+    /// Name of the kind (`auth`, `docs`, …; THREAD_ICON_KINDS lists the ones known today). The
+    /// list grows: show the derived icon for a name you do not know.
+    public let kind: String
+    public let setBy: ThreadIconSetBy
+
+    public enum CodingKeys: String, CodingKey {
+        case kind = "kind"
+        case setBy = "setBy"
+    }
+
+    public init(kind: String, setBy: ThreadIconSetBy) {
+        self.kind = kind
+        self.setBy = setBy
+    }
+}
+
+/// `user`: picked in an app; Claude cannot change it. `claude`: picked through the MCP tool
+/// set_icon.
+public enum ThreadIconSetBy: String, Codable {
+    case claude = "claude"
+    case user = "user"
 }
 
 /// `task`/`issue`: a tab running the claude TUI. `fork`: a claude fork of another thread.
@@ -3319,9 +3351,9 @@ public struct CreateThreadResponse: Codable {
     }
 }
 
-/// PATCH /v1/threads/:id (MCP rename_thread / set_status_note, app pin and done, move in the
-/// tree). Absent keys are unchanged; statusNote null clears the note. title and statusNote
-/// are single-line.
+/// PATCH /v1/threads/:id (MCP rename_thread / set_status_note / set_icon, app pin and done,
+/// move in the tree). Absent keys are unchanged; statusNote null clears the note. title and
+/// statusNote are single-line.
 // MARK: - UpdateThreadRequest
 public struct UpdateThreadRequest: Codable {
     /// true marks the thread `done` (user-set only, Q8); false reopens it (status recomputed:
@@ -3331,6 +3363,11 @@ public struct UpdateThreadRequest: Codable {
     /// of the same project (else 400 `bad_request`); null: ungrouped. Applied after
     /// `parentThreadId`. Each thread whose group changed gets thread.updated.
     public let groupID: String?
+    /// TranscriptMessageKind of the thread's icon (Thread.icon.kind); null: back to the derived one. Who sets it
+    /// follows from the request: with X-Ccx-Thread-Id (the MCP server) it is Claude, and an icon
+    /// the user picked then stays as it is (the response shows it); else the user. Daemons with
+    /// the `thread.icon` capability.
+    public let icon: String?
     /// Move the thread in the tree. null: to the top level (sets `userDetached`, so fork
     /// auto-detection never nests it again). A thread id: nest under that thread (same project,
     /// not itself, not one of its own descendants; else 400 `bad_request`); clears
@@ -3344,15 +3381,17 @@ public struct UpdateThreadRequest: Codable {
     public enum CodingKeys: String, CodingKey {
         case done = "done"
         case groupID = "groupId"
+        case icon = "icon"
         case parentThreadID = "parentThreadId"
         case pinned = "pinned"
         case statusNote = "statusNote"
         case title = "title"
     }
 
-    public init(done: Bool?, groupID: String?, parentThreadID: String?, pinned: Bool?, statusNote: String?, title: String?) {
+    public init(done: Bool?, groupID: String?, icon: String?, parentThreadID: String?, pinned: Bool?, statusNote: String?, title: String?) {
         self.done = done
         self.groupID = groupID
+        self.icon = icon
         self.parentThreadID = parentThreadID
         self.pinned = pinned
         self.statusNote = statusNote

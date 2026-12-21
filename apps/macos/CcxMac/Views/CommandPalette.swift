@@ -8,7 +8,6 @@ struct PaletteItem: Identifiable, Equatable {
     var title: String
     var subtitle: String
     var symbol: String
-    var status: ThreadStatus?
     var shortcut: String?
 }
 
@@ -119,8 +118,7 @@ struct CommandPalette: View {
             let project = store.project(t.projectID)?.name ?? ""
             let group = t.groupID.flatMap { groupNames[$0] }
             let sub = [project, group, t.branch].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            out.append(PaletteItem(id: "t-\(t.id)", kind: .thread(t.id), title: t.title, subtitle: sub,
-                                   symbol: store.isTerminalThread(t) ? "terminal" : "sparkle", status: t.status))
+            out.append(PaletteItem(id: "t-\(t.id)", kind: .thread(t.id), title: t.title, subtitle: sub, symbol: "sparkle"))
         }
         for l in store.state.lanes {
             out.append(PaletteItem(id: "l-\(l.id)", kind: .lane(l.id), title: "\(l.repoName) · \(l.branch)",
@@ -252,13 +250,13 @@ private struct PaletteRow: View {
     var body: some View {
         HStack(spacing: 10) {
             ZStack {
-                if let status = item.status {
-                    StatusDot(status: status, size: 7)
+                if case .thread(let id) = item.kind {
+                    ThreadMarkView(threadId: id, size: 20)
                 } else {
                     Image(systemName: item.symbol).font(.system(size: 12)).foregroundStyle(Chrome.textSecondary)
                 }
             }
-            .frame(width: 18)
+            .frame(width: 20)
             Text(item.title).font(.system(size: 13)).foregroundStyle(Chrome.textPrimary).lineLimit(1)
             if !item.subtitle.isEmpty {
                 Text(item.subtitle).font(.system(size: 11.5)).foregroundStyle(selected ? Chrome.textSecondary : Chrome.textTertiary).lineLimit(1)

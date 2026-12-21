@@ -278,7 +278,7 @@ CLI / desktop / iOS ──HTTP (bearer)──▶ server ──▶ ThreadService 
   | `WS /v1/events[?since=]` | `Event` stream |
   | `POST /v1/projects` | `CreateProjectRequest` → `CreateProjectResponse` (201 new / 200 existing); a git repo → `repo`, a folder of repos → `workspace` |
   | `POST /v1/threads` | `CreateThreadRequest` → `CreateThreadResponse` |
-  | `PATCH /v1/threads/:id` | `{title?, statusNote?, pinned?, done?}` → `UpdateThreadResponse` |
+  | `PATCH /v1/threads/:id` | `{title?, statusNote?, icon?, pinned?, done?}` → `UpdateThreadResponse` |
   | `POST /v1/threads/:id/open` | tab opened: release lazy window / restart exited claude / re-run pending fork → `OkResponse` |
   | `POST /v1/threads/:id/trust` | human trust answer (Q12); 409 without a dialog → `OkResponse` |
   | `POST /v1/threads/:id/prompt` | `{text, submit?, asCommand?}` → `PromptResponse {ok, delivery?}`; 409 while busy/dialog |
