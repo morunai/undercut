@@ -355,6 +355,8 @@ export interface Store {
   insertPermission(permission: PermissionRequest): PermissionRequest;
   getPermission(id: string): PermissionRequest | undefined;
   listPermissions(filter?: PermissionFilter): PermissionRequest[];
+  /** The newest request of a thread with one of `status`, made at `since` or later. */
+  latestPermission(threadId: string, status: readonly PermissionStatus[], since: number): PermissionRequest | undefined;
   updatePermission(id: string, patch: PermissionPatch): PermissionRequest;
   /**
    * One-shot transition out of `pending` in a single IMMEDIATE transaction

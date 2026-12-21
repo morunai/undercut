@@ -17,17 +17,21 @@
  *   "answer it in the terminal" (the summary of the request that expired, else the dialog's question).
  * - A dialog with a pending request: the card is answerable; pendingInput is cleared.
  *
- * Cheap: nothing runs while no thread needs input; one capture-pane per watched thread per tick.
+ * Cheap: nothing runs while no thread needs input; one tmux invocation per tick for all watched threads.
  */
-import type { PendingInput, PermissionRequest, Thread, ThreadStatus } from "@ccx/protocol";
+import type { PendingInput, Thread, ThreadStatus } from "@ccx/protocol";
 import type { BusEvent, CaptureOptions, Clock, EventBus, Store, ThreadService, Unsubscribe } from "../interfaces";
 import { classifyScreen, stripAnsi } from "../tmux/screen";
 
 export interface NeedsInputWatcherDeps {
-  store: Pick<Store, "getThread" | "listThreads" | "updateThread" | "listPermissions">;
+  store: Pick<Store, "getThread" | "listThreads" | "updateThread" | "listPermissions" | "latestPermission">;
   bus: Pick<EventBus, "publish" | "subscribe">;
   threads: Pick<ThreadService, "setStatus">;
-  tmux: { capturePane(paneId: string, opts?: CaptureOptions): Promise<string> };
+  tmux: {
+    capturePane(paneId: string, opts?: CaptureOptions): Promise<string>;
+    /** All watched panes at once (falls back to capturePane per pane when it throws). */
+    capturePanes?(paneIds: readonly string[], opts?: { ansi?: boolean }): Promise<Map<string, string>>;
+  };
   /** The broker: cancel a card whose dialog is gone (answered in the terminal). */
   permissions?: { cancel(permissionId: string, reason: "answered_in_terminal"): unknown };
   clock: Clock;
@@ -118,11 +122,27 @@ export class NeedsInputWatcher {
   private async pass(): Promise<void> {
     const now = this.deps.clock.now();
     for (const [id, until] of this.suspects) if (until <= now) this.suspects.delete(id);
-    for (const id of this.watching) {
+    const threads = this.watching.flatMap((id) => this.target(id) ?? []);
+    const screens = await this.captureAll(threads);
+    for (const t of threads) {
       if (this.stopped) return;
-      await this.sample(id).catch((err) => this.deps.log?.(`needs-input check of ${id} failed`, err));
+      const screen = screens?.get(t.tmuxPaneId as string);
+      try {
+        if (screen !== undefined) this.apply(t, screen);
+        else await this.sample(t.id);
+      } catch (err) {
+        this.deps.log?.(`needs-input check of ${t.id} failed`, err);
+      }
     }
     if (this.watching.length === 0) this.disarm();
+  }
+
+  /** undefined: one by one instead (a single thread, or a pane that vanished). */
+  private async captureAll(threads: readonly Thread[]): Promise<Map<string, string> | undefined> {
+    const { tmux } = this.deps;
+    if (threads.length < 2 || !tmux.capturePanes) return undefined;
+    const panes = [...new Set(threads.map((t) => t.tmuxPaneId as string))];
+    return tmux.capturePanes(panes, { ansi: true }).catch(() => undefined);
   }
 
   private onEvent(e: BusEvent): void {
@@ -169,21 +189,37 @@ export class NeedsInputWatcher {
     if (!this.stopped) await this.sample(threadId).catch((err) => this.deps.log?.("needs-input check failed", err));
   }
 
-  private async sample(threadId: string): Promise<void> {
+  /** The thread when its screen matters now; else it is not watched any more. */
+  private target(threadId: string): Thread | undefined {
     const thread = this.deps.store.getThread(threadId);
-    if (!thread || thread.unmanaged || !thread.tmuxPaneId) return this.forget(threadId);
+    if (!thread || thread.unmanaged || !thread.tmuxPaneId) {
+      this.forget(threadId);
+      return undefined;
+    }
     const suspect = this.suspects.has(threadId);
     if (thread.status !== "needs_input" && !(suspect && thread.status === "working")) {
       this.watched.delete(threadId);
       this.suspects.delete(threadId);
-      return;
+      return undefined;
     }
+    return thread;
+  }
+
+  private async sample(threadId: string): Promise<void> {
+    const thread = this.target(threadId);
+    if (!thread) return;
     let capture: string;
     try {
-      capture = await this.deps.tmux.capturePane(thread.tmuxPaneId, { ansi: true });
+      capture = await this.deps.tmux.capturePane(thread.tmuxPaneId as string, { ansi: true });
     } catch {
       return; // pane gone: the pane monitor handles it
     }
+    this.apply(thread, capture);
+  }
+
+  /** `thread` as it was before its screen was captured. */
+  private apply(thread: Thread, capture: string): void {
+    const threadId = thread.id;
     const current = this.deps.store.getThread(threadId);
     if (!current || current.status !== thread.status) return; // moved on meanwhile
     const seen = seenOf(capture);
@@ -230,10 +266,7 @@ export class NeedsInputWatcher {
   /** What the terminal asks: the request that expired / stopped waiting, else the dialog's question. */
   private describe(thread: Thread, capture: string): PendingInput {
     const now = this.deps.clock.now();
-    const last: PermissionRequest | undefined = this.deps.store
-      .listPermissions({ threadId: thread.id, status: ["expired", "cancelled"] })
-      .filter((p) => p.createdAt >= now - RECENT_MS)
-      .at(-1);
+    const last = this.deps.store.latestPermission(thread.id, ["expired", "cancelled"], now - RECENT_MS);
     const since = thread.pendingInput?.since ?? now;
     if (last) {
       const text = (last.summary || last.toolName).slice(0, TEXT_MAX);

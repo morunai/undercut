@@ -22,6 +22,7 @@ import type {
   ThreadGroup,
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
+import { limitResets } from "../hooks/statusline";
 import type {
   AgentFilter,
   AgentPatch,
@@ -1112,6 +1113,20 @@ class SqliteStoreImpl implements SqliteStore {
       .map(toPermission);
   }
 
+  latestPermission(
+    threadId: string,
+    status: readonly PermissionRequest["status"][],
+    since: number,
+  ): PermissionRequest | undefined {
+    const row = this.db
+      .query<PermissionRow, Param[]>(
+        `SELECT * FROM permissions WHERE thread_id = ? AND created_at >= ? AND status IN (${placeholders(status.length)})
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+      )
+      .get(threadId, since, ...status);
+    return row ? toPermission(row) : undefined;
+  }
+
   updatePermission(id: string, patch: PermissionPatch): PermissionRequest {
     const { sql, params } = setClause(patch, PERMISSION_PATCH_COLUMNS);
     if (sql.length > 0) {
@@ -1153,7 +1168,7 @@ class SqliteStoreImpl implements SqliteStore {
   upsertStatusline(s: Statusline): Statusline {
     this.requireThread(s.threadId);
     // Latest sample wins: an out-of-order older sample never overwrites a newer one.
-    this.db
+    const res = this.db
       .query(
         `INSERT INTO statuslines (thread_id, model, cost_usd, context_pct, context_tokens, limit_5h_pct, limit_7d_pct, raw, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1174,7 +1189,8 @@ class SqliteStoreImpl implements SqliteStore {
         jsonObject(s.raw, "raw"),
         s.updatedAt,
       );
-    return this.getStatusline(s.threadId) as Statusline;
+    // Read back only when the stored sample is not this one.
+    return res.changes > 0 ? { ...s, ...limitResets(s.raw) } : (this.getStatusline(s.threadId) as Statusline);
   }
 
   getStatusline(threadId: string): Statusline | undefined {
