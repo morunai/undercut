@@ -30,7 +30,8 @@ enum DeleteOutcome: Equatable, Sendable {
 @MainActor
 @Observable
 final class AppStore {
-    private(set) var state = DaemonState()
+    /// Observed in parts: an event re-renders only the views that read what it changed.
+    let state = ObservedState()
     private(set) var connection: ConnectionState = .connecting
     private(set) var hasLoaded = false
     /// Bumped on every successful (re)connect; transcript views reload on change (events may have been missed).
@@ -59,7 +60,7 @@ final class AppStore {
     @ObservationIgnored private var loadGeneration: [TranscriptKey: Int] = [:]
     /// Transcripts on screen (a chat, an agent sheet), counted. Only those take streamed messages; the others are
     /// marked unloaded instead and fetch their newest page when shown again.
-    @ObservationIgnored private var shownFeeds: [TranscriptKey: Int] = [:]
+    @ObservationIgnored private let shownFeeds = ShownTranscripts()
     /// Newest-page fetches in flight (their feed takes streamed messages, so the merge sees them).
     @ObservationIgnored private var fetching: [TranscriptKey: Int] = [:]
     /// Streamed transcript messages not yet applied: consecutive batches for one transcript are applied together
@@ -67,6 +68,8 @@ final class AppStore {
     @ObservationIgnored private var pendingTranscripts: [(key: TranscriptKey, sessionId: String?, messages: [TranscriptMessage])] = []
     @ObservationIgnored private var flushScheduled = false
     static let maxFeeds = 8
+    /// Shortest time between two applied event batches (bursts: at most 20 screen updates a second).
+    @ObservationIgnored var batchInterval: Duration = .milliseconds(50)
     @ObservationIgnored private let mediaCache = NSCache<NSString, NSData>()
     @ObservationIgnored private var started = false
     @ObservationIgnored private var stopped = false
@@ -102,10 +105,7 @@ final class AppStore {
                 connection = .offline(reason: HumanError.describe(error).sentence)
             }
             hasLoaded = true
-            for await event in stream {
-                receive(event)
-            }
-            flushTranscripts()
+            await drain(stream)
             if revoked { return }
             // Keep the snapshot error if that is what failed first.
             if !isOffline { connection = .offline(reason: "Event stream closed") }
@@ -118,6 +118,19 @@ final class AppStore {
             backoff = nil
             if !stopped { connection = .connecting }
         }
+    }
+
+    /// Applies the event stream in batches (`EventBatches`); long replies for a chat on screen are parsed on the way in.
+    func drain(_ stream: AsyncStream<DaemonEvent>) async {
+        await EventBatches.drain(stream, interval: { batchInterval }, prepare: { [shownFeeds] event in
+            if case .transcriptAppended(let threadId, let agentId, let messages, _) = event,
+               shownFeeds.contains(TranscriptKey(threadId: threadId, agentId: agentId)) {
+                MarkdownCache.prepare(messages)
+            }
+        }, apply: { events in
+            for event in events { receive(event) }
+            flushTranscripts()
+        })
     }
 
     /// An event from the stream. Transcript batches are coalesced: consecutive ones for the same transcript are
@@ -169,7 +182,7 @@ final class AppStore {
 
     /// Reduce one event. Transcript events go to their feed only.
     func apply(_ event: DaemonEvent) {
-        if hasLoaded, let attention = Attention.detect(event, in: state) { onAttention?(attention) }
+        if hasLoaded, let attention = Attention.detect(event, in: state.current) { onAttention?(attention) }
         switch event {
         case .deviceRevoked(let id):
             if id.isEmpty || id == client.deviceId { markRevoked() }
@@ -179,7 +192,7 @@ final class AppStore {
             guard let f = feeds[key] else { return }
             if agentId == nil, let sessionId, let held = f.sessionId, held != sessionId {
                 // Another session of this thread: the new active one (`/clear`), else an old one still written to.
-                let active = state.thread(threadId)?.activeSessionID
+                let active = state.current.thread(threadId)?.activeSessionID
                 guard active == nil || active == sessionId else { return }
                 switchSession(key, to: sessionId)
             }
@@ -199,7 +212,7 @@ final class AppStore {
             dropFeeds { $0.threadId == id }
             state.apply(event)
         case .projectRemoved(let id):
-            let gone = Set(state.threads(inProject: id).map(\.id))
+            let gone = Set(state.current.threads(inProject: id).map(\.id))
             dropFeeds { gone.contains($0.threadId) }
             state.apply(event)
         case .jobUpdated(let job):
@@ -227,14 +240,11 @@ final class AppStore {
     var heldFeeds: Set<TranscriptKey> { Set(feeds.keys) }
 
     /// A view showing this transcript appeared / went away (`View.showsTranscript`).
-    func feedShown(_ key: TranscriptKey) { shownFeeds[key, default: 0] += 1 }
+    func feedShown(_ key: TranscriptKey) { shownFeeds.add(key) }
 
-    func feedHidden(_ key: TranscriptKey) {
-        let n = (shownFeeds[key] ?? 0) - 1
-        shownFeeds[key] = n > 0 ? n : nil
-    }
+    func feedHidden(_ key: TranscriptKey) { shownFeeds.remove(key) }
 
-    func isShown(_ key: TranscriptKey) -> Bool { shownFeeds[key] != nil }
+    func isShown(_ key: TranscriptKey) -> Bool { shownFeeds.contains(key) }
 
     /// The thread's active session changed: the feed keeps only that session's messages, a fetch still running
     /// for the old one is dropped, and the new session's newest page is loaded (if on screen; else when shown).
@@ -322,6 +332,7 @@ final class AppStore {
         }
         do {
             let page = try await client.fetchTranscriptPage(threadId: threadId, agentId: agentId, cursor: nil)
+            await MarkdownCache.prepareOffMain(page.messages)
             guard loadGeneration[key] == generation, feeds[key] === f else { return }
             flushTranscripts()
             guard loadGeneration[key] == generation else { return }
@@ -343,6 +354,7 @@ final class AppStore {
         defer { loadingOlder.remove(key) }
         do {
             let page = try await client.fetchTranscriptPage(threadId: threadId, agentId: agentId, cursor: cursor)
+            await MarkdownCache.prepareOffMain(page.messages)
             // Another load (reconnect, session change) replaced the feed meanwhile: this page no longer fits.
             guard feeds[key] === f, f.olderCursor == cursor,
                   page.sessionID.isEmpty || f.sessionId == nil || page.sessionID == f.sessionId else { return }
@@ -754,7 +766,7 @@ final class AppStore {
     }
 
     /// The TUI's working / done line for a thread, if the daemon reported one.
-    func activity(threadId: String) -> ThreadActivity? { state.activities[threadId] }
+    func activity(threadId: String) -> ThreadActivity? { state.activity(threadId) }
 
     func treeRows(projectId: String) -> [ThreadTreeRow] {
         ThreadTree.rows(for: state.threads(inProject: projectId))
@@ -799,7 +811,7 @@ final class AppStore {
     }
 
     func runningAgents(threadId: String) -> [Agent] {
-        state.agents(forThread: threadId).filter(\.isLive).sorted { $0.startedAt < $1.startedAt }
+        state.liveAgents(forThread: threadId)
     }
 
     func agentCounts(threadId: String) -> (finished: Int, failed: Int, interrupted: Int) {

@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import os
 
-/// One transcript (main session or a subagent) and its chat items, kept by `AppStore` outside `DaemonState` so
+/// One transcript (main session or a subagent) and its chat items, kept by the store outside the daemon state so
 /// only the chat showing it re-renders when a message streams in. Upserts by uuid in O(1).
 ///
 /// History is paged (GET /v1/threads/:id/transcript serves the newest page; `olderCursor` loads the page before
@@ -14,8 +14,7 @@ import os
 @Observable
 final class TranscriptFeed {
     private(set) var messages: [TranscriptMessage] = []
-    private(set) var items: [ChatItem] = []
-    /// `items` boxed with their id computed once: the chat's ForEach reads ids of every row on each update, and
+    /// The chat items, boxed with their id computed once: the chat's ForEach reads ids of every row on each update, and
     /// copying a box is a retain instead of copying a whole `TranscriptMessage`.
     private(set) var rows: [ChatRowBox] = []
     /// Cursor of the page before `messages.first` (nil: the start of the transcript is held, or not loaded yet).
@@ -23,27 +22,39 @@ final class TranscriptFeed {
     /// Session the held messages belong to (from the last fetched page; nil until one is fetched).
     private(set) var sessionId: String?
     @ObservationIgnored private var index: [String: Int] = [:]
-    @ObservationIgnored private var grouper = ChatGrouper()
+    @ObservationIgnored private var grouper: ChatGrouper
     /// Messages the last update ran through the grouper (tests, signposts).
     @ObservationIgnored private(set) var lastRegroupCount = 0
 
     var hasOlder: Bool { olderCursor != nil }
+    var items: [ChatItem] { rows.map(\.item) }
+
+    init(turnActions: Bool = true) {
+        grouper = ChatGrouper(turnActions: turnActions)
+    }
 
     static let signposter = OSSignposter(subsystem: "dev.ccx.ios", category: "Transcript")
 
     func append(_ new: [TranscriptMessage]) {
         guard !new.isEmpty else { return }
         let grouped = grouper.count
+        let held = messages.count
         var firstChanged: Int?
+        var fresh: [TranscriptMessage] = []
         for m in new {
             if let i = index[m.uuid] {
-                messages[i] = m
-                if i < grouped { firstChanged = min(firstChanged ?? i, i) }
+                if i >= held {
+                    fresh[i - held] = m
+                } else {
+                    messages[i] = m
+                    if i < grouped { firstChanged = min(firstChanged ?? i, i) }
+                }
             } else {
-                index[m.uuid] = messages.count
-                messages.append(m)
+                index[m.uuid] = held + fresh.count
+                fresh.append(m)
             }
         }
+        messages.append(contentsOf: fresh)
         let state = Self.signposter.beginInterval("group", "\(self.messages.count) messages")
         if let firstChanged { grouper.replace(at: firstChanged, in: messages) } else { grouper.append(messages) }
         Self.signposter.endInterval("group", state)
@@ -103,16 +114,14 @@ final class TranscriptFeed {
         sync()
     }
 
-    /// Bring `items` / `rows` up to the grouper: unchanged leading rows keep their boxes, rows patched in place
+    /// Bring `rows` up to the grouper: unchanged leading rows keep their boxes, rows patched in place
     /// (a tool result inside an earlier group) get a new box, everything after the stable prefix is replaced.
     private func sync() {
-        let stable = min(grouper.stablePrefix, items.count)
+        let stable = min(grouper.stablePrefix, rows.count)
         for i in grouper.patched where i < stable {
-            items[i] = grouper.committed[i]
-            rows[i] = ChatRowBox(items[i])
+            rows[i] = ChatRowBox(grouper.committed[i])
         }
         let fresh = Array(grouper.committed[stable...]) + grouper.tail
-        items.replaceSubrange(stable..., with: fresh)
         rows.replaceSubrange(stable..., with: fresh.map(ChatRowBox.init))
         grouper.markSynced()
         lastRegroupCount = grouper.lastProcessed
@@ -128,4 +137,21 @@ final class ChatRowBox: Identifiable, Sendable {
         id = item.id
         self.item = item
     }
+}
+
+/// Which chats are on screen, counted (a split can show one twice). Locked: the event pump asks from its own thread.
+final class ShownTranscripts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [TranscriptKey: Int] = [:]
+
+    func add(_ key: TranscriptKey) { lock.withLock { counts[key, default: 0] += 1 } }
+
+    func remove(_ key: TranscriptKey) {
+        lock.withLock {
+            let n = (counts[key] ?? 0) - 1
+            counts[key] = n > 0 ? n : nil
+        }
+    }
+
+    func contains(_ key: TranscriptKey) -> Bool { lock.withLock { counts[key] != nil } }
 }
