@@ -250,6 +250,7 @@ enum Automation {
         case "find-close": if let t = model.activeThread { model.history(t.id).close() }
         case "live": model.jumpToLive()
         case "next-waiting": model.goToNextWaiting()
+        case "review-permission": model.automationReview += 1
         case "split": model.toggleSplit()
         case "move":
             let xy = (parts.count > 1 ? parts[1] : "").split(separator: ",").compactMap { Double($0) }
