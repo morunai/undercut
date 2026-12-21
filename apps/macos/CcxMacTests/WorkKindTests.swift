@@ -271,6 +271,39 @@ final class WorkKindTests: XCTestCase {
         XCTAssertFalse(WorkKind.matching("est").contains(.test))
     }
 
+    /// ↑ ↓ move by a row, ← → by a cell; at an edge the mark stays.
+    func testArrowKeysMoveThroughThePickersGrid() {
+        let row = ThreadIconPicker.columns, count = row * 2 + 3
+        func step(_ from: Int?, _ by: Int) -> Int? { ThreadIconPicker.step(from: from, by: by, of: count) }
+        XCTAssertEqual(step(nil, row), 0)
+        XCTAssertEqual(step(1, row), row + 1)
+        XCTAssertEqual(step(row + 1, -row), 1)
+        XCTAssertEqual(step(1, -row), 1)
+        XCTAssertEqual(step(0, 1), 1)
+        XCTAssertEqual(step(0, -1), 0)
+        XCTAssertEqual(step(row * 2 - 1, row), count - 1, "the last row is shorter")
+        XCTAssertEqual(step(count - 1, row), count - 1)
+        XCTAssertEqual(step(count - 1, 1), count - 1)
+        XCTAssertNil(ThreadIconPicker.step(from: 0, by: row, of: 0))
+    }
+
+    /// The search field hands the arrow keys over, and keeps ← → for its text cursor when they are not taken.
+    @MainActor func testTheSearchFieldHandsOverTheArrowKeys() {
+        var moves: [String] = []
+        var taken = true
+        let field = CaptureField(captureId: "test", placeholder: "", text: .constant(""),
+                                 onMove: { moves.append("row \($0)"); return true },
+                                 onMoveSideways: { moves.append("cell \($0)"); return taken })
+        let coordinator = field.makeCoordinator()
+        func press(_ key: Selector) -> Bool { coordinator.control(NSTextField(), textView: NSTextView(), doCommandBy: key) }
+        XCTAssertTrue(press(#selector(NSResponder.moveUp(_:))))
+        XCTAssertTrue(press(#selector(NSResponder.moveDown(_:))))
+        XCTAssertTrue(press(#selector(NSResponder.moveLeft(_:))))
+        taken = false
+        XCTAssertFalse(press(#selector(NSResponder.moveRight(_:))))
+        XCTAssertEqual(moves, ["row -1", "row 1", "cell -1", "cell 1"])
+    }
+
     /// The names go over the wire and into the database: a renamed case would lose people's choices.
     func testNamesAreStable() {
         XCTAssertEqual(WorkKind.allCases.map(\.rawValue).joined(separator: " "), """
