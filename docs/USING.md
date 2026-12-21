@@ -147,6 +147,7 @@ ccx thread list
   front, leaving a handle at the edge that brings the card back. The file also gets its own tab:
   **Open as Tab** (or its tab) shows it full size. It follows the file as it changes, so a plan Claude is writing
   stays current.
+- **Threads waiting for you:** ⌃⌘↓ (**Go to Next Waiting Thread**) opens the next one, in any project.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **Translucent terminal:** Settings → Terminal → Background opacity (85% out of the box; 100% turns it off).
   Below 100%, the desktop behind the window shows through the terminals, blurred as much as **Blur** says; text and

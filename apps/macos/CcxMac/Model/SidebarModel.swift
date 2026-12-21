@@ -387,6 +387,14 @@ struct SidebarModel: Equatable, Sendable {
 
     func project(_ id: String) -> SidebarProject? { projects.first { $0.id == id } }
 
+    /// The next row that waits for you after `current` (⌃⌘↓): the sidebar's full order, whatever is folded or filtered
+    /// away, wrapping around once. `current` itself when nothing else waits; the first one when it is not in the list.
+    func nextWaiting(after current: String?) -> SidebarRow? {
+        let rows = projects.flatMap { p in (p.groups.flatMap(\.trees) + p.ungrouped).flatMap(\.rows) }
+        let start = rows.firstIndex { $0.id == current }.map { $0 + 1 } ?? 0
+        return (rows[start...] + rows[..<start]).first(where: \.isWaiting)
+    }
+
     /// Every visible row id in order (keyboard navigation, tests).
     func rowIds(expandedDone: Set<String> = []) -> [String] {
         var out: [String] = []

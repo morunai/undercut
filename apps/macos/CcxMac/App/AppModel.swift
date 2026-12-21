@@ -586,10 +586,32 @@ final class AppModel {
     func showTerminal(_ threadId: String) {
         leaveChat(threadId)
         open(.thread(threadId))
+        showLive(threadId)
+    }
+
+    private func showLive(_ threadId: String) {
         let h = history(threadId)
         if h.isScrolledBack { Task { await h.jumpToLive() } }
         terminals.existing(.thread(threadId))?.scrolledBack = false
         focusMain(threadId)
+    }
+
+    /// ⌃⌘↓: the next thread that waits for you, in any project, open as a tab or not. It starts from the pane in use, so
+    /// pressing it again goes on to the one after. The terminal shows the request (a chat has no Allow / Deny).
+    func goToNextWaiting() {
+        guard let row = store.sidebar.nextWaiting(after: activeThread?.id) else { return }
+        let tab = TabID.thread(row.id)
+        if split == tab {
+            // Already on screen: move to its pane, the split stays.
+            projectLanding = nil
+            worktreeLanding = nil
+            splitFocused = true
+            leaveChat(row.id)
+            showLive(row.id)
+        } else {
+            splitFocused = false
+            if row.unmanaged { open(tab) } else { showTerminal(row.id) }
+        }
     }
 
     func jumpToLive() {
