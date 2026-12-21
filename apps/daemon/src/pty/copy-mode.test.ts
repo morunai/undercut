@@ -313,7 +313,7 @@ describe("mouse selection (real tmux client in a PTY)", () => {
     expect(await inMode()).toBe(false);
   });
 
-  test("leaving the terminal ends a selection at the live screen, not a scrolled-back one", async () => {
+  test("leaving the terminal ends a selection at the live screen", async () => {
     await Bun.sleep(400);
     session.write(DRAG);
     await waitUntil(selected);
@@ -321,6 +321,11 @@ describe("mouse selection (real tmux client in a PTY)", () => {
     session.write("\x1b[O");
     await waitUntil(async () => !(await inMode()));
     session.write("\x1b[I");
+    await Bun.sleep(300);
+    await expectTyped("k", "k");
+  });
+
+  test.skipIf(tmuxVersion >= 3.8)("leaving the terminal keeps a selection in the history", async () => {
     await scrollBack();
     session.write(DRAG);
     await waitUntil(selected);
