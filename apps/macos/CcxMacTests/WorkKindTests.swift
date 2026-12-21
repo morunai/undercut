@@ -206,6 +206,26 @@ final class WorkKindTests: XCTestCase {
         XCTAssertEqual(WorkIcon.of(thread("Dev server", kind: "terminal", ["icon": ["kind": "game", "setBy": "claude"]])), .kind(.game))
     }
 
+    /// After claude ended (its session stays on the thread) the daemon titles a terminal by its foreground job again:
+    /// that must not change the icon with every command.
+    func testATerminalTitledByItsJobKeepsTheTerminalMark() {
+        var state = DaemonState()
+        func icon(_ title: String, _ source: String, claudeRunning: Bool = false, _ extra: [String: Any] = [:]) -> WorkIcon? {
+            var fields: [String: Any] = ["activeSessionId": "s1", "titleSource": source, "claudeRunning": claudeRunning, "branch": "fix/login"]
+            fields.merge(extra) { $1 }
+            state.apply(.threadUpserted(thread(title, kind: "terminal", fields)))
+            return state.icons["thr_1"]
+        }
+        XCTAssertEqual(icon("claude — shop", "job", claudeRunning: true), .terminal, "a folder's name is not the work")
+        XCTAssertEqual(icon("Fix login redirect", "prompt", claudeRunning: true), .kind(.auth))
+        for job in ["zsh — shop", "npm test", "git status", "vim notes.md", "ssh prod"] {
+            XCTAssertEqual(icon(job, "job"), .terminal, job)
+        }
+        XCTAssertEqual(icon("npm test", "job", ["icon": ["kind": "game", "setBy": "user"]]), .kind(.game))
+        // Renamed: the title stays, so it says what the tab is for.
+        XCTAssertEqual(icon("Fix login redirect", "user"), .kind(.auth))
+    }
+
     /// The shared state keeps the icons: a new title or choice changes one, a status does not, a deleted thread is gone.
     func testTheStateKeepsEachThreadsIcon() {
         var state = DaemonState()
