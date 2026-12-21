@@ -285,6 +285,61 @@ describe("rules", () => {
     expect(store.getAgent("agent:aw1")).toMatchObject({ status: "done", endedAt: T0 + 5 });
   });
 
+  describe("a workflow's agents (Claude Code 2.1.353: `background_tasks` lists the run, not its agents)", () => {
+    const path = (id: string) => `/p/s/subagents/workflows/wf_1/agent-${id}.jsonl`;
+    const run = { id: "w1", type: "workflow", status: "running", description: "scout" };
+    const tasks = (at: number, ...list: { id: string; type: string }[]) =>
+      tracker.apply({ kind: "background_tasks", sessionId: "ses_a", tasks: list, at });
+    const meta = (id: string, at = T0) =>
+      tracker.apply({
+        kind: "agent_meta",
+        sessionId: "ses_a",
+        agentId: id,
+        meta: { description: `scout ${id}`, agentType: "workflow-subagent" },
+        transcriptPath: path(id),
+        at,
+      });
+    const stop = (id: string, at: number) =>
+      tracker.apply({ kind: "subagent_stop", sessionId: "ses_a", agentId: id, transcriptPath: path(id), at });
+    const status = (id: string) => store.getAgent(`agent:${id}`)?.status;
+
+    test("stay running when the main turn ends; each closes at its own SubagentStop", () => {
+      for (const id of ["aw1", "aw2"]) meta(id);
+      tasks(T0 + 5, run);
+      expect([status("aw1"), status("aw2")]).toEqual(["running", "running"]);
+      stop("aw1", T0 + 10);
+      tasks(T0 + 10, run);
+      expect(store.getAgent("agent:aw1")).toMatchObject({ status: "done", endedAt: T0 + 10 });
+      expect(status("aw2")).toBe("running");
+    });
+
+    test("close when no workflow is listed any more (a stopped run, a missed SubagentStop)", () => {
+      meta("aw1");
+      tasks(T0 + 5, { id: "b1", type: "shell" });
+      expect(status("aw1")).toBe("done");
+    });
+
+    test("a SubagentStop that came before the agent's file was seen still closes it", () => {
+      stop("aw1", T0 + 3);
+      meta("aw1", T0 + 50);
+      expect(store.getAgent("agent:aw1")).toMatchObject({ status: "done", startedAt: T0 + 50, endedAt: T0 + 50 });
+    });
+
+    test("other agents are reconciled as before while a workflow runs", () => {
+      tracker.apply(tu());
+      tracker.apply({
+        kind: "tool_result",
+        sessionId: "ses_a",
+        toolUseId: "toolu_1",
+        status: "async_launched",
+        agentId: "a1",
+        at: T0,
+      });
+      tasks(T0 + 5, run);
+      expect(store.getAgent("toolu_1")?.status).toBe("done");
+    });
+  });
+
   test("meta.json finished only corroborates tool_use_id rows (no close)", () => {
     tracker.apply(tu());
     tracker.apply({

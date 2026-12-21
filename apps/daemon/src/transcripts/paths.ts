@@ -121,6 +121,15 @@ export function parentAgentFromNesting(nesting: readonly string[] | undefined): 
   return undefined;
 }
 
+/**
+ * Whether a subagent belongs to a workflow run (`…/subagents/workflows/<run>/agent-<id>.jsonl`). Claude Code's
+ * `background_tasks[]` then names the run (`type: "workflow"`), never its agents, and no notification follows for one
+ * agent: its SubagentStop is its end.
+ */
+export function isWorkflowAgentPath(transcriptPath: string | undefined): boolean {
+  return transcriptPath !== undefined && /[\\/]subagents[\\/]workflows[\\/]/.test(transcriptPath);
+}
+
 /** `<dir of main>/<sessionId>/subagents/agent-<agentId>.jsonl` (D19; workflows nest deeper). */
 export function subagentTranscriptPath(mainTranscriptPath: string, sessionId: string, agentId: string): string {
   return join(dirname(mainTranscriptPath), sessionId, "subagents", `agent-${agentId}.jsonl`);
