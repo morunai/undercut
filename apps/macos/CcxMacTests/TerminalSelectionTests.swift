@@ -110,8 +110,16 @@ final class TerminalSelectionTests: XCTestCase {
         XCTAssertTrue(view.canCopy)
         view.copy(self)
         XCTAssertEqual(board.string(forType: .string), "picked")
-        // A click drops the highlight there: nothing left to copy.
+        // A click drops the highlight there: nothing left to copy. Nor after leaving the terminal.
         view.mouseDown(with: mouse(.leftMouseDown, point(view, 1, 1), window))
+        XCTAssertFalse(view.canCopy)
+        view.mouseDragged(with: mouse(.leftMouseDragged, point(view, 8, 1), window))
+        view.mouseUp(with: mouse(.leftMouseUp, point(view, 8, 1), window))
+        view.copyFromProgram("again")
+        XCTAssertTrue(view.canCopy)
+        view.reportFocusLost()
+        XCTAssertFalse(view.canCopy)
+        view.copyFromProgram("a program's own, right after")
         XCTAssertFalse(view.canCopy)
     }
 
@@ -130,6 +138,11 @@ final class TerminalSelectionTests: XCTestCase {
         XCTAssertFalse(scan.carriesCopy(Array("next".utf8)))
         XCTAssertTrue(scan.carriesCopy(Array("\u{1b}]52;;QQ==\u{1b}\\".utf8)))
         XCTAssertFalse(scan.isOpen)
+        XCTAssertFalse(scan.carriesCopy(Array("text\u{1b}]5".utf8)))
+        XCTAssertTrue(scan.carriesCopy(Array("2;c;QUJD".utf8)), "the start split between two frames")
+        XCTAssertTrue(scan.isOpen)
+        XCTAssertTrue(scan.carriesCopy(Array("\u{7}".utf8)))
+        XCTAssertFalse(scan.carriesCopy(Array("next".utf8)))
     }
 
     func testAMegabyteCopyArrivesWhole() {

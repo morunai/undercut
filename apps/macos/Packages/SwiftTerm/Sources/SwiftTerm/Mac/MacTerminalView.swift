@@ -1122,7 +1122,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         return response
     }
     
-    public override func resignFirstResponder() -> Bool {
+    open override func resignFirstResponder() -> Bool {
         let response = super.resignFirstResponder()
         if response {
             caretView.disableAnimations()
@@ -1576,11 +1576,16 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     
     private var isHandlingComposingKey = false
     private var composingKeyIsUnused = false
+    /// Texts inserted so far (`commitMarkedText`).
+    private var committedTexts = 0
 
     /// Sends the text being composed as it stands and tells the input method to start over.
     public func commitMarkedText() {
         guard let text = markedTextStorage?.string, !text.isEmpty else { return }
+        let commits = committedTexts
         inputContext?.discardMarkedText()
+        // An input method that hands its text over when told to stop has done it already.
+        guard commits == committedTexts else { return }
         pendingKittyKeyEvent = nil
         insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
@@ -1725,6 +1730,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
             composingKeyIsUnused = true
             return
         }
+        committedTexts += 1
         // Pasting while composing: the composed text goes in first, it is not lost.
         if isPaste { commitMarkedText() }
         markedTextStorage = nil
@@ -1918,23 +1924,30 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
 
         // The caret after the composed text (or inside it, where the input method says), above the overlay; also when
         // the program hides the terminal's own caret and draws one, which the overlay covers.
-        guard let layout = overlay.layoutManager, let container = overlay.textContainer else { return }
-        let location = markedSelectedRange.location == NSNotFound
-            ? display.length : min(max(0, markedSelectedRange.location), display.length)
-        let after = location >= display.length
-        let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: after ? display.length - 1 : location, length: 1),
-                                       actualCharacterRange: nil)
-        let glyph = layout.boundingRect(forGlyphRange: glyphs, in: container)
-        let line = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
-        let x = overlay.frame.minX + (after ? glyph.maxX : glyph.minX)
-        caretView.frame.origin = CGPoint(x: min(x, bounds.width - cellDimension.width), y: overlay.frame.maxY - line.minY - lineHeight)
-        caretView.frame.size.width = cellDimension.width
+        guard let caret = markedTextRect(at: markedSelectedRange.location == NSNotFound ? display.length : markedSelectedRange.location)
+        else { return }
+        caretView.frame = caret
         caretView.setText(ch: CharData.Null)
         // Only when it is not there yet: adding it again would restart its blink.
         let order = subviews
         if let o = order.firstIndex(of: overlay), (order.firstIndex(of: caretView) ?? -1) < o {
             addSubview(caretView, positioned: .above, relativeTo: overlay)
         }
+    }
+
+    /// The cell of a character of the composed text (its end: the cell after it) in this view.
+    private func markedTextRect(at location: Int) -> CGRect? {
+        guard let overlay = markedTextOverlay, let layout = overlay.layoutManager, let container = overlay.textContainer,
+              let length = overlay.textStorage?.length, length > 0 else { return nil }
+        let location = location == NSNotFound ? 0 : min(max(0, location), length)
+        let after = location == length
+        let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: after ? length - 1 : location, length: 1),
+                                       actualCharacterRange: nil)
+        let glyph = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        let line = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+        return CGRect(x: min(overlay.frame.minX + (after ? glyph.maxX : glyph.minX), bounds.width - cellDimension.width),
+                      y: overlay.frame.maxY - line.minY - cellDimension.height,
+                      width: cellDimension.width, height: cellDimension.height)
     }
 
     private func kittyEncoder() -> KittyKeyboardEncoder {
@@ -2370,7 +2383,12 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     // NSTextInputClient protocol implementation
     open func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         actualRange?.pointee = range
-        
+
+        // Inside the composed text: where the asked-for part starts, so a candidate window stays put while the caret
+        // moves on.
+        if let rect = markedTextRect(at: range.location), let r = window?.convertToScreen(convert(rect, to: nil)) {
+            return r
+        }
         if let r = window?.convertToScreen(convert(caretView!.frame, to: nil)) {
             return r
         }
@@ -2767,7 +2785,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     /// nothing, or one character, and copy that over whatever is on the clipboard.
     private var mousePressPoint: CGPoint = .zero
     private var lastReportedCell: Position?
-    private var reportedDrag = false
+    public private(set) var reportedDrag = false
     /// Points the pointer travels before a press becomes a drag.
     var dragThreshold: CGFloat { max (4, (cellDimension?.width ?? 0) * 0.6) }
 

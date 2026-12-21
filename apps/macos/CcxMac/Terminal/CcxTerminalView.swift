@@ -10,7 +10,8 @@ import SwiftTerm
 ///   become wheel reports, so the trackpad scrolls tmux history as far as the finger (`wheelLinesPerReport`). A program that takes the mouse itself (Claude Code's
 ///   fullscreen view) scrolls one line per report and gets one per line.
 /// - Selection: Shift-drag selects locally even while tmux owns the mouse; a tmux selection is copied through OSC 52.
-///   Either stays until a click or a key; output that leaves the selected text alone does not drop it.
+///   Either stays until a click or a key (one in tmux at the live screen also until the terminal loses focus, since
+///   tmux holds output back meanwhile); output that leaves the selected text alone does not drop it.
 final class CcxTerminalView: TerminalView {
     /// Finger travel per wheel report while tmux scrolls five lines for each (an older daemon).
     static let linesPerFiveLineReport: CGFloat = 2.5
@@ -27,6 +28,12 @@ final class CcxTerminalView: TerminalView {
     private(set) var programSelection: String?
     /// When a drag or a double click last ended: a copy that follows is that selection.
     private var selectingGestureEnded: TimeInterval = -.infinity
+
+    /// The highlight there is gone, or may be: ⌘C must not bring back what it copied.
+    func forgetProgramSelection() {
+        programSelection = nil
+        selectingGestureEnded = -.infinity
+    }
 
     /// OSC 52: the program copied `text`. Blank text is ignored: tmux copies nothing after a click it takes for a drag,
     /// and that must not wipe what the user copied elsewhere (an image about to be pasted).
@@ -334,6 +341,7 @@ final class CcxTerminalView: TerminalView {
     /// What `resignFirstResponder` does for focus: the caret shows unfocused and a focus-out goes to the program
     /// (only while it asked for focus reports, DECSET 1004).
     func reportFocusLost() {
+        forgetProgramSelection()
         hasFocus = false
         getTerminal().setTerminalFocus(false)
     }
@@ -378,6 +386,11 @@ final class CcxTerminalView: TerminalView {
         if findQuery != nil { refreshFindHighlights() }
     }
 
+    override func resignFirstResponder() -> Bool {
+        forgetProgramSelection()
+        return super.resignFirstResponder()
+    }
+
     private func updateScrollSensitivity() {
         switch getTerminal().mouseMode {
         // tmux asks for every movement only while the program in the pane does: the wheel is that program's.
@@ -388,6 +401,8 @@ final class CcxTerminalView: TerminalView {
 
     override func scrollWheel(with event: NSEvent) {
         updateScrollSensitivity()
+        // Back down to the live screen ends tmux's selection.
+        if event.scrollingDeltaY < 0 { forgetProgramSelection() }
         super.scrollWheel(with: event)
     }
 
@@ -397,21 +412,13 @@ final class CcxTerminalView: TerminalView {
     // Keep keyboard focus on the terminal when it is clicked inside a SwiftUI hierarchy.
     override func mouseDown(with event: NSEvent) {
         if !event.modifierFlags.contains(.command) { onClick?() }
-        programSelection = nil
-        dragged = false
+        forgetProgramSelection()
         if window?.firstResponder !== self, InputCapture.shared.allowsInput(to: self) { window?.makeFirstResponder(self) }
         super.mouseDown(with: event)
     }
 
-    private var dragged = false
-
-    override func mouseDragged(with event: NSEvent) {
-        dragged = true
-        super.mouseDragged(with: event)
-    }
-
     override func mouseUp(with event: NSEvent) {
-        if dragged || event.clickCount > 1 { selectingGestureEnded = ProcessInfo.processInfo.systemUptime }
+        if reportedDrag || event.clickCount > 1 { selectingGestureEnded = ProcessInfo.processInfo.systemUptime }
         super.mouseUp(with: event)
     }
 
@@ -431,7 +438,7 @@ final class CcxTerminalView: TerminalView {
 
     override func keyDown(with event: NSEvent) {
         if InputCapture.shared.intercept(event, from: self) { return }
-        if !event.modifierFlags.contains(.command) { programSelection = nil }
+        if !event.modifierFlags.contains(.command) { forgetProgramSelection() }
         // ⌃V is Claude Code's "paste image": on another Mac it would read that Mac's clipboard.
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .control,
            event.charactersIgnoringModifiers == "v", pasteUploadsIfRemote() { return }

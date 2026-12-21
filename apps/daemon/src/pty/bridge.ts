@@ -138,7 +138,16 @@ export class TmuxPtyBridge implements PtyBridge {
     try {
       await this.awaitAttached(view, proc);
       await tmux.markAttached(view);
-      if (opts.lineScroll) await tmux.setLineScroll?.(view);
+      if (opts.lineScroll && tmux.setLineScroll) {
+        // Without it the client keeps to five lines per report: no reason to lose the terminal.
+        session.lineScroll = await tmux.setLineScroll(view).then(
+          () => true,
+          (err) => {
+            this.deps.log?.(`pty: line scroll for ${view} failed`, err);
+            return false;
+          },
+        );
+      }
       const tty = await tmux.viewClientTty?.(view).catch(() => undefined);
       if (tty) pacer.setFlow((this.deps.ttyFlow ?? ttyFlow)(tty));
     } catch (err) {
@@ -202,6 +211,7 @@ class TmuxPtySession implements PtySession {
   private _role: PtyRole;
   private _size: PtySize;
   private closing: Promise<void> | undefined;
+  lineScroll = false;
   readonly exited: Promise<number | null>;
 
   constructor(

@@ -107,6 +107,8 @@ enum TerminalPath {
                 guard let url = URL(string: path) else { continue }
                 path = url.path
             }
+            // Automounted and network paths can take seconds to answer; the menu is waiting.
+            guard !["/net/", "/Network/", "/home/"].contains(where: path.hasPrefix) else { continue }
             // "/", ".", ".." and the like are punctuation far more often than places.
             guard path.contains(where: { $0.isLetter || $0.isNumber }), !path.contains("\0") else { continue }
             path = (path as NSString).expandingTildeInPath

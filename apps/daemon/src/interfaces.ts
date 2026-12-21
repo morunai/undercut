@@ -645,6 +645,8 @@ export interface PtySession {
   readonly role: PtyRole;
   /** Last size the client reported. */
   readonly size: PtySize;
+  /** One line of history per wheel report, as the client asked. */
+  readonly lineScroll?: boolean;
   /** Hand size control to (primary) or take it from (viewer) this client. */
   setRole(role: PtyRole): Promise<void>;
   /** Raw input bytes from the client. */

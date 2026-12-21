@@ -58,10 +58,12 @@ final class TerminalInputTests: XCTestCase {
                            replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
-    private func caretX(_ view: CcxTerminalView) -> CGFloat {
-        let window = view.window!
+    private func caretX(_ view: CcxTerminalView) -> CGFloat { view.caretFrame.minX }
+
+    /// Where the input method puts its candidate window.
+    private func anchorX(_ view: CcxTerminalView) -> CGFloat {
         let screen = view.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: nil)
-        return view.convert(window.convertFromScreen(screen), from: nil).minX
+        return view.convert(view.window!.convertFromScreen(screen), from: nil).minX
     }
 
     private func inWindow(_ view: CcxTerminalView) -> NSWindow {
@@ -83,6 +85,7 @@ final class TerminalInputTests: XCTestCase {
         for text in ["v", "vi", "viê", "việt"] {
             compose(view, text)
             XCTAssertEqual(caretX(view), start + CGFloat(text.count) * cell, accuracy: cell * 0.3, text)
+            XCTAssertEqual(anchorX(view), start, accuracy: cell * 0.3, "the candidate window stays at the start")
         }
         compose(view, "việt", caret: 1)
         XCTAssertEqual(caretX(view), start + cell, accuracy: cell * 0.3)

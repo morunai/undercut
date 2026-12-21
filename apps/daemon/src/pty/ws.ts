@@ -178,7 +178,7 @@ export class PtyWsHandler {
             viewSession: session.viewSession,
             clientId: session.id,
             role: session.role,
-            ...(data.lineScroll ? { lineScroll: true } : {}),
+            ...(session.lineScroll ? { lineScroll: true } : {}),
           });
           for (const input of data.pending ?? []) session.write(input);
           data.pending = undefined;

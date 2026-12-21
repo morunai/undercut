@@ -216,6 +216,39 @@ describe("line scroll (`?lineScroll=true`)", () => {
   });
 });
 
+describe("the wheel over a program with the mouse on", () => {
+  test("a line-scroll client's reports: all to one that asks for every movement, one in three to others", async () => {
+    const bridge = new TmuxPtyBridge({ tmux, resolveWindow: (id) => id });
+    const smooth = await bridge.open(WINDOW, { cols: 80, rows: 24 }, () => {}, { lineScroll: true });
+    const mouse = (modes: string) => {
+      const tty = tmuxRaw(socket, "display-message", "-p", "-t", paneId, "#{pane_tty}").trim();
+      writeFileSync(tty, modes);
+      return Bun.sleep(200);
+    };
+    const got = async (from: PtySession, report: string, times: number) => {
+      const before = received().length;
+      for (let i = 0; i < times; i++) {
+        from.write(report);
+        await Bun.sleep(10);
+      }
+      await Bun.sleep(300);
+      return received().slice(before).split("<6").length - 1;
+    };
+    try {
+      await mouse("\x1b[?1002h\x1b[?1006h");
+      expect(await got(smooth, WHEEL_UP, 9)).toBe(3);
+      expect(await got(smooth, "\x1b[<65;10;5M", 9)).toBe(3);
+      expect(await got(session, WHEEL_UP, 9)).toBe(9);
+      await mouse("\x1b[?1003h");
+      expect(await got(smooth, WHEEL_UP, 9)).toBe(9);
+      expect(await inMode()).toBe(false);
+    } finally {
+      await mouse("\x1b[?1003l\x1b[?1002l\x1b[?1006l");
+      await smooth.close();
+    }
+  });
+});
+
 describe("mouse selection (real tmux client in a PTY)", () => {
   const DRAG = "\x1b[<0;1;5M\x1b[<32;4;5M\x1b[<32;8;5M\x1b[<0;8;5m";
   const CLICK = "\x1b[<0;30;9M\x1b[<0;30;9m";
@@ -278,6 +311,26 @@ describe("mouse selection (real tmux client in a PTY)", () => {
     await waitUntil(selected);
     await expectTyped("k", "k");
     expect(await inMode()).toBe(false);
+  });
+
+  test("leaving the terminal ends a selection at the live screen, not a scrolled-back one", async () => {
+    await Bun.sleep(400);
+    session.write(DRAG);
+    await waitUntil(selected);
+    await Bun.sleep(300);
+    session.write("\x1b[O");
+    await waitUntil(async () => !(await inMode()));
+    session.write("\x1b[I");
+    await scrollBack();
+    session.write(DRAG);
+    await waitUntil(selected);
+    await Bun.sleep(300);
+    session.write("\x1b[O");
+    await Bun.sleep(300);
+    expect(selected()).toBe(true);
+    session.write("\x1b[I");
+    await Bun.sleep(300);
+    await expectTyped("k", "k");
   });
 
   test("a click reported as a drag within one cell copies nothing: the clipboard is not emptied", async () => {

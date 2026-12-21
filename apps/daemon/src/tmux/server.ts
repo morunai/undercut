@@ -76,13 +76,14 @@ export const COPY_MODE_ANY = [
 /**
  * A mouse selection is copied when the button is released and stays highlighted, in the view it was made in (stock
  * tmux clears it and jumps to live at once). A click drops it; so does typing (`Any`). At the live screen the click
- * also leaves copy mode, where output is held back; scrolled back, it keeps the view.
+ * also leaves copy mode, where output is held back; scrolled back, it keeps the view. Leaving the terminal (another
+ * app or tab: FOCUS_OUT) ends a selection at the live screen too, or the pane would stand still while nobody looks.
  *
  * The copy waits a moment: until the client has drawn the mode it just entered, tmux drops the OSC 52 (every double
  * click, a quick drag). `stop-selection` pins the selection, or scrolling would extend it.
  */
 const COPY = [
-  ...["run-shell", "-d", "0.05", "\\;"],
+  ...["run-shell", "-d", "0.1", "\\;"],
   ...["if-shell", "-F", "#{selection_present}", "send-keys -X copy-pipe-no-clear ; send-keys -X stop-selection"],
 ];
 const DROP_SELECTION = ["if-shell", "-F", "#{scroll_position}", "send-keys -X clear-selection", "send-keys -X cancel"];
@@ -106,6 +107,26 @@ const COPY_MODE_MOUSE: readonly (readonly [string, ...string[]])[] = [
   ["TripleClick1Pane", "select-pane", "\\;", "send-keys", "-X", "select-line", "\\;", ...COPY],
 ];
 
+/** Copy mode at the live screen: only a selection keeps it there. */
+const SELECTING_LIVE = "#{&&:#{pane_in_mode},#{==:#{scroll_position},0}}";
+
+/**
+ * The wheel over a program with the mouse on. One that asks for every movement (Claude Code) scrolls a line per
+ * report and gets them all. Others (vim, `less --mouse`) scroll about three, so a line-scroll client's reports reach
+ * them one in three.
+ */
+const WHEEL_COUNT_OPTION = "@ccx_wheel_count";
+const COARSE_PROGRAM = `#{&&:#{${LINE_SCROLL_OPTION}},#{&&:#{mouse_any_flag},#{!:#{mouse_all_flag}}}}`;
+const ONE_IN_THREE = [
+  `set-option -F ${WHEEL_COUNT_OPTION} "#{e|m:#{e|+:#{${WHEEL_COUNT_OPTION}},1},3}"`,
+  `if-shell -F "#{==:#{${WHEEL_COUNT_OPTION}},1}" "send-keys -M"`,
+].join(" ; ");
+const LIVE_WHEEL: readonly (readonly [string, string])[] = [
+  // tmux's own binding of the root table: the program's, else into the history.
+  ["WheelUpPane", 'if-shell -F "#{||:#{alternate_on},#{mouse_any_flag}}" "send-keys -M" "copy-mode -e"'],
+  ["WheelDownPane", "send-keys -M"],
+];
+
 /** Double and triple clicks at the live screen: tmux's own bindings, but the selection stays. */
 const LIVE_MOUSE: readonly (readonly [string, string])[] = [
   ["DoubleClick1Pane", "select-word"],
@@ -127,10 +148,14 @@ export function copyModeArgs(): string[] {
   for (const [key, select] of LIVE_MOUSE) {
     args.push("bind-key", "-T", "root", key, "select-pane", "-t", "=", "\\;");
     args.push("if-shell", "-F", "#{||:#{pane_in_mode},#{mouse_any_flag}}", "send-keys -M");
-    args.push(`copy-mode -H ; send-keys -X ${select} ; ${commandString(COPY)}`, ";");
+    args.push(`copy-mode ; send-keys -X ${select} ; ${commandString(COPY)}`, ";");
+  }
+  for (const [key, otherwise] of LIVE_WHEEL) {
+    args.push("bind-key", "-T", "root", key, "if-shell", "-F", COARSE_PROGRAM, ONE_IN_THREE, otherwise, ";");
   }
   // Session of the hook's client (its view session); tmux 3.3+ (on 3.2 a focus report leaves copy mode).
   args.push("set-hook", "-g", "client-focus-out", `set-option ${FOCUS_OPTION} 1`, ";");
+  args.push("set-hook", "-g", "client-focus-out[1]", `if-shell -F "${SELECTING_LIVE}" "send-keys -X cancel"`, ";");
   args.push("set-hook", "-g", "client-focus-in", `if-shell -F "#{?pane_in_mode,0,1}" "set-option -u ${FOCUS_OPTION}"`);
   return args;
 }
