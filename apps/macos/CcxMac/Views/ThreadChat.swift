@@ -75,69 +75,25 @@ extension TranscriptKey {
     }
 }
 
+/// The scrolling chat. Its body reads nothing that a message changes: it would hand the rows a new environment each time, and
+/// every selectable text on screen then updates (`ChatColumn` changes instead).
 private struct ChatMessages: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.chatScale) private var k
     let key: TranscriptKey
-    @State private var position: ChatPosition?
-    @State private var firstShown: String?
-    @State private var loadingOlder = false
+    /// The newest page was asked for (it may have failed): only now can "No messages yet." be true.
+    @State private var loaded = false
     @FocusState private var focused: Bool
 
     var body: some View {
         let store = model.store
-        let messages = store.transcript(threadId: key.threadId, agentId: key.agentId)
-        let page = ChatPage(messages: messages, firstShown: firstShown)
-        let shown = page.shown
+        let feed = store.feed(key)
         GeometryReader { viewport in
-            let height = viewport.size.height
             ScrollViewReader { proxy in
                 ScrollView {
-                    // Measure this page exactly. Lazy height estimates can put the end of a long
-                    // reply offscreen even when the reader is at the bottom.
-                    VStack(alignment: .leading, spacing: 18) {
-                        if page.earlier != nil || store.hasOlderTranscript(threadId: key.threadId, agentId: key.agentId) {
-                            Button("Load earlier messages") {
-                                if let earlier = page.earlier {
-                                    firstShown = earlier
-                                } else {
-                                    loadingOlder = true
-                                }
-                            }
-                            .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink)
-                            .frame(maxWidth: .infinity)
-                            .disabled(loadingOlder)
-                            .task(id: loadingOlder) {
-                                guard loadingOlder else { return }
-                                await store.loadOlderTranscript(threadId: key.threadId, agentId: key.agentId)
-                                let loaded = store.transcript(threadId: key.threadId, agentId: key.agentId)
-                                let updated = ChatPage(messages: loaded, firstShown: firstShown)
-                                firstShown = updated.earlier ?? updated.shown.first?.id
-                                loadingOlder = false
-                            }
-                        }
-                        ForEach(shown) { item in
-                            ChatRow(item: item).id(item.id)
-                        }
-                        if key.agentId == nil {
-                            ChatWorkingLine(threadId: key.threadId)
-                        }
-                        Color.clear.frame(height: 1).id("chat-end")
-                    }
-                    .id("chat-start")
-                    .textSelection(.enabled)
-                    .frame(maxWidth: ChatLayout.maxWidth * k, alignment: .leading)
-                    .padding(.horizontal, 24).padding(.top, 20)
-                    .frame(maxWidth: .infinity)
-                    .onGeometryChange(for: ChatPosition.self) { content in
-                        ChatPosition(content: content.frame(in: .scrollView), viewport: height)
-                    } action: { position = $0 }
+                    ChatColumn(key: key, feed: feed, viewport: viewport.size.height, proxy: proxy)
+                        .textSelection(.enabled)
                 }
-                .overlay {
-                    if shown.isEmpty {
-                        Text("No messages yet.").foregroundStyle(Chrome.textTertiary)
-                    }
-                }
+                .overlay { if loaded { ChatEmpty(feed: feed) } }
                 .focusable()
                 .focusEffectDisabled()
                 .focused($focused)
@@ -153,22 +109,102 @@ private struct ChatMessages: View {
                     if model.activeThread?.id == key.threadId && !InputCapture.shared.isCaptured(in: model.window) { focused = true }
                     proxy.scrollTo("chat-end", anchor: .bottom)
                 }
-                .onChange(of: shown.first?.id, initial: true) { old, new in
-                    firstShown = new
-                    if let old, shown.contains(where: { $0.id == old }) {
-                        proxy.scrollTo(old, anchor: .top)
-                    }
-                }
-                .onChange(of: position) { old, new in
-                    if let new, new.shouldFollow(from: old) {
-                        proxy.scrollTo("chat-end", anchor: .bottom)
-                    }
-                }
             }
         }
         .task(id: store.connectionEpoch) {
             await store.loadTranscript(threadId: key.threadId, agentId: key.agentId)
+            loaded = true
         }
+        .onAppear { store.transcriptShown(key) }
+        .onDisappear { store.transcriptHidden(key) }
+    }
+}
+
+private struct ChatEmpty: View {
+    let feed: TranscriptFeed
+
+    var body: some View {
+        if feed.rows.isEmpty {
+            Text("No messages yet.").foregroundStyle(Chrome.textTertiary)
+        }
+    }
+}
+
+/// The rows on show, and which: the newest ones until the reader asks for more. Follows the end while the reader is there.
+private struct ChatColumn: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.chatScale) private var k
+    let key: TranscriptKey
+    let feed: TranscriptFeed
+    let viewport: CGFloat
+    let proxy: ScrollViewProxy
+    @State private var firstShown: String?
+    /// Rows the reader asked for (Load earlier messages): the chat never shows fewer.
+    @State private var wanted = ChatPage.limit
+    /// Load earlier messages is at work: it reveals rows already held, else a fetched page, once their long replies are parsed.
+    @State private var loadingOlder = false
+    @State private var scroll = ScrollState()
+
+    /// Where the reader is. Not observed: it changes with every row's height, and nothing is drawn from it.
+    @MainActor private final class ScrollState {
+        var position: ChatPosition?
+    }
+
+    var body: some View {
+        let page = ChatPage(rows: feed.rows, firstShown: firstShown, wanted: wanted, following: scroll.position?.atBottom == true)
+        let shown = page.shown
+        // Measure this page exactly. Lazy height estimates can put the end of a long
+        // reply offscreen even when the reader is at the bottom.
+        VStack(alignment: .leading, spacing: 18) {
+            if page.earlier != nil || feed.hasOlder {
+                Button("Load earlier messages") { loadingOlder = true }
+                    .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink)
+                    .frame(maxWidth: .infinity)
+                    .disabled(loadingOlder)
+                    .task(id: loadingOlder) {
+                        if loadingOlder { await showEarlier() }
+                    }
+            }
+            ForEach(shown) { row in
+                ChatRow(row: row).id(row.id)
+            }
+            if key.agentId == nil {
+                ChatWorkingLine(threadId: key.threadId)
+            }
+            Color.clear.frame(height: 1).id("chat-end")
+        }
+        .id("chat-start")
+        .frame(maxWidth: ChatLayout.maxWidth * k, alignment: .leading)
+        .padding(.horizontal, 24).padding(.top, 20)
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: ChatPosition.self) { [viewport] content in
+            ChatPosition(content: content.frame(in: .scrollView), viewport: viewport)
+        } action: { new in
+            let old = scroll.position
+            scroll.position = new
+            if new.shouldFollow(from: old) { proxy.scrollTo("chat-end", anchor: .bottom) }
+        }
+        .onChange(of: shown.first?.id, initial: true) { old, new in
+            firstShown = new
+            if let old, shown.contains(where: { $0.id == old }) {
+                proxy.scrollTo(old, anchor: .top)
+            }
+        }
+    }
+
+    private func showEarlier() async {
+        let before = ChatPage(rows: feed.rows, firstShown: firstShown)
+        if before.earlier == nil {
+            await model.store.loadOlderTranscript(threadId: key.threadId, agentId: key.agentId)
+            // A page in front can take the first row away (its timestamp, the group it began).
+            firstShown = before.shown.first { row in feed.rows.contains { $0.id == row.id } }?.id
+        }
+        let updated = ChatPage(rows: feed.rows, firstShown: firstShown)
+        let next = ChatPage(rows: feed.rows, firstShown: updated.earlier ?? updated.shown.first?.id)
+        await next.prepare()
+        wanted = max(wanted, next.shown.count)
+        firstShown = next.shown.first?.id
+        loadingOlder = false
     }
 }
 
@@ -192,18 +228,25 @@ private struct ChatWorkingLine: View {
 
 /// Keep the first row stable as messages arrive. Reveal held rows before asking the store for another page.
 struct ChatPage {
-    let shown: ArraySlice<ChatItem>
+    static let limit = 60
+    /// How many rows more than wanted a followed chat grows by before it lets the oldest go.
+    static let slack = 20
+    let shown: ArraySlice<ChatRowBox>
     let earlier: String?
 
-    init(messages: [TranscriptMessage], firstShown: String?) {
-        let items = ChatItem.grouped(from: messages).filter {
-            if case .turnActions = $0 { return false }
-            return true
-        }
-        let limit = 60
-        let start = firstShown.flatMap { id in items.firstIndex { $0.id == id } } ?? max(0, items.count - limit)
-        shown = items[start...]
-        earlier = start > 0 ? items[max(0, start - limit)].id : nil
+    /// `following`: the reader is at the end, where rows far above are out of sight. They are let go once `slack` more than
+    /// `wanted` are shown, so a chat left open does not grow (and lay out) for hours.
+    init(rows: [ChatRowBox], firstShown: String?, wanted: Int = limit, following: Bool = false) {
+        // From the end: the first shown row is near it, not near the start of a long transcript.
+        var start = firstShown.flatMap { id in rows.lastIndex { $0.id == id } } ?? max(0, rows.count - Self.limit)
+        if following, rows.count - start > wanted + Self.slack { start = rows.count - wanted }
+        shown = rows[start...]
+        earlier = start > 0 ? rows[max(0, start - Self.limit)].id : nil
+    }
+
+    /// Parses the long replies shown first, off the main actor.
+    func prepare() async {
+        await MarkdownCache.prepareOffMain(shown.prefix(Self.limit).compactMap { if case .assistant(let m) = $0.item { m } else { nil } })
     }
 }
 
@@ -229,10 +272,11 @@ struct ChatPosition: Equatable {
 
 private struct ChatRow: View {
     @Environment(\.chatScale) private var k
-    let item: ChatItem
+    /// A box: SwiftUI skips a row whose box is the same one.
+    let row: ChatRowBox
 
     var body: some View {
-        switch item {
+        switch row.item {
         case .user(let m):
             Text(m.text ?? ((m.imageCount ?? 0) > 0 ? "Image" : ""))
                 .lineSpacing(3)

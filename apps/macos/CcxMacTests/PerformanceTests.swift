@@ -219,6 +219,34 @@ final class PerformanceTests: XCTestCase {
         }
     }
 
+    /// Writes the window as PNGs into $CCX_PERF_SNAPSHOT, to compare two builds pixel by pixel.
+    func testDrawTheWindow() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["CCX_PERF_SNAPSHOT"] else { throw XCTSkip("set TEST_RUNNER_CCX_PERF_SNAPSHOT") }
+        var transcript = Self.messages(0..<150)
+        transcript += try JSONDecoder().decode([TranscriptMessage].self, from: Fixtures.data([
+            ["kind": "user", "uuid": "q", "sessionId": "s", "ts": 200_000_000, "text": "Summarise it."],
+            ["kind": "assistant_text", "uuid": "a", "sessionId": "s", "ts": 200_001_000, "text": Self.markdown(bytes: 900) + "\n\n> Kept your cart.\n> Retry later.\n\n1. one\n2. two\n\n---\nDự án xong."],
+        ]))
+        let stage = await Stage(snapshot: Self.state(threads: 30, agents: 100), transcript: transcript, sidebar: true, defaults: scratchDefaults())
+        let store = stage.model.store
+        store.apply(batch: [.daemon(.threadStatus(threadId: "thr_0", status: .idle)), .daemon(statusline("thr_0", 42)), .daemon(statusline("thr_3", 9)),
+                            .daemon(.threadActivity(threadId: "thr_0", activity: Fixtures.activity("thr_0", state: "done", verb: "Brewed", elapsed: 36)))])
+        func draw(_ name: String) async throws {
+            for _ in 0..<20 { stage.settle(); try await Task.sleep(for: .milliseconds(20)) }
+            let rep = try XCTUnwrap(stage.host.bitmapImageRepForCachingDisplay(in: stage.host.bounds))
+            stage.host.cacheDisplay(in: stage.host.bounds, to: rep)
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: folder).appending(path: "\(name).png"))
+        }
+        try await draw("end")
+        // More messages while the reader is at the end, then the reader at the top of what is shown.
+        for m in Self.messages(300..<330, prefix: "late") {
+            store.apply(batch: [.daemon(.transcriptAppended(threadId: "thr_0", agentId: nil, messages: [m], sessionId: "s"))])
+            stage.settle()
+        }
+        try await draw("followed")
+        stage.window.close()
+    }
+
     /// The whole window over 100 threads (the first screenful is laid out), a short chat open.
     func testWindowOf100Threads() async {
         let stage = await Stage(snapshot: Self.state(threads: 100, agents: 2_000), transcript: Self.messages(0..<200), sidebar: true, defaults: scratchDefaults())

@@ -619,7 +619,7 @@ enum SidebarStatus {
     @MainActor
     static func text(_ t: CcxThread, store: MacStore) -> String {
         if let note = t.statusNote, !note.isEmpty { return note }
-        if t.status != .needsInput, let a = store.state.activities[t.id], a.state == .working { return "\(a.verb)…" }
+        if t.status != .needsInput, let a = store.state.activity(t.id), a.state == .working { return "\(a.verb)…" }
         switch t.status {
         case .working:
             return "Working…"
