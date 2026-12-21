@@ -180,7 +180,7 @@ private struct ChatWorkingLine: View {
     let threadId: String
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+        TimelineView(.aligned(every: 1)) { ctx in
             if let thread = model.store.thread(threadId),
                let indicator = model.store.indicator(for: thread, now: ctx.date), indicator.phase != .waiting {
                 WorkingLine(indicator: indicator, font: .system(size: 13 * k))

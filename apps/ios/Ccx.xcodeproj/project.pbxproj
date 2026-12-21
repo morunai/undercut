@@ -76,6 +76,7 @@
 		D57BE9444D9864871DFD2249 /* LaunchOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 585801DE63B3A31E21AF21DC /* LaunchOptions.swift */; };
 		D58A731928B75FCED5AEDF5F /* Notifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = E767C60FC2469BC195CEDC7C /* Notifier.swift */; };
 		D7DB40C3ADBF5D24724ED665 /* MockDaemonClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E6FDCB671A8BBE5DDD24EDD /* MockDaemonClientTests.swift */; };
+		E11B29F3C4EF48F2CAE428AE /* Clock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77AFDEF0D06582BC6728A1D6 /* Clock.swift */; };
 		E1B82019208FCD75727DD2D0 /* TerminalsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0C7C4F373999C228684BA34 /* TerminalsSheet.swift */; };
 		E851882865AA311C71705B81 /* MarkdownText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15F6031B93B497E5678BB294 /* MarkdownText.swift */; };
 		F1F635994652897C8D1903B5 /* ManageActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F3528D5F5C347AB934697ED /* ManageActions.swift */; };
@@ -143,6 +144,7 @@
 		6EB6979D9F2F19F59DF8D493 /* ChatItems.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatItems.swift; sourceTree = "<group>"; };
 		728BD18FB6F1DF2B98EBA031 /* CcxTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CcxTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		72A8CF5B3B8155D0C2118164 /* GroupsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupsUITests.swift; sourceTree = "<group>"; };
+		77AFDEF0D06582BC6728A1D6 /* Clock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Clock.swift; sourceTree = "<group>"; };
 		821F4871A6C5C6A20E274A44 /* ComposerArea.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerArea.swift; sourceTree = "<group>"; };
 		8B077BB39C9373C273AB3AD8 /* PairingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingTests.swift; sourceTree = "<group>"; };
 		8E339D2B79EEDEF96A37F230 /* TerminalSizing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSizing.swift; sourceTree = "<group>"; };
@@ -368,6 +370,7 @@
 		8AAB5D03DFF073B556CE55B2 /* Design */ = {
 			isa = PBXGroup;
 			children = (
+				77AFDEF0D06582BC6728A1D6 /* Clock.swift */,
 				9627DC9D9C0A306D3E248A8A /* DesignTokens.swift */,
 				F2BF5A28C3F7F125F61DC0C1 /* DesignTokens.xcassets */,
 				D49DCBA2E6FE0824A190625D /* GroupPalette.swift */,
@@ -570,6 +573,7 @@
 				32085BEE04CF79F66F151A80 /* ChatSheets.swift in Sources */,
 				776DC1E75B9E615892489336 /* ChatStyle.swift in Sources */,
 				5116B55C2B41A6DB96BBD3CD /* ChatTranscriptView.swift in Sources */,
+				E11B29F3C4EF48F2CAE428AE /* Clock.swift in Sources */,
 				F388A69BBDB9373333550361 /* ComposerArea.swift in Sources */,
 				B808AF08FCF6718AFFCE80B9 /* ConnectView.swift in Sources */,
 				87BB89A4C5CBD9C12CB9F997 /* DaemonClient.swift in Sources */,

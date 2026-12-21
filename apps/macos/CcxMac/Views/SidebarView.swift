@@ -193,7 +193,7 @@ private struct SidebarList: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 // One clock for every "8m ago" (rows with a running turn tick on their own).
-                TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                TimelineView(.aligned(every: 30)) { ctx in
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(items) { item in
                             SidebarItemView(item: item, now: ctx.date, keyboard: focused && model.sidebarCursor == item.id)

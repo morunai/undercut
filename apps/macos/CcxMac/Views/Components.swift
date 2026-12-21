@@ -77,7 +77,7 @@ struct WorkingLine: View {
     var body: some View {
         switch indicator.phase {
         case .working:
-            TimelineView(.periodic(from: .now, by: 0.125)) { ctx in
+            TimelineView(.aligned(every: 0.125)) { ctx in
                 let live = indicator
                 HStack(spacing: 5) {
                     Text(WorkingIndicator.glyph(at: ctx.date))
@@ -115,7 +115,7 @@ struct LiveWorkingLine: View {
     var font: Font = .system(size: 11.5)
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+        TimelineView(.aligned(every: 1)) { ctx in
             if let ind = model.store.indicator(for: thread, now: ctx.date) {
                 WorkingLine(indicator: ind, font: font)
             }

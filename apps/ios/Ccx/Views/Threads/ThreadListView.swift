@@ -314,7 +314,7 @@ private struct RowActivityLine: View {
     let activity: ThreadActivity
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+        TimelineView(.aligned(every: 1)) { ctx in
             let elapsed = activity.startedDate.map { ctx.date.timeIntervalSince($0) } ?? Double(activity.elapsedSEC ?? 0)
             HStack(spacing: CCXSpace.s4) {
                 Text("\(activity.glyph ?? "✻") \(activity.verb)…")

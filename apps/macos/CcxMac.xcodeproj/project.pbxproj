@@ -57,6 +57,7 @@
 		77BA502EF1094DA1473F6F0E /* Fixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C447853C1C254C3B58C2A4F /* Fixtures.swift */; };
 		79F1E0D8377A75E4F4B2915F /* DeletePlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = 959BA5A09ADD8F6957F6DF48 /* DeletePlan.swift */; };
 		7B7688096DD935244E5AECF6 /* TerminalInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C18DC63E5C36AD1DC14F6B2 /* TerminalInputTests.swift */; };
+		7E66BAB5F629877624F28DB9 /* Clock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AF40D6300889914242BFE67 /* Clock.swift */; };
 		7F6C3183981A008409798883 /* DaemonClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B87796FFD73566E7BFC0D480 /* DaemonClient.swift */; };
 		80527CD54B5150E9ECA1A2AF /* SidebarLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7ADD037A46A699028E8C2EC /* SidebarLayout.swift */; };
 		85C0ED53BFDC6B6AD95FC953 /* InputCaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95438CDCFA778D13FA823B9F /* InputCaptureTests.swift */; };
@@ -166,6 +167,7 @@
 		5F5FD3636580B1A4C2898111 /* MarkdownLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownLinkTests.swift; sourceTree = "<group>"; };
 		63A1A0575CF4476ED43D290F /* Brand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Brand.swift; path = ../ios/Ccx/Model/Brand.swift; sourceTree = "<group>"; };
 		65A6F87E177277F3476A9BD1 /* WireCompat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireCompat.swift; sourceTree = "<group>"; };
+		6AF40D6300889914242BFE67 /* Clock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Clock.swift; path = ../ios/Ccx/Design/Clock.swift; sourceTree = "<group>"; };
 		6C18DC63E5C36AD1DC14F6B2 /* TerminalInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalInputTests.swift; sourceTree = "<group>"; };
 		6E51936CDF954803FB784873 /* Pairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Pairing.swift; path = ../ios/Ccx/Data/Pairing.swift; sourceTree = "<group>"; };
 		703C248E6EC074AFA038BE0D /* CommandPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPalette.swift; sourceTree = "<group>"; };
@@ -375,6 +377,7 @@
 				79E86ACFE462D17CC366B732 /* Branches.swift */,
 				63A1A0575CF4476ED43D290F /* Brand.swift */,
 				BAC7B9FB98F07D302124A0C8 /* ChatItems.swift */,
+				6AF40D6300889914242BFE67 /* Clock.swift */,
 				B87796FFD73566E7BFC0D480 /* DaemonClient.swift */,
 				75664F41CD49B7D4A29C50A0 /* DaemonConfig.swift */,
 				959BA5A09ADD8F6957F6DF48 /* DeletePlan.swift */,
@@ -602,6 +605,7 @@
 				6F447128113D5C49FA6FE28C /* CcxTerminalView.swift in Sources */,
 				05105652DBEBD7E405613D5E /* ChatComposer.swift in Sources */,
 				B8B0A9FDEA6A073C2E3FE241 /* ChatItems.swift in Sources */,
+				7E66BAB5F629877624F28DB9 /* Clock.swift in Sources */,
 				48AD61D6579850BCCE61DFB7 /* CommandPalette.swift in Sources */,
 				A5E9E3F2C9AF030AC5C34A5F /* Components.swift in Sources */,
 				6C72DFDAA4A00BD50564B1AC /* DaemonAPI.swift in Sources */,
