@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, realpathSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { processReader, TICK_MS } from "../system/processes";
+import { type ProcessReader, processReader, TICK_MS } from "../system/processes";
 import { tempDir } from "../testing";
 import type { TmuxOverview } from "./adapter";
 import { MAX_AGE_MS, TmuxFeed } from "./feed";
@@ -32,6 +32,7 @@ beforeEach(async () => {
         return tmux.overview();
       },
       panePaths: () => tmux.panePaths(),
+      released: () => tmux.released(),
     },
     now: () => performance.now() + skew,
   });
@@ -144,6 +145,58 @@ native("asks tmux only when something may have changed", () => {
     expect(await window("thr_lazy")).toMatchObject({ lazy: false, panePid: pid, paneDead: false });
   });
 
+  test("a placeholder the daemon released is not called lazy again, though its process still looks the same", async () => {
+    await tmux.newLazyWindow({
+      name: "thr_lazy",
+      cwd: dir,
+      launch: { cmd: ["/bin/sleep", "60"], env: {}, cwd: dir },
+    } as Parameters<CliTmuxServer["newLazyWindow"]>[0]);
+    await waitUntil(async () => (await window("thr_lazy"))?.lazy);
+    // The processes as they are now, for good: the moment between the release and the exec, made to last.
+    const pid = (await tmux.serverPid()) as number;
+    const children = processReader()?.childrenOf(pid) ?? [];
+    const args = new Map(children.map((c) => [c.pid, processReader()?.args(c.pid)]));
+    let held: Promise<void> | undefined;
+    const still = new TmuxFeed({
+      tmux: {
+        overview: async () => {
+          listings++;
+          const seen = await tmux.overview();
+          await held;
+          return seen;
+        },
+        panePaths: () => tmux.panePaths(),
+        released: () => tmux.released(),
+      },
+      processes: () => ({ childrenOf: () => children, args: (p: number) => args.get(p) }) as unknown as ProcessReader,
+      now: () => performance.now() + skew,
+    });
+    const lazy = async () => (await still.listWindows()).find((w) => w.name === "thr_lazy")?.lazy;
+    await lazy();
+    expect(await lazy()).toBe(true);
+    const before = listings;
+    expect(await lazy()).toBe(true);
+    expect(listings).toBe(before);
+    // A listing that tmux answered before the release and that arrives after it is not kept either.
+    let arrive = () => {};
+    held = new Promise<void>((ok) => {
+      arrive = ok;
+    });
+    skew += MAX_AGE_MS;
+    const early = lazy();
+    await waitUntil(() => listings === before + 1);
+    await Bun.sleep(100);
+    expect(await tmux.tryRelease("thr_lazy")).toBe(true);
+    const late = lazy();
+    held = undefined;
+    arrive();
+    expect(await early).toBe(true);
+    expect(await late).toBe(false);
+    const after = listings;
+    expect(await lazy()).toBe(false);
+    expect(listings).toBe(after);
+  });
+
   test("a window split by hand: the active pane may change without a trace, so every call lists", async () => {
     await tmux.newWindow("thr_a", dir, {}, ["/bin/sleep", "60"]);
     await settled();
@@ -179,6 +232,7 @@ test("without the process reader every call lists", async () => {
         return tmux.overview();
       },
       panePaths: () => tmux.panePaths(),
+      released: () => tmux.released(),
     },
     processes: () => undefined,
   });
@@ -205,6 +259,7 @@ test("a call made while a listing is under way does not miss what happened since
         return seen;
       },
       panePaths: () => tmux.panePaths(),
+      released: () => tmux.released(),
     },
   });
   const first = slow.listWindows();
@@ -235,7 +290,9 @@ describe("stillServing", () => {
 
   test("a server whose process is gone is not vouched for, even with its socket still there", async () => {
     const gone: TmuxOverview = { pid: 2 ** 22 + 1, socketPath: dir, livePanes: 0, split: false, windows: [] };
-    const f = new TmuxFeed({ tmux: { overview: async () => gone, panePaths: async () => new Map() } });
+    const f = new TmuxFeed({
+      tmux: { overview: async () => gone, panePaths: async () => new Map(), released: () => 0 },
+    });
     await f.serverRunning();
     expect(f.stillServing(gone.pid)).toBe(false);
   });
