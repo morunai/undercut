@@ -10,6 +10,7 @@ enum WireCompat {
         if let kind = obj["kind"] as? String, ThreadKind(rawValue: kind) == nil { obj["kind"] = ThreadKind.task.rawValue }
         if let status = obj["status"] as? String, ThreadStatus(rawValue: status) == nil { obj["status"] = ThreadStatus.idle.rawValue }
         if let oe = obj["openElsewhere"], !(oe is [String: Any]) { obj["openElsewhere"] = nil }
+        if let icon = obj["icon"], ((icon as? [String: Any])?["setBy"] as? String).flatMap(ThreadIconSetBy.init) == nil { obj["icon"] = nil }
     }
 
     static func normalizeActivity(_ obj: Any?) -> [String: Any]? {

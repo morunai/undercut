@@ -136,7 +136,7 @@ export class DaemonApi {
     );
   }
 
-  /** `PATCH /v1/threads/:id` (rename_thread, set_status_note, set_group). */
+  /** `PATCH /v1/threads/:id` (rename_thread, set_status_note, set_icon, set_group). */
   updateThread(threadId: string, body: UpdateThreadRequest): Promise<Thread | undefined> {
     return this.request("PATCH", routePath("updateThread", { id: threadId }), body, this.config.timeoutMs).then(
       unwrapThread,

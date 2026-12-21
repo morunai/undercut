@@ -57,6 +57,8 @@ import type {
   ThreadDeletePreview,
   ThreadGroup,
   ThreadGroupColor,
+  ThreadIcon,
+  ThreadIconSetBy,
   ThreadStatus,
   TitleSource,
   TranscriptMessage,
@@ -179,6 +181,8 @@ export interface ThreadPatch {
   ports?: readonly number[] | null;
   /** A dialog only the terminal can answer (threads/needs-input.ts); null clears. */
   pendingInput?: PendingInput | null;
+  /** The chosen icon; null: the apps derive one. */
+  icon?: ThreadIcon | null;
 }
 
 /** Fields a child terminal update may change. `null` clears an optional field. */
@@ -808,9 +812,10 @@ export interface ThreadService {
   /**
    * PATCH /v1/threads/:id: title, statusNote (null clears it), pinned, done (Q8: `done` is user-set
    * only; done=false recomputes idle/exited/dormant), parentThreadId, groupId (the whole tree of the thread's root;
-   * null ungroups). One thread.updated event, plus one for every other thread whose group changed.
+   * null ungroups), icon (`by` says who chose it; Claude never replaces the user's choice, the rest of the request
+   * still applies). One thread.updated event, plus one for every other thread whose group changed.
    */
-  updateThread(threadId: string, req: UpdateThreadRequest): Thread;
+  updateThread(threadId: string, req: UpdateThreadRequest, by?: ThreadIconSetBy): Thread;
   /**
    * SessionStart (D9): record the session and make it the thread's activeSessionId (SPEC §4.6);
    * `fork` with id == pendingSessionId confirms an app/MCP fork (clears pendingSessionId).

@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		014007E6F0FF8045D679EC05 /* WorkKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = 296AC57FA7CD2149FC39A000 /* WorkKind.swift */; };
+		01447BB86A182F33EC2698DE /* WorkKindTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71F5AB2BF5AFA27D1380CE70 /* WorkKindTests.swift */; };
 		048518A33E9B17315AB22EFB /* InspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E5794660B9979C43EBC6C44 /* InspectorView.swift */; };
 		05105652DBEBD7E405613D5E /* ChatComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D4ADC2BF445129BFB6D89ED /* ChatComposer.swift */; };
 		0514D129B532E494E1DECB84 /* WireCompat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65A6F87E177277F3476A9BD1 /* WireCompat.swift */; };
@@ -34,6 +36,7 @@
 		3A5D5B0D82B71E5384B3597B /* MacDaemonClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00F52E9F9A02E27605A2384 /* MacDaemonClientTests.swift */; };
 		3CD0B38F96B5C260EAFA27E8 /* MacStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1BBBB09F7F28396D871833F /* MacStore.swift */; };
 		3D9DFFD66D01BF4E77E2F7D3 /* Formatting.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEF813185ACDF72A2D525525 /* Formatting.swift */; };
+		4026A02507BA2F5EC6E016FB /* ThreadIconPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = B817A758E21675F05B0CE330 /* ThreadIconPicker.swift */; };
 		4260E1210BB211A5B47CDBB0 /* DaemonLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55C783CAFF04DE45E8B0AA8A /* DaemonLocation.swift */; };
 		42A8A69A550109208E732905 /* QARoundTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39EC09E12B7FF4B1998D9DBE /* QARoundTests.swift */; };
 		45011DD45731AC36DE5CDD55 /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9671738EC996EF2A6946FFDF /* SidebarView.swift */; };
@@ -73,6 +76,7 @@
 		A23957FA9D5F07F3BE0D2E9F /* Automation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10F0FC747761A1634723D818 /* Automation.swift */; };
 		A2E1BC8BFA0F4A62DF9D9837 /* Groups.swift in Sources */ = {isa = PBXBuildFile; fileRef = 268590EF94CDA3F185F87203 /* Groups.swift */; };
 		A3DCBE18D54C40DB1E037B75 /* TerminalDropTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9588DABB56723A5F9D3B41D5 /* TerminalDropTests.swift */; };
+		A3EA6275E403DC440F5E74EB /* ThreadIconTile.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A049D64A85492267274F04 /* ThreadIconTile.swift */; };
 		A57746E137B353B175B8D388 /* ModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11F9CFDE23D05100555D7D67 /* ModelTests.swift */; };
 		A5B0E64BBDE1FA86CB37C40B /* ThreadPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F4F13C2029D7D8B58A6395C /* ThreadPane.swift */; };
 		A5E9E3F2C9AF030AC5C34A5F /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EF775A48A711CF557FF55B4 /* Components.swift */; };
@@ -148,6 +152,7 @@
 		1FCD89C304A99B8EB1A2E731 /* LiveDaemonClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LiveDaemonClient.swift; path = ../ios/Ccx/Data/LiveDaemonClient.swift; sourceTree = "<group>"; };
 		268590EF94CDA3F185F87203 /* Groups.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Groups.swift; sourceTree = "<group>"; };
 		274578D4896B4C1A09DFF6D4 /* MacDaemonClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDaemonClient.swift; sourceTree = "<group>"; };
+		296AC57FA7CD2149FC39A000 /* WorkKind.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkKind.swift; path = ../ios/Ccx/Model/WorkKind.swift; sourceTree = "<group>"; };
 		29F47F88E147B56722509170 /* Tabs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tabs.swift; sourceTree = "<group>"; };
 		326EAE79256137AE505B9F1F /* MarkdownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownTests.swift; sourceTree = "<group>"; };
 		384B03ED49F53E54C1BC6190 /* RemoteViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteViews.swift; sourceTree = "<group>"; };
@@ -171,6 +176,7 @@
 		6C18DC63E5C36AD1DC14F6B2 /* TerminalInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalInputTests.swift; sourceTree = "<group>"; };
 		6E51936CDF954803FB784873 /* Pairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Pairing.swift; path = ../ios/Ccx/Data/Pairing.swift; sourceTree = "<group>"; };
 		703C248E6EC074AFA038BE0D /* CommandPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPalette.swift; sourceTree = "<group>"; };
+		71F5AB2BF5AFA27D1380CE70 /* WorkKindTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkKindTests.swift; sourceTree = "<group>"; };
 		75664F41CD49B7D4A29C50A0 /* DaemonConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DaemonConfig.swift; path = ../ios/Ccx/Data/DaemonConfig.swift; sourceTree = "<group>"; };
 		7976218F5A7B24A08C08879B /* WorkingIndicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkingIndicator.swift; sourceTree = "<group>"; };
 		79E86ACFE462D17CC366B732 /* Branches.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Branches.swift; path = ../ios/Ccx/Data/Branches.swift; sourceTree = "<group>"; };
@@ -205,9 +211,11 @@
 		AA79724B01977F342A8FC8D0 /* CaptureField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureField.swift; sourceTree = "<group>"; };
 		AB6D1659466680F4C65D25ED /* SidebarModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarModelTests.swift; sourceTree = "<group>"; };
 		B0397BA1CF01CCABA16D2D16 /* Protocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Protocol.swift; path = ../../packages/protocol/swift/Protocol.swift; sourceTree = "<group>"; };
+		B1A049D64A85492267274F04 /* ThreadIconTile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ThreadIconTile.swift; path = ../ios/Ccx/Views/Components/ThreadIconTile.swift; sourceTree = "<group>"; };
 		B1BBBB09F7F28396D871833F /* MacStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacStore.swift; sourceTree = "<group>"; };
 		B2024C9612E9DB56A5577E93 /* TerminalDrawer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalDrawer.swift; sourceTree = "<group>"; };
 		B236A72F7E7EE409A7947151 /* MarkdownLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownLink.swift; sourceTree = "<group>"; };
+		B817A758E21675F05B0CE330 /* ThreadIconPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadIconPicker.swift; sourceTree = "<group>"; };
 		B87796FFD73566E7BFC0D480 /* DaemonClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DaemonClient.swift; path = ../ios/Ccx/Data/DaemonClient.swift; sourceTree = "<group>"; };
 		B98430BB355BFEFF7B173701 /* TerminalColorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalColorTests.swift; sourceTree = "<group>"; };
 		BAC7B9FB98F07D302124A0C8 /* ChatItems.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatItems.swift; path = ../ios/Ccx/Model/ChatItems.swift; sourceTree = "<group>"; };
@@ -290,6 +298,7 @@
 				877EE21B9A102F7AD0E90493 /* TranscriptPagingTests.swift */,
 				EABA8FD5AAD3010EF1F89EA2 /* UsageMetersTests.swift */,
 				8A5FBFB0FB62CB98E38DC84D /* WireCompatTests.swift */,
+				71F5AB2BF5AFA27D1380CE70 /* WorkKindTests.swift */,
 				55501A08DA8B0E78DDFA228A /* WorktreeSidebarTests.swift */,
 			);
 			path = CcxMacTests;
@@ -392,8 +401,10 @@
 				52E02028D359C427C69A0ED4 /* ProtocolSupport.swift */,
 				5A6CD2AA68984554D0AC2BDB /* PtyConnection.swift */,
 				5A1BBE2BC90A98E2F7543308 /* ShellQuote.swift */,
+				B1A049D64A85492267274F04 /* ThreadIconTile.swift */,
 				086348E62AD52169D7C16218 /* ThreadTree.swift */,
 				DE5004786E5B7E61B76FA2F4 /* UsageMeters.swift */,
+				296AC57FA7CD2149FC39A000 /* WorkKind.swift */,
 			);
 			name = Shared;
 			sourceTree = "<group>";
@@ -455,6 +466,7 @@
 				B2024C9612E9DB56A5577E93 /* TerminalDrawer.swift */,
 				143F36B8D07DB2B01F16125C /* TerminalOverlays.swift */,
 				5C65EFF0FE96F348A0841C08 /* ThreadChat.swift */,
+				B817A758E21675F05B0CE330 /* ThreadIconPicker.swift */,
 				7F4F13C2029D7D8B58A6395C /* ThreadPane.swift */,
 				FFEBBC0799F0826903D71113 /* ThreadStates.swift */,
 				FB41566F20B421D0E0AD646F /* WorktreeSheets.swift */,
@@ -666,11 +678,14 @@
 				39165EBEFF54CDBEFCEFE5B4 /* TerminalSession.swift in Sources */,
 				DC465ECD473810788304D6B6 /* ThreadChat.swift in Sources */,
 				B49AD1479F68D30D7821D036 /* ThreadHistory.swift in Sources */,
+				4026A02507BA2F5EC6E016FB /* ThreadIconPicker.swift in Sources */,
+				A3EA6275E403DC440F5E74EB /* ThreadIconTile.swift in Sources */,
 				A5B0E64BBDE1FA86CB37C40B /* ThreadPane.swift in Sources */,
 				C228F2EB62D739CA0DF8E0CA /* ThreadStates.swift in Sources */,
 				A6DA7ABCD37592DAA808D8BC /* ThreadTree.swift in Sources */,
 				C25893E36B21A186292DC1FD /* UsageMeters.swift in Sources */,
 				0514D129B532E494E1DECB84 /* WireCompat.swift in Sources */,
+				014007E6F0FF8045D679EC05 /* WorkKind.swift in Sources */,
 				8B452D5D2270708BC54E60E1 /* WorkingIndicator.swift in Sources */,
 				D1B177C9651F2E15E715E8C4 /* WorktreeSheets.swift in Sources */,
 			);
@@ -706,6 +721,7 @@
 				FD301C8CD71072F273AF0914 /* TranscriptPagingTests.swift in Sources */,
 				6AA1FFEEB8D7876DC5BF0F36 /* UsageMetersTests.swift in Sources */,
 				74A3BE64AC397D167CB61DBC /* WireCompatTests.swift in Sources */,
+				01447BB86A182F33EC2698DE /* WorkKindTests.swift in Sources */,
 				DC6AC173536986D686009B75 /* WorktreeSidebarTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

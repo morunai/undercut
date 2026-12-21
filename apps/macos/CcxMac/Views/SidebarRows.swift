@@ -5,8 +5,8 @@ import SwiftUI
 // the daemon state (menus, drops) reads it lazily in a closure or a menu view, so a row re-renders only when its
 // own value changes.
 
-/// A thread: status glyph, kind icon, title, mono elapsed / ago / port / Review; a second line only while Claude
-/// works ("✻ Refactoring… Update LoginStep.tsx") or waits ("Bash · pnpm db:migrate"). Hover: fork and more.
+/// A thread: its icon with the status around it (`ThreadIconTile`), title, mono elapsed / ago / port / Review; a second
+/// line only while Claude works ("✻ Refactoring… Update LoginStep.tsx") or waits ("Bash · pnpm db:migrate"). Hover: fork and more.
 struct ThreadRow: View {
     @Environment(AppModel.self) private var model
     var row: SidebarRow
@@ -20,15 +20,19 @@ struct ThreadRow: View {
     var body: some View {
         let live = model.store.isConnected
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                if row.glyph == .working {
-                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                        StatusGlyph(glyph: .working, size: glyphSize, progress: progress(at: ctx.date), live: live)
+            HStack(spacing: 6) {
+                Group {
+                    if row.glyph == .working {
+                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                            ThreadIconTile(icon: row.icon, state: .working(progress: progress(at: ctx.date)), palette: .mac,
+                                           size: tileSize, live: live)
+                        }
+                    } else {
+                        ThreadIconTile(icon: row.icon, state: row.glyph.iconState(), palette: .mac, size: tileSize, live: live)
                     }
-                    .frame(width: glyphSize, height: glyphSize)
-                } else {
-                    StatusGlyph(glyph: row.glyph, size: glyphSize, live: live)
                 }
+                .frame(width: tileSize, height: tileSize)
+                .iconPicker(.row(row.id), threadId: row.id, edge: .trailing)
                 HStack(spacing: 4) {
                     if row.isFork && !preview {
                         Text("↳").foregroundStyle(SB.faint)
@@ -54,11 +58,12 @@ struct ThreadRow: View {
                 Spacer(minLength: 2)
                 trailing
             }
-            .padding(.horizontal, 6)
+            .padding(.leading, 4)
+            .padding(.trailing, 6)
             .frame(height: row.isFork && !preview ? 24 : SB.rowHeight)
             if let l = row.live {
                 LiveLine(live: l)
-                    .padding(.leading, 6 + glyphSize + 8)
+                    .padding(.leading, 4 + tileSize + 6)
                     .padding(.trailing, 10)
                     .frame(height: 18)
                     .padding(.top, -3)
@@ -85,7 +90,7 @@ struct ThreadRow: View {
         .contextMenu { ThreadRowMenu(threadId: row.id) }
         .draggable(ThreadDrag.payload(row.id)) {
             HStack(spacing: 6) {
-                StatusGlyph(glyph: row.glyph, size: 12)
+                ThreadIconTile(icon: row.icon, state: row.glyph.iconState(), palette: .mac, size: 18)
                 Text(row.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
             }
             .padding(.horizontal, 8).padding(.vertical, 5)
@@ -97,7 +102,7 @@ struct ThreadRow: View {
             Task { await model.store.moveThread(id, under: row.id) }
             return true
         } isTargeted: { dropTarget = $0 }
-        .help(row.live.map { "\(row.title)\n\($0.verb) \($0.detail)" } ?? row.title)
+        .help([row.title, row.live.map { "\($0.verb) \($0.detail)" }, row.place?.text].compactMap { $0 }.joined(separator: "\n"))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(SidebarA11y.rowLabel(row, preview: preview))
         .accessibilityHint("Opens the thread")
@@ -106,17 +111,7 @@ struct ThreadRow: View {
         .accessibilityAction(named: "Delete") { model.sheet = .deleteThread(row.id) }
     }
 
-    private var glyphSize: CGFloat { row.isFork && !preview ? 12 : 14 }
-
-    /// Drawn left of the time (`trailing`), never before the title, so every title starts in line.
-    private var kindMark: (symbol: String, help: String)? {
-        switch row.kindIcon {
-        case .none: nil
-        case .claude: ("sparkle", "Claude")
-        case .terminal: ("apple.terminal", "A terminal tab running Claude")
-        case .branch: ("arrow.triangle.branch", row.branch.map { "In its own worktree, on \($0)" } ?? "In its own worktree")
-        }
-    }
+    private var tileSize: CGFloat { row.isFork && !preview ? 18 : 20 }
 
     private var titleColor: Color {
         if row.dim { return SB.muted }
@@ -131,30 +126,23 @@ struct ThreadRow: View {
         return .clear
     }
 
-    /// The working pie fills as the turn runs (half at two minutes).
+    /// The working outline fills as the turn runs (half at two minutes).
     private func progress(at date: Date) -> Double {
         guard let since = row.workingSince else { return 0.38 }
         let s = max(0, date.timeIntervalSince1970 - Double(since) / 1000)
         return s / (s + 120)
     }
 
-    /// The kind mark (a worktree thread's branch, a terminal tab running Claude), then the time / ports / tag, or the ⋯ menu while hovered (Fork lives there and
-    /// in the right-click menu: a hover button for it was easy to mistake and rarely used).
+    /// The time / ports / tag, or the ⋯ menu while hovered (Fork lives there and in the right-click menu: a hover
+    /// button for it was easy to mistake and rarely used).
     private var trailing: some View {
-        HStack(spacing: 5) {
-            if let mark = kindMark {
-                Image(systemName: mark.symbol).font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(SB.faint)
-                    .help(mark.help)
-            }
-            // At least as wide as "000m": "8m", "28m", "now" and the hover ⋯ all keep the branch marks in one column.
-            // Fixed size: a long title in a narrow sidebar must not squeeze it back to the time's own width.
-            ZStack(alignment: .trailing) {
-                Text("000m").font(SB.mono).hidden()
-                status
-            }
-            .fixedSize()
+        // At least as wide as "000m", so the title does not change its length when the time gives way to the hover ⋯.
+        // Fixed size: a long title in a narrow sidebar must not squeeze it back to the time's own width.
+        ZStack(alignment: .trailing) {
+            Text("000m").font(SB.mono).hidden()
+            status
         }
+        .fixedSize()
     }
 
     @ViewBuilder private var status: some View {
@@ -268,7 +256,7 @@ struct ThreadRowMenu: View {
     var threadId: String
 
     var body: some View {
-        if let t = model.store.thread(threadId) { ThreadMenuItems(thread: t) }
+        if let t = model.store.thread(threadId) { ThreadMenuItems(thread: t, iconPicker: .row(t.id)) }
     }
 }
 
@@ -465,7 +453,7 @@ struct GroupHeader: View {
                     }
                     if section.working > 0 {
                         HStack(spacing: 4) {
-                            StatusGlyph(glyph: .working, size: 10, progress: 0.4)
+                            WorkingGlyph(size: 10)
                             Text("\(section.working)").font(.system(size: 10.5, weight: .bold)).monospacedDigit()
                         }
                         .foregroundStyle(SB.workingFg)
@@ -661,6 +649,8 @@ enum SidebarA11y {
         if !row.ports.isEmpty { parts.append("port\(row.ports.count == 1 ? "" : "s") \(row.ports.map(String.init).joined(separator: ", "))") }
         if row.runningAgents > 0 { parts.append("\(row.runningAgents) running in the background") }
         if row.pinned { parts.append("pinned") }
+        if let place = row.place, place != .shell { parts.append(place.text) }
+        if let icon = row.pickedIcon { parts.append("icon: \(icon)") }
         return parts.joined(separator: ", ")
     }
 

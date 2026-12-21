@@ -392,6 +392,33 @@ describe("fork, prompt, status, updates", () => {
     await expectCode(() => svc.updateThread("thr_missing", { title: "x" }), "not_found");
   });
 
+  test("updateThread icon: the user's choice wins over Claude's, null brings the derived one back", async () => {
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
+    const set = (icon: string | null, by?: "user" | "claude") => svc.updateThread(thread.id, { icon }, by).icon;
+    expect(thread.icon).toBeUndefined();
+    events.length = 0;
+    expect(set("docs", "claude")).toEqual({ kind: "docs", setBy: "claude" });
+    expect(set("docs", "claude")).toEqual({ kind: "docs", setBy: "claude" }); // again: no event
+    expect(events.map((e) => e.type)).toEqual(["thread.updated"]);
+    // The user agrees with Claude's choice: theirs from now on.
+    expect(set("docs")).toEqual({ kind: "docs", setBy: "user" });
+    events.length = 0;
+    expect(set("auth", "claude")).toEqual({ kind: "docs", setBy: "user" });
+    expect(set(null, "claude")).toEqual({ kind: "docs", setBy: "user" });
+    expect(events).toEqual([]);
+    // The rest of Claude's request still applies.
+    expect(svc.updateThread(thread.id, { title: "Named", icon: "auth" }, "claude")).toMatchObject({
+      title: "Named",
+      icon: { kind: "docs", setBy: "user" },
+    });
+    // A name only a newer app knows is kept as it is.
+    expect(set("from-a-newer-app")).toEqual({ kind: "from-a-newer-app", setBy: "user" });
+    // Automatic: Claude may choose again.
+    expect(set(null)).toBeUndefined();
+    expect(set(null)).toBeUndefined();
+    expect(set("auth", "claude")).toEqual({ kind: "auth", setBy: "claude" });
+  });
+
   test("a re-announced session keeps its start time", async () => {
     const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
     const base = { threadId: thread.id, transcriptPath: "/a.jsonl", cwd: "/w" };
