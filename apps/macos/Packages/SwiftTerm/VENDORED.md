@@ -47,5 +47,6 @@
    reset by a commit. `doCommand` knows the word movements and deletions; with Option as Meta, ⌥←, ⌥→ and ⌥⌦ send
    ESC b, f and d as Terminal.app does (upstream: `CSI 1;3D`, which shells do not bind). Tests: `CcxMacTests/TerminalInputTests.swift`,
    `TerminalSelectionTests.swift`.
+14. Selection (`selectionText`, `readSelectionText`): the text of 11 is read again only when one of its lines changed.
 
-To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–13, rebuild.
+To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–14, rebuild.

@@ -40,6 +40,24 @@ final class FindHighlightTests: XCTestCase {
         XCTAssertTrue(view.findHits.isEmpty)
     }
 
+    /// Only rows whose line changed are searched again, and lines that scroll are found where they went.
+    func testOnlyChangedRowsAreSearchedAgain() {
+        let view = makeView((1...5).map { "line \($0) BLUE\r\n" }.joined())
+        view.findQuery = GridQuery(text: "blue")
+        let all = view.findRows.searched
+        XCTAssertGreaterThanOrEqual(all, 5)
+        view.feed(text: "\u{1b}[2;1Hno match\u{1b}[K")
+        view.refreshFindHighlights()
+        XCTAssertEqual(view.findRows.searched, all + 1)
+        XCTAssertEqual(view.findHits.map(\.row), [0, 2, 3, 4])
+        view.feed(text: "\u{1b}[1;1H\u{1b}[M")
+        view.refreshFindHighlights()
+        XCTAssertEqual(view.findHits.map(\.row), [1, 2, 3])
+        view.findQuery = GridQuery(text: "line")
+        XCTAssertEqual(view.findHits.map(\.row), [1, 2, 3])
+        XCTAssertEqual(view.findHits, GridSearch.hits(in: view.getTerminal(), query: GridQuery(text: "line")))
+    }
+
     /// The marks are painted over the cells: soft yellow for a match, stronger orange for the current one.
     func testHighlightsArePaintedInTheGrid() throws {
         let view = makeView("BLUE    BLUE\r\nBLUE")
