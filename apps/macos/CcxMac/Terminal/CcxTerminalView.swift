@@ -29,6 +29,9 @@ final class CcxTerminalView: TerminalView {
     /// When a drag or a double click last ended: a copy that follows is that selection.
     private var selectingGestureEnded: TimeInterval = -.infinity
 
+    /// Whether the view shows history (AppModel): tmux keeps a selection there when the terminal loses focus.
+    var isScrolledBack: () -> Bool = { false }
+
     /// The highlight there is gone, or may be: ⌘C must not bring back what it copied.
     func forgetProgramSelection() {
         programSelection = nil
@@ -326,6 +329,7 @@ final class CcxTerminalView: TerminalView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         hideScroller()
+        observeKeyWindow()
     }
 
     /// Leaving the window while it has the keyboard (another tab selected, a split or drawer closed): AppKit makes the
@@ -341,7 +345,7 @@ final class CcxTerminalView: TerminalView {
     /// What `resignFirstResponder` does for focus: the caret shows unfocused and a focus-out goes to the program
     /// (only while it asked for focus reports, DECSET 1004).
     func reportFocusLost() {
-        forgetProgramSelection()
+        focusLeft()
         hasFocus = false
         getTerminal().setTerminalFocus(false)
     }
@@ -386,23 +390,59 @@ final class CcxTerminalView: TerminalView {
         if findQuery != nil { refreshFindHighlights() }
     }
 
+    private func focusLeft() {
+        if !isScrolledBack() { forgetProgramSelection() }
+    }
+
+    /// Another app or window took over while something is selected at the live screen, where tmux holds output back:
+    /// the program hears of it, as it does of a tab switch, and tmux goes on (daemon tmux/server.ts). Only then:
+    /// otherwise the terminal keeps its focus in an inactive window, as before.
+    private var reportedInactive = false
+
+    private func windowKeyChanged(_ isKey: Bool) {
+        if !isKey, programSelection != nil, !isScrolledBack(), window?.firstResponder === self {
+            reportedInactive = true
+            forgetProgramSelection()
+            getTerminal().setTerminalFocus(false)
+        } else if isKey, reportedInactive {
+            reportedInactive = false
+            // Not if the keyboard went elsewhere meanwhile: becoming first responder reports it then.
+            if window?.firstResponder === self { getTerminal().setTerminalFocus(true) }
+        }
+    }
+
+    private var keyObservers: [NSObjectProtocol] = []
+
+    private func observeKeyWindow() {
+        for o in keyObservers { NotificationCenter.default.removeObserver(o) }
+        keyObservers = []
+        reportedInactive = false
+        guard let window else { return }
+        for (name, isKey) in [(NSWindow.didResignKeyNotification, false), (NSWindow.didBecomeKeyNotification, true)] {
+            keyObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.windowKeyChanged(isKey) }
+            })
+        }
+    }
+
     override func resignFirstResponder() -> Bool {
-        forgetProgramSelection()
+        focusLeft()
         return super.resignFirstResponder()
     }
 
-    private func updateScrollSensitivity() {
+    private func updateScrollSensitivity(precise: Bool = true) {
         switch getTerminal().mouseMode {
         // tmux asks for every movement only while the program in the pane does: the wheel is that program's.
         case .off, .anyEvent: scrollSensitivity = 1
-        default: scrollSensitivity = 1 / max(wheelLinesPerReport, 0.1)
+        // A wheel notch is three lines of history, and one report to a program (tmux passes on one in three).
+        default: scrollSensitivity = !precise && wheelLinesPerReport == 1 ? 3 : 1 / max(wheelLinesPerReport, 0.1)
         }
     }
 
     override func scrollWheel(with event: NSEvent) {
-        updateScrollSensitivity()
-        // Back down to the live screen ends tmux's selection.
-        if event.scrollingDeltaY < 0 { forgetProgramSelection() }
+        updateScrollSensitivity(precise: event.hasPreciseScrollingDeltas)
+        // Back down at the live screen tmux's selection ends.
+        if event.scrollingDeltaY < 0, !isScrolledBack() { forgetProgramSelection() }
         super.scrollWheel(with: event)
     }
 

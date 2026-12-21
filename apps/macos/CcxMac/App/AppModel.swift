@@ -163,6 +163,10 @@ final class AppModel {
         store.onUnavailable = { Task { await manager.refreshHealth() } }
         terminals.onUploadProblem = { [weak self] message in self?.store.toast = Toast(message: message) }
         terminals.onLink = { [weak self] link, target in self?.openTerminalLink(link, from: target) ?? false }
+        terminals.isScrolledBack = { [weak self] target in
+            guard case .thread(let id) = target else { return false }
+            return self?.histories[id]?.isScrolledBack ?? false
+        }
         terminals.folders = { [weak self] target in self?.folders(of: target) }
         terminals.onClick = { [weak self] in
             guard let self, self.visiblePeek != nil, !self.peekBehind else { return }
