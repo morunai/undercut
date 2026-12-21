@@ -251,7 +251,7 @@ private struct ThreadRow: View {
                                 Text("·")
                                 Label("read-only", systemImage: "eye").labelStyle(.titleAndIcon)
                             }
-                            if let hint = ThreadNesting.forkedFromHint(t, in: store.state.threads) {
+                            if let hint = store.state.forkedFromHint(t) {
                                 Text("·")
                                 Text(hint).accessibilityIdentifier("thread.forkedFrom")
                             }
