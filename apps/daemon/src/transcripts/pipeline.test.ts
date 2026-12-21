@@ -310,4 +310,33 @@ describe("session names (custom-title / ai-title)", () => {
     expect(seen.at(-1)).toEqual({ ...base, source: "custom-title", title: "Fix cart", explicit: false });
     expect(seen).toHaveLength(3);
   });
+
+  test("a large read that arrives in parts gives one set of names", async () => {
+    const seen: Parameters<SessionTitleSink["sessionTitled"]>[0][] = [];
+    await boot([], { titles: { sessionTitled: (x) => seen.push(x) } });
+    const sid = "e0000000-0000-4000-8000-000000000002";
+    claim("thr_a", sid);
+    const line = (o: Record<string, unknown>) => `${JSON.stringify({ ...o, sessionId: sid })}\n`;
+    const filler = Array.from({ length: 100 }, (_, i) =>
+      line({ type: "user", uuid: `f${i}`, message: { content: "x".repeat(10_000) } }),
+    ).join("");
+    mkdirSync(join(root, SLUG), { recursive: true });
+    writeFileSync(
+      join(root, SLUG, `${sid}.jsonl`),
+      line({ type: "ai-title", aiTitle: "First" }) +
+        line({ type: "system", subtype: "local_command", uuid: "c", content: "<command-name>/rename</command-name>" }) +
+        line({ type: "custom-title", customTitle: "Old name" }) +
+        filler +
+        line({ type: "ai-title", aiTitle: "Second" }) +
+        filler.replaceAll('"uuid":"f', '"uuid":"g') +
+        line({ type: "custom-title", customTitle: "New name" }) +
+        filler.replaceAll('"uuid":"f', '"uuid":"h'),
+    );
+    await settle();
+    const base = { threadId: "thr_a", sessionId: sid, explicit: true, newFile: true };
+    expect(seen).toEqual([
+      { ...base, source: "ai-title", title: "Second" },
+      { ...base, source: "custom-title", title: "New name" },
+    ]);
+  });
 });
