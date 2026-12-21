@@ -35,6 +35,11 @@ enum SheetRequest: Identifiable, Equatable {
     }
 }
 
+/// Where "Change Icon…" shows its popover: at the thread's row or at its tab.
+enum IconPickerTarget: Equatable {
+    case row(String), tab(String)
+}
+
 /// Window-level state and the actions behind menus, shortcuts, the sidebar and the tab bar.
 @MainActor
 @Observable
@@ -62,6 +67,7 @@ final class AppModel {
     var sheet: SheetRequest? {
         didSet { if sheet != oldValue { InputCapture.shared.refresh() } }
     }
+    var iconPicker: IconPickerTarget?
     var agentsPanelOpen = false
     /// Per-thread tool call id. The Claude transcript id can arrive later, on SubagentStart.
     private var chatAgentIds: [String: String] = [:]

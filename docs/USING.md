@@ -121,6 +121,10 @@ ccx thread list
 
 - **Rename:** double-click a project, group or tab name (or right-click → Rename). A project's name is only what the
   sidebar shows; the folder is not touched.
+- **Thread icons:** each thread shows an icon for the kind of work, taken from its title ("Fix login" gets a key), with
+  its status around it: solid amber with **!** waits for you, solid red with **×** failed, a blue outline fills while
+  Claude works. To choose another one, right-click a thread (on iPhone hold it) → **Change Icon…**. Claude can choose one too
+  (`set_icon`) but never replaces yours; **Automatic** goes back to the title's.
 - **Worktrees no thread works in** (Claude's own, a tool's, made by hand) are hidden by default: the **⎇ N** button
   at the right of the project header counts them (an amber dot: some have uncommitted changes) and lists them right
   under the header (or Show Worktrees in the project's right-click menu). Click one to see it and start Claude or a

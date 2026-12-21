@@ -18,6 +18,17 @@ final class WireCompatTests: XCTestCase {
         XCTAssertEqual(t.status, .idle)
     }
 
+    /// An older daemon sends no icon, a newer one may know kinds or choosers this app does not.
+    func testIconFromOlderAndNewerDaemons() {
+        XCTAssertNil(Fixtures.thread().icon)
+        let known = Fixtures.thread(Fixtures.threadJSON(extra: ["icon": ["kind": "auth", "setBy": "user"]]))
+        XCTAssertEqual(known.icon?.kind, "auth")
+        XCTAssertEqual(known.icon?.setBy, .user)
+        XCTAssertEqual(Fixtures.thread(Fixtures.threadJSON(extra: ["icon": ["kind": "brand-new", "setBy": "claude"]])).icon?.kind, "brand-new")
+        XCTAssertNil(Fixtures.thread(Fixtures.threadJSON(extra: ["icon": ["kind": "auth", "setBy": "team"]])).icon)
+        XCTAssertNil(Fixtures.thread(Fixtures.threadJSON(extra: ["icon": "auth"])).icon)
+    }
+
     func testProjectDeletedEvent() {
         guard case .projectRemoved(let id) = WireCompat.decodeEvent(Fixtures.event("project.deleted", payload: ["projectId": "prj_9"])) else {
             return XCTFail()

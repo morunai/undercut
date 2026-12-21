@@ -147,6 +147,10 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         _ = try await send("PATCH", "v1/threads/\(escape(id))", body: patch)
     }
 
+    func setIcon(id: String, kind: String?) async throws {
+        _ = try await send("PATCH", "v1/threads/\(escape(id))", body: ThreadIconBody(icon: kind))
+    }
+
     func moveThread(id: String, parentThreadId: String?) async throws -> CcxThread? {
         let data = try await send("PATCH", "v1/threads/\(escape(id))", body: ThreadMoveBody(parentThreadId: parentThreadId))
         return try? Self.decodeThread(from: data)

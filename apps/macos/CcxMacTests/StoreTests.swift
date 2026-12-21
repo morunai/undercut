@@ -212,6 +212,15 @@ final class MacStoreTests: XCTestCase {
         XCTAssertEqual(api.calls.last, "takeover thr_1 5@Tue Dec 15 01:23:45 2026", "only the confirmed process")
     }
 
+    func testSetIconSendsTheKindOrAutomatic() async {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        await store.setIcon("thr_1", .game)
+        await store.setIcon("thr_1", nil)
+        XCTAssertEqual(api.calls.suffix(2), ["setIcon thr_1 game", "setIcon thr_1 automatic"])
+    }
+
     func testFailuresBecomeToasts() async {
         let api = FakeAPI()
         api.error = DaemonClientError.http(status: 500, code: "internal", message: "boom")
