@@ -123,6 +123,18 @@ describe("claude shim", () => {
     expect(runShim(shim, ["x"], { ...env, PATH: path })).toBe("real: x hooks= cc=");
   });
 
+  test("the real claude is a binary: the shim check says nothing about its bytes in a UTF-8 locale", () => {
+    const binDir = join(home, "binarybin");
+    mkdirSync(binDir, { recursive: true });
+    symlinkSync("/bin/echo", join(binDir, "claude"));
+    const r = spawnSync("/bin/sh", [shim, "hello"], {
+      env: { PATH: `${paths.shimDir}:${binDir}:/usr/bin:/bin`, HOME: home, LANG: "en_US.UTF-8" },
+      encoding: "utf8",
+    });
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toBe("hello\n");
+  });
+
   test("a loop the shim cannot see through (a wrapper that execs the shim) stops with exit 126", () => {
     const wrapDir = join(home, "wrapbin");
     mkdirSync(wrapDir, { recursive: true });
