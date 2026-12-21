@@ -325,6 +325,50 @@ final class StoreObservationTests: XCTestCase {
         XCTAssertEqual(m.storeReactions, 1, "an update of an existing thread is not a membership change")
     }
 
+    /// The Dock icon follows the Input count, is touched only when it changes, and is cleared while disconnected.
+    func testDockBadgeFollowsTheThreadsThatWait() async {
+        let api = FakeAPI()
+        api.snapshot = try! WireCompat.decodeSnapshot(Fixtures.data(Fixtures.stateJSON(threads: [
+            Fixtures.threadJSON(id: "thr_1", status: "needs_input"), Fixtures.threadJSON(id: "thr_2"),
+        ])))
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47995"])
+        let m = AppModel(config: config, api: api, defaults: scratchDefaults())
+        var shown: [String?] = []
+        m.setDockBadge = { shown.append($0) }
+        m.observeDockBadge()
+        XCTAssertEqual(shown, [], "nothing to show before the first connection")
+
+        let (events, feed) = AsyncStream.makeStream(of: MacEvent.self)
+        api.liveEvents = events
+        m.store.batchInterval = .zero
+        let run = Task { await m.store.run() }
+        await settle()
+        XCTAssertEqual(shown, ["1"])
+        feed.yield(.daemon(.threadStatus(threadId: "thr_2", status: .working)))
+        await settle()
+        XCTAssertEqual(shown, ["1"], "another change in the sidebar does not touch the icon")
+        // Up and down before the icon is updated: only the last count shows.
+        m.store.apply(.threadStatus(threadId: "thr_2", status: .needsInput))
+        m.store.apply(.threadStatus(threadId: "thr_1", status: .idle))
+        m.store.apply(.threadStatus(threadId: "thr_1", status: .needsInput))
+        await settle()
+        XCTAssertEqual(shown, ["1", "2"])
+        m.store.stop()
+        feed.finish()
+        await run.value
+        await settle()
+        XCTAssertEqual(shown, ["1", "2", nil], "disconnected: the count would be stale")
+    }
+
+    func testOnlyThisMacsOwnAppBadgesTheDock() {
+        let own = DaemonConfig.fromEnvironment([:])
+        let mac = RemoteMac(id: "mac", name: "Studio",
+                            endpoint: DaemonEndpoint(baseURL: URL(string: "http://100.64.0.2:47800")!, token: "t"))
+        XCTAssertTrue(AppModel.ownsDockBadge(own, nil))
+        XCTAssertFalse(AppModel.ownsDockBadge(own, mac))
+        XCTAssertFalse(AppModel.ownsDockBadge(DaemonConfig.fromEnvironment(["CCX_PORT": "47995"]), nil))
+    }
+
     func testTabsPersistOnlyWhenTheyChange() {
         let defaults = scratchDefaults()
         let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47996"])
