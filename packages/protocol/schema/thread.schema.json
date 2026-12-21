@@ -103,6 +103,10 @@
       "type": "string",
       "description": "Short note set via MCP set_status_note, shown under the tab title."
     },
+    "icon": {
+      "$ref": "#/$defs/ThreadIcon",
+      "description": "The icon chosen for this thread. Absent: apps derive one from its title and branch."
+    },
     "pendingInput": {
       "$ref": "#/$defs/PendingInput",
       "description": "While `needs_input`: Claude waits for an answer that only the terminal can give (a permission dialog whose request expired or whose hook stopped waiting, a question no card exists for). Show \"Answer it in the terminal\" with `text` instead of Allow / Deny. Absent: nothing, or the pending PermissionRequest (`permissions`) is the answerable card. Cleared when the thread leaves `needs_input`."
@@ -183,6 +187,28 @@
     }
   },
   "$defs": {
+    "ThreadIcon": {
+      "title": "ThreadIcon",
+      "description": "A chosen thread icon: a kind of work by name, never a symbol or file name.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "setBy"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "Name of the kind (`auth`, `docs`, …; THREAD_ICON_KINDS lists the ones known today). The list grows: show the derived icon for a name you do not know."
+        },
+        "setBy": {
+          "$ref": "#/$defs/ThreadIconSetBy"
+        }
+      }
+    },
+    "ThreadIconSetBy": {
+      "title": "ThreadIconSetBy",
+      "type": "string",
+      "enum": ["user", "claude"],
+      "description": "`user`: picked in an app; Claude cannot change it. `claude`: picked through the MCP tool set_icon."
+    },
     "PendingInput": {
       "title": "PendingInput",
       "description": "Something on the thread's terminal waits for the user, with no request apps can answer (Thread.pendingInput).",

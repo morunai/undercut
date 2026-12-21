@@ -128,6 +128,7 @@ const THREAD_PATCH_COLUMNS = {
   titleSource: "title_source",
   ports: "ports",
   pendingInput: "pending_input",
+  icon: "icon",
 } as const satisfies Record<keyof ThreadPatch, string>;
 
 const SESSION_PATCH_COLUMNS = {

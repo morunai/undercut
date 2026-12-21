@@ -858,7 +858,7 @@
     },
     "UpdateThreadRequest": {
       "title": "UpdateThreadRequest",
-      "description": "PATCH /v1/threads/:id (MCP rename_thread / set_status_note, app pin and done, move in the tree). Absent keys are unchanged; statusNote null clears the note. title and statusNote are single-line.",
+      "description": "PATCH /v1/threads/:id (MCP rename_thread / set_status_note / set_icon, app pin and done, move in the tree). Absent keys are unchanged; statusNote null clears the note. title and statusNote are single-line.",
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
@@ -873,6 +873,12 @@
           "type": ["string", "null"],
           "maxLength": 200,
           "pattern": "^[^\\r\\n]*$"
+        },
+        "icon": {
+          "type": ["string", "null"],
+          "maxLength": 40,
+          "pattern": "^[a-z][a-z0-9-]*$",
+          "description": "Kind of the thread's icon (Thread.icon.kind); null: back to the derived one. Who sets it follows from the request: with X-Ccx-Thread-Id (the MCP server) it is Claude, and an icon the user picked then stays as it is (the response shows it); else the user. Daemons with the `thread.icon` capability."
         },
         "pinned": {
           "type": "boolean",

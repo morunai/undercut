@@ -405,6 +405,21 @@ describe("routes", () => {
     expect((await call("PATCH", routePath("updateThread", { id: "thr_missing" }), { title: "x" })).status).toBe(404);
   });
 
+  test("PATCH icon: the user's from an app, Claude's from the MCP server (X-Ccx-Thread-Id)", async () => {
+    const path = routePath("updateThread", { id: "thr_a" });
+    const icon = async (headers?: Record<string, string>) => {
+      const res = await call("PATCH", path, { icon: "auth" }, headers);
+      expect(res.status).toBe(200);
+      return ((await res.json()) as UpdateThreadResponse).thread.icon;
+    };
+    expect(await icon()).toEqual({ kind: "auth", setBy: "user" });
+    expect(await icon({ ...AUTH, [THREAD_ID_HEADER]: "thr_a" })).toEqual({ kind: "auth", setBy: "claude" });
+    for (const bad of ["", "Auth", "key.fill", "a b", 3, "x".repeat(41)]) {
+      expect((await call("PATCH", path, { icon: bad })).status, String(bad)).toBe(400);
+    }
+    expect((await call("PATCH", path, { icon: "auth", iconSetBy: "user" })).status).toBe(400);
+  });
+
   test("PATCH and DELETE /v1/projects/:id", async () => {
     const path = routePath("updateProject", { id: "prj_01test" });
     const res = await call("PATCH", path, { name: "Shop" });

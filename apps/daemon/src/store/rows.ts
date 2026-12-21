@@ -20,6 +20,7 @@ import type {
   Thread,
   ThreadGroup,
   ThreadGroupColor,
+  ThreadIcon,
   ThreadKind,
   ThreadStatus,
   TitleSource,
@@ -76,6 +77,7 @@ export interface ThreadRow {
   group_id: string | null;
   ports: string | null;
   pending_input: string | null;
+  icon: string | null;
 }
 
 export interface TerminalRow {
@@ -302,6 +304,13 @@ export function toThread(r: ThreadRow, sessionIds: string[], activeHasMessages =
       t.pendingInput = JSON.parse(r.pending_input) as PendingInput;
     } catch {
       // A corrupt value is dropped; the needs-input watcher rewrites it.
+    }
+  }
+  if (r.icon) {
+    try {
+      t.icon = JSON.parse(r.icon) as ThreadIcon;
+    } catch {
+      // A corrupt value is dropped: the apps derive an icon.
     }
   }
   opt(t, "spawnedBy", r.spawned_by);
