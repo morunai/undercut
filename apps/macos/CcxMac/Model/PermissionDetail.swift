@@ -5,6 +5,8 @@ import Foundation
 struct PermissionDetail: Equatable {
     /// The complete command or path; every input of a tool that has neither.
     var full: String
+    /// The other inputs that go with a command or path: the change of an edit, how a command is run.
+    var rest: String?
     /// What Claude says a command is for.
     var note: String?
     /// The summary leaves something out, so the full text comes before Allow.
@@ -14,11 +16,24 @@ struct PermissionDetail: Equatable {
         let fields = request.toolInput
         let subject = ToolSummary.approvalDetail(toolName: request.toolName, input: request.input)
         full = subject.map(Self.visible) ?? Self.lines(fields)
+        let key = Self.subjectKeys.first { subject != nil && fields[$0]?.value as? String == subject }
+        let others = fields.filter { $0.key != key && $0.key != "description" }
+        rest = subject == nil || others.isEmpty ? nil : Self.lines(others)
         note = subject == nil ? nil : (fields["description"]?.value as? String).map(Self.visible)
         // Without a command or path, one text input is all there is to say: the summary can hold it.
         let said = subject ?? (fields.count == 1 ? fields.first?.value.value as? String : nil)
         let line = said.map { "\(request.toolName): \($0.trimmingCharacters(in: .whitespacesAndNewlines))" }
-        omitted = !full.isEmpty && (request.summary != line || said.map(Self.visible) != said)
+        omitted = !full.isEmpty && (request.summary != line || said.map(Self.visible) != said
+            || request.toolName == "Bash" && others.contains(where: Self.changesTheRun))
+    }
+
+    /// The inputs `ToolSummary.approvalDetail` reads.
+    private static let subjectKeys = ["command", "file_path", "url"]
+
+    /// A command that runs outside the sandbox or in the background is not what its text alone says; a time limit, or a
+    /// flag that is off, is.
+    private static func changesTheRun(_ key: String, _ value: JSONAny) -> Bool {
+        key != "timeout" && value.value as? Bool != false
     }
 
     /// `name: value` per input. The lines of a longer value are indented, so text in it cannot pass for another input.

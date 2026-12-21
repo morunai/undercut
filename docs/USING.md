@@ -150,7 +150,7 @@ ccx thread list
 - **Threads waiting for you:** ⌃⌘↓ (**Go to Next Waiting Thread**) opens the next one, in any project
   (in another Mac's window: that Mac's). The Dock icon shows how many are waiting on this Mac.
 - **Permission requests** show above the terminal with **Allow** and **Deny**. When the line there is shortened, **Review…**
-  shows the whole command or path first; a click on the line does too.
+  shows the whole command or path first, with its other inputs; a click on the line does too.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **Translucent terminal:** Settings → Terminal → Background opacity (85% out of the box; 100% turns it off).
   Below 100%, the desktop behind the window shows through the terminals, blurred as much as **Blur** says; text and
