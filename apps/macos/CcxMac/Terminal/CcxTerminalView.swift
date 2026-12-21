@@ -7,14 +7,142 @@ import SwiftTerm
 ///   Vietnamese Telex/VNI, Pinyin, Kana… compose in place. Input-source hotkeys are system shortcuts and never reach
 ///   the view.
 /// - Wheel / trackpad: precise deltas accumulate per cell; while tmux has mouse mode on (daemon sets `mouse on`) they
-///   become wheel reports, so the trackpad scrolls tmux history. `wheelLinesPerReport` compensates tmux's 5 lines per
-///   report so a swipe moves the text about as far as the finger.
+///   become wheel reports, so the trackpad scrolls tmux history as far as the finger (`wheelLinesPerReport`). A program that takes the mouse itself (Claude Code's
+///   fullscreen view) scrolls one line per report and gets one per line.
 /// - Selection: Shift-drag selects locally even while tmux owns the mouse; a tmux selection is copied through OSC 52.
+///   Either stays until a click or a key (one in tmux at the live screen also until the terminal loses focus, since
+///   tmux holds output back meanwhile); output that leaves the selected text alone does not drop it.
 final class CcxTerminalView: TerminalView {
-    /// Lines tmux scrolls per wheel report (copy-mode `WheelUpPane` default is 5).
-    static let tmuxLinesPerWheelReport: CGFloat = 5
-    /// How many lines of finger travel make one wheel report while tmux owns the mouse.
-    var wheelLinesPerReport: CGFloat = 2.5
+    /// Finger travel per wheel report while tmux scrolls five lines for each (an older daemon).
+    static let linesPerFiveLineReport: CGFloat = 2.5
+    /// How many lines of finger travel make one wheel report while tmux owns the mouse. One where the daemon scrolls
+    /// one line per report (`MacPtyConnection.scrollsByLine`), so the text moves with the finger instead of in jumps.
+    var wheelLinesPerReport: CGFloat = linesPerFiveLineReport
+
+    // MARK: Copying what the program selected
+
+    /// The clipboard this terminal writes (tests use their own).
+    var pasteboard: NSPasteboard = .general
+    /// What the last mouse selection in tmux or the program copied, while it is still highlighted there: ⌘C and the
+    /// menu's Copy take it when nothing is selected here.
+    private(set) var programSelection: String?
+    /// When a drag or a double click last ended: a copy that follows is that selection.
+    private var selectingGestureEnded: TimeInterval = -.infinity
+
+    /// Whether the view shows history (AppModel): tmux keeps a selection there when the terminal loses focus.
+    var isScrolledBack: () -> Bool = { false }
+
+    /// The highlight there is gone, or may be: ⌘C must not bring back what it copied.
+    func forgetProgramSelection() {
+        programSelection = nil
+        selectingGestureEnded = -.infinity
+    }
+
+    /// OSC 52: the program copied `text`. Blank text is ignored: tmux copies nothing after a click it takes for a drag,
+    /// and that must not wipe what the user copied elsewhere (an image about to be pasted).
+    func copyFromProgram(_ text: String) {
+        guard text.contains(where: { !$0.isWhitespace }) else { return }
+        if ProcessInfo.processInfo.systemUptime - selectingGestureEnded < 2 { programSelection = text }
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
+    var canCopy: Bool { selection.active || programSelection != nil }
+
+    override func copy(_ sender: Any) {
+        let text = selection.active ? selection.getSelectedText() : programSelection ?? ""
+        guard !text.isEmpty else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(copy(_:)) { return canCopy }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    // MARK: Right-click menu
+
+    /// Folders relative paths are taken from (the terminal's, then its thread's); nil: another Mac's terminal, whose
+    /// files are not here.
+    var fileFolders: (() -> [String]?)?
+    /// Open a file from the menu (AppModel shows Markdown in the app).
+    var openFile: ((URL) -> Void)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard InputCapture.shared.allowsInput(to: self) else { return nil }
+        if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+        return contextMenu(at: convert(event.locationInWindow, from: nil))
+    }
+
+    func contextMenu(at point: CGPoint) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, enabled: Bool = true, _ action: @escaping () -> Void) {
+            menu.addItem(ClosureMenuItem(title: title, enabled: enabled, action: action))
+        }
+        let folders = fileFolders?()
+        if let file = folders.flatMap({ self.file(at: point, folders: $0) }) {
+            add("Open “\(file.lastPathComponent)”") { [weak self] in
+                if let open = self?.openFile { open(file) } else { NSWorkspace.shared.open(file) }
+            }
+            add("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+            add("Copy Path") { [weak self] in self?.setClipboard(file.path) }
+            menu.addItem(.separator())
+        } else if let link = webLink(at: point) {
+            add("Open Link") { [weak self] in
+                guard let self else { return }
+                self.terminalDelegate?.requestOpenLink(source: self, link: link, params: [:])
+            }
+            add("Copy Link") { [weak self] in self?.setClipboard(link) }
+            menu.addItem(.separator())
+        }
+        add("Copy", enabled: canCopy) { [weak self] in self?.copy(menu) }
+        add("Paste") { [weak self] in self?.paste(menu) }
+        if let folder = folders?.first {
+            menu.addItem(.separator())
+            add("Show Working Folder in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
+            }
+        }
+        return menu
+    }
+
+    private func setClipboard(_ text: String) {
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
+    /// Screen cell (0-based) under a point of this view.
+    private func cell(at point: CGPoint) -> Position? {
+        guard cellSize.width > 0, cellSize.height > 0, bounds.contains(point) else { return nil }
+        let t = getTerminal()
+        let col = Int(point.x / cellSize.width), row = Int((bounds.height - point.y) / cellSize.height)
+        guard (0..<t.cols).contains(col), (0..<t.rows).contains(row) else { return nil }
+        return Position(col: col, row: row)
+    }
+
+    /// The file or folder named under `point` (or by the selection), if it exists.
+    func file(at point: CGPoint, folders: [String]) -> URL? {
+        if selection.active, let file = TerminalPath.file(named: selection.getSelectedText(), folders: folders) { return file }
+        guard let cell = cell(at: point) else { return nil }
+        let t = getTerminal()
+        let first = max(0, cell.row - 1), last = min(t.rows - 1, cell.row + 1)
+        let texts = (first...last).map { GridSearch.rowText(in: t, row: $0) ?? ("", []) }
+        // Characters, not columns: a wide one takes two.
+        let clicked = texts[cell.row - first]
+        guard let unit = clicked.colOf.dropLast().lastIndex(where: { $0 <= cell.col }) else { return nil }
+        let index = clicked.text.distance(from: clicked.text.startIndex, to: String.Index(utf16Offset: unit, in: clicked.text))
+        let rows = texts.map(\.text)
+        return TerminalPath.file(in: rows, row: cell.row - first, index: index, folders: folders)
+    }
+
+    private func webLink(at point: CGPoint) -> String? {
+        guard let cell = cell(at: point),
+              let link = getTerminal().link(at: .screen(cell), mode: .explicitAndImplicit),
+              let scheme = URL(string: link)?.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) else { return nil }
+        return link
+    }
 
     private(set) var appliedTheme: TerminalTheme?
 
@@ -67,6 +195,7 @@ final class CcxTerminalView: TerminalView {
         bellStyle = .none
         linkReporting = .implicit
         caretViewTracksFocus = true
+        keepsSelectionDuringOutput = true
         // macOS font smoothing (stem darkening) as in Terminal.app; without it SF Mono Regular draws ~25% less ink
         // on screen and reads thin. SwiftTerm's default, pinned here; bold uses SF Mono's real Bold face.
         fontSmoothing = true
@@ -200,6 +329,7 @@ final class CcxTerminalView: TerminalView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         hideScroller()
+        observeKeyWindow()
     }
 
     /// Leaving the window while it has the keyboard (another tab selected, a split or drawer closed): AppKit makes the
@@ -215,6 +345,7 @@ final class CcxTerminalView: TerminalView {
     /// What `resignFirstResponder` does for focus: the caret shows unfocused and a focus-out goes to the program
     /// (only while it asked for focus reports, DECSET 1004).
     func reportFocusLost() {
+        focusLeft()
         hasFocus = false
         getTerminal().setTerminalFocus(false)
     }
@@ -259,16 +390,59 @@ final class CcxTerminalView: TerminalView {
         if findQuery != nil { refreshFindHighlights() }
     }
 
-    private func updateScrollSensitivity() {
-        if getTerminal().mouseMode != .off {
-            scrollSensitivity = 1 / max(wheelLinesPerReport, 0.1)
-        } else {
-            scrollSensitivity = 1
+    private func focusLeft() {
+        if !isScrolledBack() { forgetProgramSelection() }
+    }
+
+    /// Another app or window took over while something is selected at the live screen, where tmux holds output back:
+    /// the program hears of it, as it does of a tab switch, and tmux goes on (daemon tmux/server.ts). Only then:
+    /// otherwise the terminal keeps its focus in an inactive window, as before.
+    private var reportedInactive = false
+
+    private func windowKeyChanged(_ isKey: Bool) {
+        if !isKey, programSelection != nil, !isScrolledBack(), window?.firstResponder === self {
+            reportedInactive = true
+            forgetProgramSelection()
+            getTerminal().setTerminalFocus(false)
+        } else if isKey, reportedInactive {
+            reportedInactive = false
+            // Not if the keyboard went elsewhere meanwhile: becoming first responder reports it then.
+            if window?.firstResponder === self { getTerminal().setTerminalFocus(true) }
+        }
+    }
+
+    private var keyObservers: [NSObjectProtocol] = []
+
+    private func observeKeyWindow() {
+        for o in keyObservers { NotificationCenter.default.removeObserver(o) }
+        keyObservers = []
+        reportedInactive = false
+        guard let window else { return }
+        for (name, isKey) in [(NSWindow.didResignKeyNotification, false), (NSWindow.didBecomeKeyNotification, true)] {
+            keyObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.windowKeyChanged(isKey) }
+            })
+        }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        focusLeft()
+        return super.resignFirstResponder()
+    }
+
+    private func updateScrollSensitivity(precise: Bool = true) {
+        switch getTerminal().mouseMode {
+        // tmux asks for every movement only while the program in the pane does: the wheel is that program's.
+        case .off, .anyEvent: scrollSensitivity = 1
+        // A wheel notch is three lines of history, and one report to a program (tmux passes on one in three).
+        default: scrollSensitivity = !precise && wheelLinesPerReport == 1 ? 3 : 1 / max(wheelLinesPerReport, 0.1)
         }
     }
 
     override func scrollWheel(with event: NSEvent) {
-        updateScrollSensitivity()
+        updateScrollSensitivity(precise: event.hasPreciseScrollingDeltas)
+        // Back down at the live screen tmux's selection ends.
+        if event.scrollingDeltaY < 0, !isScrolledBack() { forgetProgramSelection() }
         super.scrollWheel(with: event)
     }
 
@@ -278,8 +452,14 @@ final class CcxTerminalView: TerminalView {
     // Keep keyboard focus on the terminal when it is clicked inside a SwiftUI hierarchy.
     override func mouseDown(with event: NSEvent) {
         if !event.modifierFlags.contains(.command) { onClick?() }
+        forgetProgramSelection()
         if window?.firstResponder !== self, InputCapture.shared.allowsInput(to: self) { window?.makeFirstResponder(self) }
         super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if reportedDrag || event.clickCount > 1 { selectingGestureEnded = ProcessInfo.processInfo.systemUptime }
+        super.mouseUp(with: event)
     }
 
     // MARK: Input gate (InputCapture): while an overlay owns the keyboard nothing typed reaches the PTY.
@@ -298,6 +478,7 @@ final class CcxTerminalView: TerminalView {
 
     override func keyDown(with event: NSEvent) {
         if InputCapture.shared.intercept(event, from: self) { return }
+        if !event.modifierFlags.contains(.command) { forgetProgramSelection() }
         // ⌃V is Claude Code's "paste image": on another Mac it would read that Mac's clipboard.
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .control,
            event.charactersIgnoringModifiers == "v", pasteUploadsIfRemote() { return }
@@ -328,4 +509,20 @@ final class CcxTerminalView: TerminalView {
         if pasteUploadsIfRemote() { return }
         super.paste(sender)
     }
+}
+
+/// A menu item that runs a closure.
+final class ClosureMenuItem: NSMenuItem {
+    private let run: () -> Void
+
+    init(title: String, enabled: Bool = true, action: @escaping () -> Void) {
+        run = action
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+        isEnabled = enabled
+    }
+
+    required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func fire() { run() }
 }

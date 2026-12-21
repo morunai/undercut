@@ -73,17 +73,73 @@ export const COPY_MODE_ANY = [
   ...["if-shell", "-F", IS_KEY, "send-keys -X cancel ; send-keys"],
   `if-shell -F "${FOCUSED}" "set-option -u ${FOCUS_OPTION}"`,
 ];
-const COPY_AFTER_CLICK = ["run-shell", "-d", "0.3", "\\;", "send-keys", "-X", "copy-pipe-and-cancel"];
-/** tmux's default mouse bindings of both copy-mode tables (3.6a); `\;` separates the commands of one binding. */
-const COPY_MODE_MOUSE: readonly (readonly [string, ...string[]])[] = [
-  ["MouseDown1Pane", "select-pane"],
-  ["MouseDrag1Pane", "select-pane", "\\;", "send-keys", "-X", "begin-selection"],
-  ["MouseDragEnd1Pane", "send-keys", "-X", "copy-pipe-and-cancel"],
-  ["WheelUpPane", "select-pane", "\\;", "send-keys", "-X", "-N", "5", "scroll-up"],
-  ["WheelDownPane", "select-pane", "\\;", "send-keys", "-X", "-N", "5", "scroll-down"],
-  ["DoubleClick1Pane", "select-pane", "\\;", "send-keys", "-X", "select-word", "\\;", ...COPY_AFTER_CLICK],
-  ["TripleClick1Pane", "select-pane", "\\;", "send-keys", "-X", "select-line", "\\;", ...COPY_AFTER_CLICK],
+/** On the view session a selection was made in: only that client's leaving ends it, not another one's. */
+const SELECTED_OPTION = "@ccx_selected";
+/**
+ * A mouse selection is copied when the button is released and stays highlighted, in the view it was made in (stock
+ * tmux clears it and jumps to live at once). A click drops it; so does typing (`Any`). At the live screen the click
+ * also leaves copy mode, where output is held back; scrolled back, it keeps the view. Leaving the terminal (another
+ * app or tab: FOCUS_OUT) ends a selection at the live screen too, or the pane would stand still while nobody looks.
+ *
+ * The copy waits a moment: until the client has drawn the mode it just entered, tmux drops the OSC 52 (every double
+ * click, a quick drag). `stop-selection` pins the selection, or scrolling would extend it.
+ */
+const COPY = [
+  ...["run-shell", "-d", "0.1", "\\;"],
+  ...["if-shell", "-F", "#{selection_present}", "send-keys -X copy-pipe-no-clear ; send-keys -X stop-selection"],
+  ...["\\;", "set-option", SELECTED_OPTION, "1"],
 ];
+const DROP_SELECTION = ["if-shell", "-F", "#{scroll_position}", "send-keys -X clear-selection", "send-keys -X cancel"];
+/** The drag came back to where it started: nothing is selected, and copying it would empty the clipboard. */
+const EMPTY_SELECTION =
+  "#{&&:#{==:#{selection_start_x},#{selection_end_x}},#{==:#{selection_start_y},#{selection_end_y}}}";
+/** Set on the view session of a client that sends one wheel report per line (setLineScroll); others get tmux's five. */
+const LINE_SCROLL_OPTION = "@ccx_line_scroll";
+function wheel(command: string): string[] {
+  return ["if-shell", "-F", `#{${LINE_SCROLL_OPTION}}`, `send-keys -X ${command}`, `send-keys -X -N 5 ${command}`];
+}
+/** tmux's mouse bindings of both copy-mode tables, with the above; `\;` separates the commands of one binding. */
+const COPY_MODE_MOUSE: readonly (readonly [string, ...string[]])[] = [
+  ["MouseDown1Pane", "select-pane", "\\;", ...DROP_SELECTION],
+  ["MouseDrag1Pane", "select-pane", "\\;", "send-keys", "-X", "begin-selection"],
+  ["MouseDragEnd1Pane", "if-shell", "-F", EMPTY_SELECTION, commandString(DROP_SELECTION), commandString(COPY)],
+  ["WheelUpPane", "select-pane", "\\;", ...wheel("scroll-up")],
+  // Back at the live screen the mode ends, also when a drag (not the wheel) started it.
+  ["WheelDownPane", "select-pane", "\\;", ...wheel("scroll-down-and-cancel")],
+  ["DoubleClick1Pane", "select-pane", "\\;", "send-keys", "-X", "select-word", "\\;", ...COPY],
+  ["TripleClick1Pane", "select-pane", "\\;", "send-keys", "-X", "select-line", "\\;", ...COPY],
+];
+
+/** Copy mode at the live screen: only a selection keeps it there. */
+const SELECTING_LIVE = `#{&&:#{${SELECTED_OPTION}},#{&&:#{pane_in_mode},#{==:#{scroll_position},0}}}`;
+
+/**
+ * The wheel over a program with the mouse on. One that asks for every movement (Claude Code) gets every report. Others
+ * expect one per wheel notch (vim scrolls three lines for it), so a line-scroll client's reports, one per line of
+ * travel and three per notch, reach them one in three.
+ */
+const WHEEL_COUNT_OPTION = "@ccx_wheel_count";
+const COARSE_PROGRAM = `#{&&:#{${LINE_SCROLL_OPTION}},#{&&:#{mouse_any_flag},#{!:#{mouse_all_flag}}}}`;
+const ONE_IN_THREE = [
+  `set-option -F ${WHEEL_COUNT_OPTION} "#{e|m:#{e|+:#{${WHEEL_COUNT_OPTION}},1},3}"`,
+  `if-shell -F "#{==:#{${WHEEL_COUNT_OPTION}},1}" "send-keys -M"`,
+].join(" ; ");
+const LIVE_WHEEL: readonly (readonly [string, string])[] = [
+  // tmux's own binding of the root table: the program's, else into the history.
+  ["WheelUpPane", 'if-shell -F "#{||:#{alternate_on},#{mouse_any_flag}}" "send-keys -M" "copy-mode -e"'],
+  ["WheelDownPane", "send-keys -M"],
+];
+
+/** Double and triple clicks at the live screen: tmux's own bindings, but the selection stays. */
+const LIVE_MOUSE: readonly (readonly [string, string])[] = [
+  ["DoubleClick1Pane", "select-word"],
+  ["TripleClick1Pane", "select-line"],
+];
+
+/** The words of a binding as one command string (an if-shell branch). */
+function commandString(words: readonly string[]): string {
+  return words.map((w) => (w === "\\;" ? ";" : /^[\w.-]+$/.test(w) ? w : `"${w}"`)).join(" ");
+}
 
 /** One command list: the copy-mode tables above, rebuilt from scratch (idempotent; also replaces older setups). */
 export function copyModeArgs(): string[] {
@@ -92,8 +148,18 @@ export function copyModeArgs(): string[] {
     args.push("unbind-key", "-a", "-T", table, ";", "bind-key", "-T", table, "Any", ...COPY_MODE_ANY, ";");
     for (const [key, ...command] of COPY_MODE_MOUSE) args.push("bind-key", "-T", table, key, ...command, ";");
   }
+  for (const [key, select] of LIVE_MOUSE) {
+    args.push("bind-key", "-T", "root", key, "select-pane", "-t", "=", "\\;");
+    args.push("if-shell", "-F", "#{||:#{pane_in_mode},#{mouse_any_flag}}", "send-keys -M");
+    args.push(`copy-mode ; send-keys -X ${select} ; ${commandString(COPY)}`, ";");
+  }
+  for (const [key, otherwise] of LIVE_WHEEL) {
+    args.push("bind-key", "-T", "root", key, "if-shell", "-F", COARSE_PROGRAM, ONE_IN_THREE, otherwise, ";");
+  }
   // Session of the hook's client (its view session); tmux 3.3+ (on 3.2 a focus report leaves copy mode).
   args.push("set-hook", "-g", "client-focus-out", `set-option ${FOCUS_OPTION} 1`, ";");
+  args.push("set-hook", "-g", "client-focus-out[1]", `if-shell -F "${SELECTING_LIVE}" "send-keys -X cancel"`, ";");
+  args.push("set-hook", "-g", "client-focus-out[2]", `set-option -u ${SELECTED_OPTION}`, ";");
   args.push("set-hook", "-g", "client-focus-in", `if-shell -F "#{?pane_in_mode,0,1}" "set-option -u ${FOCUS_OPTION}"`);
   return args;
 }
@@ -236,14 +302,21 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     if (await this.hasWindow(name)) throw new CcxError("conflict", `tmux window "${name}" already exists`);
     const target = this.target(name);
     // The option is set before the placeholder runs, so a release can never be lost or doubled (D29.4).
-    const r = await this.run([
+    const undo = () => this.run(["kill-window", "-t", target]);
+    const args = [
       ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, "--", "sleep", "2147483647", ";"],
       ...windowOptions(target, "thread"),
       ...["set-option", "-w", "-t", target, LAZY_OPTION, name, ";"],
       ...["respawn-pane", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
-    ]);
+    ];
+    const direct = [
+      ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, ...envArgs, "--", ...argv, ";"],
+      ...windowOptions(target, "thread"),
+      ...["set-option", "-w", "-t", target, LAZY_OPTION, name],
+    ];
+    const r = await this.runForking(args, { undo, direct });
     if (r.code !== 0) {
-      await this.run(["kill-window", "-t", target]);
+      await undo();
       throw tmuxError("new-window", r);
     }
     const ref = await this.paneRef(name);
@@ -298,7 +371,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     const argv = commandArgv(launch.cmd);
     const envArgs = envFlags(launch.env);
     const dir = await accessibleCwd(launch.cwd);
-    const r = await this.run([
+    const r = await this.runForking([
       ...["set-option", "-w", "-q", "-u", "-t", paneId, LAZY_OPTION, ";"],
       ...["respawn-pane", ...(opts.kill ? ["-k"] : []), "-t", paneId, "-c", dir, ...envArgs, "--", ...argv],
     ]);
@@ -544,6 +617,12 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
       const f = await this.run(["refresh-client", "-t", name, "-f", ignore ? "ignore-size" : "!ignore-size"]);
       if (f.code !== 0) throw viewError("refresh-client", f, view);
     }
+  }
+
+  async setLineScroll(view: string): Promise<void> {
+    checkView(view);
+    const r = await this.run(["set-option", "-t", `=${view}:`, LINE_SCROLL_OPTION, "1"]);
+    if (r.code !== 0) throw viewError("set-option", r, view);
   }
 
   /** Environment for an attach client (D31): no TMUX (not nested), xterm-256color. */

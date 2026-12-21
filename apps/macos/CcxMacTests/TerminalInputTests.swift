@@ -9,6 +9,8 @@ import XCTest
 final class TerminalInputTests: XCTestCase {
     final class Sink: TerminalViewDelegate {
         var sent: [UInt8] = []
+        var copied = Data()
+        func clipboardCopy(source: TerminalView, content: Data) { copied = content }
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
         func setTerminalTitle(source: TerminalView, title: String) {}
         func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
@@ -47,6 +49,92 @@ final class TerminalInputTests: XCTestCase {
         view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         XCTAssertFalse(view.hasMarkedText())
         XCTAssertTrue(sink.sent.isEmpty)
+    }
+
+    // MARK: The caret and keys while composing
+
+    private func compose(_ view: CcxTerminalView, _ text: String, caret: Int? = nil) {
+        view.setMarkedText(text, selectedRange: NSRange(location: caret ?? (text as NSString).length, length: 0),
+                           replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    private func caretX(_ view: CcxTerminalView) -> CGFloat { view.caretFrame.minX }
+
+    /// Where the input method puts its candidate window.
+    private func anchorX(_ view: CcxTerminalView) -> CGFloat {
+        let screen = view.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: nil)
+        return view.convert(view.window!.convertFromScreen(screen), from: nil).minX
+    }
+
+    private func inWindow(_ view: CcxTerminalView) -> NSWindow {
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        return window
+    }
+
+    func testTheCaretFollowsTheComposedText() {
+        let (view, _) = makeView()
+        let window = inWindow(view)
+        defer { window.close() }
+        view.feed(text: "ab")
+        let cell = view.cellSize.width
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let start = caretX(view)
+        XCTAssertEqual(start, 2 * cell, accuracy: 0.5)
+        for text in ["v", "vi", "viê", "việt"] {
+            compose(view, text)
+            XCTAssertEqual(caretX(view), start + CGFloat(text.count) * cell, accuracy: cell * 0.3, text)
+            XCTAssertEqual(anchorX(view), start, accuracy: cell * 0.3, "the candidate window stays at the start")
+        }
+        compose(view, "việt", caret: 1)
+        XCTAssertEqual(caretX(view), start + cell, accuracy: cell * 0.3)
+        // Output that moves the terminal's cursor meanwhile takes the composed text and the caret along.
+        view.feed(text: "\u{1b}[1;11H")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(caretX(view), 11 * cell, accuracy: cell * 0.3)
+        view.insertText("việt", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(caretX(view), 10 * cell, accuracy: 0.5, "back at the terminal's cursor")
+    }
+
+    private func key(_ chars: String, _ plain: String, code: UInt16, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                         characters: chars, charactersIgnoringModifiers: plain, isARepeat: false, keyCode: code)!
+    }
+
+    func testAKeyTheInputMethodDoesNotUseCommitsTheTextFirst() {
+        let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        for (event, want) in [
+            (key(left, left, code: 123, [.option, .function, .numericPad]), "\u{1b}b"),
+            (key(left, left, code: 123, [.function, .numericPad]), "\u{1b}[D"),
+            (key("\r", "\r", code: 36, []), "\r"),
+            (key("\u{3}", "c", code: 8, .control), "\u{3}"),
+        ] {
+            let (view, sink) = makeView()
+            view.optionAsMetaKey = true
+            compose(view, "việt")
+            view.keyDown(with: event)
+            XCTAssertFalse(view.hasMarkedText())
+            XCTAssertEqual(sink.text, "việt" + want, "key \(event.keyCode)")
+        }
+    }
+
+    func testOptionArrowsStillMoveByWordsAfterVietnameseText() {
+        let (view, sink) = makeView()
+        view.optionAsMetaKey = true
+        compose(view, "việt")
+        view.insertText("việt ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        sink.sent = []
+        let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        view.keyDown(with: key(left, left, code: 123, [.option, .function, .numericPad]))
+        XCTAssertEqual(sink.text, "\u{1b}b")
+        sink.sent = []
+        let right = String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        view.keyDown(with: key(right, right, code: 124, [.option, .function, .numericPad]))
+        XCTAssertEqual(sink.text, "\u{1b}f")
+        sink.sent = []
+        view.keyDown(with: key(right, right, code: 124, [.option, .shift, .function, .numericPad]))
+        XCTAssertEqual(sink.text, "\u{1b}[1;4C", "with another modifier: the key itself")
     }
 
     func testCaretRectIsOnScreenForTheCandidateWindow() {

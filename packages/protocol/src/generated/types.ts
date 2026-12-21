@@ -4066,10 +4066,16 @@ export type PtyServerMessage = {
      */
     clientId?: string;
     code?:     number;
-    message?:  string;
-    role?:     PtyRole;
-    threadId?: string;
-    type:      PtyServerMessageType;
+    /**
+     * In `ready`, true when the client asked for it (`?lineScroll=true`): a wheel report
+     * scrolls the history one line instead of five, so the client sends one per line and
+     * scrolling is smooth.
+     */
+    lineScroll?: boolean;
+    message?:    string;
+    role?:       PtyRole;
+    threadId?:   string;
+    type:        PtyServerMessageType;
     /**
      * Grouped tmux view session (`ccx-view-<clientId>`, ADR 0001 D32).
      */

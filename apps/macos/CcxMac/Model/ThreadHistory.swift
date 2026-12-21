@@ -27,6 +27,8 @@ final class ThreadHistory {
     @ObservationIgnored private let api: any DaemonAPI
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var scrollTask: Task<Void, Never>?
+    @ObservationIgnored private var scrolledSinceRead = false
     @ObservationIgnored private var generation = 0
     /// Debounce while typing.
     @ObservationIgnored var debounce: Duration = .milliseconds(220)
@@ -185,11 +187,18 @@ final class ThreadHistory {
         pollTask = nil
     }
 
-    /// The wheel moved the terminal: read the position soon (tmux enters copy mode on the first wheel-up).
+    /// The wheel moved the terminal: read the position soon (tmux enters copy mode on the first wheel-up). One read at a
+    /// time, however many wheel events a swipe has: each asks tmux, which is busy scrolling.
     func noteScrolled() {
-        Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(120))
-            await self?.refreshPosition()
+        scrolledSinceRead = true
+        guard scrollTask == nil else { return }
+        scrollTask = Task { [weak self] in
+            while self?.scrolledSinceRead == true {
+                try? await Task.sleep(for: .milliseconds(150))
+                self?.scrolledSinceRead = false
+                await self?.refreshPosition()
+            }
+            self?.scrollTask = nil
             if self?.isScrolledBack == true { self?.startPolling() }
         }
     }

@@ -16,8 +16,8 @@
  *   periodic sweep interrupts open rows of sessions whose process is gone (session ended, thread
  *   exited/dormant/failed/deleted).
  */
-import { stat } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { Agent, SessionLineageVia, TranscriptMessage } from "@ccx/protocol";
 import { folderGate } from "../access";
 import { agentKindForTool, OPEN_AGENT_STATUSES } from "../agents/tracker";
@@ -37,7 +37,7 @@ import type {
 } from "../interfaces";
 import type { ForkThreadSink } from "./fork-sink";
 import { notificationKey } from "./normalize";
-import { classifyTranscriptPath } from "./paths";
+import { classifyTranscriptPath, isWorkflowAgentPath } from "./paths";
 import {
   type AgentMetaUpdate,
   type DefaultTranscriptTailer,
@@ -452,13 +452,44 @@ export class TranscriptPipeline {
 
   /** D21 inference: open rows whose session ended or whose thread's process is gone. */
   async sweep(at: number): Promise<Agent[]> {
-    const out: Agent[] = [];
+    const out: Agent[] = await this.closeEndedWorkflowAgents(at);
     const sessions = new Set(this.d.store.listAgents({ status: OPEN_AGENT_STATUSES }).map((a) => a.sessionId));
     for (const sid of sessions) {
       const s = this.d.store.getSession(sid);
       const t = s ? this.d.store.getThread(s.threadId) : undefined;
       const gone = !s || s.endedAt !== undefined || !t || GONE_THREAD_STATUSES.has(t.status);
       if (gone) out.push(...(await this.interruptSession(sid, at)));
+    }
+    return out;
+  }
+
+  /**
+   * Open agents of a workflow whose SubagentStop was missed (the daemon was down): the run's journal has a line for
+   * each agent's start and result. Nothing else would close them before the whole run ends.
+   */
+  private async closeEndedWorkflowAgents(at: number): Promise<Agent[]> {
+    const runs = new Map<string, Agent[]>();
+    for (const a of this.d.store.listAgents({ status: OPEN_AGENT_STATUSES, kind: "subagent" })) {
+      if (!a.agentId || !a.transcriptPath || !isWorkflowAgentPath(a.transcriptPath)) continue;
+      const dir = dirname(a.transcriptPath);
+      runs.set(dir, [...(runs.get(dir) ?? []), a]);
+    }
+    const out: Agent[] = [];
+    for (const [dir, agents] of runs) {
+      const ended = endedInJournal(await readFile(join(dir, "journal.jsonl"), "utf8").catch(() => ""));
+      for (const a of agents) {
+        const agentId = a.agentId as string;
+        if (!ended.has(agentId)) continue;
+        out.push(
+          ...this.apply({
+            kind: "subagent_stop",
+            sessionId: a.sessionId,
+            agentId,
+            transcriptPath: a.transcriptPath as string,
+            at,
+          }),
+        );
+      }
     }
     return out;
   }
@@ -526,4 +557,24 @@ async function lastWrite(path: string): Promise<number | undefined> {
   } catch {
     return undefined;
   }
+}
+
+/** Agents of a workflow run whose last line in its `journal.jsonl` is not their start. */
+export function endedInJournal(journal: string): Set<string> {
+  const ended = new Set<string>();
+  for (const line of journal.split("\n")) {
+    // Results can be long; the last line may be half written.
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof entry !== "object" || entry === null) continue;
+    const { type, agentId } = entry as { type?: unknown; agentId?: unknown };
+    if (typeof agentId !== "string") continue;
+    if (type === "started") ended.delete(agentId);
+    else ended.add(agentId);
+  }
+  return ended;
 }

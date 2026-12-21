@@ -120,7 +120,8 @@ _ccx_selfdir=$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)
 _ccx_is_shim() {
   [ "$1" -ef "$_ccx_self" ] && return 0
   [ "$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)" = "$_ccx_selfdir" ] && return 0
-  head -c 256 "$1" 2>/dev/null | tr -d '\\000' | grep -q '${SHIM_MARKER}'
+  # LC_ALL=C: the real claude is a binary, and in a UTF-8 locale tr stops at it with "Illegal byte sequence".
+  head -c 256 "$1" 2>/dev/null | LC_ALL=C tr -d '\\000' | LC_ALL=C grep -q '${SHIM_MARKER}'
 }
 real=
 if [ -z "$_ccx_looped" ] && [ -n "\${CCX_REAL_CLAUDE-}" ] && [ -x "$CCX_REAL_CLAUDE" ] && [ ! -d "$CCX_REAL_CLAUDE" ] &&
