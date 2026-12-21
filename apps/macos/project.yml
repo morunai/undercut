@@ -65,6 +65,8 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Design/DesignTokens.swift
         group: Shared
+      - path: ../ios/Ccx/Design/Clock.swift
+        group: Shared
       - path: ../ios/Ccx/Model/Brand.swift
         group: Shared
       - path: ../ios/Ccx/Data/Pairing.swift

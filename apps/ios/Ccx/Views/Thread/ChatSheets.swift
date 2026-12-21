@@ -777,7 +777,7 @@ private struct TaskCard: View {
     @ViewBuilder private var subtitle: some View {
         let kind = agent.kind == .shell ? "Shell" : "Agent"
         if agent.isLive {
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            TimelineView(.aligned(every: 1)) { ctx in
                 Text("\(kind) · \(Format.duration(ctx.date.timeIntervalSince(agent.startedDate)))")
                     .monospacedDigit()
             }
@@ -800,7 +800,7 @@ private struct UsagePage: View {
 
     var body: some View {
         let line = store.state.statuslines[threadId]
-        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+        TimelineView(.aligned(every: 30)) { ctx in
             let now = ctx.date
             let lines = store.state.statuslines.values
             let five = AccountLimits.fiveHour(lines, now: now)

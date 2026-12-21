@@ -665,7 +665,7 @@ struct PermissionCard: View {
             .controlSize(.large)
             .disabled(resolving != nil || store.isOffline)
 
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            TimelineView(.aligned(every: 1)) { ctx in
                 let left = max(0, request.expiresDate.timeIntervalSince(ctx.date))
                 // How long the phone has is the part that matters: it leads, in the card's colour.
                 Text("\(Text(Format.countdown(left)).foregroundStyle(CCXStatus.needsInput.fg).fontWeight(.semibold)) left to answer here · the terminal can answer too")

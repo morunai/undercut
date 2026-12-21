@@ -459,7 +459,7 @@ struct WorkingLine: View {
     private static let frames = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"]
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.12)) { ctx in
+        TimelineView(.aligned(every: 0.12)) { ctx in
             let tick = Int(ctx.date.timeIntervalSinceReferenceDate / 0.12)
             HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
                 Text(Self.frames[tick % Self.frames.count])
