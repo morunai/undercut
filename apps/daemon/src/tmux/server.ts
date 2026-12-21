@@ -309,7 +309,12 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
       ...["set-option", "-w", "-t", target, LAZY_OPTION, name, ";"],
       ...["respawn-pane", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
     ];
-    const r = await this.runForking(args, undo);
+    const direct = [
+      ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, ...envArgs, "--", ...argv, ";"],
+      ...windowOptions(target, "thread"),
+      ...["set-option", "-w", "-t", target, LAZY_OPTION, name],
+    ];
+    const r = await this.runForking(args, { undo, direct });
     if (r.code !== 0) {
       await undo();
       throw tmuxError("new-window", r);
