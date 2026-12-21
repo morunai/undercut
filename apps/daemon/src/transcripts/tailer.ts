@@ -46,9 +46,10 @@ import type {
   TranscriptTailer,
   Unsubscribe,
 } from "../interfaces";
-import { FileTail, type ParsedTranscript, TranscriptFileCache } from "./file";
+import { FileTail, TranscriptFileCache } from "./file";
 import { DefaultTranscriptNormalizer, normalizeRaw, type ToolResultFact } from "./normalize";
-import { pageChain } from "./page";
+import { pageEntries, pageMessages } from "./page";
+import type { ParsedTranscript } from "./parsed";
 import {
   classifyTranscriptPath,
   isSafeId,
@@ -412,12 +413,21 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
     if (query.agentId !== undefined) page.agentId = query.agentId;
     if (!path) return page; // D4.5: an interactive fork has no file until its first turn.
     const ctx = query.agentId === undefined ? { sessionId } : { sessionId, agentId: query.agentId };
-    const parsed = await this.cache.read(path, ctx);
-    if (!parsed) return page;
-    const chain = pageChain(parsed, query.cursor === undefined ? { limit } : { limit, cursor: query.cursor });
-    page.messages = chain.messages;
-    if (chain.nextCursor) page.nextCursor = chain.nextCursor;
-    return page;
+    const opts = query.cursor === undefined ? { limit } : { limit, cursor: query.cursor };
+    // The file can be replaced between its parse and the read of the page's lines: then once more.
+    for (let attempt = 0; ; attempt++) {
+      const whole = attempt === 3;
+      const parsed = whole ? await this.cache.readWhole(path, ctx) : await this.cache.read(path, ctx);
+      if (!parsed) return page;
+      const lines = pageEntries(parsed, opts);
+      const messages = whole
+        ? lines.entries.map((e) => e.messages ?? [])
+        : await this.cache.messages(parsed, lines.entries);
+      if (!messages) continue;
+      page.messages = pageMessages(parsed, lines.entries, messages);
+      if (lines.nextCursor) page.nextCursor = lines.nextCursor;
+      return page;
+    }
   }
 
   /** Transcript file of a thread's session (or one of its subagents), checked like `page`. */
@@ -498,7 +508,10 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       // Cheap skip for rescans: nothing changed since the last read.
       st = safeStat(path);
       if (!st) return undefined;
-      if (f.tail && !f.dirty && !f.timer && st.size === f.tail.offset && st.ino === f.tail.inode) return st;
+      if (f.tail && !f.dirty && !f.timer && st.size === f.tail.offset && st.ino === f.tail.inode) {
+        this.cache.changed(path, st);
+        return st;
+      }
       if (f.ref.kind === "meta" && f.metaSig === `${st.size}:${st.mtimeMs}`) return st;
     } else {
       const ref = classifyTranscriptPath(this.projectsDir, path);
@@ -605,7 +618,6 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       }
       for (const t of line.toolResults) batch.toolResults.push(line.ts === undefined ? t : { ...t, ts: line.ts });
     }
-    if (f.ref.kind === "main") this.cache.invalidate(f.ref.path);
     const empty =
       batch.messages.length === 0 &&
       batch.meta.length === 0 &&
