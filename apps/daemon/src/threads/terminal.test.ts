@@ -123,9 +123,9 @@ describe("claude shim", () => {
     expect(runShim(shim, ["x"], { ...env, PATH: path })).toBe("real: x hooks= cc=");
   });
 
-  test("the real claude is a binary: the shim check says nothing about its bytes in a UTF-8 locale", () => {
-    const binDir = join(home, "binarybin");
-    mkdirSync(binDir, { recursive: true });
+  // macOS: its tr is the one that complains, and its /bin/echo is a program under any name.
+  test.skipIf(process.platform !== "darwin")("a binary claude: the shim check prints nothing in a UTF-8 locale", () => {
+    const binDir = tempDir("binary-claude-");
     symlinkSync("/bin/echo", join(binDir, "claude"));
     const r = spawnSync("/bin/sh", [shim, "hello"], {
       env: { PATH: `${paths.shimDir}:${binDir}:/usr/bin:/bin`, HOME: home, LANG: "en_US.UTF-8" },
