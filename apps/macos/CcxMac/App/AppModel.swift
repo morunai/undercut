@@ -597,6 +597,7 @@ final class AppModel {
         let h = history(t.id)
         Task { await h.jumpToLive() }
         terminals.existing(.thread(t.id))?.scrolledBack = false
+        terminals.existing(.thread(t.id))?.view.forgetProgramSelection()
     }
 
     // MARK: Shell vs Claude (Q6)

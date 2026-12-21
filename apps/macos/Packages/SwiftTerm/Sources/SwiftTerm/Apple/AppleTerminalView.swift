@@ -2445,6 +2445,15 @@ extension TerminalView {
         }
     }
     
+    /// Text is being composed at the cursor: its caret shows also where the program hides the terminal's.
+    private var isComposingText: Bool {
+        #if os(macOS)
+        return hasMarkedText()
+        #else
+        return false
+        #endif
+    }
+
     func updateCursorPosition()
     {
         guard let caretView else { return }
@@ -2458,7 +2467,7 @@ extension TerminalView {
             return
         } else if terminal.cursorHidden == false && caretView.superview != self {
             addSubview(caretView)
-        } else if terminal.cursorHidden == true && caretView.superview == self {
+        } else if terminal.cursorHidden == true && caretView.superview == self && !isComposingText {
             caretView.removeFromSuperview()
         }
         let doublePosition = buffer.lines [vy].renderMode == .single ? 1.0 : 2.0

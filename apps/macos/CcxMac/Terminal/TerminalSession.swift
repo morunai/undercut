@@ -213,9 +213,9 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         guard let pty else { return }
         let bytes = pty.drain()
         guard !bytes.isEmpty else { return }
-        if resyncing { return }
         // A long copy (OSC 52) is no flood: dropping it would lose what the user just selected.
         let carriesCopy = clipboardScan.carriesCopy(bytes)
+        if resyncing { return }
         if bytes.count > Self.resyncThreshold, !carriesCopy, !Self.directFeed, phase == .ready {
             resync()
             return
@@ -427,10 +427,14 @@ struct ClipboardScan {
     private static let start = Data("\u{1b}]52;".utf8)
     /// The last frame ended inside a copy.
     private(set) var isOpen = false
+    /// The end of the last frame: a copy's start may be split between two.
+    private var tail = Data()
 
     /// Whether `bytes` has a copy in it, or part of one.
     mutating func carriesCopy(_ bytes: [UInt8]) -> Bool {
-        let data = Data(bytes)
+        let data = tail + bytes
+        // After a copy's start the tail would find it again.
+        defer { tail = isOpen ? Data() : Data(data.suffix(Self.start.count - 1)) }
         let wasOpen = isOpen
         var from = data.startIndex
         if let last = data.range(of: Self.start, options: .backwards) {
