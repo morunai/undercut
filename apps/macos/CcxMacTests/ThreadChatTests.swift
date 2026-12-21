@@ -89,6 +89,8 @@ final class ThreadChatTests: XCTestCase {
         }
         api.transcriptPages = [nil: page("recent", next: "older"), "older": page("early")]
         let store = MacStore(api: api)
+        store.transcriptShown(TranscriptKey(threadId: thread.id, agentId: nil))
+        _ = store.feed(TranscriptKey(threadId: thread.id, agentId: nil))
         store.apply(.transcriptAppended(threadId: thread.id, agentId: nil, messages: [message("main")]))
         await store.loadTranscript(threadId: thread.id, agentId: "agent")
         XCTAssertTrue(store.hasOlderTranscript(threadId: thread.id, agentId: "agent"))
