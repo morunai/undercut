@@ -10,6 +10,7 @@
  *
  * - when a pane it calls alive has no process any more: tmux reports the end of a pane only after its terminal closed;
  * - when a window has several panes (split by hand): changing the active one leaves no trace in the processes;
+ * - when the daemon released a lazy placeholder since: tmux clears its mark before the process shows anything;
  * - when it is older than MAX_AGE_MS, for what no process shows: a window renamed, or an option set, by hand.
  *
  * Without the process reader every call lists. Whoever acts on a window (open, send, delete) asks tmux itself.
@@ -22,7 +23,7 @@ import type { CcxTmuxWindowInfo, CliTmux, TmuxOverview } from "./adapter";
 export const MAX_AGE_MS = 11_000;
 
 export interface TmuxFeedDeps {
-  tmux: Pick<CliTmux, "overview"> & { panePaths(): Promise<Map<string, string>> };
+  tmux: Pick<CliTmux, "overview"> & { panePaths(): Promise<Map<string, string>>; released(): number };
   processes?: () => ProcessReader | undefined;
   now?: () => number;
 }
@@ -45,6 +46,8 @@ interface Listing {
   children: string | undefined;
   /** Placeholders and their command lines: they become the program without a new process, maybe under one name. */
   waiting: ReadonlyMap<number, string | undefined>;
+  /** CliTmuxServer.released() when it was asked for. */
+  released: number;
   /** The socket the server answered on (a file; replaced when another server takes the name). */
   socket: string | undefined;
 }
@@ -105,7 +108,12 @@ export class TmuxFeed {
     // One under way may have begun before what the caller just did (a new window): used only if it holds below.
     await this.reading?.catch(() => undefined);
     const last = this.last;
-    if (last?.overview && last.children !== undefined && this.now() - last.at < MAX_AGE_MS) {
+    if (
+      last?.overview &&
+      last.children !== undefined &&
+      last.released === this.deps.tmux.released() &&
+      this.now() - last.at < MAX_AGE_MS
+    ) {
       const now = this.children(last.overview.pid);
       if (now?.key === last.children && [...last.waiting].every(([pid, args]) => now.args(pid) === args)) {
         return last.overview;
@@ -124,6 +132,7 @@ export class TmuxFeed {
 
   private async list(): Promise<Listing> {
     const at = this.now();
+    const released = this.deps.tmux.released();
     // Before asking: what changes while tmux answers makes the next look differ, so it is never missed.
     const known = this.last?.overview?.pid;
     const before = known === undefined ? undefined : this.children(known);
@@ -142,6 +151,7 @@ export class TmuxFeed {
       at,
       children: reusable ? before.key : undefined,
       waiting: new Map(waiting.map((pid) => [pid, argsBefore.get(pid)] as const)),
+      released,
       socket: overview ? socketId(overview.socketPath) : undefined,
     };
     return this.last;
