@@ -57,6 +57,7 @@ import { ensureTerminalFiles, type TerminalPaths } from "./threads/terminal";
 import { TitleMonitor } from "./threads/titles";
 import { WorktreeTracker } from "./threads/worktree-tracker";
 import { createTmuxServer } from "./tmux";
+import { TmuxFeed } from "./tmux/feed";
 import { createTranscripts, type Transcripts } from "./transcripts";
 import { DAEMON_BUILD, DAEMON_CAPABILITIES, DAEMON_VERSION } from "./version";
 
@@ -199,6 +200,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       ...(opts.submitDelayMs === undefined ? {} : { submitDelayMs: opts.submitDelayMs }),
     });
 
+    // What the periodic jobs below read of tmux: one listing for all of them, renewed when something changed.
+    const tmuxFeed = new TmuxFeed({ tmux });
+
     // What every launched claude gets (D27, D33, hooks for managed threads). Written once per start.
     // Hook scripts on disk: packages/hooks/bin from source; the binary's embedded copies in $CCX_HOME/hooks.
     const hookBinDir = opts.launchHooks === false ? undefined : dirname(extractHookBins(config.home).hookBin);
@@ -268,6 +272,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       ids,
       clock,
       tmux,
+      windows: () => tmuxFeed.listWindows(),
       lane: (laneId) => lanes.get(laneId),
       ...(env.HOME ? { home: env.HOME } : {}),
       ...(opts.terminalMonitorMs !== undefined ? { intervalMs: opts.terminalMonitorMs } : {}),
@@ -350,7 +355,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     const elsewhere = new ElsewhereTracker({
       store,
       bus,
-      tmux,
+      tmux: tmuxFeed,
       clock,
       threads,
       ...(opts.elsewhereMs !== undefined ? { intervalMs: opts.elsewhereMs } : {}),
@@ -480,7 +485,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     // Live panes (each a pty of the Mac) for health, counted off the request path every 10 s.
     let shellCount: ShellCount | undefined;
     const countShells = async () => {
-      const live = await tmux.livePanes().catch(() => undefined);
+      const live = await tmuxFeed.livePanes().catch(() => undefined);
       if (live !== undefined) shellCount = { live, checkedAt: clock.now() };
     };
     void countShells();
@@ -630,7 +635,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     }
     const monitor = new PaneMonitor({
       store,
-      tmux,
+      tmux: tmuxFeed,
       threads,
       bus,
       clock,
@@ -676,7 +681,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     if (opts.titleMs !== 0) {
       const titles = new TitleMonitor({
         store,
-        tmux,
+        tmux: tmuxFeed,
         autoTitle: (id, title, source) => threads.autoTitle(id, title, source),
         ...(env.HOME ? { home: env.HOME } : {}),
         ...(opts.titleMs !== undefined ? { intervalMs: opts.titleMs } : {}),
@@ -688,7 +693,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     // tmux lost while the daemon runs: rebuild within ~2 s, resume what was pinned or working, say what stopped.
     if (opts.tmuxWatchMs !== 0) {
       const watchdog = new TmuxWatchdog({
-        tmux,
+        tmux: {
+          serverPid: () => tmux.serverPid(),
+          stillServing: (pid) => tmuxFeed.stillServing(pid),
+        },
         store,
         clock,
         recover: async (eager) => {

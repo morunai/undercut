@@ -52,6 +52,8 @@ export interface AuxTerminalsDeps {
   ids: IdProvider;
   clock: Clock;
   tmux: Pick<TmuxAdapter, "ensureSession" | "newWindow" | "respawn" | "killWindow" | "listWindows">;
+  /** The windows for the monitor pass (tmux/feed.ts); default: ask tmux. */
+  windows?: () => Promise<TmuxWindowInfo[]>;
   /** ADR 0003 lanes (LaneTracker.get): `cwd: "lane_…"`. */
   lane?: (laneId: string) => Lane | undefined;
   /** Default: $SHELL, else /bin/zsh. */
@@ -240,7 +242,7 @@ export class AuxTerminals {
   private async pass(): Promise<void> {
     const terminals = this.deps.store.listTerminals();
     const threads = this.deps.store.listThreads().filter((t) => !t.unmanaged && t.tmuxWindow);
-    const all = await this.deps.tmux.listWindows();
+    const all = await (this.deps.windows ?? (() => this.deps.tmux.listWindows()))();
     if (all.length === 0 && terminals.length === 0 && !threads.some((t) => t.ports?.length)) return;
     const byName = new Map(all.map((w) => [w.name, w] as const));
     const auxWindows = new Map(all.filter((w) => w.ccxKind === "aux").map((w) => [w.name, w] as const));
