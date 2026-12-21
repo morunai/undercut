@@ -596,6 +596,8 @@ export interface TmuxViewSessions {
   attachArgv(view: string, opts?: { ignoreSize?: boolean }): readonly string[];
   /** Switch the `ignore-size` flag of the client(s) attached to `view` (size control handed over). */
   setIgnoreSize?(view: string, ignore: boolean): Promise<void>;
+  /** Wheel reports from `view`'s client scroll the history one line each (default: five). */
+  setLineScroll?(view: string): Promise<void>;
 }
 
 /** Everything the tmux track implements on the dedicated server. */
@@ -667,7 +669,7 @@ export interface PtyBridge {
     threadId: string,
     size: PtySize,
     onData: (chunk: Uint8Array) => void,
-    opts?: { role?: PtyRole },
+    opts?: { role?: PtyRole; lineScroll?: boolean },
   ): Promise<PtySession>;
   /** Daemon shutdown: close every session (tmux and claude keep running). */
   closeAll(): Promise<void>;

@@ -73,17 +73,49 @@ export const COPY_MODE_ANY = [
   ...["if-shell", "-F", IS_KEY, "send-keys -X cancel ; send-keys"],
   `if-shell -F "${FOCUSED}" "set-option -u ${FOCUS_OPTION}"`,
 ];
-const COPY_AFTER_CLICK = ["run-shell", "-d", "0.3", "\\;", "send-keys", "-X", "copy-pipe-and-cancel"];
-/** tmux's default mouse bindings of both copy-mode tables (3.6a); `\;` separates the commands of one binding. */
-const COPY_MODE_MOUSE: readonly (readonly [string, ...string[]])[] = [
-  ["MouseDown1Pane", "select-pane"],
-  ["MouseDrag1Pane", "select-pane", "\\;", "send-keys", "-X", "begin-selection"],
-  ["MouseDragEnd1Pane", "send-keys", "-X", "copy-pipe-and-cancel"],
-  ["WheelUpPane", "select-pane", "\\;", "send-keys", "-X", "-N", "5", "scroll-up"],
-  ["WheelDownPane", "select-pane", "\\;", "send-keys", "-X", "-N", "5", "scroll-down"],
-  ["DoubleClick1Pane", "select-pane", "\\;", "send-keys", "-X", "select-word", "\\;", ...COPY_AFTER_CLICK],
-  ["TripleClick1Pane", "select-pane", "\\;", "send-keys", "-X", "select-line", "\\;", ...COPY_AFTER_CLICK],
+/**
+ * A mouse selection is copied when the button is released and stays highlighted, in the view it was made in (stock
+ * tmux clears it and jumps to live at once). A click drops it; so does typing (`Any`). At the live screen the click
+ * also leaves copy mode, where output is held back; scrolled back, it keeps the view.
+ *
+ * The copy waits a moment: until the client has drawn the mode it just entered, tmux drops the OSC 52 (every double
+ * click, a quick drag). `stop-selection` pins the selection, or scrolling would extend it.
+ */
+const COPY = [
+  ...["run-shell", "-d", "0.05", "\\;"],
+  ...["if-shell", "-F", "#{selection_present}", "send-keys -X copy-pipe-no-clear ; send-keys -X stop-selection"],
 ];
+const DROP_SELECTION = ["if-shell", "-F", "#{scroll_position}", "send-keys -X clear-selection", "send-keys -X cancel"];
+/** The drag came back to where it started: nothing is selected, and copying it would empty the clipboard. */
+const EMPTY_SELECTION =
+  "#{&&:#{==:#{selection_start_x},#{selection_end_x}},#{==:#{selection_start_y},#{selection_end_y}}}";
+/** Set on the view session of a client that sends one wheel report per line (setLineScroll); others get tmux's five. */
+const LINE_SCROLL_OPTION = "@ccx_line_scroll";
+function wheel(command: string): string[] {
+  return ["if-shell", "-F", `#{${LINE_SCROLL_OPTION}}`, `send-keys -X ${command}`, `send-keys -X -N 5 ${command}`];
+}
+/** tmux's mouse bindings of both copy-mode tables, with the above; `\;` separates the commands of one binding. */
+const COPY_MODE_MOUSE: readonly (readonly [string, ...string[]])[] = [
+  ["MouseDown1Pane", "select-pane", "\\;", ...DROP_SELECTION],
+  ["MouseDrag1Pane", "select-pane", "\\;", "send-keys", "-X", "begin-selection"],
+  ["MouseDragEnd1Pane", "if-shell", "-F", EMPTY_SELECTION, commandString(DROP_SELECTION), commandString(COPY)],
+  ["WheelUpPane", "select-pane", "\\;", ...wheel("scroll-up")],
+  // Back at the live screen the mode ends, also when a drag (not the wheel) started it.
+  ["WheelDownPane", "select-pane", "\\;", ...wheel("scroll-down-and-cancel")],
+  ["DoubleClick1Pane", "select-pane", "\\;", "send-keys", "-X", "select-word", "\\;", ...COPY],
+  ["TripleClick1Pane", "select-pane", "\\;", "send-keys", "-X", "select-line", "\\;", ...COPY],
+];
+
+/** Double and triple clicks at the live screen: tmux's own bindings, but the selection stays. */
+const LIVE_MOUSE: readonly (readonly [string, string])[] = [
+  ["DoubleClick1Pane", "select-word"],
+  ["TripleClick1Pane", "select-line"],
+];
+
+/** The words of a binding as one command string (an if-shell branch). */
+function commandString(words: readonly string[]): string {
+  return words.map((w) => (w === "\\;" ? ";" : /^[\w.-]+$/.test(w) ? w : `"${w}"`)).join(" ");
+}
 
 /** One command list: the copy-mode tables above, rebuilt from scratch (idempotent; also replaces older setups). */
 export function copyModeArgs(): string[] {
@@ -91,6 +123,11 @@ export function copyModeArgs(): string[] {
   for (const table of COPY_MODE_TABLES) {
     args.push("unbind-key", "-a", "-T", table, ";", "bind-key", "-T", table, "Any", ...COPY_MODE_ANY, ";");
     for (const [key, ...command] of COPY_MODE_MOUSE) args.push("bind-key", "-T", table, key, ...command, ";");
+  }
+  for (const [key, select] of LIVE_MOUSE) {
+    args.push("bind-key", "-T", "root", key, "select-pane", "-t", "=", "\\;");
+    args.push("if-shell", "-F", "#{||:#{pane_in_mode},#{mouse_any_flag}}", "send-keys -M");
+    args.push(`copy-mode -H ; send-keys -X ${select} ; ${commandString(COPY)}`, ";");
   }
   // Session of the hook's client (its view session); tmux 3.3+ (on 3.2 a focus report leaves copy mode).
   args.push("set-hook", "-g", "client-focus-out", `set-option ${FOCUS_OPTION} 1`, ";");
@@ -544,6 +581,12 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
       const f = await this.run(["refresh-client", "-t", name, "-f", ignore ? "ignore-size" : "!ignore-size"]);
       if (f.code !== 0) throw viewError("refresh-client", f, view);
     }
+  }
+
+  async setLineScroll(view: string): Promise<void> {
+    checkView(view);
+    const r = await this.run(["set-option", "-t", `=${view}:`, LINE_SCROLL_OPTION, "1"]);
+    if (r.code !== 0) throw viewError("set-option", r, view);
   }
 
   /** Environment for an attach client (D31): no TMUX (not nested), xterm-256color. */

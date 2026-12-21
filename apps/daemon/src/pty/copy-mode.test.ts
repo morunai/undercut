@@ -193,13 +193,105 @@ describe("typing while scrolled back (real tmux client in a PTY)", () => {
     await waitUntil(() => /\[\d+\/\d+\]/.test(screen));
     await expectTyped("\r", "\r");
   });
+});
 
-  test("mouse selection still copies to the client clipboard (OSC 52) and returns to live", async () => {
+describe("line scroll (`?lineScroll=true`)", () => {
+  test("one line per wheel report for the client that asked, five for the others", async () => {
+    const bridge = new TmuxPtyBridge({ tmux, resolveWindow: (id) => id });
+    const smooth = await bridge.open(WINDOW, { cols: 80, rows: 24 }, () => {}, { lineScroll: true });
+    try {
+      const offset = async () => (await tmux.panePosition(paneId)).offset;
+      // The first report only enters copy mode.
+      smooth.write(WHEEL_UP.repeat(4));
+      await waitUntil(async () => (await offset()) === 3);
+      session.write(WHEEL_UP);
+      await waitUntil(async () => (await offset()) === 8);
+      smooth.write("\x1b[<65;10;5M");
+      await waitUntil(async () => (await offset()) === 7);
+      session.write("\x1b[<65;10;5M".repeat(2));
+      await waitUntil(async () => !(await inMode()));
+    } finally {
+      await smooth.close();
+    }
+  });
+});
+
+describe("mouse selection (real tmux client in a PTY)", () => {
+  const DRAG = "\x1b[<0;1;5M\x1b[<32;4;5M\x1b[<32;8;5M\x1b[<0;8;5m";
+  const CLICK = "\x1b[<0;30;9M\x1b[<0;30;9m";
+  /** Texts copied to the client clipboard (OSC 52) since `screen` was last cleared. */
+  const copied = () =>
+    [...screen.matchAll(/\]52;[^;]*;([A-Za-z0-9+/=]*)/g)].map((m) => Buffer.from(m[1] as string, "base64").toString());
+  const selected = () => tmuxRaw(socket, "display-message", "-p", "-t", paneId, "#{selection_present}").trim() === "1";
+  const offset = async () => (await tmux.panePosition(paneId)).offset;
+
+  test("scrolled back: a drag copies, stays selected in the same view, and a click drops it", async () => {
     await scrollBack();
+    const at = await offset();
     screen = "";
-    session.write("\x1b[<0;1;5M\x1b[<32;4;5M\x1b[<32;8;5M\x1b[<0;8;5m");
-    await waitUntil(() => screen.includes("\x1b]52;"));
-    await waitUntil(async () => !(await inMode()));
-    expect(tmuxRaw(socket, "show-buffer").length).toBeGreaterThan(0);
+    session.write(DRAG);
+    await waitUntil(() => copied().length > 0);
+    expect(copied()[0]?.trim()).toMatch(/^\d+$/);
+    await Bun.sleep(300);
+    expect(selected()).toBe(true);
+    expect(await offset()).toBe(at);
+    session.write(CLICK);
+    await waitUntil(() => !selected());
+    expect(await offset()).toBe(at);
+    await expectTyped("k", "k");
+  });
+
+  test("scrolling after a drag leaves the selection as it was", async () => {
+    await scrollBack();
+    session.write(DRAG);
+    await waitUntil(selected);
+    await Bun.sleep(200);
+    const ends = () =>
+      tmuxRaw(
+        socket,
+        ...["display-message", "-p", "-t", paneId],
+        "#{selection_start_x},#{selection_start_y} #{selection_end_x},#{selection_end_y}",
+      );
+    const before = ends();
+    const at = await offset();
+    session.write(WHEEL_UP);
+    await waitUntil(async () => (await offset()) > at);
+    expect(ends()).toBe(before);
+    await expectTyped("k", "k");
+  });
+
+  test("at the live screen: drag, double and triple click copy and stay; a click or a key returns to live", async () => {
+    const twice = "\x1b[<0;2;5M\x1b[<0;2;5m".repeat(2);
+    for (const gesture of [DRAG, twice, "\x1b[<0;2;5M\x1b[<0;2;5m".repeat(3)]) {
+      screen = "";
+      session.write(gesture);
+      await waitUntil(() => copied().length > 0);
+      expect(copied()[0]?.trim()).toMatch(/^\d+$/);
+      await Bun.sleep(300);
+      expect(selected()).toBe(true);
+      session.write(CLICK);
+      await waitUntil(async () => !(await inMode()));
+      // Not the next gesture's second click.
+      await Bun.sleep(400);
+    }
+    session.write(DRAG);
+    await waitUntil(selected);
+    await expectTyped("k", "k");
+    expect(await inMode()).toBe(false);
+  });
+
+  test("a click reported as a drag within one cell copies nothing: the clipboard is not emptied", async () => {
+    const tremor = "\x1b[<0;9;9M\x1b[<32;9;9M\x1b[<0;9;9m";
+    // Not the previous gesture's second click.
+    await Bun.sleep(400);
+    screen = "";
+    session.write(tremor);
+    await Bun.sleep(400);
+    expect(await inMode()).toBe(false);
+    await scrollBack();
+    session.write(tremor);
+    await Bun.sleep(400);
+    expect(copied()).toEqual([]);
+    await expectTyped("k", "k");
   });
 });
