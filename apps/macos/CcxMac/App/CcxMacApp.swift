@@ -158,6 +158,9 @@ struct AppCommands: Commands {
             Divider()
             Button("Show Next Tab") { model.selectNextTab() }.keyboardShortcut("]", modifiers: [.command, .shift])
             Button("Show Previous Tab") { model.selectPreviousTab() }.keyboardShortcut("[", modifiers: [.command, .shift])
+            Button("Go to Next Waiting Thread") { model.goToNextWaiting() }
+                .keyboardShortcut(.downArrow, modifiers: [.command, .control])
+                .disabled(model.store.sidebar.counts.input == 0)
             ForEach(1..<10) { n in
                 Button("Tab \(n)") { model.selectTab(number: n) }.keyboardShortcut(KeyEquivalent(Character("\(n)")))
             }

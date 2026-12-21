@@ -238,6 +238,56 @@ final class AppModelTests: XCTestCase {
         restored.close(.thread("b"))
         XCTAssertEqual(restored.selectedTab, .thread("a"))
     }
+
+    private func waitingModel(_ ids: [String], extra: [String: Any] = [:]) -> AppModel {
+        let defaults = scratchDefaults()
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
+        let api = FakeAPI()
+        let model = AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, bundled: nil, defaults: defaults),
+                             defaults: defaults)
+        let threads = ids.map { Fixtures.threadJSON(id: $0, status: "needs_input", extra: extra) }
+        model.store.load(try! WireCompat.decodeSnapshot(Fixtures.data(Fixtures.stateJSON(threads: threads))))
+        return model
+    }
+
+    func testNextWaitingGoesOnFromThePaneInUse() {
+        // Newest id first in the sidebar: c, b, a.
+        let model = waitingModel(["a", "b", "c"])
+        model.goToNextWaiting()
+        XCTAssertEqual(model.selectedTab, .thread("c"), "opens a thread that has no tab yet")
+        model.showChat(model.store.thread("b")!)
+        model.goToNextWaiting()
+        XCTAssertEqual(model.selectedTab, .thread("b"))
+        XCTAssertFalse(model.showsChat(model.store.thread("b")!), "the terminal, where the request is")
+
+        // Beside it already: its pane gets the keyboard and the split stays.
+        model.setSplit(.thread("a"))
+        model.goToNextWaiting()
+        XCTAssertEqual(model.split, .thread("a"))
+        XCTAssertEqual(model.activeTab, .thread("a"))
+        // From the right pane it opens in the left one, which is then the pane in use: the next press goes on.
+        model.goToNextWaiting()
+        XCTAssertEqual(model.activeTab, .thread("c"))
+        XCTAssertEqual(model.split, .thread("a"))
+        model.goToNextWaiting()
+        XCTAssertEqual(model.activeTab, .thread("b"))
+    }
+
+    func testNextWaitingWithNothingWaitingStaysPut() {
+        let model = waitingModel(["a"])
+        model.store.apply(.threadStatus(threadId: "a", status: .working))
+        model.open(.thread("x"))
+        model.goToNextWaiting()
+        XCTAssertEqual(model.selectedTab, .thread("x"))
+    }
+
+    func testNextWaitingOpensASessionOutsideTheAppReadOnly() {
+        let model = waitingModel(["a"], extra: ["unmanaged": true])
+        XCTAssertEqual(model.store.sidebar.nextWaiting(after: nil)?.unmanaged, true)
+        model.goToNextWaiting()
+        XCTAssertEqual(model.selectedTab, .thread("a"))
+        XCTAssertNil(model.terminals.existing(.thread("a")))
+    }
 }
 
 @MainActor

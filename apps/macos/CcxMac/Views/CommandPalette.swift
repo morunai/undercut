@@ -137,6 +137,11 @@ struct CommandPalette: View {
             ("panel", "Toggle Agents Panel", "sidebar.right", "⌘B"),
             ("settings", "Settings…", "gearshape", "⌘,"),
         ]
+        let waiting = store.sidebar.counts.input
+        if waiting > 0 {
+            out.append(PaletteItem(id: "a-next-waiting", kind: .action("next-waiting"), title: "Go to Next Waiting Thread",
+                                   subtitle: "\(waiting) waiting", symbol: "exclamationmark.circle", shortcut: "⌃⌘↓"))
+        }
         let projectName = model.currentProjectId.flatMap { store.project($0)?.name } ?? ""
         for a in actions {
             out.append(PaletteItem(id: "a-\(a.0)", kind: .action(a.0), title: a.1,
@@ -161,6 +166,7 @@ struct CommandPalette: View {
             case "rename": if let t = model.selectedThread { model.sheet = .renameThread(t.id) }
             case "panel": model.toggleAgentsPanel()
             case "settings": openSettings()
+            case "next-waiting": model.goToNextWaiting()
             case "new-group": model.newGroup()
             case "drawer": model.toggleDrawer()
             case "drawer-new": if let t = model.activeThread { model.newDrawerTerminal(t.id) }

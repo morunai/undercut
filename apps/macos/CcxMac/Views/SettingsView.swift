@@ -229,6 +229,7 @@ private struct ShortcutsPane: View {
         ("New Terminal", "⌘T"), ("New Claude Thread", "⌘N"), ("New Worktree Thread", "⇧⌘N"),
         ("Add Project", "⌘O"), ("Command Palette", "⌘K"), ("Close Tab", "⌘W"),
         ("Next / Previous Tab", "⇧⌘] / ⇧⌘["), ("Go to Tab 1–9", "⌘1 … ⌘9"),
+        ("Go to Next Waiting Thread", "⌃⌘↓"),
         ("Rename Thread", "⌘R"), ("Toggle Sidebar", "⌃⌘S"), ("Agents Panel", "⌘B"),
         ("Bigger / Smaller Text", "⌘+ / ⌘−"), ("Copy / Paste", "⌘C / ⌘V"),
         ("Find in Terminal History", "⌘F"), ("Next / Previous Match", "⌘G / ⇧⌘G"), ("Jump to Live", "⌘↓"),
