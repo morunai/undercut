@@ -237,7 +237,7 @@ struct SelectionHint: View {
                 Image(systemName: "text.cursor").foregroundStyle(Color.ccxAccentDefault)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Dragging selects and copies when you let go.").font(.system(size: 12, weight: .medium))
-                    Text("Hold ⇧ Shift while dragging for a Mac selection, then ⌘C. ⌘F finds anything in the history.")
+                    Text("It stays selected until you click or type. Right-click a path to open it or show it in Finder.")
                         .font(.system(size: 11)).foregroundStyle(Chrome.textSecondary)
                 }
                 Button("Got It") { model.selectionHintVisible = false }.buttonStyle(SecondaryButtonStyle())

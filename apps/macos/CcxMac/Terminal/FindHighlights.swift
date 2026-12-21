@@ -31,25 +31,7 @@ enum GridSearch {
         }
         var out: [GridHit] = []
         for row in 0..<terminal.rows {
-            guard let line = terminal.getLine(row: row) else { continue }
-            // The row's text, and the column each UTF-16 unit of it starts at (plus the end column).
-            var text = ""
-            var colOf: [Int] = []
-            var col = 0
-            while col < terminal.cols {
-                let cd = line[col]
-                let width = max(Int(cd.width), 1)
-                if cd.width == 0 {
-                    col += 1
-                    continue
-                }
-                let ch = terminal.getCharacter(for: cd)
-                let s = ch == "\0" ? " " : String(ch)
-                for _ in 0..<s.utf16.count { colOf.append(col) }
-                text += s
-                col += width
-            }
-            colOf.append(min(col, terminal.cols))
+            guard let (text, colOf) = rowText(in: terminal, row: row) else { continue }
             let ns = text as NSString
             for r in ranges(of: needle, in: ns, regex: regex, caseSensitive: query.caseSensitive) {
                 let start = colOf[r.location]
@@ -60,6 +42,29 @@ enum GridSearch {
             }
         }
         return out
+    }
+
+    /// A screen row's text, and the column each UTF-16 unit of it starts at (plus the end column).
+    static func rowText(in terminal: Terminal, row: Int) -> (text: String, colOf: [Int])? {
+        guard let line = terminal.getLine(row: row) else { return nil }
+        var text = ""
+        var colOf: [Int] = []
+        var col = 0
+        while col < terminal.cols {
+            let cd = line[col]
+            let width = max(Int(cd.width), 1)
+            if cd.width == 0 {
+                col += 1
+                continue
+            }
+            let ch = terminal.getCharacter(for: cd)
+            let s = ch == "\0" ? " " : String(ch)
+            for _ in 0..<s.utf16.count { colOf.append(col) }
+            text += s
+            col += width
+        }
+        colOf.append(min(col, terminal.cols))
+        return (text, colOf)
     }
 
     static func ranges(of needle: String, in text: NSString, regex: NSRegularExpression?, caseSensitive: Bool) -> [NSRange] {

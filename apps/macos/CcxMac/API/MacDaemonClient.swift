@@ -220,6 +220,8 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
             URLQueryItem(name: "cols", value: String(LiveDaemonClient.clamp(cols))),
             URLQueryItem(name: "rows", value: String(LiveDaemonClient.clamp(rows))),
             URLQueryItem(name: "role", value: "primary"),
+            // One line of history per wheel report; an older daemon ignores it (`ready` says).
+            URLQueryItem(name: "lineScroll", value: "true"),
         ])
         var req = URLRequest(url: url)
         authorize(&req)
