@@ -98,8 +98,9 @@ struct BoxDrawingRenderer {
         let lightPx = max(1, max(baseThicknessPx, minStrokePx))
         let heavyPx = max(1, lightPx * 2)
 
-        context.setFillColor(color.cgColor)
-        context.setStrokeColor(color.cgColor)
+        let cgColor = cachedCGColor(color)
+        context.setFillColor(cgColor)
+        context.setStrokeColor(cgColor)
 
         switch codePoint {
         case 0x2500: linesChar(lines: Lines(up: .none, right: .light, down: .none, left: .light), canvas: canvas, baseThicknessPx: baseThicknessPx)
