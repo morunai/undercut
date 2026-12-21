@@ -25,6 +25,7 @@ import {
   statSync,
   watch,
 } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
   TRANSCRIPT_PAGE_DEFAULT,
@@ -47,9 +48,10 @@ import type {
   TranscriptTailer,
   Unsubscribe,
 } from "../interfaces";
-import { FileTail, type ParsedTranscript, TranscriptFileCache } from "./file";
+import { FileTail, TranscriptFileCache } from "./file";
 import { DefaultTranscriptNormalizer, normalizeRaw, type ToolResultFact } from "./normalize";
-import { pageChain } from "./page";
+import { pageEntries, pageMessages } from "./page";
+import type { ParsedTranscript } from "./parsed";
 import {
   classifyTranscriptPath,
   isSafeId,
@@ -57,6 +59,7 @@ import {
   predictProjectDir,
   type TranscriptFileRef,
 } from "./paths";
+import { nextTurn, WorkSlice } from "./slices";
 
 /** TranscriptBatch plus the facts AgentTracker needs (line timestamps, toolUseResult ids). */
 export interface TailBatch extends TranscriptBatch {
@@ -69,6 +72,8 @@ export interface TailBatch extends TranscriptBatch {
   reset: boolean;
   /** The file was first seen after the tailer started (read from byte 0). */
   newFile: boolean;
+  /** A large read is emitted in parts: another batch follows, after the event loop had a turn. */
+  more: boolean;
 }
 
 /** `agent-<id>.meta.json` content (D19, D23: rewritten in place, re-read on change). */
@@ -145,6 +150,8 @@ interface Tracked {
   newFile: boolean;
   /** meta.json signature (size:mtime). */
   metaSig?: string;
+  /** What the parts of a read that is still going on said about the session. */
+  part?: Pick<TailBatch, "cwd" | "meta" | "reset">;
 }
 
 interface ShellWatch {
@@ -155,6 +162,8 @@ interface ShellWatch {
   lastSize: number;
 }
 
+/** Read, parsed and emitted without a pause (bytes): one or two milliseconds. */
+const STEP_BYTES = 256 << 10;
 const SHELL_WATCH_MAX_MS = 24 * 3600_000;
 const TRAILER_RE = /\[(?:exited with code (-?\d+)|(killed))\]\s*$/;
 
@@ -194,6 +203,9 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
   private readonly located = new Map<string, string>();
   private readonly discovered = new Set<string>();
   private readonly pendingDiscovery = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Files with more to read, one step of one file per turn of the event loop. */
+  private readonly backlog: Tracked[] = [];
+  private pump?: ReturnType<typeof setImmediate>;
 
   private readonly batchListeners = new Set<(b: TailBatch) => void>();
   private readonly sessionListeners = new Set<(s: DiscoveredSession) => void>();
@@ -203,6 +215,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
   private watcher?: FSWatcher;
   private poller?: ReturnType<typeof setInterval>;
   private running = false;
+  private scanning = false;
   private initialScanDone = false;
   private startedAt = 0;
 
@@ -253,7 +266,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
         // Without a working watch, every tick is a full rescan (as before).
         if (!this.watcher || now - lastFull >= this.opts.fullScanIntervalMs) {
           lastFull = now;
-          this.scan();
+          this.scanInTurns().catch((err) => this.log("transcript rescan failed", err));
         } else this.quickScan();
       }, this.opts.pollIntervalMs);
       unref(this.poller);
@@ -267,6 +280,9 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
     if (this.poller) clearInterval(this.poller);
     this.poller = undefined;
     for (const f of this.files.values()) if (f.timer) clearTimeout(f.timer);
+    if (this.pump) clearImmediate(this.pump);
+    this.pump = undefined;
+    for (const f of this.backlog.splice(0)) f.reading = false;
     for (const t of this.pendingDiscovery.values()) clearTimeout(t);
     this.pendingDiscovery.clear();
   }
@@ -357,6 +373,35 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
     return hit;
   }
 
+  /** locate() for many sessions: the project folders are listed once. Unknown and duplicate ids are left out. */
+  async locateAll(sessionIds: readonly string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const missing = new Map<string, string[]>();
+    const slice = new WorkSlice();
+    for (const id of sessionIds) {
+      const cached = this.located.get(id);
+      if (cached && isFile(cached)) out.set(id, cached);
+      else if (isSafeId(id)) missing.set(`${id}.jsonl`, []);
+      await slice.pause();
+    }
+    if (missing.size === 0) return out;
+    for (const slug of listDirs(this.projectsDir)) {
+      const dir = join(this.projectsDir, slug);
+      for (const name of await readdir(dir).catch(() => [])) missing.get(name)?.push(join(dir, name));
+    }
+    for (const [name, paths] of missing) {
+      const files = paths.filter(isFile);
+      const id = name.slice(0, -".jsonl".length);
+      if (files.length !== 1) {
+        this.located.delete(id);
+        continue;
+      }
+      this.located.set(id, files[0] as string);
+      out.set(id, files[0] as string);
+    }
+    return out;
+  }
+
   /** Subagent transcript of a session (flat or nested under workflows/). */
   async locateSubagent(sessionId: string, agentId: string): Promise<string | undefined> {
     if (!isSafeId(agentId)) throw new CcxError("bad_request", `invalid agent id "${agentId}"`);
@@ -413,12 +458,21 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
     if (query.agentId !== undefined) page.agentId = query.agentId;
     if (!path) return page; // D4.5: an interactive fork has no file until its first turn.
     const ctx = query.agentId === undefined ? { sessionId } : { sessionId, agentId: query.agentId };
-    const parsed = await this.cache.read(path, ctx);
-    if (!parsed) return page;
-    const chain = pageChain(parsed, query.cursor === undefined ? { limit } : { limit, cursor: query.cursor });
-    page.messages = chain.messages;
-    if (chain.nextCursor) page.nextCursor = chain.nextCursor;
-    return page;
+    const opts = query.cursor === undefined ? { limit } : { limit, cursor: query.cursor };
+    // The file can be replaced between its parse and the read of the page's lines: then once more.
+    for (let attempt = 0; ; attempt++) {
+      const whole = attempt === 3;
+      const parsed = whole ? await this.cache.readWhole(path, ctx) : await this.cache.read(path, ctx);
+      if (!parsed) return page;
+      const lines = pageEntries(parsed, opts);
+      const messages = whole
+        ? lines.entries.map((e) => e.messages ?? [])
+        : await this.cache.messages(parsed, lines.entries);
+      if (!messages) continue;
+      page.messages = pageMessages(parsed, lines.entries, messages);
+      if (lines.nextCursor) page.nextCursor = lines.nextCursor;
+      return page;
+    }
   }
 
   /** Transcript file of a thread's session (or one of its subagents), checked like `page`. */
@@ -434,6 +488,11 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
     return this.pathFor(sessionId, session?.transcriptPath, query.agentId);
   }
 
+  /** Where the line with `uuid` probably is in the transcript at `path`; undefined when it was not parsed lately. */
+  lineHint(path: string, uuid: string): { start: number; length: number } | undefined {
+    return this.cache.place(path, uuid);
+  }
+
   private async pathFor(sessionId: string, known: string | undefined, agentId: string | undefined) {
     if (agentId !== undefined) return this.locateSubagent(sessionId, agentId);
     return known && isFile(known) && classifyTranscriptPath(this.projectsDir, known) ? known : this.locate(sessionId);
@@ -441,8 +500,29 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
 
   // --- scanning ----------------------------------------------------------------------------------
 
-  /** One rescan of the tree (also run by the poll timer). Exposed for tests. */
+  /** One rescan of the tree. Exposed for tests. */
   scan(): void {
+    const steps = this.scanSteps();
+    while (!steps.next().done);
+  }
+
+  /** The poll timer's rescan: thousands of files, a few milliseconds at a time. */
+  private async scanInTurns(): Promise<void> {
+    if (this.scanning) return;
+    this.scanning = true;
+    try {
+      const slice = new WorkSlice();
+      for (const _ of this.scanSteps()) {
+        if (slice.used) await slice.pause();
+        if (!this.running) return;
+      }
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  /** A rescan that can be paused after every transcript. */
+  private *scanSteps(): Generator<void> {
     const now = this.clock.now();
     for (const slug of listDirs(this.projectsDir)) {
       const slugDir = join(this.projectsDir, slug);
@@ -454,6 +534,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
           const active =
             this.trackedSessions.has(sessionId) || (st !== undefined && now - st.mtimeMs < this.opts.activeWindowMs);
           if (active) this.scanSessionDir(slugDir, sessionId);
+          yield;
         }
       }
     }
@@ -475,6 +556,7 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       f.timer = undefined;
       this.readNow(f);
     }
+    while (this.backlog.length > 0) await nextTurn();
     for (const path of this.shells.keys()) this.checkShell(path);
   }
 
@@ -499,7 +581,10 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       // Cheap skip for rescans: nothing changed since the last read.
       st = safeStat(path);
       if (!st) return undefined;
-      if (f.tail && !f.dirty && !f.timer && st.size === f.tail.offset && st.ino === f.tail.inode) return st;
+      if (f.tail && !f.dirty && !f.timer && st.size === f.tail.offset && st.ino === f.tail.inode) {
+        this.cache.changed(path, st);
+        return st;
+      }
       if (f.ref.kind === "meta" && f.metaSig === `${st.size}:${st.mtimeMs}`) return st;
     } else {
       const ref = classifyTranscriptPath(this.projectsDir, path);
@@ -549,25 +634,42 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       return;
     }
     f.reading = true;
+    this.step(f);
+  }
+
+  /** One bounded step. The rest of a large read follows in later turns of the event loop. */
+  private step(f: Tracked): void {
+    let more = false;
     try {
       do {
         f.dirty = false;
         if (f.ref.kind === "meta") this.readMeta(f);
-        else this.readLines(f);
-      } while (f.dirty);
+        else more = this.readLines(f);
+      } while (f.dirty && !more);
     } catch (err) {
       this.log(`transcript read failed: ${f.ref.path}`, err);
-    } finally {
-      f.reading = false;
     }
+    if (more && this.running) {
+      this.backlog.push(f);
+      this.pump ??= setImmediate(() => this.drain());
+    } else f.reading = false;
   }
 
-  private readLines(f: Tracked): void {
+  private drain(): void {
+    this.pump = undefined;
+    const f = this.backlog.shift();
+    if (f) this.step(f);
+    if (this.backlog.length > 0) this.pump ??= setImmediate(() => this.drain());
+  }
+
+  /** Read, normalise and emit up to STEP_BYTES of what was appended. true: there is more. */
+  private readLines(f: Tracked): boolean {
     const tail = f.tail as FileTail;
-    const r = tail.read();
+    const r = tail.read(STEP_BYTES);
+    const more = r.more === true;
     if (r.dropped > 0) this.log(`transcript: dropped ${r.dropped} oversized line(s) in ${f.ref.path}`);
     if (r.reset) this.log(`transcript: ${f.ref.path} was replaced or truncated; re-reading`);
-    if (r.lines.length === 0) return;
+    if (r.lines.length === 0 && !f.part && !more) return false;
     const ctx =
       f.ref.agentId === undefined
         ? { sessionId: f.ref.sessionId }
@@ -580,8 +682,9 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       notifications: [],
       timedNotifications: [],
       toolResults: [],
-      reset: r.reset,
+      reset: r.reset || f.part?.reset === true,
       newFile: f.newFile,
+      more,
     };
     if (f.ref.agentId) batch.agentId = f.ref.agentId;
     for (const raw of r.lines) {
@@ -606,14 +709,23 @@ export class DefaultTranscriptTailer implements TranscriptTailer {
       }
       for (const t of line.toolResults) batch.toolResults.push(line.ts === undefined ? t : { ...t, ts: line.ts });
     }
-    if (f.ref.kind === "main") this.cache.invalidate(f.ref.path);
     const empty =
       batch.messages.length === 0 &&
       batch.meta.length === 0 &&
       batch.notifications.length === 0 &&
       batch.toolResults.length === 0;
-    if (!empty) this.emit(this.batchListeners, batch);
-    if (f.ref.kind === "main") this.maybeDiscover(f, batch);
+    // The last part always goes out: listeners may have waited for it.
+    if (!empty || (f.part && !more)) this.emit(this.batchListeners, batch);
+    if (more || f.part) {
+      f.part ??= { cwd: undefined, meta: [], reset: batch.reset };
+      f.part.cwd ??= batch.cwd;
+      f.part.reset ||= batch.reset;
+      f.part.meta.push(...batch.meta.filter((m) => m.kind === "derived_from"));
+    }
+    if (more) return true;
+    if (f.ref.kind === "main") this.maybeDiscover(f, f.part ?? batch);
+    f.part = undefined;
+    return false;
   }
 
   private foldSummary(

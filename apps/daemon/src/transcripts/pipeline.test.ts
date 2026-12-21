@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Thread } from "@ccx/protocol";
 import { ManualClock } from "../clock";
@@ -207,6 +207,39 @@ describe("auto-detected forks (D5/D6, D10, Q2)", () => {
   });
 });
 
+describe("the search for a parent (D5.2)", () => {
+  const line = (uuid: string, at: number, content = "x") =>
+    `${JSON.stringify({ type: "user", uuid, timestamp: new Date(at).toISOString(), message: { content } })}\n`;
+  const [parent, child] = ["e1000000-0000-4000-8000-000000000001", "e1000000-0000-4000-8000-000000000002"];
+
+  async function forked(parentWrittenAt: number): Promise<void> {
+    await boot([], { birthtime: (p) => (p.includes(parent) ? 1 : 2) });
+    claim("thr_a", child);
+    const dir = join(root, SLUG);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `${parent}.jsonl`);
+    writeFileSync(file, line("first", T0) + line("own", T0 + 1000));
+    utimesSync(file, parentWrittenAt / 1000, parentWrittenAt / 1000);
+    writeFileSync(join(dir, `${child}.jsonl`), line("first", T0) + line("new", T0 + 2000));
+    await settle();
+  }
+
+  test("a transcript that holds the copied line is found by it", async () => {
+    await forked(T0 + 1000);
+    expect(store.getSession(child)).toMatchObject({ parentSessionId: parent, forkPointMessageUuid: "first" });
+  });
+
+  test("a clock that was set back a little does not hide it", async () => {
+    await forked(T0 - 60_000);
+    expect(store.getSession(child)?.parentSessionId).toBe(parent);
+  });
+
+  test("a transcript last written long before the line cannot hold it and is not searched", async () => {
+    await forked(T0 - 24 * 3600_000);
+    expect(store.getSession(child)?.parentSessionId).toBeUndefined();
+  });
+});
+
 describe("D21 interrupted", () => {
   beforeEach(async () => {
     await boot([ASLUG]);
@@ -340,5 +373,34 @@ describe("session names (custom-title / ai-title)", () => {
     await settle();
     expect(seen.at(-1)).toEqual({ ...base, source: "custom-title", title: "Fix cart", explicit: false });
     expect(seen).toHaveLength(3);
+  });
+
+  test("a large read that arrives in parts gives one set of names", async () => {
+    const seen: Parameters<SessionTitleSink["sessionTitled"]>[0][] = [];
+    await boot([], { titles: { sessionTitled: (x) => seen.push(x) } });
+    const sid = "e0000000-0000-4000-8000-000000000002";
+    claim("thr_a", sid);
+    const line = (o: Record<string, unknown>) => `${JSON.stringify({ ...o, sessionId: sid })}\n`;
+    const filler = Array.from({ length: 100 }, (_, i) =>
+      line({ type: "user", uuid: `f${i}`, message: { content: "x".repeat(10_000) } }),
+    ).join("");
+    mkdirSync(join(root, SLUG), { recursive: true });
+    writeFileSync(
+      join(root, SLUG, `${sid}.jsonl`),
+      line({ type: "ai-title", aiTitle: "First" }) +
+        line({ type: "system", subtype: "local_command", uuid: "c", content: "<command-name>/rename</command-name>" }) +
+        line({ type: "custom-title", customTitle: "Old name" }) +
+        filler +
+        line({ type: "ai-title", aiTitle: "Second" }) +
+        filler.replaceAll('"uuid":"f', '"uuid":"g') +
+        line({ type: "custom-title", customTitle: "New name" }) +
+        filler.replaceAll('"uuid":"f', '"uuid":"h'),
+    );
+    await settle();
+    const base = { threadId: "thr_a", sessionId: sid, explicit: true, newFile: true };
+    expect(seen).toEqual([
+      { ...base, source: "ai-title", title: "Second" },
+      { ...base, source: "custom-title", title: "New name" },
+    ]);
   });
 });

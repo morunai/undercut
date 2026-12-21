@@ -8,7 +8,7 @@
  * Exposes the TranscriptTailer (page/track/locate), the AgentTracker (for HookIngest), the ForkDetector
  * and the pipeline (interruptSession / recoverAgents / sweep for D21).
  */
-import { readFileSync } from "node:fs";
+import { statSync } from "node:fs";
 import { dirname } from "node:path";
 import { DefaultAgentTracker } from "../agents/tracker";
 import { systemClock } from "../clock";
@@ -18,7 +18,14 @@ import { DefaultForkDetector, fileBirthtime } from "./lineage";
 import { DefaultTranscriptNormalizer } from "./normalize";
 import { resolveClaudeProjectsDir } from "./paths";
 import { type SessionTitleSink, TranscriptPipeline } from "./pipeline";
+import { UuidSearch } from "./search";
 import { DefaultTranscriptTailer, type TailerOptions } from "./tailer";
+
+/**
+ * How much earlier than a line's timestamp the last write of a file that holds it may appear to be: a clock that was
+ * set back in between.
+ */
+const CLOCK_SLACK_MS = 10 * 60_000;
 
 export interface CreateTranscriptsOptions {
   store: Store;
@@ -37,6 +44,8 @@ export interface CreateTranscriptsOptions {
   lineageDebounceMs?: number;
   /** D5.2 birth time source (tests inject one; default APFS birthtime). */
   birthtime?: (path: string) => number | undefined;
+  /** File that keeps, across runs, which transcripts were searched for which session's first message (search.ts). */
+  searchedPath?: string;
 }
 
 export interface Transcripts {
@@ -63,24 +72,25 @@ export function createTranscripts(opts: CreateTranscriptsOptions): Transcripts {
     log,
   });
   const agents = new DefaultAgentTracker({ store: opts.store, bus: opts.bus, clock, log });
+  const search = new UuidSearch(opts.searchedPath);
   const forks = new DefaultForkDetector({
     locate: (id) => tailer.locate(id),
     read: (path, sessionId) => tailer.cache.read(path, { sessionId }),
     birthtime: opts.birthtime ?? fileBirthtime,
-    mayContain: async (path, uuid) => {
-      try {
-        return readFileSync(path, "utf8").includes(uuid);
-      } catch {
-        return false;
+    mayContain: async (path, uuid, writtenAt) => {
+      // Forks copy lines with their timestamps, so a file last written before the line was cannot hold it. In a project
+      // folder that is nearly every file.
+      if (writtenAt !== undefined) {
+        const st = statSync(path, { throwIfNoEntry: false });
+        if (!st || st.mtimeMs < writtenAt - CLOCK_SLACK_MS) return false;
       }
+      return search.includes(path, uuid);
     },
     candidates: async (childPath) => {
       const seen = new Map<string, string>();
       for (const c of tailer.listProjectSessions(dirname(childPath))) seen.set(c.path, c.sessionId);
-      for (const s of opts.store.listSessions()) {
-        const p = await tailer.locate(s.id).catch(() => undefined);
-        if (p) seen.set(p, s.id);
-      }
+      const known = await tailer.locateAll(opts.store.listSessions().map((s) => s.id));
+      for (const [id, path] of known) seen.set(path, id);
       return [...seen].map(([path, sessionId]) => ({ sessionId, path }));
     },
   });
@@ -112,6 +122,7 @@ export function createTranscripts(opts: CreateTranscriptsOptions): Transcripts {
     async stop() {
       pipeline.stop();
       await tailer.stop();
+      await search.flush();
     },
   };
 }

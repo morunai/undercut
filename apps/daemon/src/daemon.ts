@@ -341,6 +341,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       env,
       forkSink: threads,
       unmanaged,
+      searchedPath: join(config.home, "lineage-searched.json"),
       ...(config.syncSessionTitle ? { titles: threads } : {}),
       ...(opts.claudeProjectsDir ? { projectsDir: opts.claudeProjectsDir } : {}),
     });
