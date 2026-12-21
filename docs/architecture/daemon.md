@@ -36,9 +36,13 @@ apps/daemon/src/
                             guards.ts: Host/Origin allowlists (C6), no secrets in URLs (C11), remote auth-failure
                             limit (C14)
   store/                    bun:sqlite Store, migrations (v2 = ADR contract fields)     [implemented]
-  tmux/                     TmuxServer on `-L ccx`: windows (marked `@ccx_kind`), lazy placeholders, release, paste,
+  tmux/                     TmuxServer on `-L ccx`: windows (marked `@ccx_kind`), lazy placeholders, release, paste;
+                            feed.ts: one listing for all periodic jobs, renewed when a pane's process changed;
                             view sessions (status bar off); env.ts: the D27 scrub (session markers + ORCA_* only)
-  git/                      WorktreeManager over git worktree                          [implemented]
+  system/                   processes.ts: process table, command lines, folders and listening ports from the kernel
+                            (libSystem through bun:ffi, macOS); `ps` / `lsof` elsewhere or with CCX_NATIVE_PS=0
+  git/                      WorktreeManager over git worktree; head.ts: HEAD and refs from their files; watch.ts: git
+                            for the periodic scans only when something may have changed
   lanes/                    ADR 0003: child repos of a workspace, `git worktree list` scans, LaneTracker
                             (attribution, lane.conflict, lane shell windows)
   threads/                  ThreadService, launch argv/env (+ --settings hooks), PaneMonitor (D28),
@@ -364,7 +368,8 @@ Not wired: the D11 `claude agents --json --all` cross-check (it would run the re
 
 ## Exit detection (D28)
 
-`threads/monitor.ts` polls `list-windows` every 2 s: dead pane → `exited` with `exitCode`; lazy placeholder →
+`threads/monitor.ts` looks every 2 s (through `tmux/feed.ts`, which asks tmux when the processes of its panes changed,
+and at least every 11 s): dead pane → `exited` with `exitCode`; lazy placeholder →
 `dormant`; a pane seen dead/lazy/missing that runs again → `idle`; a window that disappears after it was seen →
 `exited`; window/pane ids refreshed. `done` and unmanaged threads are never touched; only ccx thread windows
 are looked at (user windows and lane shells are ignored). SessionEnd still marks
