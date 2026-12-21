@@ -10,7 +10,7 @@ import type { TmuxAdapter } from "../interfaces";
 import { fakeClaudeBin, tempDir, testTmuxSocket } from "../testing";
 import { dormantCommand } from "../threads/launch";
 import { ptyExhausted, tmuxError } from "./adapter";
-import { createTmux } from "./server";
+import { CliTmuxServer, createTmux } from "./server";
 
 const socket = `${testTmuxSocket()}-tmux`;
 let tmux: TmuxAdapter;
@@ -299,6 +299,38 @@ describe("QA P2: pty exhaustion and the live shell count", () => {
     expect(ptyExhausted("forkpty: out of pty devices")?.code).toBe("unavailable");
     expect(ptyExhausted("duplicate session: ccx")).toBeUndefined();
     expect(tmuxError("new-window", { code: 1, stdout: "", stderr: "bad option" }).code).toBe("internal");
+  });
+
+  test("a refusal that passes is retried; one that lasts is reported, and no window stays behind", async () => {
+    const own = `${testTmuxSocket()}-refuse`;
+    class Refusing extends CliTmuxServer {
+      refusals = 0;
+      protected override async run(args: readonly string[], stdin?: string) {
+        const r = await super.run(args, stdin);
+        if (!args.includes("new-window") || this.refusals === 0) return r;
+        this.refusals--;
+        return { ...r, code: 1, stderr: "respawn pane failed: fork failed: Device not configured" };
+      }
+    }
+    const t = new Refusing({ socket: own, sessionName: "ccx" });
+    const names = async () => (await t.listWindows()).map((w) => w.name);
+    try {
+      t.refusals = 2;
+      // An instant exit still leaves the dead pane and ccx's marks, as without the refusal.
+      await t.newWindow("thr_a", dir, { CCX_X: "1" }, ["/bin/sh", "-c", 'exit "$((CCX_X + 6))"']);
+      const win = await waitFor(async () => (await t.listWindows()).find((w) => w.name === "thr_a" && w.paneDead));
+      expect(win).toMatchObject({ managed: true, paneDeadStatus: 7 });
+      t.refusals = 2;
+      await t.newLazyWindow({ name: "thr_l", cwd: dir, launch: { cwd: dir, env: {}, cmd: ["/bin/sleep", "30"] } });
+      expect(await t.isLazy("thr_l")).toBe(true);
+      expect(await t.tryRelease("thr_l")).toBe(true);
+      await t.killWindow("thr_l");
+      t.refusals = 3;
+      await expect(t.newWindow("thr_b", dir, {}, ["/bin/sleep", "30"])).rejects.toMatchObject({ code: "unavailable" });
+      expect(await names()).toEqual(["thr_a"]);
+    } finally {
+      spawnSync("tmux", ["-L", own, "kill-server"], { stdio: "ignore" });
+    }
   });
 
   test("livePanes counts live panes once (no server: 0)", async () => {

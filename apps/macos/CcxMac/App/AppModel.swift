@@ -163,6 +163,11 @@ final class AppModel {
         store.onUnavailable = { Task { await manager.refreshHealth() } }
         terminals.onUploadProblem = { [weak self] message in self?.store.toast = Toast(message: message) }
         terminals.onLink = { [weak self] link, target in self?.openTerminalLink(link, from: target) ?? false }
+        terminals.isScrolledBack = { [weak self] target in
+            guard case .thread(let id) = target else { return false }
+            return self?.histories[id]?.isScrolledBack ?? false
+        }
+        terminals.folders = { [weak self] target in self?.folders(of: target) }
         terminals.onClick = { [weak self] in
             guard let self, self.visiblePeek != nil, !self.peekBehind else { return }
             self.peekBehind = true
@@ -596,6 +601,7 @@ final class AppModel {
         let h = history(t.id)
         Task { await h.jumpToLive() }
         terminals.existing(.thread(t.id))?.scrolledBack = false
+        terminals.existing(.thread(t.id))?.view.forgetProgramSelection()
     }
 
     // MARK: Shell vs Claude (Q6)
@@ -841,23 +847,28 @@ final class AppModel {
     /// to the current one (not selected: the keyboard stays in the terminal). Relative paths are taken from the
     /// terminal's folder, then its thread's. Anything else is left to the terminal (false).
     func openTerminalLink(_ link: String, from target: PtyTarget) -> Bool {
-        // Another Mac's paths are not files here (reading them over its daemon comes later): leave the link alone.
-        guard !isRemote else { return false }
+        guard let folders = folders(of: target), let file = MarkdownLink.file(for: link, in: folders) else { return false }
+        peek(file.path)
+        return true
+    }
+
+    /// Where a terminal's relative paths may start: its folder, then its thread's. nil: no such terminal, or another
+    /// Mac's, whose paths are not files here (reading them over its daemon comes later).
+    func folders(of target: PtyTarget) -> [String]? {
+        guard !isRemote else { return nil }
         var folders: [String] = []
         switch target {
         case .thread(let id):
             if let dir = store.thread(id)?.workingDirectory { folders.append(dir) }
         case .terminal(let id):
-            guard let term = store.state.terminals.first(where: { $0.id == id }) else { return false }
+            guard let term = store.state.terminals.first(where: { $0.id == id }) else { return nil }
             folders.append(term.cwd)
             if let dir = store.thread(term.threadID)?.workingDirectory { folders.append(dir) }
         case .lane(let id):
-            guard let lane = store.state.lanes.first(where: { $0.id == id }) else { return false }
+            guard let lane = store.state.lanes.first(where: { $0.id == id }) else { return nil }
             folders.append(lane.worktreePath)
         }
-        guard let file = MarkdownLink.file(for: link, in: folders) else { return false }
-        peek(file.path)
-        return true
+        return folders
     }
 
     /// Show a file in the peek card (its tab added, not selected). Already its tab's selected: nothing to do.

@@ -195,6 +195,7 @@ describe("PTY WS protocol", () => {
       role: "primary",
     });
     expect(ptyUpgradeData("thr_x", new URL("http://x/"), "viewer").role).toBe("viewer");
+    expect(ptyUpgradeData("thr_x", new URL("http://x/?lineScroll=true")).lineScroll).toBe(true);
     expect(ptyUpgradeData("thr_x", new URL("http://x/?role=primary"), "viewer").role).toBe("primary");
     expect(() => ptyUpgradeData("thr_x", new URL("http://x/?role=boss"))).toThrow(CcxError);
     expect(parsePtyClientMessage('{"type":"resize","cols":10,"rows":5}')).toEqual({

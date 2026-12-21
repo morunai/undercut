@@ -199,13 +199,24 @@ export class CliTmux implements TmuxAdapter {
     const target = this.target(name);
     // One tmux invocation (commands separated by ";"), so the window gets remain-on-exit before the
     // real command runs: a command that exits instantly still leaves a dead pane to inspect/respawn.
-    const r = await this.run([
-      ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, "--", ...HOLD_CMD, ";"],
-      ...windowOptions(target, opts.kind ?? "thread"),
-      ...["respawn-pane", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
-    ]);
+    const undo = () => this.run(["kill-window", "-t", target]);
+    const r = await this.runForking(
+      [
+        ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, "--", ...HOLD_CMD, ";"],
+        ...windowOptions(target, opts.kind ?? "thread"),
+        ...["respawn-pane", "-k", "-t", target, "-c", dir, ...envArgs, "--", ...argv],
+      ],
+      {
+        undo,
+        // tmux runs the whole list before it looks at an exit, so the options still come first.
+        direct: [
+          ...["new-window", "-d", "-n", name, "-t", `=${this.sessionName}:`, "-c", dir, ...envArgs, "--", ...argv],
+          ...[";", ...windowOptions(target, opts.kind ?? "thread").slice(0, -1)],
+        ],
+      },
+    );
     if (r.code !== 0) {
-      await this.run(["kill-window", "-t", target]);
+      await undo();
       throw tmuxError("new-window", r);
     }
   }
@@ -219,7 +230,7 @@ export class CliTmux implements TmuxAdapter {
     const win = (await this.listWindows()).find((w) => w.name === name);
     // Never respawn a window ccx did not create (a user shell that happens to carry the name).
     if (!win?.managed) throw new CcxError("not_found", `tmux window "${name}" not found`);
-    const r = await this.run([
+    const r = await this.runForking([
       ...windowOptions(target, win.ccxKind ?? "thread"),
       // The window no longer runs a placeholder: a later window switch must not signal a channel
       // nobody waits on (that latch would release the next placeholder of this thread at once, D29.4).
@@ -334,6 +345,27 @@ export class CliTmux implements TmuxAdapter {
   /** Exact-match target for a window of our session. */
   protected target(name: string): string {
     return `=${this.sessionName}:=${name}`;
+  }
+
+  /**
+   * `run` for a command list that starts a process in a pane. respawn-pane gives its pane's terminal back and asks for
+   * a new one at once; macOS then hands out the same one and refuses it ("Device not configured") while the process
+   * just killed still has it open. So a refusal is tried again a moment later, and only one that lasts is reported
+   * (ptyExhausted). A new window tries again without the respawn: `undo` removes the failed one, `direct` starts the
+   * command in it right away.
+   */
+  protected async runForking(
+    args: readonly string[],
+    newWindow?: { undo: () => Promise<unknown>; direct: readonly string[] },
+  ): Promise<ExecResult> {
+    let r = await this.run(args);
+    for (const wait of [100, 300]) {
+      if (r.code === 0 || !ptyExhausted(r.stderr)) return r;
+      await newWindow?.undo();
+      await Bun.sleep(wait);
+      r = await this.run(newWindow?.direct ?? args);
+    }
+    return r;
   }
 
   /** Every tmux call: argv only, scrubbed env (D27), never a shell. */

@@ -32,6 +32,8 @@ export interface PtyWsData {
   size: PtySize;
   /** Size role asked for at attach (`?role=`, else the listener's default). */
   role: PtyRole;
+  /** `?lineScroll=true`: one line per wheel report. */
+  lineScroll?: boolean;
   /** Connected over the Tailscale listener. */
   remote?: boolean;
   /** Set when the client authenticated with a paired device's token (revocation closes it). */
@@ -83,7 +85,9 @@ export function parsePtyRole(url: URL, fallback: PtyRole): PtyRole {
  * `defaultRole`: what a client that does not say gets (desktop on loopback: primary; phone: viewer).
  */
 export function ptyUpgradeData(threadId: string, url: URL, defaultRole: PtyRole = "primary"): PtyWsData {
-  return { kind: "pty", threadId, size: parsePtySize(url), role: parsePtyRole(url, defaultRole) };
+  const data: PtyWsData = { kind: "pty", threadId, size: parsePtySize(url), role: parsePtyRole(url, defaultRole) };
+  if (url.searchParams.get(PTY_PARAMS.lineScroll) === "true") data.lineScroll = true;
+  return data;
 }
 
 /** Validates a text frame; undefined when it is not a well-formed PtyClientMessage. */
@@ -156,7 +160,7 @@ export class PtyWsHandler {
         (chunk) => {
           if (!data.closed) ws.sendBinary(chunk);
         },
-        { role: data.role },
+        { role: data.role, lineScroll: data.lineScroll },
       )
       .then(
         async (session) => {
@@ -174,6 +178,7 @@ export class PtyWsHandler {
             viewSession: session.viewSession,
             clientId: session.id,
             role: session.role,
+            ...(session.lineScroll ? { lineScroll: true } : {}),
           });
           for (const input of data.pending ?? []) session.write(input);
           data.pending = undefined;

@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import type { Agent, AgentStatus, HookEventName } from "@ccx/protocol";
 import type { AgentSignal, AgentTracker, Clock, EventBus, Store, TaskNotification } from "../interfaces";
 import { singleLine } from "../text";
+import { isWorkflowAgentPath } from "../transcripts/paths";
 import { idOf, isPlainObject, isSyntheticPrompt, obj, type Payload, pathOf, str } from "./payload";
 
 const SUBAGENT_TOOLS = new Set(["Agent", "Task"]);
@@ -319,12 +320,18 @@ export class HookAgentTracker implements AgentTracker {
   private subagentStop(s: Extract<AgentSignal, { kind: "subagent_stop" }>): Agent[] {
     const row = this.byAgentId(s.sessionId, s.agentId);
     if (!row) return [];
-    // Q3: "the agent's turn ended" only; never a close signal.
-    return this.update(row, { turnEndedAt: s.at, ...(s.transcriptPath ? { transcriptPath: s.transcriptPath } : {}) });
+    // Q3: "the agent's turn ended" only; not a close signal, except for a workflow's agent (nothing else follows).
+    const ended = isOpen(row) && isWorkflowAgentPath(s.transcriptPath ?? row.transcriptPath);
+    return this.update(row, {
+      turnEndedAt: s.at,
+      ...(ended ? { status: "done", endedAt: s.at } : {}),
+      ...(s.transcriptPath ? { transcriptPath: s.transcriptPath } : {}),
+    });
   }
 
   private reconcile(s: Extract<AgentSignal, { kind: "background_tasks" }>): Agent[] {
     const listed = new Map(s.tasks.map((t) => [t.id, t]));
+    const workflowRuns = s.tasks.some((t) => t.type === "workflow" && !NOTIFICATION_STATUS[t.status ?? ""]);
     const out: Agent[] = [];
     for (const row of this.deps.store.listAgents({ sessionId: s.sessionId, status: OPEN })) {
       const key = row.kind === "subagent" ? row.agentId : row.backgroundTaskId;
@@ -337,6 +344,8 @@ export class HookAgentTracker implements AgentTracker {
         if (terminal) out.push(...this.update(row, { status: terminal, endedAt: s.at }));
         continue;
       }
+      // A workflow is listed as one task; its agents are not.
+      if (workflowRuns && isWorkflowAgentPath(row.transcriptPath)) continue;
       // D20: open row missing from the live snapshot → finished (missed notification).
       out.push(...this.update(row, { status: "done", endedAt: s.at }));
     }

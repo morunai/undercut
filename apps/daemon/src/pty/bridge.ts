@@ -23,7 +23,7 @@ import { OutputPacer, type TtyFlow, ttyFlow } from "./pacing";
 export interface PtyTmux
   extends Pick<
     TmuxViewSessions,
-    "createView" | "markAttached" | "selectWindow" | "killView" | "attachArgv" | "setIgnoreSize"
+    "createView" | "markAttached" | "selectWindow" | "killView" | "attachArgv" | "setIgnoreSize" | "setLineScroll"
   > {
   /** Clients attached to a view (to know when destroy-unattached is safe). Without it: a fixed delay. */
   viewClients?(view: string): Promise<number>;
@@ -111,7 +111,7 @@ export class TmuxPtyBridge implements PtyBridge {
     threadId: string,
     rawSize: PtySize,
     onData: (chunk: Uint8Array) => void,
-    opts: { role?: PtyRole } = {},
+    opts: { role?: PtyRole; lineScroll?: boolean } = {},
   ): Promise<PtySession> {
     const { tmux } = this.deps;
     const size = clampSize(rawSize);
@@ -138,6 +138,16 @@ export class TmuxPtyBridge implements PtyBridge {
     try {
       await this.awaitAttached(view, proc);
       await tmux.markAttached(view);
+      if (opts.lineScroll && tmux.setLineScroll) {
+        // Without it the client keeps to five lines per report: no reason to lose the terminal.
+        session.lineScroll = await tmux.setLineScroll(view).then(
+          () => true,
+          (err) => {
+            this.deps.log?.(`pty: line scroll for ${view} failed`, err);
+            return false;
+          },
+        );
+      }
       const tty = await tmux.viewClientTty?.(view).catch(() => undefined);
       if (tty) pacer.setFlow((this.deps.ttyFlow ?? ttyFlow)(tty));
     } catch (err) {
@@ -201,6 +211,7 @@ class TmuxPtySession implements PtySession {
   private _role: PtyRole;
   private _size: PtySize;
   private closing: Promise<void> | undefined;
+  lineScroll = false;
   readonly exited: Promise<number | null>;
 
   constructor(

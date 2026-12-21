@@ -233,8 +233,8 @@ private struct ShortcutsPane: View {
         ("Bigger / Smaller Text", "⌘+ / ⌘−"), ("Copy / Paste", "⌘C / ⌘V"),
         ("Find in Terminal History", "⌘F"), ("Next / Previous Match", "⌘G / ⇧⌘G"), ("Jump to Live", "⌘↓"),
         ("Split Side by Side", "⌘D"), ("Rename Tab", "double-click the tab"), ("Pair Device", "⇧⌘P"),
-        ("Select and copy (tmux)", "drag, copied on release"),
-        ("Mac selection (while tmux owns the mouse)", "⇧ drag, then ⌘C"),
+        ("Select and Copy", "drag, double or triple click"),
+        ("Select What Is on Screen", "⇧ drag, then ⌘C"), ("Open or Show a File in Finder", "right-click its path"),
     ]
 
     var body: some View {

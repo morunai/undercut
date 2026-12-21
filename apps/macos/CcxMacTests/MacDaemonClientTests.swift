@@ -154,7 +154,7 @@ final class MacDaemonClientTests: XCTestCase {
         let req = try XCTUnwrap(client.ptyRequest(.lane("lane_1"), cols: 5000, rows: 40))
         XCTAssertEqual(req.url?.scheme, "ws")
         XCTAssertEqual(req.url?.path, "/v1/lanes/lane_1/pty")
-        XCTAssertEqual(req.url?.query, "cols=1000&rows=40&role=primary")
+        XCTAssertEqual(req.url?.query, "cols=1000&rows=40&role=primary&lineScroll=true")
         XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer tok-1")
     }
 }

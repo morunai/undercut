@@ -2445,6 +2445,15 @@ extension TerminalView {
         }
     }
     
+    /// Text is being composed at the cursor: its caret shows also where the program hides the terminal's.
+    private var isComposingText: Bool {
+        #if os(macOS)
+        return hasMarkedText()
+        #else
+        return false
+        #endif
+    }
+
     func updateCursorPosition()
     {
         guard let caretView else { return }
@@ -2458,7 +2467,7 @@ extension TerminalView {
             return
         } else if terminal.cursorHidden == false && caretView.superview != self {
             addSubview(caretView)
-        } else if terminal.cursorHidden == true && caretView.superview == self {
+        } else if terminal.cursorHidden == true && caretView.superview == self && !isComposingText {
             caretView.removeFromSuperview()
         }
         let doublePosition = buffer.lines [vy].renderMode == .single ? 1.0 : 2.0
@@ -2487,6 +2496,9 @@ extension TerminalView {
         caretView.frame.origin = CGPoint(x: lineOrigin.x + (cellDimension.width * doublePosition * CGFloat(caretCol)), y: lineOrigin.y)
         caretView.frame.size.width = cellDimension.width * doublePosition * CGFloat(cursorColumnWidth)
         caretView.setText (ch: charUnderCursor)
+        #if os(macOS)
+        layoutMarkedText()
+        #endif
     }
     
     // Does not use a default argument and merge, because it is called back
@@ -2732,13 +2744,25 @@ extension TerminalView {
         search.invalidate()
         // Preserve manual selection while output is streaming when mouse reporting is disabled.
         if allowMouseReporting {
+            #if os(macOS)
+            selectedTextBeforeFeed = keepsSelectionDuringOutput && selection.active ? selection.getSelectedText() : nil
+            if selectedTextBeforeFeed == nil { selection.active = false }
+            #else
             selection.active = false
+            #endif
         }
         startDisplayUpdates()
     }
     
     func feedFinish ()
     {
+        #if os(macOS)
+        // Lines the selection sits on scrolled with it (`adjustForInPlaceScroll`); if they were rewritten, it is gone.
+        if let before = selectedTextBeforeFeed {
+            selectedTextBeforeFeed = nil
+            if selection.active, !didSelectionDrag, selection.getSelectedText() != before { selection.active = false }
+        }
+        #endif
         suspendDisplayUpdates ()
         if shouldDisplayImmediatelyAfterUserInput() {
             displayImmediately()
