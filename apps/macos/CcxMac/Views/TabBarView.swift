@@ -222,13 +222,8 @@ private struct TabItem: View {
                     .help("In a group")
                     .padding(.trailing, -2)
             }
-            if let t = model.store.thread(id) {
-                if model.store.isPlainShell(t) {
-                    Image(systemName: "terminal").font(.system(size: 10, weight: .semibold)).foregroundStyle(Chrome.textTertiary)
-                } else {
-                    StatusDot(status: t.status, size: 6.5, live: model.store.isConnected)
-                }
-            }
+            ThreadMarkView(threadId: id)
+                .iconPicker(.tab(id), threadId: id, edge: .bottom)
         case .lane:
             Image(systemName: "arrow.triangle.branch").font(.system(size: 10, weight: .semibold)).foregroundStyle(Chrome.textTertiary)
         case .file:

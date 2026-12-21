@@ -109,43 +109,55 @@ enum SidebarTime {
     }
 }
 
-/// Linear-style status glyph: working ring with a pie that fills as the turn runs, amber "!", dashed exited ring,
-/// red ×, green check, idle ring, terminal icon for a plain shell.
-struct StatusGlyph: View {
-    var glyph: SidebarGlyph
-    var size: CGFloat = 14
-    /// 0…1 pie inside the working ring.
-    var progress: Double = 0.38
-    var live = true
+/// The working mark of a group's count: a ring with a pie in it.
+struct WorkingGlyph: View {
+    var size: CGFloat
 
     var body: some View {
-        let lw: CGFloat = size >= 13 ? 1.6 : 1.35
+        let line: CGFloat = 1.35
         ZStack {
-            switch glyph {
-            case .working:
-                Circle().strokeBorder(SB.working, lineWidth: lw)
-                Pie(fraction: progress).fill(SB.working).padding(lw * 2)
-            case .waiting:
-                Circle().fill(SB.waiting)
-                Text("!").font(.system(size: size * 0.72, weight: .heavy)).foregroundStyle(SB.waitingInk).offset(y: -0.3)
-            case .idle:
-                Circle().strokeBorder(SB.idle, lineWidth: lw)
-            case .dormant:
-                Circle().strokeBorder(SB.idle, style: StrokeStyle(lineWidth: lw, dash: [1.2, 2.2]))
-            case .exited:
-                Circle().strokeBorder(SB.exited, style: StrokeStyle(lineWidth: lw, dash: [2.2, 1.8]))
-            case .failed:
-                Circle().fill(SB.failed)
-                Image(systemName: "xmark").font(.system(size: size * 0.5, weight: .heavy)).foregroundStyle(Color(sbHex: 0x1a0606))
-            case .done:
-                Circle().fill(SB.done)
-                Image(systemName: "checkmark").font(.system(size: size * 0.52, weight: .heavy)).foregroundStyle(Color(sbHex: 0x06190f))
-            case .shell:
-                Image(systemName: "apple.terminal").font(.system(size: size * 0.86, weight: .regular)).foregroundStyle(SB.muted)
-            }
+            Circle().strokeBorder(SB.working, lineWidth: line)
+            Pie(fraction: 0.4).fill(SB.working).padding(line * 2)
         }
         .frame(width: size, height: size)
-        .opacity(live ? 1 : 0.55)
+    }
+}
+
+extension ThreadIconPalette {
+    static let mac = ThreadIconPalette(
+        working: SB.working, workingInk: Color(sbHex: 0xb4d0ff), waiting: SB.waiting, waitingInk: SB.waitingInk,
+        failed: Color(sbHex: 0xd63f3c), failedInk: Color(sbHex: 0xffe9e8), done: SB.done, doneInk: Color(sbHex: 0x06190f),
+        exited: Color(sbHex: 0xa2978a), quiet: Color(sbHex: 0x74747e))
+}
+
+extension SidebarGlyph {
+    /// `progress`: how much of the working outline is drawn (nil: all of it).
+    func iconState(progress: Double? = nil) -> ThreadIconState {
+        switch self {
+        case .working: .working(progress: progress)
+        case .waiting: .waiting
+        case .failed: .failed
+        case .done: .done
+        case .exited: .exited
+        case .dormant: .dormant
+        case .idle, .shell: .idle
+        }
+    }
+}
+
+/// A thread's icon with its status, for the places outside its row that name it (tabs, palette, pickers).
+struct ThreadMarkView: View {
+    @Environment(AppModel.self) private var model
+    var threadId: String
+    var size: CGFloat = 18
+
+    var body: some View {
+        if let mark = model.store.sidebar.marks[threadId] {
+            let status = SidebarA11y.status(mark.glyph)
+            ThreadIconTile(icon: mark.icon, state: mark.glyph.iconState(), palette: .mac, size: size,
+                           live: model.store.isConnected, label: status)
+                .help(status.prefix(1).uppercased() + status.dropFirst())
+        }
     }
 }
 

@@ -707,6 +707,11 @@ final class MacStore {
 
     func forkedFromHint(_ t: CcxThread) -> String? { ThreadNesting.forkedFromHint(t, in: state.threads) }
 
+    /// The user's choice of icon, or nil for the automatic one.
+    func setIcon(_ id: String, _ kind: WorkKind?) async {
+        await run("Couldn't change the icon") { try await api.setIcon(id: id, kind: kind?.rawValue) }
+    }
+
     func setPinned(_ id: String, _ pinned: Bool) async {
         await run("Couldn't \(pinned ? "pin" : "unpin") the thread") {
             try await api.updateThread(id: id, patch: ThreadPatch(pinned: pinned))
