@@ -156,6 +156,31 @@ describe("notifications (D22)", () => {
     expect(msg).toMatchObject({ launchedAgentId: "af89cd99071b6f6ab", resultStatus: "async_launched" });
   });
 
+  test("a subagent's background shell: the ids come from the result's text (no toolUseResult there)", () => {
+    const n = new DefaultTranscriptNormalizer();
+    const fact = (content: string, extra: object = {}) =>
+      n.normalizeLine(
+        {
+          type: "user",
+          uuid: "u1",
+          sessionId: "s1",
+          agentId: "a1",
+          isSidechain: true,
+          timestamp: "2026-12-21T12:00:00.000Z",
+          message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content, ...extra }] },
+        },
+        { sessionId: "s1", agentId: "a1" },
+      ).toolResults[0];
+    const text =
+      "Command running in background with ID: b0y0wfcy0. Output is being written to: /tmp/a b/tasks/b0y0wfcy0.output. If it exits";
+    expect(fact(text)).toMatchObject({
+      backgroundTaskId: "b0y0wfcy0",
+      backgroundOutputPath: "/tmp/a b/tasks/b0y0wfcy0.output",
+    });
+    expect(fact(`log: ${text}`)?.backgroundTaskId).toBeUndefined();
+    expect(fact(text, { is_error: true })?.backgroundTaskId).toBeUndefined();
+  });
+
   test("synthetic agents fixture: forked status, killed shell via queued_command + user line", () => {
     const { out, messages } = normalizeFile(fixturePath(ASLUG, `${AGENTS}.jsonl`), AGENTS);
     expect(out.flatMap((o) => o.toolResults).find((f) => f.toolUseId === "toolu_d_agent")?.status).toBe("forked");

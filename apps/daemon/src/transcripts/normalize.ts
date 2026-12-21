@@ -28,6 +28,13 @@ export interface ToolResultFact {
   isError: boolean;
 }
 
+/**
+ * A background Bash call's result as the model reads it. A subagent's transcript has only this for Bash, no
+ * `toolUseResult`; without the id the command would look finished.
+ */
+const BACKGROUND_SHELL_RE =
+  /^Command running in background with ID: ([A-Za-z0-9_-]{1,64})\.(?: Output is being written to: (\/.+?\.output)\.)?/;
+
 /** NormalizedLine plus what the tailer and fork detector need. Still a valid NormalizedLine. */
 export interface NormalizedLineEx extends NormalizedLine {
   toolResults: ToolResultFact[];
@@ -377,6 +384,12 @@ export class DefaultTranscriptNormalizer implements TranscriptNormalizer {
           if (bg) fact.backgroundTaskId = bg;
           const bgPath = str(tur.backgroundOutputPath);
           if (bgPath) fact.backgroundOutputPath = bgPath;
+        } else if (!isError) {
+          const shell = BACKGROUND_SHELL_RE.exec(toolResultText(b.content));
+          if (shell) {
+            fact.backgroundTaskId = shell[1] as string;
+            if (shell[2]) fact.backgroundOutputPath = shell[2];
+          }
         }
         out.toolResults.push(fact);
         if (!base) continue;
