@@ -1035,6 +1035,9 @@ public enum DeleteWorktreePlanAction: String, Codable {
 public struct DeleteProcess: Codable {
     /// e.g. `claude`, `zsh`, `npm run dev`.
     public let command: String
+    /// It has the tab's keyboard now: what is typed goes to it, not to the shell's prompt.
+    /// Absent: the shell itself, or something it keeps in the background.
+    public let foreground: Bool?
     public let pid: Int
     /// `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
     /// `program` running in it.
@@ -1042,12 +1045,14 @@ public struct DeleteProcess: Codable {
 
     public enum CodingKeys: String, CodingKey {
         case command = "command"
+        case foreground = "foreground"
         case pid = "pid"
         case what = "what"
     }
 
-    public init(command: String, pid: Int, what: What) {
+    public init(command: String, foreground: Bool?, pid: Int, what: What) {
         self.command = command
+        self.foreground = foreground
         self.pid = pid
         self.what = what
     }

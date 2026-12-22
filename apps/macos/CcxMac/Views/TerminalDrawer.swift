@@ -131,17 +131,11 @@ private struct DrawerTab: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             if !terminal.ports.isEmpty { PortChip(ports: terminal.ports) }
-            Button { close() } label: {
-                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Chrome.textSecondary)
-                    .frame(width: 14, height: 14)
-                    .background(Circle().fill(Color.white.opacity(hover ? 0.1 : 0)))
-            }
-            .buttonStyle(.plain)
-            .opacity(hover || selected ? 1 : 0)
-            .help(terminal.command.map { "Close (stops \($0))" } ?? "Close Terminal")
+            TabCloseButton(help: terminal.command.map { "Close (stops \($0))" } ?? "Close Terminal", label: "Close terminal") { close() }
+                .opacity(hover || selected ? 1 : 0)
         }
         .padding(.leading, 8)
-        .padding(.trailing, 5)
+        .padding(.trailing, 1)
         .frame(height: 24)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(selected ? Chrome.tabSelected : hover ? Chrome.tabHover : .clear))
         .contentShape(Rectangle())
@@ -149,7 +143,7 @@ private struct DrawerTab: View {
         // One tap gesture reading the click count: a second gesture for the double click fired after the first
         // click had already focused the terminal, which took the focus back from the name field at once.
         .gesture(TapGesture().onEnded {
-            switch DrawerText.click(count: NSApp.currentEvent?.clickCount ?? 1, editing: editing) {
+            switch DrawerText.click(count: Click.count, editing: editing) {
             case .select: model.selectDrawerTerminal(terminal.threadID, terminal.id)
             case .rename: beginRename()
             case .none: break

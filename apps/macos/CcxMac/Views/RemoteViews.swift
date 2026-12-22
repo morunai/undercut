@@ -89,7 +89,7 @@ struct ConnectRemoteView: View {
                 progress("Reaching \(host)…")
             case .waiting(let w):
                 progress(w.reconnecting ? "Reconnecting to \(w.macName)…" : "On \(w.macName), click **Allow** for “\(w.deviceName)”.")
-                Button("Cancel") { flow.reset() }
+                Button("Cancel") { flow.reset() }.buttonStyle(SecondaryButtonStyle())
             case .paired:
                 progress("Paired. Opening…")
             }
@@ -250,7 +250,7 @@ struct RemoteFolderSheet: View {
             HStack {
                 Text("Double-click a folder to open it.").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(SecondaryButtonStyle())
                 Button("Add Project") {
                     guard let folder = listing?.path else { return }
                     dismiss()

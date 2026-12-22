@@ -1118,6 +1118,10 @@
         "command": {
           "type": "string",
           "description": "e.g. `claude`, `zsh`, `npm run dev`."
+        },
+        "foreground": {
+          "type": "boolean",
+          "description": "It has the tab's keyboard now: what is typed goes to it, not to the shell's prompt. Absent: the shell itself, or something it keeps in the background."
         }
       }
     },

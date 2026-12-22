@@ -41,6 +41,20 @@ final class PairingModel {
         }
     }
 
+    /// Waits for the code to run out, then replaces it. Without an answer the old one stays, marked expired.
+    func renewWhenExpired() async {
+        guard let offer else { return }
+        let left = Double(offer.expiresAt) / 1000 - Date.now.timeIntervalSince1970
+        if left > 0 { try? await Task.sleep(for: .seconds(left)) }
+        guard !Task.isCancelled, self.offer?.expiresAt == offer.expiresAt else { return }
+        loading = true
+        defer { loading = false }
+        if let next = try? await api.createPairingOffer(), self.offer != nil {
+            self.offer = next
+            scheduleReachabilityRefresh()
+        }
+    }
+
     /// The sheet closed: close the window (claims already made stay answerable).
     func cancel() {
         refreshTask?.cancel()

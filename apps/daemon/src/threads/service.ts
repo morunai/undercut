@@ -1569,6 +1569,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (win.kind !== "running" || win.panePid === undefined) return [];
     const snap = await (this.deps.paneInspector ?? systemPaneInspector)(win.panePid).catch(() => undefined);
     if (!snap) return [];
+    const idle = shellIdle(snap);
     return snap.processes
       .filter((p) => p.pid === snap.leader.pid || p.pgid === snap.leader.tpgid || isClaudeCommand(p.comm, p.args))
       .map((p) => {
@@ -1578,7 +1579,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
             ? "shell"
             : "program";
         const command = what === "claude" ? "claude" : (p.args || p.comm).replace(/^-/, "").slice(0, 120);
-        return { pid: p.pid, what, command };
+        const foreground = !idle && p.pgid === snap.leader.tpgid;
+        return { pid: p.pid, what, command, ...(foreground ? { foreground } : {}) };
       });
   }
 

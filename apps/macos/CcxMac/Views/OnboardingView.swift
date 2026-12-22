@@ -21,7 +21,7 @@ struct OnboardingView: View {
                     Text("Welcome to \(Brand.name)")
                         .font(.system(size: 28, weight: .semibold))
                         .foregroundStyle(Chrome.textPrimary)
-                    Text("Your Claude Code sessions, organised by project and kept running in the background.\nClose the window or restart the app: your conversations and tabs stay.")
+                    Text("Your Claude Code sessions, organized by project and kept running in the background.\nClose the window or restart the app: your conversations and tabs stay.")
                         .font(.system(size: 13.5))
                         .foregroundStyle(Chrome.textSecondary)
                         .multilineTextAlignment(.center)
@@ -61,7 +61,8 @@ struct OnboardingView: View {
                     if daemon.installComplete, daemon.foreign != nil {
                         HStack(spacing: 10) {
                             Button("Keep Using It") { finish() }.buttonStyle(SecondaryButtonStyle())
-                            Button("Switch Over") { Task { await daemon.switchOver() } }
+                            Button { Task { await daemon.switchOver() } } label: { BusyLabel("Switch Over", busy: daemon.switchingOver) }
+                                .disabled(daemon.switchingOver)
                                 .buttonStyle(PrimaryButtonStyle())
                                 .keyboardShortcut(.defaultAction)
                         }
@@ -112,13 +113,14 @@ private struct ForeignNotice: View {
             Text("\(Brand.name) is already running on this Mac")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Color.ccxStatusWorkingFg)
-            Text("A \(Brand.name) daemon\(foreign.version.map { " (version \($0))" } ?? "") was started outside the app (pid \(String(foreign.pid))). You can keep using it, or switch over to the one that comes with the app — it starts at login and restarts itself. Switching stops only the daemon; your Claude sessions keep running.")
+            Text("Its background service was started outside the app. You can keep using it, or switch over to the one that comes with the app, which starts at login and restarts itself. Your Claude sessions keep running.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(Chrome.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.ccxStatusWorkingTint))
+        .help("Process \(foreign.pid)\(foreign.version.map { ", version \($0)" } ?? "")")
     }
 }
 

@@ -35,7 +35,7 @@ struct ThreadMark: Equatable, Sendable {
     var glyph: SidebarGlyph
 }
 
-/// Second line of a working or waiting row: "✻ Refactoring… Update LoginStep.tsx" / "Bash · pnpm db:migrate".
+/// What a working or waiting thread does now: "Refactoring", "Update LoginStep.tsx" / "Bash", "pnpm db:migrate".
 struct SidebarLive: Equatable, Sendable {
     var verb: String
     var detail: String
@@ -85,6 +85,8 @@ struct SidebarRow: Identifiable, Equatable, Sendable {
     var ports: [Int]
     var lanes: [SidebarLane]
     var runningAgents: Int
+    /// Claude's own turn is over; what still works are the agents it started.
+    var awaitsAgents = false
     var pinned: Bool
     /// Its last turn finished and nobody has looked since.
     var unread: Bool
@@ -96,6 +98,11 @@ struct SidebarRow: Identifiable, Equatable, Sendable {
     var isWorking: Bool { glyph == .working }
     var isWaiting: Bool { glyph == .waiting }
     var isFork: Bool { depth > 0 }
+    /// The branch of the thread's own worktree. Threads in the project folder share the one in the project's header.
+    var ownBranch: String? {
+        guard case .worktree(let branch) = place, let branch, !branch.isEmpty else { return nil }
+        return branch
+    }
     var dim: Bool { glyph == .exited || glyph == .done || glyph == .dormant }
 }
 
@@ -244,7 +251,7 @@ struct SidebarModel: Equatable, Sendable {
                               status: t.status, glyph: glyph, icon: state.icons[t.id] ?? .of(t), pickedIcon: t.pickedIconLabel, place: place,
                               depth: depth, isTerminal: t.kind == .terminal,
                               workingSince: since, updatedAt: t.updatedAt, live: live, exitTag: exitTag, ports: userPorts(t.ports),
-                              lanes: lanes, runningAgents: agentsByThread[t.id]?.count ?? 0, pinned: t.pinned,
+                              lanes: lanes, runningAgents: agentsByThread[t.id]?.count ?? 0, awaitsAgents: awaitingAgents, pinned: t.pinned,
                               unread: t.unread != nil && [.idle, .shell, .exited, .failed].contains(glyph),
                               unmanaged: t.isUnmanaged, openElsewhere: t.openElsewhere != nil, canFork: !t.isUnmanaged && t.canFork != false,
                               branch: t.branch, pullRequests: state.pullRequests[t.id] ?? [])

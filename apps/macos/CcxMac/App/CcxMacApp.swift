@@ -61,6 +61,16 @@ struct AppCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     private var model: AppModel { focused ?? main }
 
+    /// The model a thread or tab command acts on: the focused window's; this Mac's while its window (or a sheet of it) is
+    /// in front, or no window is. nil while Settings or Connect is in front: their ⌘W, ⌘T must not act behind them.
+    static func target(focused: AppModel?, main: AppModel, key: NSWindow?) -> AppModel? {
+        if let focused { return focused }
+        guard let key else { return main }
+        return [key, key.sheetParent, key.parent].contains { $0 != nil && $0 === main.window } ? main : nil
+    }
+
+    private var here: AppModel? { Self.target(focused: focused, main: main, key: NSApp.keyWindow) }
+
     var body: some Commands {
         CommandGroup(after: .appSettings) {
             Button("Pair Device…") {
@@ -98,17 +108,17 @@ struct AppCommands: Commands {
                 .disabled(!hasTerminal)
         }
         CommandGroup(replacing: .newItem) {
-            Button("New Terminal") { model.newThread(.terminal) }.keyboardShortcut("t")
-            Button("New Claude Thread") { model.newThread(.claude) }.keyboardShortcut("n")
-            Button("New Worktree Thread") { model.newThread(.worktree) }.keyboardShortcut("n", modifiers: [.command, .shift])
-            Button("New Group") { model.newGroup() }.keyboardShortcut("n", modifiers: [.command, .option])
+            Button("New Terminal") { here?.newThread(.terminal) }.keyboardShortcut("t")
+            Button("New Claude Thread") { here?.newThread(.claude) }.keyboardShortcut("n")
+            Button("New Worktree Thread") { here?.newThread(.worktree) }.keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("New Group") { here?.newGroup() }.keyboardShortcut("n", modifiers: [.command, .option])
                 .disabled(model.currentProjectId == nil)
             Divider()
             Button("Add Project…") { model.addProject() }.keyboardShortcut("o")
         }
         CommandGroup(replacing: .saveItem) {
             // Closes the view only: the shell / claude keep running and the thread stays in the sidebar.
-            Button("Close Tab") { model.closeSelectedTab() }.keyboardShortcut("w")
+            Button("Close Tab") { closeTab() }.keyboardShortcut("w")
             Button("Close Window") { NSApp.keyWindow?.performClose(nil) }.keyboardShortcut("w", modifiers: [.command, .shift])
         }
         CommandGroup(after: .sidebar) {
@@ -118,7 +128,7 @@ struct AppCommands: Commands {
             Button(model.inboxOpen ? "Close Inbox" : "Inbox") { model.toggleInbox() }.keyboardShortcut("i")
             Button("Usage") { model.toggleUsage() }.keyboardShortcut("u")
             Button("Command Palette") { model.paletteOpen.toggle() }.keyboardShortcut("k")
-            Button(model.split == nil ? "Split Side by Side" : "Close Split") { model.toggleSplit() }.keyboardShortcut("d")
+            Button(model.split == nil ? "Split Side by Side" : "Close Split") { here?.toggleSplit() }.keyboardShortcut("d")
                 .disabled(model.selectedTab == nil)
             Divider()
             // The text on screen: a chat's own size while one shows, else the terminal's.
@@ -130,10 +140,10 @@ struct AppCommands: Commands {
         }
         CommandMenu("Thread") {
             let t = model.activeThread
-            Button("Rename…") { if let t { model.sheet = .renameThread(t.id) } }
+            Button("Rename…") { if let t { here?.sheet = .renameThread(t.id) } }
                 .keyboardShortcut("r")
                 .disabled(t == nil)
-            Button("Fork into New Tab") { if let t { model.fork(t.id) } }
+            Button("Fork into New Tab") { if let t { here?.fork(t.id) } }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(t == nil || t?.isUnmanaged == true || t?.canFork == false)
             if let t, t.kind == .terminal, t.claudeRunning != true {
@@ -151,15 +161,15 @@ struct AppCommands: Commands {
                 Button(model.showsChat(t) ? "Show Terminal" : "Show Chat") { model.toggleChat(t) }
                     .keyboardShortcut("t", modifiers: [.command, .option])
             }
-            Button("Toggle Terminals") { model.toggleDrawer() }
+            Button("Toggle Terminals") { here?.toggleDrawer() }
                 .keyboardShortcut("`", modifiers: .control)
                 .disabled(t == nil || t?.isUnmanaged == true)
-            Button("New Terminal in Drawer") { if let t { model.newDrawerTerminal(t.id) } }
+            Button("New Terminal in Drawer") { if let t { here?.newDrawerTerminal(t.id) } }
                 .keyboardShortcut("`", modifiers: [.control, .shift])
                 .disabled(t == nil || t?.isUnmanaged == true)
             Divider()
-            Button("Show Next Tab") { model.selectNextTab() }.keyboardShortcut("]", modifiers: [.command, .shift])
-            Button("Show Previous Tab") { model.selectPreviousTab() }.keyboardShortcut("[", modifiers: [.command, .shift])
+            Button("Show Next Tab") { here?.selectNextTab() }.keyboardShortcut("]", modifiers: [.command, .shift])
+            Button("Show Previous Tab") { here?.selectPreviousTab() }.keyboardShortcut("[", modifiers: [.command, .shift])
             Button("Go to Next Waiting Thread") {
                 // Settings is in front, or the window is closed: the thread opens in this Mac's window, so show it.
                 if focused == nil { openWindow(id: "main") }
@@ -168,12 +178,33 @@ struct AppCommands: Commands {
                 .keyboardShortcut(.downArrow, modifiers: [.command, .control])
                 .disabled(model.waitingCount == 0)
             ForEach(1..<10) { n in
-                Button("Tab \(n)") { model.selectTab(number: n) }.keyboardShortcut(KeyEquivalent(Character("\(n)")))
+                Button("Tab \(n)") { here?.selectTab(number: n) }.keyboardShortcut(KeyEquivalent(Character("\(n)")))
             }
             Divider()
-            Button(t?.kind == .terminal ? "End Shell…" : "Delete Thread…") { if let t { model.sheet = .deleteThread(t.id) } }
+            Button(t?.kind == .terminal ? "End Shell…" : "Delete Thread…") {
+                // In a text field ⌘⌫ deletes to the start of the line, as everywhere on the Mac.
+                if TextEditing.deleteToLineStart() { return }
+                if let t { here?.sheet = .deleteThread(t.id) }
+            }
                 .keyboardShortcut(.delete, modifiers: [.command])
                 .disabled(t == nil)
         }
+    }
+
+    private func closeTab() {
+        guard let here else { NSApp.keyWindow?.performClose(nil); return }
+        // Not the tab behind a sheet.
+        if here.sheet == nil { here.closeSelectedTab() }
+    }
+}
+
+/// What a menu shortcut leaves to the text being edited.
+@MainActor
+enum TextEditing {
+    /// ⌘⌫ while a text field or editor has the keyboard. False: nothing is being edited.
+    static func deleteToLineStart(in window: NSWindow? = NSApp.keyWindow) -> Bool {
+        guard let editor = window?.firstResponder as? NSTextView, editor.isEditable else { return false }
+        editor.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:)))
+        return true
     }
 }

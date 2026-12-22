@@ -708,35 +708,35 @@ enum ForeignDaemonCheck {
     static func verify(expectedPid: Int, retained: KernelProcess?, health: HealthInfo?,
                        process: (Int32) -> KernelProcess?, ownsListener: (Int32) -> Bool) -> Result<Int32, Refusal> {
         guard let pid = Int32(exactly: expectedPid), pid > 1 else {
-            return .failure(Refusal(message: "The other \(Brand.name) daemon reported an invalid pid (\(expectedPid))."))
+            return .failure(Refusal(message: "The other \(Brand.name) service reported an invalid pid (\(expectedPid))."))
         }
-        guard let health else { return .failure(Refusal(message: "The other \(Brand.name) daemon no longer answers; nothing was stopped.")) }
+        guard let health else { return .failure(Refusal(message: "The other \(Brand.name) service no longer answers; nothing was stopped.")) }
         guard health.pid == expectedPid else {
-            return .failure(Refusal(message: "Another daemon now answers (pid \(health.pid.map(String.init) ?? "unknown")); nothing was stopped. Try again."))
+            return .failure(Refusal(message: "Another service now answers (pid \(health.pid.map(String.init) ?? "unknown")); nothing was stopped. Try again."))
         }
         guard let proc = process(pid) else { return .failure(Refusal(message: "Process \(pid) is gone; nothing was stopped.")) }
         guard let retained, retained.isSameProcess(as: proc) else {
-            return .failure(Refusal(message: "Process \(pid) is not the daemon \(Brand.name) found earlier; nothing was stopped. Try again."))
+            return .failure(Refusal(message: "Process \(pid) is not the service \(Brand.name) found earlier; nothing was stopped. Try again."))
         }
         guard ownsListener(pid) else {
-            return .failure(Refusal(message: "Process \(pid) is not the one listening on the daemon's port; nothing was stopped."))
+            return .failure(Refusal(message: "Process \(pid) is not the one listening on the service's port; nothing was stopped."))
         }
         if let started = health.startedAt {
             // Daemon clock (ms) vs kernel start time: the daemon stamps `startedAt` a moment after exec.
             let delta = Double(started) / 1000 - proc.startedAt
             guard delta >= -2, delta <= 120 else {
-                return .failure(Refusal(message: "Process \(pid) is not the daemon that answered (it started at another time); nothing was stopped."))
+                return .failure(Refusal(message: "Process \(pid) is not the service that answered (it started at another time); nothing was stopped."))
             }
         }
         if let exe = health.executable, let actual = proc.executable,
            URL(fileURLWithPath: exe).resolvingSymlinksInPath().path != URL(fileURLWithPath: actual).resolvingSymlinksInPath().path {
-            return .failure(Refusal(message: "Process \(pid) runs \(actual), not the daemon \(exe); nothing was stopped."))
+            return .failure(Refusal(message: "Process \(pid) runs \(actual), not the service \(exe); nothing was stopped."))
         }
         if health.startedAt == nil || health.executable == nil {
             // A daemon that does not report its identity: at least require a daemon-looking executable.
             let name = proc.executable.map { ($0 as NSString).lastPathComponent } ?? ""
             guard ["ccx", "ccxd", "bun"].contains(name) else {
-                return .failure(Refusal(message: "Process \(pid) (\(name.isEmpty ? "unknown" : name)) does not look like a \(Brand.name) daemon; nothing was stopped."))
+                return .failure(Refusal(message: "Process \(pid) (\(name.isEmpty ? "unknown" : name)) does not look like \(Brand.name)'s service; nothing was stopped."))
             }
         }
         return .success(pid)
