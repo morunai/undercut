@@ -80,26 +80,26 @@ final class ModelChoice {
     // MARK: Words
 
     /// `default` is one of the others under another name: shown only when it is not.
-    static func distinct(_ models: [ClaudeModel]) -> [ClaudeModel] {
+    nonisolated static func distinct(_ models: [ClaudeModel]) -> [ClaudeModel] {
         models.filter { m in m.id != "default" || !models.contains { $0.id != m.id && $0.modelID != nil && $0.modelID == m.modelID } }
     }
 
-    static func inUse(_ models: [ClaudeModel], _ line: Statusline?) -> ClaudeModel? {
+    nonisolated static func inUse(_ models: [ClaudeModel], _ line: Statusline?) -> ClaudeModel? {
         guard let id = line?.modelID else { return nil }
         return models.first { $0.modelID == id }
     }
 
     /// "Opus 5.6" and "For complex work", from "Opus" and "Opus 5.6 · For complex work · $5 / $25".
-    static func words(_ model: ClaudeModel) -> (title: String, detail: String?) {
+    nonisolated static func words(_ model: ClaudeModel) -> (title: String, detail: String?) {
         let parts = (model.description ?? "").components(separatedBy: " · ").filter { !$0.isEmpty }
         if let first = parts.first, first.hasPrefix(model.name) { return (first, parts.dropFirst().first) }
         return (model.name, parts.first)
     }
 
-    static func effort(_ level: String) -> String { level == "xhigh" ? "X-High" : level.prefix(1).uppercased() + level.dropFirst() }
+    nonisolated static func effort(_ level: String) -> String { level == "xhigh" ? "X-High" : level.prefix(1).uppercased() + level.dropFirst() }
 
     /// "Opus 5.6" for the pill: without "(1M context)".
-    static func short(_ name: String) -> String {
+    nonisolated static func short(_ name: String) -> String {
         name.firstIndex(of: "(").map { name[..<$0].trimmingCharacters(in: .whitespaces) } ?? name
     }
 }
