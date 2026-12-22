@@ -187,6 +187,25 @@ final class ChatRowsUITests: XCTestCase {
     }
 
     @MainActor
+    func testAStoppedTerminalClosesItsScreen() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_recovery", "-ccxSheet", "terminals",
+                               "-ccxNoNotificationPrompt", "YES"]
+        app.launch()
+        let dev = app.element("terminals.row.trm_dev")
+        XCTAssertTrue(dev.waitForExistence(timeout: 10))
+        dev.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap() // the middle is a port
+        let close = app.element("auxterminal.close")
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        app.element("auxterminal.more").tap()
+        app.element("auxterminal.stop").tap()
+        app.element("terminals.confirmStop").tap()
+        wait(for: close, "exists == false", timeout: 5)
+        XCTAssertTrue(app.element("terminals.sheet").exists)
+        XCTAssertFalse(dev.exists)
+    }
+
+    @MainActor
     func testOfflineTheWorkingLineStandsStill() {
         let app = XCUIApplication()
         app.launchArguments = ["-ccxMockScript", "offline", "-ccxScreen", "thread", "-ccxThread", "thr_recovery", "-ccxNoNotificationPrompt", "YES"]

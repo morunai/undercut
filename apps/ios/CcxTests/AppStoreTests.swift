@@ -72,6 +72,27 @@ private struct RefusingClient: DaemonClient {
     }
 }
 
+/// Answers the end of a terminal with this status; nil: it is stopped.
+private struct StoppingClient: DaemonClient {
+    let label = "Stopping"
+    let status: Int?
+    let inner = MockDaemonClient(options: .init(script: .none))
+    func fetchState() async throws -> StateSnapshot { try await inner.fetchState() }
+    func events() async -> AsyncStream<DaemonEvent> { await inner.events() }
+    func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { [] }
+    func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data { Data() }
+    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse { PromptResponse(delivery: nil, ok: true) }
+    func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {}
+    func openThread(threadId: String) async throws {}
+    func trustThread(threadId: String) async throws {}
+    func adoptThread(threadId: String, force: Bool) async throws {}
+    func openLaneShell(laneId: String) async throws {}
+    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int, role: PtyRole) -> URLRequest? { nil }
+    func deleteTerminal(terminalId: String) async throws {
+        if let status { throw DaemonClientError.http(status: status, code: nil) }
+    }
+}
+
 @Suite("AppStore errors and offline")
 @MainActor
 struct AppStoreTests {
@@ -104,6 +125,25 @@ struct AppStoreTests {
         for _ in 0..<100 where store.state.thread(a.id)?.unread != nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(store.state.thread(a.id)?.unread == nil)
         #expect(store.state.thread(b.id)?.unread != nil)
+    }
+
+    /// The screen of a terminal closes with the terminal: it stays when the Mac could not stop it.
+    @Test(arguments: [nil, 404, 503]) func aTerminalGoesOnlyWhenItIsStopped(status: Int?) async throws {
+        let client = StoppingClient(status: status)
+        let store = AppStore(client: client, autoReconnect: false)
+        store.apply(.snapshot(try await client.fetchState()))
+        #expect(store.state.terminals.contains { $0.id == "trm_dev" })
+        await store.deleteTerminal("trm_dev")
+        #expect(store.state.terminals.contains { $0.id == "trm_dev" } == (status == 503))
+        #expect((store.lastError != nil) == (status == 503))
+    }
+
+    @Test func offlineBlamesTheRightDevice() {
+        let mac = OfflineNotice.of(reason: "Timed out.", phoneOffline: false)
+        #expect(mac.showsRetry && mac.detail.hasSuffix("Timed out.") && mac.bannerDetail == "Timed out.")
+        let phone = OfflineNotice.of(reason: "Timed out.", phoneOffline: true)
+        #expect(!phone.showsRetry && phone.title == "This iPhone is offline" && phone.banner == phone.title)
+        #expect(!(phone.detail + phone.bannerDetail).contains("Mac") && !phone.detail.contains("Timed out."))
     }
 
     @Test func failedSnapshotGoesOfflineInsteadOfLookingEmpty() async {
