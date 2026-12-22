@@ -325,19 +325,15 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertTrue(api.calls.isEmpty)
     }
 
-    func testCannotSendWhileWorkingWaitingOrEmpty() {
+    func testCannotSendOrStopWhileWaitingOrSendNothing() {
         let api = FakeAPI()
         let (model, draft) = composer(api)
-        for status in ["working", "needs_input"] {
-            model.store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(status: status))))
-            XCTAssertNil(draft.send(in: model))
-        }
+        model.store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(status: "needs_input"))))
+        XCTAssertNil(draft.send(in: model))
+        XCTAssertFalse(draft.escape(in: model))
         model.store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(extra: ["awaitingTrust": true]))))
         XCTAssertNil(draft.send(in: model))
         model.store.apply(.threadUpserted(Fixtures.thread()))
-        model.store.apply(.threadActivity(threadId: "thr_1", activity: Fixtures.activity()))
-        XCTAssertNil(draft.send(in: model))
-        model.store.apply(.threadActivity(threadId: "thr_1", activity: nil))
         XCTAssertTrue(draft.canSend(in: model))
         draft.text = "  \n"
         XCTAssertNil(draft.send(in: model))
@@ -346,14 +342,141 @@ final class ThreadChatTests: XCTestCase {
             "toolInput": [:], "inputDigest": "d", "status": "pending", "createdAt": 1, "expiresAt": 2])
         model.store.apply(.permission(permission))
         XCTAssertNil(draft.send(in: model))
+        setStatus("working", model)
+        XCTAssertNil(draft.send(in: model, interrupting: true))
+        XCTAssertNil(draft.stop(in: model), "Esc would answer the dialog")
         XCTAssertTrue(api.calls.isEmpty)
+    }
+
+    private func setStatus(_ status: String, _ model: AppModel) {
+        model.store.apply(.threadStatus(threadId: "thr_1", status: ThreadStatus(rawValue: status)!))
+    }
+
+    private func said(_ text: String, _ id: String) -> DaemonEvent {
+        .transcriptAppended(threadId: "thr_1", agentId: nil, messages: [
+            Fixtures.decode(TranscriptMessage.self, ["kind": "user", "uuid": id, "sessionId": "s", "ts": 1, "text": text])])
+    }
+
+    func testSendingWhileClaudeWorksQueuesUntilItIsRead() async {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        let key = TranscriptKey(threadId: "thr_1", agentId: nil)
+        model.store.transcriptShown(key)
+        model.store.apply(said("Dự án mới", "old"))
+        setStatus("working", model)
+        api.promptResult = PromptResponse(delivery: .queued, ok: true)
+        await draft.send(in: model)?.value
+        XCTAssertEqual(draft.text, "")
+        XCTAssertNil(draft.notice)
+        XCTAssertEqual(draft.sent, 1)
+        let feed = model.store.feed(key)
+        XCTAssertEqual(feed.queued.map(\.text), ["Dự án mới"], "an earlier message with the same words is not it")
+        model.store.apply(said("Dự án mới", "new"))
+        XCTAssertTrue(feed.queued.isEmpty)
+        // Read at once.
+        api.promptResult = PromptResponse(delivery: .submitted, ok: true)
+        draft.text = "Stop that"
+        await draft.send(in: model, interrupting: true)?.value
+        XCTAssertTrue(feed.queued.isEmpty)
+        // Only the activity says it works.
+        setStatus("idle", model)
+        model.store.apply(.threadActivity(threadId: "thr_1", activity: Fixtures.activity()))
+        draft.text = "Next"
+        await draft.send(in: model)?.value
+        model.store.apply(.threadActivity(threadId: "thr_1", activity: nil))
+        draft.text = "Idle"
+        await draft.send(in: model, interrupting: true)?.value
+        XCTAssertEqual(api.calls, ["prompt thr_1 Dự án mới (queue)", "prompt thr_1 Stop that (interrupt)", "prompt thr_1 Next (queue)",
+                                   "prompt thr_1 Idle"])
+    }
+
+    func testAPromptRefusedBecauseClaudeJustBeganIsQueued() async {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        api.promptRefusal = .http(status: 409, code: "conflict", message: "thread thr_1 is working; prompts are accepted when idle")
+        api.promptResult = PromptResponse(delivery: .queued, ok: true)
+        await draft.send(in: model)?.value
+        XCTAssertEqual(api.calls, ["prompt thr_1 Dự án mới", "prompt thr_1 Dự án mới (queue)"])
+        XCTAssertEqual(draft.text, "")
+        // Another refusal is final.
+        draft.text = "Again"
+        api.promptRefusal = .http(status: 409, code: "conflict", message: "thread thr_1 shows a dialog; answer it first")
+        await draft.send(in: model)?.value
+        XCTAssertEqual(api.calls.count, 3)
+        XCTAssertEqual(draft.text, "Again")
+        XCTAssertNotNil(draft.notice)
+    }
+
+    func testStopEndsTheTurnAndKeepsTheDraft() async {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        XCTAssertNil(draft.stop(in: model))
+        XCTAssertFalse(draft.escape(in: model), "nothing to stop")
+        setStatus("working", model)
+        api.onInterrupt = { [self] in setStatus("idle", model) }
+        let stop = draft.stop(in: model)
+        XCTAssertTrue(draft.stopping)
+        XCTAssertNil(draft.stop(in: model))
+        XCTAssertTrue(draft.escape(in: model), "a second Esc is not for the editor either")
+        await stop?.value
+        XCTAssertFalse(draft.stopping)
+        XCTAssertFalse(draft.canStop(in: model))
+        XCTAssertEqual(api.calls, ["interrupt thr_1"])
+        XCTAssertEqual(draft.text, "Dự án mới")
+        // Something above the chat takes Esc first.
+        setStatus("working", model)
+        defer { InputCapture.shared.reset() }
+        InputCapture.shared.modelCaptured = { true }
+        XCTAssertFalse(draft.escape(in: model))
+        XCTAssertEqual(api.calls.count, 1)
+    }
+
+    func testAnOlderDaemonIsNamedNotItsError() async {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        setStatus("working", model)
+        api.error = DaemonClientError.http(status: 400, code: "bad_request", message: "PromptRequest: body: unknown property \"whileWorking\"")
+        await draft.send(in: model)?.value
+        XCTAssertEqual(draft.notice, "Claude is working. Restart Undercut's service in Settings to send meanwhile.")
+        XCTAssertEqual(draft.text, "Dự án mới")
+        api.error = DaemonClientError.http(status: 404, code: "not_found", message: "no route /v1/threads/thr_1/interrupt")
+        await draft.stop(in: model)?.value
+        XCTAssertEqual(draft.notice, "Restart Undercut's service in Settings to stop Claude from here.")
+        api.error = DaemonClientError.http(status: 409, code: "conflict", message: "thread thr_1 shows a dialog; answer it first")
+        await draft.stop(in: model)?.value
+        XCTAssertEqual(draft.notice, "Couldn't stop Claude. Thread shows a dialog; answer it first.")
+    }
+
+    private func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], repeated: Bool = false) throws -> NSEvent {
+        let c = code == 53 ? "\u{1b}" : "\r"
+        return try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+                                              context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: repeated, keyCode: code))
+    }
+
+    func testCommandReturnSendsNowAndEscStopsUnlessAWordIsComposed() throws {
+        let editor = ChatEditor()
+        var sends: [Bool] = [], stops = 0
+        editor.send = { sends.append($0) }
+        editor.escape = { stops += 1; return true }
+        editor.keyDown(with: try key(36))
+        editor.keyDown(with: try key(36, .command))
+        editor.keyDown(with: try key(76, .command))
+        editor.keyDown(with: try key(36, .command, repeated: true))
+        XCTAssertEqual(sends, [false, true, true])
+        editor.keyDown(with: try key(53))
+        XCTAssertEqual(stops, 1)
+        editor.keyDown(with: try key(53, repeated: true))
+        XCTAssertEqual(stops, 1, "held down, it stops one turn")
+        editor.setMarkedText("mới", selectedRange: NSRange(location: 3, length: 0), replacementRange: editor.selectedRange())
+        editor.keyDown(with: try key(53))
+        XCTAssertEqual(stops, 1)
     }
 
     func testShiftReturnInsertsNewlineAndReturnSendsMarkedWord() throws {
         let editor = ChatEditor()
         var draft = "", prompts: [String] = []
         editor.edit = { draft = $0 }
-        editor.send = { prompts.append(draft) }
+        editor.send = { _ in prompts.append(draft) }
         func pressReturn(_ flags: NSEvent.ModifierFlags) throws {
             editor.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                 timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
@@ -374,7 +497,7 @@ final class ThreadChatTests: XCTestCase {
         let editor = ChatEditor()
         var draft = "", prompt = ""
         editor.edit = { draft = $0 }
-        editor.send = { prompt = draft }
+        editor.send = { _ in prompt = draft }
         editor.setMarkedText("mới", selectedRange: NSRange(location: 3, length: 0), replacementRange: editor.selectedRange())
         XCTAssertEqual(draft, "mới")
         editor.submit()

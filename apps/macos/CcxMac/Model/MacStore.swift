@@ -448,7 +448,11 @@ final class MacStore {
     /// Events may have been lost on the way to this snapshot: what is being written shows again with its next message.
     private func forgetLiveReplies() {
         liveReplies.forgetAll()
-        for feed in feeds.values { feed.show(live: nil) }
+        for (key, feed) in feeds {
+            feed.show(live: nil)
+            // Its turn may have ended meanwhile, without an event.
+            if key.agentId == nil { settleQueue(key.threadId) }
+        }
     }
 
     /// Prompts still shown as queued once the turn is over: their messages may be on the way, then they are gone.

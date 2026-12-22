@@ -106,6 +106,9 @@ private struct ChatMessages: View {
                     proxy.scrollTo("chat-end", anchor: .bottom)
                     return .handled
                 }
+                .onKeyPress(.escape, phases: .down) { _ in
+                    key.agentId == nil && model.chatDraft(for: key.threadId).escape(in: model) ? .handled : .ignored
+                }
                 .onAppear {
                     // Main's composer takes the keyboard; an agent's chat has none.
                     if key.agentId != nil && model.activeThread?.id == key.threadId && !InputCapture.shared.isCaptured(in: model.window) { focused = true }
@@ -128,7 +131,7 @@ private struct ChatEmpty: View {
     @State private var slow = false
 
     var body: some View {
-        if feed.rows.isEmpty {
+        if feed.rows.isEmpty, feed.queued.isEmpty {
             switch feed.load {
             case .loading:
                 // Most pages arrive at once: no flash of a spinner.
@@ -200,6 +203,7 @@ private struct ChatColumn: View {
             if key.agentId == nil {
                 ChatLiveReply(feed: feed)
                 ChatWorkingLine(threadId: key.threadId)
+                ChatQueue(draft: model.chatDraft(for: key.threadId), feed: feed)
             }
             Color.clear.frame(height: 1).id("chat-end")
         }
@@ -277,6 +281,49 @@ private struct ChatWorkingLine: View {
                     .accessibilityIdentifier("chat.working")
             }
         }
+    }
+}
+
+/// What was sent while Claude works and waits in Claude Code's queue. One action for all: a stopped turn reads the whole queue.
+private struct ChatQueue: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.chatScale) private var k
+    let draft: ChatDraft
+    let feed: TranscriptFeed
+
+    var body: some View {
+        if !feed.queued.isEmpty {
+            VStack(alignment: .trailing, spacing: 8) {
+                ForEach(feed.queued) { UserBubble(text: $0.text).opacity(0.55) }
+                HStack(spacing: 10) {
+                    Label(feed.queued.count == 1 ? "Queued" : "\(feed.queued.count) queued", systemImage: "clock")
+                        .foregroundStyle(Chrome.textTertiary)
+                    if draft.canStop(in: model) {
+                        Button("Send now") { draft.stop(in: model) }
+                            .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink)
+                            .disabled(draft.stopping)
+                            .help("Stop what Claude is doing, so it reads this now")
+                            .accessibilityIdentifier("chat.sendNow")
+                    }
+                }
+                .font(.system(size: 12 * k)).padding(.trailing, 4)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat.queued")
+        }
+    }
+}
+
+private struct UserBubble: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .lineSpacing(3)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(Color.ccxChatUserBubble, in: .rect(cornerRadius: 16))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 36)
     }
 }
 
@@ -375,12 +422,7 @@ private struct ChatRow: View {
     var body: some View {
         switch row.item {
         case .user(let m):
-            Text(m.text ?? ((m.imageCount ?? 0) > 0 ? "Image" : ""))
-                .lineSpacing(3)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(Color.ccxChatUserBubble, in: .rect(cornerRadius: 16))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.leading, 36)
+            UserBubble(text: m.text ?? ((m.imageCount ?? 0) > 0 ? "Image" : ""))
         case .assistant(let m):
             ChatReply(message: m)
         case .activity(_, let items):

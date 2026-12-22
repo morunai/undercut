@@ -147,6 +147,9 @@ ccx thread list
   Replies appear line by line while Claude writes them (Claude Code 2.1.152 or newer; sessions started before
   updating Undercut do so once reopened).
   In Main, Return sends, Shift-Return adds a line, and dropping files inserts their quoted paths.
+  You can send while Claude works: Return queues the message (it shows dimmed until Claude reads it, at its next step
+  or when the turn ends), ⌘Return stops the turn so Claude reads it now, and **Send now** does that for messages
+  already queued. **Stop** or Esc ends the turn; queued messages are read next.
   Answer questions and permissions in the terminal. Each thread remembers its view. In **Agents** (⌘B), select a
   subagent to read its chat or **Main** to return to the session. ⌘+ / ⌘− size the chat's text (its own size, apart
   from the terminal's).

@@ -197,6 +197,48 @@ final class ChatFeedTests: XCTestCase {
         (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.maxY
     }
 
+    /// Return, Command-Return and Esc reach the composer, a queued prompt shows under the working line.
+    func testKeysAndQueueInAWorkingChat() async throws {
+        let api = FakeAPI()
+        api.transcriptPages = [nil: page(1...3)]
+        api.promptResult = PromptResponse(delivery: .queued, ok: true)
+        let (model, window, scroll) = await chat(api)
+        defer { window.close() }
+        let draft = model.chatDraft(for: "thr_1")
+        func press(_ code: UInt16, _ c: String, _ flags: NSEvent.ModifierFlags = []) throws {
+            window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code)))
+        }
+        model.store.apply(.threadStatus(threadId: "thr_1", status: .working))
+        await settle(window)
+        XCTAssertTrue(window.firstResponder is ChatEditor)
+        let height = try XCTUnwrap(scroll()?.documentView?.frame.height)
+        draft.text = "Then run the tests"
+        await settle(window)
+        try press(36, "\r")
+        await settle(window)
+        XCTAssertGreaterThan(try XCTUnwrap(scroll()?.documentView?.frame.height), height + 30, "the queued prompt shows")
+        draft.text = "Use the other branch"
+        await settle(window)
+        try press(36, "\r", .command)
+        await settle(window)
+        try press(53, "\u{1b}")
+        await settle(window)
+        XCTAssertEqual(api.calls.filter { $0.hasPrefix("prompt") || $0.hasPrefix("interrupt") },
+                       ["prompt thr_1 Then run the tests (queue)", "prompt thr_1 Use the other branch (interrupt)", "interrupt thr_1"])
+    }
+
+    /// The turn ended while the connection was away: nothing says so but the snapshot.
+    func testASnapshotEndsAQueueWhoseTurnIsOver() async throws {
+        let api = FakeAPI(), store = MacStore(api: api)
+        store.load(api.snapshot)
+        store.feed(main).queue("Next", earlier: [])
+        store.load(api.snapshot)
+        XCTAssertEqual(store.feed(main).queued.count, 1, "its message may be on the way")
+        try await Task.sleep(for: .seconds(3.5))
+        XCTAssertTrue(store.feed(main).queued.isEmpty)
+    }
+
     /// Following the end across many messages (rows above are let go meanwhile); a reader further up is not moved.
     func testTheChatFollowsItsEndAndLeavesAReaderAlone() async throws {
         let api = FakeAPI()
