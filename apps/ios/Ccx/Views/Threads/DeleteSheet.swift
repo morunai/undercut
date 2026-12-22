@@ -3,7 +3,7 @@ import UIKit
 
 /// The delete confirmation (QA Q4): what the daemon's preview says will stop, be removed and be kept, with a switch
 /// for the worktree folder and one for the branch where ccx owns them, a note where it doesn't, and a receipt
-/// afterwards. The destructive button is never the default action.
+/// afterwards where a folder was kept. The destructive button is never the default action.
 struct DeleteSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -15,6 +15,8 @@ struct DeleteSheet: View {
     @State private var deleteBranch = false
     @State private var working = false
     @State private var failure: String?
+    @State private var contentHeight: CGFloat = 0
+    @State private var buttonsHeight: CGFloat = 0
 
     enum Phase {
         case loading
@@ -64,23 +66,29 @@ struct DeleteSheet: View {
                 .padding(.horizontal, CCXSpace.s20)
                 .padding(.top, CCXSpace.s4)
                 .padding(.bottom, CCXSpace.s16)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .safeAreaInset(edge: .bottom, spacing: 0) { buttons }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                buttons.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { buttonsHeight = $0 }
+            }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
-            .background(Color.ccxSurfaceBase)
+            .background(Color.ccxSurfaceRaised)
         }
         .presentationDetents(detents)
-        .presentationDragIndicator(.visible)
+        .sheetSurface()
         .interactiveDismissDisabled(working)
         .task { await load() }
+        // Also when the receipt is swiped away.
+        .onDisappear { if case .done = phase { onDeleted(object) } }
         .accessibilityIdentifier("delete.sheet")
     }
 
     private var isProject: Bool { if case .project = object { true } else { false } }
 
-    private var detents: Set<PresentationDetent> { [.fraction(0.82), .large] }
+    /// As high as what it says, with the title bar.
+    private var detents: Set<PresentationDetent> { [.height(max(240, contentHeight + buttonsHeight + 60)), .large] }
 
     private var title: String {
         switch phase {
@@ -117,7 +125,7 @@ struct DeleteSheet: View {
                         .accessibilityIdentifier("delete.toggle.branch")
                 }
             }
-            .background(Color.ccxSurfacePanel, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
+            .background(Color.ccxFillHover, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
         }
 
         VStack(alignment: .leading, spacing: CCXSpace.s10) {
@@ -194,13 +202,23 @@ struct DeleteSheet: View {
         HStack(spacing: CCXSpace.s12) {
             if case .done = phase {
                 Button {
-                    finish()
+                    dismiss()
                 } label: {
                     Text("Done").font(CCXFont.bodyStrong).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("delete.done")
+            } else if case .failed = phase {
+                cancelButton
+                Button {
+                    phase = .loading
+                    Task { await load() }
+                } label: {
+                    Text("Try Again").font(CCXFont.bodyStrong).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .accessibilityIdentifier("delete.retry")
             } else {
                 // Side by side when the destructive title fits, else stacked (it is never shortened).
                 ViewThatFits(in: .horizontal) {
@@ -213,7 +231,7 @@ struct DeleteSheet: View {
         .padding(.horizontal, CCXSpace.s20)
         .padding(.top, CCXSpace.s8)
         .padding(.bottom, CCXSpace.s12)
-        .background(Color.ccxSurfaceBase)
+        .background(Color.ccxSurfaceRaised)
     }
 
     private var cancelButton: some View {
@@ -300,15 +318,15 @@ struct DeleteSheet: View {
             switch outcome {
             case .deleted(let receipt):
                 phase = .done(receipt)
+                // Gone from the list says it all, unless something stayed on the Mac.
+                if receipt.keptPaths.isEmpty {
+                    AccessibilityNotification.Announcement("Deleted “\(receipt.title)”").post()
+                    dismiss()
+                }
             case .needsForce(let why), .failed(let why):
                 failure = why
             }
         }
-    }
-
-    private func finish() {
-        dismiss()
-        onDeleted(object)
     }
 }
 
@@ -333,16 +351,10 @@ private struct ReceiptView: View {
                 section("Removed", paths: receipt.removedPaths + receipt.deletedBranches.map { "branch \($0)" }, symbol: "trash",
                         copyable: false)
             }
-            if receipt.keptPaths.isEmpty {
-                Text("Nothing else was left behind. Your project folder was not touched.")
-                    .font(CCXFont.row)
-                    .foregroundStyle(Color.ccxTextSecondary)
-            } else {
-                Text("Kept folders still hold their work; open them on the Mac, or add one back to \(Brand.name) as a project.")
-                    .font(CCXFont.meta)
-                    .foregroundStyle(Color.ccxTextTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text("Kept folders still hold their work; open them on the Mac, or add one back to \(Brand.name) as a project.")
+                .font(CCXFont.meta)
+                .foregroundStyle(Color.ccxTextTertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -375,6 +387,6 @@ private struct ReceiptView: View {
             }
         }
         .padding(.bottom, CCXSpace.s4)
-        .background(Color.ccxSurfacePanel, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
+        .background(Color.ccxFillHover, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
     }
 }
