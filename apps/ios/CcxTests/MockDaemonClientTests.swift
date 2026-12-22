@@ -7,7 +7,7 @@ struct MockDaemonClientTests {
     typealias I = MockFixture.IDs
 
     private func frozen(replyDelay: Duration = .milliseconds(20)) -> MockDaemonClient {
-        MockDaemonClient(options: .init(script: .none, replyDelay: replyDelay))
+        MockDaemonClient(options: .init(script: .none, replyDelay: replyDelay, lineDelay: .milliseconds(5)))
     }
 
     /// Collect events until `predicate` matches or the timeout passes.

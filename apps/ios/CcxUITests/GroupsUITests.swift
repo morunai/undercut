@@ -87,7 +87,7 @@ final class GroupsUITests: XCTestCase {
         XCTAssertTrue(review.exists)
         review.tap()
         XCTAssertTrue(app.element("permission.allow").waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Edit"].exists)
+        XCTAssertTrue(app.staticTexts["Allow Edit?"].exists)
         screenshot(app, "groups-8-review-permission")
         app.element("permission.allow").tap()
         app.navigationBars.buttons.firstMatch.tap()
@@ -182,7 +182,8 @@ final class GroupsUITests: XCTestCase {
     @MainActor
     func testNewThreadInsideAGroup() {
         let app = launch()
-        app.element("group.add.Sprint 47").tap()
+        app.element("group.menu.Sprint 47").tap()
+        app.buttons["New Thread Here"].tap()
         XCTAssertTrue(app.navigationBars["New in Sprint 47"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.element("new.group").exists)
         app.element("new.claude").tap()

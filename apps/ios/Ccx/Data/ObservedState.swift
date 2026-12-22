@@ -67,7 +67,7 @@ final class ObservedState {
 
     func apply(_ event: DaemonEvent, now: Date = .now) {
         switch event {
-        case .transcriptAppended, .deviceRevoked, .jobUpdated:
+        case .transcriptAppended, .transcriptPartial, .deviceRevoked, .jobUpdated:
             return
         case .snapshot, .projectRemoved, .threadRemoved:
             current.apply(event, now: now)

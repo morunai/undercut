@@ -155,7 +155,7 @@ struct AppStoreTests {
     }
 
     @Test func decidesPendingPermissionsFromTheSnapshot() async throws {
-        let client = MockDaemonClient(options: .init(script: .none, replyDelay: .milliseconds(10)))
+        let client = MockDaemonClient(options: .init(script: .none, replyDelay: .milliseconds(10), lineDelay: .milliseconds(5)))
         let store = AppStore(client: client)
         let task = Task { await store.run() }
         for _ in 0..<100 where store.state.permissions.isEmpty { try await Task.sleep(for: .milliseconds(10)) }

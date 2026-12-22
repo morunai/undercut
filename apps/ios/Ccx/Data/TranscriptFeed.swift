@@ -21,6 +21,15 @@ final class TranscriptFeed {
     private(set) var olderCursor: String?
     /// Session the held messages belong to (from the last fetched page; nil until one is fetched).
     private(set) var sessionId: String?
+    /// Whether the newest page is here: only then does an empty chat mean "no messages".
+    enum Load { case loading, loaded, failed }
+    var load = Load.loading
+    /// The reply Claude is writing now, as far as it got, until its finished message is held.
+    private(set) var live: LiveReply?
+    /// The message that took the place of `live` last: it is on screen already, so its row does not fade in.
+    @ObservationIgnored private(set) var settledLive: String?
+    /// `live`, as the store handed it over.
+    @ObservationIgnored private var liveHeld: LiveReply?
     @ObservationIgnored private var index: [String: Int] = [:]
     @ObservationIgnored private var grouper: ChatGrouper
     /// Messages the last update ran through the grouper (tests, signposts).
@@ -58,7 +67,37 @@ final class TranscriptFeed {
         let state = Self.signposter.beginInterval("group", "\(self.messages.count) messages")
         if let firstChanged { grouper.replace(at: firstChanged, in: messages) } else { grouper.append(messages) }
         Self.signposter.endInterval("group", state)
+        // The user's next message: what Claude was writing is over.
+        if new.contains(where: { $0.kind == .user }) { liveHeld = nil }
+        settleLive()
         sync()
+    }
+
+    /// The reply being written now; nil when it stopped without a finished message (interrupted, connection lost).
+    func show(live reply: LiveReply?) {
+        if let reply, let held = sessionId, held != reply.sessionId { return }
+        liveHeld = reply
+        settleLive()
+    }
+
+    /// This row's text was on screen before its message arrived.
+    func isSettledLive(_ row: ChatRowBox) -> Bool {
+        if case .assistant(let m) = row.item { m.uuid == settledLive } else { false }
+    }
+
+    /// The transcript's message and the live text of the same reply arrive in either order, and share no id.
+    private func settleLive() {
+        guard let reply = liveHeld else {
+            if live != nil { live = nil }
+            return
+        }
+        if let m = messages.suffix(8).last(where: { $0.kind == .assistantText && reply.isPart(of: $0) }) {
+            if live != nil { settledLive = m.uuid }
+            liveHeld = nil
+            live = nil
+        } else if live != reply {
+            live = reply
+        }
     }
 
     /// A fetched newest page plus what is held: older pages in front, anything that streamed in meanwhile behind
@@ -84,6 +123,7 @@ final class TranscriptFeed {
     func switchSession(to session: String) {
         sessionId = session
         olderCursor = nil
+        if liveHeld?.sessionId != session { liveHeld = nil }
         set(messages.filter { $0.sessionID == session })
     }
 
@@ -97,6 +137,7 @@ final class TranscriptFeed {
     func reset() {
         olderCursor = nil
         sessionId = nil
+        liveHeld = nil
         set([])
     }
 
@@ -111,6 +152,7 @@ final class TranscriptFeed {
         let state = Self.signposter.beginInterval("group", "\(self.messages.count) messages")
         grouper.rebuild(list)
         Self.signposter.endInterval("group", state)
+        settleLive()
         sync()
     }
 
@@ -126,6 +168,74 @@ final class TranscriptFeed {
         grouper.markSynced()
         lastRegroupCount = grouper.lastProcessed
     }
+}
+
+/// A reply while Claude writes it (`transcript.partial`): whole lines of Markdown so far.
+struct LiveReply: Equatable, Sendable {
+    var sessionId: String
+    var messageId: String
+    var text: String
+    /// Complete; its message is about to arrive.
+    var isFinal: Bool
+    /// The part expected next.
+    fileprivate var next = 1
+
+    /// The same reply as a transcript message, as far as either goes.
+    func isPart(of m: TranscriptMessage) -> Bool {
+        guard m.sessionID == sessionId, let whole = m.text else { return false }
+        let mine = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let theirs = whole.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !mine.isEmpty else { return false }
+        return theirs.hasPrefix(mine) || (m.truncated == true && !theirs.isEmpty && mine.hasPrefix(theirs))
+    }
+}
+
+/// One event of a live reply.
+struct LivePart: Equatable, Sendable {
+    var threadId: String
+    var sessionId: String
+    var messageId: String
+    var part: Int
+    var text: String
+    var isFinal: Bool
+}
+
+/// The replies being written in all threads, also those whose chat is not open: opened halfway, it shows all of the text.
+struct LiveReplies {
+    private var replies: [String: LiveReply] = [:]
+
+    subscript(threadId: String) -> LiveReply? { replies[threadId] }
+
+    /// The thread's reply with `p` added; nil when a part is missing (then the finished message is waited for).
+    mutating func take(_ p: LivePart) -> LiveReply? {
+        if p.part == 0 {
+            replies[p.threadId] = LiveReply(sessionId: p.sessionId, messageId: p.messageId, text: p.text, isFinal: p.isFinal)
+        } else if var reply = replies[p.threadId], reply.messageId == p.messageId, reply.next == p.part {
+            reply.text += p.text
+            reply.isFinal = p.isFinal
+            reply.next += 1
+            replies[p.threadId] = reply
+        } else {
+            replies[p.threadId] = nil
+        }
+        return replies[p.threadId]
+    }
+
+    /// The turn is over. A complete reply stays: its message can arrive after this.
+    mutating func turnEnded(_ threadId: String) {
+        if replies[threadId]?.isFinal != true { replies[threadId] = nil }
+    }
+
+    /// Messages of the main transcript: the reply is over once its own is among them, or the user's next one. True then.
+    mutating func ended(by messages: [TranscriptMessage], in threadId: String) -> Bool {
+        guard let reply = replies[threadId],
+              messages.contains(where: { $0.kind == .user || ($0.kind == .assistantText && reply.isPart(of: $0)) }) else { return false }
+        replies[threadId] = nil
+        return true
+    }
+
+    mutating func forget(_ threadId: String) { replies[threadId] = nil }
+    mutating func forgetAll() { replies = [:] }
 }
 
 /// One chat row: an immutable `ChatItem` with its id.

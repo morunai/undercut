@@ -49,9 +49,6 @@ struct ErrorCard: View {
     @State private var showDetails = false
     @GestureState private var drag: CGFloat = 0
 
-    /// Long enough to read a sentence or two. Open details stay.
-    static let lifetime: Duration = .seconds(10)
-
     var body: some View {
         VStack(alignment: .leading, spacing: CCXSpace.s8) {
             HStack(alignment: .top, spacing: CCXSpace.s10) {
@@ -63,19 +60,7 @@ struct ErrorCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("error.message")
                 Spacer(minLength: 0)
-                Button(action: dismiss) {
-                    Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
-                        .frame(width: Metrics.minTap, height: Metrics.minTap)
-                        // Without it only the strokes of the "x" take a tap; the rest goes to what is behind the card.
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                // The bigger target reaches into the card's padding, so the card keeps its size.
-                .padding(.vertical, (28 - Metrics.minTap) / 2)
-                .padding(.trailing, (28 - Metrics.minTap) / 2)
-                .foregroundStyle(Color.ccxTextSecondary)
-                .accessibilityLabel("Dismiss")
-                .accessibilityIdentifier("error.dismiss")
+                CloseButton(identifier: "error.dismiss", action: dismiss)
             }
             if let details = error.details, !details.isEmpty {
                 DisclosureGroup(isExpanded: $showDetails) {
@@ -101,18 +86,8 @@ struct ErrorCard: View {
             .updating($drag) { value, offset, _ in offset = max(0, value.translation.height) }
             .onEnded { if $0.translation.height > 40 || $0.predictedEndTranslation.height > 120 { dismiss() } })
         .animation(.snappy, value: drag)
-        .task(id: Waiting(error: error.id, reading: showDetails)) {
-            guard !showDetails, !UIAccessibility.isVoiceOverRunning else { return }
-            try? await Task.sleep(for: Self.lifetime)
-            if !Task.isCancelled { dismiss() }
-        }
         .accessibilityElement(children: .contain)
         .accessibilityAction(.escape, dismiss)
         .accessibilityIdentifier("error.card")
-    }
-
-    private struct Waiting: Hashable {
-        var error: UUID
-        var reading: Bool
     }
 }

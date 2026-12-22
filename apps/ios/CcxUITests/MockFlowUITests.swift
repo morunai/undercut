@@ -17,7 +17,7 @@ final class MockFlowUITests: XCTestCase {
 
     @MainActor
     func testComposerSendsAndTheReplyStreamsIn() {
-        let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_ios_shell"])
+        let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_passkeys_redis"])
         let field = app.element("composer.field")
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()

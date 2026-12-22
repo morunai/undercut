@@ -18,6 +18,7 @@ import Foundation
 ///     -ccxScanPayload <qr>      the scanner "reads" this a moment after it opens (simulator: no camera)
 ///     -ccxMockRecovery YES      the mock daemon reports a recovery (tmux lost) in its snapshot
 ///     -ccxMockAcme YES       the mock daemon also has `acme-ws`, a workspace organised in groups
+///     -ccxMockError YES         the mock starts with an error card on screen
 ///     -ccxFilter input|working|all  the thread list's triage filter
 ///     -ccxNoNotificationPrompt YES  never ask for notification permission (UI tests)
 ///     -ccxDraftAttachments YES  the composer starts with a sample photo and file attached (mock screenshots)
@@ -47,6 +48,7 @@ struct LaunchOptions: Sendable {
     var scanPayload: String?
     var mockRecovery = false
     var mockAcme = false
+    var mockError = false
     var filter: ThreadFilter?
 
     var usesMock: Bool { mockScript != nil && mockPairing == nil }
@@ -69,6 +71,7 @@ struct LaunchOptions: Sendable {
         o.scanPayload = defaults.string(forKey: "ccxScanPayload")
         o.mockRecovery = defaults.bool(forKey: "ccxMockRecovery")
         o.mockAcme = defaults.bool(forKey: "ccxMockAcme")
+        o.mockError = defaults.bool(forKey: "ccxMockError")
         o.filter = defaults.string(forKey: "ccxFilter").flatMap(ThreadFilter.init(rawValue:))
         o.prefillURL = environment["CCX_CONNECT_URL"].flatMap { $0.isEmpty ? nil : $0 }
         o.prefillToken = environment["CCX_CONNECT_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }

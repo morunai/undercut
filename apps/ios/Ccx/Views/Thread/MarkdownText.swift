@@ -6,11 +6,16 @@ import SwiftUI
 struct MarkdownText: View {
     let text: String
 
+    var body: some View { MarkdownBlocksView(blocks: MarkdownCache.blocks(for: text)) }
+}
+
+struct MarkdownBlocksView: View {
+    let blocks: [MarkdownBlock]
+
     var body: some View {
-        let blocks = MarkdownCache.blocks(for: text)
         VStack(alignment: .leading, spacing: ChatStyle.blockSpacing) {
             ForEach(blocks) { block in
-                BlockView(block: block)
+                BlockView(block: block).transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

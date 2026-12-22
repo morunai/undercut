@@ -17,8 +17,9 @@ struct TerminalPane: View {
     /// Shown when the target cannot have a terminal (unmanaged thread).
     var unavailableReason: String?
 
-    @State private var state: PtyConnection.State = .connecting
-    @State private var generation = 0
+    @State private var link: TerminalLink = .attaching
+    /// The user closed the notice of the last ending; typing into the terminal, or a new ending, brings it back.
+    @State private var noticeClosed = false
     @State private var bridge = TerminalBridge()
     @State private var showSizeInfo = false
 
@@ -32,8 +33,10 @@ struct TerminalPane: View {
                 VStack(spacing: 0) {
                     sizeBar
                     ZStack(alignment: .top) {
-                        TerminalHost(client: store.client, target: target, generation: generation, bridge: bridge) { state = $0 }
-                            .id(generation)
+                        TerminalHost(client: store.client, target: target, bridge: bridge) {
+                            link = $0
+                            noticeClosed = false
+                        }
                         statusBanner
                     }
                 }
@@ -43,44 +46,76 @@ struct TerminalPane: View {
         .overlay(alignment: .bottom) {
             if let thread { ShellActions(thread: thread).padding(.bottom, CCXSpace.s12) }
         }
+        .onChange(of: store.wakes) { bridge.coordinator?.wake() }
+        // The daemon is back (it restarted, or the phone found it again).
+        .onChange(of: store.connectionEpoch) { bridge.coordinator?.wake() }
+        // A restarted shell shows itself.
+        .onChange(of: thread?.status == .exited) { _, exited in
+            if !exited, case .ended = link { bridge.coordinator?.reconnect() }
+        }
+        .task(id: bridge.lostInput) {
+            guard bridge.lostInput != nil else { return }
+            noticeClosed = false
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { bridge.lostInput = nil }
+        }
     }
 
     @ViewBuilder private var statusBanner: some View {
-        switch state {
+        switch link {
         case .ready:
-            EmptyView()
-        case .connecting:
-            Label("Attaching…", systemImage: "apple.terminal")
-                .font(CCXFont.meta)
-                .foregroundStyle(Color.ccxTextSecondary)
-                .padding(.horizontal, CCXSpace.s12)
-                .padding(.vertical, CCXSpace.s6)
-                .glassEffect(.regular, in: .capsule)
-                .padding(.top, CCXSpace.s8)
-                .accessibilityIdentifier("terminal.connecting")
-        case .closed(let why), .failed(let why):
-            HStack(spacing: CCXSpace.s8) {
-                Image(systemName: "bolt.horizontal.circle")
-                Text(why).lineLimit(2)
-                Button("Reconnect") { state = .connecting; generation += 1 }
+            if bridge.lostInput != nil {
+                notice("The connection dropped. What you typed last may not have arrived.") { bridge.lostInput = nil }
+                    .accessibilityIdentifier("terminal.lostInput")
+            }
+        case .attaching:
+            progress("Attaching…")
+        case .reattaching:
+            progress(bridge.lostInput == nil ? "Reconnecting…" : "Reconnecting… typing isn't sent")
+        case .ended(let why):
+            if !noticeClosed {
+                notice(why, reconnect: { bridge.coordinator?.reconnect() }) { noticeClosed = true }
+                    .accessibilityIdentifier("terminal.closed")
+            }
+        }
+    }
+
+    private func progress(_ text: String) -> some View {
+        Label(text, systemImage: "apple.terminal")
+            .font(CCXFont.meta)
+            .foregroundStyle(Color.ccxTextSecondary)
+            .padding(.horizontal, CCXSpace.s12)
+            .padding(.vertical, CCXSpace.s6)
+            .glassEffect(.regular, in: .capsule)
+            .padding(.top, CCXSpace.s8)
+            .accessibilityIdentifier("terminal.connecting")
+    }
+
+    private func notice(_ text: String, reconnect: (() -> Void)? = nil, close: @escaping () -> Void) -> some View {
+        HStack(spacing: CCXSpace.s8) {
+            Image(systemName: "bolt.horizontal.circle")
+            Text(text).lineLimit(3)
+            if let reconnect {
+                Button("Reconnect", action: reconnect)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .accessibilityIdentifier("terminal.reconnect")
             }
-            .font(CCXFont.meta)
-            .foregroundStyle(Color.ccxTextSecondary)
-            .padding(.horizontal, CCXSpace.s12)
-            .padding(.vertical, CCXSpace.s8)
-            .glassEffect(.regular, in: .rect(cornerRadius: CCXRadius.lg))
-            .padding(CCXSpace.s8)
-            .accessibilityIdentifier("terminal.closed")
+            CloseButton(identifier: "terminal.dismiss", action: close)
         }
+        .font(CCXFont.meta)
+        .foregroundStyle(Color.ccxTextSecondary)
+        .padding(.horizontal, CCXSpace.s12)
+        .padding(.vertical, CCXSpace.s8)
+        .glassEffect(.regular, in: .rect(cornerRadius: CCXRadius.lg))
+        .padding(CCXSpace.s8)
+        .accessibilityElement(children: .contain)
     }
 
     /// A thin bar above the terminal (never over it): who sets the size; tap for the explanation and
     /// "Use This iPhone's Size".
     @ViewBuilder private var sizeBar: some View {
-        if target.sizeControlId != nil, state == .ready, bridge.info.role != nil {
+        if target.sizeControlId != nil, link == .ready || link == .reattaching, bridge.info.role != nil {
             Button { showSizeInfo = true } label: {
                 HStack(spacing: CCXSpace.s6) {
                     Image(systemName: bridge.info.role == .primary ? "iphone" : "laptopcomputer")
@@ -170,11 +205,14 @@ private struct ShellActions: View {
 
     var body: some View {
         if let exit = ExitState.of(thread), thread.claudeRunning != true {
-            card(title: exit.title, message: exit.message, button: exit.buttonTitle, symbol: exit.symbol) {
-                await store.perform(exit, on: thread.id)
+            // Closed for this exit: the terminal under it is all there is to see.
+            if !store.isExitClosed(thread) {
+                card(title: exit.title, message: exit.message, button: exit.buttonTitle, symbol: exit.symbol) {
+                    await store.perform(exit, on: thread.id)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("terminal.exit")
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("terminal.exit")
         } else if thread.kind == .terminal, thread.claudeRunning != true, ShellState.atPrompt(thread) {
             Button {
                 working = true
@@ -199,7 +237,11 @@ private struct ShellActions: View {
     private func card(title: String, message: String, button: String, symbol: String,
                       action: @escaping () async -> Void) -> some View {
         VStack(alignment: .leading, spacing: CCXSpace.s8) {
-            Text(title).font(CCXFont.bodyStrong).foregroundStyle(Color.ccxTextPrimary)
+            HStack {
+                Text(title).font(CCXFont.bodyStrong).foregroundStyle(Color.ccxTextPrimary)
+                Spacer(minLength: CCXSpace.s8)
+                CloseButton(identifier: "exit.dismiss") { store.closeExit(thread) }
+            }
             Text(message).font(CCXFont.meta).foregroundStyle(Color.ccxTextSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button {
@@ -222,15 +264,6 @@ private struct ShellActions: View {
     }
 }
 
-/// Whether a terminal tab sits at its shell prompt: the daemon titles it "zsh — folder" there, and after the
-/// foreground job otherwise ("npm run dev"). A user's own title can't tell, so it counts as at the prompt.
-enum ShellState {
-    static func atPrompt(_ t: CcxThread) -> Bool {
-        guard t.kind == .terminal, t.status != .exited else { return false }
-        return t.titleSource != .job || t.title.contains(" — ")
-    }
-}
-
 /// What the terminal view tells SwiftUI (role, who controls the size) and the size actions it offers.
 @MainActor
 @Observable
@@ -243,6 +276,8 @@ final class TerminalBridge {
     }
 
     var info = Info()
+    /// When typing last went to a connection that was gone.
+    var lostInput: Date?
     /// The controller before this iPhone took the size (to give it back).
     var previousController: String?
     @ObservationIgnored weak var coordinator: TerminalHostCoordinator?
@@ -263,12 +298,11 @@ final class TerminalBridge {
 private struct TerminalHost: UIViewRepresentable {
     let client: any DaemonClient
     let target: PtyTarget
-    let generation: Int
     let bridge: TerminalBridge
-    let onState: (PtyConnection.State) -> Void
+    let onLink: (TerminalLink) -> Void
 
     func makeCoordinator() -> TerminalHostCoordinator {
-        let c = TerminalHostCoordinator(client: client, target: target, bridge: bridge, onState: onState)
+        let c = TerminalHostCoordinator(client: client, target: target, bridge: bridge, onLink: onLink)
         bridge.coordinator = c
         return c
     }
@@ -309,21 +343,32 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
     private let client: any DaemonClient
     private let target: PtyTarget
     private let bridge: TerminalBridge
-    private let onState: (PtyConnection.State) -> Void
+    private let onLink: (TerminalLink) -> Void
     weak var view: TerminalView?
     weak var zoom: TerminalZoomView?
     private var connection: PtyConnection?
+    private var screenUsed = false
     private var screenDump: Task<Void, Never>?
     private var sizePoll: Task<Void, Never>?
+    private(set) var link: TerminalLink = .attaching {
+        didSet { if link != oldValue { onLink(link) } }
+    }
+    private var reattach = TerminalReattach()
+    private var nextTry: Task<Void, Never>?
+    /// Turns a loss that lasts into "Reconnecting…".
+    private var quiet: Task<Void, Never>?
+    /// The last ending was a lost connection: coming back to the app tries again.
+    private var canReattach = false
+    private var startedAt = ContinuousClock.now
 
     /// How often a viewer asks who controls the size (the Mac's window can be resized any time).
     static let sizePollInterval: Duration = .seconds(3)
 
-    init(client: any DaemonClient, target: PtyTarget, bridge: TerminalBridge, onState: @escaping (PtyConnection.State) -> Void) {
+    init(client: any DaemonClient, target: PtyTarget, bridge: TerminalBridge, onLink: @escaping (TerminalLink) -> Void) {
         self.client = client
         self.target = target
         self.bridge = bridge
-        self.onState = onState
+        self.onLink = onLink
     }
 
     /// Threads and child terminals attach as viewers (the daemon makes a phone-only one primary by itself); a lane
@@ -335,32 +380,115 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
 
     func connect() {
         guard connection == nil, let view else { return }
+        nextTry?.cancel()
+        nextTry = nil
         let terminal = view.getTerminal()
         guard let request = client.ptyRequest(target, cols: terminal.cols, rows: terminal.rows, role: role) else { return }
         let connection = PtyConnection(request: request)
+        // The screen of the connection before stays up until this one draws; then it starts from a clean terminal.
+        var clear = screenUsed
         connection.onOutput = { [weak self] bytes in
             guard let self, let view = self.view else { return }
+            if clear {
+                clear = false
+                view.feed(text: "\u{1b}c")
+            }
+            self.screenUsed = true
             view.feed(byteArray: bytes)
             self.scheduleScreenDump()
         }
-        connection.onState = { [weak self] state in
-            self?.onState(state)
-            if case .ready = state {} else { self?.sizePoll?.cancel() }
+        connection.onState = { [weak self, weak connection] state in
+            guard let self, let connection, connection === self.connection else { return }
+            self.changed(state, of: connection)
         }
         connection.onRole = { [weak self] role, clientId in self?.roleChanged(role, clientId: clientId) }
         self.connection = connection
-        Task { [client, target] in
+        startedAt = .now
+        Task { [weak self, client, target] in
             // A lane shell window is created on demand; a thread window already exists.
             if case .lane(let id) = target { try? await client.openLaneShell(laneId: id) }
-            connection.start()
+            if self?.connection === connection { connection.start() }
         }
     }
 
     func disconnect() {
         screenDump?.cancel()
+        nextTry?.cancel()
+        quiet?.cancel()
+        drop()
+    }
+
+    private func drop() {
         sizePoll?.cancel()
-        connection?.close()
+        let old = connection
         connection = nil
+        old?.close()
+    }
+
+    // MARK: Staying connected
+
+    private func changed(_ state: PtyConnection.State, of connection: PtyConnection) {
+        switch state {
+        case .connecting:
+            break
+        case .ready:
+            quiet?.cancel()
+            quiet = nil
+            reattach.attached()
+            link = .ready
+        case .closed(let why), .failed(let why):
+            if connection.hasUnansweredInput { bridge.lostInput = .now }
+            canReattach = connection.canReattach
+            drop()
+            guard canReattach, let delay = reattach.lost() else {
+                quiet?.cancel()
+                quiet = nil
+                link = .ended(why)
+                return
+            }
+            nextTry = Task { [weak self] in
+                try? await Task.sleep(for: delay)
+                if !Task.isCancelled { self?.connect() }
+            }
+            guard link == .ready, quiet == nil else { return }
+            quiet = Task { [weak self] in
+                try? await Task.sleep(for: TerminalReattach.quiet)
+                if !Task.isCancelled { self?.link = .reattaching }
+            }
+        }
+    }
+
+    /// The user asks to attach again.
+    func reconnect() {
+        reattach.startOver()
+        drop()
+        link = .reattaching
+        connect()
+    }
+
+    /// The app is back on screen, on another network, or found the daemon again: find out now whether this terminal
+    /// still works. One that ended for good stays as it is.
+    func wake() {
+        if let connection {
+            if connection.state == .ready {
+                connection.checkAlive(timeout: .seconds(3))
+            } else if .now - startedAt > .seconds(1) {
+                // An attach begun on the old network can hang.
+                drop()
+                connect()
+            }
+        } else if canReattach {
+            reattach.startOver()
+            if case .ended = link { link = .reattaching }
+            connect()
+        }
+    }
+
+    /// Keys pressed while nothing is connected go nowhere: say so, and try again at once.
+    private func inputLost(_ data: ArraySlice<UInt8>) {
+        guard PtyConnection.isTyped(data) else { return }
+        bridge.lostInput = .now
+        if canReattach { wake() }
     }
 
     // MARK: Size control
@@ -427,7 +555,9 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
     // MARK: TerminalViewDelegate
 
     nonisolated func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        MainActor.assumeIsolated { connection?.send(data) }
+        MainActor.assumeIsolated {
+            if let connection { connection.send(data) } else { inputLost(data) }
+        }
     }
 
     nonisolated func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {

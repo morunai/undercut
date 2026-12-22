@@ -76,6 +76,7 @@ struct AgentStatusDot: View {
 struct ConnectionPill: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
+    @State private var changing = false
 
     var body: some View {
         Menu {
@@ -85,7 +86,7 @@ struct ConnectionPill: View {
             Button("Reconnect", systemImage: "arrow.clockwise") { Task { await store.retry() } }
             if !model.isMock {
                 Button("Change daemon…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                    model.disconnect()
+                    changing = true
                 }
                 .accessibilityIdentifier("connection.disconnect")
             }
@@ -101,6 +102,7 @@ struct ConnectionPill: View {
         }
         .accessibilityIdentifier("connection.pill")
         .accessibilityValue(text)
+        .confirmsDaemonChange($changing)
     }
 
     private var text: String {
@@ -155,8 +157,14 @@ struct ConnectionBanner: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
     @State private var retrying = false
+    @State private var changing = false
 
     var body: some View {
+        // Around the banner: the question outlives it when the connection comes back meanwhile.
+        Group { banner }.confirmsDaemonChange($changing)
+    }
+
+    @ViewBuilder private var banner: some View {
         if case .offline(let reason) = store.connection {
             HStack(spacing: CCXSpace.s8) {
                 Image(systemName: "wifi.exclamationmark")
@@ -175,7 +183,7 @@ struct ConnectionBanner: View {
                     Button("Retry now", systemImage: "arrow.clockwise") { retry() }
                     if !model.isMock {
                         Button("Change daemon…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                            model.disconnect()
+                            changing = true
                         }
                     }
                 } label: {
@@ -207,14 +215,37 @@ struct ConnectionBanner: View {
     }
 }
 
-/// Uppercase section header used by lists.
+private struct DaemonChangeConfirmation: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("Disconnect from \(model.endpoint?.macName ?? "your Mac")?", isPresented: $isPresented,
+                                   titleVisibility: .visible) {
+            Button("Disconnect", role: .destructive) { model.disconnect() }
+                .accessibilityIdentifier("connection.disconnect.confirm")
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This iPhone forgets its pairing. To connect again you need a new code from the Mac. Nothing on the Mac stops.")
+        }
+    }
+}
+
+extension View {
+    /// "Change daemon…" erases the saved connection, and only the Mac can give a new one: ask first.
+    func confirmsDaemonChange(_ isPresented: Binding<Bool>) -> some View {
+        modifier(DaemonChangeConfirmation(isPresented: isPresented))
+    }
+}
+
+/// Section header used by lists.
 struct SectionLabel: View {
     var text: String
 
     var body: some View {
-        Text(text.uppercased())
-            .font(CCXFont.eyebrow)
-            .tracking(0.6)
-            .foregroundStyle(Color.ccxTextTertiary)
+        Text(text)
+            .font(.subheadline.weight(.semibold))
+            .textCase(nil)
+            .foregroundStyle(Color.ccxTextSecondary)
     }
 }

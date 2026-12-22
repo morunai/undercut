@@ -732,7 +732,7 @@ private struct TaskCard: View {
                     VStack(alignment: .leading, spacing: CCXSpace.s2) {
                         HStack(spacing: CCXSpace.s6) {
                             Text(agent.label)
-                                .font(agent.kind == .shell ? .system(.body, design: .monospaced) : ChatStyle.body)
+                                .font(ChatStyle.body)
                                 .foregroundStyle(Color.ccxTextPrimary)
                                 .lineLimit(2)
                             if destination != nil {

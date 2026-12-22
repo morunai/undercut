@@ -35,21 +35,22 @@ struct ThreadListView: View {
             if !threads.isEmpty {
                 Section {
                     TriageBar(filter: $filter, counts: counts)
-                        .padding(Metrics.hairline)
                         .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: CCXSpace.s4, leading: CCXSpace.s16, bottom: CCXSpace.s4, trailing: CCXSpace.s16))
                 }
-                .listSectionSpacing(CCXSpace.s12)
             }
             ForEach(sections) { section in
                 Section {
+                    // A row, not a section header: that one would stay on top and cut the rows scrolling under it.
+                    header(section, groups: groups)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: CCXSpace.s12, leading: CCXSpace.s16, bottom: 0, trailing: CCXSpace.s16))
                     ForEach(section.visibleRows) { row in
                         threadRow(row, preview: section.collapsed)
                     }
-                } header: {
-                    header(section, groups: groups)
                 }
-                .listSectionSpacing(CCXSpace.s16)
             }
             if filter != .all && sections.isEmpty && !threads.isEmpty {
                 Section {
@@ -83,7 +84,10 @@ struct ThreadListView: View {
         }
         .opensPorts()
         .safeAreaInset(edge: .top, spacing: 0) { if !threads.isEmpty { ConnectionBanner() } }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
+        .navigationLinkIndicatorVisibility(.hidden)
+        .listSectionSpacing(0)
+        .environment(\.defaultMinListRowHeight, 0)
         .scrollContentBackground(.hidden)
         .background(Color.ccxSurfaceBase)
         .animation(.snappy, value: sections.map { "\($0.id):\($0.visibleRows.map(\.id))" })
@@ -165,8 +169,8 @@ struct ThreadListView: View {
         NavigationLink(value: Route.thread(row.id)) {
             ThreadRow(row: row)
         }
-        .listRowBackground(preview ? AnyView(WaitingRowBackground()) : AnyView(Color.ccxSurfacePanel))
-        .listRowSeparatorTint(Color.ccxBorderSubtle)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 0, leading: CCXSpace.s16 + CGFloat(row.depth) * Metrics.treeIndent,
                                   bottom: 0, trailing: CCXSpace.s16))
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -200,16 +204,6 @@ struct ThreadListView: View {
             }
         }
         .accessibilityIdentifier(preview ? "thread.waiting.\(row.id)" : "thread.row.\(row.id)")
-    }
-}
-
-/// A folded group's waiting thread: an amber wash (sidebar mockup C).
-private struct WaitingRowBackground: View {
-    var body: some View {
-        ZStack {
-            Color.ccxSurfacePanel
-            CCXStatus.needsInput.tint
-        }
     }
 }
 

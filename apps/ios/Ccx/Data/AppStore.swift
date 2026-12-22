@@ -36,6 +36,10 @@ final class AppStore {
     private(set) var hasLoaded = false
     /// Bumped on every successful (re)connect; transcript views reload on change (events may have been missed).
     private(set) var connectionEpoch = 0
+    /// Bumped by `wake`: open terminals check their own connection then.
+    private(set) var wakes = 0
+    /// Exit cards closed over the terminal: thread id → when that exit happened. The next exit shows its card again.
+    private var closedExits = UserDefaults.standard.dictionary(forKey: "ccx.exits.closed") as? [String: Int] ?? [:]
     var lastError: AppError?
     /// This iPhone's device token was revoked on the Mac (4401, `device.revoked`, or a 401 for a device token).
     private(set) var revoked = false
@@ -50,6 +54,7 @@ final class AppStore {
     /// Transcripts live outside `state` so a streamed message re-renders only the chat that shows it, and a
     /// statusline tick never re-groups a long transcript.
     @ObservationIgnored private var feeds: [TranscriptKey: TranscriptFeed] = [:]
+    @ObservationIgnored private var liveReplies = LiveReplies()
     /// Last use of each feed (a counter); the least recently used beyond `maxFeeds` are dropped and refetched
     /// when shown again.
     @ObservationIgnored private var feedUse: [TranscriptKey: Int] = [:]
@@ -74,6 +79,14 @@ final class AppStore {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var backoff: Task<Void, Never>?
+    @ObservationIgnored private var attempt = 0
+    /// The connection in use, from the subscription to the end of its stream.
+    @ObservationIgnored private var session: Task<String?, Never>?
+    @ObservationIgnored private var waking = false
+    @ObservationIgnored private var goingOffline: Task<Void, Never>?
+    @ObservationIgnored private var offlineReason = ""
+    /// How long a lost connection may take to come back before the app says "Offline".
+    @ObservationIgnored var offlineGrace: Duration = .seconds(3)
 
     /// `autoReconnect: false` makes `run()` return when the stream ends (tests).
     init(client: any DaemonClient, autoReconnect: Bool = true) {
@@ -91,33 +104,103 @@ final class AppStore {
         guard !started else { return }
         started = true
         defer { started = false }
-        var attempt = 0
+        attempt = 0
         while !stopped && !Task.isCancelled {
-            let stream = await client.events()
-            do {
-                state.load(try await client.fetchState())
-                connection = .connected(label: client.label)
-                loadedTranscripts.removeAll()
-                connectionEpoch += 1
-                attempt = 0
-            } catch {
-                if Self.isRevocation(error, deviceId: client.deviceId) { return markRevoked() }
-                connection = .offline(reason: HumanError.describe(error).sentence)
+            let session = Task { await connectOnce() }
+            self.session = session
+            let failure = await withTaskCancellationHandler { await session.value } onCancel: { session.cancel() }
+            self.session = nil
+            if revoked || stopped { return }
+            if waking, !Task.isCancelled {
+                waking = false
+                continue
             }
-            hasLoaded = true
-            await drain(stream)
-            if revoked { return }
-            // Keep the snapshot error if that is what failed first.
-            if !isOffline { connection = .offline(reason: "Event stream closed") }
-            guard autoReconnect, !stopped, !Task.isCancelled else { return }
+            lost(failure ?? "Event stream closed")
+            guard autoReconnect, !Task.isCancelled else { return }
             attempt += 1
             let delay = Self.reconnectDelay(attempt: attempt)
             let sleeper = Task<Void, Never> { try? await Task.sleep(for: delay) }
             backoff = sleeper
             await sleeper.value
             backoff = nil
-            if !stopped { connection = .connecting }
         }
+    }
+
+    /// One connection until its stream ends; returns why the snapshot failed, nil when it was loaded.
+    private func connectOnce() async -> String? {
+        let stream = await client.events()
+        var failure: String?
+        do {
+            let snapshot = try await client.fetchState()
+            try Task.checkCancellation()
+            state.load(snapshot)
+            forgetLiveReplies()
+            reached()
+            loadedTranscripts.removeAll()
+            connectionEpoch += 1
+            attempt = 0
+        } catch {
+            if Task.isCancelled {
+                await drain(stream) // ends at once, and closes the subscription
+                return nil
+            }
+            if Self.isRevocation(error, deviceId: client.deviceId) {
+                markRevoked()
+                return nil
+            }
+            let why = HumanError.describe(error).sentence
+            lost(why)
+            failure = why
+        }
+        hasLoaded = true
+        await drain(stream)
+        return failure
+    }
+
+    private func reached() {
+        goingOffline?.cancel()
+        goingOffline = nil
+        connection = .connected(label: client.label)
+    }
+
+    /// A blip is not worth a banner: a connection that worked gets `offlineGrace` to come back first.
+    private func lost(_ reason: String) {
+        offlineReason = reason
+        guard autoReconnect, !stopped, case .connected = connection else {
+            connection = .offline(reason: reason)
+            return
+        }
+        guard goingOffline == nil else { return }
+        goingOffline = Task { [weak self, offlineGrace] in
+            try? await Task.sleep(for: offlineGrace)
+            guard !Task.isCancelled, let self else { return }
+            self.goingOffline = nil
+            self.connection = .offline(reason: self.offlineReason)
+        }
+    }
+
+    /// The app is back on screen, or the network changed. The old connection may be dead without saying so, and what
+    /// it missed is not known: connect afresh now, over what is shown.
+    func wake() {
+        wakes += 1
+        guard started, !stopped else { return }
+        attempt = 0
+        if let backoff {
+            backoff.cancel()
+        } else if let session {
+            waking = true
+            session.cancel()
+            // What is shown may be old until the snapshot is in.
+            if case .connected = connection { lost("Can't reach your Mac.") }
+        }
+    }
+
+    func isExitClosed(_ thread: CcxThread) -> Bool { closedExits[thread.id] == ExitState.time(thread) }
+
+    func closeExit(_ thread: CcxThread) {
+        closedExits = closedExits.filter { state.thread($0.key) != nil }
+        closedExits[thread.id] = ExitState.time(thread)
+        UserDefaults.standard.set(closedExits, forKey: "ccx.exits.closed")
     }
 
     /// Applies the event stream in batches (`EventBatches`); long replies for a chat on screen are parsed on the way in.
@@ -142,7 +225,10 @@ final class AppStore {
             return apply(event)
         }
         let key = TranscriptKey(threadId: threadId, agentId: agentId)
-        guard feeds[key] != nil else { return }
+        guard feeds[key] != nil else {
+            if agentId == nil { _ = liveReplies.ended(by: messages, in: threadId) }
+            return
+        }
         if let last = pendingTranscripts.last, last.key == key, last.sessionId == sessionId {
             pendingTranscripts[pendingTranscripts.count - 1].messages += messages
         } else {
@@ -183,12 +269,20 @@ final class AppStore {
     /// Reduce one event. Transcript events go to their feed only.
     func apply(_ event: DaemonEvent) {
         if hasLoaded, let attention = Attention.detect(event, in: state.current) { onAttention?(attention) }
+        followLiveReplies(event)
         switch event {
+        case .transcriptPartial(let part):
+            // Also for a chat that is not open: opened halfway, it shows all of the text.
+            let reply = liveReplies.take(part)
+            feeds[TranscriptKey(threadId: part.threadId, agentId: nil)]?.show(live: reply)
         case .deviceRevoked(let id):
             if id.isEmpty || id == client.deviceId { markRevoked() }
         case .transcriptAppended(let threadId, let agentId, let messages, let sessionId):
             // Only transcripts someone has open: others are fetched (newest page) when they are shown.
             let key = TranscriptKey(threadId: threadId, agentId: agentId)
+            defer {
+                if agentId == nil, liveReplies.ended(by: messages, in: threadId) { feeds[key]?.show(live: nil) }
+            }
             guard let f = feeds[key] else { return }
             if agentId == nil, let sessionId, let held = f.sessionId, held != sessionId {
                 // Another session of this thread: the new active one (`/clear`), else an old one still written to.
@@ -224,6 +318,24 @@ final class AppStore {
         }
     }
 
+    /// Events may have been lost on the way to this snapshot: what is being written shows again with its next message.
+    private func forgetLiveReplies() {
+        liveReplies.forgetAll()
+        for feed in feeds.values { feed.show(live: nil) }
+    }
+
+    /// Replies still being written end with their turn, their thread, or a snapshot (events before it may be lost).
+    private func followLiveReplies(_ event: DaemonEvent) {
+        switch event {
+        case .threadStatus(let id, let status) where status != .working && status != .needsInput:
+            liveReplies.turnEnded(id)
+            if liveReplies[id] == nil { feeds[TranscriptKey(threadId: id, agentId: nil)]?.show(live: nil) }
+        case .threadRemoved(let id): liveReplies.forget(id)
+        case .snapshot: forgetLiveReplies()
+        default: break
+        }
+    }
+
     /// The chat model of one transcript (created empty on first use; `loadTranscript` fills it).
     func feed(threadId: String, agentId: String?) -> TranscriptFeed {
         let key = TranscriptKey(threadId: threadId, agentId: agentId)
@@ -231,6 +343,7 @@ final class AppStore {
         feedUse[key] = feedClock
         if let f = feeds[key] { return f }
         let f = TranscriptFeed()
+        if agentId == nil { f.show(live: liveReplies[threadId]) }
         feeds[key] = f
         evictFeeds(keeping: key)
         return f
@@ -279,6 +392,7 @@ final class AppStore {
     func stop() {
         stopped = true
         backoff?.cancel()
+        goingOffline?.cancel()
     }
 
     /// Retry now: cut the reconnect wait short, or refetch the snapshot if the stream is still open.
@@ -286,12 +400,14 @@ final class AppStore {
         guard started else { return await run() }
         if let backoff {
             backoff.cancel()
+            connection = .connecting
             return
         }
         connection = .connecting
         do {
             state.load(try await client.fetchState())
-            connection = .connected(label: client.label)
+            forgetLiveReplies()
+            reached()
         } catch {
             if Self.isRevocation(error, deviceId: client.deviceId) { return markRevoked() }
             connection = .offline(reason: HumanError.describe(error).sentence)

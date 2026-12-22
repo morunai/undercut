@@ -9,6 +9,8 @@ struct ComposerArea: View {
     let thread: CcxThread
     let selection: AgentSelection
     var showTerminal: () -> Void = {}
+    /// A prompt was delivered.
+    var sent: () -> Void = {}
     @Namespace private var glass
 
     var body: some View {
@@ -46,8 +48,8 @@ struct ComposerArea: View {
                 }
                 // A plain shell has nothing to chat with: the card above offers Start Claude instead of a dead field.
                 if !(isShellOnly && selection == .main) {
-                    Composer(thread: thread, readOnlyReason: readOnlyReason(permission: permission),
-                             showTerminal: showTerminal)
+                    Composer(thread: thread, readOnlyReason: readOnlyReason, blocked: blocked(permission: permission),
+                             showTerminal: showTerminal, sent: sent)
                 }
             }
         }
@@ -70,12 +72,25 @@ struct ComposerArea: View {
     /// A terminal tab with no claude in it.
     private var isShellOnly: Bool { thread.kind == .terminal && thread.claudeRunning != true }
 
-    /// Why the composer is disabled (patterns §23), or nil.
-    private func readOnlyReason(permission: PermissionRequest?) -> String? {
+    /// Why nothing can be written here (patterns §23), or nil.
+    private var readOnlyReason: String? {
         if selection != .main { return "Viewing subagent: read-only" }
         if thread.isUnmanaged { return thread.openElsewhere != nil ? "Take it over to send" : "Move it into \(Brand.name) to send" }
-        if store.isOffline { return "Offline: will not send" }
-        if permission != nil || thread.awaitingTrust == true { return "Answer the card above first" }
+        return nil
+    }
+
+    private func blocked(permission: PermissionRequest?) -> String? {
+        SendBlock.reason(thread, offline: store.isOffline, permission: permission != nil)
+    }
+}
+
+/// Why a prompt can't go out right now (the daemon would refuse it), or nil. It can still be written.
+enum SendBlock {
+    static func reason(_ thread: CcxThread, offline: Bool, permission: Bool) -> String? {
+        if offline { return "Offline. You can send this once your Mac is back." }
+        if permission || thread.awaitingTrust == true { return "Answer the card above first." }
+        if thread.terminalQuestion(hasPermission: false) != nil { return "Claude is waiting for an answer in the terminal." }
+        if thread.status == .working { return "Claude is working. You can send this when it's done." }
         return nil
     }
 }
@@ -89,12 +104,16 @@ private struct Composer: View {
     @Environment(\.openChatSheet) private var openSheet
     let thread: CcxThread
     let readOnlyReason: String?
+    let blocked: String?
     let showTerminal: () -> Void
+    let sent: () -> Void
 
     @State private var text = ""
     /// The user asked for a slash command (menu, or typed "/" into an empty field): sent with `asCommand`.
     @State private var commandMode = false
     @State private var sending = false
+    /// Prompts sent, for the tap under the finger.
+    @State private var sends = 0
     /// Why the daemon refused the last send (gate: busy, dialog, permission) or an upload failed; cleared on the
     /// next edit.
     @State private var refusal: String?
@@ -116,7 +135,8 @@ private struct Composer: View {
         let readOnly = readOnlyReason != nil
         let uploading = !picking.isEmpty || attachments.contains { $0.path == nil }
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let canSend = !readOnly && !sending && !uploading && (hasText || !attachments.isEmpty)
+        let hasDraft = hasText || !attachments.isEmpty || !picking.isEmpty
+        let canSend = !readOnly && blocked == nil && !sending && !uploading && (hasText || !attachments.isEmpty)
         VStack(alignment: .leading, spacing: CCXSpace.s6) {
             if let refusal {
                 Label(refusal, systemImage: "hand.raised")
@@ -126,6 +146,14 @@ private struct Composer: View {
                     .transition(.opacity)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("composer.refusal")
+            } else if let blocked, !readOnly, hasDraft || focused {
+                // Only with something to send: the banner, the card or the working line already say it.
+                Text(blocked)
+                    .font(CCXFont.meta)
+                    .foregroundStyle(Color.ccxTextSecondary)
+                    .padding(.horizontal, CCXSpace.s16)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("composer.blocked")
             }
             VStack(alignment: .leading, spacing: CCXSpace.s8) {
             if !attachments.isEmpty || !picking.isEmpty {
@@ -156,6 +184,8 @@ private struct Composer: View {
                 .stroke(Color.ccxBorderDefault, lineWidth: Metrics.hairline))
         }
         .animation(.snappy, value: refusal)
+        .animation(.snappy, value: blocked)
+        .sensoryFeedback(.impact(weight: .light), trigger: sends)
         .animation(.snappy, value: attachments)
         .animation(.snappy(duration: 0.18), value: canSend)
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: Attachments.maxCount,
@@ -201,7 +231,7 @@ private struct Composer: View {
                     .accessibilityIdentifier("composer.files")
                 Button("Paste Image", systemImage: "doc.on.clipboard") { pasteImage() }
             }
-            .disabled(readOnlyReason != nil)
+            .disabled(readOnlyReason != nil || store.isOffline) // they go to the Mac as soon as they are picked
             Button("Slash command", systemImage: "slash.circle") {
                 if !text.hasPrefix("/") { text = "/" + text }
                 commandMode = true
@@ -238,6 +268,7 @@ private struct Composer: View {
         .buttonStyle(.plain)
         .disabled(!canSend)
         .accessibilityLabel("Send")
+        .accessibilityHint(blocked ?? "")
         .accessibilityIdentifier("composer.send")
     }
 
@@ -247,8 +278,9 @@ private struct Composer: View {
         let sentIds = Set(attachments.map(\.id))
         let sentText = text
         let prompt = Attachments.prompt(text: text, paths: paths)
-        guard !prompt.isEmpty, readOnlyReason == nil else { return }
+        guard !prompt.isEmpty, readOnlyReason == nil, blocked == nil else { return }
         sending = true
+        sends += 1
         refusal = nil
         let asCommand = commandMode && paths.isEmpty && prompt.hasPrefix("/")
         Task {
@@ -259,6 +291,7 @@ private struct Composer: View {
                 // Only what went out: a photo that arrived during the send stays for the next prompt.
                 attachments.removeAll { sentIds.contains($0.id) }
                 commandMode = false
+                sent()
                 focused = false // a prompt starts a turn: get the keyboard out of the way of the reply
             case .refused(let why):
                 refusal = "Not sent: \(why)"
@@ -581,25 +614,23 @@ enum SlashCommandIntent {
 private struct SlotCard<Content: View>: View {
     let status: CCXStatus
     let symbol: String
-    let eyebrow: String
+    let title: String
     @ViewBuilder var content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: CCXSpace.s12) {
             HStack(spacing: CCXSpace.s8) {
                 Image(systemName: symbol)
-                    .font(.system(size: Metrics.glyphRegular, weight: .semibold))
                     .foregroundStyle(status.dot)
-                    .frame(width: CCXSize.controlXs, height: CCXSize.controlXs)
-                    .background(status.tint, in: .rect(cornerRadius: CCXRadius.sm, style: .continuous))
-                Text(eyebrow.uppercased())
-                    .font(CCXFont.eyebrow)
-                    .tracking(CCXTracking.eyebrow * 11)
-                    .foregroundStyle(status.fg)
+                Text(title)
+                    .foregroundStyle(Color.ccxTextPrimary)
+                    .lineLimit(2)
                 Spacer(minLength: 0)
             }
+            .font(.headline)
             content
         }
+        .tint(Color.ccxAccentSolid) // white on the solid accent passes AA; on the default blue it doesn't
         .padding(CCXSpace.s16)
         .glassEffect(.regular, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
     }
@@ -619,20 +650,12 @@ struct PermissionCard: View {
             ?? request.summary ?? ToolSummary.summary(toolName: request.toolName, input: input)
         let description = input["description"]?.stringValue
 
-        SlotCard(status: .needsInput, symbol: "shield.lefthalf.filled", eyebrow: "Permission required") {
-            HStack(spacing: CCXSpace.s8) {
-                Text(request.toolName)
-                    .font(CCXFont.monoMeter)
-                    .foregroundStyle(Color.ccxTextPrimary)
-                    .padding(.horizontal, CCXSpace.s8)
-                    .padding(.vertical, CCXSpace.s2)
-                    .background(Color.ccxFillSelected, in: .capsule)
-                if let description {
-                    Text(description)
-                        .font(CCXFont.row)
-                        .foregroundStyle(Color.ccxTextSecondary)
-                        .lineLimit(2)
-                }
+        SlotCard(status: .needsInput, symbol: "shield.lefthalf.filled", title: "Allow \(request.toolName)?") {
+            if let description {
+                Text(description)
+                    .font(CCXFont.row)
+                    .foregroundStyle(Color.ccxTextSecondary)
+                    .lineLimit(2)
             }
 
             ScrollView {
@@ -648,18 +671,17 @@ struct PermissionCard: View {
             .background(Color.ccxSurfaceSunken, in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
 
             HStack(spacing: CCXSpace.s8) {
-                Button(role: .destructive) { resolve(.deny) } label: {
-                    Label("Deny", systemImage: "xmark").frame(maxWidth: .infinity)
+                Button { resolve(.deny) } label: {
+                    Text("Deny").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-                .tint(Color.ccxActionDestructiveText)
+                .tint(Color.ccxTextPrimary)
                 .accessibilityIdentifier("permission.deny")
 
                 Button { resolve(.allow) } label: {
-                    Label("Allow once", systemImage: "checkmark").frame(maxWidth: .infinity)
+                    Text("Allow once").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(Color.ccxAccentSolid) // white on the solid accent passes AA; on the default blue it doesn't
                 .accessibilityIdentifier("permission.allow")
             }
             .controlSize(.large)
@@ -667,15 +689,15 @@ struct PermissionCard: View {
 
             TimelineView(.aligned(every: 1)) { ctx in
                 let left = max(0, request.expiresDate.timeIntervalSince(ctx.date))
-                // How long the phone has is the part that matters: it leads, in the card's colour.
-                Text("\(Text(Format.countdown(left)).foregroundStyle(CCXStatus.needsInput.fg).fontWeight(.semibold)) left to answer here · the terminal can answer too")
+                Text("\(Format.countdown(left)) left to answer here. The terminal can answer too.")
                     .font(CCXFont.meta)
-                    .foregroundStyle(Color.ccxTextSecondary)
+                    .foregroundStyle(Color.ccxTextTertiary)
                     .monospacedDigit()
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Permission request for \(request.toolName)")
+        .sensoryFeedback(.impact(weight: .light), trigger: resolving) { _, new in new != nil }
     }
 
     private func resolve(_ decision: PermissionDecision) {
@@ -694,7 +716,7 @@ private struct TrustCard: View {
     @State private var sending = false
 
     var body: some View {
-        SlotCard(status: .needsInput, symbol: "folder.badge.questionmark", eyebrow: "Trust this folder?") {
+        SlotCard(status: .needsInput, symbol: "folder.badge.questionmark", title: "Trust this folder?") {
             Text("Claude Code asks whether it may work in")
                 .font(CCXFont.row)
                 .foregroundStyle(Color.ccxTextSecondary)
@@ -733,7 +755,7 @@ private struct TakeoverCard: View {
 
     var body: some View {
         SlotCard(status: elsewhere.duplicate ? .needsInput : .idle, symbol: "rectangle.on.rectangle",
-                 eyebrow: "Open in \(where_)") {
+                 title: "Open in \(where_)") {
             Text(refusal?.message ?? elsewhere.takeoverBlocker ?? message)
                 .font(CCXFont.row)
                 .foregroundStyle(refusal == nil ? Color.ccxTextSecondary : Color.ccxStatusNeedsInputFg)
@@ -803,7 +825,7 @@ private struct AdoptCard: View {
     @State private var refusal: ProcessCheckRefusal?
 
     var body: some View {
-        SlotCard(status: .idle, symbol: "eye", eyebrow: "Started outside \(Brand.name)") {
+        SlotCard(status: .idle, symbol: "eye", title: "Started outside \(Brand.name)") {
             Text(refusal?.message ?? "Quit it in the other terminal (/exit), then move it here to keep chatting.")
                 .font(CCXFont.row)
                 .foregroundStyle(refusal == nil ? Color.ccxTextSecondary : Color.ccxStatusNeedsInputFg)
@@ -863,7 +885,7 @@ private struct ExitCard: View {
 
     var body: some View {
         SlotCard(status: .interrupted, symbol: exit.symbol == "play.fill" ? "stop.circle" : "exclamationmark.circle",
-                 eyebrow: exit.title) {
+                 title: exit.title) {
             Text(exit.message)
                 .font(CCXFont.row)
                 .foregroundStyle(Color.ccxTextSecondary)
@@ -899,7 +921,7 @@ private struct TerminalQuestionCard: View {
     let showTerminal: () -> Void
 
     var body: some View {
-        SlotCard(status: .needsInput, symbol: "apple.terminal", eyebrow: "Answer in the terminal") {
+        SlotCard(status: .needsInput, symbol: "apple.terminal", title: "Answer in the terminal") {
             Text(question.sentence)
                 .font(CCXFont.row)
                 .foregroundStyle(Color.ccxTextSecondary)
@@ -923,11 +945,33 @@ private struct StartClaudeCard: View {
     @State private var sending = false
 
     var body: some View {
-        let atPrompt = ShellState.atPrompt(thread)
-        SlotCard(status: .idle, symbol: "apple.terminal", eyebrow: "Shell · Claude isn't running") {
-            Text(atPrompt
-                 ? "Start Claude in this terminal to chat here. The shell stays: when Claude exits you're back at its prompt."
-                 : "Something is running in this terminal (\(thread.title)). Open it to stop that, then start Claude.")
+        if let program = ShellState.program(thread) {
+            running(program)
+        } else {
+            start
+        }
+    }
+
+    /// The tab is in use for something else: just the way to it.
+    private func running(_ program: String) -> some View {
+        SlotCard(status: .idle, symbol: "apple.terminal", title: "Terminal") {
+            Text("\(program) is running in this terminal.")
+                .font(CCXFont.row)
+                .foregroundStyle(Color.ccxTextSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("composer.program")
+            Button(action: showTerminal) {
+                Label("Show terminal", systemImage: "apple.terminal").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .accessibilityIdentifier("composer.openTerminal")
+        }
+    }
+
+    private var start: some View {
+        SlotCard(status: .idle, symbol: "apple.terminal", title: "Claude isn't running") {
+            Text("Start Claude in this terminal to chat here. The shell stays: when Claude exits you're back at its prompt.")
                 .font(CCXFont.row)
                 .foregroundStyle(Color.ccxTextSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -942,7 +986,6 @@ private struct StartClaudeCard: View {
                     Label("Start Claude", systemImage: "sparkle").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!atPrompt)
                 .accessibilityIdentifier("composer.startClaude")
                 Button("Terminal", systemImage: "apple.terminal", action: showTerminal)
                     .buttonStyle(.bordered)

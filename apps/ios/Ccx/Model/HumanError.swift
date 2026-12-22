@@ -135,10 +135,16 @@ struct ExitState: Equatable {
     var symbol: String
     var action: Action
 
+    /// Which exit it is: its time (older daemons don't report one: the thread's last change).
+    static func time(_ t: CcxThread) -> Int { t.lastExit?.at ?? t.updatedAt }
+
     /// nil while nothing has ended (running, idle at a prompt, dormant).
     static func of(_ t: CcxThread) -> ExitState? {
         if let last = t.lastExit {
             switch last.what {
+            // The tab went on to another program: a resume command typed now would go to that.
+            case .claude where ShellState.program(t) != nil:
+                return nil
             case .shell:
                 return ExitState(title: "Shell exited\(last.code.map { " (code \($0))" } ?? "")",
                                  message: "Whatever ran in this tab stopped with it. Restarting opens a new shell in the same folder.",
@@ -172,5 +178,20 @@ struct ExitState: Equatable {
         return ExitState(title: "Claude exited\(t.exitCode.map { " (code \($0))" } ?? "")",
                          message: "Sending a message starts it again, or resume now.",
                          buttonTitle: "Resume", symbol: "play.fill", action: .reopen)
+    }
+}
+
+/// Whether a terminal tab sits at its shell prompt: the daemon titles it "zsh — folder" there, and after the
+/// foreground job otherwise ("npm run dev"). A user's own title can't tell, so it counts as at the prompt.
+enum ShellState {
+    static func atPrompt(_ t: CcxThread) -> Bool {
+        guard t.kind == .terminal, t.status != .exited else { return false }
+        return t.titleSource != .job || t.title.contains(" — ")
+    }
+
+    /// The program a terminal tab runs instead of claude ("npm run dev"), or nil: at the prompt, or not known.
+    static func program(_ t: CcxThread) -> String? {
+        guard t.kind == .terminal, t.status != .exited, t.claudeRunning != true, !atPrompt(t) else { return nil }
+        return t.title
     }
 }

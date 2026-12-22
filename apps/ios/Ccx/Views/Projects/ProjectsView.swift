@@ -18,7 +18,8 @@ struct ProjectsView: View {
                 Section { ForEach(others) { row($0) } } header: { SectionLabel(text: "Projects") }
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
+        .navigationLinkIndicatorVisibility(.hidden)
         .scrollContentBackground(.hidden)
         .background(Color.ccxSurfaceBase)
         .overlay {
@@ -43,8 +44,8 @@ struct ProjectsView: View {
         NavigationLink(value: Route.project(project.id)) {
             ProjectRow(project: project)
         }
-        .listRowBackground(Color.ccxSurfacePanel)
-        .listRowSeparatorTint(Color.ccxBorderSubtle)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button("Remove", systemImage: "trash") { deleting = .project(id: project.id, name: project.name) }
                 .tint(Color.ccxActionDestructiveBg)
@@ -81,9 +82,10 @@ private struct ProjectRow: View {
                     .font(CCXFont.bodyStrong)
                     .foregroundStyle(Color.ccxTextPrimary)
                 Text(Format.shortPath(project.repoPath))
-                    .font(CCXFont.monoId)
+                    .font(CCXFont.meta)
                     .foregroundStyle(Color.ccxTextTertiary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 HStack(spacing: CCXSpace.s8) {
                     Text(([Format.count(threads.count, "thread")]
                           + (project.isWorkspace ? [project.workspaceSummary(lanes: store.state.lanes)] : []))
@@ -113,8 +115,6 @@ private struct ProjectRow: View {
             }
         }
         .padding(.vertical, CCXSpace.s4)
-        // The separator starts under the name, not under the badge's text.
-        .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] + Metrics.projectIconColumn + CCXSpace.s12 }
     }
 }
 
