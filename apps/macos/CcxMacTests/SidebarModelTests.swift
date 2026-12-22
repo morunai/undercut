@@ -267,6 +267,27 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(m.projects[0].lanes.map(\.id), ["lane_b"])
     }
 
+    func testAThreadsLanesFoldToACountButItsForksStay() {
+        func lane(_ id: String) -> [String: Any] {
+            ["id": id, "projectId": "prj_1", "repo": "/w/acme-web", "worktreePath": "/w/.wt/\(id)", "branch": "fix/42",
+             "head": "abc1234", "updatedAt": 1, "threadId": "thr_1"]
+        }
+        let s = state([t("thr_1"), t("thr_2", parent: "thr_1", created: 2_000)], extra: ["lanes": [lane("lane_a"), lane("lane_b")]])
+        let m = SidebarModel.build(state: s, groups: [])
+        let open = SidebarLayout.items(m, selected: "thr_1")
+        XCTAssertEqual(open.map(\.id).suffix(4), ["thr_1", "l-thr_1-lane_a", "l-thr_1-lane_b", "thr_2"])
+        XCTAssertEqual(SidebarKeyboard.handle(.left, cursor: "l-thr_1-lane_b", items: open), .move("thr_1"))
+        XCTAssertEqual(SidebarKeyboard.handle(.left, cursor: "thr_1", items: open), .setLanesFolded("thr_1", true))
+
+        let folded = SidebarLayout.items(m, selected: "thr_1", foldedLanes: ["thr_1", "thr_2"])
+        XCTAssertEqual(folded.map(\.id).suffix(2), ["thr_1", "thr_2"])
+        XCTAssertEqual(folded.filter(\.lanesFolded).map(\.id), ["thr_1"], "a thread without lanes has nothing folded")
+        XCTAssertEqual(folded.last?.box, .bottom)
+        XCTAssertEqual(SidebarKeyboard.handle(.right, cursor: "thr_1", items: folded), .setLanesFolded("thr_1", false))
+        XCTAssertEqual(SidebarKeyboard.handle(.left, cursor: "thr_1", items: folded), .move("h-prj_1"))
+        XCTAssertEqual(SidebarKeyboard.handle(.enter, cursor: "thr_1", items: folded), .openThread("thr_1"))
+    }
+
     // MARK: Triage filter
 
     func testTriageFilterKeepsMatchesTheirAncestorsAndExpandsGroups() {

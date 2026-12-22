@@ -189,7 +189,8 @@ private struct SidebarList: View {
         let selected: String? = if case .thread(let id) = model.selectedTab { id } else { nil }
         let items = SidebarLayout.items(shown, selected: selected, expandedDone: model.expandedDone,
                                         expandedWorktrees: model.expandedWorktrees,
-                                        collapsedProjects: model.collapsedProjects, filtering: filter != .all)
+                                        collapsedProjects: model.collapsedProjects, foldedLanes: model.foldedLanes,
+                                        filtering: filter != .all)
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 // One clock for every "8m ago" (rows with a running turn tick on their own).
@@ -269,6 +270,8 @@ extension SidebarList {
             if model.expandedWorktrees.contains(id) != expanded { model.toggleWorktrees(id) }
             // Hiding removes the row the cursor is on: keep it on the project, not wherever the next key would reset it.
             if !expanded { model.sidebarCursor = "h-\(id)" }
+        case .setLanesFolded(let id, let folded):
+            if model.foldedLanes.contains(id) != folded { model.toggleLanes(id) }
         case .deleteThread(let id): model.sheet = .deleteThread(id)
         case .deleteGroup(let id): model.askDeleteGroup(id)
         case .deleteProject(let id): model.sheet = .deleteProject(id)
@@ -301,7 +304,8 @@ private struct SidebarItemView: View {
         case .project(let p, let collapsed): ProjectHeader(project: p, collapsed: collapsed)
         case .group(let s, let pid): GroupHeader(section: s, projectId: pid)
         case .groupEmpty: GroupEmptyHint()
-        case .row(let r, let preview): ThreadRow(row: r, preview: preview, selected: item.selected, boxed: item.box, now: now)
+        case .row(let r, let preview): ThreadRow(row: r, preview: preview, selected: item.selected, boxed: item.box,
+                                               lanesFolded: item.lanesFolded, now: now)
         case .lane(let l, _): LaneRow(lane: l)
         case .noGroup(let pid): NoGroupLabel(projectId: pid)
         case .done(let pid, let count, let expanded): DoneHeader(projectId: pid, count: count, expanded: expanded)

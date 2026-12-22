@@ -70,6 +70,11 @@ final class WorktreeSidebarTests: XCTestCase {
         model.toggleWorktrees("prj_1")
         XCTAssertTrue(model.expandedWorktrees.isEmpty)
 
+        model.toggleLanes("thr_1")
+        XCTAssertEqual(make().foldedLanes, ["thr_1"], "remembered across launches")
+        model.toggleLanes("thr_1")
+        XCTAssertTrue(make().foldedLanes.isEmpty)
+
         model.projectLanding = "prj_1"
         model.showWorktree("/src/shop/.claude/worktrees/a", projectId: "prj_1")
         XCTAssertEqual(model.worktreeLanding, "/src/shop/.claude/worktrees/a")
