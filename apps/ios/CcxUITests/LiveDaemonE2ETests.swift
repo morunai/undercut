@@ -5,7 +5,7 @@ import XCTest
 /// creates the project and thread, and passes everything through `TEST_RUNNER_CCX_E2E_*` (xcodebuild hands those
 /// to this process without the prefix). Skipped when they are absent, e.g. in a plain `xcodebuild test`.
 ///
-/// Flow: connect screen → project → thread → composer prompt → assistant reply in chat → status idle →
+/// Flow: connect screen → the project's chip → thread → composer prompt → assistant reply in chat → status idle →
 /// terminal tab shows the TUI with that reply → permission card → Allow → the tool runs → idle.
 final class LiveDaemonE2ETests: XCTestCase {
     override func setUp() {
@@ -36,7 +36,7 @@ final class LiveDaemonE2ETests: XCTestCase {
         submit.tap()
 
         // 2. Project → thread.
-        let projectRow = app.staticTexts[project]
+        let projectRow = app.buttons[project].firstMatch
         XCTAssertTrue(projectRow.waitForExistence(timeout: 20), "project \(project) not listed")
         wait(for: app.element("connection.pill"), "value CONTAINS %@", "127.0.0.1", timeout: 10)
         screenshot(app, "e2e-02-projects")

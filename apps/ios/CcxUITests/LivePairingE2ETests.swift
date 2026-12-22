@@ -45,7 +45,7 @@ final class LivePairingE2ETests: XCTestCase {
         done.tap()
 
         // 3. The paired daemon's projects, with the device token.
-        let projectRow = app.staticTexts[project]
+        let projectRow = app.buttons[project].firstMatch
         XCTAssertTrue(projectRow.waitForExistence(timeout: 20), "project \(project) not listed")
         screenshot(app, "live-paired-projects")
         projectRow.tap()

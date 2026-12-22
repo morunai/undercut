@@ -21,50 +21,6 @@ struct GroupChip: View {
     }
 }
 
-/// Input · Working · All above a project's threads: what waits for you, what runs, everything.
-struct TriageBar: View {
-    @Binding var filter: ThreadFilter
-    let counts: ThreadSections.Counts
-
-    var body: some View {
-        HStack(spacing: CCXSpace.s4) {
-            ForEach(ThreadFilter.allCases) { f in
-                let selected = filter == f
-                let status: CCXStatus? = switch f {
-                case .input: counts.input > 0 ? .needsInput : nil
-                case .working: counts.working > 0 ? .working : nil
-                case .all: nil
-                }
-                Button {
-                    withAnimation(.snappy) { filter = selected && f != .all ? .all : f }
-                } label: {
-                    HStack(spacing: CCXSpace.s6) {
-                        if f != .all {
-                            Circle().fill(status?.dot ?? Color.ccxTextDisabled).frame(width: 6, height: 6)
-                        }
-                        Text(f.title)
-                        Text("\(counts.count(f))").foregroundStyle(Color.ccxTextTertiary).monospacedDigit()
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(selected ? Color.ccxTextPrimary : Color.ccxTextSecondary)
-                    .padding(.horizontal, CCXSpace.s12)
-                    .frame(minHeight: CCXSize.controlMd)
-                    .background(selected ? Color.ccxFillPressed : .clear, in: .capsule)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(f.title), \(counts.count(f))")
-                .accessibilityValue(selected ? "selected" : "")
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier("triage.\(f.rawValue)")
-            }
-            Spacer(minLength: 0)
-        }
-        // The first pill's text or dot, not its fill, stands on the list's edge until it is picked.
-        .padding(.leading, filter == ThreadFilter.allCases.first ? 0 : -CCXSpace.s12)
-    }
-}
-
 /// Points right while folded, down while open.
 private struct FoldChevron: View {
     let collapsed: Bool
@@ -188,32 +144,46 @@ struct UngroupedHeader: View {
     }
 }
 
-/// "Done 6": the derived bucket of finished threads, folded by default.
-struct DoneHeader: View {
+/// "Working 3 ›": a section of the home list that is no group; what waits for you never folds.
+struct FoldHeader: View {
+    let title: String
     let count: Int
     let collapsed: Bool
-    var toggle: () -> Void
+    var color: Color = .ccxTextSecondary
+    let identifier: String
+    /// Nil: it doesn't fold.
+    var toggle: (() -> Void)?
 
     var body: some View {
-        Button(action: toggle) {
-            HStack(spacing: CCXSpace.s8) {
-                Text("Done")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.ccxTextSecondary)
-                Text("\(count)")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(Color.ccxTextTertiary)
-                FoldChevron(collapsed: collapsed)
-                Spacer(minLength: 0)
-            }
-            .frame(minHeight: CCXSize.controlMd)
-            .contentShape(.rect)
+        if let toggle {
+            Button(action: toggle) { label }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(title), \(Format.count(count, "thread"))")
+                .accessibilityValue(collapsed ? "collapsed" : "expanded")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier(identifier)
+        } else {
+            label
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(title), \(Format.count(count, "thread"))")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier(identifier)
         }
-        .buttonStyle(.plain)
-        .textCase(nil)
-        .accessibilityLabel("Done, \(count) threads")
-        .accessibilityValue(collapsed ? "collapsed" : "expanded")
-        .accessibilityIdentifier("section.done")
+    }
+
+    private var label: some View {
+        HStack(spacing: CCXSpace.s8) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(color)
+            Text("\(count)")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(Color.ccxTextTertiary)
+            if toggle != nil { FoldChevron(collapsed: collapsed) }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: CCXSize.controlMd)
+        .contentShape(.rect)
     }
 }
 

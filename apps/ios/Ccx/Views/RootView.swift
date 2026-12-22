@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Pairing until a daemon is configured, then the project → thread navigation for that daemon.
+/// Pairing until a daemon is configured, then the threads of that daemon.
 struct RootView: View {
     @Environment(AppModel.self) private var model
 
@@ -22,10 +22,9 @@ private struct ConnectedRoot: View {
     var body: some View {
         @Bindable var router = router
         NavigationStack(path: $router.path) {
-            ProjectsView()
+            HomeView()
                 .navigationDestination(for: Route.self) { route in
                     switch route {
-                    case .project(let id): ThreadListView(projectId: id)
                     case .thread(let id): ThreadScreen(threadId: id)
                     }
                 }
@@ -34,7 +33,8 @@ private struct ConnectedRoot: View {
             if let error = store.lastError {
                 ErrorCard(error: error) { store.lastError = nil }
                     .padding(.horizontal, CCXSpace.s12)
-                    .padding(.bottom, CCXSpace.s8)
+                    // Home's search and new-thread button stay in reach.
+                    .padding(.bottom, router.path.isEmpty ? CCXSize.touchTarget + CCXSpace.s16 : CCXSpace.s8)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }

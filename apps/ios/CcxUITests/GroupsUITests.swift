@@ -18,6 +18,14 @@ final class GroupsUITests: XCTestCase {
         return app
     }
 
+    @MainActor
+    private func filter(_ app: XCUIApplication, _ title: String) {
+        app.element("home.filter").tap()
+        let choice = app.buttons[title]
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        choice.tap()
+    }
+
     /// The list as the Mac shows it: groups with their chips, the folded "Bugs on staging" still showing what waits, No group,
     /// a folded Done; the triage filters.
     @MainActor
@@ -45,17 +53,17 @@ final class GroupsUITests: XCTestCase {
 
         app.swipeDown()
         app.swipeDown()
-        app.element("triage.input").tap()
+        filter(app, "Waiting for you")
         XCTAssertTrue(app.element("thread.row.thr_sk_1400").waitForExistence(timeout: 5))
         XCTAssertTrue(app.element("thread.row.thr_sk_1291").exists)
         XCTAssertFalse(app.element("thread.row.thr_sk_1280").exists)
         XCTAssertFalse(app.element("group.toggle.Sprint 47").exists, "groups with nothing waiting are hidden")
         screenshot(app, "groups-4-filter-input")
 
-        app.element("triage.working").tap()
+        filter(app, "Working")
         XCTAssertTrue(app.element("thread.row.thr_sk_1395").waitForExistence(timeout: 5))
         XCTAssertFalse(app.element("thread.row.thr_sk_1400").exists)
-        app.element("triage.all").tap()
+        filter(app, "All threads")
         XCTAssertTrue(app.element("thread.waiting.thr_sk_1400").waitForExistence(timeout: 5))
     }
 

@@ -4,8 +4,9 @@ import Foundation
 ///
 ///     -ccxMockScript demo|none|offline  use the in-memory mock daemon (`none` freezes it for stable screenshots,
 ///                               `offline` drops it a second after launch)
-///     -ccxScreen projects|threads|thread|background|permission|terminal
-///     -ccxProject <projectId>   (defaults to the mock's pinned project)
+///     -ccxScreen home|threads|thread|background|permission|terminal  `home`: all projects; `threads`: the home list
+///                               narrowed to one. With it, nothing about the home list is remembered
+///     -ccxProject <projectId>   the project the home list is narrowed to (defaults to the mock's pinned one)
 ///     -ccxThread <threadId>     (defaults per screen)
 ///     -ccxAgent <agentId>       (preselect a subagent in the agent strip)
 ///     -ccxResetConfig YES       forget the saved daemon (Keychain) before starting
@@ -19,7 +20,7 @@ import Foundation
 ///     -ccxMockRecovery YES      the mock daemon reports a recovery (tmux lost) in its snapshot
 ///     -ccxMockAcme YES       the mock daemon also has `acme-ws`, a workspace organised in groups
 ///     -ccxMockError YES         the mock starts with an error card on screen
-///     -ccxFilter input|working|all  the thread list's triage filter
+///     -ccxFilter input|working|all  the home list's triage filter
 ///     -ccxNoNotificationPrompt YES  never ask for notification permission (UI tests)
 ///     -ccxDraftAttachments YES  the composer starts with a sample photo and file attached (mock screenshots)
 ///
@@ -28,10 +29,11 @@ import Foundation
 /// daemon saved in the Keychain, or shows the connect screen.
 struct LaunchOptions: Sendable {
     enum Screen: String, Sendable {
-        case projects, threads, thread, background, permission, terminal
+        case home, threads, thread, background, permission, terminal
     }
 
-    var screen: Screen = .projects
+    /// nil: home as it was left.
+    var screen: Screen?
     var projectId: String?
     var threadId: String?
     var agentId: String?
@@ -88,18 +90,21 @@ struct LaunchOptions: Sendable {
                                         transcriptPageSize: transcriptPage))
     }
 
+    /// The project the home list starts narrowed to.
+    var initialProject: String? {
+        switch screen {
+        case nil, .home: projectId
+        default: projectId ?? MockFixture.IDs.undercut
+        }
+    }
+
     /// Initial navigation path for the requested screen (mock ids by default).
     var initialPath: [Route] {
         typealias I = MockFixture.IDs
         switch screen {
-        case .projects:
-            return []
-        case .threads:
-            return [.project(projectId ?? I.undercut)]
-        case .thread, .background, .terminal:
-            return [.project(projectId ?? I.undercut), .thread(threadId ?? I.recovery)]
-        case .permission:
-            return [.project(projectId ?? I.undercut), .thread(threadId ?? I.lazyResumeFork)]
+        case nil, .home, .threads: return []
+        case .thread, .background, .terminal: return [.thread(threadId ?? I.recovery)]
+        case .permission: return [.thread(threadId ?? I.lazyResumeFork)]
         }
     }
 }

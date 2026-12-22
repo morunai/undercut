@@ -72,7 +72,8 @@ struct AgentStatusDot: View {
     }
 }
 
-/// Small pill showing which daemon we're talking to; its menu retries or switches daemons.
+/// Which Mac we're talking to and whether it answers: a dot on its icon, in words while it doesn't. Its menu names the
+/// Mac, retries, or switches to another one.
 struct ConnectionPill: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
@@ -80,29 +81,39 @@ struct ConnectionPill: View {
 
     var body: some View {
         Menu {
-            if let endpoint = model.endpoint {
-                Text(endpoint.baseURL.absoluteString)
-            }
-            Button("Reconnect", systemImage: "arrow.clockwise") { Task { await store.retry() } }
-            if !model.isMock {
-                Button("Change daemon…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                    changing = true
+            Section(text) {
+                if let endpoint = model.endpoint { Text(endpoint.baseURL.absoluteString) }
+                Button("Reconnect", systemImage: "arrow.clockwise") { Task { await store.retry() } }
+                if !model.isMock {
+                    Button("Change daemon…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                        changing = true
+                    }
+                    .accessibilityIdentifier("connection.disconnect")
                 }
-                .accessibilityIdentifier("connection.disconnect")
             }
         } label: {
-            HStack(spacing: CCXSpace.s4 + 2) {
-                Circle().fill(color).frame(width: Metrics.connectionDot, height: Metrics.connectionDot)
-                Text(text)
-                    .font(CCXFont.label)
-                    .foregroundStyle(Color.ccxTextSecondary)
+            HStack(spacing: CCXSpace.s6) {
+                Image(systemName: "laptopcomputer")
+                    .foregroundStyle(Color.ccxTextPrimary)
+                    .overlay(alignment: .bottomTrailing) {
+                        Circle().fill(color)
+                            .frame(width: Metrics.statusDot, height: Metrics.statusDot)
+                            .offset(x: 2, y: 2)
+                    }
+                if !connected {
+                    Text(text).font(CCXFont.label).foregroundStyle(Color.ccxTextSecondary)
+                }
             }
-            .padding(.horizontal, CCXSpace.s12)
-            .padding(.vertical, CCXSpace.s4 + 2)
         }
+        .accessibilityLabel("Connection")
         .accessibilityIdentifier("connection.pill")
         .accessibilityValue(text)
         .confirmsDaemonChange($changing)
+    }
+
+    private var connected: Bool {
+        if case .connected = store.connection { return true }
+        return false
     }
 
     private var text: String {
