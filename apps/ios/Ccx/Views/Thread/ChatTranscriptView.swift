@@ -430,7 +430,7 @@ private struct TranscriptTail: View {
             } else if working {
                 WorkingLine(verb: "Working", startedAt: lastUserDate, tokens: nil, up: false)
             } else if let activity, activity.state == .done {
-                Text("\(activity.glyph ?? "✻") \(activity.verb) for \(Format.duration(Double(activity.elapsedSEC ?? 0)))")
+                Text("\((activity.glyph ?? "✻").asTextGlyph) \(activity.verb) for \(Format.duration(Double(activity.elapsedSEC ?? 0)))")
                     .font(ChatStyle.activity)
                     .foregroundStyle(ChatStyle.muted)
                     .accessibilityIdentifier("chat.doneLine")
@@ -456,7 +456,7 @@ struct WorkingLine: View {
     let tokens: Int?
     let up: Bool
 
-    private static let frames = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"]
+    private static let frames = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"].map(\.asTextGlyph)
 
     var body: some View {
         TimelineView(.aligned(every: 0.12)) { ctx in
@@ -492,6 +492,11 @@ struct WorkingLine: View {
     static func tokens(_ n: Int) -> String {
         n < 1000 ? "\(n)" : String(format: n < 10_000 ? "%.1fk" : "%.0fk", Double(n) / 1000)
     }
+}
+
+extension String {
+    /// The glyph drawn as text: iOS shows a bare "✳" as its green emoji.
+    var asTextGlyph: String { self + "\u{FE0E}" }
 }
 
 extension ThreadActivity {
