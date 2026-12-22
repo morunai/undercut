@@ -587,7 +587,8 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
                 if fits {
                     // Who has the size now is who gets it back.
                     await self?.refreshSize()
-                    _ = await self?.bridge.takeSize()
+                    // On its own: the `role` frame that answers it cancels this poll, and a cancelled request counts as refused.
+                    _ = await Task { await self?.bridge.takeSize() }.value
                 }
                 while !Task.isCancelled {
                     await self?.refreshSize()
