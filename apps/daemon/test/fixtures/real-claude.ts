@@ -8,7 +8,7 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { PromptRequest, StateSnapshot, Thread, ThreadStatus, TranscriptMessage } from "@ccx/protocol";
+import type { PromptRequest, StateSnapshot, Statusline, Thread, ThreadStatus, TranscriptMessage } from "@ccx/protocol";
 import type { BusEvent } from "../../src/events";
 import { tempDir, testTmuxSocket } from "../../src/testing";
 import { startFakeModel } from "./fake-model";
@@ -74,6 +74,12 @@ class Client {
 
   thread(id: string): Thread | undefined {
     return this.threads.get(id);
+  }
+
+  statusline(id: string): Statusline | undefined {
+    return this.events
+      .flatMap((e) => (e.type === "statusline" && e.threadId === id ? [e.payload.statusline] : []))
+      .at(-1);
   }
 
   showsWorkingLine(id: string): boolean {
