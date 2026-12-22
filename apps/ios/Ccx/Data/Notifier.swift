@@ -106,6 +106,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
     }
 
+    func isDenied() async -> Bool {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+    }
+
     func post(_ attention: Attention) {
         guard !isActive else { return }
         let content = UNMutableNotificationContent()

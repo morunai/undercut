@@ -10,6 +10,10 @@ final class AppModel {
     private(set) var endpoint: DaemonEndpoint?
     /// Why the pairing screen is showing again (this iPhone was unpaired on the Mac).
     private(set) var notice: Notice?
+    /// This iPhone has no network at all.
+    private(set) var phoneOffline: Bool
+    /// Notifications were refused on this iPhone.
+    private(set) var notificationsDenied = false
     let options: LaunchOptions
     /// The pairing state machine (one per pairing screen visit).
     private(set) var pairing: PairingFlow
@@ -31,6 +35,7 @@ final class AppModel {
     init(options: LaunchOptions, configStore: DaemonConfigStore = DaemonConfigStore()) {
         self.options = options
         self.configStore = configStore
+        phoneOffline = options.phoneOffline
         pairing = Self.makePairing(options)
         if options.resetConfig { configStore.delete() }
         if options.mockPairing != nil {
@@ -85,7 +90,17 @@ final class AppModel {
         } else {
             store = makeStore(client: LiveDaemonClient(endpoint: endpoint))
         }
-        Task { await Notifier.shared.requestAuthorization() }
+        Task {
+            await Notifier.shared.requestAuthorization()
+            await checkNotifications()
+        }
+    }
+
+    func hasNetwork(_ online: Bool) { phoneOffline = !online || options.phoneOffline }
+
+    func checkNotifications() async {
+        let denied = await Notifier.shared.isDenied()
+        notificationsDenied = denied || options.notificationsDenied
     }
 
     /// Checks the URL + token against the daemon (`GET /v1/state`), then saves them and switches to it.
