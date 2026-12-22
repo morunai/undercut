@@ -265,16 +265,19 @@ struct SizeControlChip: View {
 
     var body: some View {
         if session.role == .viewer {
-            HStack(spacing: 7) {
-                Image(systemName: "iphone.gen3").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Chrome.textTertiary)
-                Text("Size set by \(controller ?? "another device")").font(.system(size: 11)).foregroundStyle(Chrome.textSecondary)
-                Button("Use This Mac's Size") { take() }
-                    .buttonStyle(.link).font(.system(size: 11, weight: .medium)).disabled(busy || session.clientId == nil)
+            HStack(spacing: 10) {
+                Image(systemName: "iphone.gen3").font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textSecondary)
+                Text("Fitted to \(controller ?? "another device")").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Chrome.textPrimary)
+                Button("Take Over") { take() }
+                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(busy || session.clientId == nil)
+                    .help("Fit the terminal to this window again. Typing here does it too.")
+                    .accessibilityIdentifier("sizeControl.take")
             }
-            .padding(.horizontal, 10).padding(.vertical, 4)
+            .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 7)
             .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.10)))
-            .padding(.top, 8)
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14)))
+            .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
+            .padding(.top, 10)
             .task(id: session.role) { await loadController() }
             .accessibilityIdentifier("sizeControl")
         }

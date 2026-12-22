@@ -33,6 +33,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     /// A plain shell whose screen is (nearly) empty and nothing was typed yet: the "Start Claude" card may show.
     private(set) var screenLooksEmpty = true
     private(set) var userTyped = false
+    @ObservationIgnored private var takingSize = false
     /// tmux copy mode (scrolled back), as last reported by the find bar / scroll tracker: input jumps to live first.
     @ObservationIgnored var scrolledBack = false
     /// Jump to live before typing while scrolled back (set by the owner; returns when done).
@@ -318,6 +319,16 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     /// A key press in this terminal (not the emulator's own replies to tmux's queries).
     func noteUserTyped() {
         if !userTyped { userTyped = true }
+    }
+
+    /// Someone types here while a phone sets the size: this Mac takes it back.
+    func takeSizeBack() {
+        guard role == .viewer, !takingSize, let id = target.sizeControlId, let clientId else { return }
+        takingSize = true
+        Task {
+            _ = try? await api.takeSizeControl(threadId: id, clientId: clientId)
+            takingSize = false
+        }
     }
 
     private func deliver(_ data: ArraySlice<UInt8>) {

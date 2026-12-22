@@ -51,7 +51,13 @@ final class TerminalHostView: NSView {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDragged, .leftMouseUp, .keyDown]) { [weak self] event in
             guard let self, event.window === self.window, let view = self.session?.view else { return event }
             if event.type == .keyDown {
-                if self.window?.firstResponder === view { MainActor.assumeIsolated { self.session?.noteUserTyped() } }
+                if self.window?.firstResponder === view {
+                    MainActor.assumeIsolated {
+                        self.session?.noteUserTyped()
+                        // A shortcut of the app is not typing.
+                        if !event.modifierFlags.contains(.command) { self.session?.takeSizeBack() }
+                    }
+                }
                 return event
             }
             let p = view.convert(event.locationInWindow, from: nil)
