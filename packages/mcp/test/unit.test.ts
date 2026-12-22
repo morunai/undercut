@@ -58,6 +58,17 @@ describe("renderThreadTree", () => {
     expect(out).toContain("(id b)");
   });
 
+  test("a finished turn nobody looked at is marked", () => {
+    const unread = { at: 1, text: "Done." };
+    const threads = [
+      makeThread({ id: "a", projectId: "px", title: "A", status: "idle", unread }),
+      makeThread({ id: "b", projectId: "px", title: "B", status: "working", unread }),
+    ];
+    const out = renderThreadTree({ projects: [], threads });
+    expect(out).toContain("(id a) · not read yet");
+    expect(out).not.toContain("(id b) ·");
+  });
+
   test("empty state", () => {
     expect(renderThreadTree({ projects: [], threads: [] })).toBe("No ccx projects or threads yet.");
   });

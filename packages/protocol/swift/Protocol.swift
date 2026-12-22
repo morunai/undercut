@@ -2145,6 +2145,12 @@ public struct Thread: Codable {
     /// through hooks without CCX_THREAD_ID or the transcript tailer (principle 4). Read-only in
     /// the app: no tmux window, no prompts, no phone permission cards in v1 (Q6). Absent = false.
     public let unmanaged: Bool?
+    /// Claude finished a turn (or stopped by itself: `failed`, or `exited` with an exit code and
+    /// no SessionEnd reason) and nobody has looked since. Shared by all apps: cleared by PATCH
+    /// `read: true` (an app showed the thread), and when the thread works again. Never set for
+    /// unmanaged threads. Changing it does not move `updatedAt`. Daemons with the
+    /// `thread.unread` capability.
+    public let unread: ThreadUnread?
     public let updatedAt: Int
     /// The user moved this thread to the top level: fork auto-detection never nests it again.
     /// Cleared when the user nests it under a thread.
@@ -2192,12 +2198,13 @@ public struct Thread: Codable {
         case tmuxWindow = "tmuxWindow"
         case tmuxWindowID = "tmuxWindowId"
         case unmanaged = "unmanaged"
+        case unread = "unread"
         case updatedAt = "updatedAt"
         case userDetached = "userDetached"
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, groupID: String?, icon: ThreadIcon?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingInput: PendingInput?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, ports: [Int]?, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, groupID: String?, icon: ThreadIcon?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingInput: PendingInput?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, ports: [Int]?, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, unread: ThreadUnread?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
@@ -2236,6 +2243,7 @@ public struct Thread: Codable {
         self.tmuxWindow = tmuxWindow
         self.tmuxWindowID = tmuxWindowID
         self.unmanaged = unmanaged
+        self.unread = unread
         self.updatedAt = updatedAt
         self.userDetached = userDetached
         self.worktreePath = worktreePath
@@ -2411,6 +2419,32 @@ public enum TitleSource: String, Codable {
     case prompt = "prompt"
     case titleSourceDefault = "default"
     case user = "user"
+}
+
+/// Claude finished a turn (or stopped by itself: `failed`, or `exited` with an exit code and
+/// no SessionEnd reason) and nobody has looked since. Shared by all apps: cleared by PATCH
+/// `read: true` (an app showed the thread), and when the thread works again. Never set for
+/// unmanaged threads. Changing it does not move `updatedAt`. Daemons with the
+/// `thread.unread` capability.
+///
+/// What finished in a thread and was not read yet (Thread.unread).
+// MARK: - ThreadUnread
+public struct ThreadUnread: Codable {
+    /// When it finished (epoch ms).
+    public let at: Int
+    /// The last line of Claude's reply, without Markdown marks, at most 300 characters. Absent:
+    /// there was no reply.
+    public let text: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case at = "at"
+        case text = "text"
+    }
+
+    public init(at: Int, text: String?) {
+        self.at = at
+        self.text = text
+    }
 }
 
 /// A linked git worktree of a repo project (`git worktree list`, not the project folder
@@ -3436,6 +3470,9 @@ public struct UpdateThreadRequest: Codable {
     public let parentThreadID: String?
     /// Pinned threads are resumed eagerly on recovery (SPEC §4.6).
     public let pinned: Bool?
+    /// The user has seen the thread: clears Thread.unread in every app. Daemons with the
+    /// `thread.unread` capability.
+    public let read: Bool?
     public let statusNote: String?
     public let title: String?
 
@@ -3445,16 +3482,18 @@ public struct UpdateThreadRequest: Codable {
         case icon = "icon"
         case parentThreadID = "parentThreadId"
         case pinned = "pinned"
+        case read = "read"
         case statusNote = "statusNote"
         case title = "title"
     }
 
-    public init(done: Bool?, groupID: String?, icon: String?, parentThreadID: String?, pinned: Bool?, statusNote: String?, title: String?) {
+    public init(done: Bool?, groupID: String?, icon: String?, parentThreadID: String?, pinned: Bool?, read: Bool?, statusNote: String?, title: String?) {
         self.done = done
         self.groupID = groupID
         self.icon = icon
         self.parentThreadID = parentThreadID
         self.pinned = pinned
+        self.read = read
         self.statusNote = statusNote
         self.title = title
     }

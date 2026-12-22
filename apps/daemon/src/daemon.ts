@@ -30,7 +30,7 @@ import { InMemoryEventBus } from "./events";
 import { RemoteFiles } from "./files/service";
 import { createWorktreeManager } from "./git";
 import { WorktreeWatch } from "./git/watch";
-import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
+import { createHookIngestService, createStopExporter, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
 import { claudeConfigDir, ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
 import { defaultExec } from "./install/doctor";
@@ -389,6 +389,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     cleanups.push(() => elsewhere.stop());
     elsewhereTracker = elsewhere;
 
+    const exporter = createStopExporter({ fallbackDir: config.exportsDir, log });
     const hooks = createHookIngestService({
       onClaudePid: (pid, sid) => elsewhere.notePid(pid, sid),
       // A completed turn proves claude is signed in (settings-based keys, helpers, anything not readable here).
@@ -400,6 +401,13 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       clock,
       ids,
       exportsDir: config.exportsDir,
+      // The one place a finished turn comes with its reply.
+      exporter: {
+        export: (thread, message, at) => {
+          threads.turnFinished(thread.id, message, at);
+          return exporter.export(thread, message, at);
+        },
+      },
       permissions,
       agents: tx.agents,
       agentSignals: agentSignalsFromHook,

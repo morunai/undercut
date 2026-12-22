@@ -400,6 +400,7 @@ describe("api bodies", () => {
     ).toBe(true);
     expect(validate(def("UpdateThreadRequest"), { groupId: null })).toBe(true);
     expect(validate(def("UpdateThreadRequest"), { icon: null })).toBe(true);
+    expect(validate(def("UpdateThreadRequest"), { read: true })).toBe(true);
     for (const icon of THREAD_ICON_KINDS) expect(validate(def("UpdateThreadRequest"), { icon }), icon).toBe(true);
     expect(validate(def("ListTerminalsResponse"), { threadId: "t", terminals: [fx.auxTerminal] })).toBe(true);
     expect(validate(def("CreateTerminalRequest"), {})).toBe(true);
@@ -436,6 +437,7 @@ describe("api bodies", () => {
     ).toBe(false);
     expect(validate(def("UpdateThreadRequest"), {})).toBe(false);
     expect(validate(def("UpdateThreadRequest"), { icon: "key.fill" })).toBe(false);
+    expect(validate(def("UpdateThreadRequest"), { read: false })).toBe(false);
     expect(validate(def("CreateGroupRequest"), { name: "" })).toBe(false);
     expect(validate(def("CreateGroupRequest"), { name: "a\nb" })).toBe(false);
     expect(validate(def("CreateGroupRequest"), { name: "x", color: "red" })).toBe(false);

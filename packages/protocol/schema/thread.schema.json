@@ -111,6 +111,10 @@
       "$ref": "#/$defs/PendingInput",
       "description": "While `needs_input`: Claude waits for an answer that only the terminal can give (a permission dialog whose request expired or whose hook stopped waiting, a question no card exists for). Show \"Answer it in the terminal\" with `text` instead of Allow / Deny. Absent: nothing, or the pending PermissionRequest (`permissions`) is the answerable card. Cleared when the thread leaves `needs_input`."
     },
+    "unread": {
+      "$ref": "#/$defs/ThreadUnread",
+      "description": "Claude finished a turn (or stopped by itself: `failed`, or `exited` with an exit code and no SessionEnd reason) and nobody has looked since. Shared by all apps: cleared by PATCH `read: true` (an app showed the thread), and when the thread works again. Never set for unmanaged threads. Changing it does not move `updatedAt`. Daemons with the `thread.unread` capability."
+    },
     "exitCode": {
       "type": "integer",
       "description": "Exit status of the claude process (tmux `pane-died` / `#{pane_dead_status}`) while status is `exited` (ADR 0001 D28)."
@@ -208,6 +212,23 @@
       "type": "string",
       "enum": ["user", "claude"],
       "description": "`user`: picked in an app; Claude cannot change it. `claude`: picked through the MCP tool set_icon."
+    },
+    "ThreadUnread": {
+      "title": "ThreadUnread",
+      "description": "What finished in a thread and was not read yet (Thread.unread).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at"],
+      "properties": {
+        "at": {
+          "type": "integer",
+          "description": "When it finished (epoch ms)."
+        },
+        "text": {
+          "type": "string",
+          "description": "The last line of Claude's reply, without Markdown marks, at most 300 characters. Absent: there was no reply."
+        }
+      }
     },
     "PendingInput": {
       "title": "PendingInput",

@@ -324,6 +324,13 @@ test("ADR 0003: workspace project, claude at its root, an observed lane, its she
     thread.id,
   );
   expect(lanes).toMatchObject([{ threadId: thread.id, worktreePath: lanePath, branch: "feat/login" }]);
+  // A finished turn stays unread until an app says it showed the thread.
+  const unread = async () =>
+    (await api<StateSnapshot>("GET", "/v1/state")).body.threads.find((t) => t.id === thread.id)?.unread;
+  await hook("Stop", thread.id, { session_id: "ws-1", last_assistant_message: "Lane ready.\n\n**Merge it?**" });
+  await until(async () => (await unread())?.text === "Merge it?");
+  expect((await api("PATCH", `/v1/threads/${thread.id}`, { read: true })).status).toBe(200);
+  expect(await unread()).toBeUndefined();
   const laneId = lanes[0]?.id as string;
   expect((await api<StateSnapshot>("GET", "/v1/state")).body.lanes?.map((l) => l.id)).toEqual([laneId]);
 

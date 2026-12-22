@@ -130,6 +130,7 @@ const THREAD_PATCH_COLUMNS = {
   ports: "ports",
   pendingInput: "pending_input",
   icon: "icon",
+  unread: "unread",
 } as const satisfies Record<keyof ThreadPatch, string>;
 
 const SESSION_PATCH_COLUMNS = {
@@ -586,8 +587,11 @@ class SqliteStoreImpl implements SqliteStore {
       sql.push(patch.branch === undefined ? "owned_branch = branch" : "owned_branch = ?");
       if (patch.branch !== undefined) params.push(patch.branch);
     }
-    sql.push("updated_at = ?");
-    params.push(this.clock.now());
+    // Read or unread is not activity: lists sorted by it keep their order.
+    if (Object.keys(patch).some((key) => key !== "unread")) {
+      sql.push("updated_at = ?");
+      params.push(this.clock.now());
+    }
     this.transaction(() => {
       try {
         const res = this.db.query(`UPDATE threads SET ${sql.join(", ")} WHERE id = ?`).run(...params, id);

@@ -23,6 +23,7 @@ import type {
   ThreadIcon,
   ThreadKind,
   ThreadStatus,
+  ThreadUnread,
   TitleSource,
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
@@ -78,6 +79,7 @@ export interface ThreadRow {
   ports: string | null;
   pending_input: string | null;
   icon: string | null;
+  unread: string | null;
 }
 
 export interface TerminalRow {
@@ -311,6 +313,13 @@ export function toThread(r: ThreadRow, sessionIds: string[], activeHasMessages =
       t.icon = JSON.parse(r.icon) as ThreadIcon;
     } catch {
       // A corrupt value is dropped: the apps derive an icon.
+    }
+  }
+  if (r.unread) {
+    try {
+      t.unread = JSON.parse(r.unread) as ThreadUnread;
+    } catch {
+      // A corrupt value is dropped: read.
     }
   }
   opt(t, "spawnedBy", r.spawned_by);
