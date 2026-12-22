@@ -297,6 +297,7 @@ enum Automation {
         case "rename-group": if parts.count > 1 { model.renamingGroup = parts[1] }
         case "toggle-done": if parts.count > 1 { model.toggleDone(parts[1]) }
         case "toggle-worktrees": if parts.count > 1 { model.toggleWorktrees(parts[1]) }
+        case "toggle-lanes": if parts.count > 1 { model.toggleLanes(parts[1]) }
         case "show-worktree":
             // `show-worktree:<path>`: what a click on a worktree row does.
             let path = String(command.dropFirst("show-worktree:".count))
