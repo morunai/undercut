@@ -255,11 +255,7 @@ final class CcxTerminalView: TerminalView {
             typeDropped(paths: text)
             return true
         }
-        if let promises = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver],
-           !promises.isEmpty {
-            receive(promises)
-            return true
-        }
+        if PromisedDrop.receive(from: pasteboard, done: { [weak self] in self?.dropFiles($0) }) { return true }
         guard let text = TerminalDrop.text(from: pasteboard) else { return false }
         focusForDrop()
         pasteText(text)
@@ -306,27 +302,6 @@ final class CcxTerminalView: TerminalView {
     private func focusForDrop() {
         if window?.firstResponder !== self { window?.makeFirstResponder(self) }
     }
-
-    /// Promised files are written to a fresh temporary folder, then their paths are typed in drag order.
-    private func receive(_ promises: [NSFilePromiseReceiver]) {
-        guard let destination = try? TerminalDrop.promiseDestination() else { return }
-        let drop = PromisedDrop(expected: promises.reduce(0) { $0 + max($1.fileTypes.count, 1) }) { [weak self] urls in
-            self?.dropFiles(urls)
-        }
-        for (index, promise) in promises.enumerated() {
-            promise.receivePromisedFiles(atDestination: destination, options: [:], operationQueue: Self.promiseQueue) { url, error in
-                let file: URL? = error == nil ? url : nil
-                Task { @MainActor in drop.deliver(index, file) }
-            }
-        }
-    }
-
-    private static let promiseQueue: OperationQueue = {
-        let q = OperationQueue()
-        q.qualityOfService = .userInitiated
-        q.name = "dev.ccx.mac.terminal-drop"
-        return q
-    }()
 
     /// Text as a paste: bracketed when the program asked for it (DECSET 2004, which tmux passes on), so a dropped
     /// multi-line text never runs line by line and Claude Code takes it as one paste.

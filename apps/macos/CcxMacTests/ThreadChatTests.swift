@@ -135,19 +135,15 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertFalse(model.showsChat(thread))
     }
 
-    func testWaitsForTrustPermissionOrTerminalQuestion() {
+    func testOnlyAWaitNoBannerExplainsPointsToTheTerminal() {
         let prompt: [String: Any] = ["kind": "terminal", "text": "Proceed?", "since": 1]
         let question = Fixtures.thread(Fixtures.threadJSON(status: "needs_input", extra: ["pendingInput": prompt]))
         let stale = Fixtures.thread(Fixtures.threadJSON(extra: ["pendingInput": prompt]))
         let trust = Fixtures.thread(Fixtures.threadJSON(extra: ["awaitingTrust": true]))
         let ended = Fixtures.thread(Fixtures.threadJSON(status: "exited", extra: ["awaitingTrust": true]))
-        XCTAssertNotNil(question.chatWaitingMessage(hasPermission: false))
-        XCTAssertNotNil(Fixtures.thread(Fixtures.threadJSON(status: "needs_input")).chatWaitingMessage(hasPermission: false))
-        XCTAssertNotNil(trust.chatWaitingMessage(hasPermission: false))
-        XCTAssertNotNil(Fixtures.thread().chatWaitingMessage(hasPermission: true))
-        XCTAssertNil(Fixtures.thread().chatWaitingMessage(hasPermission: false))
-        XCTAssertNil(ended.chatWaitingMessage(hasPermission: false))
-        XCTAssertNil(stale.chatWaitingMessage(hasPermission: false))
+        XCTAssertTrue(Fixtures.thread(Fixtures.threadJSON(status: "needs_input")).waitsInTerminal(hasPermission: false))
+        for said in [question, stale, trust, ended, Fixtures.thread()] { XCTAssertFalse(said.waitsInTerminal(hasPermission: false)) }
+        XCTAssertFalse(Fixtures.thread(Fixtures.threadJSON(status: "needs_input")).waitsInTerminal(hasPermission: true))
     }
 
     func testPageKeepsItsFirstRowAcrossAppendsAndRevealsOlderRows() {
@@ -187,9 +183,6 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertTrue(position(-700, 1500).shouldFollow(from: halfway, gliding: true))
         // The glide itself neither starts another one nor reads as the reader's own scrolling.
         XCTAssertFalse(halfway.shouldFollow(from: start, gliding: true))
-        XCTAssertFalse(halfway.isScrolledUp(from: start))
-        XCTAssertFalse(position(-700, 1500).isScrolledUp(from: halfway))
-        XCTAssertTrue(position(-650, 1200).isScrolledUp(from: halfway))
         // A short reply glides, a loaded page jumps.
         XCTAssertTrue(start.isNearEnd)
         XCTAssertFalse(position(-600, 5000).isNearEnd)

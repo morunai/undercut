@@ -79,7 +79,7 @@ final class AppModel {
     var agentsPanelOpen = false
     /// Per-thread tool call id. The Claude transcript id can arrive later, on SubagentStart.
     private var chatAgentIds: [String: String] = [:]
-    @ObservationIgnored private var chatDrafts: [String: ChatDraft] = [:]
+    @ObservationIgnored private let chatDrafts: ChatDrafts
     var columnVisibility: NavigationSplitViewVisibility = .all
     /// Project the "+" menu targets when no tab is selected.
     var focusedProjectId: String?
@@ -182,6 +182,7 @@ final class AppModel {
         expandedDone = Set(defaults.stringArray(forKey: Self.stateKey("ccx.expandedDone", remote)) ?? [])
         expandedWorktrees = Set(defaults.stringArray(forKey: Self.stateKey("ccx.expandedWorktrees", remote)) ?? [])
         foldedLanes = Set(defaults.stringArray(forKey: Self.stateKey("ccx.foldedLanes", remote)) ?? [])
+        chatDrafts = ChatDrafts(defaults: defaults, key: Self.stateKey("ccx.chatDrafts", remote), isRemote: remote != nil)
         let manager = self.daemon
         store.onUnavailable = { Task { await manager.refreshHealth() } }
         terminals.onUploadProblem = { [weak self] message in self?.store.toast = Toast(message: message) }
@@ -579,7 +580,7 @@ final class AppModel {
         focusSelectedTerminal()
     }
 
-    /// A row of the Inbox. A question opens in the terminal, which shows it (a chat has no Allow / Deny).
+    /// A row of the Inbox. A question opens in the terminal, the one place that takes every answer.
     func openFromInbox(_ threadId: String) {
         guard let t = store.thread(threadId) else { return }
         if t.status == .needsInput, !t.isUnmanaged { showTerminal(threadId) } else { open(.thread(threadId)) }
@@ -607,13 +608,8 @@ final class AppModel {
         thread.canShowChat && chatThreads.contains(thread.id)
     }
 
-    /// Keep unsent text across tab, agent and terminal switches, in memory only.
-    func chatDraft(for threadId: String) -> ChatDraft {
-        if let draft = chatDrafts[threadId] { return draft }
-        let draft = ChatDraft(threadId: threadId)
-        chatDrafts[threadId] = draft
-        return draft
-    }
+    /// Unsent text stays across tab, agent and terminal switches, and when the app quits.
+    func chatDraft(for threadId: String) -> ChatDraft { chatDrafts.draft(for: threadId) }
 
     func chatAgent(for thread: CcxThread) -> Agent? {
         guard showsChat(thread), let id = chatAgentIds[thread.id] else { return nil }
@@ -708,7 +704,7 @@ final class AppModel {
     }
 
     /// ⌃⌘↓: the next thread that waits for you, in any project, open as a tab or not. It starts from the pane in use, so
-    /// pressing it again goes on to the one after. The terminal shows the request (a chat has no Allow / Deny).
+    /// pressing it again goes on to the one after. The terminal takes every answer.
     func goToNextWaiting() {
         guard let row = store.sidebar.nextWaiting(after: activeThread?.id) else { return }
         let tab = TabID.thread(row.id)
@@ -860,7 +856,7 @@ final class AppModel {
             if case .terminal(let id) = s.target, !liveTerminals.contains(id) { terminals.close(s.target) }
         }
         let threads = Set(store.state.threads.map(\.id))
-        chatDrafts = chatDrafts.filter { threads.contains($0.key) }
+        chatDrafts.retain(only: threads)
         if dismissedExits.contains(where: { !threads.contains($0.key) }) {
             dismissedExits = dismissedExits.filter { threads.contains($0.key) }
         }

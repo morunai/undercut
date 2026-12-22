@@ -524,6 +524,15 @@ final class TerminalPool {
         return { [weak self] urls in await self?.upload(urls, through: client, for: target) }
     }
 
+    /// Pictures for a chat prompt go to the daemon's uploads folder on this Mac too: a pasted one has no file of its own,
+    /// and there both apps know them for attachments.
+    func attacher(for target: PtyTarget) -> @MainActor ([URL]) async -> [String]? {
+        { [weak self] urls in
+            guard let self, let client = api as? MacDaemonClient else { return nil }
+            return await upload(urls, through: client, for: target)
+        }
+    }
+
     /// Files on their way to another Mac (`FileSendsView` shows them).
     let sends = FileSends()
 

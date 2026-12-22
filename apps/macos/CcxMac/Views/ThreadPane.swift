@@ -50,13 +50,11 @@ extension CcxThread {
         return true
     }
 
-    func chatWaitingMessage(hasPermission: Bool) -> String? {
-        guard TabExitState.of(self) == nil else { return nil }
-        if awaitingTrust == true { return "Claude is asking whether to trust this folder" }
-        if hasPermission { return "Claude is waiting for permission" }
-        if terminalQuestion(hasPermission: false) != nil { return "Claude has a question for you" }
-        // A permission notification can arrive before the dialog details.
-        return status == .needsInput ? "Claude is waiting for you" : nil
+    /// Claude waits for something no banner says yet (`ThreadBanners`): a permission notification can arrive before the
+    /// dialog's details.
+    func waitsInTerminal(hasPermission: Bool) -> Bool {
+        status == .needsInput && !hasPermission && awaitingTrust != true && terminalQuestion(hasPermission: false) == nil
+            && TabExitState.of(self) == nil
     }
 }
 
@@ -68,7 +66,7 @@ struct ThreadPane: View {
         VStack(spacing: 0) {
             ThreadHeader(thread: thread)
             if !model.showsChat(thread) {
-                banners
+                ThreadBanners(thread: thread)
             }
 
             switch ThreadPaneContent.of(thread) {
@@ -82,8 +80,14 @@ struct ThreadPane: View {
             }
         }
     }
+}
 
-    private var banners: some View {
+/// What needs an answer in this thread: above its terminal, or above its chat's composer.
+struct ThreadBanners: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+
+    var body: some View {
         let store = model.store
         return VStack(spacing: 6) {
             // Only while the terminal is attached; otherwise OpenElsewhereNotice says it in the pane itself.

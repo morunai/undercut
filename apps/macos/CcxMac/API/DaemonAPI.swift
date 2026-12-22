@@ -64,6 +64,8 @@ protocol DaemonAPI: Sendable {
     /// `GET /v1/threads/:id/transcript[?agentId][&cursor]`: the newest page (`cursor == nil`) or the page before
     /// `cursor`; `nextCursor` is absent at the start of the chain.
     func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage
+    /// `GET /v1/threads/:id/media`: an image the transcript refers to.
+    func fetchMedia(_ ref: ChatImageRef) async throws -> Data
     /// `POST /v1/folder-access`: probe the protected folders again (this is what makes the macOS prompt appear);
     /// the answer shows up in later `GET /v1/health` responses.
     func requestFolderAccess() async throws -> [FolderAccess]
