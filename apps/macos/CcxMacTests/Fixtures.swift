@@ -37,6 +37,13 @@ enum Fixtures {
         return try! JSONDecoder().decode(ThreadActivity.self, from: data(a))
     }
 
+    static func pullRequestJSON(_ number: Int = 12, state: String = "open", checks: String? = "passed") -> [String: Any] {
+        var pr: [String: Any] = ["number": number, "title": "Add login", "url": "https://github.com/acme/shop/pull/\(number)",
+                                 "state": state, "repository": "acme/shop", "branch": "feature/login"]
+        pr["checks"] = checks
+        return pr
+    }
+
     static func project(_ json: [String: Any] = projectJSON()) -> Project {
         try! JSONDecoder().decode(Project.self, from: data(json))
     }

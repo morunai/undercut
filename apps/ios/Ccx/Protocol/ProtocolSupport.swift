@@ -372,9 +372,10 @@ extension StateSnapshot {
     /// The fields the app uses; newer optional fields (worktrees, …) stay absent.
     static func make(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest],
                      projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline],
-                     threads: [Thread], terminals: [AuxTerminal]? = nil, groups: [ThreadGroup]? = nil) -> StateSnapshot {
+                     threads: [Thread], terminals: [AuxTerminal]? = nil, groups: [ThreadGroup]? = nil,
+                     pullRequests: [ThreadPullRequests]? = nil) -> StateSnapshot {
         StateSnapshot(activities: activities, agents: agents, groups: groups, lanes: lanes, permissions: permissions,
-                      projects: projects, recovery: recovery, seq: seq, sessions: sessions, statuslines: statuslines,
+                      projects: projects, pullRequests: pullRequests, recovery: recovery, seq: seq, sessions: sessions, statuslines: statuslines,
                       terminals: terminals, threads: threads, worktrees: nil)
     }
 }

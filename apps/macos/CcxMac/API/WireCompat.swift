@@ -19,6 +19,16 @@ enum WireCompat {
         return a
     }
 
+    /// Without the pull requests in a state, and the checks with an outcome, this app does not know.
+    static func normalizePullRequests(_ obj: Any?) -> [[String: Any]] {
+        (obj as? [[String: Any]] ?? []).compactMap { pr in
+            guard let state = pr["state"] as? String, PullRequestState(rawValue: state) != nil else { return nil }
+            var pr = pr
+            if let checks = pr["checks"], (checks as? String).flatMap(PullRequestChecks.init) == nil { pr["checks"] = nil }
+            return pr
+        }
+    }
+
     static func normalizeState(_ state: inout [String: Any]) {
         if var threads = state["threads"] as? [[String: Any]] {
             for i in threads.indices { normalizeThread(&threads[i]) }
@@ -39,6 +49,10 @@ enum WireCompat {
         }
         if let activities = state["activities"] as? [Any] {
             state["activities"] = activities.compactMap(normalizeActivity)
+        }
+        if var threads = state["pullRequests"] as? [[String: Any]] {
+            for i in threads.indices { threads[i]["pullRequests"] = normalizePullRequests(threads[i]["pullRequests"]) }
+            state["pullRequests"] = threads
         }
     }
 
@@ -82,6 +96,7 @@ enum WireCompat {
             payload["state"] = state
         }
         if payload["activity"] != nil { payload["activity"] = normalizeActivity(payload["activity"]) }
+        if payload["pullRequests"] != nil { payload["pullRequests"] = normalizePullRequests(payload["pullRequests"]) }
         root["payload"] = payload
         guard let normalized = try? JSONSerialization.data(withJSONObject: root),
               let wire = try? JSONDecoder().decode(Event.self, from: normalized) else { return nil }

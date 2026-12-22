@@ -90,6 +90,7 @@ struct SidebarRow: Identifiable, Equatable, Sendable {
     var openElsewhere: Bool
     var canFork: Bool
     var branch: String?
+    var pullRequests: [PullRequest] = []
     var isWorking: Bool { glyph == .working }
     var isWaiting: Bool { glyph == .waiting }
     var isFork: Bool { depth > 0 }
@@ -249,7 +250,7 @@ struct SidebarModel: Equatable, Sendable {
                               workingSince: since, updatedAt: t.updatedAt, live: live, exitTag: exitTag, ports: userPorts(t.ports),
                               lanes: lanes, runningAgents: agentsByThread[t.id]?.count ?? 0, pinned: t.pinned,
                               unmanaged: t.isUnmanaged, openElsewhere: t.openElsewhere != nil, canFork: !t.isUnmanaged && t.canFork != false,
-                              branch: t.branch)
+                              branch: t.branch, pullRequests: state.pullRequests[t.id] ?? [])
         }
 
         for p in projects {
