@@ -156,7 +156,7 @@ struct OfflineView: View {
             } label: {
                 Label("Retry", systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
             .disabled(retrying)
         }
     }

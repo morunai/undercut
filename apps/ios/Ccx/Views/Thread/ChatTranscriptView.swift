@@ -114,7 +114,8 @@ struct ChatTranscriptView: View {
             }
             .overlay(alignment: .bottom) {
                 if !atBottom && !feed.rows.isEmpty {
-                    JumpButton(threadId: agentId == nil ? threadId : nil, hasNew: feed.rows.last?.id != lastSeen) {
+                    JumpButton(threadId: agentId == nil ? threadId : nil, hasNew: feed.rows.last?.id != lastSeen,
+                               queued: feed.queued.count) {
                         withAnimation(.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
                     }
                     .padding(.bottom, CCXSpace.s12)
@@ -135,10 +136,11 @@ struct ChatTranscriptView: View {
                 if feed.load == .loading { SlowProgress() } else { loadFailed }
             } else if feed.rows.isEmpty && store.hasLoaded {
                 let program = agentId == nil ? store.state.thread(threadId).flatMap(ShellState.program) : nil
+                let ended = agentId == nil && [.exited, .failed].contains(store.state.thread(threadId)?.status)
                 let shell = agentId == nil && store.state.thread(threadId).map { $0.kind == .terminal && $0.claudeRunning != true } == true
                 ContentUnavailableView(program ?? (shell ? "Just a shell so far" : "No messages yet"),
                                        systemImage: shell ? "apple.terminal" : "text.bubble",
-                                       description: Text(program != nil ? "Running in this terminal."
+                                       description: Text(ended ? "" : program != nil ? "Running in this terminal."
                                                          : shell ? "Start Claude below to chat with it here."
                                                          : agentId == nil ? "Send a prompt to start." : "This subagent has not written anything yet."))
             }
@@ -261,6 +263,7 @@ private struct JumpButton: View {
     @Environment(AppStore.self) private var store
     let threadId: String?
     let hasNew: Bool
+    let queued: Int
     let action: () -> Void
     @State private var taps = 0
 
@@ -275,6 +278,9 @@ private struct JumpButton: View {
             HStack(spacing: CCXSpace.s8) {
                 if works, let threadId {
                     WorkingLine(startedAt: store.turnStarted(threadId), font: ChatStyle.meta.weight(.medium))
+                    if queued > 0 {
+                        Text("\(queued) queued").font(ChatStyle.meta).foregroundStyle(ChatStyle.muted).lineLimit(1)
+                    }
                 } else if hasNew, !waits {
                     Text("New messages").font(ChatStyle.meta.weight(.medium))
                 }
@@ -293,7 +299,7 @@ private struct JumpButton: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("Scroll to bottom")
-        .accessibilityValue(works ? "Claude is working" : hasNew ? "New messages" : "")
+        .accessibilityValue(works ? "Claude is working" + (queued > 0 ? ", \(queued) queued" : "") : hasNew ? "New messages" : "")
         .accessibilityIdentifier("chat.scrollToBottom")
     }
 }

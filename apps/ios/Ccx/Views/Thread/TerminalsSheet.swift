@@ -44,6 +44,7 @@ struct TerminalsSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .contentMargins(.top, CCXSpace.s8, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .background(Color.ccxSurfaceRaised)
             .overlay {
@@ -69,11 +70,12 @@ struct TerminalsSheet: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
                 .controlSize(.large)
                 .disabled(creating || store.isOffline)
                 .padding(.horizontal, CCXSpace.s16)
-                .padding(.vertical, CCXSpace.s8)
+                .padding(.top, CCXSpace.s16)
+                .padding(.bottom, CCXSpace.s8)
                 .accessibilityIdentifier("terminals.new")
             }
             .navigationTitle("Other Terminals")

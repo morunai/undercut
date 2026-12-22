@@ -546,7 +546,7 @@ private struct TakeoverCard: View {
                       systemImage: refusal?.writersUnknown == true ? "arrow.clockwise" : "arrow.down.to.line")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
             .controlSize(.large)
             .disabled(sending || store.isOffline || elsewhere.takeoverBlocker != nil)
             .accessibilityIdentifier("takeover.start")
@@ -610,7 +610,7 @@ private struct AdoptCard: View {
                     } label: {
                         Label("Check Again", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
                     .accessibilityIdentifier("move.checkAgain")
                 } else {
                     Button {
@@ -618,7 +618,7 @@ private struct AdoptCard: View {
                     } label: {
                         Label("Move into \(Brand.name)", systemImage: "arrow.down.to.line").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
                     if let refusal, refusal.message.contains("still running") {
                         Button("Move Anyway") { move(force: true) }
                             .buttonStyle(.bordered)
@@ -672,7 +672,7 @@ private struct ExitCard: View {
                 } label: {
                     Label(exit.buttonTitle, systemImage: exit.symbol).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
                 .accessibilityIdentifier("exit.action")
                 if thread.kind == .terminal {
                     Button("Terminal", systemImage: "apple.terminal", action: showTerminal)
@@ -702,7 +702,7 @@ private struct TerminalQuestionCard: View {
             Button(action: showTerminal) {
                 Label("Show Terminal", systemImage: "apple.terminal").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
             .controlSize(.large)
             .accessibilityIdentifier("pendingInput.showTerminal")
         }
@@ -757,7 +757,7 @@ private struct StartClaudeCard: View {
                 } label: {
                     Label("Start Claude", systemImage: "sparkle").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
                 .accessibilityIdentifier("composer.startClaude")
                 Button("Terminal", systemImage: "apple.terminal", action: showTerminal)
                     .buttonStyle(.bordered)

@@ -269,7 +269,7 @@ struct GroupEditorView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
             .controlSize(.large)
             .disabled(!typed || problem != nil || saving || store.isOffline)
             .accessibilityIdentifier("group.create")

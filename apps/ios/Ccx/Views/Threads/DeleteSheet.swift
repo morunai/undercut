@@ -206,7 +206,7 @@ struct DeleteSheet: View {
                 } label: {
                     Text("Done").font(CCXFont.bodyStrong).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("delete.done")
             } else if case .failed = phase {
@@ -217,7 +217,7 @@ struct DeleteSheet: View {
                 } label: {
                     Text("Try Again").font(CCXFont.bodyStrong).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
                 .accessibilityIdentifier("delete.retry")
             } else {
                 // Side by side when the destructive title fits, else stacked (it is never shortened).

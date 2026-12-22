@@ -150,7 +150,7 @@ private struct PairingStart: View {
                             .font(CCXFont.bodyStrong)
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
                     .accessibilityIdentifier("pairing.scan")
                     Button(action: enterCode) {
                         Label("Enter Code", systemImage: "keyboard")
@@ -470,7 +470,7 @@ private struct PairedView: View {
             Button(action: done) {
                 Text("Continue").font(CCXFont.bodyStrong).frame(maxWidth: .infinity)
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
             .controlSize(.extraLarge)
             .accessibilityIdentifier("pairing.continue")
         }
@@ -512,7 +512,7 @@ private struct PairingFailureView: View {
                     } label: {
                         Label("Open Tailscale", systemImage: "network").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
                     Button("Try Again", action: retry).buttonStyle(.glass)
                         .accessibilityIdentifier("pairing.retry")
                     if let hosts = target?.hosts, hosts.count > 0 {
@@ -522,17 +522,17 @@ private struct PairingFailureView: View {
                     Button { scan() } label: {
                         Label("Scan New Code", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
                     Button("Enter Code") { enterCode([]) }.buttonStyle(.glass)
                 } else if failure == .wrongCode || failure == .invalidCode || failure == .noAddress {
                     Button { enterCode(target?.hosts.count ?? 0 > 1 ? target?.hosts ?? [] : []) } label: {
                         Text("Enter Code Again").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
                     .accessibilityIdentifier("pairing.enterAgain")
                 } else {
                     Button(action: retry) { Text("Try Again").frame(maxWidth: .infinity) }
-                        .buttonStyle(.glassProminent)
+                        .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
                         .accessibilityIdentifier("pairing.retry")
                 }
                 Button("Start Over", action: startOver)

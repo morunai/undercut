@@ -108,7 +108,7 @@ struct TerminalPane: View {
             Text(text).lineLimit(3)
             if let reconnect {
                 Button("Reconnect", action: reconnect)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
                     .controlSize(.small)
                     .accessibilityIdentifier("terminal.reconnect")
             }
@@ -242,7 +242,7 @@ private struct StartClaudeBar: View {
             } label: {
                 BusyLabel("Start Claude", symbol: "sparkle", busy: working).font(CCXFont.bodyStrong)
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
             .controlSize(.large)
             .disabled(working || store.isOffline)
             .padding(.horizontal, CCXSpace.s16)
@@ -288,7 +288,7 @@ private struct ExitOverTerminal: View {
             } label: {
                 Label(button, systemImage: symbol).frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
             .controlSize(.large)
             .disabled(working || store.isOffline)
             .accessibilityIdentifier("exit.action")

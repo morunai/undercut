@@ -199,7 +199,7 @@ private struct Answer: View {
             Button { resolve(.allow) } label: {
                 BusyLabel(isPlan ? "Approve" : "Allow Once", busy: resolving == .allow)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
             .accessibilityIdentifier("permission.allow")
         }
         .controlSize(.large)
@@ -234,7 +234,7 @@ private struct ShowTerminalButton: View {
 
     var body: some View {
         Button(action: action) { BusyLabel("Show Terminal", symbol: "apple.terminal", busy: false) }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
             .controlSize(.large)
             .accessibilityIdentifier("permission.showTerminal")
     }
@@ -303,7 +303,7 @@ struct TrustCard: View {
                 } label: {
                     BusyLabel("Trust Folder", busy: sending)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
                 .accessibilityIdentifier("trust.allow")
             }
             .controlSize(.large)

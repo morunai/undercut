@@ -262,6 +262,8 @@ private struct BranchPickerView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .listSectionSpacing(.compact)
+        .contentMargins(.top, CCXSpace.s8, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .background(Color.ccxSurfaceRaised)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search or name a new branch")
@@ -528,7 +530,7 @@ private struct CreateBar: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
             .controlSize(.large)
             .disabled(!enabled || creating)
             .accessibilityIdentifier(id)
