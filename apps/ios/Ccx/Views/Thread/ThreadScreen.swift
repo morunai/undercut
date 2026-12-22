@@ -11,7 +11,7 @@ enum AgentSelection: Hashable, Sendable {
 }
 
 /// Thread screen, like the Claude app's Claude Code view: native nav bar (back, title, context ring, "…"), the chat
-/// with a floating composer; the terminal is one tap away in the "…" and "+" menus. Tool calls, agents and
+/// with a floating composer; the terminal is one tap away in the "…" and "+" menus, and has a button back. Tool calls, agents and
 /// background tasks open bottom sheets (`ChatSheet`).
 struct ThreadScreen: View {
     @Environment(AppStore.self) private var store
@@ -41,7 +41,7 @@ struct ThreadScreen: View {
                 } description: {
                     Text("It was deleted, or the daemon no longer knows it.")
                 } actions: {
-                    Button("Back to threads") { if !router.path.isEmpty { router.path.removeLast() } }
+                    Button("Back to Threads") { if !router.path.isEmpty { router.path.removeLast() } }
                         .buttonStyle(.glass)
                 }
             } else {
@@ -84,36 +84,57 @@ struct ThreadScreen: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
-                    HStack(spacing: CCXSpace.s4) {
-                        ThreadIconView(icon: store.state.icon(thread.id) ?? .of(thread), size: 12.5, box: 18)
-                        Text(thread.title)
-                            .font(.headline)
-                            .foregroundStyle(Color.ccxTextPrimary)
-                            .lineLimit(1)
-                            .accessibilityIdentifier("thread.title")
-                            .accessibilityValue(thread.status.rawValue)
-                    }
-                    // The worktree's branch, live (Claude may rename it): only for threads with a folder of their own.
-                    if let branch = ownBranch(thread) {
-                        HStack(spacing: 3) {
-                            Image(systemName: "arrow.triangle.branch")
-                            Text(branch).lineLimit(1).truncationMode(.middle)
+                    Menu { titleMenu(thread) } label: {
+                        HStack(spacing: CCXSpace.s4) {
+                            ThreadIconView(icon: store.state.icon(thread.id) ?? .of(thread), size: 12.5, box: 18)
+                            Text(thread.title)
+                                .font(.headline)
+                                .foregroundStyle(Color.ccxTextPrimary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color.ccxTextTertiary)
                         }
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(Color.ccxTextTertiary)
-                        .contentTransition(.opacity)
-                        .animation(.snappy, value: branch)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("thread.branch")
+                        .contentShape(.rect)
+                    }
+                    .menuTint()
+                    .accessibilityLabel(thread.title)
+                    .accessibilityValue(thread.status.rawValue)
+                    .accessibilityIdentifier("thread.title")
+                    let branch = ownBranch(thread), pullRequests = store.state.pullRequests(thread.id)
+                    if branch != nil || !pullRequests.isEmpty {
+                        HStack(spacing: CCXSpace.s6) {
+                            // The worktree's branch, live (Claude may rename it): only for threads with a folder of their own.
+                            if let branch {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.triangle.branch")
+                                    Text(branch).lineLimit(1).truncationMode(.middle)
+                                }
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(Color.ccxTextTertiary)
+                                .contentTransition(.opacity)
+                                .animation(.snappy, value: branch)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityIdentifier("thread.branch")
+                            }
+                            PullRequestBadge(pullRequests: pullRequests, style: .plain)
+                        }
                     }
                 }
-                .onTapGesture { renaming = .thread(id: thread.id, title: thread.title) }
             }
-            // The ring opens Usage. Without a figure the title gets its room; "…" has Usage too.
-            if let percent = statusline?.contextPct {
+            if tab == .terminal {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Chat", systemImage: "bubble.left.and.text.bubble.right") { withAnimation(.snappy) { tab = .chat } }
+                        .tint(Color.ccxTextPrimary)
+                        .accessibilityIdentifier("thread.chat")
+                }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            } else if let percent = statusline?.contextPct {
+                // The ring opens Usage. Without a figure the title gets its room; "…" has Usage too.
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { sheet = .usage(threadId: thread.id) } label: { ContextRing(percent: percent) }
-                        .accessibilityLabel("Usage, context \(Format.pct(percent))")
+                        .accessibilityLabel("Context, \(Int(percent.rounded())) percent used")
+                        .accessibilityShowsLargeContentViewer { Label("Context \(Format.pct(percent)) used", systemImage: "gauge.with.dots.needle.33percent") }
                         .accessibilityIdentifier("thread.context")
                 }
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
@@ -129,11 +150,11 @@ struct ThreadScreen: View {
                         Button("Usage", systemImage: "gauge.with.dots.needle.33percent") { sheet = .usage(threadId: thread.id) }
                             .accessibilityIdentifier("thread.usage")
                     }
-                    Button("Background tasks", systemImage: "square.stack.3d.up") { sheet = .background(threadId: thread.id) }
+                    Button("Background Tasks", systemImage: "gearshape.2") { sheet = .background(threadId: thread.id) }
                     if !thread.isUnmanaged {
                         let terminals = store.state.terminals(forThread: thread.id)
                         let ports = terminals.flatMap(\.ports)
-                        Button(terminals.isEmpty ? "Terminals" : "Terminals (\(terminals.count))",
+                        Button(terminals.isEmpty ? "Other Terminals" : "Other Terminals (\(terminals.count))",
                                systemImage: "apple.terminal.on.rectangle") { showTerminals = true }
                             .accessibilityIdentifier("thread.terminals")
                         if !ports.isEmpty {
@@ -153,7 +174,7 @@ struct ThreadScreen: View {
                         Section("Lanes") {
                             ForEach(store.state.lanes(forThread: thread.id)) { lane in
                                 Button("\(lane.repoName) · \(lane.isDetached ? "detached" : lane.branch)",
-                                       systemImage: "arrow.triangle.branch") {
+                                       systemImage: "square.stack.3d.up") {
                                     laneTerminal = lane
                                 }
                             }
@@ -161,7 +182,7 @@ struct ThreadScreen: View {
                     }
                     if thread.canFork == true {
                         // Hidden until there is a conversation to fork (QA Q6).
-                        Button("Fork conversation", systemImage: "arrow.triangle.branch") {
+                        Button("Fork Conversation", systemImage: "arrow.turn.down.right") {
                             forking = true
                             Task {
                                 let id = await store.fork(thread.id)
@@ -176,11 +197,14 @@ struct ThreadScreen: View {
                         Button("Rename…", systemImage: "pencil") {
                             renaming = .thread(id: thread.id, title: thread.title)
                         }
+                        .disabled(store.isOffline)
                         .accessibilityIdentifier("thread.rename")
-                        Button(thread.kind == .terminal && thread.claudeRunning != true ? "End shell…" : "Delete thread…",
+                        Button(thread.kind == .terminal && thread.claudeRunning != true ? "End Shell…" : "Delete Thread…",
                                systemImage: "trash", role: .destructive) {
                             deleting = .thread(id: thread.id, title: thread.title)
                         }
+                        .tint(.red)
+                        .disabled(store.isOffline)
                         .accessibilityIdentifier("thread.delete")
                     }
                 } label: {
@@ -189,8 +213,10 @@ struct ThreadScreen: View {
                     } else {
                         Image(systemName: "ellipsis")
                             .foregroundStyle(Color.ccxTextPrimary)
+                            .accessibilityLabel("More")
                     }
                 }
+                .menuTint()
                 .accessibilityIdentifier("thread.menu")
             }
         }
@@ -198,6 +224,16 @@ struct ThreadScreen: View {
             LaneTerminalScreen(lane: lane)
         }
         .sheet(isPresented: $showTerminals) { TerminalsSheet(threadId: thread.id) }
+    }
+
+    @ViewBuilder private func titleMenu(_ thread: CcxThread) -> some View {
+        Button("Rename…", systemImage: "pencil") { renaming = .thread(id: thread.id, title: thread.title) }
+            .disabled(store.isOffline)
+        if let branch = thread.branch, !branch.isEmpty {
+            Button("Copy Branch Name", systemImage: "arrow.triangle.branch") { UIPasteboard.general.string = branch }
+        }
+        let pullRequests = store.state.pullRequests(thread.id)
+        if !pullRequests.isEmpty { Section { PullRequestMenuItems(pullRequests: pullRequests) } }
     }
 
     /// The branch of a thread that has its own worktree (not the project folder), else nil.

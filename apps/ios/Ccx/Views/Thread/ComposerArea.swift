@@ -18,11 +18,12 @@ struct ComposerArea: View {
         GlassEffectContainer(spacing: CCXSpace.s12) {
             VStack(spacing: CCXSpace.s8) {
                 if thread.awaitingTrust == true {
-                    TrustCard(thread: thread)
+                    TrustCard(thread: thread, showTerminal: showTerminal)
                         .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 } else if let permission, !thread.isUnmanaged {
-                    PermissionCard(request: permission)
+                    PermissionCard(request: permission, showTerminal: showTerminal)
+                        .id(permission.id)
                         .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 } else if let question = thread.terminalQuestion(hasPermission: false) {
@@ -236,14 +237,14 @@ private struct Composer: View {
                 Button("Paste Image", systemImage: "doc.on.clipboard") { pasteImage() }
             }
             .disabled(readOnlyReason != nil || store.isOffline) // they go to the Mac as soon as they are picked
-            Button("Slash command", systemImage: "slash.circle") {
+            Button("Slash Command", systemImage: "slash.circle") {
                 draft.startCommand()
                 focused = true
             }
             .disabled(readOnlyReason != nil)
             Button("Terminal", systemImage: "apple.terminal") { showTerminal() }
                 .accessibilityIdentifier("composer.terminal")
-            Button("Background tasks", systemImage: "square.stack.3d.up") {
+            Button("Background Tasks", systemImage: "square.stack.3d.up") {
                 openSheet(.background(threadId: thread.id))
             }
         } label: {
@@ -271,7 +272,7 @@ private struct Composer: View {
             if queues {
                 Menu {
                     Button { send(interrupting: true) } label: {
-                        Label("Send now", systemImage: "arrow.up")
+                        Label("Send Now", systemImage: "arrow.up")
                         Text("Stops the current reply")
                     }
                     .accessibilityIdentifier("composer.sendNow")
@@ -521,7 +522,7 @@ private struct CameraPicker: UIViewControllerRepresentable {
 // MARK: - Cards
 
 /// Glass card that takes the composer slot. Buttons inside use bordered styles, never glass on glass (§17).
-private struct SlotCard<Content: View>: View {
+struct SlotCard<Content: View>: View {
     let status: CCXStatus
     let symbol: String
     let title: String
@@ -543,111 +544,6 @@ private struct SlotCard<Content: View>: View {
         .tint(Color.ccxAccentSolid) // white on the solid accent passes AA; on the default blue it doesn't
         .padding(CCXSpace.s16)
         .glassEffect(.regular, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
-    }
-}
-
-/// In-app permission prompt (SPEC §6, patterns §24). The decision is bound to id + threadId + inputDigest
-/// (ADR 0002 D15); the TUI can answer too, first answer wins. The same decision can come from the push actions.
-struct PermissionCard: View {
-    @Environment(AppStore.self) private var store
-    let request: PermissionRequest
-
-    @State private var resolving: PermissionDecision?
-
-    var body: some View {
-        let input = request.input
-        let summary = ToolSummary.approvalDetail(toolName: request.toolName, input: input)
-            ?? request.summary ?? ToolSummary.summary(toolName: request.toolName, input: input)
-        let description = input["description"]?.stringValue
-
-        SlotCard(status: .needsInput, symbol: "shield.lefthalf.filled", title: "Allow \(request.toolName)?") {
-            if let description {
-                Text(description)
-                    .font(CCXFont.row)
-                    .foregroundStyle(Color.ccxTextSecondary)
-                    .lineLimit(2)
-            }
-
-            ScrollView {
-                Text(summary)
-                    .font(CCXFont.monoCode)
-                    .foregroundStyle(Color.ccxTextPrimary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: 6 * 18)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(CCXSpace.s12)
-            .background(Color.ccxSurfaceSunken, in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
-
-            HStack(spacing: CCXSpace.s8) {
-                Button { resolve(.deny) } label: {
-                    Text("Deny").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .tint(Color.ccxTextPrimary)
-                .accessibilityIdentifier("permission.deny")
-
-                Button { resolve(.allow) } label: {
-                    Text("Allow once").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("permission.allow")
-            }
-            .controlSize(.large)
-            .disabled(resolving != nil || store.isOffline)
-
-            TimelineView(.aligned(every: 1)) { ctx in
-                let left = max(0, request.expiresDate.timeIntervalSince(ctx.date))
-                Text("\(Format.countdown(left)) left to answer here. The terminal can answer too.")
-                    .font(CCXFont.meta)
-                    .foregroundStyle(Color.ccxTextTertiary)
-                    .monospacedDigit()
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Permission request for \(request.toolName)")
-        .sensoryFeedback(.impact(weight: .light), trigger: resolving) { _, new in new != nil }
-    }
-
-    private func resolve(_ decision: PermissionDecision) {
-        resolving = decision
-        Task {
-            await store.resolve(request.id, decision)
-            resolving = nil
-        }
-    }
-}
-
-/// Folder-trust dialog on screen (ADR 0001 D30). Never auto-accepted: one tap is the human answer (Q12).
-private struct TrustCard: View {
-    @Environment(AppStore.self) private var store
-    let thread: CcxThread
-    @State private var sending = false
-
-    var body: some View {
-        SlotCard(status: .needsInput, symbol: "folder.badge.questionmark", title: "Trust this folder?") {
-            Text("Claude Code asks whether it may work in")
-                .font(CCXFont.row)
-                .foregroundStyle(Color.ccxTextSecondary)
-            Text(Format.shortPath(thread.workingDirectory ?? ""))
-                .font(CCXFont.monoCode)
-                .foregroundStyle(Color.ccxTextPrimary)
-                .lineLimit(2)
-                .truncationMode(.middle)
-            Button {
-                sending = true
-                Task {
-                    await store.trust(thread.id)
-                    sending = false
-                }
-            } label: {
-                Label("Trust folder", systemImage: "checkmark.shield").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(sending || store.isOffline)
-        }
     }
 }
 
@@ -680,7 +576,7 @@ private struct TakeoverCard: View {
                     confirming = true
                 }
             } label: {
-                Label(refusal?.writersUnknown == true ? "Retry" : "Take over",
+                Label(refusal?.writersUnknown == true ? "Retry" : "Take Over",
                       systemImage: refusal?.writersUnknown == true ? "arrow.clockwise" : "arrow.down.to.line")
                     .frame(maxWidth: .infinity)
             }
@@ -691,7 +587,7 @@ private struct TakeoverCard: View {
         }
         .confirmationDialog("Close claude in \(elsewhere.app ?? "the other terminal")?", isPresented: $confirming,
                             titleVisibility: .visible) {
-            Button("Close it and take over", role: .destructive) { takeOver() }
+            Button("Close It and Take Over", role: .destructive) { takeOver() }
                 .accessibilityIdentifier("takeover.confirm")
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -758,7 +654,7 @@ private struct AdoptCard: View {
                     }
                     .buttonStyle(.borderedProminent)
                     if let refusal, refusal.message.contains("still running") {
-                        Button("Move anyway") { move(force: true) }
+                        Button("Move Anyway") { move(force: true) }
                             .buttonStyle(.bordered)
                     }
                 }
@@ -838,7 +734,7 @@ private struct TerminalQuestionCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("pendingInput.text")
             Button(action: showTerminal) {
-                Label("Show terminal", systemImage: "apple.terminal").frame(maxWidth: .infinity)
+                Label("Show Terminal", systemImage: "apple.terminal").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
@@ -871,7 +767,7 @@ private struct StartClaudeCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("composer.program")
             Button(action: showTerminal) {
-                Label("Show terminal", systemImage: "apple.terminal").frame(maxWidth: .infinity)
+                Label("Show Terminal", systemImage: "apple.terminal").frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
             .controlSize(.large)

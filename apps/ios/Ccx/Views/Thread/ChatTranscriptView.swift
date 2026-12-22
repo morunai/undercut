@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Normalized transcript for the main agent or one subagent (SPEC §0.3: a projection of the session `.jsonl`),
 /// laid out like the official Claude app: prose at full width, your messages in a navy bubble, tool calls as one
-/// muted line each ("Inspected the failing run ›") that opens a sheet, the TUI's working line at the end.
+/// muted line each ("Inspected the failing run ›") that opens a sheet, a finished turn's work behind one line, and
+/// "Working for 3m 22s" at the end.
 struct ChatTranscriptView: View {
     @Environment(AppStore.self) private var store
     @Environment(Router.self) private var router
@@ -21,10 +22,14 @@ struct ChatTranscriptView: View {
     static let page = 120
     /// Finished turns whose work the reader unfolded.
     @State private var folds = OpenFolds()
+    @State private var running = RunningTurn()
+    /// The last row when the reader left the end.
+    @State private var lastSeen: String?
 
     var body: some View {
         let feed = store.feed(threadId: threadId, agentId: agentId)
-        let rows = TurnFold.rows(feed.rows, working: agentId != nil || store.isTurnOpen(threadId), open: folds.ids)
+        let rows = TurnFold.rows(feed.rows, working: agentId != nil || running.isOpen(store.isTurnOpen(threadId), atEnd: atBottom),
+                                 open: folds.ids)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: ChatStyle.rowSpacing) {
@@ -35,13 +40,7 @@ struct ChatTranscriptView: View {
                             .onAppear { window += ChatTranscriptView.page * 2 }
                     } else if feed.hasOlder {
                         // Everything held is shown: fetch the page before it from the daemon.
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .accessibilityIdentifier("chat.loadingOlder")
-                            .task(id: feed.olderCursor) {
-                                await store.loadOlder(threadId: threadId, agentId: agentId)
-                                window += ChatTranscriptView.page * 2
-                            }
+                        EarlierMessages(feed: feed, threadId: threadId, agentId: agentId) { window += ChatTranscriptView.page * 2 }
                     }
                     let lastId = rows.last?.id
                     let tight = ChatItem.tightRows(shown.map(\.item))
@@ -68,7 +67,9 @@ struct ChatTranscriptView: View {
             .onScrollGeometryChange(for: Bool.self) { geo in
                 geo.visibleRect.maxY >= geo.contentSize.height - 120
             } action: { _, isAtBottom in
-                if isAtBottom != atBottom { atBottom = isAtBottom }
+                guard isAtBottom != atBottom else { return }
+                if !isAtBottom { lastSeen = feed.rows.last?.id }
+                atBottom = isAtBottom
             }
             .onChange(of: feed.rows.last?.id) { _, _ in
                 // Follow new messages only when already at the bottom (never yank the reader back down).
@@ -116,7 +117,7 @@ struct ChatTranscriptView: View {
             }
             .overlay(alignment: .bottom) {
                 if !atBottom && !feed.rows.isEmpty {
-                    ScrollToBottomButton {
+                    JumpButton(threadId: agentId == nil ? threadId : nil, hasNew: feed.rows.last?.id != lastSeen) {
                         withAnimation(.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
                     }
                     .padding(.bottom, CCXSpace.s12)
@@ -133,6 +134,8 @@ struct ChatTranscriptView: View {
                 } description: {
                     Text("The subagent is starting.")
                 }
+            } else if feed.rows.isEmpty, feed.load != .loaded {
+                if feed.load == .loading { SlowProgress() } else { loadFailed }
             } else if feed.rows.isEmpty && store.hasLoaded {
                 let program = agentId == nil ? store.state.thread(threadId).flatMap(ShellState.program) : nil
                 let shell = agentId == nil && store.state.thread(threadId).map { $0.kind == .terminal && $0.claudeRunning != true } == true
@@ -144,11 +147,22 @@ struct ChatTranscriptView: View {
             }
         }
         // Reload after every reconnect: transcript events may have been missed while offline.
-        .task(id: LoadKey(key: TranscriptKey(threadId: threadId, agentId: agentId), epoch: store.connectionEpoch)) {
+        .opensLinks()
+        .task(id: TranscriptLoad(key: TranscriptKey(threadId: threadId, agentId: agentId), epoch: store.connectionEpoch)) {
             guard !pendingAgent else { return }
             await store.loadTranscript(threadId: threadId, agentId: agentId)
         }
         .showsTranscript(TranscriptKey(threadId: threadId, agentId: agentId))
+    }
+
+    private var loadFailed: some View {
+        ContentUnavailableView {
+            Label("Couldn't load the messages", systemImage: "wifi.exclamationmark")
+        } actions: {
+            Button("Try Again") { Task { await store.loadTranscript(threadId: threadId, agentId: agentId) } }
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("chat.retry")
+        }
     }
 
     /// `-ccxSheet tool|steps|agent|background|usage` (screenshots, UI tests).
@@ -183,22 +197,98 @@ struct ChatTranscriptView: View {
     }
 
     private enum BottomAnchor { static let id = "chat-bottom" }
-    private struct LoadKey: Hashable { var key: TranscriptKey; var epoch: Int }
 }
 
-private struct ScrollToBottomButton: View {
-    let action: () -> Void
+/// A chat to load, and again after a reconnect.
+struct TranscriptLoad: Hashable { var key: TranscriptKey; var epoch: Int }
+
+/// Most chats are there before a spinner would be of use.
+private struct SlowProgress: View {
+    @State private var shows = false
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "arrow.down")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(Color.ccxTextPrimary)
-                .frame(width: 40, height: 40)
+        ProgressView().opacity(shows ? 1 : 0).task {
+            try? await Task.sleep(for: .milliseconds(400))
+            shows = true
+        }
+        .accessibilityIdentifier("chat.loading")
+    }
+}
+
+/// Top of what is held: loads the page before it as it comes into view, and offers to try again when that fails.
+private struct EarlierMessages: View {
+    @Environment(AppStore.self) private var store
+    let feed: TranscriptFeed
+    let threadId: String
+    let agentId: String?
+    let loaded: () -> Void
+    @State private var failed = false
+
+    private struct Page: Hashable { var cursor: String?; var epoch: Int }
+
+    var body: some View {
+        let page = Page(cursor: feed.olderCursor, epoch: store.connectionEpoch)
+        Group {
+            if failed {
+                Button("Load Earlier Messages") { failed = false }
+                    .buttonStyle(.plain)
+                    .font(ChatStyle.meta.weight(.medium))
+                    .foregroundStyle(Color.ccxTextLink)
+                    .frame(minHeight: Metrics.minTap)
+                    .contentShape(.rect)
+                    .accessibilityIdentifier("chat.loadOlder")
+            } else {
+                ProgressView()
+                    .accessibilityIdentifier("chat.loadingOlder")
+                    .task(id: page) {
+                        await store.loadOlder(threadId: threadId, agentId: agentId)
+                        if feed.olderCursor != page.cursor { loaded() } else if !Task.isCancelled { failed = true }
+                    }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .onChange(of: page) { failed = false }
+    }
+}
+
+/// Back to the end, and what goes on there: Claude works, or wrote something new.
+private struct JumpButton: View {
+    @Environment(AppStore.self) private var store
+    let threadId: String?
+    let hasNew: Bool
+    let action: () -> Void
+    @State private var taps = 0
+
+    var body: some View {
+        // Something that waits for an answer is on the card already.
+        let waits = threadId.map { store.state.thread($0)?.status == .needsInput } ?? false
+        let works = threadId.map { store.isWorking($0) && !store.isOffline && !waits } ?? false
+        Button {
+            taps += 1
+            action()
+        } label: {
+            HStack(spacing: CCXSpace.s8) {
+                if works, let threadId {
+                    WorkingLine(startedAt: store.turnStarted(threadId), font: ChatStyle.meta.weight(.medium))
+                } else if hasNew, !waits {
+                    Text("New messages").font(ChatStyle.meta.weight(.medium))
+                }
+                Image(systemName: "arrow.down").font(.system(size: works || (hasNew && !waits) ? 14 : 17, weight: .medium))
+            }
+            .foregroundStyle(Color.ccxTextPrimary)
+            .padding(.horizontal, works || (hasNew && !waits) ? 14 : 0)
+            .frame(minWidth: 40, minHeight: 40)
+            .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .animation(.snappy, value: works)
+        .animation(.snappy, value: hasNew)
+        .sensoryFeedback(.impact(weight: .light), trigger: taps)
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel("Scroll to bottom")
+        .accessibilityValue(works ? "Claude is working" : hasNew ? "New messages" : "")
         .accessibilityIdentifier("chat.scrollToBottom")
     }
 }
@@ -215,7 +305,7 @@ private struct ChatRow: View {
 
     var body: some View {
         switch row.item {
-        case .user(let m): UserBubble(message: m)
+        case .user(let m): UserBubble(message: m, folds: folds)
         case .assistant(let m): AssistantText(message: m)
         case .thinking(let m): ActivityLine(title: ChatItem.thoughtTitle([row.item]) ?? "Thought", running: false,
                                                 sheet: m.hasThought ? .thinking(key, uuid: m.uuid) : nil)
@@ -225,21 +315,23 @@ private struct ChatRow: View {
                 .font(ChatStyle.code)
                 .foregroundStyle(ChatStyle.muted)
                 .lineLimit(6)
-        case .boundary(let m): BoundaryDivider(label: m.compactionText)
+        case .boundary(let m):
+            BoundaryDivider(label: m.compactionText, sheet: m.summary?.isEmpty == false ? .summary(key, uuid: m.uuid) : nil)
         case .activity(let id, let items):
             ActivityLine(title: ChatItem.activityTitle(items), running: ChatItem.activityRunning(items), failed: ChatItem.failures(items),
                          sheet: ChatSheet.forGroup(key, id: id, items: items))
+                .contextMenu { StepCopyItems(items: items) }
                 .accessibilityIdentifier("chat.activity")
         case .sentFiles(let m): SentFilesView(use: m)
-        case .plan(let use, let result): PlanCard(plan: ChatPlan(use: use, result: result))
+        case .plan(let use, let result): PlanCard(plan: ChatPlan(use: use, result: result), id: row.id, folds: folds)
         case .error(let m):
-            if let error = m.chatError { ChatErrorCard(error: error) }
+            if let error = m.chatError { ChatErrorCard(error: error, threadId: key.threadId) }
         case .fold(let fold): FoldRow(fold: fold) { withAnimation(.snappy) { folds.toggle(fold) } }
         case .timestamp(_, let date): TimestampRow(date: date)
-        case .turnActions(_, let text):
+        case .turnActions(_, let text, let date):
             // The turn still running has no actions yet.
             if !(isLast && key.agentId == nil && store.state.thread(key.threadId)?.status == .working) {
-                TurnActions(text: text)
+                TurnActions(text: text, date: date)
             }
         case .note(let m):
             Text(m.noteText)
@@ -251,6 +343,7 @@ private struct ChatRow: View {
 
 private struct UserBubble: View {
     let message: TranscriptMessage
+    let folds: OpenFolds
 
     var body: some View {
         if message.agentID != nil {
@@ -267,17 +360,24 @@ private struct UserBubble: View {
                 MessageImages(message: message, alignment: .trailing)
                 SentFileChips(files: sent.files)
                 if !sent.text.isEmpty {
-                    Text(LinkText.attributed(sent.text))
-                        .font(ChatStyle.body)
-                        .foregroundStyle(Color.ccxTextPrimary)
-                        .tint(Color.ccxTextLink)
-                        .lineSpacing(ChatStyle.lineSpacing)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, CCXSpace.s16)
-                        .padding(.vertical, CCXSpace.s12)
-                        .background(Color.ccxChatUserBubble,
-                                    in: .rect(cornerRadius: ChatStyle.bubbleRadius, style: .continuous))
-                        .accessibilityIdentifier("chat.user")
+                    Clamped(height: 176, foldFrom: 352, isLong: sent.text.count > 600, more: "Show Full Message", button: .trailing,
+                            isOpen: folds.ids.contains(message.uuid), toggle: { folds.toggle(message.uuid) }) {
+                        Text(LinkText.attributed(sent.text))
+                            .font(ChatStyle.body)
+                            .foregroundStyle(Color.ccxTextPrimary)
+                            .tint(Color.ccxTextLink)
+                            .lineSpacing(ChatStyle.lineSpacing)
+                            .accessibilityIdentifier("chat.user")
+                    }
+                    .padding(.horizontal, CCXSpace.s16)
+                    .padding(.vertical, CCXSpace.s12)
+                    .background(Color.ccxChatUserBubble,
+                                in: .rect(cornerRadius: ChatStyle.bubbleRadius, style: .continuous))
+                    .contentShape(.contextMenuPreview, .rect(cornerRadius: ChatStyle.bubbleRadius, style: .continuous))
+                    // Not .textSelection: it takes the long press for itself.
+                    .contextMenu {
+                        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text ?? "" }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -385,36 +485,71 @@ struct ActivityLine: View {
     var failed = 0
     /// Nil: nothing to open.
     let sheet: ChatSheet?
+    @State private var taps = 0
 
     var body: some View {
         Button {
+            taps += 1
             if let sheet { open(sheet) }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
                 if failed > 0 {
-                    Image(systemName: "exclamationmark.circle").font(.system(size: 13)).foregroundStyle(CCXStatus.failed.fg)
+                    Image(systemName: "exclamationmark.circle").font(.footnote).foregroundStyle(CCXStatus.failed.fg)
                 }
                 // Agent and task names can be long and meaningful: two lines before truncating (QA P2).
                 Text(title)
-                    .font(ChatStyle.activity)
-                    .foregroundStyle(ChatStyle.muted)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .shimmering(running)
+                    .contentTransition(.opacity)
+                    .animation(.smooth(duration: 0.2), value: title)
                 if failed > 0 {
-                    Text("· \(failed) failed").font(ChatStyle.activity).foregroundStyle(CCXStatus.failed.fg).fixedSize()
+                    Text("· \(failed) failed").foregroundStyle(CCXStatus.failed.fg).fixedSize()
                 }
-                if sheet != nil {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(ChatStyle.muted)
+                if sheet != nil { Image(systemName: "chevron.right").font(.system(size: 14)) }
+            }
+        }
+        .buttonStyle(ActivityButtonStyle())
+        .allowsHitTesting(sheet != nil)
+        .accessibilityRemoveTraits(sheet == nil ? .isButton : [])
+        .sensoryFeedback(.selection, trigger: taps)
+    }
+}
+
+/// A muted line that is easy to hit: the target reaches halfway to its neighbours, and shows the touch.
+private struct ActivityButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(ChatStyle.activity)
+            .foregroundStyle(ChatStyle.muted)
+            .padding(.vertical, ChatStyle.activityReach)
+            .background {
+                if configuration.isPressed {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.ccxFillHover).padding(.horizontal, -CCXSpace.s8)
                 }
             }
             .contentShape(.rect)
+            .padding(.vertical, -ChatStyle.activityReach)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Long press on a line that stands for one call: its command or path, and what came out.
+private struct StepCopyItems: View {
+    let items: [ChatItem]
+
+    var body: some View {
+        let calls = items.compactMap { if case .tool(let use, let result) = $0 { (use, result) } else { nil } }
+        if calls.count == 1, let (use, result) = calls.first {
+            if let command = use.inputValue?["command"]?.stringValue {
+                Button("Copy Command", systemImage: "doc.on.doc") { UIPasteboard.general.string = command }
+            } else if let path = use.inputValue?["file_path"]?.stringValue {
+                Button("Copy Path", systemImage: "doc.on.doc") { UIPasteboard.general.string = path }
+            }
+            if let output = result?.content, !output.isEmpty {
+                Button("Copy Output", systemImage: "text.alignleft") { UIPasteboard.general.string = output }
+            }
         }
-        .buttonStyle(.plain)
-        .allowsHitTesting(sheet != nil)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -426,13 +561,12 @@ private struct FoldRow: View {
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: CCXSpace.s8) {
-                Text(fold.title).font(ChatStyle.activity)
+                Text(fold.title)
                 Image(systemName: "chevron.right").font(.system(size: 14)).rotationEffect(.degrees(fold.isOpen ? 90 : 0))
             }
-            .foregroundStyle(ChatStyle.muted)
-            .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ActivityButtonStyle())
+        .sensoryFeedback(.selection, trigger: fold.isOpen)
         .accessibilityValue(fold.isOpen ? "expanded" : "collapsed")
         .accessibilityIdentifier("chat.fold")
     }
@@ -440,57 +574,90 @@ private struct FoldRow: View {
 
 private struct SentFileChips: View {
     let files: [SentAttachments.File]
+    @State private var showsAll = false
 
     var body: some View {
-        ForEach(files) { file in
-            Label(file.name, systemImage: file.symbol)
-                .font(ChatStyle.meta)
-                .foregroundStyle(Color.ccxTextPrimary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .padding(.horizontal, CCXSpace.s12)
-                .frame(height: 36)
-                .background(Color.ccxChatUserBubble, in: .rect(cornerRadius: 12, style: .continuous))
+        ForEach(showsAll || files.count <= 4 ? files : Array(files.prefix(3))) { file in
+            chip { Label(file.name, systemImage: file.symbol).lineLimit(1).truncationMode(.middle) }
+                .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("chat.sentFile")
         }
+        if !showsAll, files.count > 4 {
+            Button { withAnimation(.snappy) { showsAll = true } } label: { chip { Text("+\(files.count - 3)") } }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show \(files.count - 3) more files")
+                .accessibilityIdentifier("chat.moreFiles")
+        }
+    }
+
+    private func chip(_ label: () -> some View) -> some View {
+        label()
+            .font(ChatStyle.meta)
+            .foregroundStyle(Color.ccxTextPrimary)
+            .padding(.horizontal, CCXSpace.s12)
+            .frame(minHeight: 36)
+            .background(Color.ccxChatUserBubble, in: .rect(cornerRadius: 12, style: .continuous))
     }
 }
 
 private struct ChatErrorCard: View {
+    @Environment(\.openChatSheet) private var open
     let error: ChatError
+    let threadId: String
 
     var body: some View {
         let tint = error.isUsageLimit ? CCXStatus.needsInput.fg : CCXStatus.failed.fg
         VStack(alignment: .leading, spacing: CCXSpace.s4) {
             Label(error.title, systemImage: "exclamationmark.triangle").fontWeight(.medium).foregroundStyle(tint)
-            Text(error.text).foregroundStyle(Color.ccxTextSecondary).textSelection(.enabled)
+            SelfClamped(height: 132, isLong: error.text.count > 600) {
+                Text(error.text).foregroundStyle(Color.ccxTextSecondary).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if error.isUsageLimit {
+                Button("Show Usage") { open(.usage(threadId: threadId)) }
+                    .buttonStyle(.bordered)
+                    .tint(Color.ccxTextPrimary)
+                    .padding(.top, CCXSpace.s4)
+                    .accessibilityIdentifier("chat.usage")
+            }
         }
         .font(ChatStyle.activity)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(CCXSpace.s12)
         .background(tint.opacity(0.1), in: .rect(cornerRadius: 16, style: .continuous))
-        .accessibilityElement(children: .combine)
+        .contextMenu {
+            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = error.text }
+        }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.error")
     }
 }
 
 private struct PlanCard: View {
     let plan: ChatPlan
+    let id: String
+    let folds: OpenFolds
 
     var body: some View {
         VStack(alignment: .leading, spacing: CCXSpace.s12) {
-            Label(plan.title, systemImage: "list.bullet.clipboard").font(ChatStyle.activity.weight(.medium))
-            if !plan.body.isEmpty { MarkdownText(text: plan.body) }
+            HStack(spacing: 0) {
+                Label(plan.title, systemImage: "list.bullet.clipboard").font(ChatStyle.activity.weight(.medium)).lineLimit(2)
+                Spacer(minLength: CCXSpace.s8)
+                CopyButton(text: plan.markdown).padding(-(Metrics.minTap - 20) / 2)
+            }
+            if !plan.body.isEmpty {
+                Clamped(height: 240, isLong: plan.body.count > 600, more: "Show Full Plan", isOpen: folds.ids.contains(id),
+                        toggle: { folds.toggle(id) }) {
+                    MarkdownText(text: plan.body)
+                }
+            }
             if let footnote = plan.footnote {
                 Text(footnote).font(ChatStyle.meta).foregroundStyle(ChatStyle.muted)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(CCXSpace.s16)
-        .background(Color.ccxChatWell, in: .rect(cornerRadius: 16, style: .continuous))
-        .contextMenu {
-            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = plan.markdown }
-        }
+        .well(radius: 16)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.plan")
     }
 }
@@ -538,9 +705,10 @@ private struct TimestampRow: View {
     }
 }
 
-/// Copy and read-aloud under the last message of a turn.
+/// Copy and read-aloud under the last message of a turn, and when it came.
 private struct TurnActions: View {
     let text: String
+    let date: Date
     @State private var copied = false
     @State private var speech = Speech.shared
 
@@ -571,6 +739,12 @@ private struct TurnActions: View {
                     .contentShape(.rect)
             }
             .accessibilityLabel(speech.speaking == text ? "Stop reading" : "Read aloud")
+
+            Text(date, format: .dateTime.hour().minute())
+                .font(ChatStyle.meta)
+                .monospacedDigit()
+                .padding(.leading, CCXSpace.s8)
+                .accessibilityLabel(date.formatted(date: .long, time: .shortened))
         }
         .font(.system(size: 15))
         .foregroundStyle(ChatStyle.muted)
@@ -583,12 +757,29 @@ private struct TurnActions: View {
 }
 
 private struct BoundaryDivider: View {
+    @Environment(\.openChatSheet) private var open
     let label: String
+    let sheet: ChatSheet?
 
     var body: some View {
         HStack(spacing: CCXSpace.s8) {
             Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline)
-            Text(label).font(ChatStyle.meta).foregroundStyle(ChatStyle.muted).fixedSize()
+            Button { if let sheet { open(sheet) } } label: {
+                HStack(spacing: CCXSpace.s4) {
+                    Text(label)
+                    if sheet != nil { Image(systemName: "chevron.right").imageScale(.small) }
+                }
+                .font(ChatStyle.meta)
+                .foregroundStyle(ChatStyle.muted)
+                .padding(.vertical, 12)
+                .contentShape(.rect)
+                .padding(.vertical, -12)
+            }
+            .buttonStyle(.plain)
+            .allowsHitTesting(sheet != nil)
+            .accessibilityRemoveTraits(sheet == nil ? .isButton : [])
+            .accessibilityIdentifier("chat.compacted")
+            .layoutPriority(1)
             Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline)
         }
     }
@@ -596,33 +787,29 @@ private struct BoundaryDivider: View {
 
 // MARK: - Tail: working indicator + background tasks
 
-/// The end of the main transcript: the TUI's working / done line ("✶ Ideating… (17s · ↓ 1.5k tokens)",
-/// "✻ Brewed for 36s") and "1 task running ›".
+/// The end of the main transcript: "✻ Working for 3m 22s" and "1 task running ›". What a turn took is on its fold.
 private struct TranscriptTail: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.openChatSheet) private var open
+    @Environment(\.scenePhase) private var scenePhase
     let threadId: String
+    @State private var workingSince: Date?
+    @State private var stopped = false
+    @State private var haptic: TurnHaptic?
+    @State private var haptics = 0
 
     var body: some View {
-        let thread = store.state.thread(threadId)
-        let activity = store.activity(threadId: threadId)
-        let running = store.runningAgents(threadId: threadId).count
+        let status = store.state.thread(threadId)?.status
+        let stopping = store.stopping.contains(threadId)
         let working = store.isWorking(threadId)
+        let running = store.runningAgents(threadId: threadId).count
         VStack(alignment: .leading, spacing: ChatStyle.rowSpacing) {
-            if store.stopping.contains(threadId) {
-                WorkingLine(verb: "Stopping", startedAt: nil, tokens: nil, up: false)
-            } else if let activity, activity.state == .working || working {
-                WorkingLine(verb: activity.state == .working ? activity.verb : "Working",
-                            startedAt: activity.state == .working ? activity.startedDate : nil,
-                            tokens: activity.state == .working ? activity.tokens : nil,
-                            up: activity.tokensDirection == .up)
-            } else if working {
-                WorkingLine(verb: "Working", startedAt: lastUserDate, tokens: nil, up: false)
-            } else if let activity, activity.state == .done {
-                Text("\((activity.glyph ?? "✻").asTextGlyph) \(activity.verb) for \(Format.duration(Double(activity.elapsedSEC ?? 0)))")
+            if working, store.isOffline {
+                Text("Was working when the connection dropped")
                     .font(ChatStyle.activity)
                     .foregroundStyle(ChatStyle.muted)
-                    .accessibilityIdentifier("chat.doneLine")
+                    .accessibilityIdentifier("chat.wasWorking")
+            } else if working {
+                WorkingLine(startedAt: store.turnStarted(threadId), stopping: stopping)
             }
             if running > 0 {
                 ActivityLine(title: running == 1 ? "1 task running" : "\(running) tasks running", running: false,
@@ -631,51 +818,58 @@ private struct TranscriptTail: View {
             }
         }
         .animation(.smooth, value: working)
-    }
-
-    private var lastUserDate: Date? {
-        store.feed(threadId: threadId, agentId: nil).messages.last { $0.kind == .user }?.date
+        .onChange(of: stopping) { if stopping { stopped = true } }
+        .onChange(of: status, initial: true) { old, new in
+            haptic = TurnHaptic.of(from: old, to: new, worked: workingSince.map { Date.now.timeIntervalSince($0) }, stopped: stopped)
+            if haptic != nil, scenePhase == .active { haptics += 1 }
+            if new == .working, old != .needsInput || workingSince == nil {
+                workingSince = .now
+                stopped = false
+            }
+        }
+        .sensoryFeedback(trigger: haptics) { haptic == .needsYou ? .warning : .success }
     }
 }
 
-/// "✶ Ideating… (17s · ↓ 1.5k tokens)": spinner glyph cycling like the TUI, verb shimmering, timer ticking locally.
+extension AppStore {
+    /// When the running turn began: as the terminal says, else your last message.
+    func turnStarted(_ threadId: String) -> Date? {
+        if let activity = activity(threadId: threadId), activity.state == .working, let started = activity.startedDate { return started }
+        return feed(threadId: threadId, agentId: nil).messages.last { $0.kind == .user }?.date
+    }
+}
+
+/// "✻ Working for 3m 22s", the glyph turning like the TUI's.
 struct WorkingLine: View {
-    let verb: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let startedAt: Date?
-    let tokens: Int?
-    let up: Bool
+    var stopping = false
+    var font = ChatStyle.activity
 
     private static let frames = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"].map(\.asTextGlyph)
 
     var body: some View {
-        TimelineView(.aligned(every: 0.12)) { ctx in
-            let tick = Int(ctx.date.timeIntervalSinceReferenceDate / 0.12)
-            HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
-                Text(Self.frames[tick % Self.frames.count])
-                    .font(ChatStyle.activity.weight(.semibold))
+        HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
+            TimelineView(.aligned(every: reduceMotion ? 3600 : 0.12)) { ctx in
+                Text(reduceMotion ? "✻".asTextGlyph
+                     : Self.frames[Int(ctx.date.timeIntervalSinceReferenceDate / 0.12) % Self.frames.count])
+                    .font(font.weight(.semibold))
                     .foregroundStyle(Color.ccxChatWorking)
                     .frame(width: 14)
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text("\(verb)…")
-                        .foregroundStyle(Color.ccxChatWorking)
-                        .shimmering(true)
-                    Text(detail(now: ctx.date))
-                        .foregroundStyle(ChatStyle.muted)
-                }
-                .font(ChatStyle.activity)
-                .lineLimit(1)
+            }
+            TimelineView(.aligned(every: 1)) { ctx in
+                Text(text(now: ctx.date)).font(font).monospacedDigit().foregroundStyle(ChatStyle.muted).lineLimit(1)
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(verb)…\(detail(now: .now))")
+        .accessibilityLabel(text(now: .now))
         .accessibilityIdentifier("chat.working")
     }
 
-    private func detail(now: Date) -> String {
-        var parts: [String] = []
-        if let startedAt { parts.append(Format.duration(now.timeIntervalSince(startedAt))) }
-        if let tokens { parts.append("\(up ? "↑" : "↓") \(Format.tokens(tokens)) tokens") }
-        return parts.isEmpty ? "" : " (\(parts.joined(separator: " · ")))"
+    private func text(now: Date) -> String {
+        if stopping { return "Stopping…" }
+        guard let startedAt else { return "Working…" }
+        return "Working for " + Format.elapsed(now.timeIntervalSince(startedAt))
     }
 }
 
@@ -712,11 +906,12 @@ enum LinkText {
 
 /// Moving highlight across muted text, for rows that are still running.
 private struct Shimmer: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let active: Bool
     @State private var phase: CGFloat = -1
 
     func body(content: Content) -> some View {
-        if active {
+        if active, !reduceMotion {
             content
                 .overlay {
                     GeometryReader { geo in
