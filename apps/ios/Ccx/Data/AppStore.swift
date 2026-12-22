@@ -139,6 +139,7 @@ final class AppStore {
             loadedTranscripts.removeAll()
             connectionEpoch += 1
             attempt = 0
+            for t in state.current.threads where t.unread != nil { readIfShown(t.id) }
         } catch {
             if Task.isCancelled {
                 await drain(stream) // ends at once, and closes the subscription
@@ -302,6 +303,7 @@ final class AppStore {
             if let active = t.activeSessionID, !active.isEmpty, let held = feeds[key]?.sessionId, held != active {
                 switchSession(key, to: active)
             }
+            readIfShown(t.id)
         case .threadRemoved(let id):
             dropFeeds { $0.threadId == id }
             state.apply(event)
@@ -364,7 +366,16 @@ final class AppStore {
     var heldFeeds: Set<TranscriptKey> { Set(feeds.keys) }
 
     /// A view showing this transcript appeared / went away (`View.showsTranscript`).
-    func feedShown(_ key: TranscriptKey) { shownFeeds.add(key) }
+    func feedShown(_ key: TranscriptKey) {
+        shownFeeds.add(key)
+        readIfShown(key.threadId)
+    }
+
+    /// A finished turn in the chat on screen is read, in every app. A failure is no matter: it is tried again next time.
+    private func readIfShown(_ threadId: String) {
+        guard isShown(TranscriptKey(threadId: threadId, agentId: nil)), state.current.thread(threadId)?.unread != nil else { return }
+        Task { try? await client.markThreadRead(threadId: threadId) }
+    }
 
     func feedHidden(_ key: TranscriptKey) { shownFeeds.remove(key) }
 
