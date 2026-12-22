@@ -19,13 +19,15 @@ enum ChatSheet: Hashable, Identifiable {
     var id: Self { self }
 
     /// One call opens its own sheet; several open the list of steps.
+    /// Nil when there is nothing to see (thoughts Claude Code left without text).
     static func forGroup(_ key: TranscriptKey, id: String, items: [ChatItem]) -> ChatSheet? {
+        guard ChatItem.hasSteps(items) else { return nil }
         let tools = items.compactMap { item -> TranscriptMessage? in
             if case .tool(let use, _) = item { return use }
             return nil
         }
         if tools.count == 1, let use = tools.first { return .tool(key, useId: use.uuid) }
-        if tools.isEmpty, case .thinking(let m)? = items.first { return .thinking(key, uuid: m.uuid) }
+        if items.count == 1, case .thinking(let m) = items[0] { return .thinking(key, uuid: m.uuid) }
         return .steps(key, groupId: "activity-\(id)")
     }
 }
@@ -98,7 +100,7 @@ extension TranscriptFeed {
         func walk(_ items: [ChatItem]) {
             for item in items {
                 switch item {
-                case .tool(let use, let result): out.append((use, result))
+                case .tool(let use, let result), .plan(let use, let result): out.append((use, result))
                 case .activity(_, let inner): walk(inner)
                 default: break
                 }
@@ -323,7 +325,7 @@ private struct StepsPage: View {
             ?? feed.toolCalls.map { ChatItem.tool(use: $0.use, result: $0.result) }
         let steps = items.filter {
             if case .tool = $0 { return true }
-            if case .thinking = $0 { return true }
+            if case .thinking(let m) = $0 { return m.hasThought }
             return false
         }
         ScrollView {
@@ -427,7 +429,7 @@ private struct StepRow: View {
     private var title: String {
         switch item {
         case .tool(let use, _): ToolSummary.title(toolName: use.name ?? "Tool", input: use.inputValue)
-        case .thinking: "Thinking"
+        case .thinking: ChatItem.thoughtTitle([item]) ?? "Thought"
         default: ""
         }
     }
@@ -469,12 +471,7 @@ private struct ThinkingPage: View {
 
     var body: some View {
         ScrollView {
-            Text(store.feed(threadId: key.threadId, agentId: key.agentId).message(uuid)?.text ?? "")
-                .font(ChatStyle.body)
-                .italic()
-                .foregroundStyle(Color.ccxTextSecondary)
-                .lineSpacing(ChatStyle.lineSpacing)
-                .textSelection(.enabled)
+            MarkdownText(text: store.feed(threadId: key.threadId, agentId: key.agentId).message(uuid)?.text ?? "")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, CCXSpace.s24)
                 .padding(.vertical, CCXSpace.s8)

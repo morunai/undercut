@@ -292,9 +292,11 @@ struct LiveReplies {
 final class ChatRowBox: Identifiable, Sendable {
     let id: String
     let item: ChatItem
+    let role: TurnFold.Role
 
     init(_ item: ChatItem) {
         id = item.id
+        role = item.role
         self.item = item
     }
 }

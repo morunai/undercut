@@ -236,11 +236,11 @@ struct TranscriptPagingTests {
                 case 1, 2: all.append(Make.message(.assistantText, uuid: "x\(n)", session: "s", agentId: nil, ts: ts, text: "a\(n)"))
                 case 3: all.append(Make.message(.thinking, uuid: "x\(n)", session: "s", agentId: nil, ts: ts, text: "t"))
                 case 4, 5, 6:
-                    let names = ["Bash", "Read", "Agent", "SendUserFile", "Task", "Edit"]
+                    let names = ["Bash", "Read", "Agent", "SendUserFile", "Task", "Edit", "ExitPlanMode"]
                     let tool = "tu\(Int.random(in: 0..<(n + 2), using: &rng))"
                     open.append(tool)
                     all.append(Make.message(.toolUse, uuid: "x\(n)", session: "s", agentId: nil, ts: ts,
-                                            name: names.randomElement(using: &rng), toolUseId: tool, input: [:]))
+                                            name: names.randomElement(using: &rng), toolUseId: tool, input: ["plan": .string("p")]))
                 case 7, 8, 9:
                     let tool = Bool.random(using: &rng) || open.isEmpty ? "tu\(Int.random(in: 0..<(n + 2), using: &rng))"
                         : open.randomElement(using: &rng)!
@@ -248,7 +248,7 @@ struct TranscriptPagingTests {
                                             content: "r\(n)", isError: false))
                 case 10:
                     all.append(Make.message(.system, uuid: "x\(n)", session: "s", agentId: nil, ts: ts, text: "n")
-                        .patched(["subtype": Bool.random(using: &rng) ? .string("turn_duration") : nil]))
+                        .patched(["subtype": ["turn_duration", "api_error", nil].randomElement(using: &rng)!.map(JSONValue.string)]))
                 default:
                     all.append(Make.message(.compactBoundary, uuid: "x\(n)", session: "s", agentId: nil, ts: ts))
                 }
