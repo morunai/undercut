@@ -102,6 +102,30 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(SidebarModel.build(state: s, groups: []).projects.map(\.name), ["mid", "alpha", "zeta"])
     }
 
+    // MARK: Next waiting (⌃⌘↓)
+
+    func testNextWaitingFollowsTheWholeSidebarAndWraps() {
+        var folded = bugs
+        folded.collapsed = true
+        let s = state([
+            t("thr_1", status: "needs_input", group: "grp_b"),
+            t("thr_2", status: "working"),
+            t("thr_3", project: "prj_2"),
+            t("thr_4", project: "prj_2", status: "needs_input", parent: "thr_3", created: 2_000),
+            t("thr_5", status: "done"),
+        ], projects: [Fixtures.projectJSON(id: "prj_1", name: "a"), Fixtures.projectJSON(id: "prj_2", name: "b")])
+        let m = SidebarModel.build(state: s, groups: [folded])
+        XCTAssertEqual(m.counts.input, 2)
+        XCTAssertEqual(m.nextWaiting(after: nil)?.id, "thr_1", "a folded group's threads count")
+        XCTAssertEqual(m.nextWaiting(after: "thr_1")?.id, "thr_4", "a fork in another project; its idle root is skipped")
+        XCTAssertEqual(m.nextWaiting(after: "thr_4")?.id, "thr_1", "wraps around")
+        XCTAssertEqual(m.nextWaiting(after: "thr_2")?.id, "thr_4", "from a thread that does not wait")
+        XCTAssertEqual(m.nextWaiting(after: "thr_5")?.id, "thr_1", "from a thread that is not in the open list")
+        let one = SidebarModel.build(state: state([t("thr_1", status: "needs_input"), t("thr_2")]), groups: [])
+        XCTAssertEqual(one.nextWaiting(after: "thr_1")?.id, "thr_1", "the only one waiting stays")
+        XCTAssertNil(SidebarModel.build(state: state([t("thr_1")]), groups: []).nextWaiting(after: "thr_1"))
+    }
+
     // MARK: Done
 
     func testDoneThreadsLeaveTheirGroupForTheDoneBucketAndCountsSkipThem() {

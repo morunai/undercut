@@ -134,6 +134,8 @@ final class AppModel {
     /// Debug automation hooks for the branch picker (screenshots).
     var automationBranchQuery: String?
     var automationBranchCreate = 0
+    /// Same for the permission banner: open its popover.
+    var automationReview = 0
     let pairing: PairingModel
     @ObservationIgnored let notifier = Notifier()
     @ObservationIgnored private var histories: [String: ThreadHistory] = [:]
@@ -279,6 +281,7 @@ final class AppModel {
             await store.run()
         }
         observeStore()
+        if Self.ownsDockBadge(config, remote) { observeDockBadge() }
         if isRemote { measureLatency() }
     }
 
@@ -383,6 +386,31 @@ final class AppModel {
                 self.observeMembership()
             }
         }
+    }
+
+    // MARK: Dock badge
+
+    /// Only this Mac's own window badges the icon: not another Mac's, not a test or preview instance.
+    nonisolated static func ownsDockBadge(_ config: DaemonConfig, _ remote: RemoteMac?) -> Bool {
+        remote == nil && !config.isIsolated
+    }
+
+    /// How many threads wait for you, the sidebar's Input count; none while disconnected (the count would be stale).
+    var waitingCount: Int { store.isConnected ? store.sidebar.counts.input : 0 }
+
+    var dockBadge: String? { waitingCount > 0 ? "\(waitingCount)" : nil }
+
+    @ObservationIgnored var setDockBadge: @MainActor (String?) -> Void = { NSApp.dockTile.badgeLabel = $0 }
+    @ObservationIgnored private var shownDockBadge: String?
+
+    /// Reads the badge again after a change it depends on; the icon is touched only when the badge differs.
+    func observeDockBadge() {
+        let badge = withObservationTracking { dockBadge } onChange: {
+            Task { @MainActor [weak self] in self?.observeDockBadge() }
+        }
+        guard badge != shownDockBadge else { return }
+        shownDockBadge = badge
+        setDockBadge(badge)
     }
 
     // MARK: Tabs
@@ -596,10 +624,32 @@ final class AppModel {
     func showTerminal(_ threadId: String) {
         leaveChat(threadId)
         open(.thread(threadId))
+        showLive(threadId)
+    }
+
+    private func showLive(_ threadId: String) {
         let h = history(threadId)
         if h.isScrolledBack { Task { await h.jumpToLive() } }
         terminals.existing(.thread(threadId))?.scrolledBack = false
         focusMain(threadId)
+    }
+
+    /// ⌃⌘↓: the next thread that waits for you, in any project, open as a tab or not. It starts from the pane in use, so
+    /// pressing it again goes on to the one after. The terminal shows the request (a chat has no Allow / Deny).
+    func goToNextWaiting() {
+        guard let row = store.sidebar.nextWaiting(after: activeThread?.id) else { return }
+        let tab = TabID.thread(row.id)
+        if split == tab {
+            // Already on screen: move to its pane, the split stays.
+            projectLanding = nil
+            worktreeLanding = nil
+            splitFocused = true
+            leaveChat(row.id)
+            showLive(row.id)
+        } else {
+            splitFocused = false
+            if row.unmanaged { open(tab) } else { showTerminal(row.id) }
+        }
     }
 
     func jumpToLive() {
