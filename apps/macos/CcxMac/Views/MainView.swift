@@ -72,7 +72,12 @@ struct MainView: View {
         .sheet(item: $model.sheet) { req in
             SheetHost(request: req)
         }
-        .overlay(alignment: .bottom) { ToastView() }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 0) {
+                FileSendsView(sends: model.terminals.sends).padding(.bottom, model.store.toast == nil ? 22 : 8)
+                ToastView()
+            }
+        }
         .frame(minWidth: 820, minHeight: 480)
         .focusedSceneValue(\.appModel, model)
         .background(WindowReader { model.window = $0 })

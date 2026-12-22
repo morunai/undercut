@@ -260,6 +260,18 @@ describe("routes", () => {
     expect(await Bun.file(saved.path).text()).toBe("hello");
   });
 
+  test("an upload may pause longer than Bun's 10 seconds", async () => {
+    const limits: number[] = [];
+    const timed = { ...server, timeout: (_req: Request, seconds: number) => limits.push(seconds) } as never;
+    const req = new Request(`http://127.0.0.1:47800${ROUTES.upload.path}?${UPLOAD_PARAMS.name}=a.txt`, {
+      method: "POST",
+      body: "x",
+      headers: AUTH,
+    });
+    expect((await make(true)(req, timed))?.status).toBe(201);
+    expect(limits).toEqual([120]);
+  });
+
   test("authentication first; absent service → 501", async () => {
     const res = await make(true)(new Request(`http://127.0.0.1:47800${ROUTES.fsList.path}?path=~`), server);
     expect(res?.status).toBe(401);

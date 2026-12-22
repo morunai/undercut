@@ -183,6 +183,9 @@ interface Ctx {
   addr: string;
 }
 
+/** Silence allowed in the middle of an upload. */
+const UPLOAD_IDLE_SECONDS = 120;
+
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 
 export function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -568,8 +571,10 @@ export function createFetchHandler(deps: HttpDeps) {
       if (!deps.files) throw notImplemented("files");
       return deps.files.file(url.searchParams.get(FS_PARAMS.path), req.headers.get("if-none-match"));
     })
-    .add("POST", ROUTES.upload.path, async ({ req, url }) => {
+    .add("POST", ROUTES.upload.path, async ({ req, url, server }) => {
       if (!deps.files) throw notImplemented("files");
+      // Bun ends a request that is silent for 10 s; an upload over a slow relay pauses longer than that.
+      server.timeout?.(req, UPLOAD_IDLE_SECONDS);
       const q = url.searchParams;
       const length = req.headers.get("content-length");
       const declared = length === null ? null : Number(length);

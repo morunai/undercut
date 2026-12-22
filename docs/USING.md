@@ -251,7 +251,7 @@ the window disconnects; everything keeps running there.
 Files:
 - **Drop files** on a terminal, or paste copied files or an image (⌘V; ⌃V in Claude Code): they are sent to that Mac
   (`~/.ccx/uploads/<thread>/` there, removed after 7 days, up to 50 MB each) and their paths there are typed.
-  Folders are not sent.
+  A send that takes a moment shows its progress, with Cancel, and Retry if it failed. Folders are not sent.
 - **Add Project…** browses that Mac's folders.
 - **Reveal in Finder** is off (the folder is on the other Mac). A port's link opens that Mac's Tailscale address,
   which works only if the server listens beyond `localhost`.
