@@ -93,6 +93,29 @@ function boxOnly(lines: readonly string[]): boolean {
   return lines.slice(at + 1).some((l) => BOX_RULE.test(l)) && !DIALOG_OVER_BOX.test(linesAbove(lines, at));
 }
 
+/** Whether Claude Code keeps a draft aside (ctrl+s): the hint right above the input box ends with it. */
+export function showsStash(capture: string): boolean {
+  const lines = stripAnsi(capture).split("\n");
+  const at = lines.findLastIndex((l) => l.trimStart().startsWith(PROMPT));
+  const above = lines.slice(0, Math.max(0, at)).filter((l) => l.trim() !== "" && !BOX_RULE.test(l));
+  return /\bdraft stashed\s*$/.test(above.at(-1) ?? "");
+}
+
+/** The first line of the text in the input box. */
+export function boxText(capture: string): string {
+  const line =
+    capture.split("\n").findLast((l) =>
+      stripAnsi(l)
+        .replace(/^[\s│┃|]+/, "")
+        .startsWith(PROMPT),
+    ) ?? "";
+  return nonDimText(line)
+    .replace(/^[\s│┃|]*❯/, "")
+    .replace(/[│┃|]\s*$/, "")
+    .replace(/[\s ]+/g, " ")
+    .trim();
+}
+
 /** Whether Claude Code shows prompts waiting in its queue. */
 export function showsQueue(capture: string): boolean {
   const lines = stripAnsi(capture).split("\n");

@@ -3,11 +3,11 @@
  * tmux, plus one end-to-end paste into a fake TUI on a private tmux socket.
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import type { ThreadStatus } from "@ccx/protocol";
+import type { PromptRequest, ThreadStatus } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import { tempDir } from "../testing";
 import { PromptInjector, type PromptTarget } from "./inject";
-import { classifyScreen, nonDimText, showsQueue, stripAnsi } from "./screen";
+import { classifyScreen, nonDimText, showsQueue, showsStash, stripAnsi } from "./screen";
 import { createTmuxServer } from "./server";
 import { killTestServer, privateSocket, waitUntil, writeFakeTui } from "./testkit";
 import { promptText, sanitizePaste } from "./text";
@@ -78,7 +78,9 @@ describe("classifyScreen", () => {
     expect(classifyScreen(WORKING_TYPED)).toBe("input_pending");
     expect(classifyScreen(QUEUED)).toBe("busy");
     expect([WORKING, QUEUED].map(showsQueue)).toEqual([false, true]);
+    expect(showsStash(["  ctrl+y to… · draft stashed", ...box("", "")].join("\n"))).toBe(true);
     // A chat about it is not it.
+    expect(showsStash(["⏺ It says draft stashed", "  above the box.", ...box("", "")].join("\n"))).toBe(false);
     expect(classifyScreen(`press esc to interrupt it\n${"line\n".repeat(8)}${IDLE}`)).toBe("ready");
     expect(classifyScreen("ccx · thread x · waiting for tab to open")).toBe("unknown");
     expect(classifyScreen("")).toBe("unknown");
@@ -263,6 +265,43 @@ describe("PromptInjector (D25)", () => {
       expect(await code(p)).toBe("conflict");
       expect(t.calls).toEqual(["capture %4"]);
     }
+  });
+
+  test("keepDraft: text left in the box goes to Claude Code's stash, never into the prompt", async () => {
+    const send = async (screens: string[], status: ThreadStatus, req: Partial<PromptRequest> = {}) => {
+      const tmux = fakeTmux(screens);
+      const res = await new PromptInjector({ tmux, settleMs: 0 })
+        .inject(target(status), { text: "x", ...req }, { keepDraft: true })
+        .catch((e: CcxError) => ({ delivery: e.message }));
+      const typed = tmux.calls.filter((c) => !c.startsWith("capture")).map((c) => c.split(" ").at(-1));
+      return [res.delivery, typed];
+    };
+    const STASHED = ["        ◐ medium · /effort · draft stashed", ...box("", "")].join("\n");
+    const STASHED_BUSY = ["        ◐ medium · /effort · draft stashed", ...box("", "· esc to interrupt")].join("\n");
+    const sent = ["C-s", '"x"', "Enter"];
+    expect(await send([TYPED, TYPED, STASHED, TYPED], "idle")).toEqual(["submitted", sent]);
+    const queue = { whileWorking: "queue" } as const;
+    expect(await send([WORKING_TYPED, WORKING_TYPED, STASHED_BUSY, WORKING_TYPED], "working", queue)).toEqual([
+      "queued",
+      sent,
+    ]);
+    // Send now: the draft is back in the box when the Esc comes, and nothing clears it.
+    const queued = ["❯ x", "  ⎿  Queued · ctrl+x ctrl+s to send now", ...box("half-typed text", "")].join("\n");
+    const now = { whileWorking: "interrupt" } as const;
+    expect(await send([TYPED, TYPED, STASHED_BUSY, TYPED, queued, TYPED], "working", now)).toEqual([
+      "submitted",
+      [...sent, "Escape"],
+    ]);
+    // It would replace a draft stashed before; an older Claude Code has no stash: both refuse and say what is there.
+    const two = ["        draft stashed", ...box("half-typed text", "")].join("\n");
+    expect(await send([two], "idle")).toEqual([expect.stringMatching(/"half-typed text"\) and another draft/), []]);
+    expect(await send([TYPED], "idle")).toEqual([expect.stringMatching(/could not be set aside/), ["C-s"]]);
+    // Working after all, and nobody asked to queue: the draft goes back.
+    expect(await send([TYPED, TYPED, STASHED_BUSY], "idle")).toEqual([
+      expect.stringMatching(/is working/),
+      ["C-s", "C-s"],
+    ]);
+    expect(await send([TYPED], "idle", { submit: false })).toEqual([expect.stringMatching(/already has text/), []]);
   });
 
   test("whileWorking interrupt: Esc only once the prompt is in the queue", async () => {

@@ -4,7 +4,8 @@
  * 1. Hook-state gate: the thread must be `idle` (or user-`done`) with no pending PermissionRequest.
  *    `needs_input` / `working` / a pending permission → CcxError("conflict").
  * 2. Screen gate: capture-pane must show an empty input prompt (`ready`). A dialog, the trust dialog,
- *    type-ahead text, a busy footer or anything unrecognised → CcxError("conflict").
+ *    a busy footer or anything unrecognised → CcxError("conflict"). Text somebody left in the box refuses too, or
+ *    (`keepDraft`) goes to Claude Code's own stash with ctrl+s first: Claude Code puts it back after the next prompt.
  * 3. Bracketed paste through a named buffer (`load-buffer -b ccx-<uuid>` + `paste-buffer -p -d`), never
  *    `send-keys -l` and never key names for user text.
  * 4. Re-check the screen, then `Enter`. If a dialog appeared in between, the text stays in the type-ahead box
@@ -19,7 +20,7 @@
 import type { PromptRequest, PromptResponse, ThreadStatus } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { ScreenInspector, ScreenState, TmuxServerControl } from "../interfaces";
-import { classifyScreen, createScreenInspector, showsQueue } from "./screen";
+import { boxText, classifyScreen, createScreenInspector, showsQueue, showsStash } from "./screen";
 import { promptText } from "./text";
 
 export interface PromptInjectorDeps {
@@ -52,6 +53,8 @@ const SUBMIT_STATES: ReadonlySet<ScreenState> = new Set(["input_pending", "ready
 /** A prompt sent this recently may not show as a running turn yet. */
 const JUST_SENT_MS = 1_000;
 const CLEAR_TRIES = 3;
+/** Claude Code's `chat:stash`; with an empty box it brings the draft back. */
+const STASH_KEY: readonly string[] = ["C-s"];
 /** Ctrl+U clears to the start of a line, then joins it to the one above: enough for any text shown unfolded. */
 const CLEAR_KEYS: readonly string[] = Array.from({ length: 20 }, () => "C-u");
 
@@ -67,7 +70,7 @@ export class PromptInjector {
   }
 
   /** D25 steps 1–4. The caller holds the thread lock and has started claude (dormant/exited are refused). */
-  async inject(target: PromptTarget, req: PromptRequest): Promise<PromptResponse> {
+  async inject(target: PromptTarget, req: PromptRequest, opts: { keepDraft?: boolean } = {}): Promise<PromptResponse> {
     const text = promptText(req.text, { asCommand: req.asCommand === true });
     const queueing = req.whileWorking !== undefined;
     if (!PASTE_STATUSES.has(target.status) && !(queueing && target.status === "working")) {
@@ -76,7 +79,9 @@ export class PromptInjector {
     if (target.permissionPending) {
       throw new CcxError("conflict", `thread ${target.threadId} is waiting for a permission decision`);
     }
-    const before = await this.screen.inspect(target.paneId);
+    let before = await this.screen.inspect(target.paneId);
+    const drafted = before === "input_pending" && opts.keepDraft === true && req.submit !== false;
+    if (drafted) before = await this.stashDraft(target, queueing);
     if (before !== "ready" && !(queueing && before === "busy"))
       throw new CcxError("conflict", screenRefusal(target.threadId, before));
     if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) {
@@ -107,13 +112,45 @@ export class PromptInjector {
 
     if (this.settleMs > 0) await Bun.sleep(this.settleMs);
     const queued = await this.deps.tmux.capturePane(target.paneId, { ansi: true });
-    if (classifyScreen(queued) !== "busy") return { ok: true, delivery: "submitted" };
+    const now = classifyScreen(queued);
+    // The draft is back in the box, where it hides the footer.
+    if (now !== "busy" && !(drafted && now === "input_pending")) return { ok: true, delivery: "submitted" };
     // Not in the queue: Claude has read it already, or this Claude Code does not show its queue.
     if (!showsQueue(queued)) return { ok: true, delivery: "queued" };
     if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) return { ok: true, delivery: "queued" };
     await this.deps.tmux.sendKeysToPane(target.paneId, ["Escape"]);
-    await this.clearReturned(target);
+    if (!drafted) await this.clearReturned(target);
     return { ok: true, delivery: "submitted" };
+  }
+
+  /**
+   * Somebody's unsent text out of the box, into Claude Code's stash; returns what the screen shows then. Nothing is
+   * lost or sent when that does not work.
+   */
+  private async stashDraft(target: PromptTarget, queueing: boolean): Promise<ScreenState> {
+    const refuse = (why: string, capture: string) => {
+      const text = boxText(capture);
+      const quoted = text.length > 60 ? `${text.slice(0, 59)}…` : text;
+      return new CcxError(
+        "conflict",
+        `thread ${target.threadId} has unsent text in its terminal ("${quoted}") ${why}: send or clear it there first`,
+      );
+    };
+    let capture = await this.deps.tmux.capturePane(target.paneId, { ansi: true });
+    // It holds one draft; a second one would replace it.
+    if (showsStash(capture)) throw refuse("and another draft stashed", capture);
+    if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) return "input_pending";
+    await this.deps.tmux.sendKeysToPane(target.paneId, STASH_KEY);
+    for (let i = 0; i < CLEAR_TRIES; i++) {
+      if (this.settleMs > 0) await Bun.sleep(this.settleMs);
+      capture = await this.deps.tmux.capturePane(target.paneId, { ansi: true });
+      const state = classifyScreen(capture);
+      if (state === "input_pending") continue;
+      // Working after all, and the caller did not ask to queue: back in the box.
+      if (state === "busy" && !queueing) await this.deps.tmux.sendKeysToPane(target.paneId, STASH_KEY);
+      return state;
+    }
+    throw refuse("that could not be set aside", capture);
   }
 
   /**
