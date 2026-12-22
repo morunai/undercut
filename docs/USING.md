@@ -181,6 +181,14 @@ ccx thread list
   background and shows progress. From a terminal: `ccx thread rm <thread>` (defaults), `--force` to remove the
   folder and branch anyway. In a workspace nothing on disk is touched unless you pick lanes.
 
+### Ask how your threads are doing
+
+In any thread, ask Claude something like "how far are my threads?" or "what is waiting for me?". It lists the threads
+and reads the end of the conversations that matter: your last prompt, Claude's last answer, what ran since, and any
+question that is still open. It only reads; nothing is sent to the other threads. A thread kept for this (open one in
+any project, call it "Overview" and pin it) saves explaining it again. Sessions that were already running before an
+update get the tool when they are started again.
+
 ## 7. Attach from Warp (or any terminal)
 
 ```sh

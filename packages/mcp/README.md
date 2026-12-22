@@ -2,7 +2,7 @@
 
 A stdio [MCP](https://modelcontextprotocol.io) server that lets Claude Code drive
 the ccx shell around it (SPEC §4.5): rename its own tab, fork itself into a nested
-tab, start new threads, list threads, and show a status note.
+tab, start new threads, list threads, read where they are, and show a status note.
 
 It is spawned by `claude` and talks to the ccx daemon over HTTP. It holds no state.
 
@@ -16,6 +16,7 @@ It is spawned by `claude` and talks to the ccx daemon over HTTP. It holds no sta
 | `spawn_fork`      | `name` (1–80), `prompt?`                                                       | `POST /v1/threads/$CCX_THREAD_ID/fork {title, prompt?}`                                          |
 | `spawn_thread`    | `project?` (name, id or repo dir name; defaults to current), `title`, `prompt` | `GET /v1/state` → `POST /v1/threads` (`worktree: true` unless the project is a workspace)        |
 | `list_threads`    | `project?`                                                                     | `GET /v1/state` → compact text tree                                                              |
+| `read_threads`    | `threads` (1–10 ids or titles), `messages?` (1–20, default 3)                  | `GET /v1/state` → `GET /v1/threads/:id/transcript` for each → the end of each conversation       |
 | `rename_branch`   | `name` (git branch name)                                                       | `POST /v1/threads/$CCX_THREAD_ID/rename-branch {name}`                                           |
 | `set_group`       | `name` (≤ 100 chars, `""` ungroups; created when the project has none)         | `GET /v1/state` → `POST /v1/projects/:id/groups`? → `PATCH /v1/threads/$CCX_THREAD_ID {groupId}` |
 

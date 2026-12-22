@@ -1,3 +1,4 @@
+import type { TranscriptMessage } from "@ccx/protocol";
 import type { Server } from "bun";
 import type { Project, Thread, ThreadGroup } from "../src/types";
 
@@ -68,6 +69,8 @@ export class FakeDaemon {
   readonly requests: RecordedRequest[] = [];
   state = seedState();
   override: Override | undefined;
+  /** Pages by thread id, newest first; the cursor is the index of the page. */
+  transcripts: Record<string, TranscriptMessage[][]> = {};
   private server: Server<undefined> | undefined;
   private nextId = 100;
 
@@ -92,6 +95,7 @@ export class FakeDaemon {
     this.requests.length = 0;
     this.state = seedState();
     this.override = undefined;
+    this.transcripts = {};
   }
 
   private async handle(req: Request): Promise<Response> {
@@ -157,6 +161,16 @@ export class FakeDaemon {
       if (!existing)
         return Response.json({ error: { code: "not_found", message: `no thread ${id}` } }, { status: 404 });
 
+      if (req.method === "GET" && parts[3] === "transcript") {
+        const pages = this.transcripts[id] ?? [];
+        const i = Number(url.searchParams.get("cursor") ?? 0);
+        return Response.json({
+          threadId: id,
+          sessionId: existing.activeSessionId ?? "",
+          messages: pages[i] ?? [],
+          ...(i + 1 < pages.length ? { nextCursor: String(i + 1) } : {}),
+        });
+      }
       if (req.method === "POST" && parts[3] === "fork" && parts.length === 4) {
         const t = makeThread({
           id: `t${this.nextId++}`,
