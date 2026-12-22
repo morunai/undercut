@@ -239,7 +239,7 @@ final class AppModel {
             if let v = shown(requested) ?? shown(previous) {
                 v.window?.makeFirstResponder(v)
             } else if let tab = self.activeTab {
-                tab.ptyTarget.flatMap(self.terminals.existing)?.focus()
+                self.focusMain(tab)
             }
         }
         // After SwiftUI has finished closing the overlay (a sheet hands the window back first).
@@ -559,7 +559,8 @@ final class AppModel {
         if split != nil {
             split = nil
             splitFocused = false
-            focusSelectedTerminal()
+            readShown()
+            if let sel = tabs.selected { focusMain(sel) }
             return
         }
         guard let sel = tabs.selected, !inboxOpen else { return }
@@ -575,13 +576,26 @@ final class AppModel {
                 tabs.open(.thread(t.id))
                 tabs.select(sel)
                 split = .thread(t.id)
+                splitFocused = true
+                focusMain(t.id)
             }
         }
     }
 
+    /// `tab` beside the selected one, open as a tab or not; nil: no split.
     func setSplit(_ tab: TabID?) {
-        split = tab == tabs.selected ? nil : tab
+        guard let tab, tab != tabs.selected else {
+            split = nil
+            splitFocused = false
+            return
+        }
+        guard let selected = tabs.selected else { return open(tab) }
+        leaveLanding()
+        tabs.add(tab)
+        split = tab
+        splitFocused = false
         readShown()
+        focusMain(selected)
     }
 
     /// The tab keyboard commands act on (the focused pane of a split); none while the Inbox covers it.
@@ -1178,6 +1192,10 @@ final class AppModel {
             guard let self, let term = self.drawerTerminal(threadId) else { return nil }
             return self.terminals.existing(.terminal(term.id))
         }
+    }
+
+    func focusMain(_ tab: TabID) {
+        if case .thread(let id) = tab { focusMain(id) } else { tab.ptyTarget.flatMap(terminals.existing)?.focus() }
     }
 
     func focusMain(_ threadId: String) {

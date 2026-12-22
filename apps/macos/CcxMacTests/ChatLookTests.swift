@@ -382,7 +382,7 @@ final class ChatLookTests: XCTestCase {
         editor.paste(nil)
         // A cell of a spreadsheet: its text, not the picture of it.
         pasteboard.clearContents()
-        pasteboard.setString(" is the list", forType: .string)
+        pasteboard.setString("is the list", forType: .string)
         pasteboard.setData(try png(3, 2), forType: .png)
         editor.paste(nil)
         await settle(chat.window)

@@ -129,7 +129,7 @@ struct AppCommands: Commands {
             Button("Usage") { model.toggleUsage() }.keyboardShortcut("u")
             Button("Command Palette") { model.paletteOpen.toggle() }.keyboardShortcut("k")
             Button(model.split == nil ? "Split Side by Side" : "Close Split") { here?.toggleSplit() }.keyboardShortcut("d")
-                .disabled(model.selectedTab == nil)
+                .disabled(model.activeTab == nil)
             Divider()
             // The text on screen: a chat's own size while one shows, else the terminal's.
             let chat = model.activeThread.map { model.showsChat($0) } ?? false

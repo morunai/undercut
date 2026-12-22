@@ -303,13 +303,22 @@ final class ChatEditor: NSTextView, ObservableObject {
                 defer { uploading(false) }
                 guard let self, let paths = await uploader(files), !paths.isEmpty else { return }
                 TextComposition.commit(in: self)
-                self.insertText(paths.map(TerminalDrop.shellQuoted).joined(separator: " "), replacementRange: self.selectedRange())
+                self.insertPaths(paths.map(TerminalDrop.shellQuoted).joined(separator: " "))
             }
             return
         }
         guard let paths = TerminalDrop.text(forFiles: files) else { return }
         TextComposition.commit(in: self)
-        insertText(paths, replacementRange: selectedRange())
+        insertPaths(paths)
+    }
+
+    /// At the cursor, apart from the words around it.
+    private func insertPaths(_ paths: String) {
+        let text = string as NSString, at = selectedRange()
+        func isSpace(_ i: Int) -> Bool { text.substring(with: text.rangeOfComposedCharacterSequence(at: i)).allSatisfy(\.isWhitespace) }
+        let before = at.location > 0 && !isSpace(at.location - 1) ? " " : ""
+        let after = NSMaxRange(at) < text.length && isSpace(NSMaxRange(at)) ? "" : " "
+        insertText(before + paths + after, replacementRange: at)
     }
 }
 

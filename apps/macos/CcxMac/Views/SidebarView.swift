@@ -667,7 +667,6 @@ struct ThreadMenuItems: View {
         }
         if model.selectedTab != .thread(t.id) {
             Button("Open Side by Side") {
-                if !model.tabs.tabs.contains(.thread(t.id)) { model.open(.thread(t.id)); return }
                 model.setSplit(.thread(t.id))
             }
         }

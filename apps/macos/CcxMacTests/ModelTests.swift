@@ -244,6 +244,19 @@ final class TabSelectionTests: XCTestCase {
         XCTAssertNil(m.split)
     }
 
+    func testOpenSideBySideAddsTheTabAndLeavesTheInbox() {
+        let m = model()
+        m.toggleInbox()
+        XCTAssertNil(m.activeTab)
+        m.setSplit(.thread("d"))
+        XCTAssertFalse(m.inboxOpen)
+        XCTAssertEqual([m.selectedTab, m.split], [a, .thread("d")])
+        XCTAssertTrue(m.tabs.tabs.contains(.thread("d")))
+        XCTAssertEqual(m.activeTab, a, "typing and shortcuts stay with the pane that had them")
+        m.setSplit(nil)
+        XCTAssertNil(m.split)
+    }
+
     func testTabShortcutsLeaveALandingPage() {
         let m = model()
         m.worktreeLanding = "/tmp/app/wt"

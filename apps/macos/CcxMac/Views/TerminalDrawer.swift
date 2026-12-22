@@ -12,7 +12,8 @@ struct ThreadTerminalArea: View {
         if model.showsChat(thread) {
             ThreadChat(thread: thread).id(thread.id)
         } else {
-            TerminalWell(target: .thread(thread.id), thread: thread, focusOnAppear: !drawerVisible)
+            TerminalWell(target: .thread(thread.id), thread: thread,
+                         focusOnAppear: !drawerVisible && model.activeThread?.id == thread.id)
         }
     }
 

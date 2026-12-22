@@ -231,12 +231,12 @@ private struct TabItem: View {
         if !name.isEmpty, name != model.store.thread(id)?.title {
             Task { await model.store.renameThread(id, to: name) }
         }
-        tab.ptyTarget.flatMap(model.terminals.existing)?.focus()
+        model.focusMain(tab)
     }
 
     private func cancelRename() {
         editing = false
-        tab.ptyTarget.flatMap(model.terminals.existing)?.focus()
+        model.focusMain(tab)
     }
 
     @ViewBuilder private var icon: some View {

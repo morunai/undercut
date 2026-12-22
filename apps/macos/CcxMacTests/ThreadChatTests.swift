@@ -637,7 +637,7 @@ final class ThreadChatTests: XCTestCase {
         while arrive == nil { await Task.yield() }
         arrive?.resume(returning: ["/remote/plan.pdf"])
         while draft.attaching > 0 { await Task.yield() }
-        XCTAssertEqual(draft.text, "/remote/plan.pdf", "in the text before the message can go")
+        XCTAssertEqual(draft.text, "/remote/plan.pdf ", "in the text before the message can go")
     }
 
     func testDroppedPathsReplaceSelectionInOrder() {
@@ -646,5 +646,10 @@ final class ThreadChatTests: XCTestCase {
         editor.setSelectedRange(NSRange(location: 7, length: 5))
         editor.insertFiles([URL(fileURLWithPath: "/tmp/acme cart"), URL(fileURLWithPath: "/tmp/a&b")])
         XCTAssertEqual(editor.string, "Review /tmp/acme\\ cart /tmp/a\\&b please")
+        editor.string = "Compare"
+        editor.setSelectedRange(NSRange(location: 7, length: 0))
+        editor.insertFiles([URL(fileURLWithPath: "/tmp/a.txt")])
+        editor.insertFiles([URL(fileURLWithPath: "/tmp/b.txt")])
+        XCTAssertEqual(editor.string, "Compare /tmp/a.txt /tmp/b.txt ", "ready to type on")
     }
 }

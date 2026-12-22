@@ -50,6 +50,9 @@ enum ToolSections {
             out.append(Section(label: "URL", body: .code(s("url") ?? "", language: nil)))
         case "WebSearch":
             out.append(Section(label: "Query", body: .code(s("query") ?? "", language: nil)))
+        case "Task", "Agent":
+            out.append(Section(label: "Prompt", body: .output(s("prompt") ?? s("description") ?? "", fromEnd: false),
+                               footnote: isCut ? "Long prompt, shown in part" : nil))
         default:
             if let input { out.append(Section(label: "Input", body: .code(input.prettyPrinted, language: nil))) }
         }
