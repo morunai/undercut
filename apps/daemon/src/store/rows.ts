@@ -27,7 +27,7 @@ import type {
   TitleSource,
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
-import { limitResets } from "../hooks/statusline";
+import { limitResets, modelInUse } from "../hooks/statusline";
 
 export interface ProjectRow {
   id: string;
@@ -411,7 +411,7 @@ export function toStatusline(r: StatuslineRow): Statusline {
   opt(s, "contextTokens", r.context_tokens);
   opt(s, "limit5hPct", r.limit_5h_pct);
   opt(s, "limit7dPct", r.limit_7d_pct);
-  Object.assign(s, limitResets(s.raw));
+  Object.assign(s, limitResets(s.raw), modelInUse(s.raw));
   return s;
 }
 

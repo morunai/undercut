@@ -29,6 +29,7 @@ import type {
   ListDevicesResponse,
   ListGroupsResponse,
   ListLanesResponse,
+  ListModelsResponse,
   ListTerminalsResponse,
   ListWorktreesResponse,
   MoveWorktreeRequest,
@@ -54,6 +55,8 @@ import type {
   RenameBranchRequest,
   ScrollPosition,
   ScrollRequest,
+  SetModelRequest,
+  SetModelResponse,
   SizeControlRequest,
   SizeControlResponse,
   StateSnapshot,
@@ -342,6 +345,10 @@ export const ROUTES = {
   prompt: { method: "POST", path: "/v1/threads/:id/prompt" },
   /** Stop the current turn (Esc in Claude Code). Prompts queued meanwhile are read next. 409 while a dialog is open. */
   interruptThread: { method: "POST", path: "/v1/threads/:id/interrupt" },
+  /** The models and effort levels Claude Code offers. */
+  models: { method: "GET", path: "/v1/models" },
+  /** Model and effort of the running session. */
+  setModel: { method: "POST", path: "/v1/threads/:id/model" },
   fork: { method: "POST", path: "/v1/threads/:id/fork" },
   /** Body (optional) DeleteThreadRequest, or DELETE_CHOICE_PARAMS / ?force=true. */
   deleteThread: { method: "DELETE", path: "/v1/threads/:id" },
@@ -451,6 +458,8 @@ export interface RouteBodies {
   takeoverThread: { request: TakeoverRequest; response: TakeoverResponse };
   prompt: { request: PromptRequest; response: PromptResponse };
   interruptThread: { request: undefined; response: OkResponse };
+  models: { request: undefined; response: ListModelsResponse };
+  setModel: { request: SetModelRequest; response: SetModelResponse };
   fork: { request: ForkThreadRequest; response: ForkThreadResponse };
   deleteThread: { request: DeleteThreadRequest | undefined; response: DeleteThreadResponse };
   renameBranch: { request: RenameBranchRequest; response: UpdateThreadResponse };

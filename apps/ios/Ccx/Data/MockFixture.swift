@@ -65,10 +65,10 @@ enum Make {
                            updatedAt: Int) -> Statusline {
         // One account: every thread's sample carries the same windows (the next whole hour + 3 h, + 4 days 2 h).
         let hour = (Int(Date.now.timeIntervalSince1970) / 3600 + 1) * 3600 * 1000
-        return Statusline(contextPct: ctx, contextTokens: Int(ctx * 2000), costUsd: cost,
+        return Statusline(contextPct: ctx, contextTokens: Int(ctx * 2000), costUsd: cost, effort: nil,
                           limit5HPct: h5, limit5HResetsAt: h5 == nil ? nil : hour + 3 * 3_600_000,
                           limit7DPct: d7, limit7DResetsAt: d7 == nil ? nil : hour + 98 * 3_600_000,
-                          model: model, raw: [:], threadID: thread, updatedAt: updatedAt)
+                          model: model, modelID: nil, raw: [:], threadID: thread, updatedAt: updatedAt)
     }
 
     static func permission(id: String, thread: String, tool: String, input: [String: JSONValue], summary: String,
