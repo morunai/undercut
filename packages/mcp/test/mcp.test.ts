@@ -97,6 +97,7 @@ describe("tool listing", () => {
         "rename_branch",
         "rename_thread",
         "set_group",
+        "set_icon",
         "set_status_note",
         "spawn_fork",
         "spawn_thread",
@@ -238,6 +239,37 @@ describe("set_status_note", () => {
   });
 });
 
+describe("set_icon", () => {
+  test("PATCHes the kind; a name that is no kind is refused without a request", async () => {
+    const s = await connect(ccxEnv());
+    const r = await call(s, "set_icon", { icon: "auth" });
+    expect(r).toEqual({ isError: false, text: 'This thread\'s icon is "auth" now.' });
+    const req = must(daemon.requests[0]);
+    expect([req.method, req.path, req.body]).toEqual(["PATCH", "/v1/threads/t1", { icon: "auth" }]);
+    expect((await call(s, "set_icon", { icon: "key.fill" })).isError).toBe(true);
+    expect(daemon.requests).toHaveLength(1);
+  });
+
+  test("the user's choice stays, and Claude is told so", async () => {
+    must(daemon.state.threads.find((t) => t.id === "t1")).icon = { kind: "game", setBy: "user" };
+    const s = await connect(ccxEnv());
+    const r = await call(s, "set_icon", { icon: "auth" });
+    expect(r).toEqual({
+      isError: false,
+      text: "The user chose this thread's icon (game); it stays. No changes were made.",
+    });
+  });
+
+  test("an older daemon refuses the field: a readable error", async () => {
+    daemon.override = () =>
+      Response.json({ error: { code: "bad_request", message: "UpdateThreadRequest: unknown icon" } }, { status: 400 });
+    const s = await connect(ccxEnv());
+    const r = await call(s, "set_icon", { icon: "auth" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("unknown icon");
+  });
+});
+
 describe("spawn_fork", () => {
   test("POSTs /fork with title and prompt", async () => {
     const s = await connect(ccxEnv());
@@ -361,6 +393,7 @@ describe("environment and failure modes", () => {
     for (const [name, args] of [
       ["rename_thread", { title: "x" }],
       ["set_status_note", { note: "x" }],
+      ["set_icon", { icon: "auth" }],
       ["spawn_fork", { name: "x" }],
     ] as const) {
       const r = await call(s, name, args);

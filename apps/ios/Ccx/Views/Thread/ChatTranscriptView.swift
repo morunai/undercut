@@ -41,10 +41,10 @@ struct ChatTranscriptView: View {
                     let lastId = feed.rows.last?.id
                     let tight = ChatItem.tightRows(shown.map(\.item))
                     ForEach(shown) { row in
-                        ChatRow(item: row.item, key: TranscriptKey(threadId: threadId, agentId: agentId),
+                        ChatRow(row: row, key: TranscriptKey(threadId: threadId, agentId: agentId),
                                 isLast: row.id == lastId)
                             // Activity lines in a run read as one block, not as paragraphs.
-                            .padding(.top, tight.contains(row.item.id) ? ChatStyle.activitySpacing - ChatStyle.rowSpacing : 0)
+                            .padding(.top, tight.contains(row.id) ? ChatStyle.activitySpacing - ChatStyle.rowSpacing : 0)
                     }
                     if agentId == nil {
                         TranscriptTail(threadId: threadId)
@@ -78,9 +78,9 @@ struct ChatTranscriptView: View {
                     proxy.scrollTo(BottomAnchor.id, anchor: .bottom)
                 }
             }
-            .task(id: feed.items.count > 0) {
+            .task(id: feed.rows.count > 0) {
                 // `-ccxAutoScroll YES` (perf checks): scroll to the top and back in steps, like a fast flick.
-                guard UserDefaults.standard.bool(forKey: "ccxAutoScroll"), agentId == nil, !feed.items.isEmpty else { return }
+                guard UserDefaults.standard.bool(forKey: "ccxAutoScroll"), agentId == nil, !feed.rows.isEmpty else { return }
                 try? await Task.sleep(for: .seconds(2))
                 window = feed.rows.count
                 try? await Task.sleep(for: .seconds(1))
@@ -93,17 +93,17 @@ struct ChatTranscriptView: View {
                     }
                 }
             }
-            .onChange(of: feed.items.isEmpty) { _, empty in
+            .onChange(of: feed.rows.isEmpty) { _, empty in
                 if empty { return }
                 if router.chatStartsAtTop {
-                    proxy.scrollTo(feed.items.first?.id, anchor: .top)
+                    proxy.scrollTo(feed.rows.first?.id, anchor: .top)
                 } else {
                     proxy.scrollTo(BottomAnchor.id, anchor: .bottom)
                 }
                 openDeepLinkedSheet(feed)
             }
             .overlay(alignment: .bottom) {
-                if !atBottom && !feed.items.isEmpty {
+                if !atBottom && !feed.rows.isEmpty {
                     ScrollToBottomButton {
                         withAnimation(.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
                     }
@@ -121,7 +121,7 @@ struct ChatTranscriptView: View {
                 } description: {
                     Text("The subagent is starting.")
                 }
-            } else if feed.items.isEmpty && store.hasLoaded {
+            } else if feed.rows.isEmpty && store.hasLoaded {
                 let shell = agentId == nil && store.state.thread(threadId).map { $0.kind == .terminal && $0.claudeRunning != true } == true
                 ContentUnavailableView(shell ? "Just a shell so far" : "No messages yet",
                                        systemImage: shell ? "apple.terminal" : "text.bubble",
@@ -191,15 +191,15 @@ private struct ScrollToBottomButton: View {
 
 // MARK: - Rows
 
-/// One transcript row. Rows take value types only, so a streamed message re-renders just the rows that changed.
+/// One transcript row. Rows take their immutable box, so a streamed message re-renders just the rows that changed.
 private struct ChatRow: View {
     @Environment(AppStore.self) private var store
-    let item: ChatItem
+    let row: ChatRowBox
     let key: TranscriptKey
     var isLast = false
 
     var body: some View {
-        switch item {
+        switch row.item {
         case .user(let m): UserBubble(message: m)
         case .assistant(let m): AssistantText(message: m)
         case .thinking(let m): ActivityLine(title: "Thinking", running: false, sheet: .thinking(key, uuid: m.uuid))
@@ -317,7 +317,7 @@ private struct AgentCallRow: View {
 
     var body: some View {
         let name = ToolSummary.title(toolName: use.name ?? "Agent", input: use.inputValue)
-        let agent = use.toolUseID.flatMap { id in store.state.agents.first { $0.id == id } }
+        let agent = use.toolUseID.flatMap { store.state.agent($0, forThread: key.threadId) }
         let live = agent?.isLive ?? (result == nil)
         let failed = result?.isError == true || agent?.status == .failed
         let title = live ? "Running agent \(name)" : failed ? "Agent failed: \(name)" : "Ran agent \(name)"
@@ -459,7 +459,7 @@ struct WorkingLine: View {
     private static let frames = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"]
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.12)) { ctx in
+        TimelineView(.aligned(every: 0.12)) { ctx in
             let tick = Int(ctx.date.timeIntervalSinceReferenceDate / 0.12)
             HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
                 Text(Self.frames[tick % Self.frames.count])

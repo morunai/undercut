@@ -191,6 +191,47 @@ describe("needs_input watcher", () => {
     expect(thread()?.pendingInput).toBeUndefined();
   });
 
+  test("several threads: one capture for all; a pane that vanished does not hold up the others", async () => {
+    store.insertThread(makeThread({ id: "thr_b", status: "working", tmuxPaneId: "%2" }));
+    const batches: string[][] = [];
+    const single: string[] = [];
+    let gone = false;
+    const many = new NeedsInputWatcher({
+      store,
+      bus,
+      threads,
+      tmux: {
+        capturePane: async (pane) => {
+          single.push(pane);
+          if (gone && pane === "%2") throw new Error("no pane");
+          return screen;
+        },
+        capturePanes: async (panes, opts) => {
+          expect(opts).toEqual({ ansi: true });
+          batches.push([...panes]);
+          if (gone) throw new Error("no pane");
+          return new Map(panes.map((p) => [p, screen]));
+        },
+      },
+      clock,
+      intervalMs: 0,
+    });
+    many.start();
+    threads.setStatus("thr_a", "needs_input");
+    threads.setStatus("thr_b", "needs_input");
+    await many.check();
+    expect(batches).toEqual([["%1", "%2"]]);
+    expect(single).toEqual([]);
+    expect(store.getThread("thr_b")?.pendingInput?.text).toBe("Do you want to proceed?");
+    gone = true;
+    screen = PROMPT;
+    await many.check();
+    await many.check();
+    expect(thread()?.status).toBe("idle");
+    expect(store.getThread("thr_b")?.status).toBe("needs_input");
+    await many.stop();
+  });
+
   test("needs_input without any request (Notification backup): the dialog's question, cleared on leaving", async () => {
     threads.setStatus("thr_a", "needs_input");
     await watcher.check();

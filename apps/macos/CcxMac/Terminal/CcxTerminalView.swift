@@ -160,6 +160,7 @@ final class CcxTerminalView: TerminalView {
     // MARK: Find highlights (⌘F marks its matches in the grid, not only in the results list)
 
     private let findOverlay = FindHighlightView()
+    private(set) var findRows = GridSearch.Rows()
     /// The find bar's query while it is open with text; nil hides the highlights.
     var findQuery: GridQuery? {
         didSet { if findQuery != oldValue { refreshFindHighlights() } }
@@ -172,11 +173,13 @@ final class CcxTerminalView: TerminalView {
     /// Visible matches as last computed (tests, diagnostics).
     var findHits: [GridHit] { findOverlay.hits }
 
-    /// Search the visible grid again (after output, a resize or a query change). Cheap: the screen only.
+    /// Search the visible grid again (after output, a resize or a query change). Cheap:
+    /// only the rows that changed.
     func refreshFindHighlights() {
         guard let findQuery else {
             findOverlay.hits = []
             findOverlay.isHidden = true
+            findRows = GridSearch.Rows()
             return
         }
         if findOverlay.superview !== self {
@@ -186,7 +189,7 @@ final class CcxTerminalView: TerminalView {
         }
         findOverlay.isHidden = false
         findOverlay.cellSize = cellSize
-        findOverlay.hits = GridSearch.hits(in: getTerminal(), query: findQuery)
+        findOverlay.hits = GridSearch.hits(in: getTerminal(), query: findQuery, rows: &findRows)
     }
 
     override init(frame: CGRect) {
@@ -341,6 +344,25 @@ final class CcxTerminalView: TerminalView {
         super.viewDidMoveToWindow()
         hideScroller()
         observeKeyWindow()
+        if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+        occlusionObserver = nil
+        if let window {
+            occlusionObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: nil) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.onVisibilityChange?() }
+                }
+        }
+        onVisibilityChange?()
+    }
+
+    /// In a window of which something can be seen.
+    var isOnScreen: Bool { window?.occlusionState.contains(.visible) ?? false }
+    /// `isOnScreen` may have changed.
+    var onVisibilityChange: (() -> Void)?
+    nonisolated(unsafe) private var occlusionObserver: (any NSObjectProtocol)?
+
+    deinit {
+        if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
     }
 
     /// Leaving the window while it has the keyboard (another tab selected, a split or drawer closed): AppKit makes the

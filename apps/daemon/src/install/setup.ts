@@ -933,6 +933,7 @@ const DATA_FILES = [
   "audit.jsonl",
   "launch-settings.json",
   "mcp.json",
+  "lineage-searched.json",
   HOME_MARKER,
 ];
 

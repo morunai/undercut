@@ -56,10 +56,7 @@ struct StatusDot: View {
                 Circle().fill(color)
             }
             if status == .working && live && !reduceMotion {
-                Circle().stroke(color.opacity(0.5), lineWidth: 1.5)
-                    .phaseAnimator([false, true]) { v, on in
-                        v.scaleEffect(on ? 2.1 : 1).opacity(on ? 0 : 0.8)
-                    } animation: { _ in .easeOut(duration: 1.3) }
+                BreathingRing(color: color)
             }
         }
         .frame(width: size, height: size)
@@ -72,20 +69,16 @@ struct StatusDot: View {
 /// "✶ Working… 17s · ↓ 1.5k tokens" / "✻ Brewed for 36s". The spinner glyph cycles like Claude Code's.
 struct WorkingLine: View {
     var indicator: WorkingIndicator
-    var font: Font = .system(size: 11.5)
+    var size: CGFloat = 11.5
 
     var body: some View {
+        let font = Font.system(size: size)
         switch indicator.phase {
         case .working:
-            TimelineView(.periodic(from: .now, by: 0.125)) { ctx in
-                let live = indicator
-                HStack(spacing: 5) {
-                    Text(WorkingIndicator.glyph(at: ctx.date))
-                        .foregroundStyle(Chrome.working)
-                        .frame(width: 10)
-                    Text(live.text)
-                        .foregroundStyle(Chrome.textSecondary)
-                }
+            HStack(spacing: 5) {
+                SpinnerGlyph(size: size)
+                Text(indicator.text)
+                    .foregroundStyle(Chrome.textSecondary)
             }
             .font(font)
             .monospacedDigit()
@@ -112,12 +105,12 @@ struct WorkingLine: View {
 struct LiveWorkingLine: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
-    var font: Font = .system(size: 11.5)
+    var size: CGFloat = 11.5
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+        TimelineView(.aligned(every: 1)) { ctx in
             if let ind = model.store.indicator(for: thread, now: ctx.date) {
-                WorkingLine(indicator: ind, font: font)
+                WorkingLine(indicator: ind, size: size)
             }
         }
     }
@@ -223,6 +216,10 @@ struct Banner<Actions: View>: View {
     var detail: String?
     /// One slim row (title and detail side by side): for a standing notice above every terminal.
     var compact = false
+    /// A click on the detail shows all of it somewhere (nil: plain text).
+    var onDetail: (() -> Void)?
+    /// Whether the detail's two lines cut it off, now and whenever that changes (the window is resized).
+    var onDetailCut: ((Bool) -> Void)?
     @ViewBuilder var actions: Actions
 
     var body: some View {
@@ -258,7 +255,14 @@ struct Banner<Actions: View>: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
                 if let detail {
-                    Text(detail).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary).lineLimit(2)
+                    if let onDetail {
+                        Button(action: onDetail) { detailText(detail).contentShape(Rectangle()) }
+                            .buttonStyle(.plain)
+                            .help("Show the Full Text")
+                            .accessibilityHint("Shows the full text")
+                    } else {
+                        detailText(detail)
+                    }
                 }
             }
             Spacer(minLength: 8)
@@ -268,6 +272,22 @@ struct Banner<Actions: View>: View {
         .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(tint.opacity(0.10)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(tint.opacity(0.28)))
+    }
+}
+
+private extension Banner {
+    func detailText(_ detail: String) -> some View {
+        let text = Text(detail).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
+        return text.lineLimit(2)
+            .background {
+                if let onDetailCut {
+                    // The same text at the same width without the limit: taller when lines are missing.
+                    GeometryReader { shown in
+                        text.fixedSize(horizontal: false, vertical: true).hidden()
+                            .onGeometryChange(for: Bool.self) { $0.size.height > shown.size.height + 1 } action: { onDetailCut($0) }
+                    }
+                }
+            }
     }
 }
 

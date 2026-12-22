@@ -118,6 +118,52 @@ export function resolveSocket(socket: string | undefined): string {
   return name;
 }
 
+/** One moment of a tmux server (CliTmux.overview). */
+export interface TmuxOverview {
+  /** The server's process. */
+  pid: number;
+  socketPath: string;
+  /** Panes with a running process on the whole server, view sessions not double-counted. */
+  livePanes: number;
+  /** A window holds several panes (split by hand): which one is active can change without a trace elsewhere. */
+  split: boolean;
+  /** As listWindows(). */
+  windows: CcxTmuxWindowInfo[];
+}
+
+/** One line of `list-windows -F LIST_FORMAT`; undefined for the session's own placeholder window. */
+function parseWindow(line: string): CcxTmuxWindowInfo | undefined {
+  if (!line) return undefined;
+  const [index, dead, pid, command, windowId, paneId, deadStatus, lazy, kind, dormant, ...rest] = line.split("\t");
+  const name = rest.join("\t");
+  if (name === TMUX_PLACEHOLDER_WINDOW) return undefined;
+  const panePid = Number(pid);
+  const status = Number(deadStatus);
+  const paneDead = dead === "1";
+  const ccxKind: CcxWindowKind | undefined =
+    kind === "thread" || kind === "lane" || kind === "aux"
+      ? kind
+      : !kind && LEGACY_THREAD_WINDOW.test(name)
+        ? "thread"
+        : undefined;
+  return {
+    name,
+    index: Number(index),
+    paneDead,
+    lazy: Boolean(lazy) && !paneDead,
+    // …and the inert process must be what runs now (the placeholder execs `sleep`): a pane running anything
+    // else is never replaced as a placeholder.
+    ...(dormant === "1" && !paneDead && command === DORMANT_PROCESS ? { legacyDormant: true } : {}),
+    managed: ccxKind !== undefined,
+    ...(ccxKind ? { ccxKind } : {}),
+    ...(pid && Number.isInteger(panePid) && panePid > 0 ? { panePid } : {}),
+    ...(command ? { currentCommand: command } : {}),
+    ...(windowId ? { windowId } : {}),
+    ...(paneId ? { paneId } : {}),
+    ...(paneDead && deadStatus !== "" && Number.isInteger(status) ? { paneDeadStatus: status } : {}),
+  };
+}
+
 /** Window-level adapter; the full TmuxServer (server.ts) extends it. */
 export class CliTmux implements TmuxAdapter {
   readonly sessionName: string;
@@ -164,16 +210,9 @@ export class CliTmux implements TmuxAdapter {
     return Number.isInteger(pid) && pid > 0 ? pid : undefined;
   }
 
-  /** Live panes on the server (each holds a pty), view sessions not double-counted; undefined when unknown. */
-  async livePanes(): Promise<number | undefined> {
-    const r = await this.run(["list-panes", "-a", "-F", "#{pane_id} #{pane_dead}"]);
-    if (r.code !== 0) return (await this.serverRunning()) ? undefined : 0;
-    const live = new Set<string>();
-    for (const line of r.stdout.split("\n")) {
-      const [id, dead] = line.trim().split(" ");
-      if (id && dead === "0") live.add(id);
-    }
-    return live.size;
+  /** Live panes on the server (each holds a pty), view sessions not double-counted; 0 when none runs. */
+  async livePanes(): Promise<number> {
+    return (await this.overview())?.livePanes ?? 0;
   }
 
   async ensureSession(): Promise<void> {
@@ -255,39 +294,34 @@ export class CliTmux implements TmuxAdapter {
   async listWindows(): Promise<CcxTmuxWindowInfo[]> {
     const r = await this.run(["list-windows", "-t", `=${this.sessionName}`, "-F", LIST_FORMAT]);
     if (r.code !== 0) return []; // no server or no session
-    const out: CcxTmuxWindowInfo[] = [];
+    return r.stdout.split("\n").flatMap((line) => parseWindow(line) ?? []);
+  }
+
+  /** What the periodic jobs read of the server, in one tmux invocation (feed.ts); undefined when none runs. */
+  async overview(): Promise<TmuxOverview | undefined> {
+    const r = await this.run([
+      ...["display-message", "-p", "S\t#{pid}\t#{socket_path}", ";"],
+      ...["list-panes", "-a", "-F", "P\t#{pane_id}\t#{pane_dead}\t#{window_panes}", ";"],
+      // Last: without the session it fails, and tmux stops at the first failing command.
+      ...["list-windows", "-t", `=${this.sessionName}`, "-F", `W\t${LIST_FORMAT}`],
+    ]);
+    const live = new Set<string>();
+    const out: TmuxOverview = { pid: 0, socketPath: "", livePanes: 0, split: false, windows: [] };
     for (const line of r.stdout.split("\n")) {
-      if (!line) continue;
-      const [index, dead, pid, command, windowId, paneId, deadStatus, lazy, kind, dormant, ...rest] = line.split("\t");
-      const name = rest.join("\t");
-      if (name === TMUX_PLACEHOLDER_WINDOW) continue;
-      const panePid = Number(pid);
-      const status = Number(deadStatus);
-      const paneDead = dead === "1";
-      const ccxKind: CcxWindowKind | undefined =
-        kind === "thread" || kind === "lane" || kind === "aux"
-          ? kind
-          : !kind && LEGACY_THREAD_WINDOW.test(name)
-            ? "thread"
-            : undefined;
-      out.push({
-        name,
-        index: Number(index),
-        paneDead,
-        lazy: Boolean(lazy) && !paneDead,
-        // …and the inert process must be what runs now (the placeholder execs `sleep`): a pane running anything
-        // else is never replaced as a placeholder.
-        ...(dormant === "1" && !paneDead && command === DORMANT_PROCESS ? { legacyDormant: true } : {}),
-        managed: ccxKind !== undefined,
-        ...(ccxKind ? { ccxKind } : {}),
-        ...(pid && Number.isInteger(panePid) && panePid > 0 ? { panePid } : {}),
-        ...(command ? { currentCommand: command } : {}),
-        ...(windowId ? { windowId } : {}),
-        ...(paneId ? { paneId } : {}),
-        ...(paneDead && deadStatus !== "" && Number.isInteger(status) ? { paneDeadStatus: status } : {}),
-      });
+      const [kind, a = "", b = "", c = ""] = line.split("\t", 4);
+      if (kind === "S") {
+        out.pid = Number(a);
+        out.socketPath = b;
+      } else if (kind === "P") {
+        if (b === "0") live.add(a);
+        if (Number(c) > 1) out.split = true;
+      } else if (kind === "W") {
+        const w = parseWindow(line.slice(2));
+        if (w) out.windows.push(w);
+      }
     }
-    return out;
+    out.livePanes = live.size;
+    return Number.isInteger(out.pid) && out.pid > 0 ? out : undefined;
   }
 
   async hasWindow(name: string): Promise<boolean> {

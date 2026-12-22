@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import Ajv2020 from "ajv/dist/2020";
-import { canonicalJson, EVENT_TYPES, type Event, SCHEMAS, TRANSCRIPT_MESSAGE_KINDS } from "../src";
+import { canonicalJson, EVENT_TYPES, type Event, SCHEMAS, THREAD_ICON_KINDS, TRANSCRIPT_MESSAGE_KINDS } from "../src";
 import * as fx from "./fixtures";
 
 const SCHEMA_DIR = join(import.meta.dir, "..", "schema");
@@ -398,6 +398,8 @@ describe("api bodies", () => {
       validate(def("DeleteGroupResponse"), { groupId: fx.group.id, projectId: fx.project.id, threadIds: [] }),
     ).toBe(true);
     expect(validate(def("UpdateThreadRequest"), { groupId: null })).toBe(true);
+    expect(validate(def("UpdateThreadRequest"), { icon: null })).toBe(true);
+    for (const icon of THREAD_ICON_KINDS) expect(validate(def("UpdateThreadRequest"), { icon }), icon).toBe(true);
     expect(validate(def("ListTerminalsResponse"), { threadId: "t", terminals: [fx.auxTerminal] })).toBe(true);
     expect(validate(def("CreateTerminalRequest"), {})).toBe(true);
     expect(validate(def("CreateTerminalRequest"), { title: "dev", cwd: "lane_0123456789abcdef" })).toBe(true);
@@ -432,6 +434,7 @@ describe("api bodies", () => {
       }),
     ).toBe(false);
     expect(validate(def("UpdateThreadRequest"), {})).toBe(false);
+    expect(validate(def("UpdateThreadRequest"), { icon: "key.fill" })).toBe(false);
     expect(validate(def("CreateGroupRequest"), { name: "" })).toBe(false);
     expect(validate(def("CreateGroupRequest"), { name: "a\nb" })).toBe(false);
     expect(validate(def("CreateGroupRequest"), { name: "x", color: "red" })).toBe(false);

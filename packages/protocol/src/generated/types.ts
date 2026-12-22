@@ -590,6 +590,10 @@ export type Thread = {
      */
     groupId?: string;
     /**
+     * The icon chosen for this thread. Absent: apps derive one from its title and branch.
+     */
+    icon?: ThreadIcon;
+    /**
      * Daemon-assigned id, e.g. thr_01j...; also the tmux window name.
      */
     id:   string;
@@ -718,6 +722,26 @@ export type Thread = {
      */
     worktreePath?: string;
 }
+
+/**
+ * The icon chosen for this thread. Absent: apps derive one from its title and branch.
+ *
+ * A chosen thread icon: a kind of work by name, never a symbol or file name.
+ */
+export type ThreadIcon = {
+    /**
+     * Name of the kind (`auth`, `docs`, …; THREAD_ICON_KINDS lists the ones known today). The
+     * list grows: show the derived icon for a name you do not know.
+     */
+    kind:  string;
+    setBy: ThreadIconSetBy;
+}
+
+/**
+ * `user`: picked in an app; Claude cannot change it. `claude`: picked through the MCP tool
+ * set_icon.
+ */
+export type ThreadIconSetBy = "user" | "claude";
 
 /**
  * `task`/`issue`: a tab running the claude TUI. `fork`: a claude fork of another thread.
@@ -3191,9 +3215,9 @@ export type CreateThreadResponse = {
 }
 
 /**
- * PATCH /v1/threads/:id (MCP rename_thread / set_status_note, app pin and done, move in the
- * tree). Absent keys are unchanged; statusNote null clears the note. title and statusNote
- * are single-line.
+ * PATCH /v1/threads/:id (MCP rename_thread / set_status_note / set_icon, app pin and done,
+ * move in the tree). Absent keys are unchanged; statusNote null clears the note. title and
+ * statusNote are single-line.
  */
 export type UpdateThreadRequest = {
     /**
@@ -3207,6 +3231,13 @@ export type UpdateThreadRequest = {
      * `parentThreadId`. Each thread whose group changed gets thread.updated.
      */
     groupId?: null | string;
+    /**
+     * Kind of the thread's icon (Thread.icon.kind); null: back to the derived one. Who sets it
+     * follows from the request: with X-Ccx-Thread-Id (the MCP server) it is Claude, and an icon
+     * the user picked then stays as it is (the response shows it); else the user. Daemons with
+     * the `thread.icon` capability.
+     */
+    icon?: null | string;
     /**
      * Move the thread in the tree. null: to the top level (sets `userDetached`, so fork
      * auto-detection never nests it again). A thread id: nest under that thread (same project,

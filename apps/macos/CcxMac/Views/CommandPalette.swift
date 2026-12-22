@@ -8,8 +8,9 @@ struct PaletteItem: Identifiable, Equatable {
     var title: String
     var subtitle: String
     var symbol: String
-    var status: ThreadStatus?
     var shortcut: String?
+    /// First in the list until something is typed.
+    var leads = false
 }
 
 /// Fuzzy-ish ranking: all query words must appear (title, then subtitle); prefix and title hits rank higher.
@@ -41,7 +42,7 @@ enum PaletteSearch {
 
     static func rank(_ items: [PaletteItem], query: String) -> [PaletteItem] {
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return items }
+        guard !q.isEmpty else { return items.filter(\.leads) + items.filter { !$0.leads } }
         return items.enumerated()
             .compactMap { i, item in score(item, query: q).map { (item, $0, i) } }
             .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.2 < $1.2 }
@@ -119,8 +120,7 @@ struct CommandPalette: View {
             let project = store.project(t.projectID)?.name ?? ""
             let group = t.groupID.flatMap { groupNames[$0] }
             let sub = [project, group, t.branch].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            out.append(PaletteItem(id: "t-\(t.id)", kind: .thread(t.id), title: t.title, subtitle: sub,
-                                   symbol: store.isTerminalThread(t) ? "terminal" : "sparkle", status: t.status))
+            out.append(PaletteItem(id: "t-\(t.id)", kind: .thread(t.id), title: t.title, subtitle: sub, symbol: "sparkle"))
         }
         for l in store.state.lanes {
             out.append(PaletteItem(id: "l-\(l.id)", kind: .lane(l.id), title: "\(l.repoName) · \(l.branch)",
@@ -137,6 +137,11 @@ struct CommandPalette: View {
             ("panel", "Toggle Agents Panel", "sidebar.right", "⌘B"),
             ("settings", "Settings…", "gearshape", "⌘,"),
         ]
+        let waiting = model.waitingCount
+        if waiting > 0 {
+            out.append(PaletteItem(id: "a-next-waiting", kind: .action("next-waiting"), title: "Go to Next Waiting Thread",
+                                   subtitle: "\(waiting) waiting", symbol: "exclamationmark.circle", shortcut: "⌃⌘↓", leads: true))
+        }
         let projectName = model.currentProjectId.flatMap { store.project($0)?.name } ?? ""
         for a in actions {
             out.append(PaletteItem(id: "a-\(a.0)", kind: .action(a.0), title: a.1,
@@ -161,6 +166,7 @@ struct CommandPalette: View {
             case "rename": if let t = model.selectedThread { model.sheet = .renameThread(t.id) }
             case "panel": model.toggleAgentsPanel()
             case "settings": openSettings()
+            case "next-waiting": model.goToNextWaiting()
             case "new-group": model.newGroup()
             case "drawer": model.toggleDrawer()
             case "drawer-new": if let t = model.activeThread { model.newDrawerTerminal(t.id) }
@@ -252,13 +258,13 @@ private struct PaletteRow: View {
     var body: some View {
         HStack(spacing: 10) {
             ZStack {
-                if let status = item.status {
-                    StatusDot(status: status, size: 7)
+                if case .thread(let id) = item.kind {
+                    ThreadMarkView(threadId: id, size: 20)
                 } else {
                     Image(systemName: item.symbol).font(.system(size: 12)).foregroundStyle(Chrome.textSecondary)
                 }
             }
-            .frame(width: 18)
+            .frame(width: 20)
             Text(item.title).font(.system(size: 13)).foregroundStyle(Chrome.textPrimary).lineLimit(1)
             if !item.subtitle.isEmpty {
                 Text(item.subtitle).font(.system(size: 11.5)).foregroundStyle(selected ? Chrome.textSecondary : Chrome.textTertiary).lineLimit(1)

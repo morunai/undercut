@@ -211,7 +211,11 @@ enum Automation {
             }
             if let data = try? JSONSerialization.data(withJSONObject: rows),
                let messages = try? JSONDecoder().decode([TranscriptMessage].self, from: data) {
-                model.store.apply(.transcriptAppended(threadId: thread.id, agentId: agentId, messages: messages))
+                Task {
+                    // Only an opened chat keeps messages.
+                    await model.store.loadTranscript(threadId: thread.id, agentId: agentId)
+                    model.store.apply(.transcriptAppended(threadId: thread.id, agentId: agentId, messages: messages))
+                }
             }
         case "finish-onboarding": model.daemon.finishOnboarding()
         case "open-thread": if parts.count > 1 { model.open(.thread(parts[1])) }
@@ -249,6 +253,8 @@ enum Automation {
         case "find-next": model.findNext(backwards: false)
         case "find-close": if let t = model.activeThread { model.history(t.id).close() }
         case "live": model.jumpToLive()
+        case "next-waiting": model.goToNextWaiting()
+        case "review-permission": model.automationReview += 1
         case "split": model.toggleSplit()
         case "move":
             let xy = (parts.count > 1 ? parts[1] : "").split(separator: ",").compactMap { Double($0) }
@@ -256,6 +262,7 @@ enum Automation {
         case "raise": DebugLaunch.setRaised(true)
         case "lower": DebugLaunch.setRaised(false)
         case "rename-tab": model.renamingTab = model.selectedTab
+        case "icon-picker": if parts.count > 1 { model.iconPicker = parts.contains("tab") ? .tab(parts[1]) : .row(parts[1]) }
         case "landing": if parts.count > 1 { model.projectLanding = parts[1] }
         case "add-project": if parts.count > 1 { Task { await model.addProject(path: String(command.dropFirst("add-project:".count))) } }
         case "selection-hint": model.selectionHintVisible = true

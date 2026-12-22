@@ -15,6 +15,7 @@ import { type ImageRef, MEDIA_MAX_BYTES, MEDIA_PARAMS } from "@ccx/protocol";
 import { folderGate } from "../access";
 import { CcxError } from "../errors";
 import type { TranscriptQuery } from "../interfaces";
+import { findInLines } from "./search";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -89,29 +90,33 @@ export function parseMediaQuery(threadId: string, params: URLSearchParams): Medi
   return { transcript, uuid, index: Number(rawIndex), source };
 }
 
-/** The line whose `uuid` is `uuid`, parsed; undefined when absent. Lines are matched textually first (cheap). */
-export async function findLine(path: string, uuid: string): Promise<Obj | undefined> {
-  const text = await Bun.file(path).text();
-  const needle = `"uuid":"${uuid}"`;
-  let at = text.indexOf(needle);
-  while (at !== -1) {
-    const start = text.lastIndexOf("\n", at) + 1;
-    const endNl = text.indexOf("\n", at);
-    const line = text.slice(start, endNl === -1 ? text.length : endNl);
+/** Where a line is in a file, as far as known. */
+export interface LineHint {
+  start: number;
+  length: number;
+}
+
+/** The line whose `uuid` is `uuid`, parsed; undefined when absent. Lines are matched by their bytes first (cheap). */
+export async function findLine(path: string, uuid: string, hint?: LineHint): Promise<Obj | undefined> {
+  const accept = (line: string): Obj | undefined => {
     try {
       const parsed = JSON.parse(line) as unknown;
       if (isObj(parsed) && parsed.uuid === uuid) return parsed;
     } catch {
       // partial / malformed line: keep looking
     }
-    at = text.indexOf(needle, at + needle.length);
-  }
-  return undefined;
+    return undefined;
+  };
+  return findInLines(path, `"uuid":"${uuid}"`, accept, hint);
 }
 
 /** Bytes + content type of the requested image. Throws CcxError(not_found / bad_request). */
-export async function readMedia(path: string, q: MediaQuery): Promise<{ body: Uint8Array; contentType: string }> {
-  const line = await findLine(path, q.uuid);
+export async function readMedia(
+  path: string,
+  q: MediaQuery,
+  hint?: LineHint,
+): Promise<{ body: Uint8Array; contentType: string }> {
+  const line = await findLine(path, q.uuid, hint);
   if (!line) throw new CcxError("not_found", `line ${q.uuid} not found in the transcript`);
   const content = isObj(line.message) ? line.message.content : undefined;
 
@@ -120,7 +125,7 @@ export async function readMedia(path: string, q: MediaQuery): Promise<{ body: Ui
     if (!hit) throw new CcxError("not_found", `no image ${q.index} in line ${q.uuid}`);
     const body = Buffer.from(hit.image.data, "base64");
     if (body.byteLength > MEDIA_MAX_BYTES) throw new CcxError("bad_request", "image too large");
-    return { body: new Uint8Array(body), contentType: hit.image.mediaType };
+    return { body, contentType: hit.image.mediaType };
   }
 
   // source=file: a path from a SendUserFile tool_use in this line.

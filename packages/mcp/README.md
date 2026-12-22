@@ -12,6 +12,7 @@ It is spawned by `claude` and talks to the ccx daemon over HTTP. It holds no sta
 | ----------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
 | `rename_thread`   | `title` (1–80 chars)                                                           | `PATCH /v1/threads/$CCX_THREAD_ID {title}`                                                       |
 | `set_status_note` | `note` (≤ 80 chars, `""` clears)                                               | `PATCH /v1/threads/$CCX_THREAD_ID {statusNote}`                                                  |
+| `set_icon`        | `icon` (a kind of work, `THREAD_ICON_KINDS`)                                   | `PATCH /v1/threads/$CCX_THREAD_ID {icon}`; an icon the user picked stays                         |
 | `spawn_fork`      | `name` (1–80), `prompt?`                                                       | `POST /v1/threads/$CCX_THREAD_ID/fork {title, prompt?}`                                          |
 | `spawn_thread`    | `project?` (name, id or repo dir name; defaults to current), `title`, `prompt` | `GET /v1/state` → `POST /v1/threads` (`worktree: true` unless the project is a workspace)        |
 | `list_threads`    | `project?`                                                                     | `GET /v1/state` → compact text tree                                                              |
@@ -33,7 +34,7 @@ my-app (id p1) — /src/my-app
 
 | Variable             | Set by                              | Meaning                                                                           |
 | -------------------- | ----------------------------------- | --------------------------------------------------------------------------------- |
-| `CCX_THREAD_ID`      | daemon, on the `claude` it launches | current thread; required by `rename_thread`, `set_status_note`, `spawn_fork`      |
+| `CCX_THREAD_ID`      | daemon, on the `claude` it launches | current thread; required by `rename_thread`, `set_status_note`, `spawn_fork`, …   |
 | `CCX_DAEMON_URL`     | daemon                              | base URL of the daemon API; loopback `http` only (the token never leaves the Mac) |
 | `CCX_HOME`           | optional                            | directory holding `token` (default `~/.ccx`)                                      |
 | `CCX_MCP_TIMEOUT_MS` | optional                            | override request timeouts (defaults 5 s; 30 s for spawns)                         |

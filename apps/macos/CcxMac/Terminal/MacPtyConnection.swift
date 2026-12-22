@@ -17,8 +17,9 @@ final class MacPtyConnection: @unchecked Sendable {
         case failed(String)
     }
 
-    /// Main thread: output is waiting in the buffer (called once until the next `drain()`).
-    var onOutputAvailable: @MainActor () -> Void = {}
+    /// Main thread: output is waiting in the buffer (called once until the next `drain()`; while `isHidden`, once more
+    /// when it can wait no longer, `soon`).
+    var onOutputAvailable: @MainActor (_ soon: Bool) -> Void = { _ in }
     var onState: @MainActor (State) -> Void = { _ in }
     /// Main thread: this connection's id and role (from `ready`, and `role` when size control moves).
     var onRole: @MainActor (_ clientId: String?, _ role: PtyRole?) -> Void = { _, _ in }
@@ -28,6 +29,8 @@ final class MacPtyConnection: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer: [UInt8] = []
     private var wakePending = false
+    private var soonPending = false
+    private var hidden = false
     private var socket: URLSessionWebSocketTask?
     private var receiver: Task<Void, Never>?
     private var pendingSize: (cols: Int, rows: Int)?
@@ -75,11 +78,50 @@ final class MacPtyConnection: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         wakePending = false
-        guard !buffer.isEmpty else { return [] }
+        soonPending = false
+        // Handed over, not copied: emptying it with its capacity kept would allocate that capacity again every time.
         let out = buffer
-        buffer.removeAll(keepingCapacity: true)
+        buffer = []
         return out
     }
+
+    /// Nobody sees the terminal: only output that cannot wait asks for a drain soon.
+    var isHidden: Bool {
+        get { lock.withLock { hidden } }
+        set { lock.withLock { hidden = newValue } }
+    }
+
+    /// Output a hidden terminal does not hold back: more than this, or something the emulator answers or passes on.
+    static let hiddenBacklog = 64 * 1024
+
+    /// Whether `data` may ask the terminal something (device attributes, status, modes, colours) or hand it something
+    /// (a copy, a title): anything but text, SGR, cursor, erase, scroll and mode changes. A sequence cut off at the end
+    /// counts, its rest is not known yet.
+    static func needsTerminal(_ data: Data) -> Bool {
+        data.withUnsafeBytes { (p: UnsafeRawBufferPointer) in
+            guard let base = p.baseAddress else { return false }
+            if memchr(base, 0x05, p.count) != nil { return true }   // ENQ
+            var i = 0
+            while i < p.count, let esc = memchr(base + i, 0x1b, p.count - i) {
+                i = base.distance(to: UnsafeRawPointer(esc)) + 1
+                guard i < p.count else { return true }
+                switch p[i] {
+                case UInt8(ascii: "]"), UInt8(ascii: "P"), UInt8(ascii: "_"), UInt8(ascii: "^"), UInt8(ascii: "X"), UInt8(ascii: "Z"):
+                    return true
+                case UInt8(ascii: "["):
+                    i += 1
+                    while i < p.count, (0x20...0x3f).contains(p[i]) { i += 1 }
+                    guard i < p.count else { return true }
+                    if !Self.quietFinals.contains(p[i]) { return true }
+                default: break
+                }
+            }
+            return false
+        }
+    }
+
+    /// CSI finals that only change the screen or a mode.
+    private static let quietFinals = Set("@ABCDEFGHIJKLMPSTXZ`abdefghlmr".utf8)
 
     var pendingBytes: Int {
         lock.lock()
@@ -121,7 +163,7 @@ final class MacPtyConnection: @unchecked Sendable {
         receiver = nil
         socket?.cancel(with: .normalClosure, reason: nil)
         if !wasFinished { onState(.closed("Closed")) }
-        onOutputAvailable = {}
+        onOutputAvailable = { _ in }
         onState = { _ in }
         onRole = { _, _ in }
     }
@@ -130,7 +172,8 @@ final class MacPtyConnection: @unchecked Sendable {
 
     private static let perfNeedle = Data("PERFMARK ".utf8)
 
-    private func append(_ data: Data) {
+    /// Output from the socket (internal: tests hand it in).
+    func append(_ data: Data) {
         if TerminalSession.perfProbe, let r = data.range(of: Self.perfNeedle) {
             let digits = data[r.upperBound...].prefix { $0 >= 0x30 && $0 <= 0x39 }
             if let ms = Double(String(decoding: digits, as: UTF8.self)), digits.count >= 13 {
@@ -141,12 +184,14 @@ final class MacPtyConnection: @unchecked Sendable {
         lock.lock()
         buffer.append(contentsOf: data)
         framesReceived += 1
-        let wake = !wakePending
+        let soon = !soonPending && (!hidden || buffer.count > Self.hiddenBacklog || Self.needsTerminal(data))
+        let wake = !wakePending || soon && hidden
         wakePending = true
+        if soon { soonPending = true }
         lock.unlock()
         if wake {
             DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated { self?.onOutputAvailable() }
+                MainActor.assumeIsolated { self?.onOutputAvailable(soon) }
             }
         }
     }
@@ -210,7 +255,7 @@ final class MacPtyConnection: @unchecked Sendable {
         lock.unlock()
         guard !was else { return }
         // Output that arrived before the end is still drawn.
-        onOutputAvailable()
+        onOutputAvailable(true)
         onState(state)
     }
 

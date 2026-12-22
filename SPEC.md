@@ -121,6 +121,7 @@ exit 0 without blocking Claude Code (except the permission hook, which falls bac
 | `spawn_thread(project, title, prompt)` | new thread, optionally in another project |
 | `list_threads(project?)` | list threads with status |
 | `set_status_note(note)` | short note shown under the tab title |
+| `set_icon(icon)` | the thread's icon by kind of work; an icon the user picked stays |
 
 Add to the global `CLAUDE.md`: "After you understand the task, call `rename_thread` with a short title."
 

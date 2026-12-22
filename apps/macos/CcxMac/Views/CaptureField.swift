@@ -87,6 +87,8 @@ struct CaptureField: NSViewRepresentable {
     var onEscape: () -> Void = {}
     /// ↑ (-1) / ↓ (+1); return true when handled.
     var onMove: ((Int) -> Bool)?
+    /// ← (-1) / → (+1); return true when handled, else the text cursor moves.
+    var onMoveSideways: ((Int) -> Bool)?
     /// The field lost the keyboard (click elsewhere): renames commit.
     var onFocusLost: (() -> Void)?
 
@@ -169,6 +171,10 @@ struct CaptureField: NSViewRepresentable {
                 return parent.onMove?(-1) ?? false
             case #selector(NSResponder.moveDown(_:)):
                 return parent.onMove?(1) ?? false
+            case #selector(NSResponder.moveLeft(_:)):
+                return parent.onMoveSideways?(-1) ?? false
+            case #selector(NSResponder.moveRight(_:)):
+                return parent.onMoveSideways?(1) ?? false
             default:
                 return false
             }

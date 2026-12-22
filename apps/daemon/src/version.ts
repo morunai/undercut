@@ -46,4 +46,5 @@ export const DAEMON_CAPABILITIES = [
   "prerequisites.signInUnknown",
   "recovery.verified",
   "jobs",
+  "thread.icon",
 ] as const;

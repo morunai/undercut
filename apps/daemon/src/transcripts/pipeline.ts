@@ -88,6 +88,14 @@ export interface TranscriptPipelineDeps {
   sweepIntervalMs?: number;
 }
 
+/** What one read of a transcript said about the session's name. */
+interface ReadTitles {
+  custom?: string;
+  ai?: string;
+  /** A `/rename` command was in it. */
+  explicit: boolean;
+}
+
 const FORK_VIAS: ReadonlySet<SessionLineageVia> = new Set(["fork", "branch", "background"]);
 const GONE_THREAD_STATUSES = new Set(["exited", "dormant", "failed"]);
 
@@ -99,6 +107,8 @@ export class TranscriptPipeline {
   private readonly lineageTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly lineageChecked = new Set<string>();
   private readonly seenNotifications = new Set<string>();
+  /** Session names in the parts of a large read so far, by path: the sink sees one read as one. */
+  private readonly partTitles = new Map<string, ReadTitles>();
   private sweeper?: ReturnType<typeof setInterval>;
   /** Pending async work (lineage, discovery), awaited by idle(). */
   private readonly inflight = new Set<Promise<unknown>>();
@@ -238,15 +248,20 @@ export class TranscriptPipeline {
   private titles(b: TailBatch, threadId: string): void {
     const sink = this.d.titles;
     if (!sink) return;
-    let custom: string | undefined;
-    let ai: string | undefined;
+    const read = this.partTitles.get(b.path) ?? { explicit: false };
     for (const m of b.meta) {
       if (m.kind !== "title") continue;
-      if (m.source === "custom-title") custom = m.title;
-      else if (m.source === "ai-title") ai = m.title;
+      if (m.source === "custom-title") read.custom = m.title;
+      else if (m.source === "ai-title") read.ai = m.title;
     }
+    read.explicit ||= b.messages.some((m) => m.kind === "local_command" && /^\/rename(\s|$)/.test(m.command ?? ""));
+    if (b.more) {
+      this.partTitles.set(b.path, read);
+      return;
+    }
+    this.partTitles.delete(b.path);
+    const { custom, ai, explicit } = read;
     if (custom === undefined && ai === undefined) return;
-    const explicit = b.messages.some((m) => m.kind === "local_command" && /^\/rename(\s|$)/.test(m.command ?? ""));
     const base = { threadId, sessionId: b.sessionId, explicit, newFile: b.newFile };
     try {
       if (ai !== undefined) sink.sessionTitled({ ...base, source: "ai-title", title: ai });

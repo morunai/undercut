@@ -102,6 +102,30 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(SidebarModel.build(state: s, groups: []).projects.map(\.name), ["mid", "alpha", "zeta"])
     }
 
+    // MARK: Next waiting (⌃⌘↓)
+
+    func testNextWaitingFollowsTheWholeSidebarAndWraps() {
+        var folded = bugs
+        folded.collapsed = true
+        let s = state([
+            t("thr_1", status: "needs_input", group: "grp_b"),
+            t("thr_2", status: "working"),
+            t("thr_3", project: "prj_2"),
+            t("thr_4", project: "prj_2", status: "needs_input", parent: "thr_3", created: 2_000),
+            t("thr_5", status: "done"),
+        ], projects: [Fixtures.projectJSON(id: "prj_1", name: "a"), Fixtures.projectJSON(id: "prj_2", name: "b")])
+        let m = SidebarModel.build(state: s, groups: [folded])
+        XCTAssertEqual(m.counts.input, 2)
+        XCTAssertEqual(m.nextWaiting(after: nil)?.id, "thr_1", "a folded group's threads count")
+        XCTAssertEqual(m.nextWaiting(after: "thr_1")?.id, "thr_4", "a fork in another project; its idle root is skipped")
+        XCTAssertEqual(m.nextWaiting(after: "thr_4")?.id, "thr_1", "wraps around")
+        XCTAssertEqual(m.nextWaiting(after: "thr_2")?.id, "thr_4", "from a thread that does not wait")
+        XCTAssertEqual(m.nextWaiting(after: "thr_5")?.id, "thr_1", "from a thread that is not in the open list")
+        let one = SidebarModel.build(state: state([t("thr_1", status: "needs_input"), t("thr_2")]), groups: [])
+        XCTAssertEqual(one.nextWaiting(after: "thr_1")?.id, "thr_1", "the only one waiting stays")
+        XCTAssertNil(SidebarModel.build(state: state([t("thr_1")]), groups: []).nextWaiting(after: "thr_1"))
+    }
+
     // MARK: Done
 
     func testDoneThreadsLeaveTheirGroupForTheDoneBucketAndCountsSkipThem() {
@@ -183,7 +207,9 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertNil(rows["thr_exit"]?.live, "a second line only while working or waiting")
         XCTAssertEqual(rows["thr_sh"]?.glyph, .shell)
         XCTAssertEqual(rows["thr_sh"]?.ports, [5173])
-        XCTAssertEqual(rows["thr_wt"]?.kindIcon, .branch)
+        XCTAssertEqual(rows["thr_wt"]?.place, .worktree(branch: nil))
+        XCTAssertEqual(rows["thr_sh"]?.place, .shell)
+        XCTAssertNil(rows["thr_work"]?.place)
     }
 
     func testActivityWorkingMakesAnIdleThreadWorking() {
@@ -346,6 +372,28 @@ final class SidebarModelTests: XCTestCase {
         let label = SidebarA11y.rowLabel(row, preview: false)
         XCTAssertTrue(label.hasPrefix("Fix login, needs your input"), label)
         XCTAssertTrue(label.contains("port 5173"), label)
+    }
+
+    /// The status comes first; the icon is decoration unless the user picked it; where it runs is said last.
+    func testRowAccessibilityLabelSaysThePlaceAndOnlyAPickedIcon() {
+        func label(_ extra: [String: Any]) -> String {
+            let s = state([t("thr_1", title: "Fix login", extra: extra)])
+            return SidebarA11y.rowLabel(SidebarModel.build(state: s, groups: []).projects[0].ungrouped[0].rows[0], preview: false)
+        }
+        XCTAssertEqual(label([:]), "Fix login, idle")
+        XCTAssertEqual(label(["icon": ["kind": "game", "setBy": "claude"]]), "Fix login, idle")
+        XCTAssertEqual(label(["icon": ["kind": "game", "setBy": "user"]]), "Fix login, idle, icon: Games")
+        XCTAssertEqual(label(["ownsWorktree": true, "worktreePath": "/tmp/wt", "branch": "fix/login"]),
+                       "Fix login, idle, In its own worktree, on fix/login")
+    }
+
+    /// Tabs, the palette and the pickers show what the row shows, forks included.
+    func testMarksAreTheRowsIconAndStatus() {
+        let s = state([t("thr_1", title: "Fix login", status: "needs_input"), t("thr_2", title: "Notes", kind: "terminal"),
+                       t("thr_f", title: "Release", status: "failed", extra: ["parentThreadId": "thr_1"])])
+        let m = SidebarModel.build(state: s, groups: [])
+        XCTAssertEqual(m.marks, ["thr_1": ThreadMark(icon: .kind(.auth), glyph: .waiting), "thr_2": ThreadMark(icon: .terminal, glyph: .shell),
+                                 "thr_f": ThreadMark(icon: .kind(.release), glyph: .failed)])
     }
 
     func testDrawerTabClicksSelectThenRename() {

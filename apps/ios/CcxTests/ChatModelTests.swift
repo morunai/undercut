@@ -100,6 +100,21 @@ struct ManageTests {
         return (store, task)
     }
 
+    @Test func pickAnIconAndGoBackToAutomatic() async {
+        let (store, task) = await store()
+        defer { task.cancel() }
+        let derived = store.state.icon(I.iosShell)
+        #expect(derived == .kind(.mobile))
+        #expect(await store.setIcon(I.iosShell, .game))
+        for _ in 0..<100 where store.state.icon(I.iosShell) == derived { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.state.icon(I.iosShell) == .kind(.game))
+        #expect(store.state.thread(I.iosShell)?.pickedIconLabel == "Games")
+        #expect(await store.setIcon(I.iosShell, nil))
+        for _ in 0..<100 where store.state.icon(I.iosShell) != derived { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.state.icon(I.iosShell) == derived)
+        #expect(store.state.thread(I.iosShell)?.icon == nil)
+    }
+
     @Test func renameAndDeleteThread() async {
         let (store, task) = await store()
         defer { task.cancel() }

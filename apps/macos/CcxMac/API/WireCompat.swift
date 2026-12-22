@@ -10,6 +10,7 @@ enum WireCompat {
         if let kind = obj["kind"] as? String, ThreadKind(rawValue: kind) == nil { obj["kind"] = ThreadKind.task.rawValue }
         if let status = obj["status"] as? String, ThreadStatus(rawValue: status) == nil { obj["status"] = ThreadStatus.idle.rawValue }
         if let oe = obj["openElsewhere"], !(oe is [String: Any]) { obj["openElsewhere"] = nil }
+        if let icon = obj["icon"], ((icon as? [String: Any])?["setBy"] as? String).flatMap(ThreadIconSetBy.init) == nil { obj["icon"] = nil }
     }
 
     static func normalizeActivity(_ obj: Any?) -> [String: Any]? {
@@ -41,7 +42,14 @@ enum WireCompat {
         }
     }
 
+    /// Decoded as it is when it holds nothing unknown; else normalized first. An unknown value makes the closed enums
+    /// throw, so what decodes needs no shim.
     static func decodeSnapshot(_ data: Data) throws -> StateSnapshot {
+        if let s = try? JSONDecoder().decode(StateSnapshot.self, from: data) { return s }
+        return try decodeSnapshotNormalized(data)
+    }
+
+    static func decodeSnapshotNormalized(_ data: Data) throws -> StateSnapshot {
         guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return try JSONDecoder().decode(StateSnapshot.self, from: data)
         }
@@ -57,6 +65,11 @@ enum WireCompat {
 
     /// One wire event → the shared reducer's event, or nil (unknown type, malformed).
     static func decodeEvent(_ data: Data) -> DaemonEvent? {
+        if let wire = try? JSONDecoder().decode(Event.self, from: data) { return DaemonEvent(event: wire) }
+        return decodeEventNormalized(data)
+    }
+
+    static func decodeEventNormalized(_ data: Data) -> DaemonEvent? {
         guard var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let type = root["type"] as? String, EventType(rawValue: type) != nil else { return nil }
         var payload = root["payload"] as? [String: Any] ?? [:]

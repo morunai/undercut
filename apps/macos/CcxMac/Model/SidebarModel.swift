@@ -5,16 +5,34 @@ enum TriageFilter: String, CaseIterable, Sendable {
     case input, working, all
 }
 
-/// Linear-style status glyph of a row.
+/// The status a row shows around its icon.
 enum SidebarGlyph: Equatable, Sendable {
     case working, waiting, idle, dormant, exited, failed, done
-    /// A plain shell (terminal thread without claude): the terminal icon stands in for the status.
+    /// A plain shell (terminal thread without claude): it rests like an idle thread.
     case shell
 }
 
-/// The small kind icon after the status glyph (Claude in the project folder needs none).
-enum SidebarKindIcon: Equatable, Sendable {
-    case none, claude, terminal, branch
+/// Where a thread works, when that is not simply Claude in the project folder. In the row's tooltip and VoiceOver label.
+enum SidebarPlace: Equatable, Sendable {
+    /// A plain shell.
+    case shell
+    /// A terminal tab running Claude.
+    case terminal
+    case worktree(branch: String?)
+
+    var text: String {
+        switch self {
+        case .shell: "Terminal"
+        case .terminal: "Terminal tab running Claude"
+        case .worktree(let branch): branch.map { "In its own worktree, on \($0)" } ?? "In its own worktree"
+        }
+    }
+}
+
+/// What stands for a thread wherever its title is shown: what it is about, and its status.
+struct ThreadMark: Equatable, Sendable {
+    var icon: WorkIcon
+    var glyph: SidebarGlyph
 }
 
 /// Second line of a working or waiting row: "✻ Refactoring… Update LoginStep.tsx" / "Bash · pnpm db:migrate".
@@ -51,7 +69,10 @@ struct SidebarRow: Identifiable, Equatable, Sendable {
     var title: String
     var status: ThreadStatus
     var glyph: SidebarGlyph
-    var kindIcon: SidebarKindIcon
+    var icon: WorkIcon
+    /// The icon in words, when the user picked it (VoiceOver).
+    var pickedIcon: String?
+    var place: SidebarPlace?
     /// 0 for the tree's root, +1 per fork level.
     var depth: Int
     var isTerminal: Bool
@@ -142,6 +163,8 @@ struct SidebarModel: Equatable, Sendable {
     var counts = SidebarCounts()
     /// Thread id → its group's colour (tabs show it as a square).
     var threadColors: [String: GroupColor] = [:]
+    /// Thread id → its icon and status, as its row shows them (tabs, palette, pickers).
+    var marks: [String: ThreadMark] = [:]
 
     // MARK: Build
 
@@ -182,12 +205,12 @@ struct SidebarModel: Equatable, Sendable {
             case .dormant: glyph = activelyWorking ? .working : .dormant
             case .working, .idle: glyph = activelyWorking || awaitingAgents ? .working : (plainShell ? .shell : .idle)
             }
-            let kindIcon: SidebarKindIcon = if t.kind == .terminal {
-                plainShell ? .none : .terminal
+            let place: SidebarPlace? = if t.kind == .terminal {
+                plainShell ? .shell : .terminal
             } else if t.ownsWorktree == true || (t.worktreePath.map { !$0.isEmpty } ?? false) {
-                .branch
+                .worktree(branch: t.branch)
             } else {
-                .none
+                nil
             }
             var live: SidebarLive?
             if awaitingAgents {
@@ -221,7 +244,8 @@ struct SidebarModel: Equatable, Sendable {
                 : glyph == .working && activity?.state == .working ? activity?.startedAt : nil
             let lanes = (lanesByThread[t.id] ?? []).sorted { $0.repoName < $1.repoName }.map(SidebarLane.init)
             return SidebarRow(id: t.id, projectId: t.projectID, groupId: groupId, rootId: rootId, title: t.title,
-                              status: t.status, glyph: glyph, kindIcon: kindIcon, depth: depth, isTerminal: t.kind == .terminal,
+                              status: t.status, glyph: glyph, icon: state.icons[t.id] ?? .of(t), pickedIcon: t.pickedIconLabel, place: place,
+                              depth: depth, isTerminal: t.kind == .terminal,
                               workingSince: since, updatedAt: t.updatedAt, live: live, exitTag: exitTag, ports: userPorts(t.ports),
                               lanes: lanes, runningAgents: agentsByThread[t.id]?.count ?? 0, pinned: t.pinned,
                               unmanaged: t.isUnmanaged, openElsewhere: t.openElsewhere != nil, canFork: !t.isUnmanaged && t.canFork != false,
@@ -283,6 +307,7 @@ struct SidebarModel: Equatable, Sendable {
             model.counts.all += dist.total
             for t in trees {
                 for r in t.rows {
+                    model.marks[r.id] = ThreadMark(icon: r.icon, glyph: r.glyph)
                     if let gid = r.groupId, let g = projectGroups.first(where: { $0.id == gid }) { model.threadColors[r.id] = g.color }
                 }
             }
@@ -386,6 +411,14 @@ struct SidebarModel: Equatable, Sendable {
     }
 
     func project(_ id: String) -> SidebarProject? { projects.first { $0.id == id } }
+
+    /// The next row that waits for you after `current` (⌃⌘↓): the sidebar's full order, whatever is folded or filtered
+    /// away, wrapping around once. `current` itself when nothing else waits; the first one when it is not in the list.
+    func nextWaiting(after current: String?) -> SidebarRow? {
+        let rows = projects.flatMap { p in (p.groups.flatMap(\.trees) + p.ungrouped).flatMap(\.rows) }
+        let start = rows.firstIndex { $0.id == current }.map { $0 + 1 } ?? 0
+        return (rows[start...] + rows[..<start]).first(where: \.isWaiting)
+    }
 
     /// Every visible row id in order (keyboard navigation, tests).
     func rowIds(expandedDone: Set<String> = []) -> [String] {

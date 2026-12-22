@@ -35,6 +35,11 @@ enum SheetRequest: Identifiable, Equatable {
     }
 }
 
+/// Where "Change Icon…" shows its popover: at the thread's row or at its tab.
+enum IconPickerTarget: Equatable {
+    case row(String), tab(String)
+}
+
 /// Window-level state and the actions behind menus, shortcuts, the sidebar and the tab bar.
 @MainActor
 @Observable
@@ -62,6 +67,7 @@ final class AppModel {
     var sheet: SheetRequest? {
         didSet { if sheet != oldValue { InputCapture.shared.refresh() } }
     }
+    var iconPicker: IconPickerTarget?
     var agentsPanelOpen = false
     /// Per-thread tool call id. The Claude transcript id can arrive later, on SubagentStart.
     private var chatAgentIds: [String: String] = [:]
@@ -128,6 +134,8 @@ final class AppModel {
     /// Debug automation hooks for the branch picker (screenshots).
     var automationBranchQuery: String?
     var automationBranchCreate = 0
+    /// Same for the permission banner: open its popover.
+    var automationReview = 0
     let pairing: PairingModel
     @ObservationIgnored let notifier = Notifier()
     @ObservationIgnored private var histories: [String: ThreadHistory] = [:]
@@ -166,6 +174,9 @@ final class AppModel {
         terminals.isScrolledBack = { [weak self] target in
             guard case .thread(let id) = target else { return false }
             return self?.histories[id]?.isScrolledBack ?? false
+        }
+        terminals.onClose = { [weak self] target in
+            if case .thread(let id) = target { self?.histories.removeValue(forKey: id)?.dispose() }
         }
         terminals.folders = { [weak self] target in self?.folders(of: target) }
         terminals.onClick = { [weak self] in
@@ -273,6 +284,7 @@ final class AppModel {
             await store.run()
         }
         observeStore()
+        if Self.ownsDockBadge(config, remote) { observeDockBadge() }
         if isRemote { measureLatency() }
     }
 
@@ -377,6 +389,31 @@ final class AppModel {
                 self.observeMembership()
             }
         }
+    }
+
+    // MARK: Dock badge
+
+    /// Only this Mac's own window badges the icon: not another Mac's, not a test or preview instance.
+    nonisolated static func ownsDockBadge(_ config: DaemonConfig, _ remote: RemoteMac?) -> Bool {
+        remote == nil && !config.isIsolated
+    }
+
+    /// How many threads wait for you, the sidebar's Input count; none while disconnected (the count would be stale).
+    var waitingCount: Int { store.isConnected ? store.sidebar.counts.input : 0 }
+
+    var dockBadge: String? { waitingCount > 0 ? "\(waitingCount)" : nil }
+
+    @ObservationIgnored var setDockBadge: @MainActor (String?) -> Void = { NSApp.dockTile.badgeLabel = $0 }
+    @ObservationIgnored private var shownDockBadge: String?
+
+    /// Reads the badge again after a change it depends on; the icon is touched only when the badge differs.
+    func observeDockBadge() {
+        let badge = withObservationTracking { dockBadge } onChange: {
+            Task { @MainActor [weak self] in self?.observeDockBadge() }
+        }
+        guard badge != shownDockBadge else { return }
+        shownDockBadge = badge
+        setDockBadge(badge)
     }
 
     // MARK: Tabs
@@ -557,9 +594,12 @@ final class AppModel {
         return h
     }
 
-    /// Typing while scrolled back jumps to live first; the wheel refreshes the position indicator.
+    /// Typing while scrolled back jumps to live first; the wheel refreshes the position indicator, which is polled only
+    /// while the terminal is on screen.
     func wire(_ session: TerminalSession, to history: ThreadHistory) {
         session.jumpToLive = { [weak history] in await history?.jumpToLive() }
+        session.onShownChange = { [weak history] shown in history?.isShown = shown }
+        history.isShown = session.isShown
     }
 
     func terminalSession(_ target: PtyTarget) -> TerminalSession {
@@ -590,10 +630,32 @@ final class AppModel {
     func showTerminal(_ threadId: String) {
         leaveChat(threadId)
         open(.thread(threadId))
+        showLive(threadId)
+    }
+
+    private func showLive(_ threadId: String) {
         let h = history(threadId)
         if h.isScrolledBack { Task { await h.jumpToLive() } }
         terminals.existing(.thread(threadId))?.scrolledBack = false
         focusMain(threadId)
+    }
+
+    /// ⌃⌘↓: the next thread that waits for you, in any project, open as a tab or not. It starts from the pane in use, so
+    /// pressing it again goes on to the one after. The terminal shows the request (a chat has no Allow / Deny).
+    func goToNextWaiting() {
+        guard let row = store.sidebar.nextWaiting(after: activeThread?.id) else { return }
+        let tab = TabID.thread(row.id)
+        if split == tab {
+            // Already on screen: move to its pane, the split stays.
+            projectLanding = nil
+            worktreeLanding = nil
+            splitFocused = true
+            leaveChat(row.id)
+            showLive(row.id)
+        } else {
+            splitFocused = false
+            if row.unmanaged { open(tab) } else { showTerminal(row.id) }
+        }
     }
 
     func jumpToLive() {

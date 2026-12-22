@@ -492,7 +492,7 @@ private struct AgentPage: View {
     let toolUseId: String
 
     var body: some View {
-        let agent = store.state.agents.first { $0.id == toolUseId }
+        let agent = store.state.agent(toolUseId, forThread: threadId)
         let call = store.feed(threadId: threadId, agentId: nil).toolCall(toolUseId: toolUseId)
         let agentKey = agent?.agentID.map { TranscriptKey(threadId: threadId, agentId: $0) }
         let feed = agentKey.map { store.feed(threadId: threadId, agentId: $0.agentId) }
@@ -777,7 +777,7 @@ private struct TaskCard: View {
     @ViewBuilder private var subtitle: some View {
         let kind = agent.kind == .shell ? "Shell" : "Agent"
         if agent.isLive {
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            TimelineView(.aligned(every: 1)) { ctx in
                 Text("\(kind) · \(Format.duration(ctx.date.timeIntervalSince(agent.startedDate)))")
                     .monospacedDigit()
             }
@@ -799,8 +799,8 @@ private struct UsagePage: View {
     let threadId: String
 
     var body: some View {
-        let line = store.state.statuslines[threadId]
-        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+        let line = store.state.statusline(threadId)
+        TimelineView(.aligned(every: 30)) { ctx in
             let now = ctx.date
             let lines = store.state.statuslines.values
             let five = AccountLimits.fiveHour(lines, now: now)

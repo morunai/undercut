@@ -91,7 +91,7 @@ final class Notifier {
             post(.needsInput, id: "input-\(id)", title: "\(t.title) needs your input",
                  body: "Claude is waiting for an answer.", info: ["threadId": id])
         } else if before == .working, status == .idle || status == .done {
-            let done = store.state.activities[id].flatMap { $0.state == .done ? $0.text : nil }
+            let done = store.state.activity(id).flatMap { $0.state == .done ? $0.text : nil }
             post(.finished, id: "done-\(id)", title: "\(t.title) is done", body: done ?? "Claude finished its turn.",
                  info: ["threadId": id])
         }

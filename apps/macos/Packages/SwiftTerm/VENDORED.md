@@ -47,5 +47,19 @@
    reset by a commit. `doCommand` knows the word movements and deletions; with Option as Meta, ⌥←, ⌥→ and ⌥⌦ send
    ESC b, f and d as Terminal.app does (upstream: `CSI 1;3D`, which shells do not bind). Tests: `CcxMacTests/TerminalInputTests.swift`,
    `TerminalSelectionTests.swift`.
+14. Selection (`selectionText`, `readSelectionText`): the text of 11 is read again only when one of its lines changed.
+15. Drawing (`Mac/RowPictures.swift`; hooks in `Apple/AppleTerminalView.swift`: `drawTerminalContents`, `updateDisplay`,
+   `prepareSegments`, `resetCaches`, `colorsChanged`): a row is laid out once per content (cells, selection, hovered link,
+   blink phase) into positioned glyphs and kept in a bounded cache, dropped with the font, the colours, the size or the
+   window. `updateDisplay` compares every screen row with what the view shows and invalidates only the rows that look
+   different, with the part of their ink that reaches into the neighbours (upstream: the whole range between the first
+   and the last touched row, less such ink: marks were cut off or left behind). Bands far apart are drawn one by one,
+   because AppKit joins invalid rectangles into one. A draw takes every row whose ink reaches into its rectangle, from the
+   top, so partial and full redraws give the same pixels. Rows with images, double-size lines or right-to-left text
+   have no picture and are drawn as upstream does, whenever the terminal reports them as touched. Tests:
+   `CcxMacTests/TerminalRedrawTests.swift`, `TerminalPerfTests.swift`.
+16. `Apple/BoxDrawingRenderer.swift`, `drawBoxDrawings`, `drawBlockElements`: colours go through `cachedCGColor` (a
+   `CGColor` per cell cost more than the line itself), and a horizontal rule is drawn as one line.
+17. `showNow()`: the terminal as it is now, for a view that just came into sight.
 
-To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–13, rebuild.
+To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–17, rebuild.

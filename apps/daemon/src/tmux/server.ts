@@ -196,6 +196,8 @@ export function createTmux(opts: CreateTmuxOptions): CliTmuxServer {
 }
 
 export class CliTmuxServer extends CliTmux implements TmuxServer {
+  private releases = 0;
+
   // -- TmuxServerControl ------------------------------------------------------------------------
 
   async configureServer(config: TmuxServerConfig): Promise<void> {
@@ -353,11 +355,17 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
       "-C",
       guardedRelease(` ; display-message -p ${RELEASED_MARK}`),
     ]);
+    this.releases++;
     if (r.code !== 0) {
       if (!(await this.hasWindow(name))) throw new CcxError("not_found", `tmux window "${name}" not found`);
       throw tmuxError("release", r, name);
     }
     return r.stdout.includes(RELEASED_MARK);
+  }
+
+  /** Counts tryRelease calls: a listing made before the last one may still call its window lazy (tmux/feed.ts). */
+  released(): number {
+    return this.releases;
   }
 
   /** true while window `name` runs a placeholder that has not been released. */
@@ -476,7 +484,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
    * marker line separates the outputs. Throws when any pane is missing (tmux stops at the first failing command);
    * callers fall back to capturePane per pane.
    */
-  async capturePanes(paneIds: readonly string[]): Promise<Map<string, string>> {
+  async capturePanes(paneIds: readonly string[], opts: { ansi?: boolean } = {}): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     if (paneIds.length === 0) return out;
     const marker = `__ccx_capture_${process.pid}_${Date.now()}__`;
@@ -484,7 +492,7 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
     for (const id of paneIds) {
       checkPaneId(id);
       if (args.length > 0) args.push(";");
-      args.push("capture-pane", "-p", "-t", id, ";", "display-message", "-p", marker);
+      args.push("capture-pane", "-p", ...(opts.ansi ? ["-e"] : []), "-t", id, ";", "display-message", "-p", marker);
     }
     const r = await this.run(args);
     if (r.code !== 0) throw paneError("capture-pane", r, paneIds.join(","));
