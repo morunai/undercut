@@ -264,7 +264,12 @@ private struct ChatColumn: View {
     private func showEarlier() async {
         let before = ChatPage(rows: rows, firstShown: firstShown)
         if before.earlier == nil {
-            await model.store.loadOlderTranscript(threadId: key.threadId, agentId: key.agentId)
+            // A page can vanish whole into the fold at the top: on to one that shows.
+            var cursor: String?
+            repeat {
+                cursor = feed.olderCursor
+                await model.store.loadOlderTranscript(threadId: key.threadId, agentId: key.agentId)
+            } while feed.hasOlder && feed.olderCursor != cursor && rows.first?.id == before.shown.first?.id
             // A page in front can take the first row away (its timestamp, the group it began).
             firstShown = before.shown.first { [rows] row in rows.contains { $0.id == row.id } }?.id
         }
@@ -499,7 +504,7 @@ private struct ChatRow: View {
         case .boundary(let m):
             HStack {
                 Rectangle().fill(Chrome.hairline).frame(height: 1)
-                Text(m.compactionText).font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary)
+                Text(m.compactionText).font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary).fixedSize()
                 Rectangle().fill(Chrome.hairline).frame(height: 1)
             }
         case .timestamp(_, let date):
