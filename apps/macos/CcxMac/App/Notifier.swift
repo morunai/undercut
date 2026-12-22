@@ -69,11 +69,15 @@ final class Notifier {
             if p.status == .pending {
                 guard !notifiedPermissions.contains(p.id) else { return }
                 notifiedPermissions.insert(p.id)
-                let title = store.thread(p.threadID)?.title ?? "Claude"
-                post(.permission, id: "perm-\(p.id)", title: "Claude wants to use \(p.toolName)",
-                     body: [title, p.summary].compactMap { $0 }.joined(separator: " — "),
-                     info: ["threadId": p.threadID, "permissionId": p.id, "digest": p.inputDigest],
-                     category: Self.permissionCategory)
+                let thread = store.thread(p.threadID)?.title ?? "Claude"
+                // A question is answered in the terminal and a plan is read first: those only open the thread.
+                let (title, said, category): (String, String?, String?) = switch PermissionAsk(p) {
+                case .question(let questions): ("Claude has a question", questions.first?.text, nil)
+                case .plan: ("Claude proposes a plan", nil, nil)
+                case .tool(let name): ("Claude wants to use \(name)", p.summary, Self.permissionCategory)
+                }
+                post(.permission, id: "perm-\(p.id)", title: title, body: [thread, said].compactMap { $0 }.joined(separator: " — "),
+                     info: ["threadId": p.threadID, "permissionId": p.id, "digest": p.inputDigest], category: category)
             } else {
                 withdraw("perm-\(p.id)")
             }

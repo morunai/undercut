@@ -10,6 +10,20 @@ final class PermissionDetailTests: XCTestCase {
         return PermissionDetail(Fixtures.decode(PermissionRequest.self, j))
     }
 
+    func testAQuestionAndAPlanAreNotAskedAsATool() {
+        func ask(_ tool: String, _ input: [String: Any]) -> PermissionAsk {
+            PermissionAsk(Fixtures.decode(PermissionRequest.self, ["id": "prm_1", "threadId": "thr_1", "toolName": tool, "toolInput": input,
+                                                                   "inputDigest": "d", "createdAt": 1, "expiresAt": 2, "status": "pending"]))
+        }
+        let question = ask("AskUserQuestion", ["questions": [["question": "Which database?",
+                                                              "options": [["label": "Postgres", "description": "The one in use"]]]]])
+        XCTAssertEqual(question, .question([ClaudeQuestion(text: "Which database?", options: [.init(label: "Postgres", detail: "The one in use")])]))
+        XCTAssertEqual(question.title, "Claude has a question")
+        XCTAssertEqual(ask("ExitPlanMode", ["plan": "# Move the cart"]).title, "Approve this plan?")
+        XCTAssertEqual(ask("Bash", ["command": "ls"]).title, "Allow Bash?")
+        XCTAssertEqual(ask("AskUserQuestion", [:]), .tool("AskUserQuestion"), "nothing to read: the request as it is")
+    }
+
     func testAWholeCommandOrPathNeedsNoReview() {
         let bash = detail("Bash", ["command": "bun test\n", "description": "Run the tests"], summary: "Bash: bun test")
         XCTAssertFalse(bash.omitted)

@@ -63,6 +63,13 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(i.running.isEmpty)
     }
 
+    func testAQuestionAndAPlanSayWhatTheyAre() {
+        let question: [String: Any] = ["questions": [["question": "Which database?", "options": [["label": "Postgres"]]]]]
+        let i = inbox([t("q", "needs_input"), t("p", "needs_input")], extra: ["permissions": [
+            permission("q", at: 2, tool: "AskUserQuestion", input: question), permission("p", at: 1, tool: "ExitPlanMode", input: ["plan": "# A"])]])
+        XCTAssertEqual(i.items.map(\.text), ["Which database?", "Plan to approve"])
+    }
+
     func testRunningThreadsLongestFirstWithTheOnesTheyStartedUnderThem() {
         let i = inbox([
             t("short", "working"),
@@ -257,6 +264,14 @@ final class InboxTests: XCTestCase {
         let narrow = try await render("inbox-narrow", InboxView(), m, size: CGSize(width: 440, height: 760))
         XCTAssertGreaterThan(colors(full), 40)
         XCTAssertGreaterThan(colors(narrow), 40)
+        let request = Fixtures.decode(PermissionRequest.self, permission("asks", at: 0, tool: "AskUserQuestion", input: ["questions": [
+            ["question": "Which database should the cart use?", "options": [["label": "Postgres", "description": "The one the shop uses"], ["label": "SQLite"]]],
+            ["question": "Move the old carts too?", "options": [["label": "Yes"], ["label": "No"]]]]]))
+        let asks = try await render("question", VStack(alignment: .leading, spacing: 20) {
+            PermissionBanner(request: request)
+            QuestionList(questions: ClaudeQuestion.all(toolName: request.toolName, input: request.input)) {}
+        }, m, size: CGSize(width: 620, height: 380))
+        XCTAssertGreaterThan(colors(asks), 20)
         _ = try await render("sidebar", SidebarView(), m, size: CGSize(width: 270, height: 520))
         let empty = model(FakeAPI())
         empty.store.load(snapshot([t("a", "idle")]))

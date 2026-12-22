@@ -182,7 +182,8 @@ ccx thread list
 - **Threads waiting for you:** ⌃⌘↓ (**Go to Next Waiting Thread**) opens the next one, in any project
   (in another Mac's window: that Mac's). The Dock icon shows how many are waiting on this Mac.
 - **Permission requests** show above the terminal with **Allow Once** and **Deny**. When the line there is shortened, **Review…**
-  shows the whole command or path first, with its other inputs; a click on the line does too.
+  shows the whole command or path first, with its other inputs; a click on the line does too. When Claude asks a
+  question, a click on it shows the choices, and **Show Terminal** goes where you answer it.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **macOS keeps asking for folders?** Settings → Background Service → **Full Disk Access** opens the switch in System
   Settings: turn on **Undercut Helper** (if it is not listed, drag it in with **Show Helper in Finder**). Updates keep

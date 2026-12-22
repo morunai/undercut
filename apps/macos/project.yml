@@ -73,6 +73,8 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Model/SlashCommandIntent.swift
         group: Shared
+      - path: ../ios/Ccx/Model/ClaudeQuestion.swift
+        group: Shared
       - path: ../ios/Ccx/Model/ToolSections.swift
         group: Shared
       - path: ../ios/Ccx/Model/LineDiff.swift

@@ -16,11 +16,20 @@ struct PermissionBanner: View {
     @State private var sending: Bool?
 
     var body: some View {
+        let ask = PermissionAsk(request)
+        if case .question(let questions) = ask {
+            QuestionBanner(threadId: request.threadID, ask: ask, questions: questions)
+        } else {
+            permission(ask)
+        }
+    }
+
+    private func permission(_ ask: PermissionAsk) -> some View {
         // Without the tool's name ("Bash: bun run deploy"): the title has it.
         let line = request.summary == request.toolName ? nil : request.summary.map { String($0.trimmingPrefix("\(request.toolName): ")) }
         let whole = detail?.omitted == false && (line == nil || !cut)
-        Banner(symbol: "shield.lefthalf.filled", tint: .ccxStatusNeedsInputDot, title: "Allow \(request.toolName)?",
-               detail: line, onDetail: { reviewing = true }, onDetailCut: { cut = $0 }) {
+        return Banner(symbol: ask.symbol, tint: .ccxStatusNeedsInputDot, title: ask.title,
+                      detail: line, onDetail: { reviewing = true }, onDetailCut: { cut = $0 }) {
             Button { decide(allow: false) } label: { BusyLabel("Deny", busy: sending == false) }
                 .buttonStyle(SecondaryButtonStyle())
                 .disabled(sending != nil)
@@ -52,11 +61,80 @@ struct PermissionBanner: View {
         Task {
             // Answered: the banner goes when the daemon says so. Failed: it can be answered again.
             let ok = await model.store.run(allow ? "Couldn't allow it" : "Couldn't deny it") {
-                try await model.api.decidePermission(id: p.id, threadId: p.threadID, inputDigest: p.inputDigest, allow: allow)
+                try await model.api.decidePermission(id: p.id, threadId: p.threadID, inputDigest: p.inputDigest, allow: allow, message: nil)
             }
             if ok { try? await Task.sleep(for: .seconds(10)) }
             sending = nil
         }
+    }
+}
+
+/// What Claude asks with its question tool. It is answered in the terminal: allowing the call picks no option.
+private struct QuestionBanner: View {
+    @Environment(AppModel.self) private var model
+    let threadId: String
+    let ask: PermissionAsk
+    let questions: [ClaudeQuestion]
+    @State private var reading = false
+
+    var body: some View {
+        let more = questions.count > 1 ? " (+\(questions.count - 1) more)" : ""
+        Banner(symbol: ask.symbol, tint: .ccxStatusNeedsInputDot, title: ask.title,
+               detail: (questions.first?.text ?? "") + more, onDetail: { reading = true }) {
+            Button("Show Terminal") { model.showTerminal(threadId) }
+                .buttonStyle(PrimaryButtonStyle())
+                .popover(isPresented: $reading, arrowEdge: .bottom) {
+                    QuestionList(questions: questions) {
+                        reading = false
+                        model.showTerminal(threadId)
+                    }
+                }
+        }
+        .onChange(of: model.automationReview) { reading = true }
+        .accessibilityIdentifier("banner.question")
+    }
+}
+
+/// The popover: every question with its options.
+struct QuestionList: View {
+    let questions: [ClaudeQuestion]
+    let showTerminal: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(Array(questions.enumerated()), id: \.offset) { _, question in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(question.text).font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
+                            ForEach(Array(question.options.enumerated()), id: \.offset) { n, option in
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text("\(n + 1).").monospacedDigit().foregroundStyle(Chrome.textTertiary)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(option.label).foregroundStyle(Chrome.textPrimary)
+                                        if let detail = option.detail, !detail.isEmpty {
+                                            Text(detail).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
+                                        }
+                                    }
+                                }
+                                .font(.system(size: 12))
+                            }
+                        }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+            }
+            .frame(maxHeight: PermissionReview.maxHeight)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Show Terminal", action: showTerminal).buttonStyle(PrimaryButtonStyle())
+            }
+        }
+        .padding(PermissionReview.padding)
+        .frame(width: PermissionReview.width)
     }
 }
 
@@ -65,15 +143,15 @@ private struct PermissionReview: View {
     var request: PermissionRequest
     var detail: PermissionDetail
     var decide: (Bool) -> Void
-    private static let width: CGFloat = 480
-    private static let padding: CGFloat = 14
-    private static let maxHeight: CGFloat = 320
+    static let width: CGFloat = 480
+    static let padding: CGFloat = 14
+    static let maxHeight: CGFloat = 320
 
     var body: some View {
         let text = PermissionText.styled(detail)
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Allow \(request.toolName)?")
+                Text(PermissionAsk(request).title)
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
                 if let note = detail.note, !note.isEmpty {
                     Text(note).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary).lineLimit(3)

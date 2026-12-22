@@ -373,7 +373,8 @@ final class AppModel {
         notifier.decide = { [weak self] pid, tid, digest, allow in
             guard let self else { return }
             await self.store.run(allow ? "Couldn't allow it" : "Couldn't deny it") {
-                try await self.api.decidePermission(id: pid, threadId: tid, inputDigest: digest, allow: allow)
+                try await self.api.decidePermission(id: pid, threadId: tid, inputDigest: digest, allow: allow,
+                                                      message: allow ? nil : "Denied from the \(Brand.name) notification.")
             }
         }
         keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) {

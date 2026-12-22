@@ -209,8 +209,8 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         try record("createWorktree \(projectId) \(branch)")
         return createdThread
     }
-    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool) async throws {
-        try record("permission \(id) \(allow ? "allow" : "deny")")
+    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool, message: String?) async throws {
+        try record("permission \(id) \(allow ? "allow" : "deny")" + (message.map { ": \($0)" } ?? ""))
     }
     func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread {
         try record("createThread \(projectId) \(kind.rawValue)" + (groupId.map { " group=\($0)" } ?? ""))
