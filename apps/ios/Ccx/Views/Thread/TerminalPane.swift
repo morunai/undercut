@@ -23,11 +23,15 @@ struct TerminalPane: View {
     @State private var bridge = TerminalBridge()
     @State private var showSizeInfo = false
 
+    private var hasTerminal: Bool { store.client.ptyRequest(target, cols: 80, rows: 24, role: .viewer) != nil }
+    /// Without a terminal to look at (the mock), the shell counts as empty.
+    private var untouched: Bool { !hasTerminal || bridge.screenEmpty && !bridge.typed }
+
     var body: some View {
         Group {
             if let unavailableReason {
                 unavailable(unavailableReason)
-            } else if store.client.ptyRequest(target, cols: 80, rows: 24, role: .viewer) == nil {
+            } else if !hasTerminal {
                 unavailable("The mock daemon has no terminal. Connect to a real \(Brand.name) daemon to see the Claude Code TUI.")
             } else {
                 VStack(spacing: 0) {
@@ -44,7 +48,11 @@ struct TerminalPane: View {
         }
         .background(CCXTerminal.background)
         .overlay(alignment: .bottom) {
-            if let thread { ShellActions(thread: thread).padding(.bottom, CCXSpace.s12) }
+            if let thread {
+                ShellActions(thread: thread, untouched: untouched)
+                    .padding(.bottom, CCXSpace.s12)
+                    .animation(.easeOut(duration: 0.18), value: untouched)
+            }
         }
         .onChange(of: store.wakes) { bridge.coordinator?.wake() }
         // The daemon is back (it restarted, or the phone found it again).
@@ -116,34 +124,37 @@ struct TerminalPane: View {
     /// "Use This iPhone's Size".
     @ViewBuilder private var sizeBar: some View {
         if target.sizeControlId != nil, link == .ready || link == .reattaching, bridge.info.role != nil {
-            Button { showSizeInfo = true } label: {
-                HStack(spacing: CCXSpace.s6) {
-                    Image(systemName: bridge.info.role == .primary ? "iphone" : "laptopcomputer")
-                    Text(bridge.info.label)
-                        .monospacedDigit()
-                    Spacer(minLength: CCXSpace.s8)
-                    if bridge.info.role == .viewer {
-                        Text("Pinch to zoom")
-                            .foregroundStyle(Color.ccxTextTertiary)
+            HStack(spacing: CCXSpace.s8) {
+                Button { showSizeInfo = true } label: {
+                    HStack(spacing: CCXSpace.s6) {
+                        Image(systemName: bridge.info.role == .primary ? "iphone" : "laptopcomputer")
+                        Text(bridge.info.label).monospacedDigit()
+                        Image(systemName: "info.circle")
+                        Spacer(minLength: 0)
                     }
-                    Image(systemName: "info.circle")
+                    .contentShape(.rect)
                 }
-                .font(CCXFont.meta)
-                .foregroundStyle(Color.ccxTextSecondary)
-                .padding(.horizontal, CCXSpace.s12)
-                .padding(.vertical, CCXSpace.s6)
-                .contentShape(.rect)
+                .accessibilityIdentifier("terminal.size")
+                .accessibilityLabel(bridge.info.label)
+                .accessibilityValue(bridge.info.role?.rawValue ?? "")
+                .popover(isPresented: $showSizeInfo) {
+                    SizeControlInfo(bridge: bridge) { showSizeInfo = false }
+                        .presentationCompactAdaptation(.popover)
+                }
+                if bridge.info.role == .viewer {
+                    Button("Fit iPhone") { Task { await bridge.choose(phoneSize: true) } }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Color.ccxAccentDefault)
+                        .accessibilityIdentifier("terminal.fit")
+                }
             }
+            .font(CCXFont.meta)
+            .foregroundStyle(Color.ccxTextSecondary)
+            .padding(.horizontal, CCXSpace.s12)
+            .padding(.vertical, CCXSpace.s6)
             .buttonStyle(.plain)
             .background(Color.ccxSurfacePanel)
             .overlay(alignment: .bottom) { Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline) }
-            .accessibilityIdentifier("terminal.size")
-            .accessibilityLabel(bridge.info.label)
-            .accessibilityValue(bridge.info.role?.rawValue ?? "")
-            .popover(isPresented: $showSizeInfo) {
-                SizeControlInfo(bridge: bridge) { showSizeInfo = false }
-                    .presentationCompactAdaptation(.popover)
-            }
         }
     }
 
@@ -170,15 +181,15 @@ private struct SizeControlInfo: View {
                 .font(CCXFont.bodyStrong)
                 .foregroundStyle(Color.ccxTextPrimary)
             Text(bridge.info.role == .primary
-                 ? "The terminal is sized for this iPhone, on the Mac too. Give the size back so the Mac's window fills its tab again."
-                 : "This iPhone only watches, so it never squeezes the terminal on your Mac. Pinch to zoom, drag to pan. Using this iPhone's size makes the window phone-sized everywhere, also on the Mac, until you give it back.")
+                 ? "The terminal fits this iPhone, so it is narrow on the Mac too. The Mac gets its size back when you leave or when someone types there. Terminals open like this until you give the size back here."
+                 : "Pinch to zoom, drag to pan. With this iPhone's size the terminal fits the screen, and is narrow on the Mac too until you leave or someone types there.")
                 .font(CCXFont.row)
                 .foregroundStyle(Color.ccxTextSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button {
                 working = true
                 Task {
-                    if bridge.info.role == .primary { await bridge.giveBack() } else { await bridge.takeSize() }
+                    await bridge.choose(phoneSize: bridge.info.role != .primary)
                     working = false
                     close()
                 }
@@ -201,6 +212,8 @@ private struct SizeControlInfo: View {
 private struct ShellActions: View {
     @Environment(AppStore.self) private var store
     let thread: CcxThread
+    /// An empty shell nobody typed in: only there "Start Claude" is offered, as on the Mac.
+    let untouched: Bool
     @State private var working = false
 
     var body: some View {
@@ -213,7 +226,7 @@ private struct ShellActions: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("terminal.exit")
             }
-        } else if thread.kind == .terminal, thread.claudeRunning != true, ShellState.atPrompt(thread) {
+        } else if untouched || working, thread.kind == .terminal, thread.claudeRunning != true, ShellState.atPrompt(thread) {
             Button {
                 working = true
                 Task {
@@ -276,11 +289,21 @@ final class TerminalBridge {
     }
 
     var info = Info()
+    /// The screen shows little more than a prompt; false until it was looked at.
+    var screenEmpty = false
+    /// Someone typed here on this iPhone.
+    var typed = false
     /// When typing last went to a connection that was gone.
     var lostInput: Date?
     /// The controller before this iPhone took the size (to give it back).
     var previousController: String?
     @ObservationIgnored weak var coordinator: TerminalHostCoordinator?
+
+    /// Whether terminals open at this iPhone's size; what the size button last chose.
+    static var fitsPhone: Bool {
+        get { UserDefaults.standard.object(forKey: "ccx.terminal.fitsPhone") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "ccx.terminal.fitsPhone") }
+    }
 
     func takeSize() async {
         previousController = info.controller?.clientID == info.clientId ? previousController : info.controller?.clientID
@@ -291,6 +314,12 @@ final class TerminalBridge {
         guard let previous = previousController else { return }
         await coordinator?.giveSizeControl(to: previous)
         previousController = nil
+    }
+
+    /// The size button's choice, kept for the terminals opened later.
+    func choose(phoneSize: Bool) async {
+        Self.fitsPhone = phoneSize
+        if phoneSize { await takeSize() } else { await giveBack() }
     }
 }
 
@@ -308,8 +337,14 @@ private struct TerminalHost: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> TerminalZoomView {
-        let view = SizedTerminalView(frame: CGRect(x: 0, y: 0, width: 390, height: 600),
-                                     font: UIFont.monospacedSystemFont(ofSize: 10, weight: .regular))
+        let regular = UIFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        let strong = UIFont.monospacedSystemFont(ofSize: 10.5, weight: .semibold)
+        func italic(_ font: UIFont) -> UIFont {
+            font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic))
+                .map { UIFont(descriptor: $0, size: 0) } ?? font
+        }
+        let view = SizedTerminalView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), font: regular)
+        view.setFonts(normal: regular, bold: strong, italic: italic(regular), boldItalic: italic(strong))
         view.terminalDelegate = context.coordinator
         view.nativeBackgroundColor = UIColor(CCXTerminal.background)
         view.nativeForegroundColor = UIColor(CCXTerminal.foreground)
@@ -320,9 +355,11 @@ private struct TerminalHost: UIViewRepresentable {
                             blue: UInt16(hex & 0xff) * 257)
         })
         view.keyboardAppearance = .dark
+        view.inputAccessoryView = TerminalKeyBar(terminal: view)
         // Steady cursor: a blinking caret is a never-ending animation (battery, and UI tests never see the app idle).
         view.getTerminal().setCursorStyle(.steadyBlock)
         view.accessibilityIdentifier = "terminal.view"
+        view.onTyped = { [bridge] in if !bridge.typed { bridge.typed = true } }
         let zoom = TerminalZoomView(terminal: view)
         zoom.backgroundColor = UIColor(CCXTerminal.background)
         zoom.onFirstLayout = { [weak coordinator = context.coordinator] in coordinator?.connect() }
@@ -359,6 +396,8 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
     private var quiet: Task<Void, Never>?
     /// The last ending was a lost connection: coming back to the app tries again.
     private var canReattach = false
+    /// The Mac took the size back while this terminal was open: it keeps it, also after a lost connection.
+    private var reclaimed = false
     private var startedAt = ContinuousClock.now
 
     /// How often a viewer asks who controls the size (the Mac's window can be resized any time).
@@ -403,6 +442,7 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
         }
         connection.onRole = { [weak self] role, clientId in self?.roleChanged(role, clientId: clientId) }
         self.connection = connection
+        bridge.info.role = nil
         startedAt = .now
         Task { [weak self, client, target] in
             // A lane shell window is created on demand; a thread window already exists.
@@ -494,6 +534,9 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
     // MARK: Size control
 
     private func roleChanged(_ role: PtyRole, clientId: String?) {
+        let before = bridge.info.role
+        if before == .primary, role == .viewer { reclaimed = true }
+        if role == .primary { reclaimed = false }
         bridge.info.role = role
         bridge.info.clientId = clientId
         sizePoll?.cancel()
@@ -501,10 +544,24 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
         case .primary:
             // This terminal sets the window size: fill the phone.
             zoom?.setGrid(nil)
+            zoom?.layoutIfNeeded()
             if let terminal = view?.getTerminal() { connection?.resize(cols: terminal.cols, rows: terminal.rows) }
-            Task { await refreshSize() }
-        case .viewer:
             sizePoll = Task { [weak self] in
+                // The daemon has the new size a moment later; the bar says it.
+                for wait in [Duration.milliseconds(400), .seconds(2)] {
+                    try? await Task.sleep(for: wait)
+                    if Task.isCancelled { return }
+                    await self?.refreshSize()
+                }
+            }
+        case .viewer:
+            let fits = before == nil && !reclaimed && TerminalBridge.fitsPhone
+            sizePoll = Task { [weak self] in
+                if fits {
+                    // Who has the size now is who gets it back.
+                    await self?.refreshSize()
+                    await self?.bridge.takeSize()
+                }
                 while !Task.isCancelled {
                     await self?.refreshSize()
                     try? await Task.sleep(for: Self.sizePollInterval)
@@ -545,9 +602,10 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
             try? await Task.sleep(for: .milliseconds(300))
             guard let self, let view = self.view else { return }
             let terminal = view.getTerminal()
-            view.accessibilityValue = (0..<terminal.rows)
-                .compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }
-                .joined(separator: "\n")
+            let lines = (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }
+            view.accessibilityValue = lines.joined(separator: "\n")
+            let empty = lines.count { !$0.isEmpty } <= 2
+            if empty != self.bridge.screenEmpty { self.bridge.screenEmpty = empty }
             self.screenDump = nil
         }
     }
@@ -634,6 +692,8 @@ final class TerminalZoomView: UIScrollView, UIScrollViewDelegate {
     private func relayout() {
         let wasZoom = zoomScale
         zoomScale = 1
+        // Without a grid nothing zooms any more, so the scroll view leaves the last scale on the terminal.
+        terminal.transform = .identity
         if let grid {
             let content = TerminalSizing.contentSize(grid, cell: TerminalSizing.cellSize(font: terminal.font))
             terminal.frame = CGRect(origin: .zero, size: content)
@@ -685,6 +745,19 @@ final class TerminalZoomView: UIScrollView, UIScrollViewDelegate {
 
 /// Keeps the cursor steady when the program asks for a blinking one (DECSCUSR).
 final class SizedTerminalView: TerminalView {
+    /// A key, a paste or a key of the bar; not the emulator's own replies.
+    var onTyped: (() -> Void)?
+
+    override func insertText(_ text: String) {
+        onTyped?()
+        super.insertText(text)
+    }
+
+    override func paste(_ sender: Any?) {
+        onTyped?()
+        super.paste(sender)
+    }
+
     override func cursorStyleChanged(source: Terminal, newStyle: CursorStyle) {
         let steady: CursorStyle = switch newStyle {
         case .blinkBlock, .steadyBlock: .steadyBlock

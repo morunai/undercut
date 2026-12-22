@@ -181,11 +181,14 @@ try {
     log(`approved: device ${decision.device.id}`);
     const device = decision.device.id;
 
-    // Wait until the phone took size control on purpose, then revoke it.
-    await until("phone takes size control", async () => {
-      const sc = await api<{ controller?: { deviceId?: string; cols: number; rows: number } }>("GET", `/v1/threads/${thread.id}/size-control`);
-      return sc.controller?.deviceId === device ? sc.controller : undefined;
-    }, 240_000);
+    // The terminal opens at the phone's size; the test gives it back to the Mac, takes it again, then the device is revoked.
+    const controlledBy = (phone: boolean) => async () => {
+      const sc = await api<{ controller?: { deviceId?: string } }>("GET", `/v1/threads/${thread.id}/size-control`);
+      return sc.controller && (sc.controller.deviceId === device) === phone ? sc.controller : undefined;
+    };
+    await until("phone sets the size on opening", controlledBy(true), 240_000);
+    await until("Mac has its size back", controlledBy(false), 60_000);
+    await until("phone takes size control", controlledBy(true), 120_000);
     const sc = await api<{ controller?: { cols: number; rows: number } }>("GET", `/v1/threads/${thread.id}/size-control`);
     log(`phone controls the size now (${sc.controller?.cols}×${sc.controller?.rows}); revoking in 4 s`);
     await sleep(4000);
