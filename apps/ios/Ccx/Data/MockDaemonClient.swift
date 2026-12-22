@@ -177,6 +177,25 @@ actor MockDaemonClient: DaemonClient {
         try await readQueue(threadId)
     }
 
+    func listModels() async throws -> [ClaudeModel] { MockFixture.models }
+
+    /// Asks before another model, as Claude Code does once there is a conversation.
+    func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse {
+        try? await Task.sleep(for: .milliseconds(300))
+        guard let line = state.statuslines[threadId] else { throw MockError.unknownThread(threadId) }
+        if request.model != nil, request.confirm != true {
+            return SetModelResponse(applied: false, confirm: "Your next response will be slower and use more tokens. This conversation is cached for the current model.")
+        }
+        var changes: [String: JSONValue?] = [:]
+        if let model = MockFixture.models.first(where: { $0.id == request.model }) {
+            changes["model"] = .string(ModelChoice.words(model).title)
+            changes["modelId"] = model.modelID.map(JSONValue.string)
+        }
+        if let effort = request.effort { changes["effort"] = .string(effort) }
+        emit(.statusline(line.patched(changes)))
+        return SetModelResponse(applied: true, confirm: nil)
+    }
+
     private func readQueue(_ threadId: String) async throws {
         guard let next = queue[threadId], !next.isEmpty else { return }
         queue[threadId] = nil

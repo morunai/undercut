@@ -61,6 +61,7 @@
 		48AD61D6579850BCCE61DFB7 /* CommandPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = 703C248E6EC074AFA038BE0D /* CommandPalette.swift */; };
 		4B36EDFE58D0A3F6EEF06768 /* FileSendsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E516188C41425349409B7B /* FileSendsView.swift */; };
 		4C412DC7A99482A8499F8488 /* scroll.stream in Resources */ = {isa = PBXBuildFile; fileRef = 8B3D4AF9D5BA57EA9CD255CF /* scroll.stream */; };
+		4F2EADAFE5D99392B449708E /* ModelMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FA4432581808D867CB8EFA3 /* ModelMenu.swift */; };
 		553ED026BE2E9D6B6655E7F9 /* PtyConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A6CD2AA68984554D0AC2BDB /* PtyConnection.swift */; };
 		58344F7B2C3E74ECBDB4CBBD /* TerminalDrawer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2024C9612E9DB56A5577E93 /* TerminalDrawer.swift */; };
 		5AF769DEE6B3DF4CEC8B08EA /* CcxMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03A84A29C42BFBB051FE18DF /* CcxMacApp.swift */; };
@@ -78,6 +79,7 @@
 		752D79A4E16743673ABE3344 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDDE2E9B878FA712B0BC22A2 /* AppModel.swift */; };
 		7629D542100456130FC57F5C /* UsageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B23664043692131F91303DF0 /* UsageView.swift */; };
 		77BA502EF1094DA1473F6F0E /* Fixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C447853C1C254C3B58C2A4F /* Fixtures.swift */; };
+		7922AD9288A9A867B72EE230 /* ModelChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE4FD4282EEC8E8A4AD1FF17 /* ModelChoice.swift */; };
 		79F1E0D8377A75E4F4B2915F /* DeletePlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = 959BA5A09ADD8F6957F6DF48 /* DeletePlan.swift */; };
 		7ACC618086E207220285AE85 /* PermissionDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DA8E67707447D2CAF7BA757 /* PermissionDetail.swift */; };
 		7B7688096DD935244E5AECF6 /* TerminalInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C18DC63E5C36AD1DC14F6B2 /* TerminalInputTests.swift */; };
@@ -199,6 +201,7 @@
 		1BC2970DE010194C1247D324 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		1C46358F6BB65F05AFC7033E /* TerminalPath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPath.swift; sourceTree = "<group>"; };
 		1CABDB2ACB0283FA1ADA2763 /* ErrorText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErrorText.swift; sourceTree = "<group>"; };
+		1FA4432581808D867CB8EFA3 /* ModelMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelMenu.swift; sourceTree = "<group>"; };
 		1FCD89C304A99B8EB1A2E731 /* LiveDaemonClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LiveDaemonClient.swift; path = ../ios/Ccx/Data/LiveDaemonClient.swift; sourceTree = "<group>"; };
 		25A98A2045D8187A07FF17E3 /* TerminalRedrawTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalRedrawTests.swift; sourceTree = "<group>"; };
 		268590EF94CDA3F185F87203 /* Groups.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Groups.swift; sourceTree = "<group>"; };
@@ -310,6 +313,7 @@
 		CD22B9EA45110725419F381B /* DaemonManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonManager.swift; sourceTree = "<group>"; };
 		CD5F911459025C5DC33B7D40 /* ThreadHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadHistory.swift; sourceTree = "<group>"; };
 		CE1F82AE7E499FDB6EA38B47 /* PairingFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PairingFlow.swift; path = ../ios/Ccx/App/PairingFlow.swift; sourceTree = "<group>"; };
+		CE4FD4282EEC8E8A4AD1FF17 /* ModelChoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ModelChoice.swift; path = ../ios/Ccx/Model/ModelChoice.swift; sourceTree = "<group>"; };
 		CEF813185ACDF72A2D525525 /* Formatting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Formatting.swift; path = ../ios/Ccx/Model/Formatting.swift; sourceTree = "<group>"; };
 		CF6D128CD7405AFFE474881E /* SyntaxHighlight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SyntaxHighlight.swift; path = ../ios/Ccx/Model/SyntaxHighlight.swift; sourceTree = "<group>"; };
 		CF7B67DE4587A34E655E3412 /* PairingModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingModel.swift; sourceTree = "<group>"; };
@@ -513,6 +517,7 @@
 				DE1A56DDB1A0D7CD106238E8 /* LineDiff.swift */,
 				1FCD89C304A99B8EB1A2E731 /* LiveDaemonClient.swift */,
 				FAE4A66286E817080C77B1B4 /* MarkdownBlocks.swift */,
+				CE4FD4282EEC8E8A4AD1FF17 /* ModelChoice.swift */,
 				4ECEF9773C5CDFA9EBA11835 /* ObservedState.swift */,
 				6E51936CDF954803FB784873 /* Pairing.swift */,
 				CE1F82AE7E499FDB6EA38B47 /* PairingFlow.swift */,
@@ -597,6 +602,7 @@
 				6D388F72BC92101BF86A5BC2 /* LayerAnimations.swift */,
 				A38A8C93DF27CA435756CBD2 /* MainView.swift */,
 				8149BBCB85E0ED452F32277B /* MarkdownFileView.swift */,
+				1FA4432581808D867CB8EFA3 /* ModelMenu.swift */,
 				1BC2970DE010194C1247D324 /* OnboardingView.swift */,
 				51FC4E77F0C54B5FE45F21C4 /* PairPhoneSheet.swift */,
 				87E155CFFB3DAB7592C7D930 /* PermissionBanner.swift */,
@@ -816,6 +822,8 @@
 				69EAC3C5A75588ED12587911 /* MarkdownBlocks.swift in Sources */,
 				360196F454963B96DA915CD2 /* MarkdownFileView.swift in Sources */,
 				35DE0A0D7F4907B2A1622135 /* MarkdownLink.swift in Sources */,
+				7922AD9288A9A867B72EE230 /* ModelChoice.swift in Sources */,
+				4F2EADAFE5D99392B449708E /* ModelMenu.swift in Sources */,
 				EBA050086B970C09A51E4556 /* Notifier.swift in Sources */,
 				3AA4479B84EA3A643122DAE2 /* ObservedState.swift in Sources */,
 				173837609E5139D959A6CE9C /* OnboardingView.swift in Sources */,

@@ -99,9 +99,8 @@ enum SendBlock {
 
 // MARK: - Composer
 
-/// The Claude app's composer: a dark capsule with "+" on the left, the field, and a round button that sends, or stops
-/// Claude while it works and nothing is written. A longer text or an attachment gives the field the whole width, with
-/// the buttons in a row below.
+/// The Claude app's composer: the text on top; below it "+", the model, how full the context is, and a round button that
+/// sends, or stops Claude while it works and nothing is written.
 private struct Composer: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openChatSheet) private var openSheet
@@ -118,7 +117,7 @@ private struct Composer: View {
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showCamera = false
     @State private var showFiles = false
-    @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 22
+    @State private var choosesModel = false
 
     private var draft: ComposerDraft { store.drafts[thread.id] }
 
@@ -127,6 +126,7 @@ private struct Composer: View {
         let readOnly = readOnlyReason != nil
         let hasChips = !draft.attachments.isEmpty || !draft.picking.isEmpty
         let working = store.isWorking(thread.id) && !readOnly && blocked == nil
+        let line = store.state.statusline(thread.id)
         VStack(alignment: .leading, spacing: CCXSpace.s6) {
             if let problem = draft.problem ?? unsentFiles(draft) {
                 Label(problem, systemImage: "hand.raised")
@@ -145,25 +145,43 @@ private struct Composer: View {
                     .transition(.opacity)
                     .accessibilityIdentifier("composer.blocked")
             }
-            VStack(alignment: .leading, spacing: CCXSpace.s8) {
+            VStack(alignment: .leading, spacing: CCXSpace.s4) {
                 if hasChips {
                     AttachmentStrip(draft: draft)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
-                ComposerLayout(tall: hasChips, oneLine: lineHeight + 2 * Self.fieldPadding) {
+                TextField(readOnlyReason ?? (working ? "Queue another message" : "Type / for commands"),
+                          text: Binding(get: { draft.text }, set: { draft.edit($0) }), axis: .vertical)
+                    .lineLimit(1...6)
+                    .font(ChatStyle.body)
+                    .foregroundStyle(Color.ccxTextPrimary)
+                    .tint(Color.ccxTextPrimary)
+                    .focused($focused)
+                    .disabled(readOnly)
+                    .padding(.vertical, CCXSpace.s8)
+                    .padding(.horizontal, CCXSpace.s8)
+                    .accessibilityIdentifier("composer.field")
+                HStack(spacing: CCXSpace.s4) {
                     plusMenu
-                    TextField(readOnlyReason ?? (working ? "Queue another message" : "Type / for commands"),
-                              text: Binding(get: { draft.text }, set: { draft.edit($0) }), axis: .vertical)
-                        .lineLimit(1...6)
-                        .font(ChatStyle.body)
-                        .foregroundStyle(Color.ccxTextPrimary)
-                        .tint(Color.ccxTextPrimary)
-                        .focused($focused)
-                        .disabled(readOnly)
-                        .padding(.vertical, Self.fieldPadding)
-                        .accessibilityIdentifier("composer.field")
+                    if let line, !readOnly {
+                        ModelPill(line: line) { choosesModel = true }
+                            .disabled(store.isOffline)
+                    }
+                    Spacer(minLength: 0)
+                    if let percent = line?.contextPct {
+                        Button { openSheet(.usage(threadId: thread.id)) } label: {
+                            ContextRing(percent: percent)
+                                .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
+                                .contentShape(.circle)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Context, \(Int(percent.rounded())) percent used")
+                        .accessibilityShowsLargeContentViewer { Label("Context \(Format.pct(percent)) used", systemImage: "gauge.with.dots.needle.33percent") }
+                        .accessibilityIdentifier("thread.context")
+                        .padding(.trailing, CCXSpace.s4)
+                    }
                     HStack(spacing: CCXSpace.s8) {
-                        if working { stopButton(alone: draft.isEmpty) }
+                        if working { stopButton }
                         if !working || !draft.isEmpty {
                             sendButton(enabled: draft.isReady && !readOnly && blocked == nil, queues: working)
                         }
@@ -212,9 +230,9 @@ private struct Composer: View {
             }
         }
         .onDisappear { store.drafts.flush() }
+        .sheet(isPresented: $choosesModel) { ModelSheet(threadId: thread.id) }
     }
 
-    private static let fieldPadding: CGFloat = 9
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous) }
 
     private func unsentFiles(_ draft: ComposerDraft) -> String? {
@@ -252,7 +270,7 @@ private struct Composer: View {
                 .font(.system(size: 19, weight: .regular))
                 .foregroundStyle(Color.ccxTextPrimary)
                 .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
-                .background(Color.ccxChatControl, in: .circle)
+                .contentShape(.circle)
         }
         .accessibilityLabel("More")
         .accessibilityIdentifier("composer.plus")
@@ -296,8 +314,8 @@ private struct Composer: View {
         .accessibilityIdentifier("composer.send")
     }
 
-    /// `alone`: in the place of Send; else beside it, and quieter.
-    private func stopButton(alone: Bool) -> some View {
+    /// Red, so it is never taken for Send, which can stand beside it.
+    private var stopButton: some View {
         let stopping = store.stopping.contains(thread.id)
         return Button {
             taps += 1
@@ -308,12 +326,12 @@ private struct Composer: View {
                     ProgressView().controlSize(.small).tint(Color.ccxTextSecondary)
                 } else {
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(alone ? Color.ccxActionPrimaryFg : Color.ccxTextPrimary)
+                        .fill(Color.ccxStatusFailedFg)
                         .frame(width: 13, height: 13)
                 }
             }
             .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
-            .background(alone && !stopping ? Color.ccxActionPrimaryBg : Color.ccxChatControl, in: .circle)
+            .background(stopping ? Color.ccxChatControl : Color.ccxStatusFailedDot.opacity(0.22), in: .circle)
             .contentShape(.circle)
         }
         .buttonStyle(.plain)
@@ -336,58 +354,6 @@ private struct Composer: View {
             sent()
             // A prompt starts a turn: get the keyboard out of the way of the reply. After one for the queue, more may follow.
             if delivery != .queued { focused = false }
-        }
-    }
-}
-
-/// "+", the field and the buttons: in one row while the text fits a line there, else the field across the top. Decided
-/// from the field's size, not from state, so it can't go back and forth; and the field stays the same view (its focus,
-/// its marked text).
-private struct ComposerLayout: Layout {
-    /// The field goes on top whatever its length.
-    let tall: Bool
-    /// The field's height with one line.
-    let oneLine: CGFloat
-    private let gap = CCXSpace.s10
-    /// Brings the text in from the capsule's round corners.
-    private let inset = CCXSpace.s8
-
-    private struct Frames {
-        var plus: CGRect, field: CGRect, buttons: CGRect
-        var height: CGFloat
-    }
-
-    private func frames(_ width: CGFloat, _ subviews: Subviews) -> Frames {
-        let plus = subviews[0].sizeThatFits(.unspecified), buttons = subviews[2].sizeThatFits(.unspecified)
-        let row = max(plus.height, buttons.height)
-        let beside = max(width - plus.width - buttons.width - 2 * gap, 0)
-        let short = subviews[1].sizeThatFits(.init(width: beside, height: nil)).height
-        if !tall, short < oneLine * 1.3 {
-            let height = max(row, short)
-            return Frames(plus: CGRect(x: 0, y: height - plus.height, width: plus.width, height: plus.height),
-                          field: CGRect(x: plus.width + gap, y: (height - short) / 2, width: beside, height: short),
-                          buttons: CGRect(x: width - buttons.width, y: height - buttons.height, width: buttons.width, height: buttons.height),
-                          height: height)
-        }
-        let across = max(width - 2 * inset, 0)
-        let long = subviews[1].sizeThatFits(.init(width: across, height: nil)).height
-        let height = long + CCXSpace.s4 + row
-        return Frames(plus: CGRect(x: 0, y: height - plus.height, width: plus.width, height: plus.height),
-                      field: CGRect(x: inset, y: 0, width: across, height: long),
-                      buttons: CGRect(x: width - buttons.width, y: height - buttons.height, width: buttons.width, height: buttons.height),
-                      height: height)
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 320, height: 0)).width
-        return CGSize(width: width, height: frames(width, subviews).height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let f = frames(bounds.width, subviews)
-        for (view, frame) in zip(subviews, [f.plus, f.field, f.buttons]) {
-            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
-                       proposal: ProposedViewSize(frame.size))
         }
     }
 }

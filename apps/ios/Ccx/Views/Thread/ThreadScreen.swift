@@ -10,9 +10,9 @@ enum AgentSelection: Hashable, Sendable {
     }
 }
 
-/// Thread screen, like the Claude app's Claude Code view: native nav bar (back, title, context ring, "…"), the chat
-/// with a floating composer; the terminal is one tap away in the "…" and "+" menus, and has a button back. Tool calls, agents and
-/// background tasks open bottom sheets (`ChatSheet`).
+/// Thread screen, like the Claude app's Claude Code view: native nav bar (back, title, terminals, "…"), the chat
+/// with a floating composer; the terminal button lists Claude's terminal and the others, and in Claude's terminal the same
+/// button leads back to the chat. Tool calls, agents and background tasks open bottom sheets (`ChatSheet`).
 struct ThreadScreen: View {
     @Environment(AppStore.self) private var store
     @Environment(Router.self) private var router
@@ -25,6 +25,8 @@ struct ThreadScreen: View {
     @State private var deleting: ManagedObject?
     @State private var defaultTabApplied = false
     @State private var showTerminals = false
+    @State private var auxTerminal: AuxTerminal?
+    @State private var openingTerminal = false
     @State private var forking = false
 
     var body: some View {
@@ -59,7 +61,7 @@ struct ThreadScreen: View {
         // Opened from a notification while something lies over it: show what it is about.
         .onChange(of: router.arrivals) {
             (sheet, laneTerminal, renaming, deleting) = (nil, nil, nil, nil)
-            showTerminals = false
+            (showTerminals, auxTerminal) = (false, nil)
             if let t = store.state.thread(threadId), t.status == .needsInput { tab = .chat }
         }
     }
@@ -77,6 +79,7 @@ struct ThreadScreen: View {
                              unavailableReason: thread.isUnmanaged ? "Started outside \(Brand.name): there is no tmux window to attach to." : nil)
             }
         }
+        .onChange(of: tab) { router.tabs[threadId] = tab }
         .navigationTitle(thread.title)
         .navigationBarTitleDisplayMode(.inline)
         // The bar's glass follows what is behind it; the labels on it are light at all times.
@@ -129,38 +132,29 @@ struct ThreadScreen: View {
                         .accessibilityIdentifier("thread.chat")
                 }
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
-            } else if let percent = statusline?.contextPct {
-                // The ring opens Usage. Without a figure the title gets its room; "…" has Usage too.
+            } else {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { sheet = .usage(threadId: thread.id) } label: { ContextRing(percent: percent) }
-                        .accessibilityLabel("Context, \(Int(percent.rounded())) percent used")
-                        .accessibilityShowsLargeContentViewer { Label("Context \(Format.pct(percent)) used", systemImage: "gauge.with.dots.needle.33percent") }
-                        .accessibilityIdentifier("thread.context")
+                    Menu { terminalMenu(thread) } label: {
+                        if openingTerminal {
+                            ProgressView().accessibilityLabel("Opening a terminal")
+                        } else {
+                            Image(systemName: "apple.terminal")
+                                .foregroundStyle(Color.ccxTextPrimary)
+                                .accessibilityLabel("Terminals")
+                        }
+                    }
+                    .menuTint()
+                    .accessibilityIdentifier("thread.terminals")
                 }
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button(tab == .chat ? "Terminal" : "Chat",
-                           systemImage: tab == .chat ? "apple.terminal" : "bubble.left.and.text.bubble.right") {
-                        withAnimation(.snappy) { tab = tab == .chat ? .terminal : .chat }
-                    }
-                    .accessibilityIdentifier("thread.toggleTerminal")
                     if statusline?.contextTokens != nil || statusline?.contextPct != nil || store.state.accountLimits(now: .now) != (nil, nil) {
                         Button("Usage", systemImage: "gauge.with.dots.needle.33percent") { sheet = .usage(threadId: thread.id) }
                             .accessibilityIdentifier("thread.usage")
                     }
                     Button("Background Tasks", systemImage: "gearshape.2") { sheet = .background(threadId: thread.id) }
-                    if !thread.isUnmanaged {
-                        let terminals = store.state.terminals(forThread: thread.id)
-                        let ports = terminals.flatMap(\.ports)
-                        Button(terminals.isEmpty ? "Other Terminals" : "Other Terminals (\(terminals.count))",
-                               systemImage: "apple.terminal.on.rectangle") { showTerminals = true }
-                            .accessibilityIdentifier("thread.terminals")
-                        if !ports.isEmpty {
-                            Text("Listening on \(ports.map(String.init).joined(separator: ", "))")
-                        }
-                    }
                     if !agents.isEmpty {
                         Section("Subagents") {
                             ForEach(agents) { agent in
@@ -220,10 +214,44 @@ struct ThreadScreen: View {
                 .accessibilityIdentifier("thread.menu")
             }
         }
+        .fullScreenCover(item: $auxTerminal) { AuxTerminalScreen(terminalId: $0.id) }
         .fullScreenCover(item: $laneTerminal) { lane in
             LaneTerminalScreen(lane: lane)
         }
         .sheet(isPresented: $showTerminals) { TerminalsSheet(threadId: thread.id) }
+    }
+
+    /// Claude's own terminal first, then the shells beside it with what they do, and a new one.
+    @ViewBuilder private func terminalMenu(_ thread: CcxThread) -> some View {
+        Button { withAnimation(.snappy) { tab = .terminal } } label: {
+            Label(thread.kind == .terminal ? "Terminal" : "Claude's Terminal", systemImage: "apple.terminal")
+            if let folder = thread.workingDirectory { Text(Format.shortPath(folder)) }
+        }
+        .accessibilityIdentifier("thread.toggleTerminal")
+        if !thread.isUnmanaged {
+            let terminals = store.state.terminals(forThread: thread.id)
+            Section {
+                ForEach(terminals) { t in
+                    Button { auxTerminal = t } label: {
+                        Label(t.title, systemImage: t.exited == true ? "apple.terminal" : "apple.terminal.fill")
+                        Text(t.ports.isEmpty ? t.summary : "Port \(t.ports.map(String.init).joined(separator: ", ")) · \(t.summary)")
+                    }
+                }
+                Button("New Terminal", systemImage: "plus") {
+                    openingTerminal = true
+                    Task {
+                        auxTerminal = await store.createTerminal(threadId: thread.id)
+                        openingTerminal = false
+                    }
+                }
+                .disabled(openingTerminal || store.isOffline)
+                .accessibilityIdentifier("thread.newTerminal")
+                if !terminals.isEmpty {
+                    Button("Manage Terminals…", systemImage: "slider.horizontal.3") { showTerminals = true }
+                        .accessibilityIdentifier("thread.manageTerminals")
+                }
+            }
+        }
     }
 
     @ViewBuilder private func titleMenu(_ thread: CcxThread) -> some View {
@@ -258,6 +286,8 @@ struct ThreadScreen: View {
             if let pending = router.pendingTab {
                 router.pendingTab = nil
                 tab = pending
+            } else if let left = router.tabs[threadId], thread.status != .needsInput {
+                tab = left
             } else if thread.kind == .terminal && thread.claudeRunning != true {
                 tab = .terminal
             }
@@ -281,7 +311,7 @@ struct ThreadScreen: View {
 }
 
 /// Small ring with the context percentage inside (amber / red at the meter thresholds).
-private struct ContextRing: View {
+struct ContextRing: View {
     let percent: Double
 
     var body: some View {

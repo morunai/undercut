@@ -66,10 +66,7 @@ struct ChatComposer: View {
             .accessibilityLabel("Attach")
             .accessibilityIdentifier("chat.attach")
             Spacer(minLength: 8)
-            if let name = model.store.state.statusline(draft.threadId)?.model {
-                Text(name).font(.system(size: 12 * k)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
-                    .help("The model of this conversation")
-            }
+            ModelPill(threadId: draft.threadId)
             // Beside Send, never in its place while there is something to send: a click cannot do the other thing.
             if working {
                 RoundButton(symbol: "stop.fill", size: 11, prominent: draft.isEmpty, enabled: !draft.stopping, stops: true) { draft.stop(in: model) }

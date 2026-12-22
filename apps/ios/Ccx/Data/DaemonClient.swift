@@ -40,6 +40,10 @@ protocol DaemonClient: Sendable {
     /// 404 from an older daemon.
     func interruptThread(threadId: String) async throws
 
+    /// `GET /v1/models` and `POST /v1/threads/:id/model` (capability `thread.model`; 404 from an older daemon).
+    func listModels() async throws -> [ClaudeModel]
+    func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse
+
     /// `POST /v1/uploads?name&threadId` (capability `files`): a photo or file for the prompt, saved in a temporary
     /// folder on the Mac, streamed from `file`. Returns its path there. 404 from a daemon too old to take files.
     func upload(fileAt file: URL, name: String, threadId: String?) async throws -> String
@@ -165,6 +169,8 @@ extension DaemonClient {
         try await sendPrompt(threadId: threadId, text: text, asCommand: asCommand)
     }
     func interruptThread(threadId: String) async throws { throw DaemonClientError.unsupported }
+    func listModels() async throws -> [ClaudeModel] { throw DaemonClientError.unsupported }
+    func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse { throw DaemonClientError.unsupported }
     func upload(fileAt file: URL, name: String, threadId: String?) async throws -> String {
         throw DaemonClientError.unsupported
     }

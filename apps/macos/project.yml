@@ -75,6 +75,8 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Model/LineDiff.swift
         group: Shared
+      - path: ../ios/Ccx/Model/ModelChoice.swift
+        group: Shared
       - path: ../ios/Ccx/Model/SyntaxHighlight.swift
         group: Shared
       - path: ../ios/Ccx/Views/Thread/MarkdownBlocks.swift

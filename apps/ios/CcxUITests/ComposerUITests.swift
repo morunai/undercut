@@ -46,6 +46,43 @@ final class ComposerUITests: XCTestCase {
     }
 
     @MainActor
+    func testTheModelIsSwitchedAfterClaudeCodesQuestion() {
+        let app = launch()
+        let pill = app.element("composer.model")
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        XCTAssertEqual(pill.label, "Model, Opus 4.5, effort High")
+        pill.tap()
+        let sonnet = app.element("model.sonnet")
+        XCTAssertTrue(sonnet.waitForExistence(timeout: 5))
+        screenshot(app, "model-sheet")
+        sonnet.tap()
+        let ok = app.alerts.buttons["Switch"]
+        XCTAssertTrue(ok.waitForExistence(timeout: 5))
+        screenshot(app, "model-question")
+        ok.tap()
+        wait(for: sonnet, "selected == true", timeout: 5)
+        app.buttons["Max"].tap()
+        app.element("sheet.close").tap()
+        wait(for: pill, "label == %@", "Model, Sonnet 4.5, effort Max", timeout: 5)
+        screenshot(app, "model-switched")
+    }
+
+    /// Every terminal of the thread is one menu away, and the chat is one tap back.
+    @MainActor
+    func testTheTerminalMenuListsThemAll() {
+        let app = launch()
+        app.element("thread.terminals").tap()
+        XCTAssertTrue(app.element("thread.toggleTerminal").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.element("thread.newTerminal").exists)
+        screenshot(app, "terminal-menu")
+        app.element("thread.toggleTerminal").tap()
+        let chat = app.element("thread.chat")
+        XCTAssertTrue(chat.waitForExistence(timeout: 5))
+        chat.tap()
+        XCTAssertTrue(app.element("composer.field").waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testSendNowFromTheSendButtonsMenu() {
         let app = launch()
         write(app, "stop, wrong file")

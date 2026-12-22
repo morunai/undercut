@@ -24,6 +24,8 @@ final class Router {
     var pendingBackgroundSheet: Bool
     var pendingAgentId: String?
     var pendingTab: ThreadTab?
+    /// Chat or terminal, as each thread was left.
+    @ObservationIgnored var tabs: [String: ThreadTab] = [:]
     /// `-ccxSheet`: open a chat sheet once the transcript is loaded.
     var pendingSheet: String?
     let chatStartsAtTop: Bool

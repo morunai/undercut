@@ -193,6 +193,14 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         _ = try await send("POST", "v1/threads/\(escape(id))/interrupt")
     }
 
+    func listModels() async throws -> [ClaudeModel] {
+        try JSONDecoder().decode(ListModelsResponse.self, from: await send("GET", "v1/models")).models
+    }
+
+    func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse {
+        try JSONDecoder().decode(SetModelResponse.self, from: await send("POST", "v1/threads/\(escape(threadId))/model", body: request))
+    }
+
     func sendPrompt(threadId: String, text: String, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
         let body = PromptRequest(asCommand: nil, submit: nil, text: text, whileWorking: whileWorking)
         let data = try await send("POST", "v1/threads/\(escape(threadId))/prompt", body: body)

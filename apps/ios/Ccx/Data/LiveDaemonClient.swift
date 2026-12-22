@@ -130,6 +130,14 @@ final class LiveDaemonClient: DaemonClient {
         _ = try await send(request("v1/threads/\(escape(threadId))/interrupt", method: "POST"))
     }
 
+    func listModels() async throws -> [ClaudeModel] {
+        try JSONDecoder().decode(ListModelsResponse.self, from: await send(request("v1/models"))).models
+    }
+
+    func setModel(threadId: String, _ body: SetModelRequest) async throws -> SetModelResponse {
+        try JSONDecoder().decode(SetModelResponse.self, from: await send(request("v1/threads/\(escape(threadId))/model", method: "POST", body: body)))
+    }
+
     func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
         let body = PromptRequest(asCommand: asCommand ? true : nil, submit: nil, text: text, whileWorking: whileWorking)
         let data = try await send(request("v1/threads/\(escape(threadId))/prompt", method: "POST", body: body))

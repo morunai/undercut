@@ -65,10 +65,10 @@ enum Make {
                            updatedAt: Int) -> Statusline {
         // One account: every thread's sample carries the same windows (the next whole hour + 3 h, + 4 days 2 h).
         let hour = (Int(Date.now.timeIntervalSince1970) / 3600 + 1) * 3600 * 1000
-        return Statusline(contextPct: ctx, contextTokens: Int(ctx * 2000), costUsd: cost, effort: nil,
+        return Statusline(contextPct: ctx, contextTokens: Int(ctx * 2000), costUsd: cost, effort: "high",
                           limit5HPct: h5, limit5HResetsAt: h5 == nil ? nil : hour + 3 * 3_600_000,
                           limit7DPct: d7, limit7DResetsAt: d7 == nil ? nil : hour + 98 * 3_600_000,
-                          model: model, modelID: nil, raw: [:], threadID: thread, updatedAt: updatedAt)
+                          model: model, modelID: "claude-" + model.lowercased().replacing(/[ .]/, with: "-"), raw: [:], threadID: thread, updatedAt: updatedAt)
     }
 
     static func permission(id: String, thread: String, tool: String, input: [String: JSONValue], summary: String,
@@ -112,6 +112,18 @@ enum Make {
 
 /// Seed data for `MockDaemonClient`. Invented content only — never real transcripts (SPEC §10).
 struct MockFixture: Sendable {
+    static let models: [ClaudeModel] = [
+        model("default", "Default (recommended)", "Use the default model", "claude-opus-4-5"),
+        model("opus", "Opus", "Opus 4.5 · For complex work", "claude-opus-4-5"),
+        model("sonnet", "Sonnet", "Sonnet 4.5 · For everyday tasks", "claude-sonnet-4-5"),
+        model("haiku", "Haiku", "Haiku 4.5 · Fastest for quick answers", "claude-haiku-4-5", efforts: []),
+    ]
+
+    private static func model(_ id: String, _ name: String, _ description: String, _ modelID: String,
+                              efforts: [String] = ["low", "medium", "high", "xhigh", "max"]) -> ClaudeModel {
+        ClaudeModel(description: description, efforts: efforts, id: id, modelID: modelID, name: name)
+    }
+
     var state: DaemonState
 
     enum IDs {

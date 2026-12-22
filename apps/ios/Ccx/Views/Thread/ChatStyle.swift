@@ -32,7 +32,7 @@ enum ChatStyle {
     static let wellRadius: CGFloat = 18
     static let cardRadius: CGFloat = 16
     static let composerHeight: CGFloat = 56
-    static let composerButton: CGFloat = 40
+    static let composerButton: CGFloat = 36
 
     // Colours.
     static let inlineCodeFill = Color.ccxChatInlineCode

@@ -61,6 +61,9 @@ protocol DaemonAPI: Sendable {
     func sendPrompt(threadId: String, text: String, whileWorking: PromptWhileWorking?) async throws -> PromptResponse
     /// `POST /v1/threads/:id/interrupt`: stop the turn (Esc). 409 while a dialog is open, 404 from an older daemon.
     func interruptThread(id: String) async throws
+    /// `GET /v1/models`, `POST /v1/threads/:id/model` (capability `thread.model`): for this session only.
+    func listModels() async throws -> [ClaudeModel]
+    func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse
     /// `GET /v1/threads/:id/transcript[?agentId][&cursor]`: the newest page (`cursor == nil`) or the page before
     /// `cursor`; `nextCursor` is absent at the start of the chain.
     func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage

@@ -144,7 +144,7 @@ private struct TerminalRow: View {
                     .font(CCXFont.bodyStrong)
                     .foregroundStyle(Color.ccxTextPrimary)
                     .lineLimit(2)
-                Text(subtitle)
+                Text(terminal.summary)
                     .font(CCXFont.meta)
                     .foregroundStyle(Color.ccxTextTertiary)
                     .lineLimit(1)
@@ -168,17 +168,20 @@ private struct TerminalRow: View {
         .padding(.vertical, CCXSpace.s6)
         .contentShape(.rect)
     }
+}
 
-    private var subtitle: String {
+extension AuxTerminal {
+    /// What it does, and where: "Running bun dev · ~/app".
+    var summary: String {
         var parts: [String] = []
-        if terminal.exited == true {
-            parts.append(terminal.lastExit?.code.map { "Exited (code \($0)) · reopens a fresh shell" } ?? "Exited · reopens a fresh shell")
-        } else if let command = terminal.command {
+        if exited == true {
+            parts.append(lastExit?.code.map { "Exited (code \($0)) · reopens a fresh shell" } ?? "Exited · reopens a fresh shell")
+        } else if let command {
             parts.append("Running \(command)")
         } else {
             parts.append("At the prompt")
         }
-        parts.append(Format.shortPath(terminal.cwd))
+        parts.append(Format.shortPath(cwd))
         return parts.joined(separator: " · ")
     }
 }
