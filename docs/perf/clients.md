@@ -45,6 +45,9 @@ medians of repeated runs differ by up to a factor of two when it is busy, so rea
 | List of 100 threads: statusline of a thread | 4.3 ms | 0.03 ms |
 | … activity tick of a thread below the screen | 3.0 ms | 0.01 ms |
 | … a thread's status changes | 6.1 ms | 5.3 ms |
+| Home, all of 200 threads: statusline / activity tick of a thread | – | 0.02 / 0.01 ms |
+| … a thread's status changes (its row moves to another section) | – | 10 ms |
+| Home narrowed to a project of 100 threads: a status changes | – | 9–14 ms |
 | Open chat: statusline / activity of another thread | 0.62 / 0.57 ms | 0.02 / 0.02 ms |
 | Sections of 100 threads | 0.26 ms | 0.25 ms (built once per batch, not per event) |
 

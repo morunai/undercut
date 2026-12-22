@@ -207,7 +207,7 @@ struct HomeView: View {
             Button("Rename…", systemImage: "pencil") { renaming = .thread(id: thread.id, title: thread.title) }
             Button("Change Icon…", systemImage: "square.grid.3x3") { changingIcon = thread }
             Button("Move to Group…", systemImage: "folder") { regrouping = thread }
-            if ThreadNesting.isNested(thread, in: store.state.threads) {
+            if thread.parentThreadID.flatMap(store.state.thread) != nil {
                 Button("Move to Top Level", systemImage: "arrow.up.to.line") {
                     Task { await store.moveThread(thread.id, under: nil) }
                 }
