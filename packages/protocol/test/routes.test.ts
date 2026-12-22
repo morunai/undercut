@@ -10,6 +10,7 @@ describe("routes", () => {
         "GET /v1/events",
         "POST /v1/threads",
         "POST /v1/threads/:id/prompt",
+        "POST /v1/threads/:id/interrupt",
         "POST /v1/threads/:id/fork",
         "POST /v1/permissions/:id",
         "DELETE /v1/threads/:id",

@@ -311,6 +311,8 @@ export class DefaultTranscriptNormalizer implements TranscriptNormalizer {
         const a = line.attachment;
         if (isObj(a) && a.type === "queued_command" && a.commandMode === "task-notification") {
           out.notifications.push(...parseTaskNotifications(contentText(a.prompt).text));
+        } else if (isObj(a) && a.type === "queued_command" && uuid) {
+          this.queuedPrompt(a, base, out);
         }
         return;
       }
@@ -472,6 +474,19 @@ export class DefaultTranscriptNormalizer implements TranscriptNormalizer {
     if (c.truncated) msg.truncated = true;
     if (images > 0) msg.imageCount = images;
     if (refs.topLevel.length > 0) msg.images = refs.topLevel;
+    out.messages.push(msg);
+  }
+
+  /** A message the user sent while Claude worked, read mid-turn: the transcript has no `user` line for it. */
+  private queuedPrompt(a: Obj, base: BaseFn, out: NormalizedLineEx): void {
+    if (a.commandMode !== "prompt" || a.isMeta === true) return;
+    if (isObj(a.origin) && a.origin.kind !== "human") return;
+    const { text, images } = contentText(a.prompt);
+    if (text === "" && images === 0) return;
+    const c = clip(text, this.maxText);
+    const msg: TranscriptMessageOf<"user"> = { kind: "user", ...base(), text: c.text };
+    if (c.truncated) msg.truncated = true;
+    if (images > 0) msg.imageCount = images;
     out.messages.push(msg);
   }
 

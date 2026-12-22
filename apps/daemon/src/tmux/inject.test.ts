@@ -7,7 +7,7 @@ import type { ThreadStatus } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import { tempDir } from "../testing";
 import { PromptInjector, type PromptTarget } from "./inject";
-import { classifyScreen, nonDimText, stripAnsi } from "./screen";
+import { classifyScreen, nonDimText, showsQueue, stripAnsi } from "./screen";
 import { createTmuxServer } from "./server";
 import { killTestServer, privateSocket, waitUntil, writeFakeTui } from "./testkit";
 import { promptText, sanitizePaste } from "./text";
@@ -33,6 +33,18 @@ const TRUST = [
 ].join("\n");
 const BUSY = ["✻ Cogitating… (esc to interrupt)", "❯ ", ""].join("\n");
 
+// As Claude Code draws them (2.1.3xx): the footer drops "esc to interrupt" while the box has text.
+const RULE = "─".repeat(40);
+const box = (text: string, footer: string) => [RULE, `❯ ${text}`, RULE, `  ⏵⏵ auto mode on ${footer}`];
+const WORKING = ["⏺ Reply line 1.", ...box("\x1b[7m \x1b[0m", "· esc to interrupt · ← fo…")].join("\n");
+const WORKING_TYPED = ["⏺ Reply line 1.", ...box("second", "(shift+tab to cycle)")].join("\n");
+const QUEUED = [
+  "⏺ Reply line 1.",
+  "❯ second",
+  "  ⎿  Queued · ctrl+x ctrl+s to send now",
+  ...box("\x1b[7mP\x1b[0;2mress up to edit queued messages\x1b[0m", "· esc to interrupt"),
+].join("\n");
+
 describe("classifyScreen", () => {
   test("states", () => {
     expect(classifyScreen(IDLE)).toBe("ready");
@@ -41,7 +53,13 @@ describe("classifyScreen", () => {
     expect(classifyScreen(PERMISSION)).toBe("dialog");
     expect(classifyScreen(TYPEAHEAD)).toBe("dialog");
     expect(classifyScreen(TRUST)).toBe("trust");
-    expect(classifyScreen(BUSY)).toBe("unknown");
+    expect(classifyScreen(BUSY)).toBe("busy");
+    expect(classifyScreen(WORKING)).toBe("busy");
+    expect(classifyScreen(WORKING_TYPED)).toBe("input_pending");
+    expect(classifyScreen(QUEUED)).toBe("busy");
+    expect([WORKING, QUEUED].map(showsQueue)).toEqual([false, true]);
+    // A chat about it is not it.
+    expect(classifyScreen(`press esc to interrupt it\n${"line\n".repeat(8)}${IDLE}`)).toBe("ready");
     expect(classifyScreen("ccx · thread x · waiting for tab to open")).toBe("unknown");
     expect(classifyScreen("")).toBe("unknown");
   });
@@ -198,6 +216,64 @@ describe("PromptInjector (D25)", () => {
     const ok = fakeTmux([IDLE, TYPED]);
     await new PromptInjector({ tmux: ok, settleMs: 0 }).inject(target("done"), { text: "!ls", asCommand: true });
     expect(ok.calls).toContain('paste %4 "!ls"');
+  });
+
+  test("whileWorking: a busy claude takes the prompt into its queue", async () => {
+    const tmux = fakeTmux([WORKING, WORKING_TYPED]);
+    const inject = new PromptInjector({ tmux, settleMs: 0 });
+    expect(await inject.inject(target("working"), { text: "second", whileWorking: "queue" })).toEqual({
+      ok: true,
+      delivery: "queued",
+    });
+    expect(tmux.calls).toEqual(["capture %4", 'paste %4 "second"', "capture %4", "keys %4 Enter"]);
+    // Idle: an ordinary prompt.
+    const idle = fakeTmux([IDLE, TYPED]);
+    const res = await new PromptInjector({ tmux: idle, settleMs: 0 }).inject(target(), {
+      text: "x",
+      whileWorking: "queue",
+    });
+    expect(res.delivery).toBe("submitted");
+    // Someone is typing in the terminal, or a dialog is open: refused as ever.
+    for (const screen of [WORKING_TYPED, PERMISSION]) {
+      const t = fakeTmux([screen]);
+      const p = new PromptInjector({ tmux: t, settleMs: 0 }).inject(target("working"), {
+        text: "x",
+        whileWorking: "interrupt",
+      });
+      expect(await code(p)).toBe("conflict");
+      expect(t.calls).toEqual(["capture %4"]);
+    }
+  });
+
+  test("whileWorking interrupt: Esc only once the prompt is in the queue", async () => {
+    const send = async (after: string) => {
+      const tmux = fakeTmux([WORKING, WORKING_TYPED, after]);
+      const res = await new PromptInjector({ tmux, settleMs: 0 }).inject(target("working"), {
+        text: "second",
+        whileWorking: "interrupt",
+      });
+      return [res.delivery, tmux.calls.includes("keys %4 Escape")];
+    };
+    expect(await send(QUEUED)).toEqual(["submitted", true]);
+    expect(await send(WORKING)).toEqual(["queued", false]); // read already: Esc would stop its own turn
+    expect(await send(IDLE)).toEqual(["submitted", false]);
+    expect(await send(PERMISSION)).toEqual(["submitted", false]); // Esc would answer the dialog
+  });
+
+  test("interrupt: one Esc to a working claude, nothing when idle, never to a dialog", async () => {
+    const stop = async (screen: string, t: PromptTarget) => {
+      const tmux = fakeTmux([screen]);
+      const res = await new PromptInjector({ tmux, settleMs: 0 }).interrupt(t).catch((e: CcxError) => e.code);
+      return [res, tmux.calls.filter((c) => c.startsWith("keys"))];
+    };
+    expect(await stop(WORKING, target("working"))).toEqual([true, ["keys %4 Escape"]]);
+    expect(await stop(WORKING_TYPED, target("working"))).toEqual([true, ["keys %4 Escape"]]);
+    expect(await stop(WORKING, target("idle"))).toEqual([true, ["keys %4 Escape"]]); // the status lags
+    expect(await stop(IDLE, target("idle"))).toEqual([false, []]);
+    expect(await stop(PERMISSION, target("working"))).toEqual(["conflict", []]);
+    expect(await stop(WORKING, target("working", true))).toEqual(["conflict", []]);
+    const shell = { ...target("working"), claudeOwnsPane: async () => false };
+    expect(await stop(WORKING, shell)).toEqual(["conflict", []]);
   });
 
   test("Q12: trust is answered only when the dialog shows, moving to Yes first", async () => {

@@ -937,7 +937,7 @@
     },
     "PromptRequest": {
       "title": "PromptRequest",
-      "description": "POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while the thread is busy or a dialog is on screen; delivered as a bracketed paste, then Enter after a second screen check. A dormant/exited thread is started with the prompt as claude's argument.",
+      "description": "POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while a dialog is on screen, or while the thread is busy unless `whileWorking` is set; delivered as a bracketed paste, then Enter after a second screen check. A dormant/exited thread is started with the prompt as claude's argument.",
       "type": "object",
       "additionalProperties": false,
       "required": ["text"],
@@ -952,8 +952,17 @@
         "asCommand": {
           "type": "boolean",
           "description": "Send text starting with `/` or `!` as a TUI command (Q10). Default false: a leading `/` is prefixed with a space so it reaches the model as a prompt."
+        },
+        "whileWorking": {
+          "$ref": "#/$defs/PromptWhileWorking"
         }
       }
+    },
+    "PromptWhileWorking": {
+      "title": "PromptWhileWorking",
+      "description": "What to do when Claude is in the middle of a turn (absent: refuse with 409). `queue` = Claude Code queues the prompt and reads it at its next step or when the turn ends; `interrupt` = the turn is stopped and Claude reads it now. No effect when Claude is idle. Daemons with the capability `thread.interrupt`.",
+      "type": "string",
+      "enum": ["queue", "interrupt"]
     },
     "ForkThreadRequest": {
       "title": "ForkThreadRequest",
@@ -2193,9 +2202,9 @@
     },
     "PromptDelivery": {
       "title": "PromptDelivery",
-      "description": "`submitted` = pasted and Enter sent (confirmed later by UserPromptSubmit); `pending` = a dialog appeared after pasting, the text waits in the input box without Enter; `launched` = passed as the initial prompt of a newly started claude.",
+      "description": "`submitted` = pasted and Enter sent (confirmed later by UserPromptSubmit); `pending` = a dialog appeared after pasting, the text waits in the input box without Enter; `launched` = passed as the initial prompt of a newly started claude; `queued` = sent while Claude works, it waits in Claude Code's queue (only with `whileWorking`).",
       "type": "string",
-      "enum": ["submitted", "pending", "launched"]
+      "enum": ["submitted", "pending", "launched", "queued"]
     },
     "PromptResponse": {
       "title": "PromptResponse",

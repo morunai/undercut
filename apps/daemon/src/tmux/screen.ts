@@ -5,7 +5,9 @@
  * - trust dialog: `Yes, I trust this folder`, `Quick safety check`, `trust this folder`
  * - permission / other dialogs: `Do you want to proceed?`, `tab to amend`, `esc to cancel`,
  *   `Send or clear your message to answer` (type-ahead over a dialog), `Enter to confirm`
- * - busy: `esc to interrupt` in the footer (a paste would be queued mid-turn): reported as `unknown`
+ * - busy: `esc to interrupt` in the footer or in the working line just above the input box (nowhere else: a chat can
+ *   mention it). The footer hides it while the box has text. The box is empty, or shows
+ *   `Press up to edit queued messages`: a paste would be queued mid-turn
  * - idle: the last line starting with `❯` is the input box; it is empty when ready. An empty box may show a
  *   dimmed suggestion, which Enter does not submit: dim (SGR 2) text is ignored. Anything else after `❯`
  *   is user type-ahead (`input_pending`).
@@ -18,6 +20,11 @@ const DIALOG =
   /Do you want to proceed\?|tab to amend|esc to cancel|Send or clear your message to answer|Enter to confirm/i;
 const BUSY = /esc to interrupt/i;
 const PROMPT = "❯";
+/** The empty box while prompts wait. Under the cursor its first letter is not dim. */
+const QUEUE_HINT = /^Press up to edit queued/;
+const QUEUED = /⎿\s+Queued\b/;
+/** Non-empty lines above the input box where the working line is (borders and hints included). */
+const NEAR = 6;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences are the input.
 const CSI = /\x1b\[([0-9;:?]*)([@-~])/g;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences are the input.
@@ -55,18 +62,39 @@ export function classifyScreen(capture: string): ScreenState {
   const plain = stripAnsi(capture);
   if (TRUST.test(plain)) return "trust";
   if (DIALOG.test(plain)) return "dialog";
-  if (BUSY.test(plain)) return "unknown";
   const lines = capture.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
     const raw = lines[i] ?? "";
     const text = stripAnsi(raw).replace(/^[\s│┃|]+/, "");
     if (!text.startsWith(PROMPT)) continue;
+    const busy = BUSY.test(stripAnsi(lines.slice(i + 1).join("\n"))) || BUSY.test(linesAbove(lines, i));
+    if (QUEUE_HINT.test(text.slice(PROMPT.length).trim())) return busy ? "busy" : "ready";
     const visible = nonDimText(raw);
     const at = visible.indexOf(PROMPT);
     const rest = (at < 0 ? "" : visible.slice(at + PROMPT.length)).replace(/[│┃|]\s*$/, "");
-    return rest.replace(/[\s ]+/g, "") === "" ? "ready" : "input_pending";
+    return rest.replace(/[\s ]+/g, "") === "" ? (busy ? "busy" : "ready") : "input_pending";
   }
   return "unknown";
+}
+
+/** Whether Claude Code shows prompts waiting in its queue. */
+export function showsQueue(capture: string): boolean {
+  const lines = stripAnsi(capture).split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const text = (lines[i] ?? "").replace(/^[\s│┃|]+/, "");
+    if (!text.startsWith(PROMPT)) continue;
+    return QUEUE_HINT.test(text.slice(PROMPT.length).trim()) || QUEUED.test(linesAbove(lines, i));
+  }
+  return false;
+}
+
+function linesAbove(lines: readonly string[], at: number): string {
+  return lines
+    .slice(0, at)
+    .map(stripAnsi)
+    .filter((l) => l.trim() !== "")
+    .slice(-NEAR)
+    .join("\n");
 }
 
 /** ScreenInspector over capture-pane by pane id (TmuxServerControl.capturePane). */

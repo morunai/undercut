@@ -124,6 +124,11 @@ export class FakeThreadService implements ThreadService {
     this.get(threadId);
   }
 
+  async interruptThread(threadId: string): Promise<void> {
+    this.record("interruptThread", threadId);
+    this.get(threadId);
+  }
+
   async deleteThread(threadId: string, opts: { force: boolean }): Promise<DeleteThreadResponse> {
     this.record("deleteThread", threadId, opts);
     this.get(threadId);

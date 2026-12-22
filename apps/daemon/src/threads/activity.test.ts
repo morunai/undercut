@@ -6,7 +6,14 @@ import { ManualClock } from "../clock";
 import type { BusEvent } from "../events";
 import { InMemoryEventBus } from "../events";
 import { createStore } from "../store";
-import { ActivityMonitor, parseActivity, parseActivityLine, parseDuration, parseTokenCount } from "./activity";
+import {
+  ActivityMonitor,
+  parseActivity,
+  parseActivityLine,
+  parseDuration,
+  parseTokenCount,
+  showsInterrupted,
+} from "./activity";
 
 const pane = (name: string) => readFileSync(join(import.meta.dir, "../../test/fixtures/panes", name), "utf8");
 
@@ -285,4 +292,14 @@ describe("ActivityMonitor", () => {
     expect(s.events).toHaveLength(0);
     await s.monitor.stop();
   });
+});
+
+test("showsInterrupted: only as the last thing above the input box", () => {
+  const box = ["─".repeat(40), "❯ ", "─".repeat(40)];
+  const effort = `${" ".repeat(60)}◐ medium · /effort`;
+  const said = "∷ Interrupted · What should Claude do instead?";
+  expect(showsInterrupted(["⏺ Reply", said, effort, ...box].join("\n"))).toBe(true);
+  expect(showsInterrupted([`  ⎿  ${said.slice(2)}`, "", ...box].join("\n"))).toBe(true);
+  expect(showsInterrupted([said, "❯ second", "⏺ Reply 2", ...box].join("\n"))).toBe(false);
+  expect(showsInterrupted("no box")).toBe(false);
 });

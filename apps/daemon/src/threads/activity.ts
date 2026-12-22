@@ -41,6 +41,18 @@ const TOKENS = /([↑↓])\s*([\d.,]+)\s*([kKmM])?\s*tokens?/;
 const BORDER = /^[\s─━═╌┄-]{10,}/;
 const PROMPT_LINE = /^[\s│┃|]*❯/;
 
+const INTERRUPTED = /^[\s⎿]*(?:\S\s+)?Interrupted\s*·/;
+
+/** The last thing above the input box says the turn was interrupted (Esc): no hook tells. */
+export function showsInterrupted(capture: string): boolean {
+  const lines = stripAnsi(capture).split("\n");
+  const box = lines.findLastIndex((l) => PROMPT_LINE.test(l));
+  if (box < 0) return false;
+  // Between the two: the box's border and hints on the right (`◐ medium · /effort`).
+  const above = lines.slice(0, box).filter((l) => l.trim() !== "" && !BORDER.test(l) && !/^\s{20,}\S/.test(l));
+  return INTERRUPTED.test(above.at(-1) ?? "");
+}
+
 /** Seconds of a `1h 2m 3s` / `36s` / `2m` duration; undefined when not a duration. */
 export function parseDuration(raw: string): number | undefined {
   const s = raw.trim();
@@ -128,6 +140,8 @@ export interface ActivityMonitorDeps {
   };
   bus: Pick<EventBus, "publish" | "subscribe">;
   clock: Clock;
+  /** A working thread's screen says its turn was interrupted (NeedsInputWatcher.recheck settles it). */
+  onInterrupted?: (threadId: string) => void;
   /** Poll period while a thread is working. Default 1000 ms; 0 = no timer (call tick() yourself). */
   intervalMs?: number;
   /** Delays of the captures after a thread leaves `working` (done line). Default [300, 1200] ms. */
@@ -276,6 +290,7 @@ export class ActivityMonitor {
     if (want === "working" && !this.working.has(threadId)) return false;
     const thread = this.deps.store.getThread(threadId);
     if (!thread) return false;
+    if (want === "working" && showsInterrupted(capture)) this.deps.onInterrupted?.(threadId);
     const parsed = parseActivity(capture);
     if (!parsed || parsed.state !== want) return false;
     this.publish(thread, parsed);

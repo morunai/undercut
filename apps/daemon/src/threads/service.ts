@@ -148,9 +148,11 @@ export interface ThreadServiceDeps {
   /** Worktrees go to `<root>/<repo-name>/<slug>`; default `<repo>/../.ccx-worktrees/...` (git/worktrees.ts). */
   worktreeRoot?: string;
   /** D25 gated injection. Default: PromptInjector over deps.tmux. */
-  injector?: Pick<PromptInjector, "inject" | "answerTrust">;
+  injector?: Pick<PromptInjector, "inject" | "answerTrust" | "interrupt">;
   /** D25.1: pending PermissionRequest cards of a thread (PermissionBroker). Default: none. */
   pendingPermissions?: (threadId: string) => number;
+  /** The turn may have ended without a Stop (NeedsInputWatcher.recheck). */
+  recheckTurn?: (threadId: string) => void;
   /** D4.5: whether a session's transcript exists (TranscriptTailer.locate). Default: assume it does. */
   sessionExists?: (sessionId: string) => Promise<boolean>;
   /** D30 probe after each launch: attempts × intervalMs of capture-pane. false disables. Default 20 × 500 ms. */
@@ -230,7 +232,7 @@ type WindowState =
 
 export class DaemonThreadService implements ThreadService, ForkThreadSink {
   private readonly locks = new KeyedLock();
-  private readonly injector: Pick<PromptInjector, "inject" | "answerTrust">;
+  private readonly injector: Pick<PromptInjector, "inject" | "answerTrust" | "interrupt">;
   private readonly screen: ScreenInspector;
   private readonly forkSink: ForkThreadSink;
   private readonly probes = new Map<string, AbortController>();
@@ -787,28 +789,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return this.locks.run(threadId, async () => {
       const thread = this.requireManaged(threadId, "prompts");
       const win = await this.window(thread);
-      let claudeOwnsPane: (() => Promise<boolean>) | undefined;
-      if (thread.kind === "terminal") {
-        // Never type into a bare shell (the text would run as a command) or another program. The flag alone is not
-        // proof (a crashed claude sends no SessionEnd): the thread's own claude (the pid its hooks reported for the
-        // active session, else the only claude there) must be the terminal's foreground job, checked again right
-        // before the paste and before Enter.
-        const inspect = this.deps.paneInspector ?? systemPaneInspector;
-        const pid = win.kind === "running" ? win.panePid : undefined;
-        const snap = thread.claudeRunning && pid !== undefined ? await inspect(pid).catch(() => undefined) : undefined;
-        const expected = thread.activeSessionId ? this.deps.claudePids?.(thread.activeSessionId) : undefined;
-        const bound = snap ? boundClaude(snap, expected) : undefined;
-        if (!thread.claudeRunning || pid === undefined || bound === undefined) {
-          // Only a confirmed death clears the flag (the terminal was inspected: no claude on it at all). A claude
-          // that is suspended or behind another job, or a failed inspection, keeps it: the next prompt re-checks.
-          if (thread.claudeRunning && snap && terminalClaudes(snap).length === 0) this.clearClaudeRunning(threadId);
-          throw new CcxError("conflict", promptRefusal(threadId, thread.claudeRunning === true, snap));
-        }
-        claudeOwnsPane = async () => {
-          const now = await inspect(pid).catch(() => undefined);
-          return now !== undefined && foregroundClaudes(now).includes(bound);
-        };
-      }
+      const claudeOwnsPane = await this.claudeGuard(thread, win);
       if (win.kind === "running") {
         return this.injector.inject(
           {
@@ -829,6 +810,49 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       // into a TUI that may still show the trust dialog).
       await this.start(thread, win, req.text, req.asCommand === true);
       return { ok: true, delivery: "launched" };
+    });
+  }
+
+  /** Terminal threads: refuses unless the thread's own claude is the foreground job; the result checks it again. */
+  private async claudeGuard(thread: Thread, win: WindowState): Promise<(() => Promise<boolean>) | undefined> {
+    if (thread.kind !== "terminal") return undefined;
+    // Never type into a bare shell (the text would run as a command) or another program. The flag alone is not
+    // proof (a crashed claude sends no SessionEnd): the thread's own claude (the pid its hooks reported for the
+    // active session, else the only claude there) must be the terminal's foreground job, checked again right
+    // before the paste and before Enter.
+    const inspect = this.deps.paneInspector ?? systemPaneInspector;
+    const pid = win.kind === "running" ? win.panePid : undefined;
+    const snap = thread.claudeRunning && pid !== undefined ? await inspect(pid).catch(() => undefined) : undefined;
+    const expected = thread.activeSessionId ? this.deps.claudePids?.(thread.activeSessionId) : undefined;
+    const bound = snap ? boundClaude(snap, expected) : undefined;
+    if (!thread.claudeRunning || pid === undefined || bound === undefined) {
+      // Only a confirmed death clears the flag (the terminal was inspected: no claude on it at all). A claude
+      // that is suspended or behind another job, or a failed inspection, keeps it: the next prompt re-checks.
+      if (thread.claudeRunning && snap && terminalClaudes(snap).length === 0) this.clearClaudeRunning(thread.id);
+      throw new CcxError("conflict", promptRefusal(thread.id, thread.claudeRunning === true, snap));
+    }
+    return async () => {
+      const now = await inspect(pid).catch(() => undefined);
+      return now !== undefined && foregroundClaudes(now).includes(bound);
+    };
+  }
+
+  async interruptThread(threadId: string): Promise<void> {
+    await this.locks.run(threadId, async () => {
+      const thread = this.requireManaged(threadId, "interrupt");
+      const win = await this.window(thread);
+      if (win.kind !== "running") return;
+      if (thread.kind === "terminal" && !thread.claudeRunning) return;
+      const claudeOwnsPane = await this.claudeGuard(thread, win);
+      const pressed = await this.injector.interrupt({
+        threadId,
+        paneId: win.paneId,
+        status: thread.status,
+        permissionPending: (this.deps.pendingPermissions?.(threadId) ?? 0) > 0,
+        ...(claudeOwnsPane ? { claudeOwnsPane } : {}),
+      });
+      // An interrupted turn sends no Stop.
+      if (pressed) this.deps.recheckTurn?.(threadId);
     });
   }
 

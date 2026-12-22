@@ -621,6 +621,8 @@ export type ScreenState =
   | "trust"
   /** The input line already has text. */
   | "input_pending"
+  /** Claude is working (`esc to interrupt`) and its input line is empty: a prompt would be queued. */
+  | "busy"
   | "unknown";
 
 export interface ScreenInspector {
@@ -796,11 +798,17 @@ export interface ThreadService {
   forkThread(threadId: string, req: ForkThreadRequest, origin?: SpawnOrigin): Promise<ForkThreadResponse>;
   /**
    * D25/D26/Q10: gated injection. Throws CcxError("conflict") while the thread is not idle, a
-   * permission is pending, or the screen shows a dialog. A dormant/exited thread is started with the
+   * permission is pending, or the screen shows a dialog. `whileWorking` lets a working thread take it: queued by
+   * Claude Code, or read at once after the turn is interrupted. A dormant/exited thread is started with the
    * prompt as claude's argument (`launched`). Returning nothing means `submitted` (legacy).
    */
   // biome-ignore lint/suspicious/noConfusingVoidType: current implementations resolve void (= submitted).
   sendPrompt(threadId: string, req: PromptRequest): Promise<PromptResponse | void>;
+  /**
+   * POST /v1/threads/:id/interrupt: Esc to a working claude. A no-op when nothing runs; CcxError("conflict") while a
+   * dialog or permission request is open (Esc would answer it).
+   */
+  interruptThread(threadId: string): Promise<void>;
   /**
    * DELETE /v1/threads/:id with the user's choices (absent = defaults: an owned clean worktree is removed, an owned
    * merged branch deleted; threads/delete-plan.ts). Removing a dirty worktree without discardChanges throws

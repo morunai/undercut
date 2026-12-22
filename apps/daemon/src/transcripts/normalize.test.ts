@@ -192,6 +192,25 @@ describe("notifications (D22)", () => {
     expect(messages.filter((m) => m.kind === "task_notification")).toHaveLength(1);
   });
 
+  test("a message read mid-turn (queued_command) is a user message; other queued commands are not", () => {
+    const norm = new DefaultTranscriptNormalizer();
+    const line = (attachment: object) =>
+      norm.normalizeLine(
+        {
+          type: "attachment",
+          uuid: "q1",
+          timestamp: "2026-12-22T15:10:51.755Z",
+          attachment: { type: "queued_command", ...attachment },
+        },
+        { sessionId: "s" },
+      ).messages;
+    expect(line({ commandMode: "prompt", prompt: "second", origin: { kind: "human" } })).toMatchObject([
+      { kind: "user", uuid: "q1", text: "second" },
+    ]);
+    expect(line({ commandMode: "prompt", prompt: "hi", origin: { kind: "peer" } })).toEqual([]);
+    expect(line({ commandMode: "prompt", prompt: 5 })).toEqual([]);
+  });
+
   test("requires <task-id>; human prompts never parse", () => {
     expect(parseTaskNotifications("<task-notification><status>completed</status></task-notification>")).toEqual([]);
     const norm = new DefaultTranscriptNormalizer();

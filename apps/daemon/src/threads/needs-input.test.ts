@@ -245,3 +245,54 @@ describe("needs_input watcher", () => {
     expect(thread()?.pendingInput).toBeUndefined();
   });
 });
+
+describe("turns whose end no hook tells", () => {
+  test("interrupted: at its prompt twice → idle; resumed with a queued prompt → stays working", async () => {
+    screen = PROMPT;
+    watcher.recheck("thr_a");
+    await watcher.check();
+    expect(thread()?.status).toBe("working");
+    await watcher.check();
+    expect(thread()?.status).toBe("idle");
+    expect(watcher.watching).toEqual([]);
+
+    threads.setStatus("thr_a", "working");
+    screen = BUSY;
+    watcher.recheck("thr_a");
+    await watcher.check();
+    await watcher.check();
+    expect(thread()?.status).toBe("working");
+    expect(watcher.watching).toEqual([]);
+  });
+
+  test("the previous turn's Stop came after the next prompt: still busy → working again", async () => {
+    threads.setStatus("thr_a", "idle");
+    screen = BUSY;
+    await watcher.check();
+    expect(thread()?.status).toBe("idle"); // an idle thread is not watched
+    watcher.recheck("thr_a");
+    await watcher.check();
+    await watcher.check();
+    expect(thread()?.status).toBe("working");
+  });
+
+  test("Claude's own line about an interruption starts the check, an old one does not", async () => {
+    screen = PROMPT;
+    const appended = (ts: number) =>
+      bus.publish(
+        "transcript.appended",
+        {
+          threadId: "thr_a",
+          sessionId: "s1",
+          messages: [{ kind: "user", uuid: "u", sessionId: "s1", ts, text: "[Request interrupted by user]" }],
+        },
+        "thr_a",
+      );
+    appended(T0 - 3_600_000);
+    expect(watcher.watching).toEqual([]);
+    appended(clock.now());
+    await watcher.check();
+    await watcher.check();
+    expect(thread()?.status).toBe("idle");
+  });
+});

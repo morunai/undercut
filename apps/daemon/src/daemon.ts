@@ -301,6 +301,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     cleanups.push(() => terminals.stop());
 
     let activity: ActivityMonitor | undefined;
+    let turnWatcher: NeedsInputWatcher | undefined;
+    const recheckTurn = (threadId: string) => turnWatcher?.recheck(threadId);
     let lastRecovery: RecoveryInfo | undefined;
     // Created below (it needs `threads`); the thread service asks it about outside claude processes.
     let elsewhereTracker: ElsewhereTracker | undefined;
@@ -330,6 +332,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       clock,
       launch,
       sessionExists,
+      recheckTurn,
       pendingPermissions: (threadId) => broker?.pendingCount(threadId) ?? 0,
       claudePids: (sessionId) => elsewhereTracker?.pidsOf(sessionId) ?? [],
       // Move into ccx: claude processes in a folder, with the session their hooks reported per pid.
@@ -390,6 +393,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       onClaudePid: (pid, sid) => elsewhere.notePid(pid, sid),
       // A completed turn proves claude is signed in (settings-based keys, helpers, anything not readable here).
       onTurnCompleted: () => prerequisites.verifySignIn(),
+      recheckTurn,
       store,
       bus,
       threads,
@@ -675,6 +679,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         tmux,
         bus,
         clock,
+        onInterrupted: recheckTurn,
         ...(opts.activityMs !== undefined ? { intervalMs: opts.activityMs } : {}),
         log,
       });
@@ -694,6 +699,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         ...(opts.needsInputMs !== undefined ? { intervalMs: opts.needsInputMs } : {}),
         log,
       });
+      turnWatcher = needsInput;
       needsInput.start();
       cleanups.push(() => needsInput.stop());
     }

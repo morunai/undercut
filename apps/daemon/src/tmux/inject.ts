@@ -9,12 +9,15 @@
  *    `send-keys -l` and never key names for user text.
  * 4. Re-check the screen, then `Enter`. If a dialog appeared in between, the text stays in the type-ahead box
  *    and the result is `pending` (an Enter would approve the tool, VERIFIED).
+ *    With `whileWorking` a busy claude takes the paste too: Claude Code queues it. `interrupt` then presses Esc once
+ *    the prompt is seen in the queue (Claude Code stops the turn and reads the queue), never before: the turn may
+ *    have ended by itself, and Esc would stop the new one.
  * 5. Confirmation by the next UserPromptSubmit is the hooks module's job (delivery `submitted` = Enter sent).
  */
 import type { PromptRequest, PromptResponse, ThreadStatus } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { ScreenInspector, ScreenState, TmuxServerControl } from "../interfaces";
-import { createScreenInspector } from "./screen";
+import { classifyScreen, createScreenInspector, showsQueue } from "./screen";
 import { promptText } from "./text";
 
 export interface PromptInjectorDeps {
@@ -43,7 +46,7 @@ export interface PromptTarget {
 /** Thread statuses in which claude sits at its input prompt. */
 const PASTE_STATUSES: ReadonlySet<ThreadStatus> = new Set(["idle", "done"]);
 /** Screen states after our own paste in which Enter submits our text (and nothing else). */
-const SUBMIT_STATES: ReadonlySet<ScreenState> = new Set(["input_pending", "ready"]);
+const SUBMIT_STATES: ReadonlySet<ScreenState> = new Set(["input_pending", "ready", "busy"]);
 
 export class PromptInjector {
   private readonly screen: ScreenInspector;
@@ -57,14 +60,16 @@ export class PromptInjector {
   /** D25 steps 1–4. The caller holds the thread lock and has started claude (dormant/exited are refused). */
   async inject(target: PromptTarget, req: PromptRequest): Promise<PromptResponse> {
     const text = promptText(req.text, { asCommand: req.asCommand === true });
-    if (!PASTE_STATUSES.has(target.status)) {
+    const queueing = req.whileWorking !== undefined;
+    if (!PASTE_STATUSES.has(target.status) && !(queueing && target.status === "working")) {
       throw new CcxError("conflict", `thread ${target.threadId} is ${target.status}; prompts are accepted when idle`);
     }
     if (target.permissionPending) {
       throw new CcxError("conflict", `thread ${target.threadId} is waiting for a permission decision`);
     }
     const before = await this.screen.inspect(target.paneId);
-    if (before !== "ready") throw new CcxError("conflict", screenRefusal(target.threadId, before));
+    if (before !== "ready" && !(queueing && before === "busy"))
+      throw new CcxError("conflict", screenRefusal(target.threadId, before));
     if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) {
       throw new CcxError(
         "conflict",
@@ -87,7 +92,40 @@ export class PromptInjector {
       );
     }
     await this.deps.tmux.sendKeysToPane(target.paneId, ["Enter"]);
+    if (before !== "busy" && target.status !== "working") return { ok: true, delivery: "submitted" };
+    if (req.whileWorking !== "interrupt") return { ok: true, delivery: "queued" };
+
+    if (this.settleMs > 0) await Bun.sleep(this.settleMs);
+    const queued = await this.deps.tmux.capturePane(target.paneId, { ansi: true });
+    if (classifyScreen(queued) !== "busy") return { ok: true, delivery: "submitted" };
+    // Not in the queue: Claude has read it already, or this Claude Code does not show its queue.
+    if (!showsQueue(queued)) return { ok: true, delivery: "queued" };
+    if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) return { ok: true, delivery: "queued" };
+    await this.deps.tmux.sendKeysToPane(target.paneId, ["Escape"]);
     return { ok: true, delivery: "submitted" };
+  }
+
+  /**
+   * Stop the current turn: one Esc. False when nothing runs. Refused while a dialog is open: Esc would answer it.
+   * Text in the input box stays there.
+   */
+  async interrupt(target: PromptTarget): Promise<boolean> {
+    if (target.permissionPending) {
+      throw new CcxError("conflict", `thread ${target.threadId} is waiting for a permission decision`);
+    }
+    const screen = await this.screen.inspect(target.paneId);
+    if (screen === "dialog" || screen === "trust") {
+      throw new CcxError("conflict", screenRefusal(target.threadId, screen));
+    }
+    if (target.status !== "working" && screen !== "busy") return false;
+    if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) {
+      throw new CcxError(
+        "conflict",
+        `claude is not the foreground job in thread ${target.threadId}; nothing was typed`,
+      );
+    }
+    await this.deps.tmux.sendKeysToPane(target.paneId, ["Escape"]);
+    return true;
   }
 
   /**
@@ -130,6 +168,8 @@ function screenRefusal(threadId: string, state: ScreenState): string {
       return `thread ${threadId} shows a dialog; answer it first`;
     case "trust":
       return `thread ${threadId} waits for the folder-trust answer`;
+    case "busy":
+      return `thread ${threadId} is working; prompts are accepted when idle`;
     case "input_pending":
       return `thread ${threadId} already has text in its input box`;
     default:

@@ -57,6 +57,7 @@
 //   let updateThreadRequest = try? JSONDecoder().decode(UpdateThreadRequest.self, from: jsonData)
 //   let updateThreadResponse = try? JSONDecoder().decode(UpdateThreadResponse.self, from: jsonData)
 //   let promptRequest = try? JSONDecoder().decode(PromptRequest.self, from: jsonData)
+//   let promptWhileWorking = try? JSONDecoder().decode(PromptWhileWorking.self, from: jsonData)
 //   let forkThreadRequest = try? JSONDecoder().decode(ForkThreadRequest.self, from: jsonData)
 //   let forkThreadResponse = try? JSONDecoder().decode(ForkThreadResponse.self, from: jsonData)
 //   let deleteThreadResponse = try? JSONDecoder().decode(DeleteThreadResponse.self, from: jsonData)
@@ -3472,10 +3473,10 @@ public struct UpdateThreadResponse: Codable {
     }
 }
 
-/// POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while the
-/// thread is busy or a dialog is on screen; delivered as a bracketed paste, then Enter after
-/// a second screen check. A dormant/exited thread is started with the prompt as claude's
-/// argument.
+/// POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while a
+/// dialog is on screen, or while the thread is busy unless `whileWorking` is set; delivered
+/// as a bracketed paste, then Enter after a second screen check. A dormant/exited thread is
+/// started with the prompt as claude's argument.
 // MARK: - PromptRequest
 public struct PromptRequest: Codable {
     /// Send text starting with `/` or `!` as a TUI command (Q10). Default false: a leading `/`
@@ -3484,18 +3485,30 @@ public struct PromptRequest: Codable {
     /// Press Enter after pasting (default true).
     public let submit: Bool?
     public let text: String
+    public let whileWorking: PromptWhileWorking?
 
     public enum CodingKeys: String, CodingKey {
         case asCommand = "asCommand"
         case submit = "submit"
         case text = "text"
+        case whileWorking = "whileWorking"
     }
 
-    public init(asCommand: Bool?, submit: Bool?, text: String) {
+    public init(asCommand: Bool?, submit: Bool?, text: String, whileWorking: PromptWhileWorking?) {
         self.asCommand = asCommand
         self.submit = submit
         self.text = text
+        self.whileWorking = whileWorking
     }
+}
+
+/// What to do when Claude is in the middle of a turn (absent: refuse with 409). `queue` =
+/// Claude Code queues the prompt and reads it at its next step or when the turn ends;
+/// `interrupt` = the turn is stopped and Claude reads it now. No effect when Claude is idle.
+/// Daemons with the capability `thread.interrupt`.
+public enum PromptWhileWorking: String, Codable {
+    case interrupt = "interrupt"
+    case queue = "queue"
 }
 
 /// POST /v1/threads/:id/fork. Runs `claude --resume <activeSessionId> --fork-session` in a
@@ -4684,10 +4697,12 @@ public struct PromptResponse: Codable {
 
 /// `submitted` = pasted and Enter sent (confirmed later by UserPromptSubmit); `pending` = a
 /// dialog appeared after pasting, the text waits in the input box without Enter; `launched`
-/// = passed as the initial prompt of a newly started claude.
+/// = passed as the initial prompt of a newly started claude; `queued` = sent while Claude
+/// works, it waits in Claude Code's queue (only with `whileWorking`).
 public enum PromptDelivery: String, Codable {
     case launched = "launched"
     case pending = "pending"
+    case queued = "queued"
     case submitted = "submitted"
 }
 

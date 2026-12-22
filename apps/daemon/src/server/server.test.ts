@@ -75,6 +75,7 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.updateThread.method, routePath("updateThread", { id: "thr_a" }), { title: "t" }],
   [ROUTES.openThread.method, routePath("openThread", { id: "thr_a" })],
   [ROUTES.prompt.method, routePath("prompt", { id: "thr_a" }), { text: "hi" }],
+  [ROUTES.interruptThread.method, routePath("interruptThread", { id: "thr_a" })],
   [ROUTES.fork.method, routePath("fork", { id: "thr_a" }), {}],
   [ROUTES.deleteThread.method, routePath("deleteThread", { id: "thr_a" })],
   [ROUTES.threadDeletePreview.method, routePath("threadDeletePreview", { id: "thr_a" })],
@@ -357,6 +358,13 @@ describe("routes", () => {
     });
     expect([400, 413]).toContain(big.status);
     expect(hooks.received).toEqual([]);
+  });
+
+  test("POST /v1/threads/:id/interrupt", async () => {
+    const res = await call("POST", routePath("interruptThread", { id: "thr_a" }));
+    expect([res.status, await res.json()]).toEqual([200, { ok: true }]);
+    expect(threads.calls[0]).toEqual({ method: "interruptThread", args: ["thr_a"] });
+    expect((await call("POST", routePath("interruptThread", { id: "thr_missing" }))).status).toBe(404);
   });
 
   test("POST /v1/threads/:id/prompt", async () => {

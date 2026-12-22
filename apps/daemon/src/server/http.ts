@@ -432,6 +432,11 @@ export function createFetchHandler(deps: HttpDeps) {
       };
       return json(res);
     })
+    .add("POST", ROUTES.interruptThread.path, async (_ctx, { id }) => {
+      await deps.threads.interruptThread(id as string);
+      const res: OkResponse = { ok: true };
+      return json(res);
+    })
     .add("POST", ROUTES.fork.path, async ({ req }, { id }) => {
       const input = await body(req, "ForkThreadRequest");
       if (input.branch !== undefined && input.worktree !== true) {

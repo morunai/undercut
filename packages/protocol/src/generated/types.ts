@@ -3329,10 +3329,10 @@ export type UpdateThreadResponse = {
 }
 
 /**
- * POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while the
- * thread is busy or a dialog is on screen; delivered as a bracketed paste, then Enter after
- * a second screen check. A dormant/exited thread is started with the prompt as claude's
- * argument.
+ * POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while a
+ * dialog is on screen, or while the thread is busy unless `whileWorking` is set; delivered
+ * as a bracketed paste, then Enter after a second screen check. A dormant/exited thread is
+ * started with the prompt as claude's argument.
  */
 export type PromptRequest = {
     /**
@@ -3343,9 +3343,18 @@ export type PromptRequest = {
     /**
      * Press Enter after pasting (default true).
      */
-    submit?: boolean;
-    text:    string;
+    submit?:       boolean;
+    text:          string;
+    whileWorking?: PromptWhileWorking;
 }
+
+/**
+ * What to do when Claude is in the middle of a turn (absent: refuse with 409). `queue` =
+ * Claude Code queues the prompt and reads it at its next step or when the turn ends;
+ * `interrupt` = the turn is stopped and Claude reads it now. No effect when Claude is idle.
+ * Daemons with the capability `thread.interrupt`.
+ */
+export type PromptWhileWorking = "queue" | "interrupt";
 
 /**
  * POST /v1/threads/:id/fork. Runs `claude --resume <activeSessionId> --fork-session` in a
@@ -4119,9 +4128,10 @@ export type PromptResponse = {
 /**
  * `submitted` = pasted and Enter sent (confirmed later by UserPromptSubmit); `pending` = a
  * dialog appeared after pasting, the text waits in the input box without Enter; `launched`
- * = passed as the initial prompt of a newly started claude.
+ * = passed as the initial prompt of a newly started claude; `queued` = sent while Claude
+ * works, it waits in Claude Code's queue (only with `whileWorking`).
  */
-export type PromptDelivery = "submitted" | "pending" | "launched";
+export type PromptDelivery = "submitted" | "pending" | "launched" | "queued";
 
 /**
  * GET /v1/threads/:id/transcript[?sessionId][&agentId][&cursor][&limit]. Messages of one

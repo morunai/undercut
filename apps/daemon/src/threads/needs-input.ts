@@ -17,6 +17,10 @@
  *   "answer it in the terminal" (the summary of the request that expired, else the dialog's question).
  * - A dialog with a pending request: the card is answerable; pendingInput is cleared.
  *
+ * The same check settles a turn whose end the hooks do not tell (`recheck`): one interrupted with Esc or the Stop
+ * button sends no Stop, and with a queued prompt the ended turn's Stop can arrive after the next turn's
+ * UserPromptSubmit.
+ *
  * Cheap: nothing runs while no thread needs input; one tmux invocation per tick for all watched threads.
  */
 import type { PendingInput, Thread, ThreadStatus } from "@ccx/protocol";
@@ -39,8 +43,15 @@ export interface NeedsInputWatcherDeps {
   intervalMs?: number;
   /** How long a thread stays watched after one of its requests was cancelled or expired. Default 30 s. */
   suspectMs?: number;
+  /** Samples after `recheck` (ms). Default [150, 450, 900]; [] when intervalMs is 0. */
+  recheckDelaysMs?: readonly number[];
   log?: (message: string, err?: unknown) => void;
 }
+
+const INTERRUPTED = /^\[Request interrupted by user/;
+/** An interruption older than this is history (a transcript read again), not the turn on screen. */
+const INTERRUPTED_FRESH_MS = 60_000;
+const RECHECK_MS = 5_000;
 
 /** What one capture says. */
 type Seen = "prompt" | "busy" | "dialog" | "other";
@@ -54,6 +65,7 @@ export function seenOf(capture: string): Seen {
   const state = classifyScreen(capture);
   if (state === "ready" || state === "input_pending") return "prompt";
   if (state === "dialog") return "dialog";
+  if (state === "busy") return "busy";
   if (state === "unknown" && BUSY.test(stripAnsi(capture))) return "busy";
   return "other";
 }
@@ -75,6 +87,10 @@ export class NeedsInputWatcher {
   private readonly watched = new Set<string>();
   /** Threads watched for a while after a request ended without a decision: threadId → until. */
   private readonly suspects = new Map<string, number>();
+  /** Suspects whose turn may have ended or begun unseen: watched while `idle` too. */
+  private readonly rechecked = new Set<string>();
+  /** Samples to come of each recheck under way. */
+  private readonly rechecks = new Map<string, ReturnType<typeof setTimeout>[]>();
   /** Consecutive identical samples per thread. */
   private readonly streak = new Map<string, { seen: Seen; count: number }>();
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -100,12 +116,34 @@ export class NeedsInputWatcher {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.disarm();
+    for (const timers of this.rechecks.values()) for (const t of timers) clearTimeout(t);
+    this.rechecks.clear();
     await this.inFlight?.catch(() => undefined);
   }
 
   /** Threads looked at on each tick (tests). */
   get watching(): string[] {
     return [...new Set([...this.watched, ...this.suspects.keys()])];
+  }
+
+  /** The hooks may not tell whether this thread's turn goes on: the screen decides, within about a second. */
+  recheck(threadId: string): void {
+    if (this.stopped || this.rechecks.has(threadId)) return;
+    const until = this.deps.clock.now() + RECHECK_MS;
+    this.suspects.set(threadId, Math.max(until, this.suspects.get(threadId) ?? 0));
+    this.rechecked.add(threadId);
+    this.streak.delete(threadId);
+    this.arm();
+    const delays = this.deps.recheckDelaysMs ?? (this.deps.intervalMs === 0 ? [] : [150, 450, 900]);
+    if (delays.length === 0) return;
+    const timers = delays.map((ms, i) =>
+      setTimeout(() => {
+        if (i === delays.length - 1) this.rechecks.delete(threadId);
+        void this.sampleSoon(threadId);
+      }, ms),
+    );
+    for (const t of timers) (t as { unref?: () => void }).unref?.();
+    this.rechecks.set(threadId, timers);
   }
 
   /** One pass over the watched threads (serialised). */
@@ -121,7 +159,11 @@ export class NeedsInputWatcher {
 
   private async pass(): Promise<void> {
     const now = this.deps.clock.now();
-    for (const [id, until] of this.suspects) if (until <= now) this.suspects.delete(id);
+    for (const [id, until] of this.suspects) {
+      if (until > now) continue;
+      this.suspects.delete(id);
+      this.rechecked.delete(id);
+    }
     const threads = this.watching.flatMap((id) => this.target(id) ?? []);
     const screens = await this.captureAll(threads);
     for (const t of threads) {
@@ -166,6 +208,13 @@ export class NeedsInputWatcher {
         void this.sampleSoon(p.threadId);
         break;
       }
+      case "transcript.appended": {
+        const { threadId, agentId, messages } = e.payload;
+        const since = this.deps.clock.now() - INTERRUPTED_FRESH_MS;
+        const stopped = messages.some((m) => m.kind === "user" && m.ts >= since && INTERRUPTED.test(m.text));
+        if (stopped && !agentId && this.deps.store.getThread(threadId)?.status === "working") this.recheck(threadId);
+        break;
+      }
       case "thread.deleted":
         this.forget(e.payload.threadId);
         break;
@@ -197,9 +246,11 @@ export class NeedsInputWatcher {
       return undefined;
     }
     const suspect = this.suspects.has(threadId);
-    if (thread.status !== "needs_input" && !(suspect && thread.status === "working")) {
+    const unsure = thread.status === "working" || (thread.status === "idle" && this.rechecked.has(threadId));
+    if (thread.status !== "needs_input" && !(suspect && unsure)) {
       this.watched.delete(threadId);
       this.suspects.delete(threadId);
+      this.rechecked.delete(threadId);
       return undefined;
     }
     return thread;
@@ -252,13 +303,13 @@ export class NeedsInputWatcher {
   }
 
   private leave(threadId: string, status: ThreadStatus): void {
-    this.watched.delete(threadId);
-    this.suspects.delete(threadId);
-    this.streak.delete(threadId);
+    const unsure = this.rechecked.has(threadId);
+    this.forget(threadId);
     const thread = this.deps.store.getThread(threadId);
     if (!thread) return;
     if (thread.pendingInput) this.setPending(threadId, null);
-    if (thread.status !== status && (thread.status === "needs_input" || thread.status === "working")) {
+    if (thread.status === status) return;
+    if (thread.status === "needs_input" || thread.status === "working" || (unsure && thread.status === "idle")) {
       this.deps.threads.setStatus(threadId, status);
     }
   }
@@ -283,6 +334,7 @@ export class NeedsInputWatcher {
   private forget(threadId: string): void {
     this.watched.delete(threadId);
     this.suspects.delete(threadId);
+    this.rechecked.delete(threadId);
     this.streak.delete(threadId);
   }
 

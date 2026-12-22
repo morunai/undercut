@@ -339,6 +339,8 @@ export const ROUTES = {
   /** Kill the outside claude running this thread's session (Thread.openElsewhere) and resume it in ccx. */
   takeoverThread: { method: "POST", path: "/v1/threads/:id/takeover" },
   prompt: { method: "POST", path: "/v1/threads/:id/prompt" },
+  /** Stop the current turn (Esc in Claude Code). Prompts queued meanwhile are read next. 409 while a dialog is open. */
+  interruptThread: { method: "POST", path: "/v1/threads/:id/interrupt" },
   fork: { method: "POST", path: "/v1/threads/:id/fork" },
   /** Body (optional) DeleteThreadRequest, or DELETE_CHOICE_PARAMS / ?force=true. */
   deleteThread: { method: "DELETE", path: "/v1/threads/:id" },
@@ -445,6 +447,7 @@ export interface RouteBodies {
   setOutsideSessions: { request: OutsideSessionsRequest; response: OutsideSessionsSettings };
   takeoverThread: { request: TakeoverRequest; response: TakeoverResponse };
   prompt: { request: PromptRequest; response: PromptResponse };
+  interruptThread: { request: undefined; response: OkResponse };
   fork: { request: ForkThreadRequest; response: ForkThreadResponse };
   deleteThread: { request: DeleteThreadRequest | undefined; response: DeleteThreadResponse };
   renameBranch: { request: RenameBranchRequest; response: UpdateThreadResponse };
