@@ -70,21 +70,26 @@ final class ComposerDraft {
         sending = true
         problem = nil
         let outcome = await store.sendPrompt(prompt, to: threadId, asCommand: isCommand && sentIds.isEmpty && prompt.hasPrefix("/"),
-                                             interrupting: interrupting)
+                                             interrupting: interrupting,
+                                             arrivedLate: { [weak self] in self?.delivered(sentText, sentIds) })
         sending = false
         switch outcome {
-        case .sent:
-            // What was typed or picked during the send stays for the next prompt.
-            if text == sentText {
-                text = ""
-                isCommand = false
-            }
-            attachments.removeAll { sentIds.contains($0.id) }
-            changed(self)
+        case .sent: delivered(sentText, sentIds)
         case .refused(let why): problem = "Not sent: \(why)"
-        case .failed(let why): problem = why
+        case .failed(let why), .unsure(let why): problem = why
         }
         return outcome
+    }
+
+    /// What was typed or picked since stays for the next prompt.
+    private func delivered(_ sentText: String, _ sentIds: Set<UUID>) {
+        if text == sentText {
+            text = ""
+            isCommand = false
+        }
+        attachments.removeAll { sentIds.contains($0.id) }
+        problem = nil
+        changed(self)
     }
 
     // MARK: Keeping
