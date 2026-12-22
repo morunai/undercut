@@ -22,6 +22,8 @@ import Foundation
 ///     -ccxFilter input|working|all  the thread list's triage filter
 ///     -ccxNoNotificationPrompt YES  never ask for notification permission (UI tests)
 ///     -ccxDraftAttachments YES  the composer starts with a sample photo and file attached (mock screenshots)
+///     -ccxKeepDrafts YES        the mock keeps the drafts of the last launch
+///     -ccxMockUploadDelay <s>   the mock takes this long to receive a photo or file
 ///
 /// Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN` pre-fill the connect screen (UI tests pass the sandbox
 /// daemon this way; nothing is saved until Connect succeeds). Without `-ccxMockScript` the app talks to the
@@ -50,6 +52,8 @@ struct LaunchOptions: Sendable {
     var mockAcme = false
     var mockError = false
     var filter: ThreadFilter?
+    var keepDrafts = false
+    var uploadDelay: Double = 0
 
     var usesMock: Bool { mockScript != nil && mockPairing == nil }
 
@@ -73,6 +77,8 @@ struct LaunchOptions: Sendable {
         o.mockAcme = defaults.bool(forKey: "ccxMockAcme")
         o.mockError = defaults.bool(forKey: "ccxMockError")
         o.filter = defaults.string(forKey: "ccxFilter").flatMap(ThreadFilter.init(rawValue:))
+        o.keepDrafts = defaults.bool(forKey: "ccxKeepDrafts")
+        o.uploadDelay = defaults.double(forKey: "ccxMockUploadDelay")
         o.prefillURL = environment["CCX_CONNECT_URL"].flatMap { $0.isEmpty ? nil : $0 }
         o.prefillToken = environment["CCX_CONNECT_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
         return o
@@ -85,7 +91,8 @@ struct LaunchOptions: Sendable {
         return MockDaemonClient(fixture: fixture,
                          options: .init(script: mockScript == "demo" ? .demo : .none,
                                         offlineAfter: mockScript == "offline" ? .seconds(1) : nil,
-                                        transcriptPageSize: transcriptPage))
+                                        transcriptPageSize: transcriptPage,
+                                        uploadDelay: .seconds(uploadDelay)))
     }
 
     /// Initial navigation path for the requested screen (mock ids by default).

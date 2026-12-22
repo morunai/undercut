@@ -60,13 +60,6 @@ final class PolishUITests: XCTestCase {
     }
 
     @MainActor
-    func testComposerTakesADraftWhileClaudeWorks() {
-        let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_ios_shell"])
-        XCTAssertTrue(app.element("composer.field").waitForExistence(timeout: 10))
-        draft(app, "next, the icon", blocked: "Claude is working")
-    }
-
-    @MainActor
     func testSendingFromFurtherUpShowsTheSentMessage() {
         let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_long"])
         let field = app.element("composer.field")

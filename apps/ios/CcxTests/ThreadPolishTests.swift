@@ -18,7 +18,7 @@ struct ThreadPolishTests {
         #expect(try #require(SendBlock.reason(idle, offline: true, permission: true)).hasPrefix("Offline"))
         #expect(try #require(SendBlock.reason(idle, offline: false, permission: true)).contains("card above"))
         let working = idle.patched(["status": .string("working")])
-        #expect(try #require(SendBlock.reason(working, offline: false, permission: false)).hasPrefix("Claude is working"))
+        #expect(SendBlock.reason(working, offline: false, permission: false) == nil) // it waits in the queue
         // The daemon starts these on send.
         #expect(SendBlock.reason(idle.patched(["status": .string("dormant")]), offline: false, permission: false) == nil)
         let asking = idle.patched(["status": .string("needs_input"),

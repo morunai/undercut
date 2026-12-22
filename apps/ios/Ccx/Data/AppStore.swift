@@ -49,6 +49,12 @@ final class AppStore {
     @ObservationIgnored var onAttention: ((Attention) -> Void)?
 
     @ObservationIgnored let client: any DaemonClient
+    /// What is being written in each thread's composer.
+    @ObservationIgnored let drafts: DraftStore
+    /// Threads told to stop that have not stopped yet.
+    private(set) var stopping: Set<String> = []
+    /// How long a Stop is shown as under way when nothing comes of it.
+    @ObservationIgnored var stopGrace: Duration = .seconds(5)
     @ObservationIgnored private let autoReconnect: Bool
     @ObservationIgnored private var loadedTranscripts: Set<TranscriptKey> = []
     /// Transcripts live outside `state` so a streamed message re-renders only the chat that shows it, and a
@@ -89,8 +95,9 @@ final class AppStore {
     @ObservationIgnored var offlineGrace: Duration = .seconds(3)
 
     /// `autoReconnect: false` makes `run()` return when the stream ends (tests).
-    init(client: any DaemonClient, autoReconnect: Bool = true) {
+    init(client: any DaemonClient, drafts: DraftStore? = nil, autoReconnect: Bool = true) {
         self.client = client
+        self.drafts = drafts ?? DraftStore(client: client)
         self.autoReconnect = autoReconnect
     }
 
@@ -161,6 +168,7 @@ final class AppStore {
         goingOffline?.cancel()
         goingOffline = nil
         connection = .connected(label: client.label)
+        drafts.resume()
     }
 
     /// A blip is not worth a banner: a connection that worked gets `offlineGrace` to come back first.
@@ -304,10 +312,12 @@ final class AppStore {
             }
         case .threadRemoved(let id):
             dropFeeds { $0.threadId == id }
+            drafts.remove(id)
             state.apply(event)
         case .projectRemoved(let id):
             let gone = Set(state.current.threads(inProject: id).map(\.id))
             dropFeeds { gone.contains($0.threadId) }
+            for id in gone { drafts.remove(id) }
             state.apply(event)
         case .jobUpdated(let job):
             if let pid = job.projectID, let current = projectJobs[pid], current.id == job.id, job.updatedAt >= current.updatedAt {
@@ -338,6 +348,7 @@ final class AppStore {
     private func followLiveReplies(_ event: DaemonEvent) {
         switch event {
         case .threadStatus(let id, let status) where status != .working && status != .needsInput:
+            stopping.remove(id)
             liveReplies.turnEnded(id)
             settleQueue(id)
             if liveReplies[id] == nil { feeds[TranscriptKey(threadId: id, agentId: nil)]?.show(live: nil) }
@@ -402,6 +413,7 @@ final class AppStore {
     /// Stop reconnecting (disconnect / switching daemons).
     func stop() {
         stopped = true
+        drafts.close()
         backoff?.cancel()
         goingOffline?.cancel()
     }
@@ -495,11 +507,6 @@ final class AppStore {
         }
     }
 
-    /// A photo or file for the next prompt, saved on the Mac; returns its path there.
-    func upload(fileAt file: URL, name: String, threadId: String) async throws -> String {
-        try await client.upload(fileAt: file, name: name, threadId: threadId)
-    }
-
     /// Sends a composer prompt. A refusal is not an alert: the composer shows it inline and keeps the draft.
     /// `asCommand`: the user chose a slash command (menu or typed "/" into an empty composer), so `/clear` runs
     /// as a Claude command instead of reaching the model as text.
@@ -521,7 +528,8 @@ final class AppStore {
             }
             if response.delivery == .queued { feed.queue(text, earlier: earlier) }
             return .sent(response.delivery)
-        } catch let error as DaemonClientError where error.status == 400 && working {
+        } catch let error as DaemonClientError where error.status == 400 && working
+            && !error.localizedDescription.hasPrefix("prompt ") { // about the text itself
             return .refused("Claude is working. Update \(Brand.name) on your Mac to send meanwhile.")
         } catch let error as DaemonClientError where error.status == 409 {
             return .refused(HumanError.stripIds(Self.refusalText(error.localizedDescription, threadId: threadId)))
@@ -530,11 +538,27 @@ final class AppStore {
         }
     }
 
-    /// Stops Claude's turn. The status follows from the daemon.
+    /// Claude is on a turn: by the thread's status, or by the terminal's own working line when the status lags behind it.
+    func isWorking(_ threadId: String) -> Bool {
+        switch state.thread(threadId)?.status {
+        case .working: true
+        case .idle, .done: activity(threadId: threadId)?.state == .working
+        default: false
+        }
+    }
+
+    /// Stops Claude's turn. The status follows from the daemon; until then the thread is in `stopping`.
     @discardableResult
     func interrupt(_ threadId: String) async -> Bool {
+        guard stopping.insert(threadId).inserted else { return false }
         do {
             try await client.interruptThread(threadId: threadId)
+            Task {
+                try? await Task.sleep(for: stopGrace)
+                guard stopping.remove(threadId) != nil else { return }
+                // Nothing ran after all: only a working line was left over.
+                if state.current.thread(threadId)?.status != .working { apply(.threadActivity(threadId: threadId, activity: nil)) }
+            }
             return true
         } catch let error as DaemonClientError where error.status == 404 {
             lastError = AppError(message: "Update \(Brand.name) on your Mac to stop Claude from here.")
@@ -543,6 +567,7 @@ final class AppStore {
         } catch {
             lastError = AppError("Couldn't stop Claude", error)
         }
+        stopping.remove(threadId)
         return false
     }
 

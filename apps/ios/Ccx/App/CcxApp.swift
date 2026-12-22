@@ -10,7 +10,6 @@ struct CcxApp: App {
 
     init() {
         let options = LaunchOptions.fromProcess()
-        StagedFile.sweep() // attachments a previous run was still sending
         if UserDefaults.standard.bool(forKey: "ccxHitchLog") { HitchMonitor.shared.start() }
         let router = Router(options: options)
         let model = AppModel(options: options)
@@ -32,7 +31,10 @@ struct CcxApp: App {
         .onChange(of: scenePhase) { _, phase in
             Notifier.shared.sceneBecame(active: phase == .active)
             // Not for Control Center or a permission alert: those never stopped the app.
-            if phase == .background { wasInBackground = true }
+            if phase == .background {
+                wasInBackground = true
+                model.store?.drafts.flush()
+            }
             if phase == .active, wasInBackground {
                 wasInBackground = false
                 model.store?.wake()

@@ -51,6 +51,7 @@ struct ChatTranscriptView: View {
                     if agentId == nil {
                         LiveReplyRow(feed: feed)
                         TranscriptTail(threadId: threadId)
+                        QueuedPrompts(feed: feed, threadId: threadId)
                     }
                     Color.clear.frame(height: 1).id(BottomAnchor.id)
                 }
@@ -274,6 +275,62 @@ private struct UserBubble: View {
     }
 }
 
+/// Your messages that wait in Claude Code's queue, until they are in the transcript themselves. Stopping the reply makes
+/// Claude read them at once.
+private struct QueuedPrompts: View {
+    @Environment(AppStore.self) private var store
+    let feed: TranscriptFeed
+    let threadId: String
+
+    var body: some View {
+        if !feed.queued.isEmpty {
+            VStack(alignment: .trailing, spacing: CCXSpace.s12) {
+                ForEach(feed.queued) { prompt in
+                    VStack(alignment: .trailing, spacing: CCXSpace.s4) {
+                        Text(prompt.text)
+                            .font(ChatStyle.body)
+                            .foregroundStyle(Color.ccxTextSecondary)
+                            .lineSpacing(ChatStyle.lineSpacing)
+                            .lineLimit(8)
+                            .padding(.horizontal, CCXSpace.s16)
+                            .padding(.vertical, CCXSpace.s12)
+                            .background(Color.ccxChatUserBubble.opacity(0.55),
+                                        in: .rect(cornerRadius: ChatStyle.bubbleRadius, style: .continuous))
+                            .accessibilityIdentifier("chat.queued")
+                        HStack(spacing: CCXSpace.s12) {
+                            Label("Queued", systemImage: "clock")
+                                .labelIconToTitleSpacing(CCXSpace.s4)
+                                .foregroundStyle(ChatStyle.muted)
+                            // One for all: Claude reads the whole queue.
+                            if prompt.id == feed.queued.last?.id, canSendNow {
+                                Button(feed.queued.count > 1 ? "Send all now" : "Send now") {
+                                    Task { await store.interrupt(threadId) }
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Color.ccxTextLink)
+                                .contentShape(.rect.inset(by: -CCXSpace.s12))
+                                .disabled(store.stopping.contains(threadId))
+                                .accessibilityHint("Stops the current reply")
+                                .accessibilityIdentifier("chat.sendNow")
+                            }
+                        }
+                        .font(ChatStyle.meta)
+                        .padding(.trailing, CCXSpace.s8)
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, CCXSpace.s40)
+            .animation(.smooth, value: feed.queued)
+        }
+    }
+
+    private var canSendNow: Bool {
+        store.isWorking(threadId) && !store.isOffline && store.state.pendingPermission(forThread: threadId) == nil
+    }
+}
+
 /// The reply Claude is writing, laid out like the finished one that takes its place. It alone reads the live text.
 private struct LiveReplyRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -447,9 +504,11 @@ private struct TranscriptTail: View {
         let thread = store.state.thread(threadId)
         let activity = store.activity(threadId: threadId)
         let running = store.runningAgents(threadId: threadId).count
-        let working = thread?.status == .working
+        let working = store.isWorking(threadId)
         VStack(alignment: .leading, spacing: ChatStyle.rowSpacing) {
-            if let activity, activity.state == .working || working {
+            if store.stopping.contains(threadId) {
+                WorkingLine(verb: "Stopping", startedAt: nil, tokens: nil, up: false)
+            } else if let activity, activity.state == .working || working {
                 WorkingLine(verb: activity.state == .working ? activity.verb : "Working",
                             startedAt: activity.state == .working ? activity.startedDate : nil,
                             tokens: activity.state == .working ? activity.tokens : nil,

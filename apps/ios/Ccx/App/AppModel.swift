@@ -65,7 +65,11 @@ final class AppModel {
     }
 
     private func makeStore(client: any DaemonClient) -> AppStore {
-        let store = AppStore(client: client)
+        let folder = DraftStore.folder(mock: isMock)
+        if isMock, !options.keepDrafts { try? FileManager.default.removeItem(at: folder) }
+        let drafts = DraftStore(client: client, folder: folder)
+        drafts.sweepFiles()
+        let store = AppStore(client: client, drafts: drafts)
         store.onRevoked = { [weak self] in self?.revoked() }
         store.onAttention = { Notifier.shared.post($0) }
         return store

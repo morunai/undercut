@@ -16,6 +16,7 @@ actor MockDaemonClient: DaemonClient {
         var offlineAfter: Duration?
         /// Serve transcripts in pages of this many messages, newest first, like the daemon (nil: all at once).
         var transcriptPageSize: Int?
+        var uploadDelay: Duration = .zero
     }
 
     nonisolated let label = "Mock daemon"
@@ -94,9 +95,15 @@ actor MockDaemonClient: DaemonClient {
 
     /// Uploads (tests): name and size of each file sent.
     private(set) var uploads: [(name: String, bytes: Int)] = []
+    /// Errors for the next uploads, one each (tests).
+    private var uploadFailures: [any Error] = []
+
+    func failUploads(_ errors: [any Error]) { uploadFailures = errors }
 
     /// Like the daemon: a fresh folder per upload under the uploads folder, the name kept.
     func upload(fileAt file: URL, name: String, threadId: String?) async throws -> String {
+        if options.uploadDelay > .zero { try await Task.sleep(for: options.uploadDelay) }
+        if !uploadFailures.isEmpty { throw uploadFailures.removeFirst() }
         let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         uploads.append((name, size))
         return "~/.ccx/uploads/\(threadId ?? "drops")/\(uploads.count)/\(name)"
@@ -677,6 +684,7 @@ actor MockDaemonClient: DaemonClient {
                 "costUsd": .number((line.costUsd ?? 0) + 0.12),
             ])))
         }
+        emit(.threadActivity(threadId: threadId, activity: nil))
         emit(.threadStatus(threadId: threadId, status: .idle))
         try? await readQueue(threadId)
     }

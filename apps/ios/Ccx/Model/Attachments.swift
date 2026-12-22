@@ -4,17 +4,30 @@ import UniformTypeIdentifiers
 
 /// A photo or file picked in the composer. It is sent to the Mac (`POST /v1/uploads`) as soon as it is picked;
 /// the prompt then carries its path there, and Claude reads it like any file on the Mac.
-struct ComposerAttachment: Identifiable, Equatable, Sendable {
-    enum State: Equatable, Sendable {
+struct ComposerAttachment: Identifiable, Equatable, Codable, Sendable {
+    enum State: Equatable, Codable, Sendable {
         case uploading
         case ready(path: String)
+        /// It did not get through; the copy is still here to send again.
+        case failed
     }
 
-    let id = UUID()
+    var id = UUID()
     var name: String
     /// A small JPEG for the chip (images only).
     var thumbnail: Data?
     var state: State = .uploading
+    /// The copy being sent, below `StagedFile.root` (the app's own folder can move with an update).
+    var staged: String?
+    /// When the Mac got it.
+    var sentAt: Date?
+
+    var stagedFile: URL? { staged.map { StagedFile.root.appending(path: $0) } }
+
+    /// The Mac has deleted it, or is about to.
+    func isExpired(now: Date) -> Bool {
+        sentAt.map { now.timeIntervalSince($0) > Attachments.keepSeconds } ?? false
+    }
 
     var path: String? {
         if case .ready(let path) = state { return path }
@@ -27,6 +40,8 @@ enum Attachments {
     static let maxBytes = 50 * 1024 * 1024
     /// More than this in one prompt is more likely a mistake than a request.
     static let maxCount = 10
+    /// The daemon deletes uploads after 7 days (`UPLOAD_KEEP_DAYS`, packages/protocol); a little less, to be sure.
+    static let keepSeconds: TimeInterval = 6.5 * 24 * 3600
 
     /// The prompt as sent: the text, then the attachments' paths on the Mac (shell-quoted, one per line).
     static func prompt(text: String, paths: [String]) -> String {
@@ -83,6 +98,12 @@ enum Attachments {
         return (base.isEmpty || base.hasPrefix(".") ? "Photo" : base) + ".jpg"
     }
 
+    /// The daemon won't take it, however often it is sent (too big, too old a daemon); not a connection that broke.
+    static func isRefusal(_ error: any Error) -> Bool {
+        guard let status = (error as? DaemonClientError)?.status else { return false }
+        return status == 501 || ((400..<500).contains(status) && ![401, 408, 429].contains(status))
+    }
+
     /// Why an upload failed, for the line above the composer.
     static func failure(_ name: String, _ error: any Error) -> String {
         if let e = error as? DaemonClientError, e.status == 404 {
@@ -113,10 +134,23 @@ enum Attachments {
     }
 }
 
-/// Copies of what is being sent, in a folder of their own under the app's temporary directory: uploads stream
-/// from them (a 50 MB file is never held in memory), and they are deleted once the upload is done.
+/// Copies of what is being sent: uploads stream from them (a 50 MB file is never held in memory), and they are deleted
+/// once the upload is done. Not in the temporary directory: an upload the app's end cut off goes on at the next launch.
 enum StagedFile {
-    static var root: URL { FileManager.default.temporaryDirectory.appending(path: "ccx-attachments", directoryHint: .isDirectory) }
+    /// Drafts and their files, left out of backups.
+    static let support: URL = {
+        var url = URL.applicationSupportDirectory.appending(path: "ccx-composer", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+        return url
+    }()
+
+    static var root: URL { support.appending(path: "files", directoryHint: .isDirectory) }
+
+    /// "<folder>/<name>" below `root`.
+    static func relativePath(_ file: URL) -> String { file.pathComponents.suffix(2).joined(separator: "/") }
 
     static func write(_ data: Data, name: String) throws -> URL {
         try staged(name) { try data.write(to: $0, options: .completeFileProtectionUntilFirstUserAuthentication) }
@@ -143,9 +177,13 @@ enum StagedFile {
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 
-    /// Leftovers of a run that ended mid-upload.
-    static func sweep() {
-        try? FileManager.default.removeItem(at: root)
+    /// Everything but `paths` (relative).
+    static func sweep(keeping paths: Set<String>) {
+        let kept = Set(paths.compactMap { $0.split(separator: "/").first.map(String.init) })
+        for folder in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        where !kept.contains(folder.lastPathComponent) {
+            try? FileManager.default.removeItem(at: folder)
+        }
     }
 
     private static func folder() throws -> URL {

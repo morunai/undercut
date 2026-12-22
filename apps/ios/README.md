@@ -8,9 +8,11 @@ Bedrock, GLM, …): it only talks to the Undercut daemon, never to Anthropic, an
   transcript (`GET /v1/threads/:id/transcript` + `transcript.appended` events) as prose, your messages in a bubble,
   each run of tool calls as one line that opens a bottom sheet (Command / Output, a step list, an Agent page),
   the TUI's working line (`thread.activity`), "N tasks running" → Background tasks sheet, permission / trust /
-  take-over cards, and the composer (`POST /v1/threads/:id/prompt`). When the daemon's gate refuses a prompt
-  (claude busy, a dialog or a permission prompt on screen) the composer keeps the draft and shows the reason; a draft
-  can be written at any time, only Send waits. The
+  take-over cards, and the composer (`POST /v1/threads/:id/prompt`). While Claude works Send queues the
+  prompt (shown dimmed at the end of the chat until Claude reads it, with "Send now"), a long press on Send offers to
+  stop the reply and send at once, and Stop ends the turn (`POST /v1/threads/:id/interrupt`). When the daemon's gate
+  refuses a prompt (a dialog or a permission prompt on screen) the composer keeps the draft and shows the reason.
+  Drafts, with their photos and files, are kept per thread, also across launches (`DraftStore`). The
   context ring and statusline popover show only the fields the backend reported. Rename / delete are in the "…"
   menu and on the lists (swipe or long press). "Fork conversation" shows only while `Thread.canFork`. Errors are one
   plain sentence (no ids) with the daemon's raw answer behind "Details".
