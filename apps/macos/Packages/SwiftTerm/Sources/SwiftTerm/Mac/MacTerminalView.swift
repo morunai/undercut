@@ -316,6 +316,10 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     var colors: [NSColor?] = Array(repeating: nil, count: 256)
     var trueColors: [Attribute.Color:NSColor] = [:]
     var transparent = TTColor.transparent ()
+    /// The rows as last laid out (RowPictures.swift).
+    let rowPictures = RowPictures()
+    /// Counts changes of the fonts and colours that pictures were laid out with.
+    var renderGeneration = 0
     var isBigSur = true
     
     /// This flag is automatically set to true after the initializer is called, if running on a system older than BigSur.
@@ -595,6 +599,8 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
 
     open override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        // Nothing is drawn meanwhile: no pictures to keep.
+        if window == nil { rowPictures.clear() }
         startWindowMouseMovedFallback()
         updateTextBlinkLifecycle()
 #if canImport(MetalKit)
@@ -979,8 +985,38 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     /// Output leaves a selection alone as long as the selected text itself did not change (as Terminal.app does),
     /// instead of dropping it with every byte that arrives. See `feedPrepare` / `feedFinish`.
     public var keepsSelectionDuringOutput = false
-    /// The selected text before the feed in progress.
-    var selectedTextBeforeFeed: String?
+    /// The selected text, and the lines it was read from as they were then.
+    struct SelectionText {
+        var columns: [Int]
+        var lines: [(line: BufferLine, generation: UInt64)]
+        var text: String
+    }
+    /// The selected text before the feed in progress; kept until the next one, which reads it again only if one of its
+    /// lines changed.
+    var selectionText: SelectionText?
+
+    /// Whether the selection covers the very lines `selectionText` was read from, unchanged.
+    var selectionTextIsCurrent: Bool {
+        guard let known = selectionText else { return false }
+        let buffer = terminal.displayBuffer
+        let first = min(selection.start.row, selection.end.row), last = max(selection.start.row, selection.end.row)
+        guard selectionColumns == known.columns, first >= 0, last < buffer.lines.count,
+              known.lines.count == last - first + 1 else { return false }
+        return known.lines.enumerated().allSatisfy { i, seen in
+            let line = buffer.lines[first + i]
+            return line === seen.line && line.generation == seen.generation
+        }
+    }
+
+    private var selectionColumns: [Int] { [selection.start.col, selection.end.col, selection.start.row - selection.end.row] }
+
+    func readSelectionText() -> SelectionText {
+        let buffer = terminal.displayBuffer
+        let first = max(0, min(selection.start.row, selection.end.row))
+        let last = min(max(selection.start.row, selection.end.row), buffer.lines.count - 1)
+        let lines = first <= last ? (first...last).map { (line: buffer.lines[$0], generation: buffer.lines[$0].generation) } : []
+        return SelectionText(columns: selectionColumns, lines: lines, text: selection.getSelectedText())
+    }
     
     /// This vaiable controls whether mouse events are sent to the application running under the
     /// terminal if it has requested the data.   This poses a problem for selection, so users

@@ -121,8 +121,7 @@ struct PreparedRun {
 /// palette or appearance updates repopulate it.
 private var cgColorCache: [TTColor: CGColor] = [:]
 
-@inline(__always)
-private func cachedCGColor(_ color: TTColor) -> CGColor {
+func cachedCGColor(_ color: TTColor) -> CGColor {
     if let cg = cgColorCache[color] {
         return cg
     }
@@ -287,6 +286,9 @@ extension TerminalView {
 
     func resetCaches ()
     {
+        #if os(macOS)
+        renderGeneration += 1
+        #endif
         self.attributes = [:]
         self.urlAttributes = [:]
         self.colors = Array(repeating: nil, count: 256)
@@ -565,6 +567,9 @@ extension TerminalView {
         urlAttributes = [:]
         attributes = [:]
         clearCGColorCache()
+        #if os(macOS)
+        renderGeneration += 1
+        #endif
 
 #if os(macOS)
         if !isUsingMetalRenderer {
@@ -1644,7 +1649,7 @@ extension TerminalView {
                       height: max(0, maxY - minY))
     }
 
-    private func drawBlockElements(_ elements: [BlockElementRenderItem], lineOrigin: CGPoint, in context: CGContext) {
+    func drawBlockElements(_ elements: [BlockElementRenderItem], lineOrigin: CGPoint, in context: CGContext) {
         guard !elements.isEmpty else {
             return
         }
@@ -1662,7 +1667,7 @@ extension TerminalView {
                                      y: lineOrigin.y)
             let xEighth = cellWidth / 8.0
             let yEighth = cellHeight / 8.0
-            let baseAlpha = element.foregroundColor.cgColor.alpha
+            let baseAlpha = cachedCGColor(element.foregroundColor).alpha
 
             for rect in element.rects {
                 var drawRect = rect.rect(in: cellOrigin, xEighth: xEighth, yEighth: yEighth, cellHeight: cellHeight)
@@ -1673,15 +1678,16 @@ extension TerminalView {
                     continue
                 }
                 let resolvedAlpha = max(0, min(1, baseAlpha * rect.alpha.rawValue))
-                let fillColor = element.foregroundColor.withAlphaComponent(resolvedAlpha)
-                context.setFillColor(fillColor.cgColor)
+                let fillColor = resolvedAlpha == baseAlpha
+                    ? element.foregroundColor : element.foregroundColor.withAlphaComponent(resolvedAlpha)
+                context.setFillColor(cachedCGColor(fillColor))
                 context.fill(drawRect)
             }
         }
         context.restoreGState()
     }
 
-    private func drawBoxDrawings(_ items: [BoxDrawingRenderItem], lineOrigin: CGPoint, in context: CGContext) {
+    func drawBoxDrawings(_ items: [BoxDrawingRenderItem], lineOrigin: CGPoint, in context: CGContext) {
         guard !items.isEmpty else {
             return
         }
@@ -1705,22 +1711,19 @@ extension TerminalView {
             let cellWidth = CGFloat(cellWidthPx) / scale
             let cellOrigin = CGPoint(x: (lineOriginPxX + CGFloat(item.column * baseCellWidthPx)) / scale,
                                      y: lineOriginPxY / scale)
-            let baseAlpha = item.foregroundColor.cgColor.alpha
-            let resolvedAlpha = max(0, min(1, baseAlpha))
-            let color = item.foregroundColor.withAlphaComponent(resolvedAlpha)
             BoxDrawingRenderer.draw(codePoint: item.codePoint,
                                     in: context,
                                     cellOrigin: cellOrigin,
                                     cellSize: CGSize(width: cellWidth, height: cellHeight),
                                     scale: scale,
-                                    color: color,
+                                    color: item.foregroundColor,
                                     baseThicknessPx: baseThicknessPx)
         }
 
         context.restoreGState()
     }
 
-    private func drawPowerlineGlyphs(_ items: [PowerlineRenderItem],
+    func drawPowerlineGlyphs(_ items: [PowerlineRenderItem],
                                      lineOrigin: CGPoint,
                                      renderMode: BufferLine.RenderLineMode,
                                      in context: CGContext) {
@@ -1746,7 +1749,34 @@ extension TerminalView {
         }
     }
 
-    
+
+    /// Pre-creates CTLines and runs once per row to avoid duplicate
+    /// creation, and extracts the attribute values both draw passes need
+    /// once per run: bridging the whole attribute dictionary per pass is
+    /// far more expensive than these keyed lookups.
+    func prepareSegments(_ segments: [ViewLineSegment]) -> [(segment: ViewLineSegment, ctLine: CTLine, runs: [PreparedRun])] {
+        segments.compactMap { segment in
+            guard segment.attributedString.length > 0 else { return nil }
+            let ctLine = cachedCTLine(segment.attributedString)
+            guard let ctRuns = CTLineGetGlyphRuns(ctLine) as? [CTRun] else { return nil }
+            let runs = ctRuns.map { run -> PreparedRun in
+                // Toll-free cast: no per-entry bridging.
+                let attrs = CTRunGetAttributes(run) as NSDictionary
+                let selectionBackground = attrs.object(forKey: selectionBackgroundKeyNS) as? TTColor
+                return PreparedRun(
+                    run: run,
+                    font: attrs.object(forKey: fontKeyNS) as? TTFont,
+                    foregroundColor: attrs.object(forKey: foregroundKeyNS) as? TTColor,
+                    backgroundColor: selectionBackground
+                        ?? attrs.object(forKey: backgroundKeyNS) as? TTColor,
+                    hasDecorations: attrs.object(forKey: underlineStyleKeyNS) != nil
+                        || attrs.object(forKey: strikethroughStyleKeyNS) != nil,
+                    attributes: attrs)
+            }
+            return (segment, ctLine, runs)
+        }
+    }
+
     // TODO: this should not render any lines outside the dirtyRect
     func drawTerminalContents (dirtyRect: TTRect, context: CGContext, bufferOffset: Int)
     {
@@ -1772,9 +1802,10 @@ extension TerminalView {
         #else
         // On Mac, we are drawing the terminal buffer
         let cellHeight = cellDimension.height
-        let boundsMaxY = bounds.maxY
-        let firstRow = displayBuffer.yDisp+Int ((boundsMaxY-dirtyRect.maxY)/cellHeight)
-        let lastRow = displayBuffer.yDisp+Int((boundsMaxY-dirtyRect.minY)/cellHeight)
+        // (ccx: every row in view; `rowNeedsDrawing` leaves out those whose ink stays outside the dirty rectangle)
+        let firstRow = displayBuffer.yDisp
+        let lastRow = displayBuffer.yDisp + terminal.rows
+        prepareRowPictures()
         #endif
 
         let isAltBuffer = terminal.isCurrentBufferAlternate
@@ -1806,6 +1837,15 @@ extension TerminalView {
             let renderMode = displayBuffer.lines [row].renderMode
             let lineOffset = calcLineOffset(forRow: row)
             let lineOrigin = CGPoint(x: 0, y: frame.height - lineOffset)
+
+            #if os(macOS)
+            let picture = rowPicture(row, in: displayBuffer)
+            guard rowNeedsDrawing(row, picture: picture, origin: lineOrigin, dirtyRect: dirtyRect, in: displayBuffer) else { continue }
+            if let picture {
+                drawPicture(picture, at: lineOrigin, in: context)
+                continue
+            }
+            #endif
 
             switch renderMode {
             case .single:
@@ -1889,31 +1929,7 @@ extension TerminalView {
                 overTextKittyImages.sort(by: sortKitty)
             }
 
-            // Pre-create CTLines and runs once per row to avoid duplicate
-            // creation, and extract the attribute values both draw passes need
-            // once per run: bridging the whole attribute dictionary per pass is
-            // far more expensive than these keyed lookups.
-            let preparedSegments: [(segment: ViewLineSegment, ctLine: CTLine, runs: [PreparedRun])] =
-                lineInfo.segments.compactMap { segment in
-                    guard segment.attributedString.length > 0 else { return nil }
-                    let ctLine = cachedCTLine(segment.attributedString)
-                    guard let ctRuns = CTLineGetGlyphRuns(ctLine) as? [CTRun] else { return nil }
-                    let runs = ctRuns.map { run -> PreparedRun in
-                        // Toll-free cast: no per-entry bridging.
-                        let attrs = CTRunGetAttributes(run) as NSDictionary
-                        let selectionBackground = attrs.object(forKey: selectionBackgroundKeyNS) as? TTColor
-                        return PreparedRun(
-                            run: run,
-                            font: attrs.object(forKey: fontKeyNS) as? TTFont,
-                            foregroundColor: attrs.object(forKey: foregroundKeyNS) as? TTColor,
-                            backgroundColor: selectionBackground
-                                ?? attrs.object(forKey: backgroundKeyNS) as? TTColor,
-                            hasDecorations: attrs.object(forKey: underlineStyleKeyNS) != nil
-                                || attrs.object(forKey: strikethroughStyleKeyNS) != nil,
-                            attributes: attrs)
-                    }
-                    return (segment, ctLine, runs)
-                }
+            let preparedSegments = prepareSegments(lineInfo.segments)
 
             // Background fill loop — uses cached CTLines
             context.saveGState()
@@ -2340,43 +2356,6 @@ extension TerminalView {
             redrawEnd = min(terminal.rows - 1,
                             dependencies.upperBound - displayBuffer.yDisp)
         }
-        let baseLine = frame.height
-        var region: CGRect
-        // `rowStart`/`rowEnd` come from the terminal's update range, which is recorded
-        // in `buffer.y` space (relative to `yBase`, the live screen). The rect below
-        // maps them to the screen as if row `y` were screen row `y`, but
-        // drawTerminalContents maps screen rects back to buffer rows via `yDisp`.
-        // Those two agree only while the viewport is pinned to the bottom. Once the
-        // user scrolls back by `k` rows, the cells that changed are drawn at screen
-        // row `y + k` while the invalidation still covers screen row `y`, so the rows
-        // that actually changed are never repainted and keep stale pixels until
-        // something forces a full redraw. Invalidate everything in that case; the
-        // draw still only repaints rows intersecting the dirty rect and reads each
-        // from its correct `yDisp`-relative buffer line.
-        if displayBuffer.yDisp != displayBuffer.yBase {
-            region = CGRect (x: 0, y: 0, width: frame.width, height: frame.height)
-        } else {
-            region = CGRect (x: 0,
-                             y: baseLine - (cellDimension.height + CGFloat(redrawEnd) * cellDimension.height),
-                             width: frame.width,
-                             height: CGFloat(redrawEnd-redrawStart + 1) * cellDimension.height)
-
-            // If we are the last line, we should also queue a refresh for the "remaining" bits at the
-            // end which can be redrawn by large unicode
-            if redrawEnd == terminal.rows - 1 {
-                let oh = region.height
-                let oy = region.origin.y
-                region = CGRect (x: 0, y: 0, width: frame.width, height: oh + oy)
-            } else {
-                // Region ends mid-screen (a restricted DECSTBM region): extend the
-                // invalidation down by one cell so the sub-cell remainder just below the
-                // band's bottom row (descenders / tall unicode) is cleared too. Previously
-                // only rowEnd == rows-1 got this, leaving a one-row ghost below the region.
-                let extra = cellDimension.height
-                let newY = max (0, region.origin.y - extra)
-                region = CGRect (x: 0, y: newY, width: frame.width, height: region.maxY - newY)
-            }
-        }
 #if canImport(MetalKit)
         if metalView != nil {
             let buffer = displayBuffer
@@ -2409,10 +2388,10 @@ extension TerminalView {
             lastRenderedCursor = (x: buffer.x, y: buffer.yBase + buffer.y, hidden: terminal.cursorHidden)
             requestMetalDisplay()
         } else {
-            setNeedsDisplay(region)
+            invalidateChangedRows(min(redrawStart, redrawEnd)...redrawEnd)
         }
 #else
-        setNeedsDisplay(region)
+        invalidateChangedRows(min(redrawStart, redrawEnd)...redrawEnd)
 #endif
         #else
         // TODO iOS: need to update the code above, but will do that when I get some real
@@ -2745,8 +2724,12 @@ extension TerminalView {
         // Preserve manual selection while output is streaming when mouse reporting is disabled.
         if allowMouseReporting {
             #if os(macOS)
-            selectedTextBeforeFeed = keepsSelectionDuringOutput && selection.active ? selection.getSelectedText() : nil
-            if selectedTextBeforeFeed == nil { selection.active = false }
+            if keepsSelectionDuringOutput && selection.active {
+                if !selectionTextIsCurrent { selectionText = readSelectionText() }
+            } else {
+                selectionText = nil
+                selection.active = false
+            }
             #else
             selection.active = false
             #endif
@@ -2758,9 +2741,14 @@ extension TerminalView {
     {
         #if os(macOS)
         // Lines the selection sits on scrolled with it (`adjustForInPlaceScroll`); if they were rewritten, it is gone.
-        if let before = selectedTextBeforeFeed {
-            selectedTextBeforeFeed = nil
-            if selection.active, !didSelectionDrag, selection.getSelectedText() != before { selection.active = false }
+        if let before = selectionText {
+            if !selection.active {
+                selectionText = nil
+            } else if !didSelectionDrag, !selectionTextIsCurrent {
+                let now = readSelectionText()
+                selectionText = now.text == before.text ? now : nil
+                if now.text != before.text { selection.active = false }
+            }
         }
         #endif
         suspendDisplayUpdates ()
