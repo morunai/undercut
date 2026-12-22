@@ -72,7 +72,7 @@ struct ChatComposer: View {
             }
             // Beside Send, never in its place while there is something to send: a click cannot do the other thing.
             if working {
-                RoundButton(symbol: "stop.fill", size: 11, prominent: draft.isEmpty, enabled: !draft.stopping) { draft.stop(in: model) }
+                RoundButton(symbol: "stop.fill", size: 11, prominent: draft.isEmpty, enabled: !draft.stopping, stops: true) { draft.stop(in: model) }
                     .accessibilityLabel("Stop")
                     .accessibilityIdentifier("chat.stop")
                     .help("Stop Claude (Esc)")
@@ -112,6 +112,8 @@ private struct RoundButton: View {
     let size: CGFloat
     let prominent: Bool
     let enabled: Bool
+    /// Red, so it is never taken for Send.
+    var stops = false
     let action: () -> Void
 
     var body: some View {
@@ -119,9 +121,9 @@ private struct RoundButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size * k, weight: .semibold))
-                .foregroundStyle(filled ? Color.ccxActionPrimaryFg : enabled ? Chrome.textPrimary : Chrome.textTertiary)
+                .foregroundStyle(stops && enabled ? Color.ccxStatusFailedFg : filled ? Color.ccxActionPrimaryFg : enabled ? Chrome.textPrimary : Chrome.textTertiary)
                 .frame(width: 28 * k, height: 28 * k)
-                .background(filled ? Color.ccxActionPrimaryBg : Color.ccxChatControl, in: Circle())
+                .background(stops && enabled ? Color.ccxStatusFailedDot.opacity(0.22) : filled ? Color.ccxActionPrimaryBg : Color.ccxChatControl, in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
