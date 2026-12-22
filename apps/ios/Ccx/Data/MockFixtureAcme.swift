@@ -69,7 +69,8 @@ extension MockFixture {
             thread(S.bannerOverlap, "1379 STG cookie banner overlap", .idle, updated: 3600, group: S.bug),
 
             thread(S.timezone, "TKT-1297 firestore timezone", .working, updated: 3, group: S.sprint, ports: [9099]),
-            thread(S.csvExport, "TKT-1302 orders CSV export", .idle, updated: 720, group: S.sprint),
+            thread(S.csvExport, "TKT-1302 orders CSV export", .idle, updated: 720, group: S.sprint)
+                .patched(["unread": .object(["at": .number(Double(ago(720))), "text": .string("The export is ready to review.")])]),
             thread(S.cancelCopy, "TKT-1288 cancel-flow copy", .exited, updated: 3900, group: S.sprint, exitCode: 0),
 
             terminal(thread(S.devServer, "dev server", .idle, updated: 300, group: nil, kind: .terminal, ports: [5173])),

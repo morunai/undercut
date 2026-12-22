@@ -30,7 +30,7 @@ private struct ConnectedRoot: View {
                 }
         }
         .overlay(alignment: .bottom) {
-            if let error = store.lastError {
+            if let error = store.lastError, store.sheetsShowingErrors == 0 {
                 ErrorCard(error: error) { store.lastError = nil }
                     .padding(.horizontal, CCXSpace.s12)
                     // Home's search and new-thread button stay in reach.
@@ -39,6 +39,8 @@ private struct ConnectedRoot: View {
             }
         }
         .animation(.snappy, value: store.lastError)
+        // Under the navigation bar.
+        .overlay(alignment: .top) { ThreadNotice().padding(.top, 56) }
     }
 }
 

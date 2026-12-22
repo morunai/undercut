@@ -26,6 +26,9 @@ final class LiveDaemonClient: DaemonClient {
         return URLSession(configuration: config)
     }
 
+    /// For what takes the Mac a while: `git fetch` alone may run 20 s, and a big folder is checked out or deleted after it.
+    static let slowTimeout: TimeInterval = 120
+
     var label: String { endpoint.macName ?? endpoint.baseURL.host() ?? endpoint.baseURL.absoluteString }
 
     var deviceId: String? { endpoint.deviceId }
@@ -139,7 +142,7 @@ final class LiveDaemonClient: DaemonClient {
         var req = try request("v1/uploads", method: "POST", query: query)
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         // 50 MB over a phone link takes longer than the 15 s of ordinary requests.
-        req.timeoutInterval = 120
+        req.timeoutInterval = Self.slowTimeout
         let (data, response) = try await session.upload(for: req, fromFile: file)
         return try JSONDecoder().decode(UploadResponse.self, from: try check(data, response)).path
     }
@@ -164,14 +167,14 @@ final class LiveDaemonClient: DaemonClient {
 
     func adoptThread(threadId: String, force: Bool) async throws {
         let query = force ? [URLQueryItem(name: "force", value: "true")] : []
-        _ = try await send(request("v1/threads/\(escape(threadId))/adopt", method: "POST", query: query))
+        _ = try await send(request("v1/threads/\(escape(threadId))/adopt", method: "POST", query: query, timeout: Self.slowTimeout))
     }
 
     func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
                       groupId: String?) async throws -> CcxThread {
         let body = CreateThreadRequest.make(projectId: projectId, kind: kind, worktree: worktree, branch: branch,
                                             groupId: groupId)
-        let data = try await send(request("v1/threads", method: "POST", body: body))
+        let data = try await send(request("v1/threads", method: "POST", body: body, timeout: Self.slowTimeout))
         return try JSONDecoder().decode(CreateThreadResponse.self, from: data).thread
     }
 
@@ -204,7 +207,7 @@ final class LiveDaemonClient: DaemonClient {
 
     func forkThread(threadId: String) async throws -> CcxThread {
         let body = ForkThreadRequest(branch: nil, prompt: nil, title: nil, worktree: nil)
-        let data = try await send(request("v1/threads/\(escape(threadId))/fork", method: "POST", body: body))
+        let data = try await send(request("v1/threads/\(escape(threadId))/fork", method: "POST", body: body, timeout: Self.slowTimeout))
         return try JSONDecoder().decode(ForkThreadResponse.self, from: data).thread
     }
 
@@ -270,13 +273,14 @@ final class LiveDaemonClient: DaemonClient {
 
     func deleteThread(threadId: String, force: Bool, request body: DeleteThreadRequest?) async throws -> DeleteThreadResponse {
         let query = force ? [URLQueryItem(name: "force", value: "true")] : []
-        let data = try await send(request("v1/threads/\(escape(threadId))", method: "DELETE", query: query, body: body))
+        let data = try await send(request("v1/threads/\(escape(threadId))", method: "DELETE", query: query, body: body,
+                                          timeout: Self.slowTimeout))
         return try JSONDecoder().decode(DeleteThreadResponse.self, from: data)
     }
 
     func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws {
         _ = try await send(request("v1/threads/\(escape(threadId))/takeover", method: "POST",
-                                   body: TakeoverRequest(processes: processes)))
+                                   body: TakeoverRequest(processes: processes), timeout: Self.slowTimeout))
     }
 
     func renameProject(projectId: String, name: String) async throws {
@@ -286,7 +290,8 @@ final class LiveDaemonClient: DaemonClient {
 
     func deleteProject(projectId: String, force: Bool) async throws -> ProjectDeleteAnswer {
         let query = force ? [URLQueryItem(name: "force", value: "true")] : []
-        let data = try await send(request("v1/projects/\(escape(projectId))", method: "DELETE", query: query))
+        let data = try await send(request("v1/projects/\(escape(projectId))", method: "DELETE", query: query,
+                                          timeout: Self.slowTimeout))
         // 202 JobAccepted carries `jobId`; 200 the receipt.
         return ProjectDeleteAnswer.decode(status: data.isEmpty ? 200 : 0, data: data)
     }
@@ -329,10 +334,11 @@ final class LiveDaemonClient: DaemonClient {
     }
 
     private func request(_ path: String, method: String = "GET", query: [URLQueryItem] = [],
-                         body: (any Encodable)? = nil) throws -> URLRequest {
+                         body: (any Encodable)? = nil, timeout: TimeInterval? = nil) throws -> URLRequest {
         var req = authorized(URLRequest(url: endpoint.httpURL(path: path, query: query)))
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let timeout { req.timeoutInterval = timeout }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(body)

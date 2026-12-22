@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Pair this iPhone with ccx on the Mac without commands (QA P0 #1): scan the QR code from the Mac's "Pair iPhone",
+/// Pair this iPhone with ccx on the Mac without commands (QA P0 #1): scan the QR code from the Mac's "Pair Device…",
 /// or type its 8-character code; the Mac approves; the device token goes into the Keychain.
 struct PairingView: View {
     @Environment(AppModel.self) private var model
@@ -136,8 +136,8 @@ private struct PairingStart: View {
                 }
 
                 VStack(alignment: .leading, spacing: CCXSpace.s12) {
-                    StepRow(n: 1, text: "On your Mac, open \(Brand.name) and choose **Pair iPhone**.")
-                    StepRow(n: 2, text: "Scan the QR code it shows, or type the 8-character code under it.")
+                    StepRow(n: 1, text: "On your Mac, open \(Brand.name) and choose **Pair Device…** (Shift-Command-P).")
+                    StepRow(n: 2, text: "Scan the QR code it shows, or type the 8-character code next to it.")
                     StepRow(n: 3, text: "Click **Allow** on the Mac. No commands, no passwords.")
                 }
                 .padding(CCXSpace.s16)
@@ -181,7 +181,7 @@ private struct PairingStart: View {
                 .padding(CCXSpace.s16)
                 .background(Color.ccxSurfacePanel, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
 
-                Button("Connect with a token instead", action: useToken)
+                Button("Connect with a Token", action: useToken)
                     .font(CCXFont.meta)
                     .foregroundStyle(Color.ccxTextTertiary)
                     .accessibilityIdentifier("pairing.useToken")
@@ -230,7 +230,7 @@ struct NotificationsNote: View {
         HStack(alignment: .top, spacing: CCXSpace.s8) {
             Image(systemName: "bell.badge")
                 .foregroundStyle(Color.ccxTextTertiary)
-            Text("Alerts for permission requests and questions arrive while \(Brand.name) is open or was just closed. There's no push yet: about half a minute after you leave the app, iOS stops it listening, so check back.")
+            Text("You hear when a thread needs you or finishes while \(Brand.name) is open or was just closed. There's no push yet: about half a minute after you leave the app, iOS stops it listening, so check back.")
                 .font(CCXFont.meta)
                 .foregroundStyle(Color.ccxTextTertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -276,7 +276,7 @@ private struct EnterCodeView: View {
             } header: {
                 SectionLabel(text: "Code")
             } footer: {
-                Text("The 8 characters under the QR code in \(Brand.name) on your Mac (Pair iPhone). Each code works once, for 5 minutes.")
+                Text("The 8 characters next to the QR code. Each code works once, for 5 minutes.")
             }
 
             Section {
@@ -304,7 +304,7 @@ private struct EnterCodeView: View {
             } header: {
                 SectionLabel(text: "Your Mac")
             } footer: {
-                Text("Its Tailscale name or 100.x address, shown under the QR code on the Mac. Port 47800 unless you add another (name:port).")
+                Text("Its Tailscale name or 100.x address, shown on the Mac under the QR code. Port 47800 unless you add another (name:port).")
             }
 
             Section {

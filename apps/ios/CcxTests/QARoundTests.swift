@@ -10,7 +10,7 @@ struct NewThreadChoiceTests {
     @Test func claudeComesFirstAndWorkspacesHaveNoWorktree() {
         #expect(NewThreadChoice.available(isWorkspace: false) == [.claude, .terminal, .worktree])
         #expect(NewThreadChoice.available(isWorkspace: true) == [.claude, .terminal])
-        #expect(NewThreadChoice.available(isWorkspace: false).first?.title == "New Claude thread")
+        #expect(NewThreadChoice.available(isWorkspace: false).first?.title == "New Claude Thread")
     }
 
     @Test func immediateChoicesMapToRequests() {
