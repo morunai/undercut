@@ -262,9 +262,13 @@ Each paired device has its own key. **Revoke…** one in the Mac's Settings (pai
 open screens and terminals disconnect; the other devices and the Mac are not affected. Pair it again to reconnect.
 A paired phone can see and use your threads but cannot pair or revoke devices.
 
-What you get: the threads of all projects in one list (what waits for you first; the chips on top narrow it to a project), chat view with a composer, permission cards (Allow / Deny), and a
-the real TUI: the terminal button at the top right lists Claude's terminal and the thread's other terminals, and opens
-new ones; the chat button there goes back. Workspaces have a lanes menu that opens a shell in a lane.
+What you get: the threads of all projects in one list (what waits for you first; the chips on top narrow it to a
+project), chat view with a composer, permission cards (Allow / Deny), and the real TUI: the terminal button at the top
+right lists Claude's terminal and the thread's other terminals, and opens new ones; the chat button there goes back.
+Workspaces have a lanes menu that opens a shell in a lane.
+
+**Several Macs:** the laptop button above the list → **Pair Another Mac…**, then pick a Mac there. One Mac is shown at a
+time, under its name, and only that one sends notifications.
 
 - **Photos and files.** **+** in the composer offers Photos, Camera, Files and Paste Image. Each one is sent to the
   Mac as soon as you pick it (`~/.ccx/uploads/<thread>/`, removed after 7 days), and the prompt carries its path
