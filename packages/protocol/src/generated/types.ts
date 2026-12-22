@@ -1447,6 +1447,11 @@ export type Statusline = {
     contextTokens?: number;
     costUsd?:       number;
     /**
+     * Effort level now in use (`low`, `medium`, `high`, `xhigh`, `max`); absent when Claude
+     * Code does not report one.
+     */
+    effort?: string;
+    /**
      * 0..100
      */
     limit5hPct?: number;
@@ -1463,6 +1468,10 @@ export type Statusline = {
      */
     limit7dResetsAt?: number;
     model?:           string;
+    /**
+     * Full id of `model`: `claude-opus-5-6`.
+     */
+    modelId?: string;
     /**
      * Unmodified statusline stdin JSON.
      */
@@ -3757,6 +3766,71 @@ export type MoveWorktreeResponse = {
 export type ListWorktreesResponse = {
     projectId: string;
     worktrees: ProjectWorktree[];
+}
+
+/**
+ * GET /v1/models (capability `thread.model`): the models Claude Code offers this account,
+ * in its order.
+ */
+export type ListModelsResponse = {
+    models: ClaudeModel[];
+}
+
+/**
+ * One model Claude Code offers, as a row of its own picker.
+ */
+export type ClaudeModel = {
+    /**
+     * `Opus 5.6 · For complex work and everyday tasks · …`
+     */
+    description?: string;
+    /**
+     * Effort levels it has, lowest first; empty when it has none.
+     */
+    efforts: string[];
+    /**
+     * What SetModelRequest.model takes: `default`, `opus`.
+     */
+    id: string;
+    /**
+     * The model it stands for now; compare with Statusline.modelId.
+     */
+    modelId?: string;
+    /**
+     * `Default (recommended)`, `Opus`.
+     */
+    name: string;
+}
+
+/**
+ * POST /v1/threads/:id/model. `model`, `effort` or both, for this session only.
+ */
+export type SetModelRequest = {
+    /**
+     * Answer yes when Claude Code asks whether to switch (see SetModelResponse.confirm).
+     * Default false.
+     */
+    confirm?: boolean;
+    /**
+     * One of the model's ClaudeModel.efforts. Absent: left to Claude Code.
+     */
+    effort?: string;
+    /**
+     * ClaudeModel.id. Absent: the model stays.
+     */
+    model?: string;
+}
+
+export type SetModelResponse = {
+    /**
+     * false: nothing was changed, see `confirm`.
+     */
+    applied: boolean;
+    /**
+     * What Claude Code asks before it switches (the conversation is read again without its
+     * cache). Show it, and send the request again with `confirm: true`.
+     */
+    confirm?: string;
 }
 
 /**

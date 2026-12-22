@@ -5,9 +5,16 @@
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, symlinkSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import type { StateSnapshot, ThreadChangesResponse } from "@ccx/protocol";
+import type {
+  ClaudeModel,
+  ListModelsResponse,
+  SetModelRequest,
+  SetModelResponse,
+  StateSnapshot,
+  ThreadChangesResponse,
+} from "@ccx/protocol";
 import { tempDir } from "../src/testing";
 import { type RealClaude, startRealClaude, until } from "./fixtures/real-claude";
 
@@ -158,6 +165,77 @@ describe.skipIf(!claude)("a Mac and an iPhone, one daemon", () => {
         expect((await t.said()).join("\n")).not.toContain("interrupted");
       }),
     );
+  });
+
+  test.concurrent("model and effort from the phone: this session only, no message, the draft stays", async () => {
+    const { models } = await on.api<ListModelsResponse>("GET", "/v1/models");
+    const byId = (id: string) => models.find((m) => m.id === id) as ClaudeModel;
+    expect(models.length).toBeGreaterThan(2);
+    const settings = () => readFileSync(join(on.repo, "../.claude/settings.json"), "utf8");
+    const before = settings();
+    // Wide, narrow, and too low for the whole list.
+    await Promise.all(
+      [
+        [100, 30],
+        [40, 30],
+        [60, 14],
+      ].map(async ([columns, rows]) => {
+        const title = `Login ${columns}`; // Claude Code renames the second session of a name
+        const t = await on.open({ title });
+        on.tmux("resize-window", "-t", t.pane, "-x", String(columns), "-y", String(rows));
+        await Bun.sleep(500);
+        const choose = (body: SetModelRequest) => on.api<SetModelResponse>("POST", `/v1/threads/${t.id}/model`, body);
+        const uses = async (model: string, effort: string) => {
+          const modelId = byId(model).modelId;
+          const ms = await until(() => {
+            const s = on.phone.statusline(t.id);
+            return s?.modelId === modelId && s?.effort === effort;
+          }, `${model} ${effort}`).catch((err) => {
+            throw new Error(`${err.message}\n${JSON.stringify(on.phone.statusline(t.id)?.raw)}\n${t.screen()}`);
+          });
+          took(`${model} ${effort} -> shown`, ms);
+        };
+        const at = Date.now();
+        expect(await choose({ model: "sonnet", effort: "high" })).toEqual({ httpStatus: 200, applied: true });
+        took("model and effort chosen", Date.now() - at);
+        await uses("sonnet", "high");
+        t.type("half a thought");
+        await Bun.sleep(400);
+        expect(await choose({ effort: "low" })).toMatchObject({ applied: true });
+        await uses("sonnet", "low");
+        await until(() => /^❯\s+half a thought\s*$/m.test(t.screen()), "the draft is back");
+        t.key("C-u");
+        await Bun.sleep(300);
+
+        await t.send("hello");
+        await t.is("idle");
+        await Bun.sleep(500);
+        // Now the conversation is cached for the model in use, and Claude Code asks.
+        const asked = await choose({ model: "haiku" });
+        expect(asked).toMatchObject({ httpStatus: 200, applied: false });
+        expect(asked.confirm).toMatch(/^Your next response will be slower and use more tokens.*re-read\.$/);
+        await t.send("do:sleep");
+        await t.is("working");
+        await Bun.sleep(800);
+        expect(await choose({ model: "haiku", effort: "max", confirm: true })).toMatchObject({ applied: true });
+        await uses("haiku", "max");
+        await t.is("idle");
+
+        await t.send("do:ask");
+        await t.is("needs_input");
+        const asks = () => t.screen().includes("Do you want to proceed?");
+        await until(asks, "the dialog");
+        expect(await choose({ effort: "low" })).toMatchObject({ httpStatus: 409 });
+        expect(asks()).toBe(true);
+        expect(await choose({ model: "gpt" })).toMatchObject({ httpStatus: 400 });
+        expect(await choose({})).toMatchObject({ httpStatus: 400 });
+        t.key("Escape");
+        await t.is("idle");
+        expect((await t.said()).filter((m) => !m.startsWith("["))).toEqual(["hello", "do:sleep", "do:ask"]);
+        expect((await t.now()).title).toBe(title);
+      }),
+    );
+    expect(settings()).toBe(before);
   });
 
   test.concurrent("unread after a turn, read on the phone, seen by the Mac; a failed turn is idle and unread too", async () => {

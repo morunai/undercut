@@ -1602,6 +1602,91 @@
         }
       }
     },
+    "ClaudeModel": {
+      "title": "ClaudeModel",
+      "description": "One model Claude Code offers, as a row of its own picker.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "efforts"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "What SetModelRequest.model takes: `default`, `opus`."
+        },
+        "name": {
+          "type": "string",
+          "description": "`Default (recommended)`, `Opus`."
+        },
+        "description": {
+          "type": "string",
+          "description": "`Opus 5.6 · For complex work and everyday tasks · …`"
+        },
+        "modelId": {
+          "type": "string",
+          "description": "The model it stands for now; compare with Statusline.modelId."
+        },
+        "efforts": {
+          "type": "array",
+          "description": "Effort levels it has, lowest first; empty when it has none.",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ListModelsResponse": {
+      "title": "ListModelsResponse",
+      "description": "GET /v1/models (capability `thread.model`): the models Claude Code offers this account, in its order.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["models"],
+      "properties": {
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClaudeModel"
+          }
+        }
+      }
+    },
+    "SetModelRequest": {
+      "title": "SetModelRequest",
+      "description": "POST /v1/threads/:id/model. `model`, `effort` or both, for this session only.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "ClaudeModel.id. Absent: the model stays."
+        },
+        "effort": {
+          "type": "string",
+          "pattern": "^[a-z]{1,20}$",
+          "description": "One of the model's ClaudeModel.efforts. Absent: left to Claude Code."
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Answer yes when Claude Code asks whether to switch (see SetModelResponse.confirm). Default false."
+        }
+      }
+    },
+    "SetModelResponse": {
+      "title": "SetModelResponse",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["applied"],
+      "properties": {
+        "applied": {
+          "type": "boolean",
+          "description": "false: nothing was changed, see `confirm`."
+        },
+        "confirm": {
+          "type": "string",
+          "description": "What Claude Code asks before it switches (the conversation is read again without its cache). Show it, and send the request again with `confirm: true`."
+        }
+      }
+    },
     "ThreadChangesResponse": {
       "title": "ThreadChangesResponse",
       "description": "GET /v1/threads/:id/changes (capability `thread.changes`).",

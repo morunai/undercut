@@ -51,6 +51,7 @@ import type {
   PromptResponse,
   Session,
   SessionLineageVia,
+  SetModelResponse,
   StateSnapshot,
   Statusline,
   Thread,
@@ -68,6 +69,7 @@ import type {
   UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
+import type { ModelChoice } from "./tmux/inject";
 
 // ---------------------------------------------------------------------------------------------
 // Providers
@@ -814,6 +816,8 @@ export interface ThreadService {
    * dialog or permission request is open (Esc would answer it).
    */
   interruptThread(threadId: string): Promise<void>;
+  /** POST /v1/threads/:id/model: model and effort of a running claude, for its session only (tmux/inject.ts). */
+  chooseModel(threadId: string, choice: ModelChoice): Promise<SetModelResponse>;
   /**
    * DELETE /v1/threads/:id with the user's choices (absent = defaults: an owned clean worktree is removed, an owned
    * merged branch deleted; threads/delete-plan.ts). Removing a dirty worktree without discardChanges throws

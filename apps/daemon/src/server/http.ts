@@ -20,6 +20,7 @@ import {
   type Lane,
   type LaneShellResponse,
   type ListLanesResponse,
+  type ListModelsResponse,
   type OkResponse,
   type OutsideSessionsSettings,
   type Prerequisites,
@@ -56,6 +57,8 @@ import { type PtyWsData, type PtyWsHandler, ptyUpgradeData } from "../pty/ws";
 import type { AuxTerminals } from "../terminals/service";
 import type { ThreadChangesReader } from "../threads/changes";
 import type { HistoryQuery, HistoryService } from "../threads/history";
+import type { ModelList } from "../threads/models";
+import type { ModelChoice } from "../tmux/inject";
 import { handleMediaRequest, handleTranscriptRequest } from "../transcripts/route";
 import { bearerFromHeader, bearerFromWsProtocol, constantTimeEqual } from "./auth";
 import { AuthFailureLimiter, hasSecretQuery, hostAllowed, originAllowed } from "./guards";
@@ -100,6 +103,8 @@ export interface HttpDeps {
   terminals?: TerminalRoutes;
   /** GET /v1/threads/:id/changes (threads/changes.ts). Absent → 501. */
   changes?: Pick<ThreadChangesReader, "read">;
+  /** GET /v1/models (threads/models.ts). Absent → 501. */
+  models?: Pick<ModelList, "list">;
   /** POST /v1/threads/:id/takeover. Absent → 501. */
   takeover?: (threadId: string, confirmed: ProcessIdentity[]) => Promise<{ killedPids: number[]; thread: Thread }>;
   /**
@@ -439,6 +444,31 @@ export function createFetchHandler(deps: HttpDeps) {
       await deps.threads.interruptThread(id as string);
       const res: OkResponse = { ok: true };
       return json(res);
+    })
+    .add("GET", ROUTES.models.path, async () => {
+      if (!deps.models) throw notImplemented("the list of models");
+      const res: ListModelsResponse = { models: await deps.models.list() };
+      return json(res);
+    })
+    .add("POST", ROUTES.setModel.path, async ({ req }, { id }) => {
+      const { model: wanted, effort, confirm } = await body(req, "SetModelRequest");
+      if (wanted === undefined && effort === undefined)
+        throw new CcxError("bad_request", "model or effort is required");
+      if (!deps.models) throw notImplemented("the list of models");
+      const models = await deps.models.list();
+      const choice: ModelChoice = confirm === undefined ? {} : { confirm };
+      const row = models.findIndex((m) => m.id === wanted);
+      if (wanted !== undefined) {
+        if (row < 0) throw new CcxError("bad_request", `Claude Code offers no model "${wanted}"`);
+        choice.model = { row: row + 1, label: models[row]?.name ?? wanted };
+      }
+      if (effort !== undefined) {
+        const levels = (row < 0 ? models : models.slice(row, row + 1)).find((m) => m.efforts.includes(effort))?.efforts;
+        if (!levels)
+          throw new CcxError("bad_request", `no effort level "${effort}"${wanted ? ` for "${wanted}"` : ""}`);
+        choice.effort = { level: effort, levels };
+      }
+      return json(await deps.threads.chooseModel(id as string, choice));
     })
     .add("POST", ROUTES.fork.path, async ({ req }, { id }) => {
       const input = await body(req, "ForkThreadRequest");

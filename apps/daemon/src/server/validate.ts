@@ -15,6 +15,7 @@ import type {
   PromptRequest,
   RenameBranchRequest,
   ScrollRequest,
+  SetModelRequest,
   SizeControlRequest,
   TakeoverRequest,
   UpdateGroupRequest,
@@ -37,6 +38,7 @@ export interface RequestBodies {
   UpdateProjectRequest: UpdateProjectRequest;
   UpdateThreadRequest: UpdateThreadRequest;
   PromptRequest: PromptRequest;
+  SetModelRequest: SetModelRequest;
   ForkThreadRequest: ForkThreadRequest;
   PermissionDecisionRequest: PermissionDecisionRequest;
   HookIngestRequest: HookIngestRequest;
@@ -107,6 +109,7 @@ export function warmValidators(): void {
     "CreateThreadRequest",
     "UpdateThreadRequest",
     "PromptRequest",
+    "SetModelRequest",
     "ForkThreadRequest",
     "PermissionDecisionRequest",
     "HookIngestRequest",

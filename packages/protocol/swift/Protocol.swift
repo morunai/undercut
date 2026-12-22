@@ -74,6 +74,10 @@
 //   let moveWorktreeRequest = try? JSONDecoder().decode(MoveWorktreeRequest.self, from: jsonData)
 //   let moveWorktreeResponse = try? JSONDecoder().decode(MoveWorktreeResponse.self, from: jsonData)
 //   let listWorktreesResponse = try? JSONDecoder().decode(ListWorktreesResponse.self, from: jsonData)
+//   let claudeModel = try? JSONDecoder().decode(ClaudeModel.self, from: jsonData)
+//   let listModelsResponse = try? JSONDecoder().decode(ListModelsResponse.self, from: jsonData)
+//   let setModelRequest = try? JSONDecoder().decode(SetModelRequest.self, from: jsonData)
+//   let setModelResponse = try? JSONDecoder().decode(SetModelResponse.self, from: jsonData)
 //   let threadChangesResponse = try? JSONDecoder().decode(ThreadChangesResponse.self, from: jsonData)
 //   let threadChanges = try? JSONDecoder().decode(ThreadChanges.self, from: jsonData)
 //   let changeCount = try? JSONDecoder().decode(ChangeCount.self, from: jsonData)
@@ -1970,6 +1974,9 @@ public struct Statusline: Codable {
     public let contextPct: Double?
     public let contextTokens: Int?
     public let costUsd: Double?
+    /// Effort level now in use (`low`, `medium`, `high`, `xhigh`, `max`); absent when Claude
+    /// Code does not report one.
+    public let effort: String?
     /// 0..100
     public let limit5HPct: Double?
     /// Epoch ms the 5-hour window resets (rate_limits.five_hour.resets_at). Kept like limit5hPct.
@@ -1979,6 +1986,8 @@ public struct Statusline: Codable {
     /// Epoch ms the 7-day window resets (rate_limits.seven_day.resets_at). Kept like limit7dPct.
     public let limit7DResetsAt: Int?
     public let model: String?
+    /// Full id of `model`: `claude-opus-5-6`.
+    public let modelID: String?
     /// Unmodified statusline stdin JSON.
     public let raw: [String: JSONAny]
     public let threadID: String
@@ -1989,25 +1998,29 @@ public struct Statusline: Codable {
         case contextPct = "contextPct"
         case contextTokens = "contextTokens"
         case costUsd = "costUsd"
+        case effort = "effort"
         case limit5HPct = "limit5hPct"
         case limit5HResetsAt = "limit5hResetsAt"
         case limit7DPct = "limit7dPct"
         case limit7DResetsAt = "limit7dResetsAt"
         case model = "model"
+        case modelID = "modelId"
         case raw = "raw"
         case threadID = "threadId"
         case updatedAt = "updatedAt"
     }
 
-    public init(contextPct: Double?, contextTokens: Int?, costUsd: Double?, limit5HPct: Double?, limit5HResetsAt: Int?, limit7DPct: Double?, limit7DResetsAt: Int?, model: String?, raw: [String: JSONAny], threadID: String, updatedAt: Int) {
+    public init(contextPct: Double?, contextTokens: Int?, costUsd: Double?, effort: String?, limit5HPct: Double?, limit5HResetsAt: Int?, limit7DPct: Double?, limit7DResetsAt: Int?, model: String?, modelID: String?, raw: [String: JSONAny], threadID: String, updatedAt: Int) {
         self.contextPct = contextPct
         self.contextTokens = contextTokens
         self.costUsd = costUsd
+        self.effort = effort
         self.limit5HPct = limit5HPct
         self.limit5HResetsAt = limit5HResetsAt
         self.limit7DPct = limit7DPct
         self.limit7DResetsAt = limit7DResetsAt
         self.model = model
+        self.modelID = modelID
         self.raw = raw
         self.threadID = threadID
         self.updatedAt = updatedAt
@@ -4033,6 +4046,95 @@ public struct ListWorktreesResponse: Codable {
     public init(projectID: String, worktrees: [ProjectWorktree]) {
         self.projectID = projectID
         self.worktrees = worktrees
+    }
+}
+
+/// GET /v1/models (capability `thread.model`): the models Claude Code offers this account,
+/// in its order.
+// MARK: - ListModelsResponse
+public struct ListModelsResponse: Codable {
+    public let models: [ClaudeModel]
+
+    public enum CodingKeys: String, CodingKey {
+        case models = "models"
+    }
+
+    public init(models: [ClaudeModel]) {
+        self.models = models
+    }
+}
+
+/// One model Claude Code offers, as a row of its own picker.
+// MARK: - ClaudeModel
+public struct ClaudeModel: Codable {
+    /// `Opus 5.6 · For complex work and everyday tasks · …`
+    public let description: String?
+    /// Effort levels it has, lowest first; empty when it has none.
+    public let efforts: [String]
+    /// What SetModelRequest.model takes: `default`, `opus`.
+    public let id: String
+    /// The model it stands for now; compare with Statusline.modelId.
+    public let modelID: String?
+    /// `Default (recommended)`, `Opus`.
+    public let name: String
+
+    public enum CodingKeys: String, CodingKey {
+        case description = "description"
+        case efforts = "efforts"
+        case id = "id"
+        case modelID = "modelId"
+        case name = "name"
+    }
+
+    public init(description: String?, efforts: [String], id: String, modelID: String?, name: String) {
+        self.description = description
+        self.efforts = efforts
+        self.id = id
+        self.modelID = modelID
+        self.name = name
+    }
+}
+
+/// POST /v1/threads/:id/model. `model`, `effort` or both, for this session only.
+// MARK: - SetModelRequest
+public struct SetModelRequest: Codable {
+    /// Answer yes when Claude Code asks whether to switch (see SetModelResponse.confirm).
+    /// Default false.
+    public let confirm: Bool?
+    /// One of the model's ClaudeModel.efforts. Absent: left to Claude Code.
+    public let effort: String?
+    /// ClaudeModel.id. Absent: the model stays.
+    public let model: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case confirm = "confirm"
+        case effort = "effort"
+        case model = "model"
+    }
+
+    public init(confirm: Bool?, effort: String?, model: String?) {
+        self.confirm = confirm
+        self.effort = effort
+        self.model = model
+    }
+}
+
+// MARK: - SetModelResponse
+public struct SetModelResponse: Codable {
+    /// false: nothing was changed, see `confirm`.
+    public let applied: Bool
+    /// What Claude Code asks before it switches (the conversation is read again without its
+    /// cache). Show it, and send the request again with `confirm: true`.
+    public let confirm: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case applied = "applied"
+        case confirm = "confirm"
+    }
+
+    public init(applied: Bool, confirm: String?) {
+        self.applied = applied
+        self.confirm = confirm
     }
 }
 

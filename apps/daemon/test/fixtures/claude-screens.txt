@@ -1033,3 +1033,75 @@
    Yes, I trust this folder
 
  enter to confirm · esc to cancel
+=== panel model-notice 40
+
+✻ Crunched for 0s · done 3:25 AM
+▔▔▔▔▔▔▔▔▔ ctrl+y to paste deleted text ▔
+  Select model
+  Your pick is the default for new
+  sessions. For other models, use
+  --model.
+
+    1. Default           Use the
+       (recommended)     default model
+                         (currently
+                         Opus 5.6)
+    2. Opus              Opus 5.6
+    3. Fable             Fable 5.2
+  ❯ 4. Sonnet ✔          Sonnet 5.6
+    5. Haiku             Haiku 5.5
+
+  Most efficient for simpler tasks ·
+  $2/$10 per Mtok
+
+  ○ Low effort ←/→ to adjust
+
+  s to use this session only · enter
+  to save · esc to cancel
+=== panel model-notice 60
+ ▝▝   ▝▝   ~/repo
+
+ Another live session on this machine goes by "Fix the log… ▔
+  Select model
+  Your pick is the default for new sessions. For other
+  models, use --model.
+    ↑ 3 more
+  ❯ 4. Sonnet                   Sonnet 5.6
+    ↓ 1 more
+
+  Most efficient for simpler tasks · $2/$10 per Mtok
+
+  ● High effort ←/→ to adjust
+=== dialog switch-model 100
+
+✻ Brewed for 0s · done 3:16 AM
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Switch model?
+
+  Your next response will be slower and use more tokens
+
+  This conversation is cached for the current model. Switching to Haiku 5.5 means the full history
+  gets re-read.
+
+  ❯ 1. Yes, switch to Haiku 5.5
+    2. No, go back
+
+  enter to confirm · esc to cancel
+=== dialog switch-model 40
+
+✻ Sautéed for 0s · done 3:17 AM
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Switch model?
+
+  Your next response will be slower
+  and use more tokens
+
+  This conversation is cached for the
+  current model. Switching to Haiku
+  5.5 means the full history gets
+  re-read.
+
+  ❯ 1. Yes, switch to Haiku 5.5
+    2. No, go back
+
+  enter to confirm · esc to cancel

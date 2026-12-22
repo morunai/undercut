@@ -52,4 +52,5 @@ export const DAEMON_CAPABILITIES = [
   "pullRequests",
   "thread.unread",
   "thread.changes",
+  "thread.model",
 ] as const;

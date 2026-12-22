@@ -17,8 +17,18 @@ describe("parseStatusline", () => {
   test("API-key / Bedrock / GLM shape: no rate_limits, no cost, null usage → only what is known", () => {
     const raw = fixture("statusline-stdin.api-backend.json");
     const s = parseStatusline("thr_a", raw, 5);
-    expect(s).toEqual({ threadId: "thr_a", model: "example-backend-model", contextTokens: 0, raw, updatedAt: 5 });
+    const model = "example-backend-model";
+    expect(s).toEqual({ threadId: "thr_a", model, modelId: model, contextTokens: 0, raw, updatedAt: 5 });
     expect(clean(s)).toBe(true);
+  });
+
+  test("model id and effort", () => {
+    const raw = { model: { id: "claude-opus-5-6", display_name: "Opus 5.6" }, effort: { level: "xhigh" } };
+    expect(parseStatusline("thr_a", raw, 1)).toMatchObject({
+      model: "Opus 5.6",
+      modelId: "claude-opus-5-6",
+      effort: "xhigh",
+    });
   });
 
   test("an empty object is a valid sample", () => {
