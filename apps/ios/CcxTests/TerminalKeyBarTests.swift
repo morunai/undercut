@@ -15,7 +15,27 @@ struct TerminalKeyBarTests {
         #expect(TerminalKeyBar.Key.control.bytes(applicationCursor: false).isEmpty)
     }
 
-    /// Control stays down until the next key; a key without a letter leaves it alone.
+    @Test func controlChangesArrowsAndSlashOnly() {
+        typealias Key = TerminalKeyBar.Key
+        for (key, letter) in [(Key.up, "A"), (.down, "B"), (.right, "C"), (.left, "D")] {
+            for application in [false, true] {
+                #expect(key.bytes(applicationCursor: application, control: true) == Array("\u{1b}[1;5\(letter)".utf8))
+            }
+        }
+        #expect(Key.slash.bytes(applicationCursor: false, control: true) == [0x1f])
+        for key in [Key.escape, .control, .tab, .shiftTab, .pipe, .tilde] {
+            #expect(key.bytes(applicationCursor: false, control: true) == key.bytes(applicationCursor: false))
+        }
+    }
+
+    @Test func whatIsPastedCannotEndThePasteOrPressKeys() {
+        #expect(TerminalPaste.clean("a\u{1b}[201~b") == "a[201~b")
+        #expect(TerminalPaste.clean("x\r\ny\nz") == "x\ry\rz")
+        #expect(TerminalPaste.clean("a\tb\u{0}\u{3}\u{7f}\u{9b}c") == "a\tbc")
+        #expect(TerminalPaste.clean("Đường 👨‍👩‍👧") == "Đường 👨‍👩‍👧")
+    }
+
+    /// Control stays down until the next key.
     @MainActor @Test func controlIsStickyAndLetsGo() throws {
         let terminal = SizedTerminalView(frame: CGRect(x: 0, y: 0, width: 402, height: 400), font: .monospacedSystemFont(ofSize: 10, weight: .regular))
         let bar = TerminalKeyBar(terminal: terminal)
@@ -34,6 +54,10 @@ struct TerminalKeyBarTests {
         terminal.insertText("c")
         #expect(!control.isSelected && !terminal.controlModifier)
         #expect(typed == 1)
+        control.sendActions(for: .primaryActionTriggered)
+        try #require(find("terminal.key.left", in: bar)).sendActions(for: .touchDown)
+        #expect(!control.isSelected && !terminal.controlModifier)
+        try #require(find("terminal.key.left", in: bar)).sendActions(for: .touchUpInside)
         control.sendActions(for: .primaryActionTriggered)
         for id in ["paste", "hide", "escape"] {
             let key = try #require(find("terminal.key.\(id)", in: bar))

@@ -792,3 +792,15 @@ final class SizedTerminalView: TerminalView {
         super.cursorStyleChanged(source: source, newStyle: steady)
     }
 }
+        controlModifier = false
+        let text = TerminalPaste.clean(UIPasteboard.general.string ?? "")
+        guard !text.isEmpty else { return }
+
+enum TerminalPaste {
+    /// Without control characters, of which Esc could end the paste early, and with Return for line ends as a keyboard types.
+    static func clean(_ text: String) -> String {
+        var clean = String.UnicodeScalarView()
+        clean.append(contentsOf: text.unicodeScalars.filter { $0.properties.generalCategory != .control || "\t\r\n".unicodeScalars.contains($0) })
+        return String(clean).replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+    }
+}
