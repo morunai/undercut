@@ -59,10 +59,10 @@ In-process measurements of the parts (`process.cpuUsage` over 20 s, same synthet
 ## Checked and left alone
 
 - **Pane monitor** (`list-windows` every 2 s, ~0.3 % with 10 threads): it is the D28 exit detection for
-  crashes; SessionEnd covers clean exits. Cheap enough.
+  crashes; SessionEnd covers clean exits. Cheap enough. (Changed since: "Periodic jobs" below.)
 - **Open-elsewhere scan** (two `ps` calls every 10 s and after SessionStart/SessionEnd): about 90 ms wall time
   in `ps` itself with ~950 processes, a few ms of daemon CPU to parse; skipped entirely when no thread has a
-  session.
+  session. (Changed since.)
 - **Event replay buffer**: bounded (1000 events). **Event stream sockets**: closed at 4 MiB of backpressure
   (client reconnects with `?since=`). **PTY sockets**: bounded at 8 MiB of backpressure.
 - **PTY throughput** is bounded by tmux, not the bridge: tmux renders screen updates to the attach client, so a
@@ -226,3 +226,56 @@ What changed:
 4. **Images** are read from the place of their line, and **Find** compares every row once.
 
 The `events` scenario is unchanged within noise (daemon CPU 4.49 / 4.36 % before, 3.85 / 3.77 % after): its costs are elsewhere.
+
+## Periodic jobs, 2026-12-22
+
+Before is commit `89fd621`, after is this change; `daemon-scenarios.ts` ran on both in turn, one run each, 30 s windows, load
+average 4 to 6.
+
+| Idle, 20 of each | Claude threads | Terminal threads | Child terminals | Linked worktrees |
+|---|---|---|---|---|
+| **Total CPU** | 5.68 → **0.68 %** | 7.23 → **0.74 %** | 9.40 → **0.74 %** | 10.15 → **1.85 %** |
+| Daemon CPU | 0.82 → 0.62 % | 1.27 → 0.65 % | 1.33 → 0.69 % | 1.12 → 0.81 % |
+| CPU of the programs it starts | 4.72 → 0.05 % | 5.76 → 0.07 % | 7.92 → 0.04 % | 8.89 → 1.02 % |
+| Programs started per minute | 198 → 10 | 1034 → 10 | 1018 → 10 | 438 → 14 |
+| Daemon instructions (M/s) | 28.6 → 16.3 | 50.5 → 15.8 | 48.1 → 18.0 | 41.1 → 22.0 |
+| Wake-ups per second | 22.9 → 13.6 | 25.4 → 13.6 | 25.8 → 13.4 | 24.2 → 14.6 |
+| Health p99 / worst | 1.3 / 8 → 1.1 / 6 ms | 1.2 / 9 → 1.0 / 16 ms | 1.1 / 8 → 0.9 / 8 ms | 1.4 / 8 → 1.1 / 10 ms |
+
+The first window of the worktree scenario still holds one `git status` per worktree; after it they stop.
+
+20 threads in a turn: events 55.6 → 39.1 per second (64 → 39 KB/s), statuslines 19.3 → 2.7 per second, file writes 96 → 14
+KB/s, total CPU 15.3 → 10.1 %. The scenario's spinner counts new tokens every second, so `thread.activity` stays at 20 per
+second there; without new tokens it is not sent.
+
+How long a client waits for a change (`kill -9`, `kill-window`, a command typed in a tab, `kill-server`; six times each, the server
+four times; mean / longest):
+
+| | Before | After |
+|---|---|---|
+| claude ended → `exited` | 0.83 / 1.68 s | 0.87 / 1.67 s |
+| window killed by hand → `exited` | 0.87 / 1.68 s | 0.89 / 1.66 s |
+| job in a terminal → title | 1.71 / 2.91 s | 1.71 / 2.94 s |
+| `cd` in a terminal → title | 1.38 / 2.68 s | 1.39 / 2.68 s |
+| server listens → `ports` | 1.39 / 2.67 s | 1.39 / 2.68 s |
+| tmux server killed → `recovery` | 0.95 / 1.33 s | 0.97 / 1.39 s |
+
+What changed:
+
+1. **Processes and ports from the kernel** (`system/processes.ts`). `ps -A` costs 36 ms of CPU and `lsof` 18 ms; the same process
+   table from `sysctl` 0.2 ms, one process's sockets a few microseconds. `ps` and `lsof` remain for other systems, a hardened
+   runtime without the JIT, processes of other users, and `CCX_NATIVE_PS=0`.
+2. **One tmux listing for every job** (`tmux/feed.ts`), kept while the children of the tmux server are the same processes, 11 s at
+   most. The watchdog checks that the server's process and socket are still there without starting tmux.
+3. **Git only after a change** (`git/head.ts`, `git/watch.ts`). HEAD and refs are read as files. `git status` is skipped while a file
+   system watch reported nothing and index, commit, config and excludes are the same, five minutes at most; not on other volumes
+   than the home folder's and not with submodules. File times alone cannot prove a worktree unchanged and are not used for that.
+4. **Less said twice.** A statusline that only repeats the last one is held for ten seconds at most, the working indicator is
+   published when it says more than that a second passed, and the list of all threads is read again only after a write.
+
+Two things to know when changing this: reading the command line of a program whose memory is swapped out waits for the disk (a
+listing of a thousand of them stalled the daemon for half a second until it was split into steps of 3 ms), and a chain of
+promises that are already resolved never lets a request in (`letOthersRun`).
+
+Left alone: agent rows are never pruned and all of them travel in the snapshot, because both apps look up the subagent of an old
+tool call by its id and list finished ones; timers do not slow down without clients, as an idle pass now costs next to nothing.

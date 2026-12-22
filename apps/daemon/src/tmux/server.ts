@@ -196,6 +196,8 @@ export function createTmux(opts: CreateTmuxOptions): CliTmuxServer {
 }
 
 export class CliTmuxServer extends CliTmux implements TmuxServer {
+  private releases = 0;
+
   // -- TmuxServerControl ------------------------------------------------------------------------
 
   async configureServer(config: TmuxServerConfig): Promise<void> {
@@ -353,11 +355,17 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
       "-C",
       guardedRelease(` ; display-message -p ${RELEASED_MARK}`),
     ]);
+    this.releases++;
     if (r.code !== 0) {
       if (!(await this.hasWindow(name))) throw new CcxError("not_found", `tmux window "${name}" not found`);
       throw tmuxError("release", r, name);
     }
     return r.stdout.includes(RELEASED_MARK);
+  }
+
+  /** Counts tryRelease calls: a listing made before the last one may still call its window lazy (tmux/feed.ts). */
+  released(): number {
+    return this.releases;
   }
 
   /** true while window `name` runs a placeholder that has not been released. */
