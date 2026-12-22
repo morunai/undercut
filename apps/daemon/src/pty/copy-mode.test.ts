@@ -195,6 +195,17 @@ describe("typing while scrolled back (real tmux client in a PTY)", () => {
   });
 });
 
+test("a middle click at the live screen pastes no tmux buffer", async () => {
+  await tmux.scrollPane(paneId, { kind: "live" });
+  tmuxRaw(socket, "set-buffer", "rm -rf selected");
+  const before = received();
+  session.write("\x1b[<1;10;5M\x1b[<1;10;5m");
+  await Bun.sleep(300);
+  expect(received()).toBe(before);
+  await expectTyped("k", "k");
+  expect(tmuxRaw(socket, "list-keys", "-T", "root", "MouseDown2Pane")).not.toContain("paste");
+});
+
 describe("line scroll (`?lineScroll=true`)", () => {
   test("one line per wheel report for the client that asked, five for the others", async () => {
     const bridge = new TmuxPtyBridge({ tmux, resolveWindow: (id) => id });
