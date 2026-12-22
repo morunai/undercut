@@ -51,4 +51,5 @@ export const DAEMON_CAPABILITIES = [
   "thread.interrupt",
   "pullRequests",
   "thread.unread",
+  "thread.changes",
 ] as const;

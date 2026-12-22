@@ -77,6 +77,7 @@ final class AppModel {
     }
     var iconPicker: IconPickerTarget?
     var agentsPanelOpen = false
+    @ObservationIgnored private(set) lazy var changes = ThreadChangesModel(api: store.api)
     /// Per-thread tool call id. The Claude transcript id can arrive later, on SubagentStart.
     private var chatAgentIds: [String: String] = [:]
     @ObservationIgnored private var chatDrafts: [String: ChatDraft] = [:]
@@ -1156,10 +1157,11 @@ final class AppModel {
         }
     }
 
+    /// On another Mac the server listens there: its Tailscale address (if the server listens beyond loopback).
+    func portAddress(_ port: Int) -> String { "\(remote?.host ?? "localhost"):\(port)" }
+
     func openPort(_ port: Int) {
-        // On another Mac the server listens there: its Tailscale address (if the server listens beyond loopback).
-        let host = remote?.host ?? "localhost"
-        if let url = URL(string: "http://\(host):\(port)") { NSWorkspace.shared.open(url) }
+        if let url = URL(string: "http://\(portAddress(port))") { NSWorkspace.shared.open(url) }
     }
 
     func addProject() {

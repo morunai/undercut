@@ -13,6 +13,7 @@ import type {
   Project,
   StateSnapshot,
   Thread,
+  ThreadChangesResponse,
   TranscriptPage,
 } from "@ccx/protocol";
 import { runCli } from "../src/cli/run";
@@ -440,6 +441,15 @@ test("child terminals: create over HTTP, a phone-only PTY sizes it, listed in st
   const term = made.body.terminal;
   expect(term).toMatchObject({ threadId: t.id, cwd: repo });
   expect((await api("POST", `/v1/threads/${t.id}/terminals`, { cwd: "/" })).status).toBe(400);
+
+  // The files its work changed, read on request.
+  writeFileSync(join(repo, "notes.md"), "one\ntwo\n");
+  const changed = await api<ThreadChangesResponse>("GET", `/v1/threads/${t.id}/changes`);
+  expect(changed.body.changes).toMatchObject({
+    folder: repo,
+    files: [{ path: "notes.md", added: 2, removed: 0, uncommitted: true }],
+    uncommitted: { files: 1, added: 2, removed: 0 },
+  });
 
   const ws = new WebSocket(
     `${daemon?.url.replace("http", "ws")}/v1/terminals/${term.id}/pty?cols=52&rows=19&role=viewer`,

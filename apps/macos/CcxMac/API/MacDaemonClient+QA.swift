@@ -10,6 +10,10 @@ extension MacDaemonClient {
         try decode(ThreadDeletePreview.self, try await send("GET", "v1/threads/\(escape(id))/delete-preview", query: choices.items))
     }
 
+    func threadChanges(id: String) async throws -> ThreadChanges? {
+        try decode(ThreadChangesResponse.self, try await send("GET", "v1/threads/\(escape(id))/changes")).changes
+    }
+
     func listBranches(projectId: String, query: String?, title: String?) async throws -> ListBranchesResponse {
         var q = [URLQueryItem(name: "limit", value: "200")]
         if let query, !query.isEmpty { q.append(URLQueryItem(name: "q", value: query)) }

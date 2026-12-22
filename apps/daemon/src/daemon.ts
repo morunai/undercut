@@ -54,6 +54,7 @@ import { DaemonThreadService, type LaunchContext } from "./threads";
 import { ActivityMonitor } from "./threads/activity";
 import { createClaudeProbe } from "./threads/adopt";
 import { BranchTracker } from "./threads/branch-tracker";
+import { ThreadChangesReader } from "./threads/changes";
 import { ElsewhereTracker } from "./threads/elsewhere";
 import { HistoryService } from "./threads/history";
 import { PaneMonitor } from "./threads/monitor";
@@ -321,6 +322,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
           });
     if (pullRequests) cleanups.push(() => pullRequests.stop());
 
+    // What each thread's work changed (git), read only when a client asks; a turn's end makes the answer new.
+    const changes = new ThreadChangesReader({ store, clock });
+    cleanups.push(bus.on("thread.status", (e) => changes.forget(e.payload.threadId)));
+
     let activity: ActivityMonitor | undefined;
     let turnWatcher: NeedsInputWatcher | undefined;
     const recheckTurn = (threadId: string) => turnWatcher?.recheck(threadId);
@@ -584,6 +589,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       pty,
       lanes,
       terminals,
+      changes,
       takeover: (threadId, confirmed) => elsewhere.takeover(threadId, confirmed),
       ready: () => ready,
       // C15 on any remote listener, including one bound later by the C3 re-detection below.

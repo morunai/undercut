@@ -424,6 +424,18 @@ describe("api bodies", () => {
     expect(validate(def("UpdateThreadRequest"), { read: true })).toBe(true);
     for (const icon of THREAD_ICON_KINDS) expect(validate(def("UpdateThreadRequest"), { icon }), icon).toBe(true);
     expect(validate(def("ListTerminalsResponse"), { threadId: "t", terminals: [fx.auxTerminal] })).toBe(true);
+    const none = { files: 0, added: 0, removed: 0 };
+    const counts = {
+      folder: "/w",
+      files: [{ path: "a.ts", added: 1, removed: 0 }],
+      fileCount: 1,
+      added: 1,
+      removed: 0,
+    };
+    const changes = { ...counts, uncommitted: none, readAt: 1 };
+    expect(validate(def("ThreadChangesResponse"), { threadId: "t", changes })).toBe(true);
+    expect(validate(def("ThreadChangesResponse"), { threadId: "t" })).toBe(true);
+    expect(validate(def("ThreadChangesResponse"), { threadId: "t", changes: counts })).toBe(false);
     expect(validate(def("CreateTerminalRequest"), {})).toBe(true);
     expect(validate(def("CreateTerminalRequest"), { title: "dev", cwd: "lane_0123456789abcdef" })).toBe(true);
     expect(validate(def("UpdateTerminalRequest"), { title: "server" })).toBe(true);

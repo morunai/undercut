@@ -271,7 +271,7 @@ private struct ShortcutsPane: View {
         ("Add Project", "⌘O"), ("Command Palette", "⌘K"), ("Close Tab", "⌘W"),
         ("Next / Previous Tab", "⇧⌘] / ⇧⌘["), ("Go to Tab 1–9", "⌘1 … ⌘9"),
         ("Go to Next Waiting Thread", "⌃⌘↓"),
-        ("Rename Thread", "⌘R"), ("Toggle Sidebar", "⌃⌘S"), ("Agents Panel", "⌘B"),
+        ("Rename Thread", "⌘R"), ("Toggle Sidebar", "⌃⌘S"), ("Info Panel", "⌘B"),
         ("Bigger / Smaller Text", "⌘+ / ⌘−"), ("Copy / Paste", "⌘C / ⌘V"),
         ("Find in Terminal History", "⌘F"), ("Next / Previous Match", "⌘G / ⇧⌘G"), ("Jump to Live", "⌘↓"),
         ("Split Side by Side", "⌘D"), ("Rename Tab", "double-click the tab"), ("Pair Device", "⇧⌘P"),

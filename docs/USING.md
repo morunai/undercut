@@ -150,9 +150,18 @@ ccx thread list
   You can send while Claude works: Return queues the message (it shows dimmed until Claude reads it, at its next step
   or when the turn ends), ⌘Return stops the turn so Claude reads it now, and **Send now** does that for messages
   already queued. **Stop** or Esc ends the turn; queued messages are read next.
-  Answer questions and permissions in the terminal. Each thread remembers its view. In **Agents** (⌘B), select a
+  Answer questions and permissions in the terminal. Each thread remembers its view. In the **Info Panel** (⌘B), select a
   subagent to read its chat or **Main** to return to the session. ⌘+ / ⌘− size the chat's text (its own size, apart
   from the terminal's).
+- **Info Panel** (⌘B, or the button at the right of the tab bar) shows the thread in front at a glance. A part with
+  nothing to say is not shown:
+  - its folder (**Copy Path**, **Reveal in Finder**) and branch;
+  - **Changes**: how many files and lines its work changed since the branch left the default branch, committed or not, and
+    how much of it is not committed yet. Click it for the list of files; an amber dot marks the uncommitted ones. The
+    numbers are read again when a turn ends and when you open the list, not while Claude works;
+  - **Servers**: the ports its terminals listen on, with the command when it runs in a drawer terminal. Click one to open
+    it in the browser, right-click for **Copy URL**;
+  - **Agents**: the running ones with their time, the finished ones under **Previous agents**.
 - **Markdown files:** ⌘-click a `.md` path in a terminal (`docs/PLAN.md`, `~/notes/todo.md:12`) to read it in a card
   over the right of the terminal; the terminal keeps its size and the keyboard. Click the terminal and it comes to the
   front, leaving a handle at the edge that brings the card back. The file also gets its own tab:

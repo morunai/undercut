@@ -15,6 +15,7 @@
 		06B053AA5DB11CD2779B01C9 /* TerminalStreams.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8623323624CCEC7EB8C2156 /* TerminalStreams.swift */; };
 		0761B3AFF423C096C62EECA5 /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ABCBB6F17CE12C4449C1A2A /* InboxView.swift */; };
 		093D6283DDCA90A7685FC66D /* DaemonManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD22B9EA45110725419F381B /* DaemonManager.swift */; };
+		0A476154B893C55FB4BD57DA /* ThreadInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C27D36271F376AEBDE9538D /* ThreadInfo.swift */; };
 		0C6D4E649B42894F382179EB /* ShellQuote.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1BBE2BC90A98E2F7543308 /* ShellQuote.swift */; };
 		0F77D4323F4BCA8364A6C46D /* TerminalColorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B98430BB355BFEFF7B173701 /* TerminalColorTests.swift */; };
 		0FC6EAE5FEBC4CEC0B643C8D /* TerminalOverlays.swift in Sources */ = {isa = PBXBuildFile; fileRef = 143F36B8D07DB2B01F16125C /* TerminalOverlays.swift */; };
@@ -128,6 +129,7 @@
 		D34440F41C22FB8B552F4001 /* PermissionDetailTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F1CF0C3584BB2691B7B9BE3 /* PermissionDetailTests.swift */; };
 		D37060BAF30CEEA78476EBA7 /* TerminalSelectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9744FC8C1E30BEDC16A36A8E /* TerminalSelectionTests.swift */; };
 		D5FC1B83D887D39B30C72431 /* RemoteMacs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D5745DAE6988C11490307EB /* RemoteMacs.swift */; };
+		D61A76BB1CCC1681BDC9250A /* InspectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B492FA8F2FD93F3F59D43DE9 /* InspectorTests.swift */; };
 		D92DBD2F52FF1EE183E3781E /* DeleteSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = A74EA97C8D57D7F519E25E9C /* DeleteSheets.swift */; };
 		DC465ECD473810788304D6B6 /* ThreadChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C65EFF0FE96F348A0841C08 /* ThreadChat.swift */; };
 		DC6AC173536986D686009B75 /* WorktreeSidebarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55501A08DA8B0E78DDFA228A /* WorktreeSidebarTests.swift */; };
@@ -248,6 +250,7 @@
 		883B9873B015550AE99EA38B /* SettingsPanes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsPanes.swift; sourceTree = "<group>"; };
 		8A5FBFB0FB62CB98E38DC84D /* WireCompatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireCompatTests.swift; sourceTree = "<group>"; };
 		8B3D4AF9D5BA57EA9CD255CF /* scroll.stream */ = {isa = PBXFileReference; path = scroll.stream; sourceTree = "<group>"; };
+		8C27D36271F376AEBDE9538D /* ThreadInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadInfo.swift; sourceTree = "<group>"; };
 		8EF775A48A711CF557FF55B4 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
 		90F8B1E6FA2EF18BB2C63AAC /* TerminalAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalAppearance.swift; sourceTree = "<group>"; };
 		921A7DAA84014D902E0BF718 /* MacDaemonClient+Files.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MacDaemonClient+Files.swift"; sourceTree = "<group>"; };
@@ -273,6 +276,7 @@
 		B2024C9612E9DB56A5577E93 /* TerminalDrawer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalDrawer.swift; sourceTree = "<group>"; };
 		B23664043692131F91303DF0 /* UsageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageView.swift; sourceTree = "<group>"; };
 		B236A72F7E7EE409A7947151 /* MarkdownLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownLink.swift; sourceTree = "<group>"; };
+		B492FA8F2FD93F3F59D43DE9 /* InspectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorTests.swift; sourceTree = "<group>"; };
 		B817A758E21675F05B0CE330 /* ThreadIconPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadIconPicker.swift; sourceTree = "<group>"; };
 		B87796FFD73566E7BFC0D480 /* DaemonClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DaemonClient.swift; path = ../ios/Ccx/Data/DaemonClient.swift; sourceTree = "<group>"; };
 		B98430BB355BFEFF7B173701 /* TerminalColorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalColorTests.swift; sourceTree = "<group>"; };
@@ -343,6 +347,7 @@
 				7C447853C1C254C3B58C2A4F /* Fixtures.swift */,
 				4DFC90114A061019D9109A4B /* InboxTests.swift */,
 				95438CDCFA778D13FA823B9F /* InputCaptureTests.swift */,
+				B492FA8F2FD93F3F59D43DE9 /* InspectorTests.swift */,
 				FF8A4FDC1C1278E0E2B2E6E3 /* InstallerTests.swift */,
 				6F368C2195EB3FF634B3D500 /* LayerAnimationTests.swift */,
 				D00F52E9F9A02E27605A2384 /* MacDaemonClientTests.swift */,
@@ -425,6 +430,7 @@
 				9D191872CA403E1A17942B4B /* SidebarModel.swift */,
 				29F47F88E147B56722509170 /* Tabs.swift */,
 				CD5F911459025C5DC33B7D40 /* ThreadHistory.swift */,
+				8C27D36271F376AEBDE9538D /* ThreadInfo.swift */,
 				7976218F5A7B24A08C08879B /* WorkingIndicator.swift */,
 			);
 			path = Model;
@@ -807,6 +813,7 @@
 				B49AD1479F68D30D7821D036 /* ThreadHistory.swift in Sources */,
 				4026A02507BA2F5EC6E016FB /* ThreadIconPicker.swift in Sources */,
 				A3EA6275E403DC440F5E74EB /* ThreadIconTile.swift in Sources */,
+				0A476154B893C55FB4BD57DA /* ThreadInfo.swift in Sources */,
 				A5B0E64BBDE1FA86CB37C40B /* ThreadPane.swift in Sources */,
 				C228F2EB62D739CA0DF8E0CA /* ThreadStates.swift in Sources */,
 				A6DA7ABCD37592DAA808D8BC /* ThreadTree.swift in Sources */,
@@ -832,6 +839,7 @@
 				77BA502EF1094DA1473F6F0E /* Fixtures.swift in Sources */,
 				BEC1481897F6C193A5B31272 /* InboxTests.swift in Sources */,
 				85C0ED53BFDC6B6AD95FC953 /* InputCaptureTests.swift in Sources */,
+				D61A76BB1CCC1681BDC9250A /* InspectorTests.swift in Sources */,
 				1D5376CB2905C3C925F09B44 /* InstallerTests.swift in Sources */,
 				C84B1969DD69C9E3A08B46AF /* LayerAnimationTests.swift in Sources */,
 				3A5D5B0D82B71E5384B3597B /* MacDaemonClientTests.swift in Sources */,

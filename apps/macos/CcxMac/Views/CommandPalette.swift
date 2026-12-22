@@ -138,7 +138,7 @@ struct CommandPalette: View {
             ("rename", "Rename Current Thread…", "pencil", nil),
             ("inbox", "Inbox", "tray", "⌘I"),
             ("usage", "Usage", "gauge.with.dots.needle.33percent", "⌘U"),
-            ("panel", "Toggle Agents Panel", "sidebar.right", "⌘B"),
+            ("panel", "Toggle Info Panel", "sidebar.right", "⌘B"),
             ("settings", "Settings…", "gearshape", "⌘,"),
         ]
         let waiting = model.waitingCount
