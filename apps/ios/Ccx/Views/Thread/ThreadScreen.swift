@@ -94,10 +94,13 @@ struct ThreadScreen: View {
                                 .font(.headline)
                                 .foregroundStyle(Color.ccxTextPrimary)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(Color.ccxTextTertiary)
                         }
+                        // Clear of the buttons beside it.
+                        .padding(.horizontal, CCXSpace.s8)
                         .contentShape(.rect)
                     }
                     .menuTint()

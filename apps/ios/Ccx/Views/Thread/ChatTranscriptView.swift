@@ -71,9 +71,10 @@ struct ChatTranscriptView: View {
                 if !isAtBottom { lastSeen = feed.rows.last?.id }
                 atBottom = isAtBottom
             }
-            .onChange(of: feed.rows.last?.id) { _, _ in
-                // Follow new messages only when already at the bottom (never yank the reader back down).
-                if atBottom { withAnimation(.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) } }
+            .onChange(of: feed.rows.last?.id) { old, _ in
+                // Follow new messages only when already at the bottom (never yank the reader back down). The first ones
+                // are not followed but jumped to (below): an animation over rows not measured yet can stop halfway.
+                if atBottom, old != nil { withAnimation(.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) } }
             }
             .onChange(of: sends) {
                 // The message itself can arrive after this: it is followed like any other from the bottom.
@@ -85,11 +86,7 @@ struct ChatTranscriptView: View {
             // the view is on screen (and again on the next run loop, after lazy rows have measured).
             .onAppear {
                 if router.chatStartsAtTop { return }
-                proxy.scrollTo(BottomAnchor.id, anchor: .bottom)
-                Task { @MainActor in
-                    await Task.yield()
-                    proxy.scrollTo(BottomAnchor.id, anchor: .bottom)
-                }
+                jumpToEnd(proxy)
             }
             .task(id: feed.rows.count > 0) {
                 // `-ccxAutoScroll YES` (perf checks): scroll to the top and back in steps, like a fast flick.
@@ -111,7 +108,7 @@ struct ChatTranscriptView: View {
                 if router.chatStartsAtTop {
                     proxy.scrollTo(feed.rows.first?.id, anchor: .top)
                 } else {
-                    proxy.scrollTo(BottomAnchor.id, anchor: .bottom)
+                    jumpToEnd(proxy)
                 }
                 openDeepLinkedSheet(feed)
             }
@@ -153,6 +150,14 @@ struct ChatTranscriptView: View {
             await store.loadTranscript(threadId: threadId, agentId: agentId)
         }
         .showsTranscript(TranscriptKey(threadId: threadId, agentId: agentId))
+    }
+
+    private func jumpToEnd(_ proxy: ScrollViewProxy) {
+        proxy.scrollTo(BottomAnchor.id, anchor: .bottom)
+        Task { @MainActor in
+            await Task.yield()
+            proxy.scrollTo(BottomAnchor.id, anchor: .bottom)
+        }
     }
 
     private var loadFailed: some View {
@@ -885,7 +890,7 @@ extension ThreadActivity {
 // MARK: - Helpers
 
 enum LinkText {
-    nonisolated(unsafe) private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     /// Plain text with URLs turned into underlined links (your messages are not markdown).
     static func attributed(_ text: String) -> AttributedString {
