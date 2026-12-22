@@ -28,10 +28,10 @@ struct FindBar: View {
                     .accessibilityIdentifier("find.count")
                 Divider().frame(height: 14)
                 Toggle(isOn: $history.caseSensitive) { Text("Aa").font(.system(size: 11, weight: .semibold)) }
-                    .toggleStyle(FindToggleStyle()).help("Match case")
+                    .toggleStyle(FindToggleStyle()).help("Match case").accessibilityLabel("Match case")
                     .onChange(of: history.caseSensitive) { history.search(immediately: true) }
                 Toggle(isOn: $history.regex) { Text(".*").font(.system(size: 11, weight: .semibold, design: .monospaced)) }
-                    .toggleStyle(FindToggleStyle()).help("Regular expression")
+                    .toggleStyle(FindToggleStyle()).help("Regular expression").accessibilityLabel("Regular expression")
                     .onChange(of: history.regex) { history.search(immediately: true) }
                 FindIconButton(symbol: "chevron.up", help: "Previous Match (⇧⌘G)") { history.previous() }
                     .disabled(history.matches.isEmpty)
@@ -74,6 +74,7 @@ private struct FindToggleStyle: ToggleStyle {
                 .background(RoundedRectangle(cornerRadius: 5).fill(configuration.isOn ? Color.ccxAccentDefault.opacity(0.35) : .clear))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
     }
 }
 
