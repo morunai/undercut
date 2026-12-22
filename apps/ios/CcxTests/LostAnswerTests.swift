@@ -15,6 +15,7 @@ private final class LossyClient: DaemonClient, @unchecked Sendable {
     var failure: (any Error)?
     var delivers = false
     var transcriptDelay: Duration = .zero
+    var transcriptFails = false
 
     var snapshotFails: Bool {
         get { lock.withLock { _snapshotFails } }
@@ -31,6 +32,7 @@ private final class LossyClient: DaemonClient, @unchecked Sendable {
     func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] {
         // As URLSession: cancelled with the task that asked.
         do { try await Task.sleep(for: transcriptDelay) } catch { throw URLError(.cancelled) }
+        if transcriptFails { throw URLError(.timedOut) }
         return try await inner.fetchTranscript(threadId: threadId, agentId: agentId)
     }
     func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data { Data() }
@@ -165,6 +167,23 @@ struct LostAnswerTests {
         await view.value
         #expect(store.lastError == nil)
         #expect(!store.feed(threadId: I.recovery, agentId: nil).messages.isEmpty)
+        store.stop()
+    }
+
+    /// An empty chat means "no messages" only once it is loaded.
+    @Test func aChatKnowsWhetherItIsLoaded() async {
+        let store = await connected()
+        let key = TranscriptKey(threadId: I.recovery, agentId: nil), feed = store.feed(threadId: I.recovery, agentId: nil)
+        store.feedShown(key)
+        #expect(feed.load == .loading)
+        client.transcriptFails = true
+        await store.loadTranscript(threadId: I.recovery, agentId: nil)
+        #expect(feed.load == .failed)
+        #expect(store.lastError == nil, "the empty chat says it, with a button")
+        client.transcriptFails = false
+        await store.loadTranscript(threadId: I.recovery, agentId: nil)
+        #expect(feed.load == .loaded)
+        #expect(!feed.rows.isEmpty)
         store.stop()
     }
 

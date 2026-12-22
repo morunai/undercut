@@ -436,6 +436,7 @@ final class AppStore {
     private func switchSession(_ key: TranscriptKey, to session: String) {
         guard let f = feeds[key] else { return }
         f.switchSession(to: session)
+        f.load = .loading
         loadGeneration[key, default: 0] += 1
         loadedTranscripts.remove(key)
         if isShown(key) {
@@ -513,6 +514,7 @@ final class AppStore {
         loadGeneration[key, default: 0] += 1
         let generation = loadGeneration[key]
         let heldAtStart = Set(f.messages.map(\.uuid))
+        f.load = .loading
         fetching[key, default: 0] += 1
         defer {
             let n = (fetching[key] ?? 1) - 1
@@ -525,11 +527,13 @@ final class AppStore {
             flushTranscripts()
             guard loadGeneration[key] == generation else { return }
             f.merge(page: page, heldAtStart: heldAtStart)
+            f.load = .loaded
         } catch {
             guard loadGeneration[key] == generation else { return }
             loadedTranscripts.remove(key)
-            // Nobody waits for it any more: it is loaded when shown again.
-            if isShown(key) { lastError = AppError("Couldn't load the conversation", error) }
+            f.load = .failed
+            // An empty chat says it itself. Without anyone looking it is loaded when shown again.
+            if isShown(key), !f.rows.isEmpty { lastError = AppError("Couldn't load the conversation", error) }
         }
     }
 
