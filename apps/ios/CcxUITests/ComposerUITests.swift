@@ -88,6 +88,7 @@ final class ComposerUITests: XCTestCase {
         wait(for: app.element("composer.field"), "exists == false", timeout: 5)
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'try Redis sessions'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
+        for _ in 0..<6 where !row.isHittable { app.swipeUp() }
         row.tap()
         check(app, "draft-after-back")
 

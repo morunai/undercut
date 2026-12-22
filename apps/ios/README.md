@@ -64,14 +64,14 @@ Bedrock, GLM, …): it only talks to the Undercut daemon, never to Anthropic, an
   (`POST …/size-control` with its own `clientId`) and "Give the Size Back". Lane shells attach as `primary`.
 - **Workspace lanes** (ADR 0003): the thread header's branch menu lists the git worktrees the session created;
   tapping one opens a shell in it (`POST /v1/lanes/:id/shell` + `WS /v1/lanes/:id/pty`).
-- **Pairing** (QA P0 #1, api-changes §Q1): no commands. On the Mac, Undercut → Pair iPhone shows a QR code and an
+- **Pairing** (QA P0 #1, api-changes §Q1): no commands. On the Mac, Undercut → Pair Device… shows a QR code and an
   8-character code. The phone scans it (AVFoundation) or takes the typed code plus the Mac's address, sends `POST
   /v1/pairing/claim` (no Authorization) to the payload's hosts in order, shows "Approve on your Mac" with the Mac's
   name and fingerprint, and polls until the Mac allows it. The per-device token (`ccxd_…`) goes into the Keychain
   (`WhenUnlockedThisDeviceOnly`). Failures say what to do: Tailscale off on the phone (checked by its 100.64/10
   address, only to explain a failure), Mac unreachable (addresses tried), wrong code, code expired, denied, a
   different Mac (fingerprint). A revoked device (`device.revoked`, a 4401 close, or a 401 to the device token) goes
-  back to pairing with the reason. "Connect with a token instead" keeps the old URL + `ccx token` form.
+  back to pairing with the reason. "Connect with a Token" keeps the old URL + `ccx token` form.
   The event stream reconnects by itself (1, 2, 4, 8, then every 15 s), and transcripts reload after a reconnect.
   Coming back to the app or another network reconnects at once; "Offline" shows only after 3 s. An open terminal
   whose connection was lost attaches again by itself (5 tries), then offers Reconnect.

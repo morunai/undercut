@@ -184,9 +184,9 @@ final class QARoundUITests: XCTestCase {
 
     // MARK: Delete preview
 
-    /// An unmerged fork: the folder goes, the branch stays (switch off, "2 commits not merged"); then a receipt.
+    /// An unmerged fork: the folder goes, the branch stays (switch off, "2 commits not merged").
     @MainActor
-    func testDeleteShowsWhatHappensAndAReceipt() {
+    func testDeleteShowsWhatHappens() {
         let app = launch(["-ccxMockScript", "none", "-ccxScreen", "threads", "-ccxProject", "prj_storefront"])
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "try Redis sessions")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -200,10 +200,8 @@ final class QARoundUITests: XCTestCase {
         XCTAssertEqual(confirm.label, "Delete Thread")
         screenshot(app, "delete-preview")
         confirm.tap()
-        XCTAssertTrue(app.element("delete.receipt").waitForExistence(timeout: 5))
-        screenshot(app, "delete-receipt")
-        app.element("delete.done").tap()
         wait(for: row, "exists == false", timeout: 5)
+        XCTAssertFalse(app.element("delete.receipt").exists, "no folder stayed: nothing to report")
     }
 
     /// Uncommitted changes: the folder is kept by default; turning removal on makes the button say it discards them.

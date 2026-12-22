@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A group's name on its tinted chip, led by its colour square (sidebar mockup B).
+/// A group's name on its tinted chip, led by its color square (sidebar mockup B).
 struct GroupChip: View {
     let name: String
     let color: ThreadGroupColor
@@ -33,7 +33,7 @@ private struct FoldChevron: View {
     }
 }
 
-/// A group's section header: colour, name, count, what runs inside while folded, and "…" (a new thread is first there).
+/// A group's section header: color, name, count, what runs inside while folded, and "…" (a new thread is first there).
 struct GroupHeader: View {
     let section: ThreadSection
     let group: ThreadGroup
@@ -76,27 +76,30 @@ struct GroupHeader: View {
             .accessibilityIdentifier("group.toggle.\(group.name)")
 
             Menu {
-                Button("New Thread Here", systemImage: "plus", action: newThread)
-                Button("Rename…", systemImage: "pencil") { action(.rename) }
-                Menu {
-                    ForEach(ThreadGroupColor.allCases, id: \.self) { c in
-                        Button { action(.color(c)) } label: {
-                            Label {
-                                Text(c.title)
-                            } icon: {
-                                Image(systemName: c == group.color ? "checkmark.circle.fill" : "circle.fill")
-                                    .foregroundStyle(c.swatch)
+                Group {
+                    Button("New Thread Here", systemImage: "plus", action: newThread)
+                    Button("Rename…", systemImage: "pencil") { action(.rename) }
+                    Menu {
+                        ForEach(ThreadGroupColor.allCases, id: \.self) { c in
+                            Button { action(.color(c)) } label: {
+                                Label {
+                                    Text(c.title)
+                                } icon: {
+                                    Image(systemName: c == group.color ? "checkmark.circle.fill" : "circle.fill")
+                                        .foregroundStyle(c.swatch)
+                                }
                             }
                         }
+                    } label: {
+                        Label("Color", systemImage: "paintpalette")
                     }
-                } label: {
-                    Label("Colour", systemImage: "paintpalette")
+                    Button("Move Up", systemImage: "arrow.up") { action(.moveUp) }.disabled(isFirst)
+                    Button("Move Down", systemImage: "arrow.down") { action(.moveDown) }.disabled(isLast)
+                    Divider()
+                    Button("New Group…", systemImage: "folder.badge.plus") { action(.newGroup) }
+                    Button("Delete Group…", systemImage: "trash", role: .destructive) { action(.delete) }.tint(.red)
                 }
-                Button("Move Up", systemImage: "arrow.up") { action(.moveUp) }.disabled(isFirst)
-                Button("Move Down", systemImage: "arrow.down") { action(.moveDown) }.disabled(isLast)
-                Divider()
-                Button("New Group…", systemImage: "folder.badge.plus") { action(.newGroup) }
-                Button("Delete Group…", systemImage: "trash", role: .destructive) { action(.delete) }
+                .menuTint()
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: Metrics.glyphMedium, weight: .semibold))
@@ -189,7 +192,7 @@ struct FoldHeader: View {
 
 // MARK: - New group
 
-/// Name + colour for a new group. Used from the "+" sheet, a group's "…" menu and "Move to Group…".
+/// Name + color for a new group. Used from the "+" sheet, a group's "…" menu and "Move to Group…".
 struct GroupEditorView: View {
     @Environment(AppStore.self) private var store
     let projectId: String
@@ -215,7 +218,7 @@ struct GroupEditorView: View {
                     .onSubmit(create)
                     .padding(.horizontal, CCXSpace.s12)
                     .frame(minHeight: CCXSize.touchTarget)
-                    .background(Color.ccxSurfacePanel, in: .rect(cornerRadius: CCXRadius.lg, style: .continuous))
+                    .background(Color.ccxFillHover, in: .rect(cornerRadius: CCXRadius.lg, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: CCXRadius.lg, style: .continuous)
                         .stroke(focused ? Color.ccxBorderFocus.opacity(0.6) : Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
                     .accessibilityIdentifier("group.name")
@@ -228,7 +231,7 @@ struct GroupEditorView: View {
             }
 
             VStack(alignment: .leading, spacing: CCXSpace.s8) {
-                Text("Colour")
+                Text("Color")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.ccxTextSecondary)
                 HStack(spacing: 0) {
@@ -274,7 +277,7 @@ struct GroupEditorView: View {
         }
         .padding(.horizontal, CCXSpace.s16)
         .padding(.top, CCXSpace.s8)
-        .background(Color.ccxSurfaceBase)
+        .background(Color.ccxSurfaceRaised)
         .navigationTitle("New Group")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { focused = true }
@@ -310,7 +313,7 @@ struct NewGroupSheet: View {
             }
         }
         .presentationDetents([.height(360), .large])
-        .presentationDragIndicator(.visible)
+        .sheetSurface()
     }
 }
 
@@ -353,13 +356,14 @@ struct MoveToGroupSheet: View {
                     Button { path.append("new") } label: {
                         Label("New Group…", systemImage: "folder.badge.plus")
                     }
+                    .listRowBackground(Color.ccxFillHover)
                     .disabled(store.isOffline)
                     .accessibilityIdentifier("moveGroup.new")
                 }
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(Color.ccxSurfaceBase)
+            .background(Color.ccxSurfaceRaised)
             .navigationTitle("Move to Group")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -370,7 +374,7 @@ struct MoveToGroupSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .sheetSurface()
         .accessibilityIdentifier("moveGroup.sheet")
     }
 
@@ -387,7 +391,7 @@ struct MoveToGroupSheet: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .listRowBackground(Color.ccxSurfacePanel)
+        .listRowBackground(Color.ccxFillHover)
         .disabled(store.isOffline)
     }
 

@@ -55,6 +55,11 @@ struct HomeView: View {
             .toolbar { bars }
             .modifier(sheets)
             .opensPorts()
+            .onChange(of: router.arrivals) {
+                (renaming, deleting, creating, nesting) = (nil, nil, nil, nil)
+                (changingIcon, regrouping, newGroupIn, deletingGroup, openLane) = (nil, nil, nil, nil, nil)
+                showsUsage = false
+            }
             .onAppear {
                 if let f = router.pendingFilter {
                     filter = f
@@ -204,16 +209,24 @@ struct HomeView: View {
                 .accessibilityIdentifier("thread.swipe.group")
         }
         .contextMenu {
-            Button("Rename…", systemImage: "pencil") { renaming = .thread(id: thread.id, title: thread.title) }
-            Button("Change Icon…", systemImage: "square.grid.3x3") { changingIcon = thread }
-            Button("Move to Group…", systemImage: "folder") { regrouping = thread }
-            if ThreadNesting.isNested(thread, in: store.state.threads) {
-                Button("Move to Top Level", systemImage: "arrow.up.to.line") {
-                    Task { await store.moveThread(thread.id, under: nil) }
+            Group {
+                if thread.unread != nil {
+                    Button("Mark as Read", systemImage: "envelope.open") { Task { await store.markRead(thread.id) } }
+                        .disabled(store.isOffline)
+                        .accessibilityIdentifier("thread.markRead")
                 }
+                Button("Rename…", systemImage: "pencil") { renaming = .thread(id: thread.id, title: thread.title) }
+                Button("Change Icon…", systemImage: "square.grid.3x3") { changingIcon = thread }
+                Button("Move to Group…", systemImage: "folder") { regrouping = thread }
+                if ThreadNesting.isNested(thread, in: store.state.threads) {
+                    Button("Move to Top Level", systemImage: "arrow.up.to.line") {
+                        Task { await store.moveThread(thread.id, under: nil) }
+                    }
+                }
+                Button("Nest Under…", systemImage: "arrow.turn.down.right") { nesting = thread }
+                Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .thread(id: thread.id, title: thread.title) }.tint(.red)
             }
-            Button("Nest Under…", systemImage: "arrow.turn.down.right") { nesting = thread }
-            Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .thread(id: thread.id, title: thread.title) }
+            .menuTint()
         }
         .accessibilityIdentifier(preview ? "thread.waiting.\(thread.id)" : "thread.row.\(thread.id)")
     }
@@ -221,15 +234,13 @@ struct HomeView: View {
     // MARK: Around it
 
     @ViewBuilder private var empty: some View {
-        if !store.hasLoaded {
-            ProgressView()
+        if store.state.projects.isEmpty, store.isOffline {
+            OfflineView()
+        } else if !store.hasLoaded {
+            ProgressView("Connecting…").foregroundStyle(Color.ccxTextSecondary)
         } else if store.state.projects.isEmpty {
-            if store.isOffline {
-                OfflineView()
-            } else {
-                ContentUnavailableView("No projects", systemImage: "folder",
-                                       description: Text("Add a folder in \(Brand.name) on your Mac and it shows up here."))
-            }
+            ContentUnavailableView("No projects", systemImage: "folder",
+                                   description: Text("Add a folder in \(Brand.name) on your Mac and it shows up here."))
         } else if !narrowed, project.map({ store.state.threads(inProject: $0.id).isEmpty && store.state.groups(inProject: $0.id).isEmpty })
             ?? store.state.threads.isEmpty {
             ContentUnavailableView("No threads yet", systemImage: "bubble.left.and.text.bubble.right",
@@ -302,7 +313,12 @@ private struct HomeSheets: ViewModifier {
             .sheet(item: $changingIcon) { ThreadIconSheet(threadId: $0.id) }
             .sheet(item: $regrouping) { MoveToGroupSheet(thread: $0) }
             .sheet(item: $creating) { target in
-                NewThreadFlow(target: target) { router.path.append(.thread($0)) }
+                NewThreadFlow(target: target) { id in
+                    // Cancelled meanwhile: it is in the list, and what you do now goes on.
+                    guard creating?.id == target.id else { return }
+                    creating = nil
+                    router.path.append(.thread(id))
+                }
             }
             .sheet(item: $newGroupIn) { NewGroupSheet(projectId: $0.id) }
             .sheet(isPresented: $showsUsage) { AccountUsageSheet() }
@@ -358,15 +374,15 @@ private struct NewThreadFlow: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .background(Color.ccxSurfaceBase)
-                .navigationTitle("New thread in")
+                .background(Color.ccxSurfaceRaised)
+                .navigationTitle("New Thread In")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 }
             }
             .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+            .sheetSurface()
         }
     }
 }
