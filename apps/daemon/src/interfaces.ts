@@ -132,6 +132,7 @@ export interface BranchRecord {
   origin?: string;
 }
 
+/** What is no activity (title, pin, icon, ports, tmux ids, …: QUIET_THREAD_KEYS in store/sqlite.ts) keeps updatedAt. */
 export interface ThreadPatch {
   title?: string;
   status?: ThreadStatus;
@@ -186,7 +187,7 @@ export interface ThreadPatch {
   pendingInput?: PendingInput | null;
   /** The chosen icon; null: the apps derive one. */
   icon?: ThreadIcon | null;
-  /** What finished and was not read yet; null: read. A patch of only this keeps updatedAt. */
+  /** What finished and was not read yet; null: read. */
   unread?: ThreadUnread | null;
 }
 
@@ -311,7 +312,8 @@ export type PermissionSettleResult =
  * - get* returns undefined when absent; update* throws CcxError("not_found").
  * - insert* throws CcxError("conflict") on a duplicate id (and duplicate Project.repoPath).
  * - Thread.sessionIds is derived from Session rows (ordered by startedAt, then id); insertThread
- *   ignores the field and updateThread cannot set it. updateThread sets updatedAt = clock.now().
+ *   ignores the field and updateThread cannot set it. updateThread sets updatedAt = clock.now(),
+ *   except for a patch of only quiet fields (see ThreadPatch).
  * - deleteThread removes the thread's sessions, agents, statusline and permissions; it does NOT
  *   touch child forks (ThreadService decides what happens to them).
  * - list* results are ordered by creation time ascending.

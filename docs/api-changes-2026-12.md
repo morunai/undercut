@@ -1369,6 +1369,8 @@ error, or the daemon was not running). It is stored, and the same for every app.
 - `PATCH /v1/threads/:id {"read": true}` clears it; so do a new turn and `done: true`. Send it when the thread is on
   screen in the window in use. Setting or clearing it sends `thread.updated` and does not move `updatedAt`.
 - Threads Undercut did not start never get it, nor do turns that ended before this version.
+- Other housekeeping does not move `updatedAt` either: title, pin, icon, ports, tmux ids, `openElsewhere` and
+  `permissionMode`. A status, a note, a new session or a moved branch does.
 
 ## 16. Pull requests of a thread's branches (`pullRequests`)
 
