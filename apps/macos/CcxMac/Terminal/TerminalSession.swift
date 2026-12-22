@@ -87,6 +87,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         view.terminalDelegate = self
         view.apply(settings)
         view.onVisibilityChange = { [weak self] in self?.setShown(self?.view.isOnScreen ?? false) }
+        view.onKey = { [weak self] in self?.takeSizeBack() }
         observeSettings()
     }
 

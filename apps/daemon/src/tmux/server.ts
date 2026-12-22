@@ -227,6 +227,8 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
       ...["set-option", "-s", "set-clipboard", "on", ";"],
       ...["set-option", "-g", "-w", "remain-on-exit", "on", ";"],
       ...["set-option", "-g", "history-limit", HISTORY_LIMIT, ";"],
+      // Around a window fitted to a smaller screen (the phone's): empty, not dots (tmux 3.3; -q for older ones).
+      ...["set-option", "-g", "-w", "-q", "fill-character", " ", ";"],
       ...["set-hook", "-g", "session-window-changed", RELEASE_HOOK, ";"],
       ...["set-hook", "-g", "client-attached", RELEASE_HOOK],
     ];

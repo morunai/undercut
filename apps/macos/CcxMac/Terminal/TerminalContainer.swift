@@ -54,8 +54,6 @@ final class TerminalHostView: NSView {
                 if self.window?.firstResponder === view {
                     MainActor.assumeIsolated {
                         self.session?.noteUserTyped()
-                        // A shortcut of the app is not typing.
-                        if !event.modifierFlags.contains(.command) { self.session?.takeSizeBack() }
                     }
                 }
                 return event

@@ -465,6 +465,8 @@ final class CcxTerminalView: TerminalView {
 
     /// A plain click (not ⌘, which may open a link): the terminal comes to the front over a Markdown card.
     var onClick: (() -> Void)?
+    /// Someone types here (a shortcut of the app is not typing).
+    var onKey: (() -> Void)?
 
     // Keep keyboard focus on the terminal when it is clicked inside a SwiftUI hierarchy.
     override func mouseDown(with event: NSEvent) {
@@ -495,7 +497,10 @@ final class CcxTerminalView: TerminalView {
 
     override func keyDown(with event: NSEvent) {
         if InputCapture.shared.intercept(event, from: self) { return }
-        if !event.modifierFlags.contains(.command) { forgetProgramSelection() }
+        if !event.modifierFlags.contains(.command) {
+            forgetProgramSelection()
+            onKey?()
+        }
         // ⌃V is Claude Code's "paste image": on another Mac it would read that Mac's clipboard.
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .control,
            event.charactersIgnoringModifiers == "v", pasteUploadsIfRemote() { return }
