@@ -45,6 +45,7 @@ extension SheetRequest {
         switch self {
         case .pairPhone: 460
         case .newWorktree: 480
+        case .remoteFolder: 520
         case .deleteThread, .deleteProject, .moveWorktree: 440
         default: 420
         }

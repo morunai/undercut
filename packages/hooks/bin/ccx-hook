@@ -25,13 +25,14 @@
 
 event=${1-}
 
-# Allowlist (ADR 0002 D14): the non-blocking events of HOOK_REGISTRATIONS in
-# packages/protocol/src/routes.ts (test/hook.test.ts keeps the two in sync).
+# Allowlist (ADR 0002 D14): the non-blocking events of HOOK_REGISTRATIONS and
+# LIVE_TEXT_HOOK in packages/protocol/src/routes.ts (test/hook.test.ts keeps the two in sync).
 # PermissionRequest has its own blocking script (ccx-permission-hook); the
 # statusline has ccx-statusline. Anything else: drain stdin, do nothing.
 case $event in
   SessionStart | SessionEnd | UserPromptSubmit | Notification | Stop | \
-    PreToolUse | PostToolUse | SubagentStart | SubagentStop | PreCompact | PostCompact) ;;
+    PreToolUse | PostToolUse | SubagentStart | SubagentStop | PreCompact | PostCompact | \
+    MessageDisplay) ;;
   *)
     cat >/dev/null 2>&1
     exit 0

@@ -176,6 +176,54 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertTrue(position(-600, 1000, viewport: 360).shouldFollow(from: bottom))
     }
 
+    func testAGlideToTheEndKeepsFollowingUntilTheReaderScrollsUp() {
+        func position(_ y: CGFloat, _ height: CGFloat) -> ChatPosition {
+            ChatPosition(content: CGRect(x: 0, y: y, width: 500, height: height), viewport: 400)
+        }
+        let start = position(-600, 1200), halfway = position(-700, 1200)
+        XCTAssertFalse(halfway.atBottom)
+        // A message in the middle of a glide.
+        XCTAssertFalse(position(-700, 1500).shouldFollow(from: halfway))
+        XCTAssertTrue(position(-700, 1500).shouldFollow(from: halfway, gliding: true))
+        // The glide itself neither starts another one nor reads as the reader's own scrolling.
+        XCTAssertFalse(halfway.shouldFollow(from: start, gliding: true))
+        XCTAssertFalse(halfway.isScrolledUp(from: start))
+        XCTAssertFalse(position(-700, 1500).isScrolledUp(from: halfway))
+        XCTAssertTrue(position(-650, 1200).isScrolledUp(from: halfway))
+        // A short reply glides, a loaded page jumps.
+        XCTAssertTrue(start.isNearEnd)
+        XCTAssertFalse(position(-600, 5000).isNearEnd)
+    }
+
+    func testOnlyNewContentGlidesNotAResize() {
+        func position(_ height: CGFloat, width: CGFloat = 500, viewport: CGFloat = 400, scale: CGFloat = 1) -> ChatPosition {
+            ChatPosition(content: CGRect(x: 0, y: -600, width: width, height: height), viewport: viewport, scale: scale)
+        }
+        let end = position(1000)
+        XCTAssertTrue(position(1100).hasNewContent(since: end))
+        XCTAssertFalse(position(1000, viewport: 360).hasNewContent(since: end), "the composer grew")
+        XCTAssertFalse(position(1100, width: 420).hasNewContent(since: end), "the window is narrower")
+        XCTAssertFalse(position(1100, scale: 1.1).hasNewContent(since: end), "larger text")
+        XCTAssertFalse(position(900).hasNewContent(since: end))
+        // They are still followed.
+        XCTAssertTrue(position(1000, viewport: 360).shouldFollow(from: end))
+        XCTAssertTrue(position(1100, width: 420).shouldFollow(from: end))
+    }
+
+    func testOnlyRowsBehindTheNewestOneArrive() {
+        let messages = (0..<4).map { i in
+            Fixtures.decode(TranscriptMessage.self, ["kind": "assistant_text", "uuid": "m\(i)", "sessionId": "s", "ts": i, "text": "\(i)"])
+        }
+        let feed = TranscriptFeed(turnActions: false)
+        feed.append(messages)
+        let rows = feed.rows[...], ids = rows.map(\.id)
+        XCTAssertGreaterThanOrEqual(ids.count, 4)
+        XCTAssertEqual(ChatPage.arrived(rows, after: nil), [])
+        XCTAssertEqual(ChatPage.arrived(rows, after: "gone"), [])
+        XCTAssertEqual(ChatPage.arrived(rows, after: ids.last), [])
+        XCTAssertEqual(ChatPage.arrived(rows, after: ids[ids.count - 3]), Set(ids.suffix(2)))
+    }
+
     func testCopyReplyUsesOriginalMarkdownPerMessage() {
         let texts = ["**First**\n\n> a draft", "## Second\n\n```sh\necho hello\n```\n"]
         let messages = texts.enumerated().map { i, text in
@@ -221,12 +269,14 @@ final class ThreadChatTests: XCTestCase {
             await draft.send(in: model)?.value
             XCTAssertEqual(draft.text, "Dự án mới")
             XCTAssertNotNil(draft.notice)
+            XCTAssertEqual(draft.sent, 0)
             if delivery == .pending { XCTAssertTrue(draft.notice?.contains("waiting in the terminal") == true) }
         }
         api.promptResult = PromptResponse(delivery: .submitted, ok: true)
         await draft.send(in: model)?.value
         XCTAssertEqual(draft.text, "")
         XCTAssertNil(draft.notice)
+        XCTAssertEqual(draft.sent, 1)
         XCTAssertFalse(draft.sending)
         XCTAssertEqual(api.calls, Array(repeating: "prompt thr_1 Dự án mới", count: 3))
     }

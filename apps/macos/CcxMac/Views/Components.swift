@@ -79,13 +79,14 @@ struct WorkingLine: View {
                 SpinnerGlyph(size: size)
                 Text(indicator.text)
                     .foregroundStyle(Chrome.textSecondary)
+                    .lineLimit(1)
             }
             .font(font)
             .monospacedDigit()
         case .done:
             HStack(spacing: 5) {
                 Text(WorkingIndicator.doneGlyph).foregroundStyle(Chrome.textTertiary).frame(width: 10)
-                Text(indicator.text).foregroundStyle(Chrome.textTertiary)
+                Text(indicator.text).foregroundStyle(Chrome.textTertiary).lineLimit(1)
             }
             .font(font)
             .monospacedDigit()
@@ -94,7 +95,7 @@ struct WorkingLine: View {
                 Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.ccxStatusNeedsInputDot)
                     .font(.system(size: 10))
                     .frame(width: 10)
-                Text(indicator.text).foregroundStyle(Color.ccxStatusNeedsInputFg)
+                Text(indicator.text).foregroundStyle(Color.ccxStatusNeedsInputFg).lineLimit(1)
             }
             .font(font)
         }
@@ -163,28 +164,58 @@ struct MiddleClickCatcher: NSViewRepresentable {
     }
 }
 
+/// The target size and hover highlight of an icon in a bar. A Menu takes it around itself: it redraws its label.
+struct BarHighlight: ViewModifier {
+    var active = false
+    @State private var hover = false
+
+    func body(content: Content) -> some View {
+        content
+            .frame(width: 26, height: 24)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(hover || active ? Chrome.tabSelected : .clear))
+            .contentShape(Rectangle())
+            .onHover { hover = $0 }
+    }
+}
+
 /// Hover-highlighted icon button used in bars.
 struct BarButton: View {
     var symbol: String
     var help: String
     var active = false
     var action: () -> Void
-    @State private var hover = false
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(active ? Chrome.textPrimary : Chrome.textSecondary)
-                .frame(width: 26, height: 24)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hover || active ? Chrome.tabSelected : .clear))
+                .modifier(BarHighlight(active: active))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+/// The small × of a floating card. Its whole square takes the click, not only the strokes of the glyph.
+struct CardCloseButton: View {
+    var help = "Dismiss"
+    var label: String?
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Chrome.textSecondary)
+                .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        // The card keeps the size it had around the bare glyph.
+        .padding(-6)
         .help(help)
-        .accessibilityLabel(help)
+        .accessibilityLabel(label ?? help)
     }
 }
 
@@ -312,6 +343,7 @@ struct PrimaryButtonStyle: ButtonStyle {
             .padding(.vertical, 5)
             .background(Capsule().fill(destructive ? Color.ccxActionDestructiveBg : Color.ccxActionPrimaryBg)
                 .opacity(configuration.isPressed ? 0.8 : 1))
+            .modifier(DimmedWhenDisabled())
     }
 }
 
@@ -324,5 +356,15 @@ struct SecondaryButtonStyle: ButtonStyle {
             .padding(.vertical, 5)
             .background(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.14 : 0.08)))
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.08)))
+            .modifier(DimmedWhenDisabled())
+    }
+}
+
+/// A custom button style is not dimmed by the system.
+private struct DimmedWhenDisabled: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        content.opacity(isEnabled ? 1 : 0.45)
     }
 }

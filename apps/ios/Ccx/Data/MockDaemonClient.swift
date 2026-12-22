@@ -10,6 +10,8 @@ actor MockDaemonClient: DaemonClient {
         var script: MockScript = .demo
         /// How long the mock "Claude" takes to answer a prompt / approved tool.
         var replyDelay: Duration = .milliseconds(1400)
+        /// Between the lines of a reply that streams in.
+        var lineDelay: Duration = .milliseconds(250)
         /// Simulate the daemon going away this long after the first subscriber (offline banner, retry).
         var offlineAfter: Duration?
         /// Serve transcripts in pages of this many messages, newest first, like the daemon (nil: all at once).
@@ -617,12 +619,20 @@ actor MockDaemonClient: DaemonClient {
         }
     }
 
-    private func finishReply(threadId: String, prompt: String) {
+    private func finishReply(threadId: String, prompt: String) async {
         guard let thread = state.thread(threadId) else { return }
         emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [
             message(thread, .thinking, "The user sent a prompt from the phone. Acknowledge it and continue the current plan."),
-            message(thread, .assistantText, "On it — \"\(prompt.prefix(80))\". I'll report back here when it's done."),
         ]))
+        let lines = ["On it — \"\(prompt.prefix(80))\". I'll report back here when it's done.\n", "\n", "What happens next:\n", "\n",
+                     "- Read the failing test\n", "- Fix the **smallest** thing that makes it pass\n", "- Run the whole suite"]
+        let id = UUID().uuidString
+        for (n, line) in lines.enumerated() {
+            emit(.transcriptPartial(LivePart(threadId: threadId, sessionId: thread.activeSessionID ?? "ses_\(threadId)", messageId: id,
+                                             part: n, text: line, isFinal: n == lines.count - 1)))
+            try? await Task.sleep(for: options.lineDelay)
+        }
+        emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [message(thread, .assistantText, lines.joined())]))
         if let line = state.statuslines[threadId] {
             emit(.statusline(line.patched([
                 "contextPct": .number(min(99, (line.contextPct ?? 0) + 2)),

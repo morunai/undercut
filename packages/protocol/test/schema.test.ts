@@ -316,6 +316,7 @@ describe("events", () => {
         "terminal.deleted",
         "terminal.updated",
         "transcript.appended",
+        "transcript.partial",
         "thread.created",
         "thread.deleted",
         "thread.status",

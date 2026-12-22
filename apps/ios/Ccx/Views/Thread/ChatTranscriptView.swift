@@ -11,6 +11,8 @@ struct ChatTranscriptView: View {
     let agentId: String?
     /// A subagent row exists but its transcript does not yet (patterns §8 "pending").
     var pendingAgent = false
+    /// Counts the prompts sent from here: each one brings the end, with the user's message, into view.
+    var sends = 0
 
     @State private var atBottom = true
     /// Only the latest rows are built at first (a 2k-message transcript opens instantly); reaching the top of
@@ -47,6 +49,7 @@ struct ChatTranscriptView: View {
                             .padding(.top, tight.contains(row.id) ? ChatStyle.activitySpacing - ChatStyle.rowSpacing : 0)
                     }
                     if agentId == nil {
+                        LiveReplyRow(feed: feed)
                         TranscriptTail(threadId: threadId)
                     }
                     Color.clear.frame(height: 1).id(BottomAnchor.id)
@@ -66,6 +69,11 @@ struct ChatTranscriptView: View {
             .onChange(of: feed.rows.last?.id) { _, _ in
                 // Follow new messages only when already at the bottom (never yank the reader back down).
                 if atBottom { withAnimation(.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) } }
+            }
+            .onChange(of: sends) {
+                // The message itself can arrive after this: it is followed like any other from the bottom.
+                atBottom = true
+                withAnimation(.snappy) { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
             }
             // Re-entering a long transcript: LazyVStack + defaultScrollAnchor(.bottom) can restore to the bottom
             // before any row is laid out and render blank until the next message arrives. Jump explicitly once
@@ -122,10 +130,12 @@ struct ChatTranscriptView: View {
                     Text("The subagent is starting.")
                 }
             } else if feed.rows.isEmpty && store.hasLoaded {
+                let program = agentId == nil ? store.state.thread(threadId).flatMap(ShellState.program) : nil
                 let shell = agentId == nil && store.state.thread(threadId).map { $0.kind == .terminal && $0.claudeRunning != true } == true
-                ContentUnavailableView(shell ? "Just a shell so far" : "No messages yet",
+                ContentUnavailableView(program ?? (shell ? "Just a shell so far" : "No messages yet"),
                                        systemImage: shell ? "apple.terminal" : "text.bubble",
-                                       description: Text(shell ? "Start Claude below to chat with it here."
+                                       description: Text(program != nil ? "Running in this terminal."
+                                                         : shell ? "Start Claude below to chat with it here."
                                                          : agentId == nil ? "Send a prompt to start." : "This subagent has not written anything yet."))
             }
         }
@@ -260,6 +270,23 @@ private struct UserBubble: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.leading, CCXSpace.s40)
+        }
+    }
+}
+
+/// The reply Claude is writing, laid out like the finished one that takes its place. It alone reads the live text.
+private struct LiveReplyRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let feed: TranscriptFeed
+    @State private var markdown = LiveMarkdown()
+
+    var body: some View {
+        if let reply = feed.live {
+            MarkdownBlocksView(blocks: markdown.blocks)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: markdown.blocks.count)
+                .onChange(of: reply.text, initial: true) { _, text in markdown.show(text) }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("chat.live")
         }
     }
 }
@@ -430,7 +457,7 @@ private struct TranscriptTail: View {
             } else if working {
                 WorkingLine(verb: "Working", startedAt: lastUserDate, tokens: nil, up: false)
             } else if let activity, activity.state == .done {
-                Text("\(activity.glyph ?? "✻") \(activity.verb) for \(Format.duration(Double(activity.elapsedSEC ?? 0)))")
+                Text("\((activity.glyph ?? "✻").asTextGlyph) \(activity.verb) for \(Format.duration(Double(activity.elapsedSEC ?? 0)))")
                     .font(ChatStyle.activity)
                     .foregroundStyle(ChatStyle.muted)
                     .accessibilityIdentifier("chat.doneLine")
@@ -456,7 +483,7 @@ struct WorkingLine: View {
     let tokens: Int?
     let up: Bool
 
-    private static let frames = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"]
+    private static let frames = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"].map(\.asTextGlyph)
 
     var body: some View {
         TimelineView(.aligned(every: 0.12)) { ctx in
@@ -492,6 +519,11 @@ struct WorkingLine: View {
     static func tokens(_ n: Int) -> String {
         n < 1000 ? "\(n)" : String(format: n < 10_000 ? "%.1fk" : "%.0fk", Double(n) / 1000)
     }
+}
+
+extension String {
+    /// The glyph drawn as text: iOS shows a bare "✳" as its green emoji.
+    var asTextGlyph: String { self + "\u{FE0E}" }
 }
 
 extension ThreadActivity {

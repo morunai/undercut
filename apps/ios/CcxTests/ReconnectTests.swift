@@ -1,0 +1,331 @@
+import Foundation
+import Network
+import Testing
+import UIKit
+@testable import Ccx
+
+private typealias I = MockFixture.IDs
+
+@Suite("Coming back")
+@MainActor
+struct ReconnectTests {
+    private func until(_ timeout: Duration = .seconds(5), _ done: () -> Bool) async {
+        let end = ContinuousClock.now + timeout
+        while !done(), .now < end { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    @Test func wakingConnectsAfreshWithoutLookingOffline() async {
+        let store = AppStore(client: MockDaemonClient(options: .init(script: .none)))
+        let run = Task { await store.run() }
+        await until { store.connectionEpoch == 1 }
+        store.wake()
+        #expect(!store.isOffline)
+        await until { store.connectionEpoch == 2 }
+        #expect(store.connectionEpoch == 2)
+        #expect(store.connection == .connected(label: "Mock daemon"))
+        #expect(store.wakes == 1)
+        store.stop()
+        run.cancel()
+    }
+
+    @Test func wakingCutsTheWaitForTheNextTryShort() async {
+        let client = SwitchedClient(failing: true)
+        let store = AppStore(client: client)
+        let run = Task { await store.run() }
+        await until { store.isOffline }
+        // Two failures in a row: the next try is 2 s away.
+        await until { client.fetches == 2 }
+        client.failing = false
+        let start = ContinuousClock.now
+        try? await Task.sleep(for: .milliseconds(100))
+        store.wake()
+        await until { !store.isOffline }
+        #expect(!store.isOffline)
+        #expect(.now - start < .milliseconds(1500))
+        store.stop()
+        run.cancel()
+    }
+
+    @Test func aBlipIsNotShownAndALossIs() async throws {
+        let client = SwitchedClient(failing: false)
+        let store = AppStore(client: client)
+        store.offlineGrace = .milliseconds(1600)
+        let run = Task { await store.run() }
+        await until { store.connectionEpoch == 1 }
+        client.dropStream()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!store.isOffline)
+        await until { store.connectionEpoch == 2 } // the first try is a second later
+        #expect(store.connectionEpoch == 2)
+        #expect(!store.isOffline)
+
+        client.failing = true
+        client.dropStream()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!store.isOffline)
+        await until { store.isOffline }
+        #expect(store.isOffline)
+        store.stop()
+        run.cancel()
+    }
+
+    @Test func onlyAnotherOrARegainedNetworkIsWorthReconnecting() {
+        let wifi = NetworkWatcher.Path(online: true, interfaces: ["en0"])
+        let cellular = NetworkWatcher.Path(online: true, interfaces: ["pdp_ip0"])
+        let none = NetworkWatcher.Path(online: false, interfaces: [])
+        #expect(!NetworkWatcher.isWorthReconnecting(from: nil, to: wifi)) // the first report
+        #expect(!NetworkWatcher.isWorthReconnecting(from: wifi, to: wifi))
+        #expect(NetworkWatcher.isWorthReconnecting(from: wifi, to: cellular))
+        #expect(!NetworkWatcher.isWorthReconnecting(from: wifi, to: none))
+        #expect(NetworkWatcher.isWorthReconnecting(from: none, to: wifi))
+    }
+
+    // MARK: The terminal
+
+    @Test func aTerminalTriesAFewTimesAndStartsOverAfterAGoodConnection() {
+        var r = TerminalReattach()
+        let now = ContinuousClock.now
+        #expect((0..<6).map { _ in r.lost(at: now) } == TerminalReattach.delays + [nil])
+        // Dropped right after attaching: still the same series.
+        r.attached(at: now)
+        #expect(r.lost(at: now + .seconds(1)) == nil)
+        r.attached(at: now)
+        #expect(r.lost(at: now + .seconds(60)) == TerminalReattach.delays[0])
+        r.startOver()
+        #expect(r.lost(at: now) == TerminalReattach.delays[0])
+    }
+
+    @Test func onlyALostConnectionAttachesAgain() {
+        #expect(PtyConnection.canReattach(httpStatus: 101, closeCode: 0)) // no close frame: the network went
+        #expect(PtyConnection.canReattach(httpStatus: 101, closeCode: 1011))
+        #expect(PtyConnection.canReattach(httpStatus: nil, closeCode: 0))
+        #expect(PtyConnection.canReattach(httpStatus: 503, closeCode: 0))
+        #expect(!PtyConnection.canReattach(httpStatus: 101, closeCode: 1000)) // the terminal ended
+        #expect(!PtyConnection.canReattach(httpStatus: 101, closeCode: 1008))
+        #expect(!PtyConnection.canReattach(httpStatus: 101, closeCode: LiveDaemonClient.revokedCloseCode))
+        #expect(!PtyConnection.canReattach(httpStatus: 401, closeCode: 0))
+        #expect(!PtyConnection.canReattach(httpStatus: 404, closeCode: 0))
+    }
+
+    @Test func aDroppedTerminalAttachesAgainWithoutANotice() async throws {
+        let server = try await PtyServer()
+        let terminal = AttachedTerminal(server)
+        await until { terminal.coordinator.link == .ready }
+        #expect(terminal.coordinator.link == .ready)
+        server.dropAll()
+        await until { server.attaches == 2 && server.isAttached }
+        #expect(server.attaches == 2)
+        #expect(terminal.links == [.ready]) // the blip never showed
+        terminal.coordinator.send(source: terminal.view, data: ArraySlice("ls".utf8))
+        await until { server.typed == "ls" }
+        #expect(server.typed == "ls")
+        terminal.coordinator.disconnect()
+    }
+
+    @Test func aTerminalThatEndedStaysEndedUntilAsked() async throws {
+        let server = try await PtyServer()
+        let terminal = AttachedTerminal(server)
+        await until { terminal.coordinator.link == .ready }
+        server.send(#"{"type":"exit","code":0}"#)
+        await until { terminal.coordinator.link != .ready }
+        #expect(terminal.coordinator.link == .ended("Terminal closed (code 0)"))
+        terminal.coordinator.wake()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(server.attaches == 1)
+        // Typing into it is answered, not swallowed.
+        terminal.coordinator.send(source: terminal.view, data: ArraySlice("ls".utf8))
+        #expect(terminal.bridge.lostInput != nil)
+        terminal.coordinator.reconnect()
+        await until { terminal.coordinator.link == .ready }
+        #expect(server.attaches == 2)
+        terminal.coordinator.disconnect()
+    }
+}
+
+/// A coordinator with its views, outside any window.
+@MainActor
+private final class AttachedTerminal {
+    let bridge = TerminalBridge()
+    let view = SizedTerminalView(frame: CGRect(x: 0, y: 0, width: 390, height: 600),
+                                 font: UIFont.monospacedSystemFont(ofSize: 10, weight: .regular))
+    let zoom: TerminalZoomView
+    private(set) var coordinator: TerminalHostCoordinator!
+    private(set) var links: [TerminalLink] = []
+
+    init(_ server: PtyServer) {
+        zoom = TerminalZoomView(terminal: view)
+        let client = SwitchedClient(failing: false, terminal: server.url)
+        coordinator = TerminalHostCoordinator(client: client, target: .lane("l"), bridge: bridge) { [weak self] in
+            self?.links.append($0)
+        }
+        coordinator.view = view
+        coordinator.zoom = zoom
+        coordinator.connect()
+    }
+}
+
+/// A WebSocket on a free loopback port that greets like the daemon's PTY bridge.
+@MainActor
+private final class PtyServer {
+    private(set) var attaches = 0
+    private(set) var typed = ""
+    var isAttached: Bool { connections.last?.state == .ready }
+    let url: URL
+    private let listener: NWListener
+    private var connections: [NWConnection] = []
+
+    init() async throws {
+        let parameters = NWParameters.tcp
+        let ws = NWProtocolWebSocket.Options()
+        ws.autoReplyPing = true
+        parameters.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        self.listener = listener
+        let accepted = AsyncStream.makeStream(of: NWConnection.self)
+        listener.newConnectionHandler = { accepted.continuation.yield($0) }
+        listener.start(queue: .main)
+        while listener.port == nil || listener.port == .any { try await Task.sleep(for: .milliseconds(10)) }
+        url = URL(string: "ws://127.0.0.1:\(listener.port!.rawValue)")!
+        Task { [weak self] in for await connection in accepted.stream { self?.accept(connection) } }
+    }
+
+    deinit { listener.cancel() }
+
+    private func accept(_ connection: NWConnection) {
+        attaches += 1
+        connections.append(connection)
+        connection.start(queue: .main)
+        send(#"{"type":"ready","clientId":"pty-1","role":"primary"}"#)
+        receive(connection)
+    }
+
+    private func receive(_ connection: NWConnection) {
+        connection.receiveMessage { [weak self] data, context, _, error in
+            let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            let text = metadata?.opcode == .binary ? data.flatMap { String(data: $0, encoding: .utf8) } : nil
+            let ended = error != nil
+            Task { @MainActor in
+                self?.typed += text ?? ""
+                if !ended { self?.receive(connection) }
+            }
+        }
+    }
+
+    func send(_ text: String) {
+        let context = NWConnection.ContentContext(identifier: "text", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+        connections.last?.send(content: Data(text.utf8), contentContext: context, completion: .idempotent)
+    }
+
+    /// As when the network goes: no close frame.
+    func dropAll() {
+        for c in connections { c.forceCancel() }
+    }
+}
+
+/// The mock's state behind a switch: snapshots can fail, and the stream can drop. Terminals are at `terminal`.
+private final class SwitchedClient: DaemonClient, @unchecked Sendable {
+    let label = "Switched"
+    private let lock = NSLock()
+    private var _failing: Bool
+    private var _fetches = 0
+    private var stream: AsyncStream<DaemonEvent>.Continuation?
+    private let snapshot = MockFixture.standard().state.snapshot
+
+    private let terminal: URL?
+
+    init(failing: Bool, terminal: URL? = nil) {
+        _failing = failing
+        self.terminal = terminal
+    }
+
+    var failing: Bool {
+        get { lock.withLock { _failing } }
+        set { lock.withLock { _failing = newValue } }
+    }
+    var fetches: Int { lock.withLock { _fetches } }
+
+    func dropStream() { lock.withLock { stream }?.finish() }
+
+    func fetchState() async throws -> StateSnapshot {
+        try lock.withLock {
+            _fetches += 1
+            if _failing { throw URLError(.cannotConnectToHost) }
+            return snapshot
+        }
+    }
+
+    func events() async -> AsyncStream<DaemonEvent> {
+        let (s, c) = AsyncStream.makeStream(of: DaemonEvent.self)
+        lock.withLock {
+            stream = c
+            if _failing { c.finish() }
+        }
+        return s
+    }
+
+    func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int, role: PtyRole) -> URLRequest? { terminal.map { URLRequest(url: $0) } }
+
+    func openLaneShell(laneId: String) async throws {}
+    func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { [] }
+    func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data { Data() }
+    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse { PromptResponse(delivery: nil, ok: true) }
+    func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {}
+    func openThread(threadId: String) async throws {}
+    func trustThread(threadId: String) async throws {}
+    func adoptThread(threadId: String, force: Bool) async throws {}
+}
+
+@Suite("Live replies on the phone")
+@MainActor
+struct LiveReplyTests {
+    private let key = TranscriptKey(threadId: "t", agentId: nil)
+
+    private func part(_ n: Int, _ text: String, final: Bool = false) -> DaemonEvent {
+        .transcriptPartial(LivePart(threadId: "t", sessionId: "s", messageId: "live", part: n, text: text, isFinal: final))
+    }
+
+    private func appended(_ uuid: String, _ kind: TranscriptMessageKind, _ text: String) -> DaemonEvent {
+        .transcriptAppended(threadId: "t", agentId: nil, messages: [
+            Make.message(kind, uuid: uuid, session: "s", agentId: nil, ts: 0, text: text),
+        ], sessionId: "s")
+    }
+
+    @Test func aChatOpenedHalfwayShowsAllOfTheReply() {
+        let store = AppStore(client: MockDaemonClient(options: .init(script: .none)))
+        store.receive(part(0, "First\n"))
+        store.receive(part(1, "Second\n"))
+        #expect(store.feed(threadId: "t", agentId: nil).live?.text == "First\nSecond\n")
+    }
+
+    @Test func aFinishedReplyNeverComesBack() {
+        let store = AppStore(client: MockDaemonClient(options: .init(script: .none)))
+        let feed = store.feed(threadId: "t", agentId: nil)
+        store.feedShown(key)
+        store.receive(part(0, "First", final: true))
+        #expect(feed.live != nil)
+        store.receive(appended("m1", .assistantText, "First"))
+        for n in 2...12 { store.receive(appended("m\(n)", .thinking, "x")) }
+        store.receive(.threadStatus(threadId: "other", status: .idle))
+        #expect(feed.live == nil)
+        store.receive(.threadStatus(threadId: "t", status: .idle))
+        #expect(feed.live == nil)
+    }
+
+    @Test func aMessageForAChatNeverOpenedEndsItsReply() {
+        let store = AppStore(client: MockDaemonClient(options: .init(script: .none)))
+        store.receive(part(0, "First", final: true))
+        store.receive(appended("m1", .assistantText, "First"))
+        #expect(store.feed(threadId: "t", agentId: nil).live == nil)
+    }
+}
+
+@Suite("What counts as typed in a terminal")
+struct TypedInputTests {
+    @Test(arguments: ["ls", "\u{1b}", "\u{1b}[A", "\u{1b}OB", "\u{1b}[Z", "\u{1b}[3~", "\u{1b}[13;2u", "\u{1b}b"])
+    func keys(_ s: String) { #expect(PtyConnection.isTyped(Array(s.utf8)[...])) }
+
+    @Test(arguments: ["\u{1b}[?1;2c", "\u{1b}[24;80R", "\u{1b}[0n", "\u{1b}]11;rgb:0/0/0\u{1b}\\", "\u{1b}[I", "\u{1b}[O",
+                      "\u{1b}[<0;3;4M", "\u{1b}P1$r0m\u{1b}\\"])
+    func answers(_ s: String) { #expect(!PtyConnection.isTyped(Array(s.utf8)[...])) }
+}

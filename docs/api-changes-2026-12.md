@@ -21,6 +21,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `terminals`, `pty.autoSize` | child terminals, automatic size control (§11) |
 | `thread.pendingInput` | `Thread.pendingInput`, needs_input recomputed from the screen (§12) |
 | `files` | `GET /v1/fs/list`, `/v1/fs/stat`, `/v1/fs/file`, `POST /v1/uploads` (§13) |
+| `transcript.partial` | a reply's text while Claude writes it (§14) |
 
 ---
 
@@ -1334,6 +1335,25 @@ with `~` (the daemon user's home); relative paths are 400.
 
 The listeners now accept request bodies up to `UPLOAD_MAX_BYTES`; JSON routes still refuse more than 4 MB, and nothing
 is read before authentication.
+
+## 14. A reply while Claude writes it (`transcript.partial`)
+
+`transcript.appended` carries whole messages, so a long reply used to appear all at once. `transcript.partial` carries
+the main agent's text on the way there:
+
+```json
+{"type": "transcript.partial", "payload": {"threadId": "thr_…", "sessionId": "…", "messageId": "…", "part": 0,
+ "text": "Whole lines of Markdown\n", "final": false}}
+```
+
+- `part` counts from 0 for each message. Append `text` only when `part` is the next one; after a gap (or when you
+  connect halfway) show nothing and wait for the finished message.
+- The finished message still arrives as `transcript.appended` and is the truth. Its `uuid` is unrelated to
+  `messageId`: replace the live text when an `assistant_text` starts with it. Either can arrive first.
+- A turn that ends without `final: true` was interrupted: drop the live text.
+- Source: Claude Code's `MessageDisplay` hook, 2.1.152 or newer, in threads Undercut launched (`launch-settings.json`
+  only, never the global hooks). Other threads keep getting whole messages. Text comes in finished lines, at most
+  about 12 events a second for each thread, and is not stored.
 
 ## Client checklist (Branches, Workspaces)
 

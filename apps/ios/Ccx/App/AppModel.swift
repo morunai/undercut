@@ -37,6 +37,10 @@ final class AppModel {
             // Pairing screen first; the mock daemon once paired.
         } else if options.usesMock {
             store = makeStore(client: options.makeMockClient())
+            if options.mockError {
+                store?.lastError = AppError(message: "Couldn't rename the thread. Your Mac didn't answer in time.",
+                                            details: "The request timed out.")
+            }
         } else if let saved = configStore.load() {
             endpoint = saved
             store = makeStore(client: LiveDaemonClient(endpoint: saved))

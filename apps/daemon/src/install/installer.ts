@@ -47,8 +47,10 @@ import {
   STASH_JSON,
   type Status,
 } from "@ccx/hooks";
+import { LIVE_TEXT_HOOK, LIVE_TEXT_MIN_CLAUDE_VERSION } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { InstallChange, Installer, InstallOptions, InstallReport } from "../interfaces";
+import { compareVersions } from "./doctor";
 
 export {
   launchSettingsPath,
@@ -262,11 +264,17 @@ function ensureFile(ccxHome: string, path: string, want: string): string {
  * It also carries the statusline relay, so the app gets context and rate-limit meters without `ccx install`:
  * the relay runs the user's own statusLine command (copied to LAUNCH_STATUSLINE_CMD), so the TUI shows what it
  * showed. Called before every launch: a statusline the user changed applies to the next claude.
+ *
+ * `claudeVersion`: the installed claude's, when known. New enough, it also reports replies while it writes them.
  */
 export function ensureLaunchSettings(
   ccxHome: string,
-  opts: { binDir?: string; shell?: string | null; userSettingsPath?: string } = {},
+  opts: { binDir?: string; shell?: string | null; userSettingsPath?: string; claudeVersion?: string } = {},
 ): string {
+  // Not known yet right after the daemon started: what the last run found out still holds.
+  const liveText = opts.claudeVersion
+    ? compareVersions(opts.claudeVersion, LIVE_TEXT_MIN_CLAUDE_VERSION) >= 0
+    : readText(launchSettingsPath(ccxHome)).includes(`"${LIVE_TEXT_HOOK.event}"`);
   const binDir = opts.binDir ?? defaultBinDir();
   const shell = opts.shell === undefined ? defaultShell() : opts.shell;
   const userSettingsPath =
@@ -278,7 +286,11 @@ export function ensureLaunchSettings(
   // Claudes already running keep the relay of their launch: after `ccx install` they run the stashed original.
   const command = managed ? readText(join(ccxHome, STASH_CMD)) : originalCommand === null ? "" : `${originalCommand}\n`;
   ensureFile(ccxHome, join(ccxHome, LAUNCH_STATUSLINE_CMD), command);
-  return ensureFile(ccxHome, launchSettingsPath(ccxHome), renderLaunchSettings({ binDir, shell }, statusLine));
+  return ensureFile(
+    ccxHome,
+    launchSettingsPath(ccxHome),
+    renderLaunchSettings({ binDir, shell }, statusLine, liveText),
+  );
 }
 
 function readText(path: string): string {

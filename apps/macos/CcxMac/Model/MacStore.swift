@@ -93,6 +93,7 @@ final class MacStore {
     /// Chats that were opened, each observed on its own (never through `state`). They take streamed messages also while hidden,
     /// so going back to a tab shows it up to date; other transcripts are fetched when they are opened.
     @ObservationIgnored private var feeds: [TranscriptKey: TranscriptFeed] = [:]
+    @ObservationIgnored private var liveReplies = LiveReplies()
     /// Last use of each feed (a counter): beyond `maxFeeds`, or above `maxHiddenMessages`, a hidden one is dropped and
     /// fetched again when it is shown.
     @ObservationIgnored private var feedUse: [TranscriptKey: Int] = [:]
@@ -251,10 +252,14 @@ final class MacStore {
 
     var isConnected: Bool { connection == .connected }
 
+    /// Disconnected after the first load, between attempts and during one: the banner must not come and go with each retry.
+    var isReconnecting: Bool { hasLoaded && !isConnected }
+
     // MARK: Reducer
 
     func load(_ snapshot: StateSnapshot) {
         state.load(snapshot)
+        forgetLiveReplies()
         if let r = snapshot.recovery, (recovery?.at ?? 0) < r.at { recovery = r }
         worktrees = Dictionary(grouping: snapshot.worktrees ?? [], by: \.projectID)
         groups = (snapshot.groups ?? []).map(GroupInfo.init)
@@ -293,7 +298,7 @@ final class MacStore {
     /// Whether an event can change what the sidebar shows.
     static func affectsSidebar(_ e: DaemonEvent) -> Bool {
         switch e {
-        case .statusline, .sessionUpserted, .transcriptAppended, .recovery, .deviceRevoked, .terminalUpserted, .terminalRemoved: false
+        case .statusline, .sessionUpserted, .transcriptAppended, .transcriptPartial, .recovery, .deviceRevoked, .terminalUpserted, .terminalRemoved: false
         default: true
         }
     }
@@ -387,6 +392,13 @@ final class MacStore {
         if case .transcriptAppended(let threadId, let agentId, let messages, let sessionId) = event {
             return append(messages, to: TranscriptKey(threadId: threadId, agentId: agentId), sessionId: sessionId)
         }
+        if case .transcriptPartial(let part) = event {
+            // Also for a chat that is not open: opened halfway, it shows all of the text.
+            let reply = liveReplies.take(part)
+            feeds[TranscriptKey(threadId: part.threadId, agentId: nil)]?.show(live: reply)
+            return
+        }
+        followLiveReplies(event)
         var refreshes = Self.affectsSidebar(event)
         switch event {
         case .threadStatus(let id, let status):
@@ -429,9 +441,30 @@ final class MacStore {
         if refreshes { refreshSidebar() }
     }
 
+    /// Events may have been lost on the way to this snapshot: what is being written shows again with its next message.
+    private func forgetLiveReplies() {
+        liveReplies.forgetAll()
+        for feed in feeds.values { feed.show(live: nil) }
+    }
+
+    /// Replies still being written end with their turn, their thread, or a snapshot (events before it may be lost).
+    private func followLiveReplies(_ event: DaemonEvent) {
+        switch event {
+        case .threadStatus(let id, let status) where status != .working && status != .needsInput:
+            liveReplies.turnEnded(id)
+            if liveReplies[id] == nil { feeds[TranscriptKey(threadId: id, agentId: nil)]?.show(live: nil) }
+        case .threadRemoved(let id): liveReplies.forget(id)
+        case .snapshot: forgetLiveReplies()
+        default: break
+        }
+    }
+
     /// Streamed messages: the thread's tool hint, and its chat if that was opened.
     private func append(_ messages: [TranscriptMessage], to key: TranscriptKey, sessionId: String?) {
         let feed = feeds[key]
+        defer {
+            if key.agentId == nil, liveReplies.ended(by: messages, in: key.threadId) { feed?.show(live: nil) }
+        }
         if key.agentId == nil, let sessionId, let held = feed?.sessionId, held != sessionId {
             // Another session of this thread: the new active one (`/clear`), else an old one still written to.
             let active = state.current.thread(key.threadId)?.activeSessionID
@@ -521,6 +554,7 @@ final class MacStore {
         feedUse[key] = feedClock
         if let feed = feeds[key] { return feed }
         let feed = TranscriptFeed(turnActions: false)
+        if key.agentId == nil { feed.show(live: liveReplies[key.threadId]) }
         feeds[key] = feed
         evictFeeds(keeping: key)
         return feed
@@ -556,23 +590,29 @@ final class MacStore {
     /// The newest page, merged with older pages and streamed messages already held; a page from another session
     /// replaces what is held. Only messages held when the fetch started can connect older history to the page (a
     /// message streamed in meanwhile may be on the page across a gap). A completion that a newer load, a session
-    /// switch or an eviction overtook is dropped.
-    func loadTranscript(threadId: String, agentId: String?) async {
+    /// switch or an eviction overtook is dropped. False when the fetch failed.
+    @discardableResult
+    func loadTranscript(threadId: String, agentId: String?) async -> Bool {
         let key = TranscriptKey(threadId: threadId, agentId: agentId)
-        guard !loadedTranscripts.contains(key) else { return }
+        guard !loadedTranscripts.contains(key) else { return true }
         loadedTranscripts.insert(key)
         loadGeneration[key, default: 0] += 1
         let generation = loadGeneration[key]
         let feed = feed(key)
+        feed.load = .loading
         let heldAtStart = Set(feed.messages.map(\.uuid))
         do {
             let page = try await api.fetchTranscript(threadId: threadId, agentId: agentId, cursor: nil)
             await MarkdownCache.prepareOffMain(page.messages)
-            guard loadGeneration[key] == generation else { return }
+            guard loadGeneration[key] == generation else { return true }
             feed.merge(page: page, heldAtStart: heldAtStart)
+            feed.load = .loaded
+            return true
         } catch {
-            guard loadGeneration[key] == generation else { return }
+            guard loadGeneration[key] == generation else { return true }
             loadedTranscripts.remove(key)
+            feed.load = .failed
+            return false
         }
     }
 

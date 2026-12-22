@@ -144,6 +144,8 @@ ccx thread list
   the statusline of your user settings: a project's own `statusLine` (`.claude/settings.json` in the repo) does not
   show in sessions Undercut starts.
 - **Chat** (⌥⌘T) switches a Claude thread between its terminal and chat. Copy a reply, code block or quote.
+  Replies appear line by line while Claude writes them (Claude Code 2.1.152 or newer; sessions started before
+  updating Undercut do so once reopened).
   In Main, Return sends, Shift-Return adds a line, and dropping files inserts their quoted paths.
   Answer questions and permissions in the terminal. Each thread remembers its view. In **Agents** (⌘B), select a
   subagent to read its chat or **Main** to return to the session. ⌘+ / ⌘− size the chat's text (its own size, apart

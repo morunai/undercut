@@ -226,6 +226,108 @@ final class ChatFeedTests: XCTestCase {
         XCTAssertGreaterThan(distanceToEnd(scroll), 1_000)
     }
 
+    /// Opening a chat puts the cursor in the composer; an own message goes to the end even from further up.
+    func testTheComposerHasTheCursorAndSendingGoesToTheEnd() async throws {
+        let api = FakeAPI()
+        api.transcriptPages = [nil: page(1...200)]
+        let (model, window, find) = await chat(api)
+        defer { window.close() }
+        XCTAssertTrue(window.firstResponder is ChatEditor)
+        window.makeFirstResponder(nil)
+        model.focusMain("thr_1")
+        await settle(window)
+        XCTAssertTrue(window.firstResponder is ChatEditor)
+
+        let scroll = try XCTUnwrap(find())
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 300))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        await settle(window)
+        XCTAssertGreaterThan(distanceToEnd(scroll), 1_000)
+        let draft = model.chatDraft(for: "thr_1")
+        draft.text = "Next"
+        await draft.send(in: model)?.value
+        await settle(window)
+        XCTAssertLessThan(abs(distanceToEnd(scroll)), 25)
+    }
+
+    /// A reply on its way grows at the end, and the finished message takes its place without moving anything.
+    func testALiveReplyIsReplacedWithoutAJump() async throws {
+        let api = FakeAPI()
+        api.transcriptPages = [nil: page(1...30)]
+        let (model, window, scroll) = await chat(api)
+        defer { window.close() }
+        let view = try XCTUnwrap(scroll())
+        func height() -> CGFloat { view.documentView?.frame.height ?? 0 }
+        let lines = ["The **retry** path drops the cart.\n\n", "What I will change:\n\n", "- Keep the cart\n", "- Reuse the `paymentId`\n\n",
+                     "```ts\nawait retry(payment);\n```\n\n", "The other callers stay."]
+        var last = height()
+        for (n, line) in lines.enumerated() {
+            model.store.apply(part(n, line, final: n == lines.count - 1))
+            await settle(window)
+            XCTAssertGreaterThan(height(), last, "part \(n) shows")
+            XCTAssertLessThan(abs(distanceToEnd(view)), 25, "followed")
+            last = height()
+        }
+        append(model.store, [msg(31, text: lines.joined())])
+        await settle(window)
+        XCTAssertNil(model.store.feed(main).live)
+        XCTAssertEqual(height(), last, accuracy: 1)
+    }
+
+    /// Showing, moving and hiding the terminals drawer keeps the chat's view, so the reader's place.
+    func testTheDrawerLeavesTheChatWhereItIs() async throws {
+        let api = FakeAPI()
+        api.transcriptPages = [nil: page(1...200)]
+        let defaults = scratchDefaults()
+        let model = AppModel(config: DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"]), api: api, defaults: defaults)
+        model.store.load(api.snapshot)
+        model.store.apply(.terminalUpserted(Fixtures.decode(AuxTerminal.self, [
+            "id": "trm_1", "threadId": "thr_1", "title": "zsh", "cwd": "/tmp", "order": 0, "createdAt": 1, "ports": []])))
+        model.open(.thread("thr_1"))
+        model.showChat(model.store.thread("thr_1")!)
+        let host = NSHostingView(rootView: ThreadTerminalArea(thread: model.store.thread("thr_1")!)
+            .environment(model).environment(TerminalSettings(defaults: defaults)).frame(width: 900, height: 700))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func find(_ view: NSView) -> NSScrollView? {
+            if let s = view as? NSScrollView, (s.documentView?.frame.height ?? 0) > 1_000 { return s }
+            for v in view.subviews { if let s = find(v) { return s } }
+            return nil
+        }
+        await settle(window)
+        let scroll = try XCTUnwrap(find(host))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 300))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        await settle(window)
+        let steps: [(String, () -> Void)] = [
+            ("shown", { model.drawerOpen.insert("thr_1") }), ("moved", { model.drawerOnRight.toggle() }), ("hidden", { model.hideDrawer("thr_1") }),
+        ]
+        for (name, step) in steps {
+            let size = scroll.frame.size
+            step()
+            await settle(window)
+            XCTAssertNotEqual(scroll.frame.size, size, "\(name): the drawer takes its room")
+            XCTAssertTrue(find(host) === scroll, "\(name): the same chat")
+            XCTAssertGreaterThan(distanceToEnd(scroll), 1_000, name)
+        }
+        XCTAssertTrue(window.firstResponder is ChatEditor, "the keyboard is back in the composer")
+    }
+
+    func testAFailedPageSaysSoAndLoadsOnTheNextTry() async {
+        let api = FakeAPI()
+        api.transcriptPages = [nil: page(1...3)]
+        let store = MacStore(api: api)
+        api.error = URLError(.timedOut)
+        let failed = await store.loadTranscript(threadId: "thr_1", agentId: nil)
+        XCTAssertFalse(failed)
+        api.error = nil
+        let loaded = await store.loadTranscript(threadId: "thr_1", agentId: nil)
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(store.transcript(threadId: "thr_1", agentId: nil).count, 3)
+    }
+
     /// "Load earlier messages": held rows first, then the page before them; what the reader looked at stays where it is.
     func testLoadEarlierKeepsTheReadersPlace() async throws {
         let api = FakeAPI()
@@ -263,5 +365,114 @@ final class ChatFeedTests: XCTestCase {
         XCTAssertEqual(api.calls.filter { $0.hasPrefix("transcript") }, ["transcript -", "transcript c100"])
         XCTAssertEqual(model.store.transcript(threadId: "thr_1", agentId: nil).count, 200)
         XCTAssertNil(button(), "the start is shown")
+    }
+
+    // MARK: Live replies
+
+    private func part(_ n: Int, _ text: String, final: Bool = false, id: String = "live", session: String = "s") -> DaemonEvent {
+        .transcriptPartial(LivePart(threadId: "thr_1", sessionId: session, messageId: id, part: n, text: text, isFinal: final))
+    }
+
+    private func liveStore() -> (MacStore, TranscriptFeed) {
+        let store = MacStore(api: FakeAPI())
+        store.transcriptShown(main)
+        return (store, store.feed(main))
+    }
+
+    func testALiveReplyGrowsAndGivesWayToItsMessage() {
+        let (store, feed) = liveStore()
+        append(store, [msg(1, "user", text: "Hi")])
+        store.apply(part(0, "First\n"))
+        store.apply(part(1, "Second"))
+        XCTAssertEqual(feed.live?.text, "First\nSecond")
+        // The turn's end can overtake the message: a whole reply waits for it, half a one does not.
+        store.apply(part(2, "\n", final: true))
+        store.apply(.threadStatus(threadId: "thr_1", status: .idle))
+        XCTAssertNotNil(feed.live)
+        append(store, [msg(2, text: "First\nSecond")])
+        XCTAssertNil(feed.live)
+        XCTAssertTrue(feed.isSettledLive(feed.rows.last!), "it was on screen: no second fade")
+        XCTAssertFalse(feed.isSettledLive(feed.rows.first!))
+    }
+
+    func testAFinishedReplyNeverComesBack() {
+        let (store, feed) = liveStore()
+        store.apply(part(0, "First", final: true))
+        append(store, [msg(1, text: "First")])
+        append(store, (2...12).map { msg($0, "tool_use") })
+        store.apply(.threadStatus(threadId: "thr_2", status: .idle))
+        XCTAssertNil(feed.live)
+        store.apply(.threadStatus(threadId: "thr_1", status: .idle))
+        XCTAssertNil(feed.live)
+        // Its message first, its last part afterwards.
+        store.apply(part(0, "Second\n", id: "live2"))
+        append(store, [msg(13, text: "Second\nend")])
+        store.apply(part(1, "end", final: true, id: "live2"))
+        append(store, (14...24).map { msg($0, "tool_use") })
+        store.apply(.threadStatus(threadId: "thr_1", status: .idle))
+        XCTAssertNil(feed.live)
+    }
+
+    func testAChatThatChangedSessionSaysWhenItCannotLoad() async throws {
+        let api = FakeAPI()
+        api.transcriptPages = [nil: page(1...3)]
+        let store = MacStore(api: api)
+        store.transcriptShown(main)
+        let feed = store.feed(main)
+        await store.loadTranscript(threadId: "thr_1", agentId: nil)
+        XCTAssertEqual(feed.load, .loaded)
+        api.error = NSError(domain: "test", code: 1)
+        store.apply(.transcriptAppended(threadId: "thr_1", agentId: nil, messages: [], sessionId: "s2"))
+        for _ in 0..<200 where feed.load != .failed { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(feed.load, .failed)
+    }
+
+    func testAMessageBeforeItsLastPartIsNotShownTwice() {
+        let (store, feed) = liveStore()
+        store.apply(part(0, "First\n"))
+        append(store, [msg(1, text: "First\nSecond")])
+        XCTAssertNil(feed.live)
+        store.apply(part(1, "Second", final: true))
+        XCTAssertNil(feed.live)
+        store.apply(part(0, "Next\n", id: "live2"))
+        XCTAssertEqual(feed.live?.text, "Next\n")
+        // The message before it says something else.
+        append(store, [msg(2, "tool_use")])
+        XCTAssertEqual(feed.live?.text, "Next\n")
+    }
+
+    func testALiveReplyEndsWhenItsTextCannotBeWhole() {
+        let (store, feed) = liveStore()
+        store.apply(part(0, "First\n"))
+        store.apply(part(2, "Third\n"))
+        XCTAssertNil(feed.live, "a part is missing")
+        store.apply(part(3, "Fourth\n"))
+        XCTAssertNil(feed.live)
+        store.apply(part(0, "Again\n", id: "live2"))
+        store.apply(.threadStatus(threadId: "thr_1", status: .needsInput))
+        XCTAssertNotNil(feed.live, "Claude still works on it")
+        store.apply(.threadStatus(threadId: "thr_1", status: .idle))
+        XCTAssertNil(feed.live, "interrupted")
+        store.apply(part(0, "More\n", id: "live3"))
+        append(store, [msg(9, "user", text: "Stop")])
+        XCTAssertNil(feed.live, "the next turn began")
+    }
+
+    func testAChatOpenedHalfwayShowsAllOfTheReply() {
+        let store = MacStore(api: FakeAPI())
+        store.apply(part(0, "First\n"))
+        store.apply(part(1, "Second\n"))
+        XCTAssertEqual(store.feed(main).live?.text, "First\nSecond\n")
+        XCTAssertNil(store.feed(TranscriptKey(threadId: "thr_1", agentId: "ag")).live)
+    }
+
+    func testLiveMarkdownEndsAtTheNewestText() async throws {
+        let live = LiveMarkdown()
+        let paragraph = String(repeating: "word ", count: 80) + "\n\n"
+        for n in 1...20 { live.show(String(repeating: paragraph, count: n)) }
+        for _ in 0..<200 where live.blocks.count != 20 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(live.blocks.count, 20)
+        live.show("Short")
+        XCTAssertEqual(live.blocks.count, 1)
     }
 }

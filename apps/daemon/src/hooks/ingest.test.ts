@@ -785,3 +785,25 @@ describe("statusline (D35)", () => {
     expect(JSON.stringify(store.snapshot(0).statuslines)).not.toContain("NaN");
   });
 });
+
+describe("live text (MessageDisplay)", () => {
+  const line = { message_id: "m1", turn_id: "t1", index: 0, final: true, delta: "Hi\n" };
+  const partials = () => events.filter((e) => e.type === "transcript.partial");
+
+  test("goes to the thread the session belongs to and leaves its status alone", async () => {
+    await hook("SessionStart", { source: "startup", cwd: "/repos/prj_a/wt-a" });
+    const before = thread();
+    await hook("MessageDisplay", line);
+    expect(partials().map((e) => e.payload)).toEqual([
+      { threadId: "thr_a", sessionId: "s1", messageId: "m1", part: 0, text: "Hi\n", final: true },
+    ]);
+    expect(thread()).toEqual(before);
+  });
+
+  test("of a session nobody knows is dropped, and adopts no thread", async () => {
+    await hook("MessageDisplay", line);
+    await unmanagedHook("MessageDisplay", { ...line, cwd: "/elsewhere" });
+    expect(partials()).toEqual([]);
+    expect(store.listThreads()).toHaveLength(2);
+  });
+});

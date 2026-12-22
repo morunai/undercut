@@ -22,26 +22,28 @@ struct ThreadTerminalArea: View {
 
     var body: some View {
         @Bindable var model = model
-        if drawerVisible {
-            if model.drawerOnRight {
-                HStack(spacing: 0) {
-                    mainPane
-                        .padding(.trailing, -8)
+        let onRight = model.drawerOnRight
+        // One structure for every state of the drawer: the main pane stays the same view, so a chat keeps its place.
+        let layout = onRight ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        layout {
+            mainPane
+                .padding(.trailing, drawerVisible && onRight ? -8 : 0)
+                .padding(.bottom, drawerVisible && !onRight ? -8 : 0)
+            if drawerVisible {
+                if onRight {
                     TerminalDrawer(thread: thread)
                         .frame(width: model.drawerWidth)
                         .overlay(alignment: .leading) { DrawerWidthHandle(width: $model.drawerWidth) }
-                }
-            } else {
-                VStack(spacing: 0) {
-                    mainPane
-                        .padding(.bottom, -8)
+                } else {
                     TerminalDrawer(thread: thread)
                         .frame(height: model.drawerHeight)
                         .overlay(alignment: .top) { DrawerHeightHandle(height: $model.drawerHeight) }
                 }
             }
-        } else {
-            mainPane
+        }
+        // Also when its last terminal went away by itself: the keyboard would be left nowhere.
+        .onChange(of: drawerVisible) { _, visible in
+            if !visible, model.activeThread?.id == thread.id { model.focusMain(thread.id) }
         }
     }
 }

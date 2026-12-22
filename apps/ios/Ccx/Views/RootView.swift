@@ -47,6 +47,7 @@ struct ErrorCard: View {
     let error: AppError
     let dismiss: () -> Void
     @State private var showDetails = false
+    @GestureState private var drag: CGFloat = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: CCXSpace.s8) {
@@ -59,14 +60,7 @@ struct ErrorCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("error.message")
                 Spacer(minLength: 0)
-                Button(action: dismiss) {
-                    Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.ccxTextSecondary)
-                .accessibilityLabel("Dismiss")
-                .accessibilityIdentifier("error.dismiss")
+                CloseButton(identifier: "error.dismiss", action: dismiss)
             }
             if let details = error.details, !details.isEmpty {
                 DisclosureGroup(isExpanded: $showDetails) {
@@ -86,7 +80,14 @@ struct ErrorCard: View {
         }
         .padding(CCXSpace.s16)
         .glassEffect(.regular, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
+        .contentShape(.rect(cornerRadius: CCXRadius.xl, style: .continuous))
+        .offset(y: drag)
+        .gesture(DragGesture(minimumDistance: 10)
+            .updating($drag) { value, offset, _ in offset = max(0, value.translation.height) }
+            .onEnded { if $0.translation.height > 40 || $0.predictedEndTranslation.height > 120 { dismiss() } })
+        .animation(.snappy, value: drag)
         .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape, dismiss)
         .accessibilityIdentifier("error.card")
     }
 }

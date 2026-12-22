@@ -23,6 +23,33 @@ struct MarkdownBlock: Identifiable, Sendable {
     let kind: Kind
 }
 
+/// The blocks of a text that grows (`LiveReply`). A long one is parsed off the main actor, one version at a time, and
+/// versions that came meanwhile are skipped; nothing is cached, as no version is shown twice.
+@MainActor
+@Observable
+final class LiveMarkdown {
+    private(set) var blocks: [MarkdownBlock] = []
+    @ObservationIgnored private var newest: String?
+    @ObservationIgnored private var parsing = false
+
+    func show(_ text: String) {
+        if !parsing, text.utf8.count < MarkdownCache.prepareFrom {
+            blocks = MarkdownParser.parse(text)
+            return
+        }
+        newest = text
+        guard !parsing else { return }
+        parsing = true
+        Task {
+            while let text = newest {
+                newest = nil
+                blocks = await Task.detached { MarkdownParser.parse(text) }.value
+            }
+            parsing = false
+        }
+    }
+}
+
 enum MarkdownCache {
     private final class Box: NSObject {
         let blocks: [MarkdownBlock]

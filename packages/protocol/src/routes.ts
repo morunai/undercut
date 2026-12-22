@@ -214,6 +214,7 @@ export const HOOK_EVENT_NAMES = [
   "PermissionRequest",
   "PreCompact",
   "PostCompact",
+  "MessageDisplay",
   "Statusline",
 ] as const satisfies readonly HookEventName[];
 
@@ -249,6 +250,14 @@ export const HOOK_REGISTRATIONS: readonly HookRegistration[] = [
   { event: "PreCompact", blocking: false },
   { event: "PostCompact", blocking: false },
 ];
+
+/**
+ * Only for claudes the daemon launches, and only when claude is new enough: the text of a reply while it is written
+ * (`transcript.partial`). Claude Code waits for this hook before it shows each batch of lines, so its timeout is short.
+ * Versions before 2.1.101 ignore a whole settings file that names a hook event they do not know.
+ */
+export const LIVE_TEXT_HOOK: HookRegistration = { event: "MessageDisplay", timeoutSec: 2, blocking: false };
+export const LIVE_TEXT_MIN_CLAUDE_VERSION = "2.1.152";
 
 /**
  * Hooks for daemon-launched claude (docs/architecture/daemon.md "Hooks for managed threads"). The daemon

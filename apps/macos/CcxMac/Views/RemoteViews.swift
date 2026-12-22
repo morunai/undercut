@@ -262,7 +262,6 @@ struct RemoteFolderSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 520)
         .onAppear { load(path) }
     }
 

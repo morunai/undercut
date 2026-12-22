@@ -2141,6 +2141,7 @@
         "PermissionRequest",
         "PreCompact",
         "PostCompact",
+        "MessageDisplay",
         "Statusline"
       ]
     },

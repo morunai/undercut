@@ -228,6 +228,27 @@ describe("ensureMcpConfig (for the launcher's --mcp-config)", () => {
   });
 });
 
+describe("ensureLaunchSettings: live text", () => {
+  test("only for a claude known to have the hook; a restart keeps what the last run found out", () => {
+    const ccxHome = join(tempDir("live-"), "ccx");
+    const write = (claudeVersion?: string) => {
+      const path = ensureLaunchSettings(ccxHome, {
+        binDir: "/bin-dir",
+        shell: null,
+        userSettingsPath: join(ccxHome, "none.json"),
+        ...(claudeVersion ? { claudeVersion } : {}),
+      });
+      return "MessageDisplay" in JSON.parse(readFileSync(path, "utf8")).hooks;
+    };
+    expect(write()).toBe(false);
+    expect(write("2.1.99")).toBe(false);
+    expect(write("2.1.152")).toBe(true);
+    expect(write()).toBe(true);
+    expect(write("2.1.151")).toBe(false);
+    expect(write()).toBe(false);
+  });
+});
+
 describe("ensureLaunchSettings: the statusline relay runs the user's own statusLine", () => {
   const binDir = "/opt/ccx/hooks";
 

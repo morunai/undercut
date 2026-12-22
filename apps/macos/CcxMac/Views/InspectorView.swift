@@ -44,11 +44,11 @@ private struct AgentsList: View {
                         .padding(.horizontal, 8).padding(.top, 8)
                 }
                 ForEach(agents, id: \.id) { a in
-                    AgentRow(title: a.label, subtitle: subtitle(a), symbol: a.kind == .shell ? "apple.terminal" : "diamond",
-                             status: a.status, threadStatus: nil, selected: selected?.id == a.id) {
-                        model.showChat(thread, agent: a)
+                    if a.isLive {
+                        TimelineView(.aligned(every: 1)) { ctx in row(a, selected: selected?.id == a.id, now: ctx.date) }
+                    } else {
+                        row(a, selected: selected?.id == a.id, now: .now)
                     }
-                    .disabled(!thread.canShowChat || a.kind != .subagent)
                 }
                 let done = all.count { $0.status == .done }, failed = all.count { $0.status == .failed }
                 if done + failed > 0 {
@@ -61,9 +61,17 @@ private struct AgentsList: View {
         }
     }
 
-    private func subtitle(_ a: Agent) -> String {
+    private func row(_ a: Agent, selected: Bool, now: Date) -> some View {
+        AgentRow(title: a.label, subtitle: subtitle(a, now: now), symbol: a.kind == .shell ? "apple.terminal" : "diamond",
+                 status: a.status, threadStatus: nil, selected: selected) {
+            model.showChat(thread, agent: a)
+        }
+        .disabled(!thread.canShowChat || a.kind != .subagent)
+    }
+
+    private func subtitle(_ a: Agent, now: Date) -> String {
         let start = a.startedDate
-        if a.isLive { return "\(a.status.label) · \(Format.duration(Date().timeIntervalSince(start)))" }
+        if a.isLive { return "\(a.status.label) · \(Format.duration(now.timeIntervalSince(start)))" }
         let end = a.endedDate ?? start
         return "\(a.status.label) · took \(Format.duration(end.timeIntervalSince(start)))"
     }
@@ -85,6 +93,7 @@ private struct AgentRow: View {
                 Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(Chrome.textSecondary).frame(width: 16)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Chrome.textPrimary).lineLimit(1)
+                        .help(title)
                     Text(subtitle).font(.system(size: 11)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
                 }
                 Spacer()

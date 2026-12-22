@@ -32,6 +32,7 @@ import {
   type HookRegistration,
   LAUNCH_HOOK_ARG,
   LAUNCH_SETTINGS_FILE,
+  LIVE_TEXT_HOOK,
   PERMISSION_HOOK_TIMEOUT_SEC,
 } from "@ccx/protocol";
 import { isCompiledBinary } from "./scripts";
@@ -62,12 +63,19 @@ export interface HookEventSpec {
  * §3.4, Q3, Q4, Q7). PreToolUse/PostToolUse match `Agent|Task|Bash`; PermissionRequest (`*`) is the only
  * blocking hook, with Claude Code's timeout at 600 s (DECISIONS 2026-12-13, D15).
  */
-export const HOOK_EVENTS: readonly HookEventSpec[] = HOOK_REGISTRATIONS.map((r) => ({
-  event: r.event,
-  ...(r.matcher !== undefined ? { matcher: r.matcher } : {}),
-  timeout: r.timeoutSec ?? (r.blocking ? PERMISSION_HOOK_TIMEOUT_SEC : HOOK_TIMEOUT_S),
-  script: r.blocking ? "ccx-permission-hook" : "ccx-hook",
-}));
+export const HOOK_EVENTS: readonly HookEventSpec[] = HOOK_REGISTRATIONS.map(eventSpec);
+
+/** Never installed for the user's own claudes: launch settings only (`renderLaunchSettings` with `liveText`). */
+export const LIVE_TEXT_EVENT: HookEventSpec = eventSpec(LIVE_TEXT_HOOK);
+
+function eventSpec(r: HookRegistration): HookEventSpec {
+  return {
+    event: r.event,
+    ...(r.matcher !== undefined ? { matcher: r.matcher } : {}),
+    timeout: r.timeoutSec ?? (r.blocking ? PERMISSION_HOOK_TIMEOUT_SEC : HOOK_TIMEOUT_S),
+    script: r.blocking ? "ccx-permission-hook" : "ccx-hook",
+  };
+}
 
 export const CLAUDE_MD_BEGIN = "<!-- ccx:begin rename-thread -->";
 export const CLAUDE_MD_END = "<!-- ccx:end rename-thread -->";
@@ -205,7 +213,7 @@ export function statuslineCommand(opts: Options): string {
  * @ccx/protocol). No env prefix: the hooks inherit CCX_HOME / CCX_DAEMON_URL / CCX_THREAD_ID from claude.
  */
 export function launchHookCommand(opts: Pick<Options, "binDir" | "shell">, event: string): string {
-  const spec = HOOK_EVENTS.find((s) => s.event === event);
+  const spec = event === LIVE_TEXT_EVENT.event ? LIVE_TEXT_EVENT : HOOK_EVENTS.find((s) => s.event === event);
   if (!spec) throw new InstallerError(`unknown hook event ${event}`);
   const run = scriptRun(opts, spec.script);
   return spec.script === "ccx-permission-hook" ? `${run} ${LAUNCH_HOOK_ARG}` : `${run} ${event} ${LAUNCH_HOOK_ARG}`;
@@ -242,10 +250,17 @@ export function launchStatusline(
   return { statusLine: { ...cur, type: "command", command }, originalCommand: cur.command };
 }
 
-/** `{"hooks": …, "statusLine"?: …}` for `claude --settings` (HOOK_REGISTRATIONS; launchStatusline). */
-export function renderLaunchSettings(opts: Pick<Options, "binDir" | "shell">, statusLine?: Obj): string {
+/**
+ * `{"hooks": …, "statusLine"?: …}` for `claude --settings` (HOOK_REGISTRATIONS; launchStatusline). `liveText`: also
+ * LIVE_TEXT_HOOK, for a claude known to be new enough.
+ */
+export function renderLaunchSettings(
+  opts: Pick<Options, "binDir" | "shell">,
+  statusLine?: Obj,
+  liveText = false,
+): string {
   const hooks: Record<string, unknown[]> = {};
-  for (const spec of HOOK_EVENTS) {
+  for (const spec of liveText ? [...HOOK_EVENTS, LIVE_TEXT_EVENT] : HOOK_EVENTS) {
     const hook = { type: "command", command: launchHookCommand(opts, spec.event), timeout: spec.timeout };
     hooks[spec.event] = [spec.matcher !== undefined ? { matcher: spec.matcher, hooks: [hook] } : { hooks: [hook] }];
   }

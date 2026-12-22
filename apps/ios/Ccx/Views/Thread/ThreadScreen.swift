@@ -70,6 +70,8 @@ struct ThreadScreen: View {
         }
         .navigationTitle(thread.title)
         .navigationBarTitleDisplayMode(.inline)
+        // The bar's glass follows what is behind it; the labels on it are light at all times.
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
@@ -98,13 +100,11 @@ struct ThreadScreen: View {
                 }
                 .onTapGesture { renaming = .thread(id: thread.id, title: thread.title) }
             }
-            // The ring opens Usage: shown once anything is known, this thread's context or the account's limits
-            // (reported by any thread).
-            if statusline?.contextPct != nil || statusline?.contextTokens != nil
-                || store.state.accountLimits(now: .now) != (nil, nil) {
+            // The ring opens Usage. Without a figure the title gets its room; "…" has Usage too.
+            if let percent = statusline?.contextPct {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { sheet = .usage(threadId: thread.id) } label: { ContextRing(percent: statusline?.contextPct) }
-                        .accessibilityLabel(statusline?.contextPct.map { "Usage, context \(Format.pct($0))" } ?? "Usage")
+                    Button { sheet = .usage(threadId: thread.id) } label: { ContextRing(percent: percent) }
+                        .accessibilityLabel("Usage, context \(Format.pct(percent))")
                         .accessibilityIdentifier("thread.context")
                 }
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
@@ -116,6 +116,10 @@ struct ThreadScreen: View {
                         withAnimation(.snappy) { tab = tab == .chat ? .terminal : .chat }
                     }
                     .accessibilityIdentifier("thread.toggleTerminal")
+                    if statusline?.contextTokens != nil || statusline?.contextPct != nil || store.state.accountLimits(now: .now) != (nil, nil) {
+                        Button("Usage", systemImage: "gauge.with.dots.needle.33percent") { sheet = .usage(threadId: thread.id) }
+                            .accessibilityIdentifier("thread.usage")
+                    }
                     Button("Background tasks", systemImage: "square.stack.3d.up") { sheet = .background(threadId: thread.id) }
                     if !thread.isUnmanaged {
                         let terminals = store.state.terminals(forThread: thread.id)
@@ -227,11 +231,10 @@ struct ThreadScreen: View {
 
 /// Small ring with the context percentage inside (amber / red at the meter thresholds).
 private struct ContextRing: View {
-    /// nil: not reported yet (new session, after /clear or /compact): an empty ring with a dash.
-    let percent: Double?
+    let percent: Double
 
     var body: some View {
-        let p = percent ?? 0
+        let p = percent
         let fraction = min(max(p / 100, 0), 1)
         let color: Color = p >= CCXMeter.critical ? .ccxMeterCritical : p >= CCXMeter.warn ? .ccxMeterWarn : .ccxAccentDefault
         ZStack {
@@ -239,7 +242,7 @@ private struct ContextRing: View {
             Circle().trim(from: 0, to: fraction)
                 .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-            Text(percent.map { "\(Int($0.rounded()))" } ?? "–")
+            Text("\(Int(percent.rounded()))")
                 .font(.system(size: 10, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Color.ccxTextPrimary)
         }
@@ -253,15 +256,17 @@ private struct ContextRing: View {
 private struct ChatTab: View {
     let thread: CcxThread
     let showTerminal: () -> Void
+    @State private var sends = 0
 
     var body: some View {
-        ChatTranscriptView(threadId: thread.id, agentId: nil)
+        ChatTranscriptView(threadId: thread.id, agentId: nil, sends: sends)
             .background(Color.ccxSurfaceBase)
-            // Messages fade out well before they reach the translucent title (QA P2: text competed with it): the
-            // hard edge keeps a solid backing under the bar, which the soft default let text show through.
-            .scrollEdgeEffectStyle(.hard, for: .top)
+            // Messages must not show through the title (QA P2: text competed with it). The page's own colour under the
+            // bar, not the hard scroll edge: with that one a device showed the bar's glass buttons light, their labels lost.
+            .toolbarBackground(Color.ccxSurfaceBase, for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                ComposerArea(thread: thread, selection: .main, showTerminal: showTerminal)
+                ComposerArea(thread: thread, selection: .main, showTerminal: showTerminal, sent: { sends += 1 })
             }
     }
 }

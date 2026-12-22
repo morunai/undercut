@@ -59,7 +59,15 @@ final class AppModel {
     @ObservationIgnored let terminals: TerminalPool
 
     private(set) var tabs: TabsModel {
-        didSet { if tabs != oldValue { persistTabs() } }
+        didSet {
+            guard tabs != oldValue else { return }
+            persistTabs()
+            // A tab has one view: it can't be in both panes. One just closed is in neither.
+            if let split, split == tabs.selected || (oldValue.tabs.contains(split) && !tabs.tabs.contains(split)) {
+                self.split = nil
+                splitFocused = false
+            }
+        }
     }
     var paletteOpen = false {
         didSet { if paletteOpen != oldValue { InputCapture.shared.refresh() } }
@@ -90,7 +98,7 @@ final class AppModel {
     var splitFocused = false
     /// Shown once: how to select text while tmux owns the mouse.
     var selectionHintVisible = false
-    /// A tab whose title is being edited in place (double-click, or Rename Tab).
+    /// A tab whose title is being edited in place (double-click, or Rename in its menu).
     var renamingTab: TabID?
     /// Claude tabs last viewed as chat, including closed tabs.
     private(set) var chatThreads: Set<String> = [] {
@@ -441,7 +449,6 @@ final class AppModel {
     func open(_ tab: TabID) {
         projectLanding = nil
         worktreeLanding = nil
-        if split == tab { split = nil }
         tabs.open(tab)
         if case .thread(let id) = tab, let t = store.thread(id) {
             focusedProjectId = t.projectID
@@ -460,7 +467,6 @@ final class AppModel {
     }
 
     func close(_ tab: TabID) {
-        if split == tab { split = nil }
         if case .file(let path) = tab, peekFile == path { peekFile = nil }
         tabs.close(tab)
         if let target = tab.ptyTarget { terminals.close(target) }
@@ -474,12 +480,20 @@ final class AppModel {
     func closeOtherTabs(_ tab: TabID) {
         for t in tabs.tabs where t != tab { if let target = t.ptyTarget { terminals.close(target) } }
         tabs.closeOthers(tab)
+        focusSelectedTerminal()
     }
 
     func moveTab(_ tab: TabID, to index: Int) { tabs.move(tab, to: index) }
-    func selectNextTab() { tabs.selectNext(); focusSelectedTerminal() }
-    func selectPreviousTab() { tabs.selectPrevious(); focusSelectedTerminal() }
-    func selectTab(number: Int) { tabs.select(number: number); focusSelectedTerminal() }
+    func selectNextTab() { select { $0.selectNext() } }
+    func selectPreviousTab() { select { $0.selectPrevious() } }
+    func selectTab(number: Int) { select { $0.select(number: number) } }
+
+    /// The shortcuts select as a click does: they leave a landing page and swap the panes of a split.
+    private func select(_ step: (inout TabsModel) -> Void) {
+        var target = tabs
+        step(&target)
+        if let tab = target.selected { select(tab) }
+    }
 
     // MARK: Sidebar width (kept across launches)
 
@@ -671,6 +685,16 @@ final class AppModel {
 
     // MARK: Shell vs Claude (Q6)
 
+    /// Exit banners closed with Not Now: thread → that exit's `lastExit.at` (a later exit shows again).
+    private var dismissedExits: [String: Int] = [:]
+
+    func exitToShow(_ thread: CcxThread) -> TabExitState? {
+        if let at = thread.lastExit?.at, dismissedExits[thread.id] == at { return nil }
+        return TabExitState.of(thread)
+    }
+
+    func dismissExit(_ thread: CcxThread) { dismissedExits[thread.id] = thread.lastExit?.at }
+
     /// Start claude in a terminal tab's shell (typed at its prompt), or reopen a claude thread.
     func startClaude(_ threadId: String, resume sessionId: String? = nil) {
         guard let t = store.thread(threadId) else { return }
@@ -786,6 +810,9 @@ final class AppModel {
         }
         let threads = Set(store.state.threads.map(\.id))
         chatDrafts = chatDrafts.filter { threads.contains($0.key) }
+        if dismissedExits.contains(where: { !threads.contains($0.key) }) {
+            dismissedExits = dismissedExits.filter { threads.contains($0.key) }
+        }
         for id in chatThreads.subtracting(threads) { leaveChat(id) }
         let lanes = Set(store.state.lanes.map(\.id))
         let before = tabs.tabs
@@ -1058,6 +1085,7 @@ final class AppModel {
     }
 
     func focusMain(_ threadId: String) {
+        if let t = store.thread(threadId), showsChat(t) { return chatDraft(for: threadId).focus() }
         focusWhenShown { [weak self] in self?.terminals.existing(.thread(threadId)) }
     }
 

@@ -347,9 +347,11 @@ struct DeleteThreadSheet: View {
         let t = model.store.thread(threadId)
         let repo = t.flatMap { model.store.project($0.projectID)?.repoPath }
         let plan = preview.map { DeleteChoicesPlan(preview: $0) }
+        // Its own worktree goes too: then it is a deletion, not only the end of a shell.
+        let verbKind: ThreadKind? = preview?.worktree?.owned == true ? nil : t?.kind ?? kind
         let discards = plan?.discardsChanges(removeWorktree: removeWorktree, lanes: laneRemove) ?? false
         DeleteSheetFrame(symbol: (t?.kind ?? kind) == .terminal ? "stop.circle" : "trash", tint: .ccxActionDestructiveText,
-                         title: "Delete “\(t?.title ?? title)”?") {
+                         title: DeletePreviewText.title(kind: verbKind, name: t?.title ?? title)) {
             VStack(alignment: .leading, spacing: 10) {
                 if let preview, let plan {
                     ConsequenceList(lines: plan.stopLines)
@@ -418,8 +420,7 @@ struct DeleteThreadSheet: View {
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             Button(discards ? ((preview?.worktree?.dirtyFiles ?? 0) > 0 ? "Discard Changes and Delete" : "Discard Files and Delete")
-                   : (t?.kind ?? kind) == .terminal && preview?.worktree?.owned != true
-                   ? "End Shell" : "Delete Thread", role: .destructive) { delete(plan: plan) }
+                   : DeletePreviewText.verb(kind: verbKind), role: .destructive) { delete(plan: plan) }
                 .buttonStyle(.borderedProminent)
                 .tint(.ccxActionDestructiveBg)
                 .disabled(busy || t == nil || (preview == nil && failure == nil))

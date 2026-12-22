@@ -53,6 +53,7 @@ import { firePush, noopPusher, type Pusher } from "../permissions/push";
 import { singleLine } from "../text";
 import { createHookAgentTracker, signalsForHook } from "./agents";
 import { createStopExporter, type StopExporter } from "./exports";
+import { LiveText } from "./live-text";
 import {
   idOf,
   isHookEventName,
@@ -139,6 +140,7 @@ export class DaemonHookIngest implements HookIngest {
   private readonly branchEnds = new Map<string, { sessionId: string; at: number }>();
   private readonly background = new Set<Promise<unknown>>();
   private readonly statuslines: StatuslineRelay;
+  private readonly liveText: LiveText;
 
   constructor(private readonly deps: HookIngestServiceDeps) {
     const rl = deps.rateLimit === undefined ? DEFAULT_HOOK_RATE_LIMIT : deps.rateLimit;
@@ -150,6 +152,7 @@ export class DaemonHookIngest implements HookIngest {
       deps.exporter ?? createStopExporter({ fallbackDir: deps.exportsDir, ...(deps.log ? { log: deps.log } : {}) });
     this.pusher = deps.pusher ?? noopPusher;
     this.statuslines = new StatuslineRelay(deps);
+    this.liveText = new LiveText(deps.bus);
     this.exists = deps.fileExists ?? existsSync;
     this.maxPending = deps.maxPendingPerThread ?? 16;
   }
@@ -185,6 +188,13 @@ export class DaemonHookIngest implements HookIngest {
       throw err;
     }
 
+    if (event === "MessageDisplay") {
+      // Claude Code waits for this one, many times in a reply, and it changes nothing about the thread.
+      if (thread && !thread.unmanaged && sid && this.deps.store.getSession(sid)?.threadId === thread.id) {
+        this.liveText.take(thread.id, sid, p);
+      }
+      return { ok: true };
+    }
     const key = thread ? `t:${thread.id}` : `s:${sid ?? "-"}`;
     if (this.limiter && !this.limiter.take(key)) throw new CcxError("rate_limited", "too many hook events");
 
@@ -224,6 +234,7 @@ export class DaemonHookIngest implements HookIngest {
         this.onNotification(thread, p);
         break;
       case "Stop":
+        this.liveText.drop(thread.id);
         this.onStop(thread, sid as string, p, now);
         break;
       case "PreToolUse":
@@ -253,6 +264,7 @@ export class DaemonHookIngest implements HookIngest {
   /** Shutdown: samples still held go to the store. */
   close(): void {
     this.statuslines.close();
+    this.liveText.close();
   }
 
   // -- thread resolution (D8, S9) ---------------------------------------------------------------

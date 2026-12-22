@@ -192,7 +192,7 @@ private struct ConnectionBanner: View {
             .padding(.vertical, 5)
             .background(Color.ccxStatusNeedsInputTint)
             .accessibilityIdentifier("banner.serviceStalled")
-        } else if model.store.hasLoaded, case .offline = model.store.connection, model.daemon.phase == .ready {
+        } else if model.store.isReconnecting, model.daemon.phase == .ready {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.mini)
                 Text("Reconnecting to the daemon… Claude keeps running in the background.")
@@ -229,9 +229,15 @@ private struct SplitPane: View {
 
 private struct ToastView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showDetails = false
 
     var body: some View {
+        ZStack { card }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: model.store.toast?.id)
+    }
+
+    @ViewBuilder private var card: some View {
         if let toast = model.store.toast {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: toast.kind == .error ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
@@ -253,8 +259,7 @@ private struct ToastView: View {
                             .textSelection(.enabled).lineLimit(6)
                     }
                 }
-                Button { model.store.toast = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)) }
-                    .buttonStyle(.plain).foregroundStyle(Chrome.textSecondary)
+                CardCloseButton { model.store.toast = nil }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -263,6 +268,7 @@ private struct ToastView: View {
             .shadow(color: .black.opacity(0.3), radius: 14, y: 4)
             .padding(.bottom, 22)
             .frame(maxWidth: 520)
+            .transition(.opacity)
             .task(id: toast.id) {
                 showDetails = false
                 try? await Task.sleep(for: .seconds(toast.revealPath != nil || toast.details != nil ? 12 : 6))

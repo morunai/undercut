@@ -27,7 +27,7 @@ struct TriageBar: View {
     let counts: ThreadSections.Counts
 
     var body: some View {
-        HStack(spacing: CCXSpace.s8) {
+        HStack(spacing: CCXSpace.s4) {
             ForEach(ThreadFilter.allCases) { f in
                 let selected = filter == f
                 let status: CCXStatus? = switch f {
@@ -43,16 +43,13 @@ struct TriageBar: View {
                             Circle().fill(status?.dot ?? Color.ccxTextDisabled).frame(width: 6, height: 6)
                         }
                         Text(f.title)
-                        Text("\(counts.count(f))").fontWeight(.bold).monospacedDigit()
+                        Text("\(counts.count(f))").foregroundStyle(Color.ccxTextTertiary).monospacedDigit()
                     }
-                    .font(CCXFont.label)
-                    .foregroundStyle(status?.fg ?? (selected ? Color.ccxTextPrimary : Color.ccxTextSecondary))
-                    .frame(maxWidth: .infinity, minHeight: CCXSize.controlMd)
-                    .background(selected ? (status?.tint ?? Color.ccxFillPressed) : Color.ccxSurfacePanel,
-                                in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: CCXRadius.md, style: .continuous)
-                        .stroke(selected ? (status?.border ?? Color.ccxBorderStrong) : Color.ccxBorderSubtle,
-                                lineWidth: Metrics.hairline))
+                    .font(.subheadline)
+                    .foregroundStyle(selected ? Color.ccxTextPrimary : Color.ccxTextSecondary)
+                    .padding(.horizontal, CCXSpace.s12)
+                    .frame(minHeight: CCXSize.controlMd)
+                    .background(selected ? Color.ccxFillPressed : .clear, in: .capsule)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -61,11 +58,26 @@ struct TriageBar: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("triage.\(f.rawValue)")
             }
+            Spacer(minLength: 0)
         }
+        // The first pill's text or dot, not its fill, stands on the list's edge until it is picked.
+        .padding(.leading, filter == ThreadFilter.allCases.first ? 0 : -CCXSpace.s12)
     }
 }
 
-/// A group's section header: fold chevron, chip, count, what waits or runs inside while folded, + and "…".
+/// Points right while folded, down while open.
+private struct FoldChevron: View {
+    let collapsed: Bool
+
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: Metrics.glyphSmall, weight: .semibold))
+            .foregroundStyle(Color.ccxTextTertiary)
+            .rotationEffect(.degrees(collapsed ? 0 : 90))
+    }
+}
+
+/// A group's section header: colour, name, count, what runs inside while folded, and "…" (a new thread is first there).
 struct GroupHeader: View {
     let section: ThreadSection
     let group: ThreadGroup
@@ -84,20 +96,21 @@ struct GroupHeader: View {
         HStack(spacing: CCXSpace.s8) {
             Button(action: toggle) {
                 HStack(spacing: CCXSpace.s8) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: Metrics.glyphSmall, weight: .bold))
-                        .foregroundStyle(Color.ccxTextTertiary)
-                        .rotationEffect(.degrees(section.collapsed ? 0 : 90))
-                        .frame(width: 12)
-                    GroupChip(name: group.name, color: group.color)
+                    Circle().fill(group.color.swatch).frame(width: 8, height: 8)
+                    Text(group.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.ccxTextSecondary)
+                        .lineLimit(1)
                     Text("\(section.count)")
-                        .font(CCXFont.monoId)
+                        .font(.subheadline.monospacedDigit())
                         .foregroundStyle(Color.ccxTextTertiary)
+                    FoldChevron(collapsed: section.collapsed)
                     Spacer(minLength: CCXSpace.s4)
                     if section.collapsed && section.working > 0 {
                         Badge(status: .working, count: section.working)
                     }
                 }
+                .frame(minHeight: CCXSize.controlMd)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -105,21 +118,6 @@ struct GroupHeader: View {
             .accessibilityValue(section.collapsed ? "collapsed" : "expanded")
             .accessibilityHint(section.collapsed ? "Expands the group" : "Collapses the group")
             .accessibilityIdentifier("group.toggle.\(group.name)")
-
-            Button(action: newThread) {
-                Image(systemName: "plus")
-                    .font(.system(size: Metrics.glyphMedium, weight: .semibold))
-                    .frame(width: CCXSize.controlSm, height: CCXSize.controlSm)
-                    .background(Color.ccxFillSelected, in: .circle)
-                    .frame(width: Metrics.minTap, height: Metrics.minTap) // 44 pt to hit, 28 pt to see
-                    .contentShape(.rect)
-                    .padding(-(Metrics.minTap - CCXSize.controlSm) / 2) // the header keeps its height and spacing
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.ccxTextSecondary)
-            .disabled(offline)
-            .accessibilityLabel("New thread in \(group.name)")
-            .accessibilityIdentifier("group.add.\(group.name)")
 
             Menu {
                 Button("New Thread Here", systemImage: "plus", action: newThread)
@@ -147,12 +145,11 @@ struct GroupHeader: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: Metrics.glyphMedium, weight: .semibold))
                     .frame(width: CCXSize.controlSm, height: CCXSize.controlSm)
-                    .background(Color.ccxFillSelected, in: .circle)
-                    .frame(width: Metrics.minTap, height: Metrics.minTap)
+                    .frame(width: Metrics.minTap, height: Metrics.minTap) // 44 pt to hit; the header keeps its height
                     .contentShape(.rect)
                     .padding(-(Metrics.minTap - CCXSize.controlSm) / 2)
             }
-            .foregroundStyle(Color.ccxTextSecondary)
+            .foregroundStyle(Color.ccxTextTertiary)
             .disabled(offline)
             .accessibilityLabel("\(group.name) options")
             .accessibilityIdentifier("group.menu.\(group.name)")
@@ -183,15 +180,15 @@ private struct Badge: View {
 struct UngroupedHeader: View {
     var body: some View {
         Text("No group")
-            .font(CCXFont.eyebrow)
-            .tracking(CCXTracking.eyebrow)
-            .textCase(.uppercase)
-            .foregroundStyle(Color.ccxTextTertiary)
+            .font(.subheadline.weight(.semibold))
+            .textCase(nil)
+            .foregroundStyle(Color.ccxTextSecondary)
+            .frame(maxWidth: .infinity, minHeight: CCXSize.controlMd, alignment: .leading)
             .accessibilityIdentifier("section.ungrouped")
     }
 }
 
-/// "✓ Done 6": the derived bucket of finished threads, folded by default.
+/// "Done 6": the derived bucket of finished threads, folded by default.
 struct DoneHeader: View {
     let count: Int
     let collapsed: Bool
@@ -200,23 +197,16 @@ struct DoneHeader: View {
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: CCXSpace.s8) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: Metrics.glyphSmall, weight: .bold))
-                    .foregroundStyle(Color.ccxTextTertiary)
-                    .rotationEffect(.degrees(collapsed ? 0 : 90))
-                    .frame(width: 12)
-                HStack(spacing: CCXSpace.s6) {
-                    Image(systemName: "checkmark.circle")
-                    Text("Done")
-                }
-                .font(CCXFont.label.weight(.semibold))
-                .foregroundStyle(CCXStatus.done.fg)
-                .padding(.vertical, CCXSpace.s4)
+                Text("Done")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.ccxTextSecondary)
                 Text("\(count)")
-                    .font(CCXFont.monoId)
+                    .font(.subheadline.monospacedDigit())
                     .foregroundStyle(Color.ccxTextTertiary)
+                FoldChevron(collapsed: collapsed)
                 Spacer(minLength: 0)
             }
+            .frame(minHeight: CCXSize.controlMd)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -269,10 +259,8 @@ struct GroupEditorView: View {
 
             VStack(alignment: .leading, spacing: CCXSpace.s8) {
                 Text("Colour")
-                    .font(CCXFont.eyebrow)
-                    .tracking(CCXTracking.eyebrow)
-                    .textCase(.uppercase)
-                    .foregroundStyle(Color.ccxTextTertiary)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.ccxTextSecondary)
                 HStack(spacing: 0) {
                     ForEach(ThreadGroupColor.allCases, id: \.self) { c in
                         Button { color = c } label: {

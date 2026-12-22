@@ -237,11 +237,18 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       log("terminal shim not written; terminal threads are unavailable", err);
     }
     let url = config.daemonUrl;
+    // Known once the prerequisites were checked.
+    let claudeVersion: () => string | undefined = () => undefined;
     const launch = (): LaunchContext => {
       // The user's statusLine may have changed since the last launch (the relay runs their command).
       if (hookBinDir !== undefined) {
         try {
-          ensureLaunchSettings(config.home, { binDir: hookBinDir, userSettingsPath });
+          const version = claudeVersion();
+          ensureLaunchSettings(config.home, {
+            binDir: hookBinDir,
+            userSettingsPath,
+            ...(version ? { claudeVersion: version } : {}),
+          });
         } catch (err) {
           log("launch settings not refreshed; claude starts with the previous ones", err);
         }
@@ -498,6 +505,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         }),
       log,
     );
+    claudeVersion = () => prerequisites.get()?.claude.version;
     // Live panes (each a pty of the Mac) for health, counted off the request path every 10 s.
     let shellCount: ShellCount | undefined;
     const countShells = async () => {

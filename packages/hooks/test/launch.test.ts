@@ -89,6 +89,15 @@ describe("renderLaunchSettings", () => {
     }
   });
 
+  test("the live text hook is there only when asked for, and never in what `ccx install` writes", () => {
+    const hooks = JSON.parse(renderLaunchSettings(opts, undefined, true)).hooks;
+    expect(hooks.MessageDisplay).toEqual([
+      { hooks: [{ type: "command", command: `/bin/sh ${HOOK} MessageDisplay ${LAUNCH_HOOK_ARG}`, timeout: 2 }] },
+    ]);
+    expect(JSON.parse(renderLaunchSettings(opts)).hooks.MessageDisplay).toBeUndefined();
+    expect(HOOK_EVENTS.map((e) => e.event)).not.toContain("MessageDisplay");
+  });
+
   test("launch commands carry the marker and never equal the globally installed command", () => {
     for (const spec of HOOK_EVENTS) {
       const cmd = launchHookCommand(opts, spec.event);

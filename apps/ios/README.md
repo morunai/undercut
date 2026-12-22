@@ -9,7 +9,8 @@ Bedrock, GLM, …): it only talks to the Undercut daemon, never to Anthropic, an
   each run of tool calls as one line that opens a bottom sheet (Command / Output, a step list, an Agent page),
   the TUI's working line (`thread.activity`), "N tasks running" → Background tasks sheet, permission / trust /
   take-over cards, and the composer (`POST /v1/threads/:id/prompt`). When the daemon's gate refuses a prompt
-  (claude busy, a dialog or a permission prompt on screen) the composer keeps the draft and shows the reason. The
+  (claude busy, a dialog or a permission prompt on screen) the composer keeps the draft and shows the reason; a draft
+  can be written at any time, only Send waits. The
   context ring and statusline popover show only the fields the backend reported. Rename / delete are in the "…"
   menu and on the lists (swipe or long press). "Fork conversation" shows only while `Thread.canFork`. Errors are one
   plain sentence (no ids) with the daemon's raw answer behind "Details".
@@ -63,6 +64,8 @@ Bedrock, GLM, …): it only talks to the Undercut daemon, never to Anthropic, an
   different Mac (fingerprint). A revoked device (`device.revoked`, a 4401 close, or a 401 to the device token) goes
   back to pairing with the reason. "Connect with a token instead" keeps the old URL + `ccx token` form.
   The event stream reconnects by itself (1, 2, 4, 8, then every 15 s), and transcripts reload after a reconnect.
+  Coming back to the app or another network reconnects at once; "Offline" shows only after 3 s. An open terminal
+  whose connection was lost attaches again by itself (5 tries), then offers Reconnect.
 - **Notifications**: local ones (UNUserNotificationCenter) for a new permission request or `needs_input` while the
   app is in the background, one per thread; tapping opens the thread. There is no push/APNs: iOS suspends the app
   about half a minute after it leaves the screen (the app asks for that background time), so alerts arrive only while
@@ -131,7 +134,7 @@ These are for screenshots, UI tests and debugging (see `Ccx/App/LaunchOptions.sw
 - `-ccxResetConfig YES`: forget the saved daemon.
 - `-ccxMockPairing approve|deny|expire|wait`: the pairing screen against a mock Mac (code `K7Q2-M9XD`), then the
   mock daemon; `-ccxPairingStep code|scan` opens that step; `-ccxScanPayload <qr>`: the scanner reads it (the
-  simulator has no camera). `-ccxMockRecovery YES`: a recovery banner. `-ccxMockAcme YES`: adds `acme-ws` (`prj_acme`), a
+  simulator has no camera). `-ccxMockRecovery YES`: a recovery banner. `-ccxMockError YES`: an error card. `-ccxMockAcme YES`: adds `acme-ws` (`prj_acme`), a
   workspace organised in groups like the sidebar mockups; `-ccxFilter input|working|all`: the list's triage filter. `-ccxNoNotificationPrompt YES`: never ask for
   notification permission (UI tests).
 - `-ccxSheet tool|tool2|steps|agent|agentsteps|background|terminals`: open a sheet of the thread; `-ccxChatTop YES`:
