@@ -24,6 +24,7 @@ enum Metrics {
     static let glyphLarge: CGFloat = 15
     static let statusDot: CGFloat = CCXSize.dot
     static let connectionDot: CGFloat = CCXSpace.s6
+    static let unreadDot: CGFloat = 7
     static let countDot: CGFloat = CCXSpace.s6
     /// Working renders as a smaller filled dot than the other glyphs.
     static let workingGlyphScale: CGFloat = 0.7
