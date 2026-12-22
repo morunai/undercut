@@ -216,6 +216,8 @@ struct QueuedPrompt: Identifiable, Equatable, Sendable {
         guard m.kind == .user, m.agentID == nil, let said = m.text?.trimmingCharacters(in: .whitespacesAndNewlines),
               !said.isEmpty else { return false }
         let mine = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The transcript has the pictures themselves where the prompt had their paths.
+        if (m.imageCount ?? 0) > 0, SentAttachments.withoutImageMarks(said) == SentAttachments(mine).text { return true }
         return said == mine || (m.truncated == true && mine.hasPrefix(said))
     }
 }

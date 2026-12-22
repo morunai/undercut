@@ -31,6 +31,19 @@ struct SentAttachments: Equatable, Sendable {
         text = files.isEmpty ? prompt : rest.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// The other way round: the text, then the paths, shell-quoted, one per line.
+    static func prompt(text: String, paths: [String]) -> String {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let files = paths.map(ShellQuote.path).joined(separator: "\n")
+        if files.isEmpty { return text }
+        return text.isEmpty ? files : text + "\n\n" + files
+    }
+
+    /// Claude Code writes "[Image #1]" where it took a pasted path's picture in.
+    static func withoutImageMarks(_ text: String) -> String {
+        text.replacing(/\[Image #\d+\]/, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private static let uploads = "/.ccx/uploads/"
 
     /// The words of a line quoted with `ShellQuote.path`; nil when a quote stays open.

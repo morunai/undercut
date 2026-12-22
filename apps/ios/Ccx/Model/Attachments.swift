@@ -45,10 +45,7 @@ enum Attachments {
 
     /// The prompt as sent: the text, then the attachments' paths on the Mac (shell-quoted, one per line).
     static func prompt(text: String, paths: [String]) -> String {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let files = paths.map(ShellQuote.path).joined(separator: "\n")
-        if files.isEmpty { return text }
-        return text.isEmpty ? files : text + "\n\n" + files
+        SentAttachments.prompt(text: text, paths: paths)
     }
 
     /// "Photo.jpg", "Photo 2.jpg", … : unique among the names already in the composer.
