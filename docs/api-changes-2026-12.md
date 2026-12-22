@@ -22,6 +22,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `thread.pendingInput` | `Thread.pendingInput`, needs_input recomputed from the screen (§12) |
 | `files` | `GET /v1/fs/list`, `/v1/fs/stat`, `/v1/fs/file`, `POST /v1/uploads` (§13) |
 | `transcript.partial` | a reply's text while Claude writes it (§14) |
+| `thread.interrupt` | prompts while Claude works, `POST /v1/threads/:id/interrupt` ("Prompts while Claude works") |
 
 ---
 
@@ -1557,6 +1558,41 @@ Client checklist: new types `PendingInput`, `PendingInputKind` (Swift `Thread(�
 thread has no pending permission.
 
 ---
+
+## Prompts while Claude works
+
+Capability `thread.interrupt`. An older daemon answers 400 to `whileWorking` (unknown property) and 404 to the route.
+
+### `POST /v1/threads/:id/prompt` — `PromptRequest.whileWorking` (new, optional)
+
+| `whileWorking` | While Claude works |
+|---|---|
+| absent | 409 `conflict` ("… is working; prompts are accepted when idle"), as before |
+| `"queue"` | Claude Code queues the prompt and reads it at its next step, or when the turn ends |
+| `"interrupt"` | the turn is stopped (Esc) once the prompt is in the queue, and Claude reads it now |
+
+It changes nothing when Claude is idle. An open dialog, a pending permission, the trust question and text already in
+the input box still answer 409. Send it only when the thread works, so that older daemons keep taking prompts; when
+a thread that looked idle answers 409 "is working", send once more with it.
+
+`PromptResponse.delivery` gained `"queued"`: the prompt waits in Claude Code's queue. `"interrupt"` answers
+`"submitted"`, or `"queued"` when the prompt was not seen in the queue: then nothing was stopped.
+
+Show a queued prompt as waiting until a `user` message with its text arrives in `transcript.appended`; the daemon
+keeps no list of them. Drop what is left a few seconds after the turn ended (it was taken back in the terminal).
+
+### `POST /v1/threads/:id/interrupt` (new, no body) → `{"ok": true}`
+
+Stops the turn: one Esc in the thread's terminal. 200 also when nothing runs; 409 while a dialog, a permission or the
+trust question is open, because Esc would answer it. Text in the input box stays. Prompts queued meanwhile are read at
+once, so this is also "send the queue now".
+
+### Statuses after an interruption
+
+Claude Code sends no `Stop` hook for an interrupted turn, so the daemon reads the screen: within about a second the
+thread is `idle`, or still `working` when it went on with a queued prompt. That holds for Esc in the terminal too. The
+transcript gets a `user` message starting with `[Request interrupted by user`: show it as a note ("Stopped"), not as
+something the user said.
 
 ## Client checklist
 
