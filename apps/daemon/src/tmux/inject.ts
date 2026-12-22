@@ -4,8 +4,9 @@
  * 1. Hook-state gate: the thread must be `idle` (or user-`done`) with no pending PermissionRequest.
  *    `needs_input` / `working` / a pending permission → CcxError("conflict").
  * 2. Screen gate: capture-pane must show an empty input prompt (`ready`). A dialog, the trust dialog,
- *    a busy footer or anything unrecognised → CcxError("conflict"). Text somebody left in the box refuses too, or
- *    (`keepDraft`) goes to Claude Code's own stash with ctrl+s first: Claude Code puts it back after the next prompt.
+ *    a busy footer or anything unrecognised → CcxError("conflict"). With `makeRoom`
+ *    a panel of Claude Code's own (/cost, /model) is closed with Esc, and text somebody left in the box goes to Claude
+ *    Code's stash with ctrl+s: Claude Code puts it back after the prompt. Without it both refuse.
  * 3. Bracketed paste through a named buffer (`load-buffer -b ccx-<uuid>` + `paste-buffer -p -d`), never
  *    `send-keys -l` and never key names for user text.
  * 4. Re-check the screen, then `Enter`. If a dialog appeared in between, the text stays in the type-ahead box
@@ -20,7 +21,7 @@
 import type { PromptRequest, PromptResponse, ThreadStatus } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { ScreenInspector, ScreenState, TmuxServerControl } from "../interfaces";
-import { boxText, classifyScreen, createScreenInspector, showsQueue, showsStash } from "./screen";
+import { boxText, classifyScreen, createScreenInspector, openTitle, showsQueue, showsStash } from "./screen";
 import { promptText } from "./text";
 
 export interface PromptInjectorDeps {
@@ -70,7 +71,7 @@ export class PromptInjector {
   }
 
   /** D25 steps 1–4. The caller holds the thread lock and has started claude (dormant/exited are refused). */
-  async inject(target: PromptTarget, req: PromptRequest, opts: { keepDraft?: boolean } = {}): Promise<PromptResponse> {
+  async inject(target: PromptTarget, req: PromptRequest, opts: { makeRoom?: boolean } = {}): Promise<PromptResponse> {
     const text = promptText(req.text, { asCommand: req.asCommand === true });
     const queueing = req.whileWorking !== undefined;
     if (!PASTE_STATUSES.has(target.status) && !(queueing && target.status === "working")) {
@@ -80,10 +81,11 @@ export class PromptInjector {
       throw new CcxError("conflict", `thread ${target.threadId} is waiting for a permission decision`);
     }
     let before = await this.screen.inspect(target.paneId);
-    const drafted = before === "input_pending" && opts.keepDraft === true && req.submit !== false;
+    const makeRoom = opts.makeRoom === true && req.submit !== false;
+    if (makeRoom && before === "panel") before = await this.closePanel(target);
+    const drafted = makeRoom && before === "input_pending";
     if (drafted) before = await this.stashDraft(target, queueing);
-    if (before !== "ready" && !(queueing && before === "busy"))
-      throw new CcxError("conflict", screenRefusal(target.threadId, before));
+    if (before !== "ready" && !(queueing && before === "busy")) throw await this.refusal(target, before);
     if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) {
       throw new CcxError(
         "conflict",
@@ -124,6 +126,32 @@ export class PromptInjector {
   }
 
   /**
+   * Esc until the panel is gone (one with tabs takes two); returns what the screen shows then. Each Esc only for a
+   * panel on a screen that has answered the one before: on the input box Esc would stop the turn or clear the text.
+   */
+  private async closePanel(target: PromptTarget): Promise<ScreenState> {
+    for (let i = 0; i < CLEAR_TRIES; i++) {
+      const shown = await this.deps.tmux.capturePane(target.paneId, { ansi: true });
+      if (classifyScreen(shown) !== "panel") return classifyScreen(shown);
+      if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) return "panel";
+      await this.deps.tmux.sendKeysToPane(target.paneId, ["Escape"]);
+      let now = shown;
+      for (let j = 0; j < CLEAR_TRIES && (now === shown || classifyScreen(now) === "unknown"); j++) {
+        if (this.settleMs > 0) await Bun.sleep(this.settleMs);
+        now = await this.deps.tmux.capturePane(target.paneId, { ansi: true });
+      }
+      if (now === shown || classifyScreen(now) !== "panel") return classifyScreen(now);
+    }
+    return "panel";
+  }
+
+  private async refusal(target: PromptTarget, state: ScreenState): Promise<CcxError> {
+    const covered = state === "dialog" || state === "panel" || state === "unknown";
+    const capture = covered ? await this.deps.tmux.capturePane(target.paneId).catch(() => "") : "";
+    return new CcxError("conflict", screenRefusal(target.threadId, state, openTitle(capture)));
+  }
+
+  /**
    * Somebody's unsent text out of the box, into Claude Code's stash; returns what the screen shows then. Nothing is
    * lost or sent when that does not work.
    */
@@ -154,7 +182,8 @@ export class PromptInjector {
   }
 
   /**
-   * Stop the current turn: one Esc. False when nothing runs. Refused while a dialog is open: Esc would answer it.
+   * Stop the current turn: one Esc. False when nothing runs. A panel over the box is closed first, also when nothing
+   * runs. Refused while a dialog is open: Esc would answer it.
    * Text the user has in the input box stays there. `pressed` is called right after the Esc.
    */
   async interrupt(target: PromptTarget, pressed?: () => void): Promise<boolean> {
@@ -168,9 +197,15 @@ export class PromptInjector {
       await Bun.sleep(50);
       screen = await this.screen.inspect(target.paneId);
     }
-    if (screen === "dialog" || screen === "trust") {
-      throw new CcxError("conflict", screenRefusal(target.threadId, screen));
+    if (screen === "panel") {
+      screen = await this.closePanel(target);
+      if (screen === "panel") throw await this.refusal(target, screen);
+      if (target.status === "working" && screen === "ready") {
+        pressed?.(); // the turn has ended meanwhile
+        return true;
+      }
     }
+    if (screen === "dialog" || screen === "trust") throw await this.refusal(target, screen);
     if (target.status !== "working" && screen !== "busy") return false;
     if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) {
       throw new CcxError(
@@ -181,7 +216,7 @@ export class PromptInjector {
     await this.deps.tmux.sendKeysToPane(target.paneId, ["Escape"]);
     pressed?.();
     if (screen === "unknown") {
-      // A menu (/cost, /config) covered the box: the Esc closed that, the turn goes on.
+      // A menu covered the box: the Esc closed that, the turn goes on.
       if (this.settleMs > 0) await Bun.sleep(this.settleMs);
       if ((await this.screen.inspect(target.paneId)) !== "busy") return true;
       await this.deps.tmux.sendKeysToPane(target.paneId, ["Escape"]);
@@ -235,10 +270,13 @@ function selectedLine(screen: string): string {
   );
 }
 
-function screenRefusal(threadId: string, state: ScreenState): string {
+function screenRefusal(threadId: string, state: ScreenState, title: string): string {
+  const open = title && ` ("${title}")`;
   switch (state) {
     case "dialog":
-      return `thread ${threadId} shows a dialog; answer it first`;
+      return `thread ${threadId} shows a dialog${open}; answer it first`;
+    case "panel":
+      return `thread ${threadId} shows a panel${open}; close it in the terminal first`;
     case "trust":
       return `thread ${threadId} waits for the folder-trust answer`;
     case "busy":
@@ -246,6 +284,6 @@ function screenRefusal(threadId: string, state: ScreenState): string {
     case "input_pending":
       return `thread ${threadId} already has text in its input box`;
     default:
-      return `thread ${threadId} is not at an empty input prompt`;
+      return `thread ${threadId} is not at an empty input prompt${open}`;
   }
 }

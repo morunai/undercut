@@ -13,6 +13,8 @@
  *   is user type-ahead (`input_pending`).
  * With the input box on screen its frame settles it: no dialog is open unless the hint above the box says so
  * (`Send or clear your message to answer`), whatever the chat above quotes.
+ * - a slash command's panel (2.1.356) takes the place of the input box, below a rule of `▔`, its name first. So does a
+ *   finished plan: only the names in PANELS count. Permissions, questions and the trust question have a `─` rule.
  * Anything not recognised is `unknown`; callers treat every state except `ready` as "do not paste".
  */
 import type { CaptureOptions, ScreenInspector, ScreenState } from "../interfaces";
@@ -27,6 +29,13 @@ export const BUSY = /esc to(?: interrupt|(?: i\w*)?\s*…)/i;
 /** The input box's top or bottom border; a named session has its name in it (`──── Fix login ─`). */
 export const BOX_RULE = /^\s*[─━]{3,}/;
 const PROMPT = "❯";
+const PANEL_RULE = /^▔{20,}$/;
+/**
+ * Panels that Esc closes without a decision, an answer or a running action lost. Not: `Ready to code?` (a plan),
+ * `Login`, `Add directory to workspace` (a form), an IDE extension being installed, a panel's own sub-pages.
+ */
+const PANELS =
+  /^ {2}(?:(?:Settings|Help|Permissions|Plugins) {2,}\S.*|Select model|Theme|Effort|MCP servers|Hooks|Memory|Resume session|Rewind|Skills|Background|Export conversation|Changelog|↯ Fast mode|\/btw .*)$/;
 /** The empty box while prompts wait. Under the cursor its first letter is not dim. */
 const QUEUE_HINT = /^Press up to edit queued/;
 const QUEUED = /⎿\s+Queued\b/;
@@ -68,10 +77,13 @@ export function nonDimText(line: string): string {
 export function classifyScreen(capture: string): ScreenState {
   const plain = stripAnsi(capture);
   const lines = capture.split("\n");
+  const panel = openPanel(plain.split("\n"));
+  if (panel !== undefined && PANELS.test(panel)) return "panel";
   if (!boxOnly(plain.split("\n"))) {
     if (TRUST.test(plain)) return "trust";
     if (DIALOG.test(plain)) return "dialog";
   }
+  if (panel !== undefined) return "unknown"; // a `❯` there is a choice, not the input box
   for (let i = lines.length - 1; i >= 0; i--) {
     const raw = lines[i] ?? "";
     const text = stripAnsi(raw).replace(/^[\s│┃|]+/, "");
@@ -84,6 +96,23 @@ export function classifyScreen(capture: string): ScreenState {
     return rest.replace(/[\s ]+/g, "") === "" ? (busy ? "busy" : "ready") : "input_pending";
   }
   return "unknown";
+}
+
+/** The first line of the panel in place of the input box; undefined when none is open. */
+function openPanel(lines: readonly string[]): string | undefined {
+  const at = lines.findLastIndex((l) => PANEL_RULE.test(l.trimEnd()));
+  const below = lines.slice(at + 1);
+  // The input box, a permission or a question begins with a rule from edge to edge.
+  if (at < 0 || below.some((l) => /^[─━]{20,}/.test(l))) return undefined;
+  return below.find((l) => l.trim() !== "")?.trimEnd() ?? "";
+}
+
+/** What covers the input box, by its own first line: `Login`, `Bash command`, `Ask · Colour`. */
+export function openTitle(capture: string): string {
+  const lines = stripAnsi(capture).split("\n");
+  const at = lines.findLastIndex((l) => /^[▔─━]{20,}/.test(l));
+  const title = (at < 0 ? undefined : lines.slice(at + 1).find((l) => l.trim() !== ""))?.trim() ?? "";
+  return title.split(/ {2,}/)[0]?.slice(0, 60) ?? "";
 }
 
 /** The input box is on screen, between its two borders, and no dialog waits above it. */
