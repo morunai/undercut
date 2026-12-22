@@ -46,6 +46,8 @@ struct ModelSheet: View {
                 if let choice { rows(choice, line) }
             }
             .listStyle(.insetGrouped)
+            .listSectionSpacing(.compact)
+            .contentMargins(.top, CCXSpace.s8, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .overlay { if let choice { empty(choice) } }
             .navigationTitle("Model")

@@ -87,7 +87,7 @@ final class ComposerUITests: XCTestCase {
         let app = launch()
         write(app, "stop, wrong file")
         app.element("composer.send").press(forDuration: 1)
-        let now = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Send now'")).firstMatch
+        let now = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Send now'")).firstMatch
         XCTAssertTrue(now.waitForExistence(timeout: 5))
         screenshot(app, "send-menu")
         now.tap()
@@ -153,17 +153,17 @@ final class ComposerUITests: XCTestCase {
         screenshot(app, shot)
     }
 
-    /// One line beside the buttons; more gets the whole width above them, without losing the keyboard.
+    /// The text has the whole width above the buttons, and grows without losing the keyboard.
     @MainActor
-    func testALongDraftGetsTheWholeWidth() {
+    func testALongDraftGrowsAboveTheButtons() {
         let app = launch("thr_passkeys_redis")
         let field = app.element("composer.field"), plus = app.element("composer.plus")
         write(app, "short")
-        XCTAssertGreaterThan(field.frame.minX, plus.frame.maxX)
-        let narrow = field.frame.width
+        XCTAssertLessThanOrEqual(field.frame.maxY, plus.frame.minY + 10)
+        let low = field.frame.height
         field.typeText(" at first, but then it goes on for long enough to need a second line and a third one")
         wait(for: field, "value CONTAINS 'third one'", timeout: 5)
-        XCTAssertGreaterThan(field.frame.width, narrow + 60)
+        XCTAssertGreaterThan(field.frame.height, low + 15)
         XCTAssertLessThanOrEqual(field.frame.maxY, plus.frame.minY + 10)
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         screenshot(app, "long-draft")

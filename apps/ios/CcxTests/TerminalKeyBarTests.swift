@@ -41,6 +41,7 @@ struct TerminalKeyBarTests {
         }
         let picture = UIGraphicsImageRenderer(bounds: bar.bounds).image { bar.layer.render(in: $0.cgContext) }
         if let folder = ProcessInfo.processInfo.environment["CCX_E2E_SHOTS"] {
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
             try picture.pngData()?.write(to: URL(filePath: folder).appending(path: "terminal-keys.png"))
         }
     }

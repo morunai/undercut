@@ -151,7 +151,7 @@ struct ChatDetailTests {
     // MARK: Composer
 
     /// Typing with an input method (Vietnamese Telex and others keep the word being built as marked text) goes on while the
-    /// field grows from one row to the whole width: same view, same focus, same marked text.
+    /// field grows to several lines: same view, same focus, same marked text.
     @Test func markedTextSurvivesTheFieldGrowing() async throws {
         let store = AppStore(client: MockDaemonClient(options: .init(script: .none)), autoReconnect: false)
         let thread = MockFixture.standard().state.thread(MockFixture.IDs.redisFork)!
@@ -164,11 +164,11 @@ struct ChatDetailTests {
         try await Task.sleep(for: .milliseconds(300))
         let field = try #require(Self.textView(in: window))
         #expect(field.becomeFirstResponder())
-        let narrow = field.bounds.width
-        field.insertText("xin chào, hôm nay mình muốn sửa lại phần giỏ hàng ")
+        let low = field.bounds.height
+        field.insertText("xin chào, hôm nay mình muốn sửa lại phần giỏ hàng, rồi tới trang thanh toán ")
         field.setMarkedText("nhieu", selectedRange: NSRange(location: 5, length: 0))
         try await Task.sleep(for: .milliseconds(500))
-        #expect(field.bounds.width > narrow + 40, "on a row of its own")
+        #expect(field.bounds.height > low + 10, "a second line")
         #expect(Self.textView(in: window) === field)
         #expect(field.isFirstResponder)
         #expect(field.markedTextRange.flatMap(field.text(in:)) == "nhieu")
