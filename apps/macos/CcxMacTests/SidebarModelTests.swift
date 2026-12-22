@@ -181,6 +181,21 @@ final class SidebarModelTests: XCTestCase {
 
     // MARK: Rows
 
+    func testARowSaysWhatClaudeAsks() {
+        func ask(_ id: String, _ tool: String, _ input: [String: Any]) -> [String: Any] {
+            ["id": "perm_\(id)", "threadId": id, "status": "pending", "toolName": tool, "input": input, "toolInput": input,
+             "inputDigest": "d", "createdAt": 1, "expiresAt": 9_999_999_999_999]
+        }
+        let s = state([t("thr_q", status: "needs_input"), t("thr_p", status: "needs_input")], extra: ["permissions": [
+            ask("thr_q", "AskUserQuestion", ["questions": [["question": "Which database?", "options": [["label": "Postgres"]]]]]),
+            ask("thr_p", "ExitPlanMode", ["plan": "# Move the cart"]),
+        ]])
+        let rows = Dictionary(SidebarModel.build(state: s, groups: []).projects[0].ungrouped.flatMap(\.rows).map { ($0.id, $0) },
+                              uniquingKeysWith: { a, _ in a })
+        XCTAssertEqual(rows["thr_q"]?.live, SidebarLive(verb: "Question", detail: "Which database?", waiting: true))
+        XCTAssertEqual(rows["thr_p"]?.live, SidebarLive(verb: "Plan to approve", detail: "", waiting: true))
+    }
+
     func testRowGlyphsLiveLinesAndTags() {
         let perm: [String: Any] = ["id": "perm_1", "threadId": "thr_wait", "status": "pending", "toolName": "Bash",
                                    "toolInput": ["command": "pnpm db:migrate --env stg"], "inputDigest": "d",

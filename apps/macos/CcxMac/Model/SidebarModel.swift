@@ -227,9 +227,15 @@ struct SidebarModel: Equatable, Sendable {
                 live = SidebarLive(verb: verb.isEmpty ? "Working" : verb, detail: detail, waiting: false)
             } else if glyph == .waiting {
                 if let p = permissionByThread[t.id] {
-                    let summary = ToolSummary.summary(toolName: p.toolName, input: p.input)
-                    let detail = summary.isEmpty ? (p.summary ?? "") : summary
-                    live = SidebarLive(verb: p.toolName, detail: firstLine(detail), waiting: true)
+                    switch PermissionAsk(p) {
+                    case .question(let questions):
+                        live = SidebarLive(verb: "Question", detail: firstLine(questions[0].text), waiting: true)
+                    case .plan:
+                        live = SidebarLive(verb: "Plan to approve", detail: "", waiting: true)
+                    case .tool(let name):
+                        let summary = ToolSummary.summary(toolName: name, input: p.input)
+                        live = SidebarLive(verb: name, detail: firstLine(summary.isEmpty ? p.summary ?? "" : summary), waiting: true)
+                    }
                 } else if let q = t.terminalQuestion(hasPermission: false) {
                     // Answerable only in the terminal (§12): what it asks, Review opens the terminal on it.
                     live = SidebarLive(verb: "In the terminal", detail: q.rowText, waiting: true)
