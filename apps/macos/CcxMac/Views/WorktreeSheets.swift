@@ -186,7 +186,11 @@ struct NewWorktreeSheet: View {
                 .onChange(of: highlighted) { if rows.indices.contains(highlighted) { proxy.scrollTo(rows[highlighted].id) } }
             }
             HStack {
-                Text("↑↓ to move · Return to pick · Esc to close").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                if busy {
+                    CreatingLabel()
+                } else {
+                    Text("↑↓ to move · Return to pick · Esc to close").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+                }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Create") { if rows.indices.contains(highlighted) { choose(rows[highlighted]) } }
@@ -209,6 +213,7 @@ struct NewWorktreeSheet: View {
     }
 
     private func choose(_ row: BranchRow) {
+        guard !busy else { return }
         switch row {
         case .branch(let b, _, _):
             if let at = b.checkedOutAt {
@@ -229,6 +234,7 @@ struct NewWorktreeSheet: View {
 
     /// A branch checked out in a worktree made outside ccx: open a Claude thread there (ccx never owns that folder).
     private func openIn(_ path: String) {
+        guard !busy else { return }
         busy = true
         Task {
             if let t = await model.store.newThread(projectId: projectId, kind: .claude, inWorktree: path) {
@@ -240,6 +246,7 @@ struct NewWorktreeSheet: View {
     }
 
     private func create(_ pick: BranchPick) {
+        guard !busy else { return }
         busy = true
         error = nil
         Task {
@@ -343,6 +350,16 @@ private struct BranchRowView: View {
     }
 }
 
+/// The fetch and the checkout can take seconds.
+private struct CreatingLabel: View {
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text("Creating the thread…").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+        }
+    }
+}
+
 private struct Tag: View {
     var text: String
     var body: some View {
@@ -419,6 +436,7 @@ private struct BaseStep: View {
             HStack {
                 Button("Back") { back() }
                 Spacer()
+                if busy { CreatingLabel() }
                 Button("Create Thread") { create(base, picker.hasRemote && fetch) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)

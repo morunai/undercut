@@ -11,10 +11,16 @@ final class ChatDraft {
     }
     private(set) var sending = false
     private(set) var notice: String?
+    /// How many messages were delivered: the chat goes to its end after each.
+    private(set) var sent = 0
+    /// Requests to put the cursor in the composer.
+    private(set) var focusRequests = 0
 
     let threadId: String
 
     init(threadId: String) { self.threadId = threadId }
+
+    func focus() { focusRequests += 1 }
 
     func canSend(in model: AppModel) -> Bool {
         let store = model.store
@@ -40,10 +46,12 @@ final class ChatDraft {
                 let response = try await model.api.sendPrompt(threadId: threadId, text: prompt)
                 switch response.ok ? response.delivery : nil {
                 case .submitted:
+                    sent += 1
                     if text == prompt { text = "" }
                 case .pending:
                     notice = "Your message is waiting in the terminal."
                 case .launched:
+                    sent += 1
                     // Claude starts with it as its first message: keeping the draft would invite a second send.
                     if text == prompt { text = "" }
                     notice = "Claude started with your message."
@@ -88,7 +96,12 @@ struct ChatComposer: View {
                 .help("Send (Return) · New line (Shift-Return)")
             }
             .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 8)
-            .background(Color.ccxChatWell, in: .rect(cornerRadius: 14))
+            // Behind the text and Send, so only the space around them gets here.
+            .background {
+                RoundedRectangle(cornerRadius: 14).fill(Color.ccxChatWell)
+                    .onTapGesture { editor.window?.makeFirstResponder(editor) }
+                    .accessibilityHidden(true)
+            }
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Chrome.hairline))
             .dropDestination(for: URL.self) { urls, _ in
                 guard urls.contains(where: \.isFileURL) else { return false }
@@ -102,7 +115,20 @@ struct ChatComposer: View {
         }
         .frame(maxWidth: ChatLayout.maxWidth * k)
         .padding(.horizontal, 24).padding(.vertical, 12)
-        .onAppear { editor.uploader = model.terminals.uploader(for: .thread(draft.threadId)) }
+        .onAppear {
+            editor.uploader = model.terminals.uploader(for: .thread(draft.threadId))
+            focusEditor()
+        }
+        .onChange(of: draft.focusRequests) { focusEditor() }
+    }
+
+    /// Once the editor is in its window, unless the other pane or an overlay has the keyboard by then.
+    private func focusEditor() {
+        DispatchQueue.main.async {
+            guard model.activeThread?.id == draft.threadId, let window = editor.window,
+                  !InputCapture.shared.isCaptured(in: window) else { return }
+            window.makeFirstResponder(editor)
+        }
     }
 }
 

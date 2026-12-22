@@ -58,7 +58,8 @@ struct CommandPalette: View {
     @State private var index = 0
 
     var body: some View {
-        let items = PaletteSearch.rank(allItems, query: query)
+        // The keyboard moves through these and Return runs one of them: only what is drawn.
+        let items = Array(PaletteSearch.rank(allItems, query: query).prefix(60))
         ZStack(alignment: .top) {
             Color.black.opacity(0.25)
                 .ignoresSafeArea()
@@ -84,18 +85,19 @@ struct CommandPalette: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 1) {
-                            ForEach(Array(items.prefix(60).enumerated()), id: \.element.id) { i, item in
+                            ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
                                 PaletteRow(item: item, selected: i == index)
                                     .id(item.id)
                                     .onTapGesture { index = i; run(items) }
                             }
                             if items.isEmpty {
-                                Text("No matches").font(.system(size: 12.5)).foregroundStyle(Chrome.textTertiary).padding(20)
+                                Text("No matches").font(.system(size: 12.5)).foregroundStyle(Chrome.textTertiary)
+                                    .frame(maxWidth: .infinity).frame(height: 33)
                             }
                         }
                         .padding(6)
                     }
-                    .frame(height: min(360, CGFloat(max(items.prefix(60).count, 1)) * 33 + 12))
+                    .frame(height: min(360, CGFloat(max(items.count, 1)) * 33 + 12))
                     .onChange(of: index) { _, i in
                         if i < items.count { proxy.scrollTo(items[i].id) }
                     }
@@ -132,7 +134,7 @@ struct CommandPalette: View {
             ("new-claude", "New Claude Thread", "sparkle", "⌘N"),
             ("new-worktree", "New Worktree Thread", "arrow.triangle.branch", "⇧⌘N"),
             ("add-project", "Add Project…", "folder.badge.plus", "⌘O"),
-            ("fork", "Fork Current Thread", "arrow.triangle.branch", nil),
+            ("fork", "Fork Current Thread", "arrow.turn.down.right", nil),
             ("rename", "Rename Current Thread…", "pencil", nil),
             ("panel", "Toggle Agents Panel", "sidebar.right", "⌘B"),
             ("settings", "Settings…", "gearshape", "⌘,"),

@@ -186,3 +186,77 @@ final class PaletteSearchTests: XCTestCase {
         XCTAssertEqual(PaletteSearch.rank(items, query: "next").map(\.title), ["Fix the next page", "Go to Next Waiting Thread"])
     }
 }
+
+/// The window's tabs with a split (⌘D) and landing pages.
+@MainActor
+final class TabSelectionTests: XCTestCase {
+    private let a = TabID.thread("a"), b = TabID.thread("b"), c = TabID.thread("c")
+
+    private func model() -> AppModel {
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
+        let model = AppModel(config: config, api: FakeAPI(), defaults: scratchDefaults())
+        for tab in [a, b, c] { model.open(tab) }
+        model.select(a)
+        return model
+    }
+
+    func testATabIsNeverInBothPanes() {
+        let m = model()
+        m.toggleSplit()
+        XCTAssertEqual(m.split, b)
+        // The right neighbour takes over: the tab the split showed.
+        m.close(a)
+        XCTAssertEqual(m.selectedTab, b)
+        XCTAssertNil(m.split)
+
+        let n = model()
+        n.toggleSplit()
+        n.selectNextTab()
+        XCTAssertEqual([n.selectedTab, n.split], [b, a], "the panes swap, as on a click")
+        n.selectTab(number: 1)
+        XCTAssertEqual([n.selectedTab, n.split], [a, b])
+        n.selectTab(number: 9)
+        XCTAssertEqual([n.selectedTab, n.split], [c, b])
+        n.open(b)
+        XCTAssertEqual(n.selectedTab, b)
+        XCTAssertNil(n.split)
+    }
+
+    func testClosingTheSplitTabEndsTheSplit() {
+        let m = model()
+        m.toggleSplit()
+        m.splitFocused = true
+        m.close(b)
+        XCTAssertEqual(m.selectedTab, a)
+        XCTAssertNil(m.split)
+        XCTAssertFalse(m.splitFocused)
+        m.toggleSplit()
+        XCTAssertEqual(m.split, c)
+        m.closeOtherTabs(a)
+        XCTAssertNil(m.split)
+    }
+
+    func testTabShortcutsLeaveALandingPage() {
+        let m = model()
+        m.worktreeLanding = "/tmp/app/wt"
+        m.selectTab(number: 1)
+        XCTAssertNil(m.worktreeLanding)
+        m.projectLanding = "prj_1"
+        m.selectPreviousTab()
+        XCTAssertNil(m.projectLanding)
+        XCTAssertEqual(m.selectedTab, c)
+    }
+
+    func testNotNowHoldsForThatExitOnly() {
+        let m = model()
+        func ended(_ at: Int, id: String = "a") -> CcxThread {
+            Fixtures.thread(Fixtures.threadJSON(id: id, kind: "terminal", extra: ["lastExit": ["what": "claude", "at": at], "resumable": true]))
+        }
+        XCTAssertNotNil(m.exitToShow(ended(1)))
+        m.dismissExit(ended(1))
+        m.dismissExit(ended(1, id: "b"))
+        XCTAssertNil(m.exitToShow(ended(1)))
+        XCTAssertNil(m.exitToShow(ended(1, id: "b")))
+        XCTAssertNotNil(m.exitToShow(ended(2)), "claude ended again")
+    }
+}

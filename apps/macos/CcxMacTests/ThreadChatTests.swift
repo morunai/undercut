@@ -195,6 +195,21 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertFalse(position(-600, 5000).isNearEnd)
     }
 
+    func testOnlyNewContentGlidesNotAResize() {
+        func position(_ height: CGFloat, width: CGFloat = 500, viewport: CGFloat = 400, scale: CGFloat = 1) -> ChatPosition {
+            ChatPosition(content: CGRect(x: 0, y: -600, width: width, height: height), viewport: viewport, scale: scale)
+        }
+        let end = position(1000)
+        XCTAssertTrue(position(1100).hasNewContent(since: end))
+        XCTAssertFalse(position(1000, viewport: 360).hasNewContent(since: end), "the composer grew")
+        XCTAssertFalse(position(1100, width: 420).hasNewContent(since: end), "the window is narrower")
+        XCTAssertFalse(position(1100, scale: 1.1).hasNewContent(since: end), "larger text")
+        XCTAssertFalse(position(900).hasNewContent(since: end))
+        // They are still followed.
+        XCTAssertTrue(position(1000, viewport: 360).shouldFollow(from: end))
+        XCTAssertTrue(position(1100, width: 420).shouldFollow(from: end))
+    }
+
     func testOnlyRowsBehindTheNewestOneArrive() {
         let messages = (0..<4).map { i in
             Fixtures.decode(TranscriptMessage.self, ["kind": "assistant_text", "uuid": "m\(i)", "sessionId": "s", "ts": i, "text": "\(i)"])
@@ -254,12 +269,14 @@ final class ThreadChatTests: XCTestCase {
             await draft.send(in: model)?.value
             XCTAssertEqual(draft.text, "Dự án mới")
             XCTAssertNotNil(draft.notice)
+            XCTAssertEqual(draft.sent, 0)
             if delivery == .pending { XCTAssertTrue(draft.notice?.contains("waiting in the terminal") == true) }
         }
         api.promptResult = PromptResponse(delivery: .submitted, ok: true)
         await draft.send(in: model)?.value
         XCTAssertEqual(draft.text, "")
         XCTAssertNil(draft.notice)
+        XCTAssertEqual(draft.sent, 1)
         XCTAssertFalse(draft.sending)
         XCTAssertEqual(api.calls, Array(repeating: "prompt thr_1 Dự án mới", count: 3))
     }

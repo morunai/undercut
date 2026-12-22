@@ -73,7 +73,8 @@ struct ThreadPane: View {
 
             switch ThreadPaneContent.of(thread) {
             case .unmanaged:
-                UnmanagedNotice(thread: thread)
+                // Its own state per thread: a refusal must not carry over to another session.
+                UnmanagedNotice(thread: thread).id(thread.id)
             case .openElsewhere(let elsewhere):
                 OpenElsewhereNotice(thread: thread, elsewhere: elsewhere)
             case .terminal:
@@ -125,7 +126,7 @@ struct ThreadPane: View {
     private var hasBanner: Bool {
         (model.store.openElsewhere(thread.id) != nil && { if case .terminal = ThreadPaneContent.of(thread) { true } else { false } }())
             || (thread.awaitingTrust == true && TabExitState.of(thread) == nil)
-            || model.store.state.pendingPermission(forThread: thread.id) != nil || TabExitState.of(thread) != nil
+            || model.store.state.pendingPermission(forThread: thread.id) != nil || model.exitToShow(thread) != nil
             || thread.terminalQuestion(hasPermission: false) != nil
     }
 }
@@ -207,7 +208,9 @@ private struct ThreadHeader: View {
                     Chip(text: branch, symbol: "arrow.triangle.branch",
                          tint: WorktreeFolder.mismatched(thread) ? Color.ccxStatusNeedsInputFg : Chrome.textSecondary)
                 }
-                .menuStyle(.borderlessButton)
+                // Not borderlessButton: that keeps only the label's icon and text, in its own size and colour.
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help(WorktreeFolder.mismatched(thread)
@@ -229,7 +232,7 @@ private struct ThreadHeader: View {
                 .help("Run claude in this shell")
             }
             if !thread.isUnmanaged && thread.canFork != false {
-                BarButton(symbol: "arrow.triangle.branch", help: "Fork into a new tab") { model.fork(thread.id) }
+                BarButton(symbol: "arrow.turn.down.right", help: "Fork into a new tab") { model.fork(thread.id) }
             }
             if !thread.isUnmanaged {
                 let count = store.terminals(forThread: thread.id).count
@@ -259,12 +262,14 @@ private struct ThreadHeader: View {
             Menu {
                 ThreadMenuItems(thread: thread)
             } label: {
-                Image(systemName: "ellipsis").font(.system(size: 12, weight: .semibold)).foregroundStyle(Chrome.textSecondary)
-                    .frame(width: 24, height: 22).contentShape(Rectangle())
+                Image(systemName: "ellipsis").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Chrome.textSecondary)
+                    .frame(width: 26, height: 24).contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
+            .modifier(BarHighlight())
             .help("More")
         }
     }

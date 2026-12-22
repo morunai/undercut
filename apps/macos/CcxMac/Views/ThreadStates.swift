@@ -44,11 +44,9 @@ enum TabExitState: Equatable {
 struct ExitBanner: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
-    /// Dismissed for this exit (`lastExit.at`): a terminal tab whose claude ended normally is still a working shell.
-    @State private var dismissedAt: Int?
 
     var body: some View {
-        if let state = TabExitState.of(thread), dismissedAt == nil || dismissedAt != thread.lastExit?.at {
+        if let state = model.exitToShow(thread) {
             switch state {
             case .shellExited(let code):
                 Banner(symbol: "terminal", tint: .ccxStatusIdleDot,
@@ -63,7 +61,7 @@ struct ExitBanner: View {
                        title: "Claude ended",
                        detail: "The conversation is saved. Resume picks it up where it stopped.") {
                     if thread.kind == .terminal {
-                        Button("Not Now") { dismissedAt = thread.lastExit?.at }.buttonStyle(SecondaryButtonStyle())
+                        Button("Not Now") { model.dismissExit(thread) }.buttonStyle(SecondaryButtonStyle())
                     }
                     Button("Resume Conversation") { model.startClaude(thread.id, resume: sid) }.buttonStyle(PrimaryButtonStyle())
                         .accessibilityIdentifier("exit.resume")
@@ -76,7 +74,7 @@ struct ExitBanner: View {
                            : "Claude failed to start",
                        detail: reason.map { "Reason: \($0). Retry starts a new conversation." } ?? "Retry starts a new conversation in this tab.") {
                     if thread.kind == .terminal {
-                        Button("Not Now") { dismissedAt = thread.lastExit?.at }.buttonStyle(SecondaryButtonStyle())
+                        Button("Not Now") { model.dismissExit(thread) }.buttonStyle(SecondaryButtonStyle())
                     }
                     Button("Retry") { model.startClaude(thread.id) }.buttonStyle(PrimaryButtonStyle())
                         .accessibilityIdentifier("exit.retry")

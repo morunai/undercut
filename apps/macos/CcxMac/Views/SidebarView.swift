@@ -71,9 +71,11 @@ private struct SidebarTopBar: View {
                 Image(systemName: "plus").font(.system(size: 12.5, weight: .medium)).foregroundStyle(SB.muted)
                     .frame(width: 26, height: 24).contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
+            .modifier(BarHighlight())
             .help("New…")
             BarButton(symbol: "sidebar.left", help: "Hide Sidebar (⌃⌘S)") { model.toggleSidebar() }
         }
@@ -652,11 +654,17 @@ struct ThreadMenuItems: View {
     var thread: CcxThread
     /// Where "Change Icon…" opens its picker (default: the thread's tab).
     var iconPicker: IconPickerTarget?
+    /// Renames in place (a tab); nil: in a sheet.
+    var rename: (() -> Void)?
 
     var body: some View {
         let t = thread
         Button("Open") { model.open(.thread(t.id)) }
-        Button("Rename…") { model.sheet = .renameThread(t.id) }
+        if let rename {
+            Button("Rename", action: rename)
+        } else {
+            Button("Rename…") { model.sheet = .renameThread(t.id) }
+        }
         if model.daemon.supports("thread.icon") {
             Button("Change Icon…") { model.iconPicker = iconPicker ?? .tab(t.id) }
         }
@@ -749,8 +757,7 @@ private struct SidebarFooter: View {
                 Image(systemName: "folder.badge.plus")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Color(sbHex: 0x9a9aa3))
-                    .frame(width: 24, height: 22)
-                    .contentShape(Rectangle())
+                    .modifier(BarHighlight())
             }
             .buttonStyle(.plain)
             .help("Add Project… (⌘O)")

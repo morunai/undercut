@@ -36,9 +36,9 @@ private struct FileSendRow: View {
             if failed {
                 Button("Retry") { sends.retry(send.id) }.controlSize(.small)
             }
-            Button { sends.cancel(send.id) } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)) }
-                .buttonStyle(.plain).foregroundStyle(Chrome.textSecondary)
-                .help(failed ? "Dismiss" : "Cancel").accessibilityLabel(failed ? "Dismiss" : "Cancel sending \(send.name)")
+            CardCloseButton(help: failed ? "Dismiss" : "Cancel", label: failed ? "Dismiss" : "Cancel sending \(send.name)") {
+                sends.cancel(send.id)
+            }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .frame(width: 340)

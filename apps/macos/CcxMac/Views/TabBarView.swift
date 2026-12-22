@@ -126,6 +126,7 @@ private struct TabItem: View {
                     .truncationMode(.middle)
                     .frame(minWidth: 24, maxWidth: compact ? 130 : 180, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    .help(title)
                 if model.split == tab {
                     Image(systemName: "rectangle.split.2x1").font(.system(size: 9.5)).foregroundStyle(Chrome.textTertiary)
                         .help("Shown side by side")
@@ -177,9 +178,8 @@ private struct TabItem: View {
             Button("Close Tab") { model.close(tab) }
             Button("Close Other Tabs") { model.closeOtherTabs(tab) }
             if case .thread(let id) = tab, let t = model.store.thread(id) {
-                Button("Rename Tab") { beginRename() }
                 Divider()
-                ThreadMenuItems(thread: t)
+                ThreadMenuItems(thread: t, rename: beginRename)
             }
         }
         .accessibilityElement(children: .contain)
