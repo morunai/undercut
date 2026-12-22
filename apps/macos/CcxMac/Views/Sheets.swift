@@ -33,6 +33,8 @@ struct SheetHost: View {
                 MoveWorktreeSheet(threadId: id)
             case .remoteFolder:
                 RemoteFolderSheet()
+            case .fullDiskAccess:
+                FullDiskAccessSheet()
             }
         }
         .frame(width: request.width)

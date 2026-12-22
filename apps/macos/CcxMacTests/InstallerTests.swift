@@ -497,6 +497,38 @@ final class FolderAccessTests: XCTestCase {
         XCTAssertNotEqual(h, on)
     }
 
+    func testFullDiskAccessIsOfferedOnceARunWhileOffUntilToldNotTo() async {
+        let defaults = scratchDefaults()
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47997"])
+        let api = FakeAPI()
+        func opened(_ status: FullDiskAccessStatus?, sheet: SheetRequest? = nil) async -> AppModel {
+            var h = HealthInfo(version: "0.2.0", capabilities: [])
+            h.fullDiskAccess = status.map { FullDiskAccess(helper: "/h", sessions: true, status: $0) }
+            api.healthResult = h
+            let manager = DaemonManager(config: config, api: api, bundled: nil, defaults: defaults)
+            manager.finishOnboarding()
+            let model = AppModel(config: config, api: api, daemon: manager, defaults: defaults)
+            model.sheet = sheet
+            await model.offerFullDiskAccess(every: .milliseconds(1), attempts: 3)
+            return model
+        }
+        let on = await opened(.granted), without = await opened(nil), busy = await opened(.denied, sheet: .pairPhone)
+        XCTAssertNil(on.sheet)
+        XCTAssertNil(without.sheet, "no helper: nothing to turn on")
+        XCTAssertEqual(busy.sheet, .pairPhone, "another sheet stays")
+
+        let off = await opened(.denied)
+        XCTAssertEqual(off.sheet, .fullDiskAccess)
+        off.sheet = nil
+        await off.offerFullDiskAccess(every: .milliseconds(1))
+        XCTAssertNil(off.sheet, "once a run")
+        let next = await opened(.denied)
+        XCTAssertEqual(next.sheet, .fullDiskAccess, "again the next time")
+        next.neverOfferFullDiskAccess()
+        let never = await opened(.denied)
+        XCTAssertNil(never.sheet)
+    }
+
     func testCopyAsksOrSendsToSettings() {
         let pending = FolderAccess.lenientList([folder("desktop", "pending", projects: 2)])
         XCTAssertEqual(FolderAccessCopy.title(pending), "Allow \(Brand.name) to access your Desktop folder")

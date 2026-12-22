@@ -85,6 +85,9 @@ struct MainView: View {
             if !widthLoaded { sidebarWidth = model.initialSidebarWidth; widthLoaded = true }
             model.start()
         }
+        .task(id: model.canOfferFullDiskAccess) {
+            if !AppModel.isUnitTestHost { await model.offerFullDiskAccess() }
+        }
         .preferredColorScheme(.dark)
     }
 }
