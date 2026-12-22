@@ -86,7 +86,34 @@ struct TurnFold: Sendable, Equatable {
 final class OpenFolds {
     private(set) var ids: Set<String> = []
 
-    func toggle(_ fold: TurnFold) { ids.formSymmetricDifference([fold.id]) }
+    func toggle(_ fold: TurnFold) { toggle(fold.id) }
+    /// Also long messages, by their row's id.
+    func toggle(_ id: String) { ids.formSymmetricDifference([id]) }
+}
+
+/// Whether the last turn is shown as still running. It is until the reader is back at the end: folding a turn while it is
+/// read would pull the text away.
+@MainActor
+final class RunningTurn {
+    private var wasOpen = false
+
+    func isOpen(_ open: Bool, atEnd: Bool) -> Bool {
+        wasOpen = open || (wasOpen && !atEnd)
+        return wasOpen
+    }
+}
+
+/// What the hand feels when the chat on screen stops working.
+enum TurnHaptic {
+    case finished, needsYou
+
+    /// `worked`: how long the turn took, nil when it was not seen to begin. A short one, or one you stopped, says nothing.
+    static func of(from old: ThreadStatus?, to new: ThreadStatus?, worked: TimeInterval?, stopped: Bool) -> TurnHaptic? {
+        guard let old, let new, old != new else { return nil }
+        if new == .needsInput { return .needsYou }
+        guard old == .working, new == .idle || new == .done, !stopped, let worked, worked >= 5 else { return nil }
+        return .finished
+    }
 }
 
 extension ChatItem {

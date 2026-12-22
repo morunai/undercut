@@ -60,6 +60,12 @@ enum Format {
         return d < 10 ? "now" : duration(d) + " ago"
     }
 
+    /// "src/cart.ts" for a file in `folder`, else the path without the home folder.
+    static func relativePath(_ path: String, to folder: String?) -> String {
+        guard let folder, !folder.isEmpty, path.hasPrefix(folder + "/") else { return shortPath(path) }
+        return String(path.dropFirst(folder.count + 1))
+    }
+
     static func shortPath(_ path: String) -> String {
         path.replacingOccurrences(of: "/Users/[^/]+", with: "~", options: .regularExpression)
     }
