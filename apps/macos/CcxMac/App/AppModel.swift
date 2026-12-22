@@ -175,6 +175,9 @@ final class AppModel {
             guard case .thread(let id) = target else { return false }
             return self?.histories[id]?.isScrolledBack ?? false
         }
+        terminals.onClose = { [weak self] target in
+            if case .thread(let id) = target { self?.histories.removeValue(forKey: id)?.dispose() }
+        }
         terminals.folders = { [weak self] target in self?.folders(of: target) }
         terminals.onClick = { [weak self] in
             guard let self, self.visiblePeek != nil, !self.peekBehind else { return }
@@ -591,9 +594,12 @@ final class AppModel {
         return h
     }
 
-    /// Typing while scrolled back jumps to live first; the wheel refreshes the position indicator.
+    /// Typing while scrolled back jumps to live first; the wheel refreshes the position indicator, which is polled only
+    /// while the terminal is on screen.
     func wire(_ session: TerminalSession, to history: ThreadHistory) {
         session.jumpToLive = { [weak history] in await history?.jumpToLive() }
+        session.onShownChange = { [weak history] shown in history?.isShown = shown }
+        history.isShown = session.isShown
     }
 
     func terminalSession(_ target: PtyTarget) -> TerminalSession {
