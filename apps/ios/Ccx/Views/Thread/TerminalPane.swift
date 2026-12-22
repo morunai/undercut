@@ -294,7 +294,8 @@ private struct ExitOverTerminal: View {
             .accessibilityIdentifier("exit.action")
         }
         .padding(CCXSpace.s16)
-        .glassEffect(.regular, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
+        .background(Color.ccxSurfaceRaised, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: CCXRadius.xl, style: .continuous).strokeBorder(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
         .padding(.horizontal, CCXSpace.s12)
     }
 }

@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Bottom overlay of the chat: the card that takes the composer slot (permission, trust dialog, resume)
-/// above a floating glass composer. Both are system Liquid Glass and morph into each other via `glassEffectID`.
+/// above a floating glass composer.
 struct ComposerArea: View {
     @Environment(AppStore.self) private var store
     let thread: CcxThread
@@ -11,7 +11,6 @@ struct ComposerArea: View {
     var showTerminal: () -> Void = {}
     /// A prompt was delivered.
     var sent: () -> Void = {}
-    @Namespace private var glass
 
     var body: some View {
         let permission = store.state.pendingPermission(forThread: thread.id)
@@ -19,32 +18,25 @@ struct ComposerArea: View {
             VStack(spacing: CCXSpace.s8) {
                 if thread.awaitingTrust == true {
                     TrustCard(thread: thread, showTerminal: showTerminal)
-                        .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 } else if let permission, !thread.isUnmanaged {
                     PermissionCard(request: permission, showTerminal: showTerminal)
                         .id(permission.id)
-                        .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 } else if let question = thread.terminalQuestion(hasPermission: false) {
                     TerminalQuestionCard(question: question, showTerminal: showTerminal)
-                        .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 } else if let elsewhere = thread.openElsewhere, selection == .main {
                     TakeoverCard(thread: thread, elsewhere: elsewhere)
-                        .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 } else if thread.isUnmanaged && selection == .main {
                     AdoptCard(thread: thread)
-                        .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 } else if let exit = ExitState.of(thread), selection == .main {
                     ExitCard(thread: thread, exit: exit, showTerminal: showTerminal)
-                        .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 } else if isShellOnly {
                     StartClaudeCard(thread: thread, showTerminal: showTerminal)
-                        .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 }
                 // A plain shell has nothing to chat with: the card above offers Start Claude instead of a dead field.
@@ -509,7 +501,8 @@ struct SlotCard<Content: View>: View {
         }
         .tint(Color.ccxAccentSolid) // white on the solid accent passes AA; on the default blue it doesn't
         .padding(CCXSpace.s16)
-        .glassEffect(.regular, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
+        .background(Color.ccxSurfaceRaised, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: CCXRadius.xl, style: .continuous).strokeBorder(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
     }
 }
 

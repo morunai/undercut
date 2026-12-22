@@ -56,7 +56,7 @@ struct TerminalsSheet: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .safeAreaBar(edge: .bottom, spacing: 0) {
                 Button {
                     creating = true
                     Task {
@@ -98,6 +98,7 @@ struct TerminalsSheet: View {
             Button("Rename") {
                 if let t = renaming { Task { await store.renameTerminal(t.id, to: newTitle) } }
             }
+            .disabled(newTitle.allSatisfy(\.isWhitespace))
         }
         .opensPorts()
         .accessibilityIdentifier("terminals.sheet")

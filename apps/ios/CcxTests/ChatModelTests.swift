@@ -20,7 +20,7 @@ struct ChatModelTests {
         #expect(set.printedLines == nil)
         #expect(set.noteText == "Set model to Sonnet for this session only")
         let quiet = [command("m", ["command": .string("/model")]), command("k", ["output": .string("Kept model as `Opus`")])]
-        #expect(quiet.allSatisfy(\.isUnseen))
+        #expect(quiet.map(\.isUnseen) == [true, true])
         #expect(!set.isUnseen && !command("h", ["command": .string("/model haiku")]).isUnseen)
     }
 

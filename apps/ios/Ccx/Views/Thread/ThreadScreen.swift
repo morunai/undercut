@@ -19,6 +19,7 @@ struct ThreadScreen: View {
     let threadId: String
 
     @State private var tab: ThreadTab = .chat
+    @State private var width: CGFloat?
     @State private var sheet: ChatSheet?
     @State private var laneTerminal: Lane?
     @State private var renaming: ManagedObject?
@@ -79,6 +80,7 @@ struct ThreadScreen: View {
                              unavailableReason: thread.isUnmanaged ? "Started outside \(Brand.name): there is no tmux window to attach to." : nil)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onChange(of: tab) { router.tabs[threadId] = tab }
         .navigationTitle(thread.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -99,8 +101,8 @@ struct ThreadScreen: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(Color.ccxTextTertiary)
                         }
-                        // Clear of the buttons beside it.
-                        .padding(.horizontal, CCXSpace.s8)
+                        // Clear of the one button on its left and the two on its right.
+                        .frame(maxWidth: width.map { max(120, $0 - 196) })
                         .contentShape(.rect)
                     }
                     .menuTint()
