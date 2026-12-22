@@ -121,6 +121,10 @@ ccx thread list
 
 - **Rename:** double-click a project, group or tab name (or right-click → Rename). A project's name is only what the
   sidebar shows; the folder is not touched.
+- **Thread icons:** each thread shows an icon for the kind of work, taken from its title ("Fix login" gets a key), with
+  its status around it: solid amber with **!** waits for you, solid red with **×** failed, a blue outline fills while
+  Claude works. To choose another one, right-click a thread (on iPhone hold it) → **Change Icon…**. Claude can choose one too
+  (`set_icon`) but never replaces yours; **Automatic** goes back to the title's.
 - **Worktrees no thread works in** (Claude's own, a tool's, made by hand) are hidden by default: the **⎇ N** button
   at the right of the project header counts them (an amber dot: some have uncommitted changes) and lists them right
   under the header (or Show Worktrees in the project's right-click menu). Click one to see it and start Claude or a
@@ -147,6 +151,10 @@ ccx thread list
   front, leaving a handle at the edge that brings the card back. The file also gets its own tab:
   **Open as Tab** (or its tab) shows it full size. It follows the file as it changes, so a plan Claude is writing
   stays current.
+- **Threads waiting for you:** ⌃⌘↓ (**Go to Next Waiting Thread**) opens the next one, in any project
+  (in another Mac's window: that Mac's). The Dock icon shows how many are waiting on this Mac.
+- **Permission requests** show above the terminal with **Allow** and **Deny**. When the line there is shortened, **Review…**
+  shows the whole command or path first, with its other inputs; a click on the line does too.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **Translucent terminal:** Settings → Terminal → Background opacity (85% out of the box; 100% turns it off).
   Below 100%, the desktop behind the window shows through the terminals, blurred as much as **Blur** says; text and

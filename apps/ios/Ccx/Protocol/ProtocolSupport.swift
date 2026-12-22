@@ -308,7 +308,20 @@ enum JSONValue: Codable, Sendable, Hashable {
 }
 
 extension JSONAny {
-    var jsonValue: JSONValue { (try? JSONValue(encoding: self)) ?? .null }
+    var jsonValue: JSONValue { Self.jsonValue(value) }
+
+    /// By the types `JSONAny` decodes to. Encoding and decoding each value again took most of the time of a tool row's title.
+    private static func jsonValue(_ value: Any) -> JSONValue {
+        switch value {
+        case let s as String: .string(s)
+        case let b as Bool: .bool(b)
+        case let n as Int64: .number(Double(n))
+        case let n as Double: .number(n)
+        case let a as [Any]: .array(a.map(jsonValue))
+        case let o as [String: Any]: .object(o.mapValues(jsonValue))
+        default: .null
+        }
+    }
 }
 
 extension Dictionary where Key == String, Value == JSONValue {

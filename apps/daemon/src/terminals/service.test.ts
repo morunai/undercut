@@ -172,8 +172,10 @@ describe("child terminals", () => {
     await waitUntil(() => paneText(t.id).includes("alive-again"));
 
     tmuxRaw(socket, "kill-window", "-t", `=ccx:=${t.id}`);
+    // `sh`, or what a pass that still saw the first shell called it.
+    const title = store.getTerminal(t.id)?.title as string;
     const recovered = await svc.recover();
-    expect(recovered).toEqual([{ terminalId: t.id, threadId: "thr_a", title: "sh" }]);
+    expect(recovered).toEqual([{ terminalId: t.id, threadId: "thr_a", title }]);
     expect(store.getTerminal(t.id)?.lastExit).toMatchObject({ what: "shell", reason: "recovery" });
     expect((await tmux.listWindows()).find((w) => w.name === t.id)?.paneDead).toBe(false);
     expect(await svc.recover()).toEqual([]);

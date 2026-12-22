@@ -30,6 +30,7 @@ import {
   type ShellCount,
   type TakeoverResponse,
   type Thread,
+  type ThreadIconSetBy,
   UPLOAD_PARAMS,
   WS_SINCE_PARAM,
 } from "@ccx/protocol";
@@ -304,6 +305,11 @@ function spawnOrigin(req: Request): SpawnOrigin {
   return { spawnedBy: caller };
 }
 
+/** Who a thread update comes from: Claude when the MCP server names its thread (as in `spawnOrigin`), else the user. */
+function updatedBy(req: Request): ThreadIconSetBy {
+  return spawnOrigin(req).spawnedBy === undefined ? "user" : "claude";
+}
+
 function checkLaneId(id: string): string {
   if (!LANE_ID_RE.test(id)) throw new CcxError("bad_request", `invalid lane id "${id}"`);
   return id;
@@ -425,7 +431,7 @@ export function createFetchHandler(deps: HttpDeps) {
     })
     .add("PATCH", ROUTES.updateThread.path, async ({ req }, { id }) => {
       const input = await body(req, "UpdateThreadRequest");
-      return json({ thread: deps.threads.updateThread(id as string, input) });
+      return json({ thread: deps.threads.updateThread(id as string, input, updatedBy(req)) });
     })
     .add("POST", ROUTES.openThread.path, async (_ctx, { id }) => {
       await deps.threads.openThread(id as string);

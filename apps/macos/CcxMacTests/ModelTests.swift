@@ -176,4 +176,13 @@ final class PaletteSearchTests: XCTestCase {
         XCTAssertEqual(PaletteSearch.rank(items, query: "").count, 3)
         XCTAssertTrue(PaletteSearch.rank(items, query: "zzz").isEmpty)
     }
+
+    func testALeadingItemIsFirstUntilSomethingIsTyped() {
+        var next = item("Go to Next Waiting Thread")
+        next.leads = true
+        let items = [item("Fix the next page"), item("Login page polish"), next]
+        XCTAssertEqual(PaletteSearch.rank(items, query: " ").map(\.title),
+                       ["Go to Next Waiting Thread", "Fix the next page", "Login page polish"])
+        XCTAssertEqual(PaletteSearch.rank(items, query: "next").map(\.title), ["Fix the next page", "Go to Next Waiting Thread"])
+    }
 }

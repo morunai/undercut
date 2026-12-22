@@ -57,7 +57,7 @@ struct ThreadScreen: View {
 
     private func content(_ thread: CcxThread) -> some View {
         let _ = applyDefaultTab(thread)
-        let statusline = store.state.statuslines[thread.id]
+        let statusline = store.state.statusline(thread.id)
         let agents = store.stripAgents(threadId: thread.id)
         return Group {
             switch tab {
@@ -73,12 +73,15 @@ struct ThreadScreen: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
-                    Text(thread.title)
-                        .font(.headline)
-                        .foregroundStyle(Color.ccxTextPrimary)
-                        .lineLimit(1)
-                        .accessibilityIdentifier("thread.title")
-                        .accessibilityValue(thread.status.rawValue)
+                    HStack(spacing: CCXSpace.s4) {
+                        ThreadIconView(icon: store.state.icon(thread.id) ?? .of(thread), size: 12.5, box: 18)
+                        Text(thread.title)
+                            .font(.headline)
+                            .foregroundStyle(Color.ccxTextPrimary)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("thread.title")
+                            .accessibilityValue(thread.status.rawValue)
+                    }
                     // The worktree's branch, live (Claude may rename it): only for threads with a folder of their own.
                     if let branch = ownBranch(thread) {
                         HStack(spacing: 3) {
@@ -98,7 +101,7 @@ struct ThreadScreen: View {
             // The ring opens Usage: shown once anything is known, this thread's context or the account's limits
             // (reported by any thread).
             if statusline?.contextPct != nil || statusline?.contextTokens != nil
-                || store.state.statuslines.values.contains(where: { $0.limit5HPct != nil || $0.limit7DPct != nil }) {
+                || store.state.accountLimits(now: .now) != (nil, nil) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { sheet = .usage(threadId: thread.id) } label: { ContextRing(percent: statusline?.contextPct) }
                         .accessibilityLabel(statusline?.contextPct.map { "Usage, context \(Format.pct($0))" } ?? "Usage")

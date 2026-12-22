@@ -107,13 +107,7 @@ struct ThreadPane: View {
                         .buttonStyle(PrimaryButtonStyle())
                 }
             } else if let p = store.state.pendingPermission(forThread: thread.id) {
-                Banner(symbol: "hand.raised", tint: .ccxStatusNeedsInputDot,
-                       title: "Claude wants to use \(p.toolName)",
-                       detail: p.summary) {
-                    Text("or answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
-                    Button("Deny") { decide(p, allow: false) }.buttonStyle(SecondaryButtonStyle())
-                    Button("Allow") { decide(p, allow: true) }.buttonStyle(PrimaryButtonStyle())
-                }
+                PermissionBanner(request: p).id(p.id)
             } else if let q = thread.terminalQuestion(hasPermission: false) {
                 // No card can answer it (Esc, an expired request): say what it asks and go to the terminal.
                 Banner(symbol: "terminal", tint: .ccxStatusNeedsInputDot,
@@ -126,14 +120,6 @@ struct ThreadPane: View {
         }
         .padding(.horizontal, 10)
         .padding(.top, hasBanner ? 8 : 0)
-    }
-
-    private func decide(_ p: PermissionRequest, allow: Bool) {
-        Task {
-            await model.store.run(allow ? "Couldn't allow it" : "Couldn't deny it") {
-                try await model.api.decidePermission(id: p.id, threadId: p.threadID, inputDigest: p.inputDigest, allow: allow)
-            }
-        }
     }
 
     private var hasBanner: Bool {
@@ -186,16 +172,10 @@ private struct ThreadHeader: View {
 
     var body: some View {
         let store = model.store
-        let s = store.state.statuslines[thread.id]
         PaneHeader {
             StatusDot(status: thread.status, size: 7, live: store.isConnected)
             // One line only: the live working line when Claude is busy, else the status.
-            if store.indicator(for: thread, now: .now) == nil {
-                Text(statusText(store))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Chrome.textSecondary)
-                    .lineLimit(1)
-            }
+            HeaderStatus(thread: thread, working: false)
             // The thread it was forked from (kept when the fork is moved in the tree).
             if let parent = (thread.forkedFromThreadID ?? (thread.kind == .fork ? thread.parentThreadID : nil)).flatMap({ store.thread($0) }) {
                 Button { model.open(.thread(parent.id)) } label: {
@@ -210,9 +190,7 @@ private struct ThreadHeader: View {
                 }
                 .buttonStyle(.plain)
             }
-            if store.indicator(for: thread, now: .now) != nil {
-                LiveWorkingLine(thread: thread, font: .system(size: 12))
-            }
+            HeaderStatus(thread: thread, working: true)
         } trailing: {
             if let mode = thread.permissionMode, mode != "default" {
                 Chip(text: mode, symbol: "shield.lefthalf.filled")
@@ -238,17 +216,9 @@ private struct ThreadHeader: View {
             } else if let cwd = thread.workingDirectory {
                 Chip(text: (cwd as NSString).lastPathComponent, symbol: "folder").help(cwd)
             }
-            let lines = store.state.statuslines.values
-            let now = Date.now
-            // A thread that replied without limits of its own (an API key, Bedrock) shows its cost, not limits other
-            // threads report. Before its first reply it can't tell: the account's limits show.
-            let ownsLimits = s.map { $0.limit5HPct != nil || $0.limit7DPct != nil || $0.contextPct == nil } ?? true
-            let fiveHour = ownsLimits ? AccountLimits.fiveHour(lines, now: now) : nil
-            let sevenDay = ownsLimits ? AccountLimits.sevenDay(lines, now: now) : nil
             // A Claude thread always has its meters, `ctx –` until it reports, so the header does not jump.
-            if !store.isPlainShell(thread) || s != nil || fiveHour != nil || sevenDay != nil {
-                Meters(statusline: s, fiveHour: fiveHour, sevenDay: sevenDay, now: now,
-                       claude: !store.isPlainShell(thread))
+            if !store.isPlainShell(thread) || store.state.statusline(thread.id) != nil || store.state.accountLimits(now: .now) != (nil, nil) {
+                ThreadMeters(thread: thread)
             }
             if model.store.isPlainShell(thread) && TabExitState.of(thread) == nil {
                 Button { model.startClaude(thread.id) } label: {
@@ -300,11 +270,50 @@ private struct ThreadHeader: View {
     }
 }
 
-private extension ThreadHeader {
-    func statusText(_ store: MacStore) -> String {
-        if store.isPlainShell(thread) { return "Terminal" }
+/// The header's one line about the turn, in its two places: the status before "from …", the working line after it. On its own:
+/// a turn's line changes every second, the header does not.
+private struct HeaderStatus: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+    var working: Bool
+
+    var body: some View {
+        if (model.store.indicator(for: thread, now: .now) != nil) == working {
+            if working {
+                LiveWorkingLine(thread: thread, size: 12)
+            } else {
+                Text(text)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Chrome.textSecondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var text: String {
+        if model.store.isPlainShell(thread) { return "Terminal" }
         if thread.isUnmanaged { return "Outside \(Brand.name) · read-only" }
         return thread.status.label
+    }
+}
+
+/// The header's meters, on their own: a statusline re-renders them, not the header. The clock keeps "updated 2m ago" and a
+/// window's reset right while no event comes in.
+private struct ThreadMeters: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+
+    var body: some View {
+        let store = model.store
+        TimelineView(.aligned(every: 30)) { _ in
+            let now = Date.now
+            let s = store.state.statusline(thread.id)
+            // A thread that replied without limits of its own (an API key, Bedrock) shows its cost, not limits other
+            // threads report. Before its first reply it can't tell: the account's limits show.
+            let ownsLimits = s.map { $0.limit5HPct != nil || $0.limit7DPct != nil || $0.contextPct == nil } ?? true
+            let limits: (fiveHour: LimitWindow?, sevenDay: LimitWindow?) = ownsLimits ? store.state.accountLimits(now: now) : (nil, nil)
+            Meters(statusline: s, fiveHour: limits.fiveHour, sevenDay: limits.sevenDay, now: now, claude: !store.isPlainShell(thread))
+        }
     }
 }
 

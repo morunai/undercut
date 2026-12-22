@@ -1,11 +1,13 @@
 /**
- * Listening TCP ports of the processes in a tmux pane (child terminals and thread panes): one `ps` for the process
- * tree and one `lsof` restricted to the panes' descendants, per pass.
+ * Listening TCP ports of the processes in a tmux pane (child terminals and thread panes): the process tree, then the
+ * sockets of the panes' descendants only, read from the kernel (system/processes.ts). Where that is unavailable: one
+ * `ps` and one `lsof` per pass.
  *
  * Claude Code's own listeners (its IDE / MCP bridge on a loopback port, MCP servers it spawns) are not the user's: a
  * claude process (recognised by its binary: `claude`, its version as the process name, or `node …/cli.js`) and
  * everything below it are left out, so only the user's processes count (a shell's jobs, a dev server).
  */
+import { processReader, TICK_MS } from "../system/processes";
 import { isClaudeCommand } from "../threads/foreground";
 
 export interface ProcessCommand {
@@ -17,12 +19,12 @@ export interface ProcessCommand {
 
 export interface ProcessTree {
   /** ppid → child pids. */
-  children: Map<number, number[]>;
-  /** pid → name and command line (absent when ps did not report them). */
-  commands: Map<number, ProcessCommand>;
+  children: { get(ppid: number): readonly number[] | undefined };
+  /** pid → name and command line (absent when they cannot be read). */
+  commands: { get(pid: number): ProcessCommand | undefined };
 }
 
-/** Every process's parent, name and command line (`ps -A -ww -o pid,ppid,ucomm,args`); undefined when ps cannot run. */
+/** Every process's parent, name and command line; undefined when they cannot be read. */
 export type ProcessTreeProbe = () => Promise<ProcessTree | undefined>;
 
 /** pid → TCP ports it listens on, for the given pids only. */
@@ -42,8 +44,8 @@ async function run(argv: string[]): Promise<{ code: number; out: string } | unde
  * Parse `ps -A -ww -o pid=PID,ppid=PPID,ucomm=UCOMM,args=ARGS`. The header gives the width of the UCOMM column
  * (process names may contain spaces: `Claude Helper`); lines without a header (pid and ppid only) parse too.
  */
-export function parseProcessTree(out: string): ProcessTree {
-  const tree: ProcessTree = { children: new Map(), commands: new Map() };
+export function parseProcessTree(out: string) {
+  const tree = { children: new Map<number, number[]>(), commands: new Map<number, ProcessCommand>() };
   const lines = out.split("\n");
   const header = lines.find((l) => /\bUCOMM\b/.test(l) && /\bARGS\b/.test(l));
   const commWidth = header ? header.indexOf("ARGS") - header.indexOf("UCOMM") - 1 : undefined;
@@ -62,10 +64,23 @@ export function parseProcessTree(out: string): ProcessTree {
     const args = commWidth && commWidth > 0 ? rest.slice(commWidth + 1).trim() : rest.trim();
     tree.commands.set(pid, { comm, args });
   }
-  return tree;
+  return tree satisfies ProcessTree;
 }
 
 export const systemProcessTree: ProcessTreeProbe = async () => {
+  const reader = processReader();
+  if (!reader) return psProcessTree();
+  const table = reader.table(TICK_MS);
+  // Command lines are read one process at a time: only for the few that are asked about.
+  const get = (pid: number): ProcessCommand | undefined => {
+    const comm = table.get(pid)?.comm;
+    return comm === undefined ? undefined : { comm, args: reader.args(pid) ?? `(${comm})` };
+  };
+  return { children: { get: (ppid) => table.children(ppid) }, commands: { get } };
+};
+
+/** The same through `ps -A`. */
+export const psProcessTree: ProcessTreeProbe = async () => {
   const r = await run(["ps", "-A", "-ww", "-o", "pid=PID,ppid=PPID,ucomm=UCOMM,args=ARGS"]);
   return r && r.code === 0 ? parseProcessTree(r.out) : undefined;
 };
@@ -122,6 +137,18 @@ export function parseLsofListen(out: string): Map<number, number[]> {
 }
 
 export const systemListenProbe: ListenProbe = async (pids) => {
+  const reader = processReader();
+  if (!reader) return lsofListenProbe(pids);
+  const ports = new Map<number, number[]>();
+  for (const pid of pids) {
+    const list = Number.isInteger(pid) && pid > 0 ? reader.listeningPorts(pid) : [];
+    if (list.length > 0) ports.set(pid, list);
+  }
+  return ports;
+};
+
+/** The same through `lsof`. */
+export const lsofListenProbe: ListenProbe = async (pids) => {
   const list = pids.filter((p) => Number.isInteger(p) && p > 0);
   if (list.length === 0) return new Map();
   // -a: all conditions (TCP, LISTEN, these pids); -n/-P: no DNS / service names. Exit 1 = nothing found.

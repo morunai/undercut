@@ -379,6 +379,14 @@ CREATE TABLE jobs (
 CREATE INDEX jobs_updated ON jobs (updated_at);
 `,
   },
+  {
+    version: 19,
+    name: "thread-icon",
+    // Thread.icon (JSON): the kind of work the user or Claude chose for the thread's icon. NULL: the apps derive one.
+    sql: `
+ALTER TABLE threads ADD COLUMN icon TEXT;
+`,
+  },
 ];
 
 const BOOKKEEPING = `

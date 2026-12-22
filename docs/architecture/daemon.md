@@ -36,9 +36,13 @@ apps/daemon/src/
                             guards.ts: Host/Origin allowlists (C6), no secrets in URLs (C11), remote auth-failure
                             limit (C14)
   store/                    bun:sqlite Store, migrations (v2 = ADR contract fields)     [implemented]
-  tmux/                     TmuxServer on `-L ccx`: windows (marked `@ccx_kind`), lazy placeholders, release, paste,
+  tmux/                     TmuxServer on `-L ccx`: windows (marked `@ccx_kind`), lazy placeholders, release, paste;
+                            feed.ts: one listing for all periodic jobs, renewed when a pane's process changed;
                             view sessions (status bar off); env.ts: the D27 scrub (session markers + ORCA_* only)
-  git/                      WorktreeManager over git worktree                          [implemented]
+  system/                   processes.ts: process table, command lines, folders and listening ports from the kernel
+                            (libSystem through bun:ffi, macOS); `ps` / `lsof` elsewhere or with CCX_NATIVE_PS=0
+  git/                      WorktreeManager over git worktree; head.ts: HEAD and refs from their files; watch.ts: git
+                            for the periodic scans only when something may have changed
   lanes/                    ADR 0003: child repos of a workspace, `git worktree list` scans, LaneTracker
                             (attribution, lane.conflict, lane shell windows)
   threads/                  ThreadService, launch argv/env (+ --settings hooks), PaneMonitor (D28),
@@ -220,6 +224,7 @@ Every accepted decision and its owning module. "→" names the interface or file
 | tmux | Dedicated server `tmux -L ccx` (`CCX_TMUX_SOCKET` overrides; tests `ccx-test-<pid>`), session `ccx`, one window per thread named by thread id (`@ccx_kind thread`), one shell window per opened lane named by lane id (`@ccx_kind lane`), targeted by `#{pane_id}`. Windows without `@ccx_kind` (a shell the user opened in session `ccx`) are never matched, reported, respawned or killed. Clients attach through grouped view sessions `ccx-view-<clientId>` with `status off`: `ccx attach <thread\|lane>`, the PTY bridge, iOS `ccx ssh-attach`. The user's default tmux server is never touched |
 | claude | `CCX_CLAUDE_BIN` (default `claude`), launched in `Thread.cwd` as `/usr/bin/env -u CLAUDECODE -u <session markers present>… -u ORCA_*… CCX_THREAD_ID=… CCX_DAEMON_URL=… CCX_HOME=… CCX_LAUNCH_HOOKS=1 claude --mcp-config $CCX_HOME/mcp.json --settings $CCX_HOME/launch-settings.json …`. Session markers = `tmux/env.ts SESSION_MARKERS` (`CLAUDE_CODE_SESSION_ID`, `_ENTRYPOINT`, `_CHILD_SESSION`, …); backend settings (`CLAUDE_CODE_USE_BEDROCK`/`_VERTEX`, `ANTHROPIC_*`, `AWS_*`, …) are inherited unchanged. Never `--remote-control`. The token is never placed in argv or env |
 | Launch files | `$CCX_HOME/mcp.json` (D33) and `$CCX_HOME/launch-settings.json` (hooks, below), both 0600, rewritten at every daemon start |
+| Lineage search | `$CCX_HOME/lineage-searched.json` (0600): how far each transcript was searched for the first message of which session (D5 fallback), so that a restart reads only what was added since. A cache: deleting it costs one more search |
 | Audit | `$CCX_HOME/audit.jsonl` (0600, append-only, rotated at 10 MiB, 5 kept, secrets redacted; 0002 D16) |
 
 ## Data flow
@@ -273,7 +278,7 @@ CLI / desktop / iOS ──HTTP (bearer)──▶ server ──▶ ThreadService 
   | `WS /v1/events[?since=]` | `Event` stream |
   | `POST /v1/projects` | `CreateProjectRequest` → `CreateProjectResponse` (201 new / 200 existing); a git repo → `repo`, a folder of repos → `workspace` |
   | `POST /v1/threads` | `CreateThreadRequest` → `CreateThreadResponse` |
-  | `PATCH /v1/threads/:id` | `{title?, statusNote?, pinned?, done?}` → `UpdateThreadResponse` |
+  | `PATCH /v1/threads/:id` | `{title?, statusNote?, icon?, pinned?, done?}` → `UpdateThreadResponse` |
   | `POST /v1/threads/:id/open` | tab opened: release lazy window / restart exited claude / re-run pending fork → `OkResponse` |
   | `POST /v1/threads/:id/trust` | human trust answer (Q12); 409 without a dialog → `OkResponse` |
   | `POST /v1/threads/:id/prompt` | `{text, submit?, asCommand?}` → `PromptResponse {ok, delivery?}`; 409 while busy/dialog |
@@ -364,7 +369,8 @@ Not wired: the D11 `claude agents --json --all` cross-check (it would run the re
 
 ## Exit detection (D28)
 
-`threads/monitor.ts` polls `list-windows` every 2 s: dead pane → `exited` with `exitCode`; lazy placeholder →
+`threads/monitor.ts` looks every 2 s (through `tmux/feed.ts`, which asks tmux when the processes of its panes changed,
+when the daemon released a placeholder, and at least every 11 s): dead pane → `exited` with `exitCode`; lazy placeholder →
 `dormant`; a pane seen dead/lazy/missing that runs again → `idle`; a window that disappears after it was seen →
 `exited`; window/pane ids refreshed. `done` and unmanaged threads are never touched; only ccx thread windows
 are looked at (user windows and lane shells are ignored). SessionEnd still marks

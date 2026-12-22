@@ -22,6 +22,7 @@ import type {
   ThreadGroup,
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
+import { limitResets } from "../hooks/statusline";
 import type {
   AgentFilter,
   AgentPatch,
@@ -128,6 +129,7 @@ const THREAD_PATCH_COLUMNS = {
   titleSource: "title_source",
   ports: "ports",
   pendingInput: "pending_input",
+  icon: "icon",
 } as const satisfies Record<keyof ThreadPatch, string>;
 
 const SESSION_PATCH_COLUMNS = {
@@ -214,6 +216,8 @@ class SqliteStoreImpl implements SqliteStore {
   private readonly db: Database;
   private readonly clock: Clock;
   readonly journalMode: string;
+  /** The last unfiltered listThreads(), and the changes counted when it was read. */
+  private threadList: { version: string; threads: Thread[] } | undefined;
 
   constructor(opts: StoreOptions) {
     this.clock = opts.clock;
@@ -471,7 +475,28 @@ class SqliteStoreImpl implements SqliteStore {
   }
 
   listThreads(filter: ThreadFilter = {}): Thread[] {
-    return this.selectThreads(filter, "t.created_at, t.id");
+    if (Object.keys(filter).length > 0) return this.selectThreads(filter, "t.created_at, t.id");
+    // Every periodic job asks for all threads, about twice a second, and mostly nothing was written since. Not in a
+    // transaction: what it wrote may be rolled back.
+    if (this.db.inTransaction) return this.selectThreads(filter, "t.created_at, t.id");
+    const version = this.version();
+    if (this.threadList?.version !== version) {
+      this.threadList = { version, threads: this.selectThreads(filter, "t.created_at, t.id") };
+    }
+    return this.threadList.threads.map((t) => ({ ...t, sessionIds: [...t.sessionIds] }));
+  }
+
+  /** Differs whenever this connection changed a row, or another one committed, since. */
+  private version(): string {
+    const own = this.db.query<{ n: number }, []>("SELECT total_changes() AS n").get()?.n;
+    const others = this.db.query<{ data_version: number }, []>("PRAGMA data_version").get()?.data_version;
+    return `${own}.${others}`;
+  }
+
+  threadTitles(projectId: string): { id: string; title: string }[] {
+    return this.db
+      .query<{ id: string; title: string }, [string]>("SELECT id, title FROM threads WHERE project_id = ?")
+      .all(projectId);
   }
 
   listThreadsByAttention(filter: ThreadFilter = {}): Thread[] {
@@ -1089,6 +1114,20 @@ class SqliteStoreImpl implements SqliteStore {
       .map(toPermission);
   }
 
+  latestPermission(
+    threadId: string,
+    status: readonly PermissionRequest["status"][],
+    since: number,
+  ): PermissionRequest | undefined {
+    const row = this.db
+      .query<PermissionRow, Param[]>(
+        `SELECT * FROM permissions WHERE thread_id = ? AND created_at >= ? AND status IN (${placeholders(status.length)})
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+      )
+      .get(threadId, since, ...status);
+    return row ? toPermission(row) : undefined;
+  }
+
   updatePermission(id: string, patch: PermissionPatch): PermissionRequest {
     const { sql, params } = setClause(patch, PERMISSION_PATCH_COLUMNS);
     if (sql.length > 0) {
@@ -1130,7 +1169,7 @@ class SqliteStoreImpl implements SqliteStore {
   upsertStatusline(s: Statusline): Statusline {
     this.requireThread(s.threadId);
     // Latest sample wins: an out-of-order older sample never overwrites a newer one.
-    this.db
+    const res = this.db
       .query(
         `INSERT INTO statuslines (thread_id, model, cost_usd, context_pct, context_tokens, limit_5h_pct, limit_7d_pct, raw, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1151,7 +1190,8 @@ class SqliteStoreImpl implements SqliteStore {
         jsonObject(s.raw, "raw"),
         s.updatedAt,
       );
-    return this.getStatusline(s.threadId) as Statusline;
+    // Read back only when the stored sample is not this one.
+    return res.changes > 0 ? { ...s, ...limitResets(s.raw) } : (this.getStatusline(s.threadId) as Statusline);
   }
 
   getStatusline(threadId: string): Statusline | undefined {

@@ -99,6 +99,23 @@ describe("locate (D2)", () => {
   });
 });
 
+describe("locateAll", () => {
+  test("finds what locate() finds, leaves out unknown and duplicate ids", async () => {
+    const { tailer, root } = setup();
+    mkdirSync(join(root, "-other"), { recursive: true });
+    cpSync(join(root, SLUG, `${COMPACT}.jsonl`), join(root, "-other", `${COMPACT}.jsonl`));
+    const gone = "ffffffff-0000-4000-8000-000000000000";
+    const found = await tailer.locateAll([PARENT, BASIC, COMPACT, gone, "../etc"]);
+    expect([...found].sort()).toEqual(
+      [
+        [PARENT, join(root, LSLUG, `${PARENT}.jsonl`)],
+        [BASIC, join(root, SLUG, `${BASIC}.jsonl`)],
+      ].sort() as [string, string][],
+    );
+    expect(tailer.locate(COMPACT)).rejects.toThrow(CcxError);
+  });
+});
+
 describe("page (GET /v1/threads/:id/transcript, D7)", () => {
   test("active chain only: the abandoned rewind branch is skipped; oldest first", async () => {
     const { tailer, store } = setup({ copy: [SLUG] });
@@ -176,6 +193,35 @@ describe("page (GET /v1/threads/:id/transcript, D7)", () => {
     expect((await tailer.page({ threadId: "thr_a" })).messages).toEqual([]);
   });
 
+  test("a page of a file replaced between its parse and the read of the lines comes from the new file", async () => {
+    const { tailer, store, root } = setup({ copy: [SLUG] });
+    claim(store, "thr_a", BASIC);
+    const p = join(root, SLUG, `${BASIC}.jsonl`);
+    const file = (tag: string) =>
+      Array.from({ length: 5 }, (_, i) =>
+        JSON.stringify({
+          type: "user",
+          uuid: `${tag}${i}`,
+          parentUuid: i > 0 ? `${tag}${i - 1}` : null,
+          message: { content: tag },
+        }),
+      ).join("\n");
+    writeFileSync(p, `${file("a")}\n`);
+    const messages = tailer.cache.messages.bind(tailer.cache);
+    let calls = 0;
+    tailer.cache.messages = async (parsed, entries) => {
+      for (const e of entries) e.messages = undefined;
+      writeFileSync(`${p}.new`, `${file(`b${++calls}`)}\n`);
+      renameSync(`${p}.new`, p);
+      return messages(parsed, entries);
+    };
+    // Replaced under every attempt: the last one reads the file in one go.
+    expect((await tailer.page({ threadId: "thr_a" })).messages.map((m) => m.uuid)).toEqual(
+      [0, 1, 2, 3, 4].map((i) => `b3${i}`),
+    );
+    expect(calls).toBe(3);
+  });
+
   test("subagent transcript, flat and nested under workflows/", async () => {
     const { tailer, store } = setup({ copy: [SUBSLUG, ASLUG] });
     claim(store, "thr_a", SUB);
@@ -208,6 +254,19 @@ describe("tailing (D23, D24)", () => {
     tailer.quickScan();
     await Bun.sleep(30);
     expect(batches.flatMap((b) => b.messages.map((m) => m.uuid))).toEqual(["q-2"]);
+  });
+
+  test("the poll timer's full rescan finds new files and appends without a watch", async () => {
+    const { tailer, root, batches } = setup({ copy: [LSLUG], tailer: { pollIntervalMs: 10 } });
+    await tailer.start();
+    const user = (uuid: string) => `${JSON.stringify({ type: "user", uuid, message: { content: "x" } })}\n`;
+    appendFileSync(join(root, LSLUG, `${PARENT}.jsonl`), user("old-file"));
+    mkdirSync(join(root, SLUG), { recursive: true });
+    writeFileSync(join(root, SLUG, "66666666-0000-4000-8000-000000000002.jsonl"), user("new-file"));
+    const uuids = () => batches.flatMap((b) => b.messages.map((m) => m.uuid)).sort();
+    const deadline = Date.now() + 5000;
+    while (uuids().length < 2 && Date.now() < deadline) await Bun.sleep(5);
+    expect(uuids()).toEqual(["new-file", "old-file"]);
   });
 
   test("files present at start are tailed from EOF; appended lines arrive as one batch per read", async () => {
@@ -261,6 +320,79 @@ describe("tailing (D23, D24)", () => {
     expect(batches).toHaveLength(2);
     expect(batches[1]?.reset).toBe(true);
     expect(batches[1]?.messages.map((m) => m.uuid)).toEqual(["b-new"]);
+  });
+
+  test("a large new file is emitted in parts between which the event loop runs: same lines, same order, once", async () => {
+    const { tailer, root, batches, discovered } = setup({ copy: [] });
+    await tailer.start();
+    const sid = "66666666-0000-4000-8000-000000000000";
+    const dir = join(root, SLUG);
+    mkdirSync(dir, { recursive: true });
+    const p = join(dir, `${sid}.jsonl`);
+    const user = (uuid: string) =>
+      `${JSON.stringify({ type: "user", uuid, message: { content: "é".repeat(3000) } })}\n`;
+    const uuids = Array.from({ length: 400 }, (_, i) => `n${i}`); // 2.4 MB
+    // One line longer than a part, the cwd in the first part and the origin in the last one.
+    const blob = `${JSON.stringify({ type: "api-request-blob", cwd: "/w", blob: "ế".repeat(300_000) })}\n`;
+    const origin = `${JSON.stringify({ type: "derived-from", sessions: [{ id: PARENT, via: "fork" }] })}\n`;
+    writeFileSync(p, blob + uuids.map(user).join("") + origin);
+    let turns = 0;
+    let done = false;
+    const count = () => {
+      turns++;
+      if (!done) setImmediate(count);
+    };
+    setImmediate(count);
+    tailer.scan();
+    const flushed = tailer.flush();
+    // Written while the read is under way.
+    await Bun.sleep(0);
+    appendFileSync(p, user("late"));
+    await flushed;
+    tailer.scan();
+    await tailer.flush();
+    done = true;
+    expect(turns).toBeGreaterThan(5);
+    expect(batches.length).toBeGreaterThan(5);
+    expect(batches.flatMap((b) => b.messages.map((m) => m.uuid))).toEqual([...uuids, "late"]);
+    expect(batches.every((b) => b.newFile && !b.reset)).toBe(true);
+    expect(batches.map((b) => b.more).lastIndexOf(true)).toBeLessThan(batches.length - 1);
+    expect(discovered).toEqual([{ sessionId: sid, path: p, cwd: "/w", derivedFrom: [{ id: PARENT, via: "fork" }] }]);
+
+    // Replaced while it is read: from the start again, without the lines already seen.
+    batches.length = 0;
+    writeFileSync(`${p}.tmp`, uuids.map(user).join("") + user("late") + user("after"));
+    renameSync(`${p}.tmp`, p);
+    tailer.scan();
+    const reading = tailer.flush();
+    writeFileSync(`${p}.tmp`, uuids.map(user).join("") + user("late") + user("after") + user("last"));
+    renameSync(`${p}.tmp`, p);
+    await reading;
+    tailer.scan();
+    await tailer.flush();
+    expect(batches.flatMap((b) => b.messages.map((m) => m.uuid))).toEqual(["after", "last"]);
+    expect(batches.some((b) => b.reset)).toBe(true);
+  });
+
+  test("stop() ends a read that is under way", async () => {
+    const { tailer, root, batches } = setup({ copy: [] });
+    await tailer.start();
+    const dir = join(root, SLUG);
+    mkdirSync(dir, { recursive: true });
+    const line = (uuid: string) =>
+      `${JSON.stringify({ type: "user", uuid, message: { content: "x".repeat(9000) } })}\n`;
+    writeFileSync(
+      join(dir, "66666666-0000-4000-8000-000000000001.jsonl"),
+      Array.from({ length: 300 }, (_, i) => line(`s${i}`)).join(""),
+    );
+    tailer.scan();
+    const flushed = tailer.flush();
+    await tailer.stop();
+    await flushed;
+    const seen = batches.length;
+    expect(seen).toBeGreaterThan(0);
+    await Bun.sleep(20);
+    expect(batches.length).toBe(seen);
   });
 
   test("compact summary arriving in a later batch re-sends the boundary with the summary", async () => {

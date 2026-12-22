@@ -11,12 +11,15 @@
 import { existsSync, realpathSync } from "node:fs";
 import type { Project, ProjectWorktree, Thread } from "@ccx/protocol";
 import { folderGate } from "../access";
+import { letOthersRun } from "../clock";
 import { clearCheckoutCache } from "../git/common-dir";
 import type { EventBus, Store, Unsubscribe, WorktreeManager } from "../interfaces";
 
 export interface WorktreeTrackerDeps {
   store: Pick<Store, "listProjects" | "getProject" | "listThreads">;
   git: Pick<WorktreeManager, "list" | "isDirty">;
+  /** The same for the periodic pass, asking git only when something may have changed (git/watch.ts); default: `git`. */
+  watched?: Pick<WorktreeManager, "list" | "isDirty">;
   bus: Pick<EventBus, "publish" | "subscribe">;
   /** Default 30000 ms; 0 disables the timer. */
   intervalMs?: number;
@@ -89,7 +92,8 @@ export class WorktreeTracker {
       try {
         for (const p of this.deps.store.listProjects()) {
           if (this.stopped) return;
-          if (p.kind !== "workspace") await this.refresh(p.id).catch((err) => this.deps.log?.("worktrees scan", err));
+          if (p.kind !== "workspace")
+            await this.pass(p.id, this.deps.watched).catch((err) => this.deps.log?.("worktrees scan", err));
         }
       } finally {
         this.running = undefined;
@@ -99,10 +103,14 @@ export class WorktreeTracker {
   }
 
   /** Read one project's worktrees now (GET /v1/projects/:id/worktrees); publishes when the list changed. */
-  async refresh(projectId: string): Promise<ProjectWorktree[]> {
+  refresh(projectId: string): Promise<ProjectWorktree[]> {
+    return this.pass(projectId);
+  }
+
+  private async pass(projectId: string, git = this.deps.git): Promise<ProjectWorktree[]> {
     const project = this.deps.store.getProject(projectId);
     if (!project || project.kind === "workspace") return [];
-    const list = await this.read(project);
+    const list = await this.read(project, git);
     const key = JSON.stringify(list);
     if (this.keys.get(projectId) !== key) {
       this.keys.set(projectId, key);
@@ -124,17 +132,22 @@ export class WorktreeTracker {
     this.pending.set(projectId, t);
   }
 
-  private async read(project: Project): Promise<ProjectWorktree[]> {
+  private async read(project: Project, git: WorktreeTrackerDeps["git"]): Promise<ProjectWorktree[]> {
     if (!folderGate().mayTouch(project.repoPath) || !existsSync(project.repoPath))
       return this.lists.get(project.id) ?? [];
-    const threads = this.deps.store.listThreads({ projectId: project.id }).filter((t) => !t.unmanaged);
+    const threads = this.deps.store
+      .listThreads({ projectId: project.id })
+      .filter((t) => !t.unmanaged && t.worktreePath !== undefined)
+      .map((t) => ({ t, path: t.worktreePath as string, real: real(t.worktreePath as string) }));
     const out: ProjectWorktree[] = [];
-    for (const wt of (await this.deps.git.list(project.repoPath)).slice(1)) {
+    for (const wt of (await git.list(project.repoPath)).slice(1)) {
+      await letOthersRun();
       if (!folderGate().mayTouch(wt.path) || !existsSync(wt.path)) continue;
-      const users = threads.filter((t) => t.worktreePath !== undefined && same(t.worktreePath, wt.path));
+      const at = real(wt.path);
+      const users = threads.filter((u) => u.path === wt.path || (at !== undefined && u.real === at)).map((u) => u.t);
       let dirty: boolean | undefined;
       try {
-        dirty = await this.deps.git.isDirty(wt.path);
+        dirty = await git.isDirty(wt.path);
       } catch {
         dirty = undefined;
       }
@@ -152,12 +165,12 @@ export class WorktreeTracker {
   }
 }
 
-function same(a: string, b: string): boolean {
-  if (a === b) return true;
-  if (!folderGate().mayTouch(a) || !folderGate().mayTouch(b)) return false;
+/** Where a folder really is; undefined when it is gone or must not be touched. */
+function real(path: string): string | undefined {
+  if (!folderGate().mayTouch(path)) return undefined;
   try {
-    return realpathSync(a) === realpathSync(b);
+    return realpathSync(path);
   } catch {
-    return false;
+    return undefined;
   }
 }

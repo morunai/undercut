@@ -190,6 +190,8 @@ enum ChatItem: Identifiable, Sendable {
 /// new result for a call in an earlier turn (it can move that turn's timestamp). Upserts of a held message restart
 /// from the turn before it (state at each user message is checkpointed).
 struct ChatGrouper {
+    /// `.turnActions` rows under each turn (the Mac copies per reply instead and leaves them out).
+    let turnActions: Bool
     /// Final items (activity groups and agent rows may still receive tool results).
     private(set) var committed: [ChatItem] = []
     /// Leading committed items unchanged since `markSynced()`, apart from `patched`.
@@ -217,6 +219,10 @@ struct ChatGrouper {
     private var checkpoints: [Checkpoint] = []
     /// Messages processed so far.
     private(set) var count = 0
+
+    init(turnActions: Bool = true) {
+        self.turnActions = turnActions
+    }
 
     private enum Location {
         case committed(Int)
@@ -257,7 +263,7 @@ struct ChatGrouper {
 
     /// Everything from scratch.
     mutating func rebuild(_ messages: [TranscriptMessage]) {
-        self = ChatGrouper()
+        self = ChatGrouper(turnActions: turnActions)
         _ = process(messages[...], from: 0)
         lastProcessed = messages.count
     }
@@ -455,7 +461,7 @@ struct ChatGrouper {
         case .assistant(let m):
             flush()
             commit(item)
-            if let text = m.text, !text.isEmpty { turnText.append(text) }
+            if turnActions, let text = m.text, !text.isEmpty { turnText.append(text) }
             lastAssistant = m.uuid
         default:
             flush()

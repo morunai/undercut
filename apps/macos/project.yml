@@ -43,6 +43,12 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Data/DaemonClient.swift
         group: Shared
+      - path: ../ios/Ccx/Data/ObservedState.swift
+        group: Shared
+      - path: ../ios/Ccx/Data/EventBatches.swift
+        group: Shared
+      - path: ../ios/Ccx/Data/TranscriptFeed.swift
+        group: Shared
       - path: ../ios/Ccx/Data/LiveDaemonClient.swift
         group: Shared
       - path: ../ios/Ccx/Data/DaemonConfig.swift
@@ -65,6 +71,8 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Design/DesignTokens.swift
         group: Shared
+      - path: ../ios/Ccx/Design/Clock.swift
+        group: Shared
       - path: ../ios/Ccx/Model/Brand.swift
         group: Shared
       - path: ../ios/Ccx/Data/Pairing.swift
@@ -74,6 +82,10 @@ targets:
       - path: ../ios/Ccx/Model/UsageMeters.swift
         group: Shared
       - path: ../ios/Ccx/Model/ShellQuote.swift
+        group: Shared
+      - path: ../ios/Ccx/Model/WorkKind.swift
+        group: Shared
+      - path: ../ios/Ccx/Views/Components/ThreadIconTile.swift
         group: Shared
       # The daemon the app installs (scripts/bundle-daemon.sh fills it before the build; folder reference).
       - path: CcxMac/Resources/daemon

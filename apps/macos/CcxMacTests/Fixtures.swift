@@ -85,7 +85,10 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         return healthResult
     }
     func fetchState() async throws -> StateSnapshot { try record("state"); return snapshot }
+    /// A stream the test feeds, instead of `eventsToSend`.
+    var liveEvents: AsyncStream<MacEvent>?
     func events() async -> AsyncStream<MacEvent> {
+        if let liveEvents { return liveEvents }
         let events = eventsToSend.map { MacEvent.daemon($0) } + macEventsToSend
         return AsyncStream { c in
             for e in events { c.yield(e) }
@@ -235,6 +238,7 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     }
     func deleteTerminal(id: String) async throws { try record("deleteTerminal \(id)") }
     func updateThread(id: String, patch: ThreadPatch) async throws { try record("updateThread \(id) \(patch)") }
+    func setIcon(id: String, kind: String?) async throws { try record("setIcon \(id) \(kind ?? "automatic")") }
     var moveResult: CcxThread?
     func moveThread(id: String, parentThreadId: String?) async throws -> CcxThread? {
         try record("move \(id) under \(parentThreadId ?? "top")")

@@ -60,17 +60,20 @@ export class PaneMonitor {
   /** One pass. Errors are logged, never thrown (tmux may be restarting). */
   async check(): Promise<void> {
     try {
-      const threads = this.deps.store.listThreads().filter((t) => !t.unmanaged && t.tmuxWindow);
-      if (threads.length === 0) return;
+      const managed = () => this.deps.store.listThreads().filter((t) => !t.unmanaged && t.tmuxWindow);
+      if (managed().length === 0) return;
       // No server at all (e.g. `tmux kill-server`): leave it to recovery / the next open, do not flap.
       if (!(await this.deps.tmux.serverRunning())) return;
       // Only ccx thread windows: a user's shell window in session `ccx` is never looked at (ADR 0003 §2.4).
       const windows = new Map(
         (await this.deps.tmux.listWindows()).filter(isThreadWindow).map((w) => [w.name, w] as const),
       );
+      // Read after tmux answered. A thread that changes may change others (events): those after it are read again.
+      const threads = managed();
+      let changed = false;
       for (const t of threads) {
-        const current = this.deps.store.getThread(t.id);
-        if (current) this.apply(current, windows.get(current.tmuxWindow));
+        const current = changed ? this.deps.store.getThread(t.id) : t;
+        if (current && this.apply(current, windows.get(current.tmuxWindow))) changed = true;
       }
       const live = new Set(threads.map((t) => t.id));
       for (const id of this.seen.keys()) if (!live.has(id)) this.seen.delete(id);
@@ -79,12 +82,13 @@ export class PaneMonitor {
     }
   }
 
-  private apply(thread: Thread, win: TmuxWindowInfo | undefined): void {
-    if (win) this.refreshIds(thread, win);
+  /** Returns whether anything was written. */
+  private apply(thread: Thread, win: TmuxWindowInfo | undefined): boolean {
+    let changed = win !== undefined && this.refreshIds(thread, win);
     const now: Seen = !win ? "missing" : win.paneDead ? "dead" : isLazy(win) ? "lazy" : "running";
     const before = this.seen.get(thread.id);
     this.seen.set(thread.id, now);
-    if (thread.status === "done") return;
+    if (thread.status === "done") return changed;
     let next: ThreadStatus | undefined;
     // A window that disappeared (killed by hand). Never on first sight: the row is written before its window.
     if (now === "missing") next = before !== undefined && before !== "missing" ? "exited" : undefined;
@@ -101,28 +105,36 @@ export class PaneMonitor {
     if (next === "exited" && win?.paneDeadStatus !== undefined && thread.exitCode !== win.paneDeadStatus) {
       const updated = this.deps.store.updateThread(thread.id, { exitCode: win.paneDeadStatus });
       this.deps.bus.publish("thread.updated", { thread: updated }, thread.id);
+      changed = true;
     }
     // The pane died: a terminal tab's shell, or a claude tab's claude. Recorded once per death.
     if (now === "dead" && before !== "dead") {
       const lastExit = paneExit(thread, win?.paneDeadStatus, this.deps.clock?.now() ?? Date.now());
       const updated = this.deps.store.updateThread(thread.id, { lastExit });
       this.deps.bus.publish("thread.updated", { thread: updated }, thread.id);
+      changed = true;
     }
-    if (next && next !== thread.status) this.deps.threads.setStatus(thread.id, next);
+    if (next && next !== thread.status) {
+      this.deps.threads.setStatus(thread.id, next);
+      changed = true;
+    }
     // A terminal whose shell died took its claude with it.
     if (thread.kind === "terminal" && thread.claudeRunning && (now === "dead" || next === "exited")) {
       const updated = this.deps.store.updateThread(thread.id, { claudeRunning: false });
       this.deps.bus.publish("thread.updated", { thread: updated }, thread.id);
+      changed = true;
     }
+    return changed;
   }
 
-  private refreshIds(thread: Thread, win: TmuxWindowInfo): void {
+  private refreshIds(thread: Thread, win: TmuxWindowInfo): boolean {
     const patch: { tmuxWindowId?: string; tmuxPaneId?: string } = {};
     if (win.windowId && win.windowId !== thread.tmuxWindowId) patch.tmuxWindowId = win.windowId;
     if (win.paneId && win.paneId !== thread.tmuxPaneId) patch.tmuxPaneId = win.paneId;
-    if (Object.keys(patch).length === 0) return;
+    if (Object.keys(patch).length === 0) return false;
     const updated = this.deps.store.updateThread(thread.id, patch);
     this.deps.bus.publish("thread.updated", { thread: updated }, thread.id);
+    return true;
   }
 }
 

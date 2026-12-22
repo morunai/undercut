@@ -7,6 +7,7 @@ import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSyn
 import { dirname, join, resolve, sep } from "node:path";
 import type { Lane } from "@ccx/protocol";
 import { folderGate } from "../access";
+import { letOthersRun } from "../clock";
 import type { WorktreeManager } from "../interfaces";
 
 /** Lane id: `lane_` + 16 hex chars of sha256(worktreePath). Stable across restarts; a valid tmux window name. */
@@ -112,6 +113,7 @@ export async function scanWorkspace(
     }
     const main = worktrees[0];
     for (const wt of worktrees.slice(1)) {
+      await letOthersRun();
       if (!folderGate().mayTouch(wt.path)) continue; // in a privacy folder not (yet) accessible: skip this scan
       if (!existsSync(wt.path)) continue; // prunable: the directory was deleted by hand
       const lane: ScannedLane = {

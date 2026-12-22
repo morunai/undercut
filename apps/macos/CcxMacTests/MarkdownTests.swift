@@ -32,6 +32,37 @@ final class MarkdownTests: XCTestCase {
         XCTAssertTrue(table.rows[1][1].runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
     }
 
+    /// What skips the inline parser reads exactly as it would have come out of it; what it would change never skips it.
+    func testPlainTextSkipsTheInlineParserOnlyWhenItWouldChangeNothing() throws {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        let plain = ["The total follows the cart.", "  spaces around  ", "a\nb\n\n c  \nd", "tab\there", "", " ", "1. first", "# no heading", "- dash", "> q",
+                     "a - b (c), d; e? \"q\" 'r' 5% + 3 = 8 / 2", "Dự án mới — xong…", "👩‍👩‍👧 🏳️‍🌈", "\u{00a0}", "a|b", "$x {y} ^ #5", "a\n===", "ww. new web"]
+        for text in plain {
+            XCTAssertTrue(MarkdownParser.isPlain(text), text)
+            XCTAssertEqual(MarkdownParser.inline(text), try AttributedString(markdown: text, options: options), text)
+        }
+        for text in ["**b**", "_i_", "`c`", "[a](b)", "<b>", "&amp;", "\\*", "~~s~~", "www.example.com", "see WWW.example.com", "http://x.com", "me@x.com",
+                     "a\r\nb", "nul\0", "![i](u)"] {
+            XCTAssertFalse(MarkdownParser.isPlain(text), text)
+        }
+        // Every printable ASCII character between letters and on its own.
+        for c in (32...126).map({ String(UnicodeScalar($0)!) }) {
+            for text in [c, "a\(c)b", "\(c)\(c)a\(c)\(c)", "a \(c) b"] where MarkdownParser.isPlain(text) {
+                XCTAssertEqual(AttributedString(text), try AttributedString(markdown: text, options: options), text)
+            }
+        }
+    }
+
+    /// Long replies are parsed ahead, off the main actor; the view then finds the very same blocks.
+    func testLongRepliesAreParsedAhead() async {
+        let long = PerformanceTests.markdown(bytes: 4_000) + UUID().uuidString
+        let message = Fixtures.decode(TranscriptMessage.self, ["kind": "assistant_text", "uuid": "u", "sessionId": "s", "ts": 1, "text": long])
+        XCTAssertFalse(MarkdownCache.isReady(long))
+        await MarkdownCache.prepareOffMain([message])
+        XCTAssertTrue(MarkdownCache.isReady(long))
+        XCTAssertEqual(MarkdownCache.blocks(for: long).count, MarkdownParser.parse(long).count)
+    }
+
     /// A cell that wraps makes its row taller, instead of spilling its second line over the next row.
     @MainActor func testWrappedTableCellGrowsItsRow() {
         func height(_ cell: String) -> CGFloat {

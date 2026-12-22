@@ -7,7 +7,7 @@
  * "Take over": end exactly those outside processes, then resume the session in ccx's window.
  *
  * Detection (every `intervalMs`, default 10 s, plus a debounced pass after SessionStart / SessionEnd hooks):
- * - the process table (`ps`, two cheap calls) gives every claude CLI process with its parent chain, tty and argv;
+ * - the process table (system/processes.ts, else two `ps` calls) gives every claude CLI process with its parent chain, tty and argv;
  * - a process whose parent chain reaches a ccx thread window's pane runs inside ccx (that thread's window);
  *   anything else is "elsewhere", and the terminal app is read off the parent chain;
  * - a process belongs to a thread when it *writes* one of the thread's sessions: the session its hooks reported
@@ -21,8 +21,10 @@
  * before anything is signalled.
  */
 import type { OpenElsewhere, ProcessIdentity, Thread } from "@ccx/protocol";
+import { letOthersRun } from "../clock";
 import { CcxError } from "../errors";
 import type { BusEvent, Clock, EventBus, Store, TmuxAdapter, Unsubscribe } from "../interfaces";
+import { type ProcessEntry, type ProcessReader, processReader } from "../system/processes";
 import { isThreadWindow } from "../tmux/adapter";
 import { KeyedLock } from "./lock";
 
@@ -133,7 +135,99 @@ export function parsePs(argsOut: string, commOut: string): ProcessInfo[] {
   return out;
 }
 
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** A start time as parsePs reads it from `ps -o lstart` (local time): one form, whichever listing saw the process. */
+export function lstart(epochSeconds: number): string {
+  const d = new Date(epochSeconds * 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  const time = `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+  return `${DAYS[d.getDay()]} ${MONTHS[d.getMonth()]} ${d.getDate()} ${time} ${d.getFullYear()}`;
+}
+
+/** Names a claude that runs as another user has, whose command line only `ps` (setuid root) can read. */
+const MAYBE_CLAUDE = /^(claude|node|\d+\.\d+\.\d+)$/;
+
+/**
+ * What does not change about the Mac's other programs (hundreds, the same for days), kept between scans. Their command
+ * line is one such thing, but never that of a claude, of something that may become or run one (interpreters, shells),
+ * or of a process that just started: a program may still be replaced by another, or rewrite its command line.
+ */
+interface Known {
+  startedAt: number;
+  started: string;
+  comm: string;
+  args?: string;
+}
+const SETTLED_SEC = 60;
+const MAY_RUN_CLAUDE = /^(claude|node|bun|deno|(ba|da|z|k|tc|c|fi)?sh|\d+\.\d+\.\d+)$/;
+let known = new Map<number, Known>();
+/**
+ * How long a listing may keep everyone else waiting. Reading a command line touches the memory of that process: on a Mac
+ * that swaps, those of a thousand processes take half a second.
+ */
+const STEP_MS = 3;
+
+/**
+ * ProcessInfo of kernel entries; `everyone`: all there are, so what is known of others can go. A start time keeps the
+ * words it was first given: they identify the process.
+ */
+async function describe(
+  reader: ProcessReader,
+  entries: readonly ProcessEntry[],
+  everyone: boolean,
+): Promise<ProcessInfo[]> {
+  const settled = Date.now() / 1000 - SETTLED_SEC;
+  const next = new Map<number, Known>();
+  const out: ProcessInfo[] = [];
+  const unread: number[] = [];
+  let since = performance.now();
+  for (const p of entries) {
+    if (performance.now() - since > STEP_MS) {
+      await letOthersRun();
+      since = performance.now();
+    }
+    let k = known.get(p.pid);
+    if (k?.startedAt !== p.startedAt || k.comm !== p.comm) {
+      k = { startedAt: p.startedAt, started: lstart(p.startedAt), comm: p.comm };
+    }
+    next.set(p.pid, k);
+    let args = k.args ?? reader.args(p.pid);
+    if (args === undefined) {
+      if (MAYBE_CLAUDE.test(p.comm)) {
+        unread.push(p.pid);
+        continue;
+      }
+      args = `(${p.comm})`;
+    }
+    if (p.startedAt < settled && !MAY_RUN_CLAUDE.test(p.comm) && !isClaudeCli({ comm: p.comm, args })) k.args = args;
+    const tty = p.terminal === undefined ? undefined : reader.terminalName(p.terminal);
+    out.push({ pid: p.pid, ppid: p.ppid, ...(tty ? { tty } : {}), comm: p.comm, args, started: k.started });
+  }
+  if (everyone) known = next;
+  return unread.length > 0 ? [...out, ...(await psProcessLister.listPids(unread))] : out;
+}
+
 export const systemProcessLister: ProcessLister = {
+  async list() {
+    const reader = processReader();
+    return reader ? describe(reader, reader.table().list(), true) : psProcessLister.list();
+  },
+  async listPids(pids) {
+    const reader = processReader();
+    if (!reader) return psProcessLister.listPids(pids);
+    const table = reader.table();
+    return describe(
+      reader,
+      pids.flatMap((pid) => table.get(pid) ?? []),
+      false,
+    );
+  },
+};
+
+/** The same through `ps`. */
+export const psProcessLister: Required<ProcessLister> = {
   async list() {
     const [args, comm] = await Promise.all([
       run(["ps", "-axo", "pid=,ppid=,tty=,args="]),

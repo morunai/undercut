@@ -193,7 +193,7 @@ private struct SidebarList: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 // One clock for every "8m ago" (rows with a running turn tick on their own).
-                TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                TimelineView(.aligned(every: 30)) { ctx in
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(items) { item in
                             SidebarItemView(item: item, now: ctx.date, keyboard: focused && model.sidebarCursor == item.id)
@@ -214,7 +214,8 @@ private struct SidebarList: View {
             .focusEffectDisabled()
             .focused($focused)
             .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .return, .delete, .deleteForward]) { press in
-                guard let key = Self.key(press.key) else { return .ignored }
+                // ⌃⌘↓ is Go to Next Waiting Thread, not a move of the selection.
+                guard !press.modifiers.contains(.control), let key = Self.key(press.key) else { return .ignored }
                 if model.sidebarCursor == nil || !items.contains(where: { $0.id == model.sidebarCursor }) {
                     model.sidebarCursor = SidebarKeyboard.initialCursor(items, selectedThread: selected)
                     if key == .up || key == .down { return .handled }
@@ -619,7 +620,7 @@ enum SidebarStatus {
     @MainActor
     static func text(_ t: CcxThread, store: MacStore) -> String {
         if let note = t.statusNote, !note.isEmpty { return note }
-        if t.status != .needsInput, let a = store.state.activities[t.id], a.state == .working { return "\(a.verb)…" }
+        if t.status != .needsInput, let a = store.state.activity(t.id), a.state == .working { return "\(a.verb)…" }
         switch t.status {
         case .working:
             return "Working…"
@@ -645,11 +646,16 @@ enum SidebarStatus {
 struct ThreadMenuItems: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
+    /// Where "Change Icon…" opens its picker (default: the thread's tab).
+    var iconPicker: IconPickerTarget?
 
     var body: some View {
         let t = thread
         Button("Open") { model.open(.thread(t.id)) }
         Button("Rename…") { model.sheet = .renameThread(t.id) }
+        if model.daemon.supports("thread.icon") {
+            Button("Change Icon…") { model.iconPicker = iconPicker ?? .tab(t.id) }
+        }
         if t.kind == .terminal, t.claudeRunning != true, t.status != .exited {
             Button("Start Claude") { model.startClaude(t.id) }
         }

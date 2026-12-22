@@ -30,6 +30,76 @@ beforeEach(() => {
 
 afterEach(() => store.close());
 
+test("latestPermission: the newest of a thread with one of the statuses, not older than asked", () => {
+  store.insertThread(makeThread());
+  store.insertThread(makeThread({ id: "thr_b" }));
+  const add = (id: string, at: number, status: "pending" | "expired" | "cancelled" | "allowed", threadId = "thr_a") =>
+    store.insertPermission(makePermission({ id, threadId, status, createdAt: T0 + at }));
+  add("p1", 1, "expired");
+  add("p2", 2, "cancelled");
+  add("p3", 3, "allowed");
+  add("p4", 4, "expired", "thr_b");
+  const latest = (since: number) => store.latestPermission("thr_a", ["expired", "cancelled"], T0 + since)?.id;
+  expect(latest(0)).toBe("p2");
+  expect(latest(2)).toBe("p2");
+  expect(latest(3)).toBeUndefined();
+});
+
+describe("listThreads without a filter", () => {
+  test("is as fresh as getThread after every kind of write, and its threads are the caller's", () => {
+    const same = () => {
+      const list = store.listThreads();
+      expect(list).toEqual(list.map((t) => store.getThread(t.id) as (typeof list)[0]));
+      return list;
+    };
+    store.insertThread(makeThread());
+    expect(same()).toHaveLength(1);
+    store.activateSession(makeSession());
+    expect(same()[0]?.sessionIds).toEqual(["ses_a"]);
+    store.markSessionHasMessages("ses_a");
+    expect(same()[0]?.resumable).toBe(true);
+    store.updateThread("thr_a", { title: "renamed" });
+    const mine = same();
+    expect(mine[0]?.title).toBe("renamed");
+    // Changing the answer does not change the next one.
+    (mine[0] as (typeof mine)[0]).title = "mine";
+    mine[0]?.sessionIds.push("ses_x");
+    mine.length = 0;
+    expect(same()[0]).toMatchObject({ title: "renamed", sessionIds: ["ses_a"] });
+    store.deleteThread("thr_a");
+    expect(same()).toEqual([]);
+  });
+
+  test("does not remember what a transaction wrote before it was rolled back", () => {
+    store.insertThread(makeThread());
+    store.listThreads();
+    expect(() =>
+      store.transaction(() => {
+        store.updateThread("thr_a", { title: "never" });
+        expect(store.listThreads()[0]?.title).toBe("never");
+        throw new Error("undo");
+      }),
+    ).toThrow("undo");
+    expect(store.listThreads()[0]?.title).toBe("title thr_a");
+  });
+
+  test("sees what another connection wrote", () => {
+    const path = join(tempDir("store-"), "ccx.db");
+    const file = createStore({ path, clock });
+    const other = new Database(path);
+    try {
+      file.insertProject(makeProject());
+      file.insertThread(makeThread());
+      expect(file.listThreads()[0]?.title).toBe("title thr_a");
+      other.run("UPDATE threads SET title = 'theirs'");
+      expect(file.listThreads()[0]?.title).toBe("theirs");
+    } finally {
+      other.close();
+      file.close();
+    }
+  });
+});
+
 describe("projects", () => {
   test("insert, get, by repo path, list in creation order", () => {
     store.insertProject(makeProject({ id: "prj_c", createdAt: T0 + 2 }));

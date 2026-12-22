@@ -124,9 +124,9 @@ class CliWorktreeManager implements WorktreeManager {
   }
 
   async list(repo: string): Promise<WorktreeInfo[]> {
-    await this.requireRepo(repo);
+    await this.requireCheckout(repo);
     const r = await this.git(repo, ["worktree", "list", "--porcelain", "-z"]);
-    if (r.code !== 0) throw gitError("worktree list", r);
+    if (r.code !== 0) throw notRepository(repo, r) ?? gitError("worktree list", r);
     const out: WorktreeInfo[] = [];
     let cur: WorktreeInfo | undefined;
     for (const field of r.stdout.split("\0")) {
@@ -198,9 +198,9 @@ class CliWorktreeManager implements WorktreeManager {
   }
 
   async isDirty(path: string): Promise<boolean> {
-    await this.requireRepo(path);
+    await this.requireCheckout(path);
     const r = await this.git(path, ["status", "--porcelain", "--untracked-files=normal"]);
-    if (r.code !== 0) throw gitError("status", r);
+    if (r.code !== 0) throw notRepository(path, r) ?? gitError("status", r);
     return r.stdout.trim() !== "";
   }
 
@@ -220,6 +220,12 @@ class CliWorktreeManager implements WorktreeManager {
     await folderGate().require(repo);
     if (!existsSync(repo)) throw new CcxError("not_found", `repository ${repo} not found`);
     if (!(await this.isRepo(repo))) throw new CcxError("bad_request", `${repo} is not a git repository`);
+  }
+
+  /** requireRepo for commands that only read: with a `.git` in it, the command itself says when it is not one. */
+  private async requireCheckout(path: string): Promise<void> {
+    if (isAbsolute(path)) await folderGate().require(path);
+    if (!isAbsolute(path) || !existsSync(join(path, ".git"))) await this.requireRepo(path);
   }
 
   /** git in `repo`; never started in a macOS privacy folder that is not known to be accessible (CcxError 503). */
@@ -338,6 +344,13 @@ function canonical(path: string): string {
       return path;
     }
   }
+}
+
+/** Newer git says a pruned worktree's `.git` file "does not point to a valid repository". */
+function notRepository(path: string, r: ExecResult): CcxError | undefined {
+  if (!/not a git repository|must be run in a work tree|does not point to a valid repository/i.test(r.stderr))
+    return undefined;
+  return new CcxError("bad_request", `${path} is not a git repository`);
 }
 
 function gitError(op: string, r: ExecResult): CcxError {

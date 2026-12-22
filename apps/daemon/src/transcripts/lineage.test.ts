@@ -7,7 +7,7 @@ import { DefaultTranscriptNormalizer } from "./normalize";
 import { DefaultTranscriptTailer } from "./tailer";
 import { BG, BR, CL, F1, F2, FC, fixturePath, LSLUG, N1, N2, PARENT, projectsRoot } from "./test-helpers";
 
-function detector(birth: Record<string, number> = {}) {
+function detector(birth: Record<string, number> = {}, mayContain?: (path: string) => Promise<boolean>) {
   const root = projectsRoot();
   const tailer = new DefaultTranscriptTailer({
     projectsDir: root,
@@ -24,6 +24,7 @@ function detector(birth: Record<string, number> = {}) {
       const sid = p.split("/").pop()?.replace(".jsonl", "") ?? "";
       return birth[sid];
     },
+    ...(mayContain ? { mayContain } : {}),
   });
 }
 
@@ -100,6 +101,17 @@ describe("D5.2 uuid-overlap fallback", () => {
   test("no usable birth time: ambiguous, candidates listed instead of guessing", async () => {
     // Every sibling fork shares the same 5 uuids as the parent (§8 tie); none is a descendant of N1.
     expect(await detector({}).detect(N1)).toEqual({ method: "uuid-overlap", candidates: [PARENT, N2, BR, BG, F1, F2] });
+  });
+
+  test("a file born after the child is not even searched", async () => {
+    const searched: string[] = [];
+    const d = detector(BIRTH, async (p) => {
+      searched.push(p.split("/").pop()?.replace(".jsonl", "") ?? "");
+      return true;
+    });
+    expect(await d.detect(N1)).toMatchObject({ parentSessionId: PARENT });
+    expect(searched).toContain(PARENT);
+    expect(searched).not.toContain(N2);
   });
 
   test("a younger file is never the parent of an older one", async () => {

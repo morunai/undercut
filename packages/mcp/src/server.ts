@@ -1,3 +1,4 @@
+import { THREAD_ICON_KINDS } from "@ccx/protocol";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -31,7 +32,7 @@ const INSTRUCTIONS = [
   "This Claude Code session runs inside ccx, a control surface that shows each session as a tab",
   '(a "thread") organized as Project → Thread → Fork. These tools let you manage your own tab:',
   "after you understand the task, call rename_thread with a short title; use set_status_note for a",
-  "one-line progress hint; use spawn_fork / spawn_thread to start parallel work in new tabs; use",
+  "one-line progress hint; use set_icon once if another icon fits the work better; use spawn_fork / spawn_thread to start parallel work in new tabs; use",
   "list_threads to see what else is running.",
 ].join(" ");
 
@@ -154,6 +155,32 @@ export function createServer(config: McpConfig, api: DaemonApi = new DaemonApi(c
       return run(async () => {
         await api.updateThread(threadId, { statusNote: clean ? clean : null });
         return clean ? `Status note set: "${clean}".` : "Status note cleared.";
+      }, threadId);
+    },
+  );
+
+  server.registerTool(
+    "set_icon",
+    {
+      title: "Set this thread's icon",
+      description:
+        "Choose the small icon that stands before this thread's title in the ccx app, by naming the kind of work the " +
+        "thread is about; it helps the user find the thread among many. The app already picks one from the title, so " +
+        "call this at most once, when the work is clear and another kind says it better, not on every step. " +
+        "An icon the user picked stays: then nothing changes and you should leave it alone.",
+      inputSchema: {
+        icon: z.enum(THREAD_ICON_KINDS).describe("The kind of work this thread is about."),
+      },
+      annotations: { idempotentHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    async ({ icon }) => {
+      if (!threadId) return fail(NOT_IN_CCX);
+      return run(async () => {
+        const t = await api.updateThread(threadId, { icon });
+        // The daemon keeps the user's choice and answers with the thread as it is.
+        return t?.icon?.setBy === "user"
+          ? `The user chose this thread's icon (${singleLine(t.icon.kind)}); it stays. No changes were made.`
+          : `This thread's icon is "${icon}" now.`;
       }, threadId);
     },
   );

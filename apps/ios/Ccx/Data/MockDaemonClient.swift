@@ -102,6 +102,12 @@ actor MockDaemonClient: DaemonClient {
 
     /// Like the daemon: same project, not itself, not under one of its own descendants; `nil` = top level and
     /// remembered (`userDetached`).
+    func setThreadIcon(threadId: String, kind: String?) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        let icon = kind.map { JSONValue.object(["kind": .string($0), "setBy": .string("user")]) }
+        emit(.threadUpserted(thread.patched(["icon": icon])))
+    }
+
     func moveThread(threadId: String, parentThreadId: String?) async throws {
         guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
         if let parentThreadId {

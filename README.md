@@ -2,7 +2,7 @@
 
 # Undercut
 
-**A native Mac and iPhone home for the real Claude Code CLI.** Sessions live in a private tmux server, so closing
+**A native Mac home for the real Claude Code CLI.** Sessions live in a private tmux server, so closing
 or crashing a window never kills them.
 
 > Personal tool, shared as-is. Unofficial, and not affiliated with or endorsed by Anthropic.
@@ -36,8 +36,9 @@ Undercut is not trying to replace [Orca](https://github.com/stablyai/orca) or [T
 It overlaps with both a lot, and both do more: several agents side by side, more platforms, and far more active
 maintenance. If you want a tool to rely on, use one of them; Orca is the one I would point you to.
 
-Undercut exists because I wanted something narrower: a native Mac and iPhone app that looks at home on a Mac and is
-built around Claude Code alone.
+Undercut exists because I wanted something narrower: a native Mac app that looks at home on a Mac and is built around
+Claude Code alone. On the phone, the official Remote Control or T3 Code will serve most people better than Undercut's
+experimental iPhone app.
 
 ## Tour
 
@@ -57,7 +58,10 @@ built around Claude Code alone.
 
 <img src="docs/media/palette.png" width="100%" alt="The command palette lists threads with their status, project, group and branch, followed by workspace lanes and commands.">
 
-### On your iPhone
+### On your iPhone (experimental)
+
+The iPhone app works, but it is no longer actively developed: you build and sideload it yourself, and it has no push
+notifications.
 
 <p>
 <img src="docs/media/ios-threads.png" width="24%" alt="The iPhone app lists a workspace’s threads in coloured groups. Two need input, several are working, and a folded group still shows its waiting thread.">
@@ -77,7 +81,7 @@ built around Claude Code alone.
   (a workspace), the `git worktree`s a session creates show up as *lanes* you can open a shell in.
 - **Live status.** Working, needs input, or idle comes from hooks plus the TUI's own spinner line. Context and
   rate-limit meters come from the statusline. Subagents and background tasks get their own views.
-- **Phone access over Tailscale.** Pair with a QR code and approve on the Mac. Each phone gets its own revocable
+- **Phone access over Tailscale (experimental).** Pair with a QR code and approve on the Mac. Each phone gets its own revocable
   key. On the phone you get a chat view of the transcript, permission cards (Allow / Deny), photos and files sent
   straight to the Mac, usage limits, and the real TUI in a terminal tab.
 - **Deletes keep your work.** A preview says exactly what will be removed. Dirty worktrees and unmerged branches
@@ -226,7 +230,8 @@ terminal on the Mac, so treat pairing like handing someone your keyboard. See
 A personal tool, built for one person's workflow and shared in case it is useful to someone else. It is **provided as-is**:
 no support, no roadmap, no promise of fixes. Issues and PRs may go unanswered. Fork it freely.
 
-Known limits: no push notifications yet (permission cards reach the phone only while the app is open). The phone
+Known limits: the iPhone app is experimental and kept only working, not developed further. It has no push notifications
+(permission cards reach the phone only while the app is open). The phone
 over a real Tailscale link has had far less testing than the Simulator. Undercut follows Claude Code's TUI, hooks
 and transcript format, so a Claude Code update can break things.
 
