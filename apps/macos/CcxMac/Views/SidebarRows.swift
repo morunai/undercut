@@ -23,7 +23,7 @@ struct ThreadRow: View {
             HStack(spacing: 6) {
                 Group {
                     if row.glyph == .working {
-                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        TimelineView(.aligned(every: 1)) { ctx in
                             ThreadIconTile(icon: row.icon, state: .working(progress: progress(at: ctx.date)), palette: .mac,
                                            size: tileSize, live: live)
                         }
@@ -174,7 +174,7 @@ struct ThreadRow: View {
                         .help("\(row.runningAgents) running in the background")
                 }
                 if row.glyph == .working, let since = row.workingSince {
-                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    TimelineView(.aligned(every: 1)) { ctx in
                         Text(SidebarTime.elapsed(Int(ctx.date.timeIntervalSince1970) - since / 1000))
                             .font(SB.mono).monospacedDigit().foregroundStyle(SB.workingText).fixedSize()
                     }

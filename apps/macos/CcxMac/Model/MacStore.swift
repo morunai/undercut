@@ -41,8 +41,10 @@ struct Toast: Identifiable, Equatable {
 @MainActor
 @Observable
 final class MacStore {
-    private(set) var state = DaemonState()
-    private(set) var activity = ActivityTracker()
+    /// Observed in parts: an event re-renders only the views that read what it changed.
+    let state = ObservedState()
+    /// Follows thread statuses, so a view that reads a turn is told by the thread it belongs to (`indicator`).
+    @ObservationIgnored private(set) var activity = ActivityTracker()
     private(set) var connection: ConnectionState = .connecting
     private(set) var hasLoaded = false
     /// Bumped on every successful (re)connect (terminals reconnect, transcripts reload).
@@ -88,10 +90,18 @@ final class MacStore {
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var backoff: Task<Void, Never>?
     @ObservationIgnored private let autoReconnect: Bool
+    /// Chats that were opened, each observed on its own (never through `state`). They take streamed messages also while hidden,
+    /// so going back to a tab shows it up to date; other transcripts are fetched when they are opened.
+    @ObservationIgnored private var feeds: [TranscriptKey: TranscriptFeed] = [:]
+    /// Last use of each feed (a counter): beyond `maxFeeds`, or above `maxHiddenMessages`, a hidden one is dropped and
+    /// fetched again when it is shown.
+    @ObservationIgnored private var feedUse: [TranscriptKey: Int] = [:]
+    @ObservationIgnored private var feedClock = 0
+    /// Chats on screen, also read by the event pump (it parses their long replies off the main actor).
+    @ObservationIgnored private let shownFeeds = ShownTranscripts()
+    static let maxFeeds = 24
+    static let maxHiddenMessages = 2_000
     @ObservationIgnored private var loadedTranscripts: Set<TranscriptKey> = []
-    /// Cursor of the page before what `state.transcripts[key]` holds (nil: its start is held).
-    private(set) var olderCursors: [TranscriptKey: String] = [:]
-    @ObservationIgnored private var transcriptSessions: [TranscriptKey: String] = [:]
     @ObservationIgnored private var loadingOlder: Set<TranscriptKey> = []
     /// Bumped by every newest-page load and every session switch: an overtaken fetch is dropped.
     @ObservationIgnored private var loadGeneration: [TranscriptKey: Int] = [:]
@@ -145,26 +155,14 @@ final class MacStore {
         }
     }
 
-    /// Applies the event stream in batches: everything that arrived while the main actor was busy goes in at once,
-    /// with one sidebar rebuild and one window update, then at most one batch per `batchInterval`. QA P1: applied one
-    /// event per run-loop turn, each with a full SwiftUI update, a burst (195 terminals created, exited, their project
-    /// deleted) left the sidebar 80 s behind the daemon at 90% CPU. Decoding stays off the main actor (the client).
+    /// Applies the event stream in batches (`EventBatches`), with one sidebar rebuild and one window update each.
     func drain(_ stream: AsyncStream<MacEvent>) async {
-        let inbox = EventInbox()
-        let (wake, waker) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
-        let pump = Task.detached {
-            for await event in stream {
-                if inbox.push(event) { waker.yield() }
+        await EventBatches.drain(stream, interval: { batchInterval }, prepare: { [shownFeeds] event in
+            if case .daemon(.transcriptAppended(let threadId, let agentId, let messages, _)) = event,
+               shownFeeds.contains(TranscriptKey(threadId: threadId, agentId: agentId)) {
+                MarkdownCache.prepare(messages)
             }
-            waker.finish()
-        }
-        defer { pump.cancel() }
-        for await _ in wake {
-            apply(batch: inbox.take())
-            // Leading edge: a lone event is applied at once; during a burst the next batch collects meanwhile.
-            if batchInterval > .zero { try? await Task.sleep(for: batchInterval) }
-        }
-        apply(batch: inbox.take())
+        }, apply: { apply(batch: $0) })
     }
 
     /// Several events as one change: the sidebar and membership are rebuilt once at the end. Order is kept (an
@@ -260,7 +258,7 @@ final class MacStore {
         if let r = snapshot.recovery, (recovery?.at ?? 0) < r.at { recovery = r }
         worktrees = Dictionary(grouping: snapshot.worktrees ?? [], by: \.projectID)
         groups = (snapshot.groups ?? []).map(GroupInfo.init)
-        activity.seed(threads: state.threads)
+        activity.seed(threads: state.current.threads)
         loadedTranscripts.removeAll()
         updateMembership()
         refreshSidebar()
@@ -269,8 +267,8 @@ final class MacStore {
     private func updateMembership() {
         if batching { membershipStale = true; return }
         membershipStale = false
-        let m = Membership(threads: Set(state.threads.map(\.id)), lanes: Set(state.lanes.map(\.id)),
-                           terminals: Set(state.terminals.map(\.id)))
+        let m = Membership(threads: Set(state.current.threads.map(\.id)), lanes: Set(state.current.lanes.map(\.id)),
+                           terminals: Set(state.current.terminals.map(\.id)))
         if m != membership { membership = m }
     }
 
@@ -279,7 +277,7 @@ final class MacStore {
         if batching { sidebarStale = true; return }
         sidebarStale = false
         sidebarBuilds += 1
-        let next = SidebarModel.build(state: state, groups: groups, worktrees: worktrees, toolHints: toolHints)
+        let next = SidebarModel.build(state: state.current, groups: groups, worktrees: worktrees, toolHints: toolHints)
         if next != sidebar {
             sidebar = next
             if TerminalSession.perfProbe {
@@ -304,7 +302,7 @@ final class MacStore {
     func apply(_ event: MacEvent, now: Date = .now) {
         switch event {
         case .daemon(let e):
-            let before = Self.threadId(of: e).flatMap { state.thread($0)?.status }
+            let before = Self.threadId(of: e).flatMap { state.current.thread($0)?.status }
             apply(e, now: now)
             onEvent?(event, before)
             return
@@ -386,22 +384,27 @@ final class MacStore {
     func noteDevicesChanged() { devicesEpoch += 1 }
 
     func apply(_ event: DaemonEvent, now: Date = .now) {
-        if case .transcriptAppended(let threadId, .none, _, let sessionId?) = event {
-            let key = TranscriptKey(threadId: threadId, agentId: nil)
-            if let held = transcriptSessions[key], held != sessionId {
-                // Another session of this thread: the new active one (`/clear`), else an old one still written to.
-                let active = state.thread(threadId)?.activeSessionID
-                guard active == nil || active == sessionId else { return }
-                switchSession(key, to: sessionId)
-            }
+        if case .transcriptAppended(let threadId, let agentId, let messages, let sessionId) = event {
+            return append(messages, to: TranscriptKey(threadId: threadId, agentId: agentId), sessionId: sessionId)
         }
+        var refreshes = Self.affectsSidebar(event)
         switch event {
         case .threadStatus(let id, let status):
-            activity.observe(threadId: id, from: state.thread(id)?.status, to: status, at: now)
+            activity.observe(threadId: id, from: state.current.thread(id)?.status, to: status, at: now)
         case .threadUpserted(let t):
-            activity.observe(threadId: t.id, from: state.thread(t.id)?.status, to: t.status, at: now)
+            activity.observe(threadId: t.id, from: state.current.thread(t.id)?.status, to: t.status, at: now)
         case .threadRemoved(let id):
             activity.forget(id)
+            toolHints[id] = nil
+            dropFeeds { $0.threadId == id }
+        case .projectRemoved(let id):
+            let gone = Set(state.current.threads(inProject: id).map(\.id))
+            dropFeeds { gone.contains($0.threadId) }
+            groups.removeAll { $0.projectId == id }
+        case .threadActivity(let id, let next):
+            // Its clock and token count move every second; the sidebar shows neither.
+            let held = state.current.activities[id]
+            refreshes = held?.state != next?.state || held?.verb != next?.verb || held?.startedAt != next?.startedAt
         case .jobUpdated(let job):
             // Only removals this app follows (it started them); the follower polls as well.
             if let pid = job.projectID, let current = projectJobs[pid], current.id == job.id, job.updatedAt >= current.updatedAt {
@@ -411,10 +414,10 @@ final class MacStore {
             break
         }
         state.apply(event, now: now)
-        if case .snapshot = event { activity.seed(threads: state.threads) }
+        if case .snapshot = event { activity.seed(threads: state.current.threads) }
         if case .threadUpserted(let t) = event, let active = t.activeSessionID, !active.isEmpty {
             let key = TranscriptKey(threadId: t.id, agentId: nil)
-            if let held = transcriptSessions[key], held != active { switchSession(key, to: active) }
+            if let held = feeds[key]?.sessionId, held != active { switchSession(key, to: active) }
         }
         switch event {
         case .snapshot, .projectRemoved, .threadUpserted, .threadRemoved, .laneUpserted, .laneRemoved, .laneConflict,
@@ -423,14 +426,28 @@ final class MacStore {
         default:
             break
         }
-        if case .projectRemoved(let id) = event { groups.removeAll { $0.projectId == id } }
-        if case .threadRemoved(let id) = event { toolHints[id] = nil }
-        if case .transcriptAppended(let tid, .none, let messages, _) = event, let hint = Self.toolHint(messages),
-           toolHints[tid] != hint {
-            toolHints[tid] = hint
-            if state.thread(tid)?.status == .working || state.activities[tid]?.state == .working { refreshSidebar() }
+        if refreshes { refreshSidebar() }
+    }
+
+    /// Streamed messages: the thread's tool hint, and its chat if that was opened.
+    private func append(_ messages: [TranscriptMessage], to key: TranscriptKey, sessionId: String?) {
+        let feed = feeds[key]
+        if key.agentId == nil, let sessionId, let held = feed?.sessionId, held != sessionId {
+            // Another session of this thread: the new active one (`/clear`), else an old one still written to.
+            let active = state.current.thread(key.threadId)?.activeSessionID
+            guard active == nil || active == sessionId else { return }
+            switchSession(key, to: sessionId)
         }
-        if Self.affectsSidebar(event) { refreshSidebar() }
+        // After a reconnect a hidden chat may miss messages: it takes no more until it is shown and has its newest page.
+        if let feed, loadedTranscripts.contains(key) || shownFeeds.contains(key) {
+            feed.append(messages)
+            if feed.messages.count > Self.maxHiddenMessages, !shownFeeds.contains(key) { dropFeeds { $0 == key } }
+        }
+        let tid = key.threadId
+        if key.agentId == nil, let hint = Self.toolHint(messages), toolHints[tid] != hint {
+            toolHints[tid] = hint
+            if state.current.thread(tid)?.status == .working || state.current.activities[tid]?.state == .working { refreshSidebar() }
+        }
     }
 
     /// "Edit LoginStep.tsx" from the newest tool call among streamed messages.
@@ -459,7 +476,8 @@ final class MacStore {
 
     func indicator(for t: CcxThread, now: Date) -> WorkingIndicator? {
         if isPlainShell(t) && t.status != .working { return nil }
-        return WorkingIndicator.make(thread: t, activity: state.activities[t.id], local: activity.turns[t.id], now: now)
+        _ = state.thread(t.id)  // `activity` changes with it
+        return WorkingIndicator.make(thread: t, activity: state.activity(t.id), local: activity.turns[t.id], now: now)
     }
 
     /// Projects: pinned first, then by name.
@@ -483,7 +501,7 @@ final class MacStore {
     }
 
     func runningAgents(threadId: String) -> [Agent] {
-        state.agents(forThread: threadId).filter(\.isLive).sorted { $0.startedAt < $1.startedAt }
+        state.liveAgents(forThread: threadId)
     }
 
     func recentAgents(threadId: String, now: Date = .now) -> [Agent] {
@@ -495,30 +513,63 @@ final class MacStore {
             }
     }
 
+    // MARK: Chats
+
+    /// The chat model of one transcript (created empty on first use; `loadTranscript` fills it).
+    func feed(_ key: TranscriptKey) -> TranscriptFeed {
+        feedClock += 1
+        feedUse[key] = feedClock
+        if let feed = feeds[key] { return feed }
+        let feed = TranscriptFeed(turnActions: false)
+        feeds[key] = feed
+        evictFeeds(keeping: key)
+        return feed
+    }
+
+    /// Chats held in memory (tests).
+    var heldFeeds: Set<TranscriptKey> { Set(feeds.keys) }
+
+    /// A view showing this transcript appeared / went away.
+    func transcriptShown(_ key: TranscriptKey) { shownFeeds.add(key) }
+    func transcriptHidden(_ key: TranscriptKey) { shownFeeds.remove(key) }
+
+    private func evictFeeds(keeping key: TranscriptKey) {
+        while feeds.count > Self.maxFeeds,
+              let oldest = feedUse.filter({ $0.key != key && !shownFeeds.contains($0.key) }).min(by: { $0.value < $1.value })?.key {
+            dropFeeds { $0 == oldest }
+        }
+    }
+
+    private func dropFeeds(where gone: (TranscriptKey) -> Bool) {
+        for key in feeds.keys where gone(key) {
+            feeds[key] = nil
+            feedUse[key] = nil
+            loadedTranscripts.remove(key)
+            loadGeneration[key, default: 0] += 1
+        }
+    }
+
     func transcript(threadId: String, agentId: String?) -> [TranscriptMessage] {
-        state.transcripts[TranscriptKey(threadId: threadId, agentId: agentId)] ?? []
+        feeds[TranscriptKey(threadId: threadId, agentId: agentId)]?.messages ?? []
     }
 
     /// The newest page, merged with older pages and streamed messages already held; a page from another session
     /// replaces what is held. Only messages held when the fetch started can connect older history to the page (a
-    /// message streamed in meanwhile may be on the page across a gap). A completion that a newer load or a session
-    /// switch overtook is dropped.
+    /// message streamed in meanwhile may be on the page across a gap). A completion that a newer load, a session
+    /// switch or an eviction overtook is dropped.
     func loadTranscript(threadId: String, agentId: String?) async {
         let key = TranscriptKey(threadId: threadId, agentId: agentId)
         guard !loadedTranscripts.contains(key) else { return }
         loadedTranscripts.insert(key)
         loadGeneration[key, default: 0] += 1
         let generation = loadGeneration[key]
-        let heldAtStart = Set(state.transcripts[key]?.map(\.uuid) ?? [])
+        let feed = feed(key)
+        let heldAtStart = Set(feed.messages.map(\.uuid))
         do {
             let page = try await api.fetchTranscript(threadId: threadId, agentId: agentId, cursor: nil)
+            await MarkdownCache.prepareOffMain(page.messages)
             guard loadGeneration[key] == generation else { return }
-            if let held = transcriptSessions[key], !page.sessionID.isEmpty, held != page.sessionID {
-                state.keepTranscript(for: key, session: page.sessionID)
-                olderCursors[key] = nil
-            }
-            if !page.sessionID.isEmpty { transcriptSessions[key] = page.sessionID }
-            if !state.mergeTranscript(page.messages, for: key, heldAtStart: heldAtStart) { olderCursors[key] = page.nextCursor }
+            feed.merge(page: page, heldAtStart: heldAtStart)
         } catch {
             guard loadGeneration[key] == generation else { return }
             loadedTranscripts.remove(key)
@@ -528,33 +579,30 @@ final class MacStore {
     /// The thread's active session changed: keep only that session's messages, drop a fetch still running for the
     /// old one, and load the new session's newest page.
     private func switchSession(_ key: TranscriptKey, to session: String) {
-        state.keepTranscript(for: key, session: session)
-        transcriptSessions[key] = session
-        olderCursors[key] = nil
+        feeds[key]?.switchSession(to: session)
         loadGeneration[key, default: 0] += 1
         loadedTranscripts.remove(key)
         Task { await loadTranscript(threadId: key.threadId, agentId: key.agentId) }
     }
 
     func hasOlderTranscript(threadId: String, agentId: String?) -> Bool {
-        olderCursors[TranscriptKey(threadId: threadId, agentId: agentId)] != nil
+        feeds[TranscriptKey(threadId: threadId, agentId: agentId)]?.hasOlder ?? false
     }
 
     /// The page before what is held. A cursor the daemon no longer accepts (400: the chain changed) reloads.
     func loadOlderTranscript(threadId: String, agentId: String?) async {
         let key = TranscriptKey(threadId: threadId, agentId: agentId)
-        guard let cursor = olderCursors[key], !loadingOlder.contains(key) else { return }
+        guard let feed = feeds[key], let cursor = feed.olderCursor, !loadingOlder.contains(key) else { return }
         loadingOlder.insert(key)
         defer { loadingOlder.remove(key) }
         do {
             let page = try await api.fetchTranscript(threadId: threadId, agentId: agentId, cursor: cursor)
-            guard olderCursors[key] == cursor, page.sessionID.isEmpty || transcriptSessions[key].map({ $0 == page.sessionID }) ?? true
-            else { return }
-            state.prependTranscript(page.messages, for: key)
-            olderCursors[key] = page.nextCursor
+            await MarkdownCache.prepareOffMain(page.messages)
+            guard feeds[key] === feed, feed.olderCursor == cursor,
+                  page.sessionID.isEmpty || feed.sessionId.map({ $0 == page.sessionID }) ?? true else { return }
+            feed.prepend(page: page)
         } catch let DaemonClientError.http(status, _, _) where status == 400 {
-            state.resetTranscript(for: key)
-            olderCursors[key] = nil
+            feed.reset()
             loadedTranscripts.remove(key)
             await loadTranscript(threadId: threadId, agentId: agentId)
         } catch {
@@ -705,7 +753,7 @@ final class MacStore {
         return ThreadNesting.canNest(t, under: p, in: state.threads) && t.parentThreadID != parent
     }
 
-    func forkedFromHint(_ t: CcxThread) -> String? { ThreadNesting.forkedFromHint(t, in: state.threads) }
+    func forkedFromHint(_ t: CcxThread) -> String? { state.forkedFromHint(t) }
 
     /// The user's choice of icon, or nil for the automatic one.
     func setIcon(_ id: String, _ kind: WorkKind?) async {
@@ -961,25 +1009,4 @@ final class MacStore {
     }
 }
 
-/// Events received off the main actor, taken by the store as one batch.
-final class EventInbox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var pending: [MacEvent] = []
-
-    /// Adds an event; true when the inbox was empty (the consumer has to be woken).
-    func push(_ event: MacEvent) -> Bool {
-        lock.withLock {
-            pending.append(event)
-            return pending.count == 1
-        }
-    }
-
-    /// Everything received so far, oldest first.
-    func take() -> [MacEvent] {
-        lock.withLock {
-            let taken = pending
-            pending = []
-            return taken
-        }
-    }
-}
+typealias EventInbox = EventQueue<MacEvent>

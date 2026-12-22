@@ -182,3 +182,65 @@ struct AppStoreTests {
         #expect(store.lastError == nil)
     }
 }
+
+@Suite("Event batches and observation")
+@MainActor
+struct EventBatchTests {
+    private final class Flag: @unchecked Sendable { var hit = false }
+
+    private func reports(_ read: () -> Void, _ change: () -> Void) -> Bool {
+        let flag = Flag()
+        withObservationTracking(read) { flag.hit = true }
+        change()
+        return flag.hit
+    }
+
+    /// A burst goes in as a few batches, in order, and nothing is lost at the end of the stream.
+    @Test func burstsAreAppliedInBatchesInOrder() async {
+        let (stream, continuation) = AsyncStream.makeStream(of: Int.self)
+        var batches: [[Int]] = []
+        for i in 0..<500 { continuation.yield(i) }
+        continuation.finish()
+        await EventBatches.drain(stream, interval: { .milliseconds(5) }) { batches.append($0) }
+        #expect(batches.flatMap { $0 } == Array(0..<500))
+        #expect(batches.count < 50)
+    }
+
+    @Test func theStoreAppliesTheStreamItIsGiven() async throws {
+        let client = MockDaemonClient(options: .init(script: .none))
+        let store = AppStore(client: client)
+        store.apply(.snapshot(try await client.fetchState()))
+        let id = MockFixture.IDs.iosShell
+        let key = TranscriptKey(threadId: id, agentId: nil)
+        store.feedShown(key)
+        _ = store.feed(threadId: id, agentId: nil)
+        let (stream, continuation) = AsyncStream.makeStream(of: DaemonEvent.self)
+        for n in 0..<100 {
+            continuation.yield(.threadStatus(threadId: id, status: n.isMultiple(of: 2) ? .working : .idle))
+            continuation.yield(.transcriptAppended(threadId: id, agentId: nil, messages: [
+                Make.message(.assistantText, uuid: "m\(n)", session: "s", agentId: nil, ts: n, text: "Reply \(n)")]))
+        }
+        continuation.yield(.threadStatus(threadId: id, status: .done))
+        continuation.finish()
+        await store.drain(stream)
+        #expect(store.state.thread(id)?.status == .done)
+        #expect(store.feed(threadId: id, agentId: nil).messages.map(\.uuid) == (0..<100).map { "m\($0)" })
+    }
+
+    /// A row of the thread list hears of its own thread only; the list hears of its project's threads.
+    @Test func rowsHearOnlyOfTheirThread() async throws {
+        let client = MockDaemonClient(options: .init(script: .none))
+        let store = AppStore(client: client)
+        store.apply(.snapshot(try await client.fetchState()))
+        let (a, b) = (MockFixture.IDs.iosShell, MockFixture.IDs.redisFork)
+        let row = { _ = store.runningAgents(threadId: a); _ = store.state.pendingPermission(forThread: a); _ = store.activity(threadId: a) }
+        #expect(!reports(row) { store.apply(.threadStatus(threadId: b, status: .working)) })
+        #expect(!reports(row) { store.apply(.threadActivity(threadId: b, activity: nil)) })
+        #expect(reports(row) { store.apply(.threadActivity(threadId: a, activity: nil)) })
+        let thread = try #require(store.state.thread(a))
+        #expect(reports({ _ = store.state.threads(inProject: thread.projectID) }) { store.apply(.threadStatus(threadId: a, status: .working)) })
+        #expect(store.state.agent("none", forThread: a) == nil)
+        // The hint reads the two threads it names, and answers as the search over all of them does.
+        for t in store.state.threads { #expect(store.state.forkedFromHint(t) == ThreadNesting.forkedFromHint(t, in: store.state.threads)) }
+    }
+}

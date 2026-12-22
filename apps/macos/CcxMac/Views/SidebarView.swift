@@ -193,7 +193,7 @@ private struct SidebarList: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 // One clock for every "8m ago" (rows with a running turn tick on their own).
-                TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                TimelineView(.aligned(every: 30)) { ctx in
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(items) { item in
                             SidebarItemView(item: item, now: ctx.date, keyboard: focused && model.sidebarCursor == item.id)
@@ -620,7 +620,7 @@ enum SidebarStatus {
     @MainActor
     static func text(_ t: CcxThread, store: MacStore) -> String {
         if let note = t.statusNote, !note.isEmpty { return note }
-        if t.status != .needsInput, let a = store.state.activities[t.id], a.state == .working { return "\(a.verb)…" }
+        if t.status != .needsInput, let a = store.state.activity(t.id), a.state == .working { return "\(a.verb)…" }
         switch t.status {
         case .working:
             return "Working…"
