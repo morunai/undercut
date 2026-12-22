@@ -162,6 +162,11 @@ import Foundation
 ///
 /// New normalized messages tailed from a session or subagent transcript, in file order.
 ///
+/// Text of a reply Claude is still writing (main agent only), whole lines at a time. Shown
+/// until the finished message arrives as `transcript.appended`; never stored. Best effort:
+/// `part` counts up from 0 within a message, and a client that missed one waits for the
+/// finished message.
+///
 /// Claude Code is waiting on a permission decision.
 ///
 /// A pending permission request changed (e.g. toolUseId filled by correlation).
@@ -257,6 +262,14 @@ public struct EventPayload: Codable {
     public let agentID: String?
     public let messages: [TranscriptMessage]?
     public let sessionID: String?
+    /// The message is complete.
+    public let payloadFinal: Bool?
+    /// Claude Code's id of the message on screen. Not a transcript uuid.
+    public let messageID: String?
+    /// 0 for the first event of a message, then one more each time.
+    public let part: Int?
+    /// Markdown to add to the parts before.
+    public let text: String?
     public let permission: PermissionRequest?
     public let lane: Lane?
     public let laneID: String?
@@ -288,6 +301,10 @@ public struct EventPayload: Codable {
         case agentID = "agentId"
         case messages = "messages"
         case sessionID = "sessionId"
+        case payloadFinal = "final"
+        case messageID = "messageId"
+        case part = "part"
+        case text = "text"
         case permission = "permission"
         case lane = "lane"
         case laneID = "laneId"
@@ -305,7 +322,7 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -319,6 +336,10 @@ public struct EventPayload: Codable {
         self.agentID = agentID
         self.messages = messages
         self.sessionID = sessionID
+        self.payloadFinal = payloadFinal
+        self.messageID = messageID
+        self.part = part
+        self.text = text
         self.permission = permission
         self.lane = lane
         self.laneID = laneID
@@ -2467,6 +2488,7 @@ public enum EventType: String, Codable {
     case threadStatus = "thread.status"
     case threadUpdated = "thread.updated"
     case transcriptAppended = "transcript.appended"
+    case transcriptPartial = "transcript.partial"
 }
 
 /// Body of every non-2xx response.
@@ -4550,6 +4572,7 @@ public struct HookIngestRequest: Codable {
 /// Hook events the daemon ingests (allowlist shared with packages/hooks, ADR 0002 D14 +
 /// S10), plus `Statusline` for the statusline relay.
 public enum HookEventName: String, Codable {
+    case messageDisplay = "MessageDisplay"
     case notification = "Notification"
     case permissionRequest = "PermissionRequest"
     case postCompact = "PostCompact"

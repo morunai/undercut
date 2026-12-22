@@ -47,4 +47,5 @@ export const DAEMON_CAPABILITIES = [
   "recovery.verified",
   "jobs",
   "thread.icon",
+  "transcript.partial",
 ] as const;

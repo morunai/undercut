@@ -233,6 +233,7 @@ Every accepted decision and its owning module. "→" names the interface or file
 claude TUI (tmux -L ccx, window = thread id)
   ├─ hooks / statusline relay ──POST /v1/hooks/:event (bearer)──▶ HookIngest ──┬─▶ PermissionBroker (long-poll)
   │                                                                            ├─▶ AgentTracker
+  │                                                                            ├─▶ LiveText ─▶ transcript.partial
   │                                                                            └─▶ ThreadService / Store
   └─ ~/.claude/projects/**.jsonl ──▶ TranscriptTailer ─▶ Normalizer ─▶ transcript.appended
                                          ├─▶ ForkDetector ─▶ Session lineage
@@ -265,7 +266,7 @@ CLI / desktop / iOS ──HTTP (bearer)──▶ server ──▶ ThreadService 
   `pending | allowed | denied | expired | cancelled`; `Session.source` = `startup | resume | clear | compact | fork | unknown`.
 - Event types: `project.created`, `project.updated`, `thread.created`, `thread.updated`, `thread.deleted`,
   `thread.status`, `session.started`, `session.updated`, `agent.started`, `agent.updated`, `agent.ended`,
-  `statusline`, `transcript.appended`, `permission.requested`, `permission.updated`, `permission.resolved`,
+  `statusline`, `transcript.appended`, `transcript.partial`, `permission.requested`, `permission.updated`, `permission.resolved`,
   `lane.updated`, `lane.removed`, `lane.conflict`, `snapshot`. TS gets real discriminated unions (`Event`, `EventOf<T>`, `EventPayload<T>`, `EVENT_TYPES`;
   `TranscriptMessage`, `TranscriptMessageOf<K>`, `TRANSCRIPT_MESSAGE_KINDS`). Swift gets one merged struct per union
   (switch on `type` / `kind`), because quicktype cannot emit unions of object types.

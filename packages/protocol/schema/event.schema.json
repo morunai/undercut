@@ -49,6 +49,9 @@
       "$ref": "#/$defs/TranscriptAppendedEvent"
     },
     {
+      "$ref": "#/$defs/TranscriptPartialEvent"
+    },
+    {
       "$ref": "#/$defs/PermissionRequestedEvent"
     },
     {
@@ -634,6 +637,60 @@
               "items": {
                 "$ref": "transcript.schema.json"
               }
+            }
+          }
+        }
+      }
+    },
+    "TranscriptPartialEvent": {
+      "title": "TranscriptPartialEvent",
+      "description": "Text of a reply Claude is still writing (main agent only), whole lines at a time. Shown until the finished message arrives as `transcript.appended`; never stored. Best effort: `part` counts up from 0 within a message, and a client that missed one waits for the finished message.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "transcript.partial"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["threadId", "sessionId", "messageId", "part", "text", "final"],
+          "properties": {
+            "threadId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "messageId": {
+              "type": "string",
+              "description": "Claude Code's id of the message on screen. Not a transcript uuid."
+            },
+            "part": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "0 for the first event of a message, then one more each time."
+            },
+            "text": {
+              "type": "string",
+              "description": "Markdown to add to the parts before."
+            },
+            "final": {
+              "type": "boolean",
+              "description": "The message is complete."
             }
           }
         }

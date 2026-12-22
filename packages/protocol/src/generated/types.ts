@@ -1417,6 +1417,50 @@ export type TranscriptAppendedEventPayload = {
 }
 
 /**
+ * Text of a reply Claude is still writing (main agent only), whole lines at a time. Shown
+ * until the finished message arrives as `transcript.appended`; never stored. Best effort:
+ * `part` counts up from 0 within a message, and a client that missed one waits for the
+ * finished message.
+ */
+export type TranscriptPartialEvent = {
+    payload: TranscriptPartialEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "transcript.partial";
+}
+
+export type TranscriptPartialEventPayload = {
+    /**
+     * The message is complete.
+     */
+    final: boolean;
+    /**
+     * Claude Code's id of the message on screen. Not a transcript uuid.
+     */
+    messageId: string;
+    /**
+     * 0 for the first event of a message, then one more each time.
+     */
+    part:      number;
+    sessionId: string;
+    /**
+     * Markdown to add to the parts before.
+     */
+    text:     string;
+    threadId: string;
+}
+
+/**
  * Claude Code is waiting on a permission decision.
  */
 export type PermissionRequestedEvent = {
@@ -4033,7 +4077,7 @@ export type HookIngestRequest = {
  * Hook events the daemon ingests (allowlist shared with packages/hooks, ADR 0002 D14 +
  * S10), plus `Statusline` for the statusline relay.
  */
-export type HookEventName = "SessionStart" | "SessionEnd" | "UserPromptSubmit" | "Notification" | "Stop" | "PreToolUse" | "PostToolUse" | "SubagentStart" | "SubagentStop" | "PermissionRequest" | "PreCompact" | "PostCompact" | "Statusline";
+export type HookEventName = "SessionStart" | "SessionEnd" | "UserPromptSubmit" | "Notification" | "Stop" | "PreToolUse" | "PostToolUse" | "SubagentStart" | "SubagentStop" | "PermissionRequest" | "PreCompact" | "PostCompact" | "MessageDisplay" | "Statusline";
 
 /**
  * Body for POST /v1/hooks. For PermissionRequest the request is held open (long-poll) until
@@ -4319,6 +4363,7 @@ export type Event =
   | AgentEndedEvent
   | StatuslineEvent
   | TranscriptAppendedEvent
+  | TranscriptPartialEvent
   | PermissionRequestedEvent
   | PermissionUpdatedEvent
   | PermissionResolvedEvent
@@ -4361,6 +4406,7 @@ export const EVENT_TYPES = [
   "agent.ended",
   "statusline",
   "transcript.appended",
+  "transcript.partial",
   "permission.requested",
   "permission.updated",
   "permission.resolved",
