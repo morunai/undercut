@@ -25,7 +25,7 @@ import Foundation
 ///     -ccxDraftAttachments YES  the composer starts with a sample photo and file attached (mock screenshots)
 ///     -ccxKeepDrafts YES        the mock keeps the drafts of the last launch
 ///     -ccxMockUploadDelay <s>   the mock takes this long to receive a photo or file
-///     -ccxMockChat rows|question|edit|command|plan|expired|trust  a thread `thr_rows` with every kind of row in its
+///     -ccxMockChat rows|working|question|edit|command|plan|expired|trust  a thread `thr_rows` with every kind of row in its
 ///                               chat, and what it waits for (anything but `rows`)
 ///     -ccxMockNew slow|refused  a new thread or fork takes the mock 3 s, or it refuses new threads
 ///

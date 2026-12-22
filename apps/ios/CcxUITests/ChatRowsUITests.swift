@@ -7,10 +7,10 @@ final class ChatRowsUITests: XCTestCase {
     }
 
     @MainActor
-    private func launch(_ chat: String, _ args: [String] = []) -> XCUIApplication {
+    private func launch(_ chat: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-ccxMockScript", "none", "-ccxMockChat", chat, "-ccxScreen", "thread", "-ccxThread", "thr_rows",
-                               "-ccxNoNotificationPrompt", "YES"] + args
+                               "-ccxNoNotificationPrompt", "YES"]
         app.launch()
         XCTAssertTrue(app.element("thread.title").waitForExistence(timeout: 10))
         return app
@@ -18,12 +18,13 @@ final class ChatRowsUITests: XCTestCase {
 
     @MainActor
     func testLongMessagesFoldAndStepsSayWhatFailed() {
-        let app = launch("rows", ["-ccxChatTop", "YES"])
+        let app = launch("rows")
         let more = app.buttons["Show Full Message"]
-        XCTAssertTrue(more.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Worked for 4m 12s"].exists)
+        let fold = app.buttons["Worked for 4m 12s"]
+        for _ in 0..<8 where !(fold.exists && fold.isHittable && more.exists) { app.swipeDown(velocity: .slow) }
+        XCTAssertTrue(more.exists)
         screenshot(app, "rows-1-top")
-        app.element("chat.fold").tap()
+        fold.tap()
         let failed = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "1 failed")).firstMatch
         XCTAssertTrue(failed.waitForExistence(timeout: 5))
         screenshot(app, "rows-2-unfolded")
@@ -37,15 +38,27 @@ final class ChatRowsUITests: XCTestCase {
         XCTAssertTrue(all.waitForExistence(timeout: 5))
         XCTAssertEqual(all.label, "Show All 214 Lines")
         screenshot(app, "rows-4-output")
-        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars["Bash"].buttons.firstMatch.tap()
         app.buttons["Edited cart.ts"].firstMatch.tap()
         XCTAssertTrue(app.element("diff").waitForExistence(timeout: 5))
         app.swipeUp()
         screenshot(app, "rows-5-diff")
-        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars["Edit"].buttons.firstMatch.tap()
         app.element("sheet.close").tap()
         more.tap()
         XCTAssertTrue(app.buttons["Show Less"].waitForExistence(timeout: 5))
+    }
+
+    /// The first messages are jumped to; an animated scroll over rows not measured yet used to stop halfway at times.
+    @MainActor
+    func testAChatOpensAtItsEnd() {
+        for _ in 0..<4 {
+            let app = launch("rows")
+            XCTAssertTrue(app.element("chat.usage").waitForExistence(timeout: 10))
+            XCTAssertTrue(app.element("chat.usage").isHittable)
+            XCTAssertFalse(app.element("chat.scrollToBottom").exists)
+            app.terminate()
+        }
     }
 
     @MainActor
@@ -99,7 +112,9 @@ final class ChatRowsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["cart.ts"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.element("diff").waitForExistence(timeout: 5))
         screenshot(app, "ask-3-review")
-        app.elements("permission.allow", where: "hittable == true").firstMatch.tap()
+        // The card under the sheet has the same button.
+        let allow = app.descendants(matching: .any).matching(identifier: "permission.allow").allElementsBoundByIndex
+        allow.first { $0.isHittable }?.tap()
         wait(for: app.element("permission.allow"), "exists == false", timeout: 5)
     }
 
@@ -146,23 +161,23 @@ final class ChatRowsUITests: XCTestCase {
 
     @MainActor
     func testTheJumpButtonSaysThatClaudeWorks() {
-        let app = XCUIApplication()
+        var app = XCUIApplication()
         app.launchArguments = ["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_long", "-ccxNoNotificationPrompt", "YES"]
         app.launch()
         let field = app.element("composer.field")
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         app.swipeDown()
-        let jump = app.element("chat.scrollToBottom")
+        var jump = app.element("chat.scrollToBottom")
         XCTAssertTrue(jump.waitForExistence(timeout: 5))
         screenshot(app, "jump-1-quiet")
         XCTAssertLessThan(jump.frame.width, 60)
         app.terminate()
-        app.launchArguments = ["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_recovery", "-ccxNoNotificationPrompt", "YES"]
-        app.launch()
+        app = launch("working")
         XCTAssertTrue(app.element("chat.working").waitForExistence(timeout: 10))
         screenshot(app, "jump-2-working")
         app.swipeDown()
         app.swipeDown()
+        jump = app.element("chat.scrollToBottom")
         XCTAssertTrue(jump.waitForExistence(timeout: 5))
         XCTAssertEqual(jump.value as? String, "Claude is working")
         screenshot(app, "jump-3-working-further-up")

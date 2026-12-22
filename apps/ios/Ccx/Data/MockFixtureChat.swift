@@ -4,7 +4,7 @@ import Foundation
 extension MockFixture {
     static let rowsThread = "thr_rows"
 
-    /// `waitsFor`: "rows" for nothing, else the request or dialog on the card.
+    /// `waitsFor`: "rows" for nothing, "working" while Claude works, else the request or dialog on the card.
     static func addChatRows(to state: inout DaemonState, waitsFor: String, now: Date) {
         let id = rowsThread, session = "ses_\(rowsThread)", root = "/Users/me/code/shop"
         func ago(_ s: TimeInterval) -> Int { now.epochMs - Int(s * 1000) }
@@ -89,7 +89,7 @@ extension MockFixture {
                                                      createdAt: ago(waitsFor == "expired" ? 600 : 20)))
         }
         if waitsFor == "trust" { thread = thread.patched(["awaitingTrust": .bool(true)]) }
-        if waitsFor != "rows" { thread = thread.patched(["status": .string("needs_input")]) }
+        if waitsFor != "rows" { thread = thread.patched(["status": .string(waitsFor == "working" ? "working" : "needs_input")]) }
         state.threads.append(thread)
         state.statuslines[id] = Make.statusline(id, model: "Opus 4.5", ctx: 57, h5: 31, d7: 12, cost: 1.2, updatedAt: ago(5))
         state.pullRequests[id] = [PullRequest(branch: "fix/coupons", checks: .passed, number: 128, repository: "acme/shop",

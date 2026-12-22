@@ -49,7 +49,7 @@ struct DiffLines: View {
         .padding(.leading, CCXSpace.s12)
         .padding(.trailing, CCXSpace.s8)
         .padding(.vertical, 1)
-        .background(fill)
+        .background { Rectangle().fill(fill) }
         .overlay(alignment: .leading) { if fill != .clear { Rectangle().fill(color).frame(width: 3) } }
         .accessibilityElement(children: .combine)
     }
