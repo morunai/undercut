@@ -56,10 +56,7 @@ struct StatusDot: View {
                 Circle().fill(color)
             }
             if status == .working && live && !reduceMotion {
-                Circle().stroke(color.opacity(0.5), lineWidth: 1.5)
-                    .phaseAnimator([false, true]) { v, on in
-                        v.scaleEffect(on ? 2.1 : 1).opacity(on ? 0 : 0.8)
-                    } animation: { _ in .easeOut(duration: 1.3) }
+                BreathingRing(color: color)
             }
         }
         .frame(width: size, height: size)
@@ -72,20 +69,16 @@ struct StatusDot: View {
 /// "✶ Working… 17s · ↓ 1.5k tokens" / "✻ Brewed for 36s". The spinner glyph cycles like Claude Code's.
 struct WorkingLine: View {
     var indicator: WorkingIndicator
-    var font: Font = .system(size: 11.5)
+    var size: CGFloat = 11.5
 
     var body: some View {
+        let font = Font.system(size: size)
         switch indicator.phase {
         case .working:
-            TimelineView(.periodic(from: .now, by: 0.125)) { ctx in
-                let live = indicator
-                HStack(spacing: 5) {
-                    Text(WorkingIndicator.glyph(at: ctx.date))
-                        .foregroundStyle(Chrome.working)
-                        .frame(width: 10)
-                    Text(live.text)
-                        .foregroundStyle(Chrome.textSecondary)
-                }
+            HStack(spacing: 5) {
+                SpinnerGlyph(size: size)
+                Text(indicator.text)
+                    .foregroundStyle(Chrome.textSecondary)
             }
             .font(font)
             .monospacedDigit()
@@ -112,12 +105,12 @@ struct WorkingLine: View {
 struct LiveWorkingLine: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
-    var font: Font = .system(size: 11.5)
+    var size: CGFloat = 11.5
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+        TimelineView(.aligned(every: 1)) { ctx in
             if let ind = model.store.indicator(for: thread, now: ctx.date) {
-                WorkingLine(indicator: ind, font: font)
+                WorkingLine(indicator: ind, size: size)
             }
         }
     }

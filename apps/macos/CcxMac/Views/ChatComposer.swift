@@ -20,7 +20,7 @@ final class ChatDraft {
         let store = model.store
         guard !sending, let thread = store.thread(threadId), model.showsChat(thread),
               model.chatAgent(for: thread) == nil, thread.status != .working,
-              store.state.activities[threadId]?.state != .working,
+              store.state.activity(threadId)?.state != .working,
               thread.status != .needsInput, thread.awaitingTrust != true,
               store.state.pendingPermission(forThread: threadId) == nil else { return false }
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

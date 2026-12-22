@@ -43,6 +43,12 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Data/DaemonClient.swift
         group: Shared
+      - path: ../ios/Ccx/Data/ObservedState.swift
+        group: Shared
+      - path: ../ios/Ccx/Data/EventBatches.swift
+        group: Shared
+      - path: ../ios/Ccx/Data/TranscriptFeed.swift
+        group: Shared
       - path: ../ios/Ccx/Data/LiveDaemonClient.swift
         group: Shared
       - path: ../ios/Ccx/Data/DaemonConfig.swift
@@ -64,6 +70,8 @@ targets:
       - path: ../ios/Ccx/Views/Thread/MarkdownBlocks.swift
         group: Shared
       - path: ../ios/Ccx/Design/DesignTokens.swift
+        group: Shared
+      - path: ../ios/Ccx/Design/Clock.swift
         group: Shared
       - path: ../ios/Ccx/Model/Brand.swift
         group: Shared

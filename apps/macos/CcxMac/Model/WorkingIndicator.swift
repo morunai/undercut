@@ -50,6 +50,7 @@ struct WorkingIndicator: Equatable, Sendable {
     /// ↑ (sent) instead of ↓ (received).
     var tokensUp: Bool = false
 
+    /// Claude Code's spinner, 8 frames a second (`SpinnerGlyph`).
     static let spinnerFrames: [String] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"]
     static let doneGlyph = "✻"
 
@@ -82,11 +83,6 @@ struct WorkingIndicator: Equatable, Sendable {
         let duration = end.timeIntervalSince(turn.startedAt)
         guard duration >= 1 else { return nil }
         return WorkingIndicator(phase: .done, verb: "Worked", elapsed: duration, tokens: nil)
-    }
-
-    /// Spinner glyph for a point in time (cycles ~8 frames per second).
-    static func glyph(at date: Date) -> String {
-        spinnerFrames[Int(date.timeIntervalSinceReferenceDate * 8) % spinnerFrames.count]
     }
 
     var text: String {

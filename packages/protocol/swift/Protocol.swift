@@ -5029,6 +5029,9 @@ public class JSONAny: Codable {
     }
 
     static func decode(from container: SingleValueDecodingContainer) throws -> Any {
+        if let value = try? container.decode(String.self) {
+            return value
+        }
         if let value = try? container.decode(Bool.self) {
             return value
         }
@@ -5036,9 +5039,6 @@ public class JSONAny: Codable {
             return value
         }
         if let value = try? container.decode(Double.self) {
-            return value
-        }
-        if let value = try? container.decode(String.self) {
             return value
         }
         if container.decodeNil() {
@@ -5048,6 +5048,9 @@ public class JSONAny: Codable {
     }
 
     static func decode(from container: inout UnkeyedDecodingContainer) throws -> Any {
+        if let value = try? container.decode(String.self) {
+            return value
+        }
         if let value = try? container.decode(Bool.self) {
             return value
         }
@@ -5055,9 +5058,6 @@ public class JSONAny: Codable {
             return value
         }
         if let value = try? container.decode(Double.self) {
-            return value
-        }
-        if let value = try? container.decode(String.self) {
             return value
         }
         if let value = try? container.decodeNil() {
@@ -5075,6 +5075,9 @@ public class JSONAny: Codable {
     }
 
     static func decode(from container: inout KeyedDecodingContainer<JSONCodingKey>, forKey key: JSONCodingKey) throws -> Any {
+        if let value = try? container.decode(String.self, forKey: key) {
+            return value
+        }
         if let value = try? container.decode(Bool.self, forKey: key) {
             return value
         }
@@ -5082,9 +5085,6 @@ public class JSONAny: Codable {
             return value
         }
         if let value = try? container.decode(Double.self, forKey: key) {
-            return value
-        }
-        if let value = try? container.decode(String.self, forKey: key) {
             return value
         }
         if let value = try? container.decodeNil(forKey: key) {
@@ -5185,7 +5185,9 @@ public class JSONAny: Codable {
     }
 
     public required init(from decoder: Decoder) throws {
-        if var arrayContainer = try? decoder.unkeyedContainer() {
+        if let string = try? decoder.singleValueContainer().decode(String.self) {
+            self.value = string
+        } else if var arrayContainer = try? decoder.unkeyedContainer() {
             self.value = try JSONAny.decodeArray(from: &arrayContainer)
         } else if var container = try? decoder.container(keyedBy: JSONCodingKey.self) {
             self.value = try JSONAny.decodeDictionary(from: &container)

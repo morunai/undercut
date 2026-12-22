@@ -148,6 +148,30 @@ function renameSwift(src: string): string {
   return SWIFT_RENAMES.reduce((acc, [re, to]) => acc.replace(re, to), src);
 }
 
+/**
+ * quicktype's `JSONAny` tries a value as Bool, Int64, Double and only then as String, and its initializer as an array and an
+ * object before that. Every wrong guess throws, and most values are strings (tool inputs, statusline fields), so decoding them
+ * was mostly errors. The guesses exclude each other: the order changes only the cost.
+ */
+function stringsFirst(src: string): string {
+  const guess = (type: string) =>
+    `        if let value = try\\? container\\.decode\\(${type}\\.self(?:, forKey: key)?\\) \\{\\n            return value\\n        \\}\\n`;
+  const order = new RegExp(`((?:${["Bool", "Int64", "Double"].map(guess).join("")}))(${guess("String")})`, "g");
+  let moved = 0;
+  let out = src.replace(order, (_, others: string, string: string) => {
+    moved++;
+    return string + others;
+  });
+  const init = "        if var arrayContainer = try? decoder.unkeyedContainer() {";
+  if (moved !== 3 || out.split(init).length !== 2)
+    throw new Error("quicktype's JSONAny changed: update stringsFirst()");
+  out = out.replace(
+    init,
+    `        if let string = try? decoder.singleValueContainer().decode(String.self) {\n            self.value = string\n        } else if var arrayContainer = try? decoder.unkeyedContainer() {`,
+  );
+  return out;
+}
+
 export async function generate(outDir: string): Promise<void> {
   const tsPath = join(outDir, TS_OUT);
   const swiftPath = join(outDir, SWIFT_OUT);
@@ -168,7 +192,7 @@ export async function generate(outDir: string): Promise<void> {
     unions += unionSource(spec, await unionVariants(spec));
   }
   await Bun.write(tsPath, `// ${HEADER}\n\n${ts.trimEnd()}\n${unions}`);
-  const swift = renameSwift(await Bun.file(swiftPath).text());
+  const swift = stringsFirst(renameSwift(await Bun.file(swiftPath).text()));
   await Bun.write(swiftPath, `// ${HEADER}\n\n${swift.trimEnd()}\n`);
 }
 

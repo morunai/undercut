@@ -211,7 +211,11 @@ enum Automation {
             }
             if let data = try? JSONSerialization.data(withJSONObject: rows),
                let messages = try? JSONDecoder().decode([TranscriptMessage].self, from: data) {
-                model.store.apply(.transcriptAppended(threadId: thread.id, agentId: agentId, messages: messages))
+                Task {
+                    // Only an opened chat keeps messages.
+                    await model.store.loadTranscript(threadId: thread.id, agentId: agentId)
+                    model.store.apply(.transcriptAppended(threadId: thread.id, agentId: agentId, messages: messages))
+                }
             }
         case "finish-onboarding": model.daemon.finishOnboarding()
         case "open-thread": if parts.count > 1 { model.open(.thread(parts[1])) }

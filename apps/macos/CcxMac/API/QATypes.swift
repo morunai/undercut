@@ -98,14 +98,25 @@ enum MacEvent: Sendable {
 }
 
 extension WireCompat {
-    /// One wire event → a Mac event (shared reducer events first, then pairing / device / recovery), or nil.
+    /// One wire event → a Mac event (shared reducer events first, then pairing / device / recovery), or nil. Nearly every
+    /// event holds nothing unknown and is parsed once; the rest go through JSON objects (`decodeMacEventNormalized`).
     static func decodeMacEvent(_ data: Data) -> MacEvent? {
+        guard let wire = try? JSONDecoder().decode(Event.self, from: data) else { return decodeMacEventNormalized(data) }
+        switch wire.type {
+        case .pairingRequested, .pairingResolved, .deviceRevoked, .recovery, .projectWorktrees, .groupCreated, .groupUpdated, .groupDeleted:
+            return decodeMacEventNormalized(data)
+        default:
+            return DaemonEvent(event: wire).map { .daemon($0) }
+        }
+    }
+
+    static func decodeMacEventNormalized(_ data: Data) -> MacEvent? {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let type = root["type"] as? String,
               let payload = root["payload"] as? [String: Any] else { return nil }
         let macOnly = [EventType.pairingRequested, .pairingResolved, .deviceRevoked, .recovery].map(\.rawValue)
             + ["project.worktrees", "group.created", "group.updated", "group.deleted"]
-        if !macOnly.contains(type) { return decodeEvent(data).map { .daemon($0) } }
+        if !macOnly.contains(type) { return decodeEventNormalized(data).map { .daemon($0) } }
         func decode<T: Decodable>(_ key: String, as: T.Type) -> T? {
             guard let v = payload[key], let d = try? JSONSerialization.data(withJSONObject: v) else { return nil }
             return try? JSONDecoder().decode(T.self, from: d)
