@@ -32,8 +32,23 @@ struct HomeView: View {
     /// Results are shown unfolded.
     private var narrowed: Bool { filter != .all || searching }
 
+    /// The list was on screen by itself. One first laid out under a thread (the app opened from a notification) stays blank
+    /// after going back, so it is made anew then.
+    @State private var settled = false
+    @State private var made = 0
+
     var body: some View {
         list
+            .id(made)
+            .task {
+                try? await Task.sleep(for: .milliseconds(500))
+                if router.path.isEmpty { settled = true }
+            }
+            .onChange(of: router.path.isEmpty) { _, home in
+                guard home, !settled else { return }
+                settled = true
+                made += 1
+            }
             .listStyle(.plain)
             .navigationLinkIndicatorVisibility(.hidden)
             .listSectionSpacing(0)
