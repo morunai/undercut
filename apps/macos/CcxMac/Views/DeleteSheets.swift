@@ -418,11 +418,10 @@ struct DeleteThreadSheet: View {
                 if let refusal { Notice(text: refusal, details: nil) }
             }
         } buttons: {
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(SecondaryButtonStyle())
             Button(discards ? ((preview?.worktree?.dirtyFiles ?? 0) > 0 ? "Discard Changes and Delete" : "Discard Files and Delete")
                    : DeletePreviewText.verb(kind: verbKind), role: .destructive) { delete(plan: plan) }
-                .buttonStyle(.borderedProminent)
-                .tint(.ccxActionDestructiveBg)
+                .buttonStyle(PrimaryButtonStyle())
                 .disabled(busy || t == nil || (preview == nil && failure == nil))
                 .accessibilityIdentifier("delete.confirm")
         }
@@ -650,7 +649,7 @@ struct DeleteProjectSheet: View {
                 DeleteSheetFrame(symbol: "checkmark.circle", tint: .ccxStatusDoneDot, title: "Removed “\(name)” from \(Brand.name)") {
                     ConsequenceList(lines: receipt)
                 } buttons: {
-                    Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                    Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(PrimaryButtonStyle())
                 }
             } else {
                 DeleteSheetFrame(symbol: "folder.badge.minus", tint: .ccxActionDestructiveText,
@@ -673,10 +672,9 @@ struct DeleteProjectSheet: View {
                     }
                 } buttons: {
                     // While the daemon's job runs, closing the sheet leaves it running (its receipt is kept a day).
-                    Button(job != nil ? "Close" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button(job != nil ? "Close" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(SecondaryButtonStyle())
                     Button(attempted ? "Retry" : "Remove Project", role: .destructive) { remove() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.ccxActionDestructiveBg)
+                        .buttonStyle(PrimaryButtonStyle())
                         .disabled(busy || job != nil || p == nil || (preview == nil && failure == nil))
                         .accessibilityIdentifier("delete.confirm")
                 }

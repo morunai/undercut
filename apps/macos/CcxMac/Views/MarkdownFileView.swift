@@ -12,6 +12,8 @@ struct MarkdownFileView: View {
     var peek = false
     @State private var content: MarkdownFileContent?
     @State private var stamp: String?
+    /// Loading takes long enough to say so.
+    @State private var slow = false
 
     var body: some View {
         let k = settings.chatScale
@@ -58,7 +60,7 @@ struct MarkdownFileView: View {
                 case .unreadable:
                     notice("Couldn't read this file.")
                 case nil:
-                    Color.clear
+                    if slow { ProgressView().controlSize(.small) } else { Color.clear }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -67,6 +69,10 @@ struct MarkdownFileView: View {
         }
         .accessibilityIdentifier(peek ? "markdown-peek" : "markdown-file")
         .task(id: url) { await follow() }
+        .task(id: url) {
+            try? await Task.sleep(for: .milliseconds(200))
+            if !Task.isCancelled, content == nil { slow = true }
+        }
     }
 
     private func notice(_ text: String) -> some View {
@@ -99,7 +105,11 @@ struct MarkdownFileView: View {
             return .handled
         }
         let other = URL(fileURLWithPath: path, relativeTo: url.deletingLastPathComponent())
-        if FileManager.default.fileExists(atPath: other.path) { NSWorkspace.shared.open(other) }
+        if FileManager.default.fileExists(atPath: other.path) {
+            NSWorkspace.shared.open(other)
+        } else {
+            model.store.toast = Toast(message: "File not found: \(path)")
+        }
         return .handled
     }
 }

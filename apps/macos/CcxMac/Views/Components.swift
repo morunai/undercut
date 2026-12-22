@@ -224,11 +224,17 @@ struct Chip: View {
     var text: String
     var symbol: String?
     var tint: Color = Chrome.textSecondary
+    /// Longer text loses its middle.
+    var maxWidth: CGFloat?
 
     var body: some View {
         HStack(spacing: 4) {
             if let symbol { Image(systemName: symbol).font(.system(size: 9.5, weight: .semibold)) }
-            Text(text).lineLimit(1)
+            if let maxWidth {
+                Text(text).lineLimit(1).truncationMode(.middle).modifier(IdealWidth(limit: maxWidth))
+            } else {
+                Text(text).lineLimit(1)
+            }
         }
         .font(.system(size: 11, weight: .medium))
         .foregroundStyle(tint)
@@ -239,7 +245,29 @@ struct Chip: View {
     }
 }
 
-/// Coloured banner above the terminal (trust, take over, permission, exited).
+/// As wide as its content, up to `limit` (`frame(maxWidth:)` fills the space there is).
+struct IdealWidth: ViewModifier {
+    var limit: CGFloat
+
+    func body(content: Content) -> some View { Fit(limit: limit) { content } }
+
+    private struct Fit: Layout {
+        var limit: CGFloat
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            guard let view = subviews.first else { return .zero }
+            let ideal = view.sizeThatFits(.unspecified)
+            let width = min(ideal.width, limit, proposal.width ?? .infinity)
+            return CGSize(width: max(width, 0), height: ideal.height)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        }
+    }
+}
+
+/// The banner: something above the tab that needs a human (trust, take over, permission, exited, setup).
 struct Banner<Actions: View>: View {
     var symbol: String
     var tint: Color
@@ -254,55 +282,54 @@ struct Banner<Actions: View>: View {
     @ViewBuilder var actions: Actions
 
     var body: some View {
-        if compact { compactBody } else { fullBody }
-    }
-
-    private var compactBody: some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(tint)
-            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
-                .lineLimit(1).layoutPriority(1)
-            if let detail = bannerDetail(detail, unlike: title) {
-                Text(detail).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary).lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(detail)
-            }
-            Spacer(minLength: 8)
-            actions.controlSize(.small)
-        }
-        .padding(.leading, 10).padding(.trailing, 4)
-        .padding(.vertical, 3)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(0.10)))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(tint.opacity(0.28)))
-    }
-
-    private var fullBody: some View {
         HStack(spacing: 10) {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
-                if let detail {
-                    if let onDetail {
-                        Button(action: onDetail) { detailText(detail).contentShape(Rectangle()) }
-                            .buttonStyle(.plain)
-                            .help("Show the Full Text")
-                            .accessibilityHint("Shows the full text")
-                    } else {
-                        detailText(detail)
+                .frame(width: 16)
+            if compact {
+                titleText.lineLimit(1).layoutPriority(1)
+                if let detail = bannerDetail(detail, unlike: title) {
+                    Text(detail).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary).lineLimit(1).help(detail)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 1) {
+                    titleText
+                    if let detail {
+                        if let onDetail {
+                            Button(action: onDetail) { detailText(detail).contentShape(Rectangle()) }
+                                .buttonStyle(.plain)
+                                .help("Show the Full Text")
+                                .accessibilityHint("Shows the full text")
+                        } else {
+                            detailText(detail)
+                        }
                     }
                 }
             }
             Spacer(minLength: 8)
             actions
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(tint.opacity(0.10)))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(tint.opacity(0.28)))
+        .controlSize(.small)
+        .modifier(BannerCard(tint: tint))
+    }
+
+    private var titleText: some View {
+        Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
+    }
+}
+
+/// The box around every banner.
+struct BannerCard: ViewModifier {
+    var tint: Color
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, 10).padding(.trailing, 8)
+            .padding(.vertical, 6)
+            .frame(minHeight: 36)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(tint.opacity(0.10)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(tint.opacity(0.28)))
     }
 }
 
@@ -332,39 +359,116 @@ func bannerDetail(_ detail: String?, unlike title: String) -> String? {
     return key(detail) == key(title) ? nil : detail
 }
 
-/// Prominent pill button (white on dark, like the official apps).
+/// The main action: a white pill (red when destructive), like the official apps.
 struct PrimaryButtonStyle: ButtonStyle {
     var destructive = false
+
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(destructive ? Color.white : Color.ccxActionPrimaryFg)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(destructive ? Color.ccxActionDestructiveBg : Color.ccxActionPrimaryBg)
-                .opacity(configuration.isPressed ? 0.8 : 1))
-            .modifier(DimmedWhenDisabled())
+        let red = destructive || configuration.role == .destructive
+        PillButton(configuration: configuration, weight: .semibold,
+                   text: red ? .ccxActionDestructiveFg : .ccxActionPrimaryFg,
+                   fill: red ? .ccxActionDestructiveBg : .ccxActionPrimaryBg,
+                   hoverFill: red ? .ccxActionDestructiveBgHover : .ccxActionPrimaryBgHover)
     }
 }
 
+/// The other choices next to it.
 struct SecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(Chrome.textPrimary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.14 : 0.08)))
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.08)))
-            .modifier(DimmedWhenDisabled())
+        PillButton(configuration: configuration, weight: .medium, text: Chrome.textPrimary,
+                   fill: .ccxFillSelected, hoverFill: Color.white.opacity(0.13), border: Color.white.opacity(0.08))
     }
 }
 
-/// A custom button style is not dimmed by the system.
-private struct DimmedWhenDisabled: ViewModifier {
+/// 28 pt high in sheets and cards, 24 pt in banners and bars (`controlSize(.small)`).
+private struct PillButton: View {
+    var configuration: ButtonStyle.Configuration
+    var weight: Font.Weight
+    var text: Color
+    var fill: Color
+    var hoverFill: Color
+    var border = Color.clear
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var size
+    @State private var hover = false
 
-    func body(content: Content) -> some View {
-        content.opacity(isEnabled ? 1 : 0.45)
+    var body: some View {
+        let small = size == .small || size == .mini
+        configuration.label
+            .font(.system(size: small ? 12 : 12.5, weight: weight))
+            .lineLimit(1)
+            .foregroundStyle(text)
+            .padding(.horizontal, small ? 10 : 14)
+            .frame(height: small ? 24 : 28)
+            .background(Capsule().fill(hover && isEnabled ? hoverFill : fill))
+            .overlay(Capsule().strokeBorder(border))
+            .contentShape(Capsule())
+            .opacity(isEnabled ? configuration.isPressed ? 0.8 : 1 : 0.45)
+            .onHover { hover = $0 }
+    }
+}
+
+/// A button's title, or a small spinner in its place while its action runs.
+struct BusyLabel: View {
+    var title: String
+    var busy: Bool
+
+    init(_ title: String, busy: Bool) {
+        self.title = title
+        self.busy = busy
+    }
+
+    var body: some View {
+        Text(title).opacity(busy ? 0 : 1).overlay { if busy { ProgressView().controlSize(.mini) } }
+    }
+}
+
+/// × of a tab: a square to hit, lit under the pointer.
+struct TabCloseButton: View {
+    var help: String
+    var label: String
+    var action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(hover ? Chrome.textPrimary : Chrome.textSecondary)
+                .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.white.opacity(hover ? 0.12 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(help)
+        .accessibilityLabel(label)
+    }
+}
+
+/// A shortcut as the keys to press: one cap per key.
+struct Keycaps: View {
+    var keys: String
+
+    init(_ keys: String) { self.keys = keys }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
+                Text(String(key)).font(.system(size: 11, weight: .medium))
+                    .frame(minWidth: 18, minHeight: 18)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.white.opacity(0.08)))
+            }
+        }
+        .foregroundStyle(Chrome.textSecondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(keys)
+    }
+}
+
+enum Click {
+    /// 2 for the second click of a double click; 1 for anything else (`clickCount` raises on a key event).
+    @MainActor static var count: Int {
+        guard let e = NSApp.currentEvent, e.type == .leftMouseDown || e.type == .leftMouseUp else { return 1 }
+        return e.clickCount
     }
 }

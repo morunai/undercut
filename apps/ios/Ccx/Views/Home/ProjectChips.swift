@@ -99,9 +99,11 @@ struct ProjectActions: View {
 
     var body: some View {
         Button("Rename…", systemImage: "pencil") { renaming = .project(id: project.id, name: project.name) }
+            .menuTint()
         Button("Remove from \(Brand.name)…", systemImage: "trash", role: .destructive) {
             deleting = .project(id: project.id, name: project.name)
         }
+        .tint(.red)
         .accessibilityIdentifier("project.remove")
     }
 }
@@ -127,7 +129,7 @@ struct ProjectHeader: View {
                 .accessibilityIdentifier("project.path")
             Spacer(minLength: 0)
             Menu {
-                Button("New Group…", systemImage: "folder.badge.plus", action: newGroup).disabled(store.isOffline)
+                Button("New Group…", systemImage: "folder.badge.plus", action: newGroup).disabled(store.isOffline).menuTint()
                 let own = lanes.filter { $0.projectID == project.id }
                 if !own.isEmpty {
                     Menu("Lanes", systemImage: "arrow.triangle.branch") {
@@ -135,6 +137,7 @@ struct ProjectHeader: View {
                             Button("\(lane.repoName) · \(lane.isDetached ? "detached" : lane.branch)") { openLane(lane) }
                         }
                     }
+                    .menuTint()
                 }
                 Divider()
                 ProjectActions(project: project, renaming: $renaming, deleting: $deleting)

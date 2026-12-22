@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Only Main accepts replies. Questions and permission decisions still belong to the terminal.
+/// A thread as a conversation: Main, where you answer, or one of its agents, to read. Questions other than permissions
+/// and trust still belong to the terminal.
 struct ThreadChat: View {
     @Environment(AppModel.self) private var model
     @Environment(TerminalSettings.self) private var settings
@@ -31,20 +32,19 @@ struct ThreadChat: View {
                     .foregroundStyle(Chrome.textTertiary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            let hasPermission = store.state.pendingPermission(forThread: thread.id) != nil
-            if agent == nil {
-                ChatComposer(draft: model.chatDraft(for: thread.id))
-            }
-            if let message = thread.chatWaitingMessage(hasPermission: hasPermission) {
-                HStack(spacing: 8) {
-                    Image(systemName: "hand.raised").foregroundStyle(Color.ccxStatusNeedsInputDot)
-                    Text(message).font(.system(size: 12 * k, weight: .medium))
-                    Spacer()
-                    Button("Show Terminal") { model.toggleChat(thread) }.buttonStyle(SecondaryButtonStyle())
+            VStack(spacing: 0) {
+                ThreadBanners(thread: thread)
+                if thread.waitsInTerminal(hasPermission: store.state.pendingPermission(forThread: thread.id) != nil) {
+                    Banner(symbol: "hand.raised", tint: .ccxStatusNeedsInputDot, title: "Claude is waiting for you") {
+                        Button("Show Terminal") { model.showTerminal(thread.id) }.buttonStyle(SecondaryButtonStyle())
+                    }
+                    .padding(.horizontal, 10).padding(.top, 8)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 6)
-                .background(Color.ccxStatusNeedsInputTint)
             }
+            // The banners' own margin is inside the column's.
+            .padding(.horizontal, -10)
+            .chatColumn()
+            if agent == nil { ChatComposer(draft: model.chatDraft(for: thread.id)) }
         }
         .font(.system(size: 14 * k))
         .environment(\.chatScale, k)
@@ -61,10 +61,35 @@ extension EnvironmentValues {
     @Entry var chatScale: CGFloat = 1
 }
 
-enum ChatLayout {
-    /// The widest the messages and the composer get, at 14 pt: about 150 characters a line, room for tables and
-    /// code. It grows with the text size, so ⌘+ keeps the same characters per line.
-    static let maxWidth: CGFloat = 1100
+extension View {
+    /// The one centred column of the messages and the composer: about 100 characters a line at 14 pt. It grows with the
+    /// text size, so ⌘+ keeps them; what is wider (a table) scrolls sideways.
+    func chatColumn() -> some View { modifier(ChatColumnWidth()) }
+}
+
+private struct ChatColumnWidth: ViewModifier {
+    @Environment(\.chatScale) private var k
+
+    func body(content: Content) -> some View {
+        content.frame(maxWidth: 760 * k).padding(.horizontal, 24).frame(maxWidth: .infinity)
+    }
+}
+
+/// Where the reader is, for the button that leads back to the end and the rows that open.
+@MainActor
+@Observable
+final class ChatEnd {
+    /// Scrolled up, away from the end.
+    var isAway = false
+    /// Something arrived there meanwhile.
+    var hasNews = false
+    /// Requests to go there.
+    var requests = 0
+    @ObservationIgnored private var opened = Date.distantPast
+
+    /// A row is opening under the pointer: the chat grows without following its end.
+    func rowOpens() { opened = .now }
+    var isOpening: Bool { Date.now.timeIntervalSince(opened) < 0.4 }
 }
 
 extension TranscriptKey {
@@ -81,6 +106,7 @@ private struct ChatMessages: View {
     @Environment(AppModel.self) private var model
     let key: TranscriptKey
     @State private var attempt = 0
+    @State private var end = ChatEnd()
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -89,9 +115,12 @@ private struct ChatMessages: View {
         GeometryReader { viewport in
             ScrollViewReader { proxy in
                 ScrollView {
-                    ChatColumn(key: key, feed: feed, viewport: viewport.size.height, proxy: proxy)
+                    ChatColumn(key: key, feed: feed, viewport: viewport.size.height, proxy: proxy, end: end)
                         .textSelection(.enabled)
                 }
+                .environment(end)
+                .environment(\.openURL, OpenURLAction { [model] in model.openChatLink($0, threadId: key.threadId) })
+                .overlay(alignment: .bottom) { ChatEndPill(end: end) }
                 .overlay {
                     ChatEmpty(feed: feed) { attempt += 1 }
                 }
@@ -121,6 +150,100 @@ private struct ChatMessages: View {
         }
         .onAppear { store.transcriptShown(key) }
         .onDisappear { store.transcriptHidden(key) }
+    }
+}
+
+/// Hands the chat's scroll view to its glide. A scroll bar with a track of its own (a mouse is connected) would push the
+/// messages out of line with the composer: this one lies over them.
+private struct ScrollProbe: NSViewRepresentable {
+    let glide: ChatGlide
+
+    final class Probe: NSView {
+        var glide: ChatGlide?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            enclosingScrollView?.scrollerStyle = .overlay
+            glide?.view = enclosingScrollView
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let view = Probe()
+        view.glide = glide
+        return view
+    }
+
+    func updateNSView(_ view: Probe, context: Context) { view.enclosingScrollView?.scrollerStyle = .overlay }
+}
+
+/// A short glide to the end. The end moves while messages arrive and rows above are let go; SwiftUI's animated `scrollTo`
+/// goes to where it was, and pulls back a reader who scrolls up meanwhile.
+@MainActor
+final class ChatGlide {
+    weak var view: NSScrollView?
+    private var task: Task<Void, Never>?
+    var isRunning: Bool { task != nil }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+    }
+
+    /// False: there is no scroll view to move.
+    func start() -> Bool {
+        guard let view, let document = view.documentView else { return false }
+        stop()
+        let clip = view.contentView, begin = Date.now
+        func end() -> CGFloat { max(0, document.frame.height - clip.bounds.height) }
+        let distance = end() - clip.bounds.minY
+        var last = clip.bounds.minY
+        task = Task { [weak self] in
+            var t = 0.0
+            while t < 1 {
+                try? await Task.sleep(for: .milliseconds(8))
+                if Task.isCancelled { return }
+                // Higher than it was put: the reader takes over.
+                if clip.bounds.minY < min(last, end()) - 0.5 { break }
+                t = min(1, Date.now.timeIntervalSince(begin) / 0.25)
+                last = max(0, end() - distance * pow(1 - t, 3))
+                clip.scroll(to: NSPoint(x: 0, y: last))
+                view.reflectScrolledClipView(clip)
+            }
+            self?.task = nil
+        }
+        return true
+    }
+}
+
+private struct ChatEndPill: View {
+    @Environment(\.chatScale) private var k
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let end: ChatEnd
+
+    var body: some View {
+        ZStack {
+            if end.isAway {
+                Button { end.requests += 1 } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down").font(.system(size: 10 * k, weight: .semibold))
+                        Text(end.hasNews ? "New messages" : "Scroll to end").font(.system(size: 12 * k, weight: .medium))
+                    }
+                    .foregroundStyle(end.hasNews ? Color.ccxTextLink : Chrome.textSecondary)
+                    .padding(.horizontal, 12).frame(height: 28 * k)
+                    .background(Color.ccxSurfaceRaised, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Chrome.hairline))
+                    .shadow(color: .black.opacity(0.3), radius: 8, y: 2)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Go to the latest message (End)")
+                .accessibilityIdentifier("chat.scrollToBottom")
+                .transition(.opacity)
+            }
+        }
+        .padding(.bottom, 6)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: end.isAway)
     }
 }
 
@@ -162,33 +285,47 @@ private struct ChatColumn: View {
     let feed: TranscriptFeed
     let viewport: CGFloat
     let proxy: ScrollViewProxy
+    let end: ChatEnd
     @State private var firstShown: String?
     /// Rows the reader asked for (Load earlier messages): the chat never shows fewer.
     @State private var wanted = ChatPage.limit
     /// Load earlier messages is at work: it reveals rows already held, else a fetched page, once their long replies are parsed.
     @State private var loadingOlder = false
+    /// Finished turns whose work the reader unfolded.
+    @State private var folds = OpenFolds()
+    /// A turn that ended while the reader was further up in it folds when they are back at the end.
+    @State private var lastTurnOpen = false
     @State private var scroll = ScrollState()
 
     /// Where the reader is. Not observed: it changes with every row's height, and nothing is drawn from it.
     @MainActor private final class ScrollState {
         var position: ChatPosition?
-        /// The glide to the end now running (they are counted: a newer one takes over).
-        var glide: Int?
-        var glides = 0
+        let glide = ChatGlide()
         /// The newest row drawn so far: rows behind it have just arrived.
         var newest: String?
     }
 
+    /// An agent's transcript is one turn: it stays as it is.
+    private var isWorking: Bool {
+        let store = model.store, status = store.thread(key.threadId)?.status
+        return key.agentId != nil || status == .working || status == .needsInput || store.state.activity(key.threadId)?.state == .working
+    }
+
+    private var rows: [ChatRowBox] { TurnFold.rows(feed.rows, working: isWorking || lastTurnOpen, open: folds.ids) }
+
     var body: some View {
-        let page = ChatPage(rows: feed.rows, firstShown: firstShown, wanted: wanted, following: scroll.position?.atBottom == true || scroll.glide != nil)
+        let working = isWorking
+        let page = ChatPage(rows: rows, firstShown: firstShown, wanted: wanted, following: scroll.position?.atBottom == true || scroll.glide.isRunning)
         let shown = page.shown
         let arrived = ChatPage.arrived(shown, after: scroll.newest)
+        let answers = ChatPage.answers(shown, working: working)
+        let gaps = ChatPage.gaps(shown, answers: answers)
         // Measure this page exactly. Lazy height estimates can put the end of a long
         // reply offscreen even when the reader is at the bottom.
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: ChatPage.gap * k) {
             if page.earlier != nil || feed.hasOlder {
                 Button("Load earlier messages") { loadingOlder = true }
-                    .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink)
+                    .buttonStyle(.plain).foregroundStyle(Color.ccxTextLink).font(.system(size: 12 * k))
                     .frame(maxWidth: .infinity)
                     .disabled(loadingOlder)
                     .task(id: loadingOlder) {
@@ -196,8 +333,9 @@ private struct ChatColumn: View {
                     }
             }
             ForEach(shown) { row in
-                ChatRow(row: row)
+                ChatRow(row: row, key: key, folds: folds, isAnswer: answers.contains(row.id))
                     .modifier(FadeIn(isOn: arrived.contains(row.id) && !feed.isSettledLive(row) && !reduceMotion))
+                    .padding(.top, (gaps[row.id] ?? 0) * k)
                     .id(row.id)
             }
             if key.agentId == nil {
@@ -205,24 +343,40 @@ private struct ChatColumn: View {
                 ChatWorkingLine(threadId: key.threadId)
                 ChatQueue(draft: model.chatDraft(for: key.threadId), feed: feed)
             }
-            Color.clear.frame(height: 1).id("chat-end")
+            Color.clear.frame(height: 8).id("chat-end")
         }
         .id("chat-start")
-        .frame(maxWidth: ChatLayout.maxWidth * k, alignment: .leading)
-        .padding(.horizontal, 24).padding(.top, 20)
-        .frame(maxWidth: .infinity)
+        .padding(.top, 20)
+        .chatColumn()
+        .background(ScrollProbe(glide: scroll.glide))
         .onGeometryChange(for: ChatPosition.self) { [viewport, k] content in
             ChatPosition(content: content.frame(in: .scrollView), viewport: viewport, scale: k)
         } action: { new in
             let old = scroll.position
             scroll.position = new
-            // Scrolled up while the chat glides down: the reader takes over.
-            if let old, new.isScrolledUp(from: old) { scroll.glide = nil }
-            guard new.shouldFollow(from: old, gliding: scroll.glide != nil) else { return }
-            goToEnd(gliding: old.map(new.hasNewContent) ?? false)
+            if new.atBottom {
+                if end.isAway { end.isAway = false }
+                if lastTurnOpen, !isWorking { lastTurnOpen = false }
+            }
+            guard !end.isOpening, new.shouldFollow(from: old, gliding: scroll.glide.isRunning) else {
+                if new.isFarFromEnd, !scroll.glide.isRunning, !end.isAway {
+                    end.hasNews = false
+                    end.isAway = true
+                }
+                return
+            }
+            // A chat just opened is at its end at once.
+            goToEnd(gliding: scroll.newest != nil && old.map(new.hasNewContent) == true)
         }
         .onChange(of: key.agentId == nil ? model.chatDraft(for: key.threadId).sent : 0) { goToEnd(gliding: true) }
-        .onChange(of: shown.last?.id, initial: true) { _, new in scroll.newest = new }
+        .onChange(of: end.requests) { goToEnd(gliding: true) }
+        .onChange(of: key.agentId == nil && working, initial: true) { _, working in
+            lastTurnOpen = working || (lastTurnOpen && scroll.position?.atBottom == false)
+        }
+        .onChange(of: shown.last?.id, initial: true) { _, new in
+            if scroll.newest != nil, end.isAway { end.hasNews = true }
+            scroll.newest = new
+        }
         .onChange(of: shown.first?.id, initial: true) { old, new in
             firstShown = new
             if let old, shown.contains(where: { $0.id == old }) {
@@ -233,32 +387,25 @@ private struct ChatColumn: View {
 
     /// Glides only a short way and never under Reduce Motion; otherwise it is there at once.
     private func goToEnd(gliding: Bool) {
-        if gliding, !reduceMotion, scroll.position?.isNearEnd == true { glideToEnd() } else {
-            scroll.glide = nil
-            proxy.scrollTo("chat-end", anchor: .bottom)
-        }
-    }
-
-    private func glideToEnd() {
-        scroll.glides += 1
-        let id = scroll.glides
-        scroll.glide = id
-        withAnimation(.smooth(duration: 0.25)) {
-            proxy.scrollTo("chat-end", anchor: .bottom)
-        } completion: {
-            if scroll.glide == id { scroll.glide = nil }
-        }
+        if gliding, !reduceMotion, scroll.glide.isRunning || scroll.position?.isNearEnd == true, scroll.glide.start() { return }
+        scroll.glide.stop()
+        proxy.scrollTo("chat-end", anchor: .bottom)
     }
 
     private func showEarlier() async {
-        let before = ChatPage(rows: feed.rows, firstShown: firstShown)
+        let before = ChatPage(rows: rows, firstShown: firstShown)
         if before.earlier == nil {
-            await model.store.loadOlderTranscript(threadId: key.threadId, agentId: key.agentId)
+            // A page can vanish whole into the fold at the top: on to one that shows.
+            var cursor: String?
+            repeat {
+                cursor = feed.olderCursor
+                await model.store.loadOlderTranscript(threadId: key.threadId, agentId: key.agentId)
+            } while feed.hasOlder && feed.olderCursor != cursor && rows.first?.id == before.shown.first?.id
             // A page in front can take the first row away (its timestamp, the group it began).
-            firstShown = before.shown.first { row in feed.rows.contains { $0.id == row.id } }?.id
+            firstShown = before.shown.first { [rows] row in rows.contains { $0.id == row.id } }?.id
         }
-        let updated = ChatPage(rows: feed.rows, firstShown: firstShown)
-        let next = ChatPage(rows: feed.rows, firstShown: updated.earlier ?? updated.shown.first?.id)
+        let updated = ChatPage(rows: rows, firstShown: firstShown)
+        let next = ChatPage(rows: rows, firstShown: updated.earlier ?? updated.shown.first?.id)
         await next.prepare()
         wanted = max(wanted, next.shown.count)
         firstShown = next.shown.first?.id
@@ -266,19 +413,29 @@ private struct ChatColumn: View {
     }
 }
 
-/// The end of Main, as in the TUI: "✶ Ideating… 17s · ↓ 1.5k tokens" while Claude works, "✻ Brewed for 36s" after.
-/// Not "Waiting for you": the bar under the chat already says when Claude needs the terminal.
+/// "Working for 3m 22s" at the end of Main while Claude works. Not "Waiting for you": the banner under the chat says that.
 private struct ChatWorkingLine: View {
     @Environment(AppModel.self) private var model
     @Environment(\.chatScale) private var k
     let threadId: String
 
+    private func indicator(_ now: Date) -> WorkingIndicator? {
+        model.store.thread(threadId).flatMap { model.store.indicator(for: $0, now: now) }.flatMap { $0.phase == .working ? $0 : nil }
+    }
+
     var body: some View {
-        TimelineView(.aligned(every: 1)) { ctx in
-            if let thread = model.store.thread(threadId),
-               let indicator = model.store.indicator(for: thread, now: ctx.date), indicator.phase != .waiting {
-                WorkingLine(indicator: indicator, size: 13 * k)
+        // No clock runs in a chat at rest.
+        if indicator(.now) != nil {
+            TimelineView(.aligned(every: 1)) { ctx in
+                if let now = indicator(ctx.date) {
+                    HStack(spacing: 7) {
+                        SpinnerGlyph(size: 13 * k).frame(width: 15 * k)
+                        Text((now.verb.hasPrefix("Compacting") ? "Compacting" : "Working") + " for " + Format.elapsed(now.elapsed))
+                            .font(.system(size: 13 * k)).monospacedDigit().foregroundStyle(Color.ccxChatWorking)
+                    }
+                    .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("chat.working")
+                }
             }
         }
     }
@@ -314,19 +471,6 @@ private struct ChatQueue: View {
     }
 }
 
-private struct UserBubble: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .lineSpacing(3)
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(Color.ccxChatUserBubble, in: .rect(cornerRadius: 16))
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.leading, 36)
-    }
-}
-
 /// Keep the first row stable as messages arrive. Reveal held rows before asking the store for another page.
 struct ChatPage {
     static let limit = 60
@@ -351,6 +495,38 @@ struct ChatPage {
         return Set(shown[(i + 1)...].map(\.id))
     }
 
+    /// The space between rows. A reply's Copy lies in it.
+    static let gap: CGFloat = 20
+
+    /// Your messages begin something: more space above them. Lines of work that follow each other stay together.
+    static func gaps(_ shown: ArraySlice<ChatRowBox>, answers: Set<String> = []) -> [String: CGFloat] {
+        var out: [String: CGFloat] = [:]
+        for (above, row) in zip(shown, shown.dropFirst()) {
+            if case .timestamp = above.item { continue }
+            if case .timestamp = row.item { out[row.id] = 16 }
+            if row.role == .user { out[row.id] = 16 }
+            if above.item.isActivityLine, row.item.isActivityLine { out[row.id] = -12 }
+            // Its Copy stays in view.
+            if answers.contains(above.id), row.item.isActivityLine { out[row.id] = 12 }
+        }
+        return out
+    }
+
+    /// The last reply of each finished turn: the ones to copy.
+    static func answers(_ shown: ArraySlice<ChatRowBox>, working: Bool) -> Set<String> {
+        var out: Set<String> = [], open = !working
+        for row in shown.reversed() {
+            switch row.role {
+            case .user: open = true
+            case .reply where open:
+                out.insert(row.id)
+                open = false
+            default: break
+            }
+        }
+        return out
+    }
+
     /// Parses the long replies shown first, off the main actor.
     func prepare() async {
         await MarkdownCache.prepareOffMain(shown.prefix(Self.limit).compactMap { if case .assistant(let m) = $0.item { m } else { nil } })
@@ -368,6 +544,8 @@ struct ChatPosition: Equatable {
     /// How much of the content is below the viewport.
     let below: CGFloat
     var atBottom: Bool { below <= 24 }
+    /// Far enough to need a way back.
+    var isFarFromEnd: Bool { below > 160 }
     /// Close enough to glide to the end; from further away (a page was loaded) the chat jumps.
     var isNearEnd: Bool { below <= viewport }
 
@@ -392,10 +570,6 @@ struct ChatPosition: Equatable {
         contentHeight > previous.contentHeight && width == previous.width && viewport == previous.viewport && scale == previous.scale
     }
 
-    func isScrolledUp(from previous: ChatPosition) -> Bool {
-        !isResized(from: previous) && below > previous.below + 0.5
-    }
-
     private func isResized(from previous: ChatPosition) -> Bool {
         previous.contentHeight != contentHeight || previous.viewport != viewport
     }
@@ -414,41 +588,6 @@ private struct FadeIn: ViewModifier {
     }
 }
 
-private struct ChatRow: View {
-    @Environment(\.chatScale) private var k
-    /// A box: SwiftUI skips a row whose box is the same one.
-    let row: ChatRowBox
-
-    var body: some View {
-        switch row.item {
-        case .user(let m):
-            UserBubble(text: m.text ?? ((m.imageCount ?? 0) > 0 ? "Image" : ""))
-        case .assistant(let m):
-            ChatReply(message: m)
-        case .activity(_, let items):
-            Label(ChatItem.activityTitle(items), systemImage: "wrench.and.screwdriver")
-                .font(.system(size: 12 * k)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
-        case .tool(let m, _), .sentFiles(let m):
-            Label(ToolSummary.title(toolName: m.name ?? "Tool", input: m.inputValue), systemImage: "sparkle")
-                .font(.system(size: 12 * k)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
-        case .boundary:
-            HStack {
-                Rectangle().fill(Chrome.hairline).frame(height: 1)
-                Text("Context compacted").font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary)
-                Rectangle().fill(Chrome.hairline).frame(height: 1)
-            }
-        case .timestamp(_, let date):
-            Text(date.formatted(date: .abbreviated, time: .shortened))
-                .font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary).frame(maxWidth: .infinity)
-        case .note(let m):
-            Text(m.noteText).font(.system(size: 12 * k)).foregroundStyle(Chrome.textTertiary)
-        case .thinking, .orphanResult, .turnActions:
-            // Grouped into activity, or replaced by a copy action per reply.
-            EmptyView()
-        }
-    }
-}
-
 /// The reply Claude is writing, laid out like the finished one that takes its place. It alone reads the live text.
 private struct ChatLiveReply: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -457,122 +596,10 @@ private struct ChatLiveReply: View {
 
     var body: some View {
         if let reply = feed.live {
-            VStack(alignment: .leading, spacing: 12) {
-                MarkdownBlocksView(blocks: markdown.blocks)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: markdown.blocks.count)
-                // Keeps the finished reply's height; there is nothing whole to copy yet.
-                ChatCopy(text: "", help: "Copy reply as Markdown").hidden()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .onChange(of: reply.text, initial: true) { _, text in markdown.show(text) }
-            .accessibilityIdentifier("chat.live")
-        }
-    }
-}
-
-struct ChatReply: View {
-    let message: TranscriptMessage
-    var markdown: String { message.text ?? "" }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            MarkdownBody(markdown: markdown)
-            ChatCopy(text: markdown, help: "Copy reply as Markdown")
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// Markdown drawn as in a chat reply (also the Markdown pane beside a terminal). Sized by `chatScale` around a
-/// 14 pt body font set by the caller.
-struct MarkdownBody: View {
-    let markdown: String
-
-    var body: some View { MarkdownBlocksView(blocks: MarkdownCache.blocks(for: markdown)) }
-}
-
-struct MarkdownBlocksView: View {
-    @Environment(\.chatScale) private var k
-    let blocks: [MarkdownBlock]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(blocks) { block in
-                render(block.kind).transition(.opacity)
-            }
-        }
-        .lineSpacing(3)
-        .tint(Color.ccxTextLink)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder private func render(_ kind: MarkdownBlock.Kind) -> some View {
-        switch kind {
-        case .paragraph(let text):
-            Text(text)
-        case .heading(let level, let text):
-            Text(text).font(.system(size: (level == 1 ? 21 : level == 2 ? 18 : 15) * k, weight: .semibold))
-        case .list(let items):
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(items) { item in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(item.marker).monospacedDigit().frame(minWidth: 14, alignment: .trailing)
-                        Text(item.text)
-                    }
-                    .padding(.leading, CGFloat(item.depth) * 18)
-                }
-            }
-        case .table(let table):
-            MarkdownTableView(table: table)
-        case .quote(let text, let source):
-            HStack(alignment: .top) {
-                Text(text).foregroundStyle(Chrome.textSecondary).frame(maxWidth: .infinity, alignment: .leading)
-                ChatCopy(text: source, help: "Copy quote")
-            }
-            .padding(.leading, 12).padding(.vertical, 4)
-            .overlay(alignment: .leading) { Capsule().fill(Color.ccxBorderStrong).frame(width: 3) }
-        case .code(let language, let code):
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(language ?? "Code").font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary)
-                    Spacer()
-                    ChatCopy(text: code, help: "Copy code")
-                }
-                Text(verbatim: code).font(.system(size: 13 * k, design: .monospaced))
-            }
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(Color.ccxChatWell, in: .rect(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Chrome.hairline))
-        case .rule:
-            Divider()
-        }
-    }
-}
-
-private struct ChatCopy: View {
-    @Environment(\.chatScale) private var k
-    let text: String
-    let help: String
-    @State private var copied = false
-
-    var body: some View {
-        Button {
-            copy(text)
-            copied = true
-        } label: {
-            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                .font(.system(size: 11 * k, weight: .medium))
-                .foregroundStyle(copied ? Color.ccxStatusDoneDot : Chrome.textSecondary)
-                .frame(width: 62 * k, height: 18 * k, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(help)
-        .accessibilityLabel(copied ? "Copied" : help)
-        .task(id: copied) {
-            guard copied else { return }
-            try? await Task.sleep(for: .seconds(1.5))
-            copied = false
+            MarkdownBlocksView(blocks: markdown.blocks, settled: false)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: markdown.blocks.count)
+                .onChange(of: reply.text, initial: true) { _, text in markdown.show(text) }
+                .accessibilityIdentifier("chat.live")
         }
     }
 }

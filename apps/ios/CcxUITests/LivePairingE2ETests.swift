@@ -53,9 +53,16 @@ final class LivePairingE2ETests: XCTestCase {
         XCTAssertTrue(threadRow.waitForExistence(timeout: 20), "thread \(thread) not listed")
         threadRow.tap()
 
-        // 4. A terminal tab opens on its terminal, as a viewer at the Mac's 120×36.
+        // 4. A terminal tab opens on its terminal at this iPhone's size, and the Mac gets its 120×36 back when asked.
         let size = app.element("terminal.size")
         XCTAssertTrue(size.waitForExistence(timeout: 30))
+        wait(for: size, "value == %@", "primary", timeout: 20)
+        wait(for: size, "NOT label CONTAINS %@", "· 120×", timeout: 10)
+        screenshot(app, "live-phone-size-at-once")
+        size.tap()
+        let handOver = app.element("terminal.takeSize")
+        XCTAssertTrue(handOver.waitForExistence(timeout: 5))
+        handOver.tap()
         wait(for: size, "label CONTAINS %@", "120×36", timeout: 20)
         XCTAssertEqual(size.value as? String, "viewer")
         let zoom = app.element("terminal.zoom")
@@ -74,6 +81,7 @@ final class LivePairingE2ETests: XCTestCase {
         screenshot(app, "live-viewer-size-control")
         take.tap()
         wait(for: size, "value == %@", "primary", timeout: 15)
+        wait(for: size, "NOT label CONTAINS %@", "· 120×", timeout: 10)
         screenshot(app, "live-phone-size")
 
         // 6. The driver revokes this device on the Mac: back to pairing, with the reason.

@@ -30,8 +30,8 @@ struct ThreadRow: View {
                         : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CCXSpace.s8))
                     line {
                         Text(t.title)
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(t.status == .done ? Color.ccxTextSecondary : Color.ccxTextPrimary)
+                            .font(.callout.weight(t.unread == nil ? .medium : .bold))
+                            .foregroundStyle(t.status == .done && t.unread == nil ? Color.ccxTextSecondary : Color.ccxTextPrimary)
                             .lineLimit(2)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         RowTime(thread: t, activity: activity)
@@ -43,16 +43,30 @@ struct ThreadRow: View {
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityIdentifier(activity == nil ? "thread.caption" : "thread.activity")
-                        if t.ports?.isEmpty == false || !running.isEmpty { badges(t, running: running.count) }
+                        let pullRequests = store.state.pullRequests(id)
+                        if t.ports?.isEmpty == false || !running.isEmpty || !pullRequests.isEmpty {
+                            badges(t, running: running.count, pullRequests: pullRequests)
+                        }
                     }
                 }
             }
             .padding(.vertical, CCXSpace.s10)
+            // In the margin, so that nothing moves when it is read.
+            .overlay(alignment: .topLeading) {
+                if t.unread != nil {
+                    Circle().fill(Color.ccxAccentDefault)
+                        .frame(width: Metrics.unreadDot, height: Metrics.unreadDot)
+                        .offset(x: -(Metrics.unreadDot + CCXSpace.s4), y: CCXSpace.s10 + (Metrics.threadIcon - Metrics.unreadDot) / 2)
+                        .accessibilityElement()
+                        .accessibilityLabel("Unread")
+                }
+            }
         }
     }
 
-    private func badges(_ t: CcxThread, running: Int) -> some View {
+    private func badges(_ t: CcxThread, running: Int, pullRequests: [PullRequest]) -> some View {
         HStack(spacing: CCXSpace.s8) {
+            PullRequestBadge(pullRequests: pullRequests, style: .plain)
             if let ports = t.ports, let port = ports.first {
                 HStack(spacing: 3) {
                     PortChip(port: port, compact: true)
@@ -229,20 +243,25 @@ struct NestPicker: View {
                         Text(c.title).foregroundStyle(Color.ccxTextPrimary).lineLimit(1)
                     }
                 }
+                .listRowBackground(Color.ccxFillHover)
+                .disabled(store.isOffline)
                 .accessibilityIdentifier("nest.\(c.id)")
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.ccxSurfaceRaised)
             .overlay {
                 if candidates.isEmpty {
                     ContentUnavailableView("Nowhere to nest", systemImage: "arrow.turn.down.right",
                                            description: Text("No other thread in this project can hold it."))
                 }
             }
-            .navigationTitle("Nest “\(thread.title)” under")
+            .navigationTitle("Nest Under")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
         }
         .presentationDetents([.medium, .large])
+        .sheetSurface()
     }
 }

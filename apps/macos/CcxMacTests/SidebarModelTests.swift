@@ -194,6 +194,8 @@ final class SidebarModelTests: XCTestCase {
             t("thr_exit", status: "exited"),
             t("thr_sh", kind: "terminal", extra: ["ports": [5173]]),
             t("thr_wt", extra: ["worktreePath": "/tmp/wt", "ownsWorktree": true]),
+            t("thr_own", extra: ["worktreePath": "/tmp/own", "ownsWorktree": true, "branch": "fix/login"]),
+            t("thr_main", extra: ["branch": "main"]),
         ], extra: ["permissions": [perm], "activities": [activity]])
         let rows = Dictionary(SidebarModel.build(state: s, groups: []).projects[0].ungrouped.flatMap(\.rows).map { ($0.id, $0) },
                               uniquingKeysWith: { a, _ in a })
@@ -208,6 +210,9 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(rows["thr_sh"]?.glyph, .shell)
         XCTAssertEqual(rows["thr_sh"]?.ports, [5173])
         XCTAssertEqual(rows["thr_wt"]?.place, .worktree(branch: nil))
+        XCTAssertNil(rows["thr_wt"]?.ownBranch)
+        XCTAssertEqual(rows["thr_own"]?.ownBranch, "fix/login")
+        XCTAssertNil(rows["thr_main"]?.ownBranch, "the project folder's branch is in the project's header")
         XCTAssertEqual(rows["thr_sh"]?.place, .shell)
         XCTAssertNil(rows["thr_work"]?.place)
     }
@@ -449,6 +454,7 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(SidebarTime.elapsed(48), "48s")
         XCTAssertEqual(SidebarTime.elapsed(134), "2m14s")
         XCTAssertEqual(SidebarTime.elapsed(3900), "1h05m")
+        XCTAssertEqual([nil, 48, 200, 3900].map(SidebarTime.working), ["Working", "Working", "Working 3m", "Working 1h 5m"])
         let now = Date(timeIntervalSince1970: 10_000)
         XCTAssertEqual(SidebarTime.ago(10_000_000 - 480_000, now: now), "8m")
         XCTAssertEqual(SidebarTime.ago(10_000_000 - 7_200_000, now: now), "2h")

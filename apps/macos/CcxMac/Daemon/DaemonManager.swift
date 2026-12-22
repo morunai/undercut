@@ -54,6 +54,7 @@ final class DaemonManager {
     private(set) var runningBuild: String?
     private(set) var capabilities: [String] = []
     private(set) var foreign: ForeignDaemon?
+    private(set) var switchingOver = false
     /// Protected folders holding projects (health `folderAccess`); the onboarding step / banner shows those not `ok`.
     private(set) var folderAccess: [FolderAccess] = []
     /// Full Disk Access of this Mac's helper app (health `fullDiskAccess`); nil: nothing to turn on.
@@ -182,7 +183,9 @@ final class DaemonManager {
 
     /// Stop the foreign daemon (tmux and claude keep running) and let setup start the managed one.
     func switchOver() async {
-        guard let f = foreign else { return }
+        guard let f = foreign, !switchingOver else { return }
+        switchingOver = true
+        defer { switchingOver = false }
         installError = nil
         // Re-probe now: the notice may have been up for a while, and its pid may since belong to something else.
         let health = try? await api.health()
@@ -204,7 +207,7 @@ final class DaemonManager {
         let inherited = ForeignDaemonCheck.inheritedSettings(environment: environmentLookup(pid))
         let stopped = await installer.stopForeignDaemon(pid: pid)
         guard stopped else {
-            installError = "Couldn't stop the other \(Brand.name) daemon (pid \(f.pid)). Quit it, then try again."
+            installError = "Couldn't stop the other copy (process \(f.pid)). Quit it, then try again."
             return
         }
         await runSetup(showOnboarding: phase == .onboarding, inherited: inherited)

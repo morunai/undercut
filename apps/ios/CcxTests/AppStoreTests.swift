@@ -110,7 +110,7 @@ struct AppStoreTests {
         let store = AppStore(client: FlakyClient(), autoReconnect: false)
         await store.run()
         #expect(store.isOffline)
-        #expect(store.hasLoaded)
+        #expect(!store.hasLoaded)
         #expect(store.state.projects.isEmpty)
     }
 

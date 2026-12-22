@@ -97,9 +97,10 @@ private struct RenameSheet: View {
                 .focused($focused)
                 .onSubmit(commit)
         } buttons: {
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(SecondaryButtonStyle())
             Button("Rename", action: commit)
                 .keyboardShortcut(.defaultAction)
+                .buttonStyle(PrimaryButtonStyle())
                 .disabled(busy || text.trimmingCharacters(in: .whitespaces).isEmpty)
         }
         .onAppear {
@@ -222,7 +223,7 @@ private struct TakeoverSheet: View {
                 }
             }
         } buttons: {
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(SecondaryButtonStyle())
             Button(refusal?.writersUnknown == true ? "Retry" : "Take Over", role: .destructive) {
                 // Exactly what the sheet shows right now is confirmed (the daemon refuses if that set changed); a
                 // retry after a failed process check sends what was confirmed then.
@@ -238,8 +239,7 @@ private struct TakeoverSheet: View {
                     busy = false
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.ccxActionDestructiveBg)
+            .buttonStyle(PrimaryButtonStyle())
             .disabled(busy || elsewhere == nil || elsewhere?.takeoverBlocker != nil)
         }
     }
@@ -273,7 +273,7 @@ private struct NestThreadSheet: View {
                 .accessibilityIdentifier("nest.candidates")
             }
         } buttons: {
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(SecondaryButtonStyle())
             Button("Nest") {
                 guard let selection else { return }
                 busy = true
@@ -283,7 +283,7 @@ private struct NestThreadSheet: View {
                 }
             }
             .keyboardShortcut(.defaultAction)
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(PrimaryButtonStyle())
             .disabled(busy || selection == nil)
         }
     }

@@ -48,6 +48,7 @@ struct ChatModelTests {
             m(.toolUse, "t1", at: 1, tool: "Bash", id: "b1", input: ["command": .string("ls")]),
             m(.toolUse, "t2", at: 2, tool: "Bash", id: "b2", input: ["command": .string("pwd")]),
             m(.toolUse, "t3", at: 3, tool: "Read", id: "r", input: ["file_path": .string("/a/b.swift")]),
+            m(.toolResult, "r3", at: 4, id: "r", content: "ok"),
         ])
         #expect(ChatItem.activityTitle(items) == "Ran 2 commands, read 1 file")
         #expect(ToolSummary.title(toolName: "Read", input: .object(["file_path": .string("/a/b.swift")])) == "Read b.swift")

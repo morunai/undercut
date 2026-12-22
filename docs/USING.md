@@ -179,7 +179,7 @@ ccx thread list
   are, and gives no pace when they are more than 30 minutes old.
 - **Threads waiting for you:** ⌃⌘↓ (**Go to Next Waiting Thread**) opens the next one, in any project
   (in another Mac's window: that Mac's). The Dock icon shows how many are waiting on this Mac.
-- **Permission requests** show above the terminal with **Allow** and **Deny**. When the line there is shortened, **Review…**
+- **Permission requests** show above the terminal with **Allow Once** and **Deny**. When the line there is shortened, **Review…**
   shows the whole command or path first, with its other inputs; a click on the line does too.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **macOS keeps asking for folders?** Settings → Background Service → **Full Disk Access** opens the switch in System

@@ -300,14 +300,16 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     }
 
     /// Run `action` once the terminal is attached (up to 10 s), after the shell had a moment to print its prompt.
-    func whenReady(_ action: @escaping @MainActor () -> Void) async {
+    @discardableResult
+    func whenReady(_ action: @escaping @MainActor () -> Void) async -> Bool {
         for _ in 0..<100 {
             if phase == .ready { break }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        guard phase == .ready else { return }
+        guard phase == .ready else { return false }
         try? await Task.sleep(for: .milliseconds(250))
         action()
+        return true
     }
 
     /// Type text into the terminal as if the user did (Start Claude, Resume Conversation).
@@ -533,6 +535,15 @@ final class TerminalPool {
     func uploader(for target: PtyTarget) -> (@MainActor ([URL]) async -> [String]?)? {
         guard let client = api as? MacDaemonClient, client.remote != nil else { return nil }
         return { [weak self] urls in await self?.upload(urls, through: client, for: target) }
+    }
+
+    /// Pictures for a chat prompt go to the daemon's uploads folder on this Mac too: a pasted one has no file of its own,
+    /// and there both apps know them for attachments.
+    func attacher(for target: PtyTarget) -> @MainActor ([URL]) async -> [String]? {
+        { [weak self] urls in
+            guard let self, let client = api as? MacDaemonClient else { return nil }
+            return await upload(urls, through: client, for: target)
+        }
     }
 
     /// Files on their way to another Mac (`FileSendsView` shows them).

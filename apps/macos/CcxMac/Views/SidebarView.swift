@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 /// Projects → groups → threads (direction B of docs/design/sidebar): search, triage filter, project headers with a
-/// status bar, coloured group chips with guide lines, one-line rows with a second line only while Claude works or
-/// waits, the selected thread boxed with its lanes and forks, "No group" and a collapsed "Done" per project.
+/// status bar, coloured group chips with guide lines, one-line rows with a second line only where it helps, the selected
+/// thread boxed with its lanes and forks, "No group" and a collapsed "Done" per project.
 ///
 /// Fast with hundreds of threads: the store keeps the sidebar as a memoised value (`MacStore.sidebar`, rebuilt only
 /// for events that change it); here it is filtered and flattened (O(n)) and drawn in a lazy stack; rows never read
@@ -116,14 +116,14 @@ private struct SearchButton: View {
     }
 }
 
-/// Input N · Working N · All N: filters every project at once.
+/// Needs You N · Working N · All N: filters every project at once.
 private struct TriageBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let c = model.store.sidebar.counts
         HStack(spacing: 4) {
-            TriageButton(filter: .input, label: "Input", count: c.input)
+            TriageButton(filter: .input, label: "Needs You", count: c.input)
             TriageButton(filter: .working, label: "Working", count: c.working)
             TriageButton(filter: .all, label: "All", count: c.all)
         }
@@ -139,45 +139,32 @@ private struct TriageButton: View {
 
     var body: some View {
         let on = model.sidebarFilter == filter
-        let attention = filter == .input && count > 0
-        let tint: Color = filter == .input ? (attention ? SB.waitingText : Color(sbHex: 0x9a9aa3))
-            : filter == .working ? SB.workingFg : Color(sbHex: 0x9a9aa3)
         Button {
             model.sidebarFilter = on && filter != .all ? .all : filter
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 if filter != .all {
                     Circle().fill(filter == .input ? SB.waiting : SB.working).frame(width: 6, height: 6)
-                        .opacity(count > 0 ? 1 : 0.45)
                 }
                 Text(label)
-                Text("\(count)").fontWeight(.bold).monospacedDigit()
-                    .foregroundStyle(filter == .all ? Color(sbHex: 0xc4c4cc) : tint)
+                Text("\(count)").monospacedDigit().opacity(0.8)
             }
-            .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(tint)
+            .font(.system(size: 11.5, weight: .medium))
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(on ? .white : SB.muted)
+            .opacity(count > 0 || on ? 1 : 0.5)
             .frame(maxWidth: .infinity)
             .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(fill(on: on, attention: attention)))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(stroke(on: on, attention: attention)))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.white.opacity(on ? 0.12 : hover ? 0.05 : 0)))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.white.opacity(on ? 0.1 : 0)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
         .help(filter == .all ? "Show every thread" : filter == .input ? "Only threads waiting for you" : "Only threads Claude is working in")
         .accessibilityAddTraits(on ? .isSelected : [])
-    }
-
-    private func fill(on: Bool, attention: Bool) -> Color {
-        if attention { return SB.waiting.opacity(on ? 0.22 : 0.12) }
-        if on { return Color(sbHex: 0x26262b) }
-        return hover ? Color(sbHex: 0x1f1f23) : Color(sbHex: 0x1a1a1d)
-    }
-
-    private func stroke(on: Bool, attention: Bool) -> Color {
-        if attention { return SB.waiting.opacity(on ? 0.7 : 0.38) }
-        if on { return filter == .working ? SB.working.opacity(0.5) : Color(sbHex: 0x3a3a40) }
-        return Color(sbHex: 0x26262a)
     }
 }
 
@@ -198,7 +185,7 @@ private struct SidebarList: View {
                                         filtering: filter != .all)
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                // One clock for every "8m ago" (rows with a running turn tick on their own).
+                // One clock for every "8m" and "Working 3m".
                 TimelineView(.aligned(every: 30)) { ctx in
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(items) { item in
@@ -423,8 +410,10 @@ private struct ProjectHeader: View {
                 .lineLimit(1)
                 .layoutPriority(1)
                 // As a group's name: double-click renames, a click still folds.
-                .onTapGesture(count: 2) { model.sheet = .renameProject(project.id) }
-                .onTapGesture { toggleCollapsed() }
+                .onTapGesture {
+                    toggleCollapsed()
+                    if Click.count == 2 { model.sheet = .renameProject(project.id) }
+                }
                 .help("\(project.repoPath)\nDouble-click to rename")
             if !project.subtitle.isEmpty {
                 Text(project.subtitle).font(SB.mono).foregroundStyle(SB.faint).lineLimit(1)
@@ -433,20 +422,19 @@ private struct ProjectHeader: View {
                 Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)).foregroundStyle(SB.faint)
             }
             Spacer(minLength: 4)
-            if hover {
-                Menu {
-                    NewThreadMenuItems(projectId: project.id)
-                    Divider()
-                    Button { model.newGroup(projectId: project.id) } label: { Label("New Group", systemImage: "square.grid.2x2") }
-                } label: {
-                    Image(systemName: "plus").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(SB.muted)
-                        .frame(width: 20, height: 20).contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("New in \(project.name)")
+            Menu {
+                NewThreadMenuItems(projectId: project.id)
+                Divider()
+                Button { model.newGroup(projectId: project.id) } label: { Label("New Group", systemImage: "square.grid.2x2") }
+            } label: {
+                Image(systemName: "plus").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(SB.muted)
+                    .frame(width: 20, height: 20).contentShape(Rectangle())
             }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .shownOnHover(hover)
+            .help("New in \(project.name)")
             if project.idleWorktreeCount > 0 {
                 WorktreesButton(project: project, collapsed: collapsed)
             }
@@ -757,9 +745,10 @@ private struct SidebarFooter: View {
         HStack(spacing: 8) {
             Circle().fill(dotColor).frame(width: 6, height: 6)
             Text(statusText)
-                .font(.system(size: 11, design: .monospaced))
+                .font(.system(size: 11))
                 .foregroundStyle(SB.faint2)
                 .lineLimit(1)
+                .help(model.daemon.runningVersion.map { "\(Brand.name)'s background service \($0)" } ?? "")
             Spacer(minLength: 4)
             UsageButton()
             Button { model.addProject() } label: {
@@ -786,9 +775,9 @@ private struct SidebarFooter: View {
             }
         }
         switch model.store.connection {
-        case .connected: return model.daemon.runningVersion.map { "daemon \($0)" } ?? "connected"
-        case .connecting: return "connecting…"
-        case .offline: return "daemon offline"
+        case .connected: return "Connected"
+        case .connecting: return "Connecting…"
+        case .offline: return "Reconnecting…"
         }
     }
 

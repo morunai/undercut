@@ -2638,7 +2638,12 @@ export type DeleteProcess = {
      * e.g. `claude`, `zsh`, `npm run dev`.
      */
     command: string;
-    pid:     number;
+    /**
+     * It has the tab's keyboard now: what is typed goes to it, not to the shell's prompt.
+     * Absent: the shell itself, or something it keeps in the background.
+     */
+    foreground?: boolean;
+    pid:         number;
     /**
      * `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
      * `program` running in it.

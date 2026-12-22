@@ -25,6 +25,7 @@ import Foundation
 ///     -ccxDraftAttachments YES  the composer starts with a sample photo and file attached (mock screenshots)
 ///     -ccxKeepDrafts YES        the mock keeps the drafts of the last launch
 ///     -ccxMockUploadDelay <s>   the mock takes this long to receive a photo or file
+///     -ccxMockNew slow|refused  a new thread or fork takes the mock 3 s, or it refuses new threads
 ///
 /// Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN` pre-fill the connect screen (UI tests pass the sandbox
 /// daemon this way; nothing is saved until Connect succeeds). Without `-ccxMockScript` the app talks to the
@@ -56,6 +57,7 @@ struct LaunchOptions: Sendable {
     var filter: ThreadFilter?
     var keepDrafts = false
     var uploadDelay: Double = 0
+    var mockNew: String?
 
     var usesMock: Bool { mockScript != nil && mockPairing == nil }
 
@@ -81,6 +83,7 @@ struct LaunchOptions: Sendable {
         o.filter = defaults.string(forKey: "ccxFilter").flatMap(ThreadFilter.init(rawValue:))
         o.keepDrafts = defaults.bool(forKey: "ccxKeepDrafts")
         o.uploadDelay = defaults.double(forKey: "ccxMockUploadDelay")
+        o.mockNew = defaults.string(forKey: "ccxMockNew")
         o.prefillURL = environment["CCX_CONNECT_URL"].flatMap { $0.isEmpty ? nil : $0 }
         o.prefillToken = environment["CCX_CONNECT_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
         return o
@@ -94,7 +97,9 @@ struct LaunchOptions: Sendable {
                          options: .init(script: mockScript == "demo" ? .demo : .none,
                                         offlineAfter: mockScript == "offline" ? .seconds(1) : nil,
                                         transcriptPageSize: transcriptPage,
-                                        uploadDelay: .seconds(uploadDelay)))
+                                        uploadDelay: .seconds(uploadDelay),
+                                        createDelay: mockNew == "slow" ? .seconds(3) : .zero,
+                                        refusesNew: mockNew == "refused"))
     }
 
     /// The project the home list starts narrowed to.

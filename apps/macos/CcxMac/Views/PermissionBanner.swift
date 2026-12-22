@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// "Claude wants to use Bash", with Deny and Allow. When its line does not say everything Claude asked for (the summary
+/// "Allow Bash?", with Deny and Allow Once. When its line does not say everything Claude asked for (the summary
 /// left something out, or it is cut off here), Review… takes Allow's place: the whole command or path in a popover, with
-/// Allow there. A click on the line opens the same popover. Give it the request's id as identity: the next request must
+/// Allow Once there. A click on the line opens the same popover. Give it the request's id as identity: the next request must
 /// not take over an open popover.
 struct PermissionBanner: View {
     @Environment(AppModel.self) private var model
@@ -12,21 +12,27 @@ struct PermissionBanner: View {
     /// Until it is measured, nothing says the line is whole.
     @State private var cut = true
     @State private var reviewing = false
+    /// What was answered, while it is on its way.
+    @State private var sending: Bool?
 
     var body: some View {
-        // A summary that is only the tool's name is the title again.
-        let line = request.summary == request.toolName ? nil : request.summary
+        // Without the tool's name ("Bash: bun run deploy"): the title has it.
+        let line = request.summary == request.toolName ? nil : request.summary.map { String($0.trimmingPrefix("\(request.toolName): ")) }
         let whole = detail?.omitted == false && (line == nil || !cut)
-        Banner(symbol: "hand.raised", tint: .ccxStatusNeedsInputDot, title: "Claude wants to use \(request.toolName)",
+        Banner(symbol: "shield.lefthalf.filled", tint: .ccxStatusNeedsInputDot, title: "Allow \(request.toolName)?",
                detail: line, onDetail: { reviewing = true }, onDetailCut: { cut = $0 }) {
-            Text("or answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
-            Button("Deny") { decide(allow: false) }.buttonStyle(SecondaryButtonStyle())
+            Button { decide(allow: false) } label: { BusyLabel("Deny", busy: sending == false) }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(sending != nil)
+                .help("You can also answer in the terminal")
             Button { if whole { decide(allow: true) } else { reviewing = true } } label: {
                 // One width for both titles: which one shows must not change whether the line fits.
-                Text("Review…").fixedSize().hidden().overlay { Text(whole ? "Allow" : "Review…") }
+                BusyLabel(whole ? "Allow Once" : "Review…", busy: sending == true).frame(minWidth: 66)
             }
             .buttonStyle(PrimaryButtonStyle())
-            .accessibilityLabel(whole ? "Allow" : "Review…")
+            .disabled(sending != nil)
+            .help(whole ? "You can also answer in the terminal" : "Show the full request")
+            .accessibilityLabel(whole ? "Allow Once" : "Review…")
             .popover(isPresented: $reviewing, arrowEdge: .bottom) {
                 PermissionReview(request: request, detail: detail ?? PermissionDetail(request)) { allow in
                     reviewing = false
@@ -40,11 +46,16 @@ struct PermissionBanner: View {
     }
 
     private func decide(allow: Bool) {
+        guard sending == nil else { return }
         let p = request
+        sending = allow
         Task {
-            await model.store.run(allow ? "Couldn't allow it" : "Couldn't deny it") {
+            // Answered: the banner goes when the daemon says so. Failed: it can be answered again.
+            let ok = await model.store.run(allow ? "Couldn't allow it" : "Couldn't deny it") {
                 try await model.api.decidePermission(id: p.id, threadId: p.threadID, inputDigest: p.inputDigest, allow: allow)
             }
+            if ok { try? await Task.sleep(for: .seconds(10)) }
+            sending = nil
         }
     }
 }
@@ -62,7 +73,7 @@ private struct PermissionReview: View {
         let text = PermissionText.styled(detail)
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Claude wants to use \(request.toolName)")
+                Text("Allow \(request.toolName)?")
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
                 if let note = detail.note, !note.isEmpty {
                     Text(note).font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary).lineLimit(3)
@@ -82,7 +93,7 @@ private struct PermissionReview: View {
                 }
                 Spacer()
                 Button("Deny") { decide(false) }.buttonStyle(SecondaryButtonStyle())
-                Button("Allow") { decide(true) }.buttonStyle(PrimaryButtonStyle())
+                Button("Allow Once") { decide(true) }.buttonStyle(PrimaryButtonStyle())
             }
         }
         .padding(Self.padding)

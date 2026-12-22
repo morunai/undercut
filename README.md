@@ -213,7 +213,7 @@ scripts/build-daemon-binary.sh             # or a single self-contained binary a
 
 **iPhone app.** Open `apps/ios/Ccx.xcodeproj` (or run `xcodegen generate` in `apps/ios` first). To build for a
 device, create `apps/ios/Config/Local.xcconfig` with your `DEVELOPMENT_TEAM` and a unique `CCX_BUNDLE_ID_PREFIX`.
-A free Personal Team works. Then on the Mac, choose **Pair iPhone…** (⇧⌘P), scan the code, and approve.
+A free Personal Team works. Then on the Mac, choose **Pair Device…** (⇧⌘P), scan the code, and approve.
 
 [`docs/USING.md`](docs/USING.md) has everything else: hooks for sessions started elsewhere (`ccx install`), launchd,
 backend settings, lanes, and what survives what.

@@ -32,6 +32,8 @@ final class TranscriptFeed {
     private(set) var queued: [QueuedPrompt] = []
     /// `live`, as the store handed it over.
     @ObservationIgnored private var liveHeld: LiveReply?
+    /// A prompt that may have been sent (`awaitUnsure`).
+    @ObservationIgnored private var unsure: (prompt: QueuedPrompt, arrived: @MainActor () -> Void)?
     @ObservationIgnored private var index: [String: Int] = [:]
     @ObservationIgnored private var grouper: ChatGrouper
     /// Messages the last update ran through the grouper (tests, signposts).
@@ -93,8 +95,19 @@ final class TranscriptFeed {
         if !queued.isEmpty { queued = [] }
     }
 
+    /// `text` was sent and the answer lost: `arrived` is called when its message turns up.
+    func awaitUnsure(_ text: String, earlier: Set<String>, arrived: @escaping @MainActor () -> Void) {
+        unsure = (QueuedPrompt(text: text, earlier: earlier), arrived)
+    }
+
+    func forgetUnsure() { unsure = nil }
+
     /// Prompts leave the queue when their message is in the transcript, each its own.
     private func settleQueue() {
+        if let (prompt, arrived) = unsure, !said(prompt.text).isSubset(of: prompt.earlier) {
+            unsure = nil
+            arrived()
+        }
         guard !queued.isEmpty else { return }
         var used: Set<String> = []
         let left = queued.filter { prompt in
@@ -165,6 +178,10 @@ final class TranscriptFeed {
     /// A fetched older page (`olderCursor`) goes in front.
     func prepend(page: TranscriptPage) {
         olderCursor = page.nextCursor
+        // Said long ago: none of these is a prompt sent just now.
+        let old = page.messages.map(\.uuid)
+        for i in queued.indices { queued[i].earlier.formUnion(old) }
+        unsure?.prompt.earlier.formUnion(old)
         set(TranscriptMerge.older(page.messages, before: messages))
     }
 
@@ -216,6 +233,8 @@ struct QueuedPrompt: Identifiable, Equatable, Sendable {
         guard m.kind == .user, m.agentID == nil, let said = m.text?.trimmingCharacters(in: .whitespacesAndNewlines),
               !said.isEmpty else { return false }
         let mine = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The transcript has the pictures themselves where the prompt had their paths.
+        if (m.imageCount ?? 0) > 0, SentAttachments.withoutImageMarks(said) == SentAttachments(mine).text { return true }
         return said == mine || (m.truncated == true && mine.hasPrefix(said))
     }
 }
@@ -292,9 +311,11 @@ struct LiveReplies {
 final class ChatRowBox: Identifiable, Sendable {
     let id: String
     let item: ChatItem
+    let role: TurnFold.Role
 
     init(_ item: ChatItem) {
         id = item.id
+        role = item.role
         self.item = item
     }
 }

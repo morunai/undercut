@@ -430,6 +430,21 @@ describe("terminal threads in tmux", () => {
     expect(existsSync(join(repo, "f"))).toBe(true);
   });
 
+  test("the preview says which program has the tab's keyboard, and none at the prompt or for a background job", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "busy" });
+    const typedTo = async () =>
+      (await svc.previewDeleteThread(thread.id, { force: false })).processes
+        .filter((p) => p.foreground)
+        .map((p) => p.command);
+    type(thread.tmuxWindow, "sleep 60 & echo ready-$((1+1))");
+    await until(thread.tmuxWindow, "ready-2");
+    expect(await typedTo()).toEqual([]);
+    type(thread.tmuxWindow, "sleep 61");
+    for (let i = 0; i < 50 && (await typedTo()).length === 0; i++) await Bun.sleep(50);
+    expect(await typedTo()).toEqual(["sleep 61"]);
+    await svc.deleteThread(thread.id, { force: true });
+  });
+
   test("prompts go to claude only while it is the foreground job; a stale claudeRunning is cleared", async () => {
     const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "fg" });
     type(thread.tmuxWindow, "claude");

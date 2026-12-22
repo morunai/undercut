@@ -19,14 +19,17 @@ struct ChatTranscriptView: View {
     /// what is shown adds an earlier page.
     @State private var window = ChatTranscriptView.page
     static let page = 120
+    /// Finished turns whose work the reader unfolded.
+    @State private var folds = OpenFolds()
 
     var body: some View {
         let feed = store.feed(threadId: threadId, agentId: agentId)
+        let rows = TurnFold.rows(feed.rows, working: agentId != nil || store.isTurnOpen(threadId), open: folds.ids)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: ChatStyle.rowSpacing) {
-                    let shown = router.chatStartsAtTop ? feed.rows[...] : feed.rows.suffix(window)
-                    if shown.count < feed.rows.count {
+                    let shown = router.chatStartsAtTop ? rows[...] : rows.suffix(window)
+                    if shown.count < rows.count {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                             .onAppear { window += ChatTranscriptView.page * 2 }
@@ -40,11 +43,11 @@ struct ChatTranscriptView: View {
                                 window += ChatTranscriptView.page * 2
                             }
                     }
-                    let lastId = feed.rows.last?.id
+                    let lastId = rows.last?.id
                     let tight = ChatItem.tightRows(shown.map(\.item))
                     ForEach(shown) { row in
                         ChatRow(row: row, key: TranscriptKey(threadId: threadId, agentId: agentId),
-                                isLast: row.id == lastId)
+                                isLast: row.id == lastId, folds: folds)
                             // Activity lines in a run read as one block, not as paragraphs.
                             .padding(.top, tight.contains(row.id) ? ChatStyle.activitySpacing - ChatStyle.rowSpacing : 0)
                     }
@@ -208,24 +211,30 @@ private struct ChatRow: View {
     let row: ChatRowBox
     let key: TranscriptKey
     var isLast = false
+    let folds: OpenFolds
 
     var body: some View {
         switch row.item {
         case .user(let m): UserBubble(message: m)
         case .assistant(let m): AssistantText(message: m)
-        case .thinking(let m): ActivityLine(title: "Thinking", running: false, sheet: .thinking(key, uuid: m.uuid))
+        case .thinking(let m): ActivityLine(title: ChatItem.thoughtTitle([row.item]) ?? "Thought", running: false,
+                                                sheet: m.hasThought ? .thinking(key, uuid: m.uuid) : nil)
         case .tool(let use, let result): AgentCallRow(key: key, use: use, result: result)
         case .orphanResult(let m):
             Text(m.content ?? "")
                 .font(ChatStyle.code)
                 .foregroundStyle(ChatStyle.muted)
                 .lineLimit(6)
-        case .boundary: BoundaryDivider(label: "Context compacted")
+        case .boundary(let m): BoundaryDivider(label: m.compactionText)
         case .activity(let id, let items):
-            ActivityLine(title: ChatItem.activityTitle(items), running: ChatItem.activityRunning(items),
+            ActivityLine(title: ChatItem.activityTitle(items), running: ChatItem.activityRunning(items), failed: ChatItem.failures(items),
                          sheet: ChatSheet.forGroup(key, id: id, items: items))
                 .accessibilityIdentifier("chat.activity")
         case .sentFiles(let m): SentFilesView(use: m)
+        case .plan(let use, let result): PlanCard(plan: ChatPlan(use: use, result: result))
+        case .error(let m):
+            if let error = m.chatError { ChatErrorCard(error: error) }
+        case .fold(let fold): FoldRow(fold: fold) { withAnimation(.snappy) { folds.toggle(fold) } }
         case .timestamp(_, let date): TimestampRow(date: date)
         case .turnActions(_, let text):
             // The turn still running has no actions yet.
@@ -254,9 +263,11 @@ private struct UserBubble: View {
             }
         } else {
             VStack(alignment: .trailing, spacing: CCXSpace.s8) {
+                let sent = SentAttachments(message.text ?? "")
                 MessageImages(message: message, alignment: .trailing)
-                if let text = message.text, !text.isEmpty {
-                    Text(LinkText.attributed(text))
+                SentFileChips(files: sent.files)
+                if !sent.text.isEmpty {
+                    Text(LinkText.attributed(sent.text))
                         .font(ChatStyle.body)
                         .foregroundStyle(Color.ccxTextPrimary)
                         .tint(Color.ccxTextLink)
@@ -287,16 +298,20 @@ private struct QueuedPrompts: View {
             VStack(alignment: .trailing, spacing: CCXSpace.s12) {
                 ForEach(feed.queued) { prompt in
                     VStack(alignment: .trailing, spacing: CCXSpace.s4) {
-                        Text(prompt.text)
-                            .font(ChatStyle.body)
-                            .foregroundStyle(Color.ccxTextSecondary)
-                            .lineSpacing(ChatStyle.lineSpacing)
-                            .lineLimit(8)
-                            .padding(.horizontal, CCXSpace.s16)
-                            .padding(.vertical, CCXSpace.s12)
-                            .background(Color.ccxChatUserBubble.opacity(0.55),
-                                        in: .rect(cornerRadius: ChatStyle.bubbleRadius, style: .continuous))
-                            .accessibilityIdentifier("chat.queued")
+                        let sent = SentAttachments(prompt.text)
+                        SentFileChips(files: sent.files).opacity(0.55)
+                        if !sent.text.isEmpty {
+                            Text(sent.text)
+                                .font(ChatStyle.body)
+                                .foregroundStyle(Color.ccxTextSecondary)
+                                .lineSpacing(ChatStyle.lineSpacing)
+                                .lineLimit(8)
+                                .padding(.horizontal, CCXSpace.s16)
+                                .padding(.vertical, CCXSpace.s12)
+                                .background(Color.ccxChatUserBubble.opacity(0.55),
+                                            in: .rect(cornerRadius: ChatStyle.bubbleRadius, style: .continuous))
+                                .accessibilityIdentifier("chat.queued")
+                        }
                         HStack(spacing: CCXSpace.s12) {
                             Label("Queued", systemImage: "clock")
                                 .labelIconToTitleSpacing(CCXSpace.s4)
@@ -367,6 +382,8 @@ struct ActivityLine: View {
     @Environment(\.openChatSheet) private var open
     let title: String
     let running: Bool
+    var failed = 0
+    /// Nil: nothing to open.
     let sheet: ChatSheet?
 
     var body: some View {
@@ -374,6 +391,9 @@ struct ActivityLine: View {
             if let sheet { open(sheet) }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
+                if failed > 0 {
+                    Image(systemName: "exclamationmark.circle").font(.system(size: 13)).foregroundStyle(CCXStatus.failed.fg)
+                }
                 // Agent and task names can be long and meaningful: two lines before truncating (QA P2).
                 Text(title)
                     .font(ChatStyle.activity)
@@ -381,14 +401,97 @@ struct ActivityLine: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .shimmering(running)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 14, weight: .regular))
-                    .foregroundStyle(ChatStyle.muted)
+                if failed > 0 {
+                    Text("· \(failed) failed").font(ChatStyle.activity).foregroundStyle(CCXStatus.failed.fg).fixedSize()
+                }
+                if sheet != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 14, weight: .regular))
+                        .foregroundStyle(ChatStyle.muted)
+                }
             }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .allowsHitTesting(sheet != nil)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// "Worked for 4m 12s ›": the work of a finished turn, shown or hidden in place.
+private struct FoldRow: View {
+    let fold: TurnFold
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: CCXSpace.s8) {
+                Text(fold.title).font(ChatStyle.activity)
+                Image(systemName: "chevron.right").font(.system(size: 14)).rotationEffect(.degrees(fold.isOpen ? 90 : 0))
+            }
+            .foregroundStyle(ChatStyle.muted)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(fold.isOpen ? "expanded" : "collapsed")
+        .accessibilityIdentifier("chat.fold")
+    }
+}
+
+private struct SentFileChips: View {
+    let files: [SentAttachments.File]
+
+    var body: some View {
+        ForEach(files) { file in
+            Label(file.name, systemImage: file.symbol)
+                .font(ChatStyle.meta)
+                .foregroundStyle(Color.ccxTextPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, CCXSpace.s12)
+                .frame(height: 36)
+                .background(Color.ccxChatUserBubble, in: .rect(cornerRadius: 12, style: .continuous))
+                .accessibilityIdentifier("chat.sentFile")
+        }
+    }
+}
+
+private struct ChatErrorCard: View {
+    let error: ChatError
+
+    var body: some View {
+        let tint = error.isUsageLimit ? CCXStatus.needsInput.fg : CCXStatus.failed.fg
+        VStack(alignment: .leading, spacing: CCXSpace.s4) {
+            Label(error.title, systemImage: "exclamationmark.triangle").fontWeight(.medium).foregroundStyle(tint)
+            Text(error.text).foregroundStyle(Color.ccxTextSecondary).textSelection(.enabled)
+        }
+        .font(ChatStyle.activity)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(CCXSpace.s12)
+        .background(tint.opacity(0.1), in: .rect(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat.error")
+    }
+}
+
+private struct PlanCard: View {
+    let plan: ChatPlan
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CCXSpace.s12) {
+            Label(plan.title, systemImage: "list.bullet.clipboard").font(ChatStyle.activity.weight(.medium))
+            if !plan.body.isEmpty { MarkdownText(text: plan.body) }
+            if let footnote = plan.footnote {
+                Text(footnote).font(ChatStyle.meta).foregroundStyle(ChatStyle.muted)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(CCXSpace.s16)
+        .background(Color.ccxChatWell, in: .rect(cornerRadius: 16, style: .continuous))
+        .contextMenu {
+            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = plan.markdown }
+        }
+        .accessibilityIdentifier("chat.plan")
     }
 }
 
@@ -571,12 +674,8 @@ struct WorkingLine: View {
     private func detail(now: Date) -> String {
         var parts: [String] = []
         if let startedAt { parts.append(Format.duration(now.timeIntervalSince(startedAt))) }
-        if let tokens { parts.append("\(up ? "↑" : "↓") \(Self.tokens(tokens)) tokens") }
+        if let tokens { parts.append("\(up ? "↑" : "↓") \(Format.tokens(tokens)) tokens") }
         return parts.isEmpty ? "" : " (\(parts.joined(separator: " · ")))"
-    }
-
-    static func tokens(_ n: Int) -> String {
-        n < 1000 ? "\(n)" : String(format: n < 10_000 ? "%.1fk" : "%.0fk", Double(n) / 1000)
     }
 }
 
