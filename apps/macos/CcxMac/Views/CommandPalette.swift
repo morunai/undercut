@@ -136,7 +136,7 @@ struct CommandPalette: View {
             ("add-project", "Add Project…", "folder.badge.plus", "⌘O"),
             ("fork", "Fork Current Thread", "arrow.turn.down.right", nil),
             ("rename", "Rename Current Thread…", "pencil", nil),
-            ("panel", "Toggle Agents Panel", "sidebar.right", "⌘B"),
+            ("panel", "Toggle Info Panel", "sidebar.right", "⌘B"),
             ("settings", "Settings…", "gearshape", "⌘,"),
         ]
         let waiting = model.waitingCount

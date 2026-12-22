@@ -135,6 +135,9 @@ protocol DaemonAPI: Sendable {
     func renameTerminal(id: String, title: String) async throws -> AuxTerminal
     /// `DELETE /v1/terminals/:id`: the window is killed, what ran in it stops.
     func deleteTerminal(id: String) async throws
+
+    /// `GET /v1/threads/:id/changes` (capability `thread.changes`); `nil`: its folder is not in a git repository.
+    func threadChanges(id: String) async throws -> ThreadChanges?
 }
 
 /// What the "+" menu creates.

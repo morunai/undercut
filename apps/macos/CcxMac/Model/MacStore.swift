@@ -548,15 +548,6 @@ final class MacStore {
         state.liveAgents(forThread: threadId)
     }
 
-    func recentAgents(threadId: String, now: Date = .now) -> [Agent] {
-        state.agents(forThread: threadId)
-            .filter { $0.isLive || ($0.endedDate.map { now.timeIntervalSince($0) < 3600 } ?? false) }
-            .sorted { a, b in
-                if a.isLive != b.isLive { return a.isLive }
-                return a.startedAt > b.startedAt
-            }
-    }
-
     // MARK: Chats
 
     /// The chat model of one transcript (created empty on first use; `loadTranscript` fills it).
