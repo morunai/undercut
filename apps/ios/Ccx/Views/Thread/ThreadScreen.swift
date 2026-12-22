@@ -25,6 +25,7 @@ struct ThreadScreen: View {
     @State private var deleting: ManagedObject?
     @State private var defaultTabApplied = false
     @State private var showTerminals = false
+    @State private var forking = false
 
     var body: some View {
         Group {
@@ -32,6 +33,8 @@ struct ThreadScreen: View {
                 content(thread)
             } else if store.isOffline {
                 OfflineView()
+            } else if deleting != nil {
+                Color.clear // just deleted: its receipt is up
             } else if store.hasLoaded {
                 ContentUnavailableView {
                     Label("Thread not found", systemImage: "questionmark.bubble")
@@ -53,6 +56,12 @@ struct ThreadScreen: View {
             if router.path.last == .thread(threadId) { router.path.removeLast() }
         }
         .onAppear(perform: consumeDeepLink)
+        // Opened from a notification while something lies over it: show what it is about.
+        .onChange(of: router.arrivals) {
+            (sheet, laneTerminal, renaming, deleting) = (nil, nil, nil, nil)
+            showTerminals = false
+            if let t = store.state.thread(threadId), t.status == .needsInput { tab = .chat }
+        }
     }
 
     private func content(_ thread: CcxThread) -> some View {
@@ -153,12 +162,14 @@ struct ThreadScreen: View {
                     if thread.canFork == true {
                         // Hidden until there is a conversation to fork (QA Q6).
                         Button("Fork conversation", systemImage: "arrow.triangle.branch") {
+                            forking = true
                             Task {
-                                if let id = await store.fork(thread.id) {
-                                    router.openThread(id, projectId: thread.projectID)
-                                }
+                                let id = await store.fork(thread.id)
+                                forking = false
+                                if let id, router.openThreadId == thread.id { router.openThread(id, projectId: thread.projectID) }
                             }
                         }
+                        .disabled(forking || store.isOffline)
                         .accessibilityIdentifier("thread.fork")
                     }
                     Section {
@@ -173,8 +184,12 @@ struct ThreadScreen: View {
                         .accessibilityIdentifier("thread.delete")
                     }
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .foregroundStyle(Color.ccxTextPrimary)
+                    if forking {
+                        ProgressView().accessibilityLabel("Forking")
+                    } else {
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(Color.ccxTextPrimary)
+                    }
                 }
                 .accessibilityIdentifier("thread.menu")
             }

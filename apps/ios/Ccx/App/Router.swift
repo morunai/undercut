@@ -13,6 +13,8 @@ enum ThreadTab: Hashable, Sendable {
 @Observable
 final class Router {
     var path: [Route]
+    /// Bumped by `openThread`: what lies over a screen (sheets, covers) closes then.
+    private(set) var arrivals = 0
     /// The project the home list is narrowed to; nil: all of them. Kept between launches, like the folded sections.
     private(set) var projectId: String?
     /// Folded sections of the home list (`HomeSection.id`, and "done" of a picked project). Groups keep theirs on the Mac.
@@ -56,10 +58,16 @@ final class Router {
         defaults?.set(folded.sorted(), forKey: Self.foldedKey)
     }
 
+    /// The thread on screen.
+    var openThreadId: String? {
+        if case .thread(let id)? = path.last { id } else { nil }
+    }
+
     /// From a notification, a fork, the recovery banner. A list narrowed to another project shows all again, so the thread
     /// is on it after going back.
     func openThread(_ threadId: String, projectId: String) {
         if let picked = self.projectId, picked != projectId { pick(project: nil) }
         path = [.thread(threadId)]
+        arrivals += 1
     }
 }
