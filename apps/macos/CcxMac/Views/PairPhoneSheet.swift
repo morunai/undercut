@@ -53,10 +53,12 @@ private struct PairingOfferView: View {
                         QRCodeView(text: offer.qr, dimmed: expired || !offer.reachability.ok)
                             .overlay {
                                 if expired && !pairing.loading {
-                                    VStack(spacing: 8) {
+                                    VStack(spacing: 10) {
                                         Text("Code expired").font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
                                         Button("New Code") { Task { await pairing.start() } }.buttonStyle(PrimaryButtonStyle())
                                     }
+                                    .padding(14)
+                                    .background(Color.ccxSurfaceBase.opacity(0.92), in: .rect(cornerRadius: 10))
                                 }
                             }
                         VStack(alignment: .leading, spacing: 10) {
@@ -111,9 +113,12 @@ private struct PairingOfferView: View {
                 }
                 .buttonStyle(.link).font(.system(size: 12))
                 Spacer()
-                Button("New Code") { Task { await pairing.start() } }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .disabled(pairing.loading)
+                // Expired: the button is over the QR code.
+                if pairing.loading || !pairing.expired(now: .now) {
+                    Button("New Code") { Task { await pairing.start() } }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .disabled(pairing.loading)
+                }
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(PrimaryButtonStyle())
             }
         }
