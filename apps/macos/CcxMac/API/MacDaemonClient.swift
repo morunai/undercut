@@ -205,6 +205,13 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return try JSONDecoder().decode(TranscriptPage.self, from: data)
     }
 
+    func fetchMedia(_ ref: ChatImageRef) async throws -> Data {
+        var query = [URLQueryItem(name: "uuid", value: ref.uuid), URLQueryItem(name: "index", value: String(ref.index)),
+                     URLQueryItem(name: "source", value: ref.source.rawValue)]
+        if let agentId = ref.key.agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
+        return try await send("GET", "v1/threads/\(escape(ref.key.threadId))/media", query: query)
+    }
+
     func requestFolderAccess() async throws -> [FolderAccess] {
         let data = try await send("POST", "v1/folder-access")
         let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]

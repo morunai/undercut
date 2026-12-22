@@ -40,6 +40,15 @@ enum Format {
         return duration(seconds)
     }
 
+    /// 980 → "980", 1532 → "1.5k", 18_200 → "18k", 1_260_000 → "1.3M".
+    static func tokens(_ n: Int) -> String {
+        switch n {
+        case ..<1000: "\(n)"
+        case ..<1_000_000: String(format: n < 10_000 ? "%.1fk" : "%.0fk", Double(n) / 1000)
+        default: String(format: "%.1fM", Double(n) / 1_000_000)
+        }
+    }
+
     /// "9:41" (minutes:seconds) for the permission countdown.
     static func countdown(_ seconds: TimeInterval) -> String {
         let s = max(0, Int(seconds))

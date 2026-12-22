@@ -558,6 +558,11 @@ final class AppStore {
         }
     }
 
+    /// The last turn is not over: Claude works or waits for you.
+    func isTurnOpen(_ threadId: String) -> Bool {
+        state.thread(threadId)?.status == .needsInput || isWorking(threadId)
+    }
+
     /// Stops Claude's turn. The status follows from the daemon; until then the thread is in `stopping`.
     @discardableResult
     func interrupt(_ threadId: String) async -> Bool {

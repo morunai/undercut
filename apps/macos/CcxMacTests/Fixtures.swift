@@ -278,6 +278,12 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     var transcriptPages: [String?: TranscriptPage] = [:]
     /// Runs while a transcript fetch is in flight (after the page is chosen, before it is returned).
     var duringTranscriptFetch: (@MainActor () -> Void)?
+    var media: Data?
+    func fetchMedia(_ ref: ChatImageRef) async throws -> Data {
+        try record("media \(ref.uuid) \(ref.index) \(ref.source.rawValue)")
+        guard let media else { throw DaemonClientError.http(status: 404, code: "not_found", message: nil) }
+        return media
+    }
     var promptResult = PromptResponse(delivery: .submitted, ok: true)
     /// The next prompt alone is refused with this.
     var promptRefusal: DaemonClientError?
