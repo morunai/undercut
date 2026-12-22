@@ -107,13 +107,7 @@ struct ThreadPane: View {
                         .buttonStyle(PrimaryButtonStyle())
                 }
             } else if let p = store.state.pendingPermission(forThread: thread.id) {
-                Banner(symbol: "hand.raised", tint: .ccxStatusNeedsInputDot,
-                       title: "Claude wants to use \(p.toolName)",
-                       detail: p.summary) {
-                    Text("or answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
-                    Button("Deny") { decide(p, allow: false) }.buttonStyle(SecondaryButtonStyle())
-                    Button("Allow") { decide(p, allow: true) }.buttonStyle(PrimaryButtonStyle())
-                }
+                PermissionBanner(request: p).id(p.id)
             } else if let q = thread.terminalQuestion(hasPermission: false) {
                 // No card can answer it (Esc, an expired request): say what it asks and go to the terminal.
                 Banner(symbol: "terminal", tint: .ccxStatusNeedsInputDot,
@@ -126,14 +120,6 @@ struct ThreadPane: View {
         }
         .padding(.horizontal, 10)
         .padding(.top, hasBanner ? 8 : 0)
-    }
-
-    private func decide(_ p: PermissionRequest, allow: Bool) {
-        Task {
-            await model.store.run(allow ? "Couldn't allow it" : "Couldn't deny it") {
-                try await model.api.decidePermission(id: p.id, threadId: p.threadID, inputDigest: p.inputDigest, allow: allow)
-            }
-        }
     }
 
     private var hasBanner: Bool {

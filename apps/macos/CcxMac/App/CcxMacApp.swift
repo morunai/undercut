@@ -158,6 +158,13 @@ struct AppCommands: Commands {
             Divider()
             Button("Show Next Tab") { model.selectNextTab() }.keyboardShortcut("]", modifiers: [.command, .shift])
             Button("Show Previous Tab") { model.selectPreviousTab() }.keyboardShortcut("[", modifiers: [.command, .shift])
+            Button("Go to Next Waiting Thread") {
+                // Settings is in front, or the window is closed: the thread opens in this Mac's window, so show it.
+                if focused == nil { openWindow(id: "main") }
+                model.goToNextWaiting()
+            }
+                .keyboardShortcut(.downArrow, modifiers: [.command, .control])
+                .disabled(model.waitingCount == 0)
             ForEach(1..<10) { n in
                 Button("Tab \(n)") { model.selectTab(number: n) }.keyboardShortcut(KeyEquivalent(Character("\(n)")))
             }

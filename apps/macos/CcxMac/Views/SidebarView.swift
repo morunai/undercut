@@ -214,7 +214,8 @@ private struct SidebarList: View {
             .focusEffectDisabled()
             .focused($focused)
             .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .return, .delete, .deleteForward]) { press in
-                guard let key = Self.key(press.key) else { return .ignored }
+                // ⌃⌘↓ is Go to Next Waiting Thread, not a move of the selection.
+                guard !press.modifiers.contains(.control), let key = Self.key(press.key) else { return .ignored }
                 if model.sidebarCursor == nil || !items.contains(where: { $0.id == model.sidebarCursor }) {
                     model.sidebarCursor = SidebarKeyboard.initialCursor(items, selectedThread: selected)
                     if key == .up || key == .down { return .handled }

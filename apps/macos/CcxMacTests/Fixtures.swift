@@ -85,7 +85,10 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         return healthResult
     }
     func fetchState() async throws -> StateSnapshot { try record("state"); return snapshot }
+    /// A stream the test feeds, instead of `eventsToSend`.
+    var liveEvents: AsyncStream<MacEvent>?
     func events() async -> AsyncStream<MacEvent> {
+        if let liveEvents { return liveEvents }
         let events = eventsToSend.map { MacEvent.daemon($0) } + macEventsToSend
         return AsyncStream { c in
             for e in events { c.yield(e) }
