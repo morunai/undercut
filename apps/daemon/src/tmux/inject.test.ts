@@ -45,7 +45,27 @@ const QUEUED = [
   ...box("\x1b[7mP\x1b[0;2mress up to edit queued messages\x1b[0m", "· esc to interrupt"),
 ].join("\n");
 
+const NAMED = `${"─".repeat(24)} Fix the login ─`;
+
 describe("classifyScreen", () => {
+  test("a chat that quotes a dialog is not one; a dialog over a draft is", () => {
+    const chat = ["⏺ I can remove it.", "  Do you want to proceed? (esc to cancel)", "  Do you trust this folder?"];
+    expect(classifyScreen([...chat, ...box("", "")].join("\n"))).toBe("ready");
+    expect(classifyScreen([...chat, NAMED, ...box("", "· esc to interrupt").slice(1)].join("\n"))).toBe("busy");
+    const over = [...PERMISSION.split("\n").slice(0, 3), "   1. Yes", "  Send or clear your message to answer"];
+    expect(classifyScreen([...over, ...box("typed ahead", "")].join("\n"))).toBe("dialog");
+    // The last choice of a question sits below a rule of its own.
+    const question = ["Which one?", "  1. Red", RULE, "❯ 2. Chat about this", "", "Enter to select · Esc to cancel"];
+    expect(classifyScreen(question.join("\n"))).toBe("dialog");
+  });
+
+  test("a narrow pane cuts the footer", () => {
+    for (const footer of ["· esc to interrupt…", "· esc to inter…", "· esc to…"]) {
+      expect(classifyScreen(box("", footer).join("\n"))).toBe("busy");
+    }
+    expect(classifyScreen(box("", "· ← for …").join("\n"))).toBe("ready");
+  });
+
   test("states", () => {
     expect(classifyScreen(IDLE)).toBe("ready");
     expect(classifyScreen(SUGGESTION)).toBe("ready"); // dim suggestion: Enter would not submit it
@@ -274,6 +294,38 @@ describe("PromptInjector (D25)", () => {
     expect(await stop(WORKING, target("working", true))).toEqual(["conflict", []]);
     const shell = { ...target("working"), claudeOwnsPane: async () => false };
     expect(await stop(WORKING, shell)).toEqual(["conflict", []]);
+  });
+
+  test("interrupt: a prompt Claude Code gives back leaves the box, the user's own text stays", async () => {
+    const stop = async (...screens: string[]) => {
+      const tmux = fakeTmux(screens);
+      await new PromptInjector({ tmux, settleMs: 0 }).interrupt(target("working"));
+      return tmux.calls.filter((c) => c.startsWith("keys")).map((c) => (c.includes("C-u") ? "clear" : c.slice(8)));
+    };
+    expect(await stop(WORKING, TYPED, IDLE)).toEqual(["Escape", "clear"]);
+    expect(await stop(WORKING, IDLE)).toEqual(["Escape"]);
+    expect(await stop(WORKING_TYPED, TYPED)).toEqual(["Escape"]);
+  });
+
+  test("interrupt: a menu over the box takes the first Esc, the turn the second", async () => {
+    const MENU = ["  Settings  Status  Usage", "  ←/→ to switch · esc to close"].join("\n");
+    const keys = async (...screens: string[]) => {
+      const tmux = fakeTmux(screens);
+      let pressed = 0;
+      await new PromptInjector({ tmux, settleMs: 0 }).interrupt(target("working"), () => pressed++);
+      expect(tmux.calls.filter((c) => c === "keys %4 Escape")).toHaveLength(pressed);
+      return pressed;
+    };
+    expect(await keys(MENU, WORKING, IDLE)).toBe(2);
+    expect(await keys(MENU, IDLE)).toBe(1); // the turn ended meanwhile
+  });
+
+  test("interrupt right after a prompt waits until it shows as working", async () => {
+    const tmux = fakeTmux([IDLE, TYPED, TYPED, IDLE, WORKING, IDLE]);
+    const inject = new PromptInjector({ tmux, settleMs: 0 });
+    await inject.inject(target(), { text: "x" });
+    expect(await inject.interrupt(target())).toBe(true);
+    expect(tmux.calls.at(-2)).toBe("keys %4 Escape");
   });
 
   test("Q12: trust is answered only when the dialog shows, moving to Yes first", async () => {
