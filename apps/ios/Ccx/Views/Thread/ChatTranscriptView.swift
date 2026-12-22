@@ -62,6 +62,10 @@ struct ChatTranscriptView: View {
                 .padding(.bottom, CCXSpace.s8)
             }
             .scrollDismissesKeyboard(.interactively)
+            // Beside the rows' own taps.
+            .simultaneousGesture(TapGesture().onEnded {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            })
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .onScrollGeometryChange(for: Bool.self) { geo in
