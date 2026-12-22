@@ -17,6 +17,10 @@ actor MockDaemonClient: DaemonClient {
         /// Serve transcripts in pages of this many messages, newest first, like the daemon (nil: all at once).
         var transcriptPageSize: Int?
         var uploadDelay: Duration = .zero
+        /// Before a new thread or a fork is there.
+        var createDelay: Duration = .zero
+        /// New threads are refused.
+        var refusesNew = false
     }
 
     nonisolated let label = "Mock daemon"
@@ -255,6 +259,10 @@ actor MockDaemonClient: DaemonClient {
     func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
                       groupId: String?) async throws -> CcxThread {
         guard let project = state.project(projectId) else { throw MockError.unknownProject(projectId) }
+        try? await Task.sleep(for: options.createDelay)
+        if options.refusesNew {
+            throw DaemonClientError.http(status: 503, code: "unavailable", message: "No free terminal is left. Close one you don't use.")
+        }
         if let groupId, state.group(groupId)?.projectID != projectId {
             throw DaemonClientError.http(status: 400, code: "bad_request", message: "group \(groupId) is not in this project")
         }
@@ -320,6 +328,7 @@ actor MockDaemonClient: DaemonClient {
             throw DaemonClientError.http(status: 409, code: "conflict",
                                          message: "Nothing to fork yet: Claude has not started a conversation in this thread.")
         }
+        try? await Task.sleep(for: options.createDelay)
         let now = Date.now.epochMs
         // Forks follow their root's group (api-changes §10).
         let fork = Make.thread(id: "thr_fork_\(UUID().uuidString.prefix(6).lowercased())", project: thread.projectID,
@@ -691,6 +700,10 @@ actor MockDaemonClient: DaemonClient {
         }
         emit(.threadActivity(threadId: threadId, activity: nil))
         emit(.threadStatus(threadId: threadId, status: .idle))
+        if let t = state.thread(threadId) {
+            emit(.threadUpserted(t.patched(["unread": .object(["at": .number(Double(Date.now.epochMs)),
+                                                               "text": .string("Run the whole suite")])])))
+        }
         try? await readQueue(threadId)
     }
 
