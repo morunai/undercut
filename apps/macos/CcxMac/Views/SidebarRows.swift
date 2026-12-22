@@ -13,6 +13,7 @@ struct ThreadRow: View {
     var preview: Bool
     var selected: Bool
     var boxed: SidebarBox?
+    var lanesFolded = false
     var now: Date
     @State private var hover = false
     @State private var dropTarget = false
@@ -56,6 +57,9 @@ struct ThreadRow: View {
                 .font(.system(size: row.isFork ? 12 : 12.5, weight: row.dim ? .regular : .medium))
                 .layoutPriority(1)
                 Spacer(minLength: 2)
+                if !row.lanes.isEmpty && !preview {
+                    LanesButton(threadId: row.id, count: row.lanes.count, dirty: row.lanes.count(where: \.dirty), folded: lanesFolded)
+                }
                 trailing
             }
             .padding(.leading, 4)
@@ -109,6 +113,11 @@ struct ThreadRow: View {
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
         .accessibilityAction { model.open(.thread(row.id)) }
         .accessibilityAction(named: "Delete") { model.sheet = .deleteThread(row.id) }
+        .accessibilityActions {
+            if !row.lanes.isEmpty && !preview {
+                Button(lanesFolded ? "Show Worktrees" : "Hide Worktrees") { model.toggleLanes(row.id) }
+            }
+        }
     }
 
     private var tileSize: CGFloat { row.isFork && !preview ? 18 : 20 }
@@ -257,6 +266,37 @@ struct ThreadRowMenu: View {
 
     var body: some View {
         if let t = model.store.thread(threadId) { ThreadMenuItems(thread: t, iconPicker: .row(t.id)) }
+    }
+}
+
+/// "⎇ 3 ●" in a thread's row: the worktrees it made, listed under it. A click folds them to this count and back.
+/// The amber dot shows while they are folded: some have uncommitted changes.
+private struct LanesButton: View {
+    @Environment(AppModel.self) private var model
+    var threadId: String
+    var count: Int
+    var dirty: Int
+    var folded: Bool
+    @State private var hover = false
+
+    var body: some View {
+        Button { model.toggleLanes(threadId) } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.triangle.branch").font(.system(size: 9.5, weight: .medium))
+                Text("\(count)").font(SB.mono)
+                if folded && dirty > 0 { Circle().fill(SB.waiting).frame(width: 5, height: 5) }
+            }
+            .foregroundStyle(hover ? SB.muted : SB.faint)
+            .padding(.horizontal, 4)
+            .frame(height: 18)
+            .background(RoundedRectangle(cornerRadius: 4).fill(hover ? SB.hover : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hover = $0 }
+        .help("\(count) worktree\(count == 1 ? "" : "s") of this thread\(dirty > 0 ? ", \(dirty) with uncommitted changes" : "")"
+              + "\n\(folded ? "Click to show them" : "Click to hide them")")
     }
 }
 

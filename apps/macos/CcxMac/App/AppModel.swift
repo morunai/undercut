@@ -101,6 +101,8 @@ final class AppModel {
     var expandedDone: Set<String> = []
     /// Projects whose list of worktrees no thread works in is open (folded by default).
     var expandedWorktrees: Set<String> = []
+    /// Threads whose lanes are folded in the sidebar.
+    var foldedLanes: Set<String> = []
     var collapsedProjects: Set<String> = []
     var renamingGroup: String?
     /// A group to bring into view (palette "Jump to group").
@@ -167,6 +169,7 @@ final class AppModel {
         chatThreads = Set(defaults.stringArray(forKey: Self.stateKey("ccx.chatThreads", remote)) ?? [])
         expandedDone = Set(defaults.stringArray(forKey: Self.stateKey("ccx.expandedDone", remote)) ?? [])
         expandedWorktrees = Set(defaults.stringArray(forKey: Self.stateKey("ccx.expandedWorktrees", remote)) ?? [])
+        foldedLanes = Set(defaults.stringArray(forKey: Self.stateKey("ccx.foldedLanes", remote)) ?? [])
         let manager = self.daemon
         store.onUnavailable = { Task { await manager.refreshHealth() } }
         terminals.onUploadProblem = { [weak self] message in self?.store.toast = Toast(message: message) }
@@ -881,6 +884,11 @@ final class AppModel {
     func toggleWorktrees(_ projectId: String) {
         if expandedWorktrees.contains(projectId) { expandedWorktrees.remove(projectId) } else { expandedWorktrees.insert(projectId) }
         defaults.set(Array(expandedWorktrees), forKey: Self.stateKey("ccx.expandedWorktrees", remote))
+    }
+
+    func toggleLanes(_ threadId: String) {
+        if foldedLanes.contains(threadId) { foldedLanes.remove(threadId) } else { foldedLanes.insert(threadId) }
+        defaults.set(Array(foldedLanes), forKey: Self.stateKey("ccx.foldedLanes", remote))
     }
 
     func toggleWorktreesShown(_ projectId: String, _ shown: Bool) {

@@ -36,12 +36,14 @@ struct SidebarItem: Identifiable, Equatable, Sendable {
     /// Last lane / fork of its level in the tree: the connector ends at its middle.
     var lastInNest = false
     var selected = false
+    /// A thread row whose lanes are folded away: they are only the count on its ⎇ button.
+    var lanesFolded = false
 }
 
 enum SidebarLayout {
     static func items(_ m: SidebarModel, selected: String?, expandedDone: Set<String> = [],
                       expandedWorktrees: Set<String> = [], collapsedProjects: Set<String> = [],
-                      filtering: Bool = false) -> [SidebarItem] {
+                      foldedLanes: Set<String> = [], filtering: Bool = false) -> [SidebarItem] {
         var out: [SidebarItem] = []
         for (pi, p) in m.projects.enumerated() {
             if pi > 0 { out.append(SidebarItem(id: "gap-\(p.id)", kind: .gap(8))) }
@@ -78,30 +80,34 @@ enum SidebarLayout {
                 if s.trees.isEmpty {
                     out.append(SidebarItem(id: "ge-\(s.id)", kind: .groupEmpty(groupId: s.id), groupColor: s.group.color, inGroupBody: true))
                 }
-                for t in s.trees { out += treeItems(t, color: s.group.color, inGroup: true, selected: selected) }
+                for t in s.trees { out += treeItems(t, color: s.group.color, inGroup: true, selected: selected, foldedLanes: foldedLanes) }
                 out.append(SidebarItem(id: "gb-\(s.id)", kind: .gap(4)))
             }
             if !p.groups.isEmpty && (!p.ungrouped.isEmpty || !filtering) {
                 out.append(SidebarItem(id: "ng-\(p.id)", kind: .noGroup(projectId: p.id)))
             }
-            for t in p.ungrouped { out += treeItems(t, color: nil, inGroup: false, selected: selected) }
+            for t in p.ungrouped { out += treeItems(t, color: nil, inGroup: false, selected: selected, foldedLanes: foldedLanes) }
             if !p.done.isEmpty {
                 let open = expandedDone.contains(p.id)
                 out.append(SidebarItem(id: "d-\(p.id)", kind: .done(projectId: p.id, count: p.doneCount, expanded: open)))
                 if open {
-                    for t in p.done { out += treeItems(t, color: nil, inGroup: false, selected: selected) }
+                    for t in p.done { out += treeItems(t, color: nil, inGroup: false, selected: selected, foldedLanes: foldedLanes) }
                 }
             }
         }
         return out
     }
 
-    /// A tree's rows with each row's lanes right under it; boxed when it holds the selected thread.
-    static func treeItems(_ t: SidebarTree, color: GroupColor?, inGroup: Bool, selected: String?) -> [SidebarItem] {
+    /// A tree's rows with each row's lanes right under it, unless they are folded; boxed when it holds the selected
+    /// thread. Forks never fold: they are threads that may wait for the user.
+    static func treeItems(_ t: SidebarTree, color: GroupColor?, inGroup: Bool, selected: String?,
+                          foldedLanes: Set<String> = []) -> [SidebarItem] {
         var items: [(SidebarItem, depth: Int)] = []
         for r in t.rows {
+            let folded = !r.lanes.isEmpty && foldedLanes.contains(r.id)
             items.append((SidebarItem(id: r.id, kind: .row(r, preview: false), groupColor: color, inGroupBody: inGroup,
-                                      selected: r.id == selected), r.depth))
+                                      selected: r.id == selected, lanesFolded: folded), r.depth))
+            if folded { continue }
             for l in r.lanes {
                 items.append((SidebarItem(id: "l-\(r.id)-\(l.id)", kind: .lane(l, depth: r.depth + 1), groupColor: color,
                                           inGroupBody: inGroup), r.depth + 1))
@@ -138,13 +144,15 @@ enum SidebarKeyAction: Equatable, Sendable {
     case setProjectCollapsed(String, Bool)
     case setDoneExpanded(String, Bool)
     case setWorktreesExpanded(String, Bool)
+    case setLanesFolded(String, Bool)
     case deleteThread(String)
     case deleteGroup(String)
     case deleteProject(String)
 }
 
 /// Keyboard navigation of the custom sidebar (what `List` gave the old one): ↑/↓ move the selection over project,
-/// group and Done headers, threads and lanes; ← collapses a header or goes up to the one an item is under; → expands;
+/// group and Done headers, threads and lanes; ← collapses a header or a thread's lanes, or goes up to what an item is
+/// under; → expands;
 /// Enter opens a thread or lane (toggles a header); Delete asks to delete the thread, group or project.
 enum SidebarKeyboard {
     static func isNavigable(_ item: SidebarItem) -> Bool {
@@ -183,6 +191,8 @@ enum SidebarKeyboard {
                 return .setDoneExpanded(pid, false)
             case .worktrees(let pid, _, _, let expanded) where expanded:
                 return .setWorktreesExpanded(pid, false)
+            case .row(let r, false) where !r.lanes.isEmpty && !item.lanesFolded:
+                return .setLanesFolded(r.id, true)
             default:
                 return parent(of: at, in: items).map { .move($0) } ?? .none
             }
@@ -192,6 +202,7 @@ enum SidebarKeyboard {
             case .group(let s, _) where s.group.collapsed: return .setGroupCollapsed(s.id, false)
             case .done(let pid, _, let expanded) where !expanded: return .setDoneExpanded(pid, true)
             case .worktrees(let pid, _, _, let expanded) where !expanded: return .setWorktreesExpanded(pid, true)
+            case .row(let r, _) where item.lanesFolded: return .setLanesFolded(r.id, false)
             case .project, .group, .done, .worktrees: return i + 1 < nav.count ? .move(nav[i + 1].id) : .none
             default: return .none
             }
@@ -215,7 +226,7 @@ enum SidebarKeyboard {
         }
     }
 
-    /// The header an item sits under: its group (in a group's body, or a waiting row shown under a collapsed group),
+    /// What an item sits under: a thread's lane under that thread, else the header: its group (in a group's body, or a waiting row shown under a collapsed group),
     /// the Worktrees header (a lane folded under it), else the project's Done header (Done rows) or the project header.
     static func parent(of index: Int, in items: [SidebarItem]) -> String? {
         let item = items[index]
@@ -228,6 +239,7 @@ enum SidebarKeyboard {
         while j >= 0 {
             let candidate = items[j]
             switch candidate.kind {
+            case .row: if case .lane = item.kind { return candidate.id }
             case .group: if inGroup { return candidate.id }
             case .done: if !inGroup, item.groupColor == nil { return candidate.id }
             case .worktrees: if case .freeLane = item.kind { return candidate.id }
