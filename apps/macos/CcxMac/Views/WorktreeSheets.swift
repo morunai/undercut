@@ -90,7 +90,8 @@ struct NewWorktreeSheet: View {
     @Environment(\.dismiss) private var dismiss
     var projectId: String
     @State private var picker: BranchPickerModel?
-    @State private var highlighted = 0
+    /// The row picked by hand; nil: the best match, or before typing the first free branch.
+    @State private var picked: Int?
     @State private var creating: String?
     @State private var busy = false
     @State private var error: String?
@@ -107,6 +108,7 @@ struct NewWorktreeSheet: View {
                     Text(creating == nil ? "Claude works in its own folder on this branch; your project folder stays as it is."
                                          : "The new branch starts at the commit you pick.")
                         .font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if let picker {
@@ -144,16 +146,17 @@ struct NewWorktreeSheet: View {
     private func branchStep(_ picker: BranchPickerModel) -> some View {
         @Bindable var picker = picker
         let rows = Self.rows(picker)
+        let highlighted = picked ?? (picker.query.isEmpty ? Self.firstFree(rows) : 0)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
-                TextField("Branch name — pick one or type a new one", text: $picker.query)
+                TextField("Pick a branch or type a new name", text: $picker.query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13, design: .monospaced))
                     .focused($fieldFocused)
-                    .onChange(of: picker.query) { highlighted = 0; picker.load(debounce: true) }
-                    .onKeyPress(.downArrow) { highlighted = min(highlighted + 1, max(rows.count - 1, 0)); return .handled }
-                    .onKeyPress(.upArrow) { highlighted = max(highlighted - 1, 0); return .handled }
+                    .onChange(of: picker.query) { picked = nil; picker.load(debounce: true) }
+                    .onKeyPress(.downArrow) { picked = min(highlighted + 1, max(rows.count - 1, 0)); return .handled }
+                    .onKeyPress(.upArrow) { picked = max(highlighted - 1, 0); return .handled }
                     .onKeyPress(.escape) { dismiss(); return .handled }
                     .onSubmit { if rows.indices.contains(highlighted) { choose(rows[highlighted]) } }
                     .accessibilityIdentifier("branch.field")
@@ -171,7 +174,7 @@ struct NewWorktreeSheet: View {
                                 model.open(.thread(id))
                             }, openWorktree: { path in openIn(path) }) {
                                 // A click picks the row; Return, the button or a double click does what the button says.
-                                highlighted = i
+                                picked = i
                                 if Click.count == 2 { choose(row) }
                             }
                             .id(row.id)
@@ -182,6 +185,7 @@ struct NewWorktreeSheet: View {
                         }
                     }
                     .padding(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(height: 250)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.03)))
@@ -203,6 +207,11 @@ struct NewWorktreeSheet: View {
                     .accessibilityIdentifier("branch.confirm")
             }
         }
+    }
+
+    /// Where the list starts: a branch that is already open somewhere is not what New Worktree is about.
+    static func firstFree(_ rows: [BranchRow]) -> Int {
+        rows.firstIndex { if case .branch(let b, _, _) = $0 { b.checkedOutAt == nil } else { false } } ?? 0
     }
 
     /// The list rows for the current query: matching branches, then "+ Create new branch" when the name is new.

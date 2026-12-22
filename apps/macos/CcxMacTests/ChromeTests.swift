@@ -116,8 +116,7 @@ final class ChromeTests: XCTestCase {
                             ["permissions": [permission("thr_2", id: "prm_2")]]))
         XCTAssertEqual(n.withdrawn.first, "perm-prm_1", "answered meanwhile")
         XCTAssertEqual(n.posted.map(\.kind), [.permission, .finished])
-        store.load(store.state.current.threads.isEmpty ? snapshot([]) : snapshot([t("thr_2", "idle", ["unread": ["at": 9]])],
-                                                                                ["permissions": [permission("thr_2", id: "prm_2")]]))
+        store.load(snapshot([t("thr_2", "idle", ["unread": ["at": 9]])], ["permissions": [permission("thr_2", id: "prm_2")]]))
         XCTAssertEqual(n.posted.count, 2, "told once")
     }
 
@@ -233,6 +232,8 @@ final class ChromeTests: XCTestCase {
         XCTAssertEqual(row(["checkedOutAt": "/tmp/wt", "external": true]).actionTitle, "Open Thread")
         XCTAssertEqual(BranchRow.create("new", problem: nil).actionTitle, "Create Branch…")
         XCTAssertFalse(BranchRow.create("a b", problem: "no").pickable)
+        XCTAssertEqual(NewWorktreeSheet.firstFree([taken, row([:])]), 1, "not the branch that is open already")
+        XCTAssertEqual(NewWorktreeSheet.firstFree([taken]), 0)
     }
 
     // MARK: Drawing (set CCX_TEST_RENDER_DIR to look at the pictures)
@@ -304,7 +305,14 @@ final class ChromeTests: XCTestCase {
         let pairing = model(api)
         await pairing.pairing.start()
         try await render("sheet-pair-expired", PairPhoneSheet(), pairing, 480)
-        try await render("sheet-branch", SheetHost(request: .newWorktree("prj_1")), m, 560)
+        let branch = { (name: String, extra: [String: Any]) in
+            ["name": name, "isRemote": false, "commit": "abc", "subject": "Fix the login redirect"].merging(extra) { $1 }
+        }
+        api.branches = Fixtures.decode(ListBranchesResponse.self, ["projectId": "prj_1", "defaultBranch": "main", "currentHead": "main", "truncated": false, "branches": [
+            branch("main", ["checkedOutAt": "/tmp/app", "threadId": "w2"]), branch("feature/login", [:]), branch("release", ["isRemote": true]),
+        ]])
+        pairing.store.load(snapshot([t("w2")]))
+        try await render("sheet-branch", SheetHost(request: .newWorktree("prj_1")), pairing, 560)
     }
 
     func testBannersShareOneLook() async throws {
