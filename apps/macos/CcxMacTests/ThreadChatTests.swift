@@ -176,6 +176,39 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertTrue(position(-600, 1000, viewport: 360).shouldFollow(from: bottom))
     }
 
+    func testAGlideToTheEndKeepsFollowingUntilTheReaderScrollsUp() {
+        func position(_ y: CGFloat, _ height: CGFloat) -> ChatPosition {
+            ChatPosition(content: CGRect(x: 0, y: y, width: 500, height: height), viewport: 400)
+        }
+        let start = position(-600, 1200), halfway = position(-700, 1200)
+        XCTAssertFalse(halfway.atBottom)
+        // A message in the middle of a glide.
+        XCTAssertFalse(position(-700, 1500).shouldFollow(from: halfway))
+        XCTAssertTrue(position(-700, 1500).shouldFollow(from: halfway, gliding: true))
+        // The glide itself neither starts another one nor reads as the reader's own scrolling.
+        XCTAssertFalse(halfway.shouldFollow(from: start, gliding: true))
+        XCTAssertFalse(halfway.isScrolledUp(from: start))
+        XCTAssertFalse(position(-700, 1500).isScrolledUp(from: halfway))
+        XCTAssertTrue(position(-650, 1200).isScrolledUp(from: halfway))
+        // A short reply glides, a loaded page jumps.
+        XCTAssertTrue(start.isNearEnd)
+        XCTAssertFalse(position(-600, 5000).isNearEnd)
+    }
+
+    func testOnlyRowsBehindTheNewestOneArrive() {
+        let messages = (0..<4).map { i in
+            Fixtures.decode(TranscriptMessage.self, ["kind": "assistant_text", "uuid": "m\(i)", "sessionId": "s", "ts": i, "text": "\(i)"])
+        }
+        let feed = TranscriptFeed(turnActions: false)
+        feed.append(messages)
+        let rows = feed.rows[...], ids = rows.map(\.id)
+        XCTAssertGreaterThanOrEqual(ids.count, 4)
+        XCTAssertEqual(ChatPage.arrived(rows, after: nil), [])
+        XCTAssertEqual(ChatPage.arrived(rows, after: "gone"), [])
+        XCTAssertEqual(ChatPage.arrived(rows, after: ids.last), [])
+        XCTAssertEqual(ChatPage.arrived(rows, after: ids[ids.count - 3]), Set(ids.suffix(2)))
+    }
+
     func testCopyReplyUsesOriginalMarkdownPerMessage() {
         let texts = ["**First**\n\n> a draft", "## Second\n\n```sh\necho hello\n```\n"]
         let messages = texts.enumerated().map { i, text in
