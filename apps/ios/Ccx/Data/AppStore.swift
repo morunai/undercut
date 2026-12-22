@@ -983,28 +983,12 @@ final class AppStore {
         ThreadTree.rows(for: state.threads(inProject: projectId))
     }
 
-    /// The project's list: groups, no group, Done (see `ThreadSections.build`).
-    func sections(projectId: String, filter: ThreadFilter, doneExpanded: Bool) -> [ThreadSection] {
-        ThreadSections.build(threads: state.threads(inProject: projectId), groups: state.groups(inProject: projectId),
-                             filter: filter, doneExpanded: doneExpanded)
-    }
-
-    /// Projects: pinned first, then those needing input, then by name.
+    /// Projects: pinned first, then by name, so a project keeps its place while its threads change.
     var sortedProjects: [Project] {
         state.projects.sorted { a, b in
             if a.pinned != b.pinned { return a.pinned }
-            let na = needsInputCount(projectId: a.id), nb = needsInputCount(projectId: b.id)
-            if (na > 0) != (nb > 0) { return na > 0 }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
-    }
-
-    func needsInputCount(projectId: String) -> Int {
-        state.threads(inProject: projectId).filter { $0.status == .needsInput }.count
-    }
-
-    func workingCount(projectId: String) -> Int {
-        state.threads(inProject: projectId).filter { $0.status == .working }.count
     }
 
     /// Subagents for the agent strip (main is implicit): starting/running ones, plus

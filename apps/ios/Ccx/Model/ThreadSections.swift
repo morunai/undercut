@@ -1,6 +1,6 @@
 import Foundation
 
-/// The triage bar above a project's threads: everything, only what waits for you, or only what is running.
+/// The home list's triage filter: everything, only what waits for you, or only what is running.
 enum ThreadFilter: String, CaseIterable, Identifiable, Sendable {
     case input, working, all
 
@@ -8,9 +8,9 @@ enum ThreadFilter: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .input: "Input"
+        case .input: "Waiting for you"
         case .working: "Working"
-        case .all: "All"
+        case .all: "All threads"
         }
     }
 
@@ -99,12 +99,13 @@ enum ThreadSections {
     ///   group still lists the threads that wait for you. "No group" and Done show when they have threads; Done is
     ///   folded unless `doneExpanded`.
     /// - `input` / `working`: only sections with matching threads, unfolded (the filter is the triage view).
+    /// - `searching`: `threads` are search results; shown like a filter's.
     static func build(threads: [CcxThread], groups: [ThreadGroup], filter: ThreadFilter = .all,
-                      doneExpanded: Bool = false) -> [ThreadSection] {
+                      doneExpanded: Bool = false, searching: Bool = false) -> [ThreadSection] {
         let sortedGroups = groups.sorted { ($0.order, $0.name) < ($1.order, $1.name) }
         let groupOf = groupIds(threads, known: Set(groups.map(\.id)))
         let visible = threads.filter(filter.matches)
-        let filtering = filter != .all
+        let filtering = filter != .all || searching
 
         var byGroup: [String: [CcxThread]] = [:]
         var ungrouped: [CcxThread] = []

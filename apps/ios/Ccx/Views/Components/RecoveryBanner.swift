@@ -84,7 +84,10 @@ struct RecoveryBanner: View {
                     }
                 }
                 .padding(.vertical, CCXSpace.s6)
-                .listRowBackground(CCXStatus.needsInput.tint)
+                .listRowBackground(RoundedRectangle(cornerRadius: CCXRadius.xl, style: .continuous)
+                    .fill(CCXStatus.needsInput.tint)
+                    .padding(.horizontal, CCXSpace.s8))
+                .listRowSeparator(.hidden)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("recovery.banner")
             }
