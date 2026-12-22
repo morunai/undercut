@@ -20,7 +20,8 @@ const UNTRACKED_FILE_MAX = 1024 * 1024;
 const UNTRACKED_ALL_MAX = 16 * 1024 * 1024;
 const UNTRACKED_COUNTED_MAX = 2000;
 
-const QUIET = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
+/** `git diff` writes the index again when only times changed, --no-optional-locks or not, unless told not to. */
+const QUIET = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 const NUMSTAT = ["diff", "--numstat", "-z", "-M", "--no-relative", "--no-ext-diff", "--no-textconv"];
 
 /** Lines of one file; none of a binary one. */

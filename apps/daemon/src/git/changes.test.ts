@@ -9,6 +9,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -130,6 +131,7 @@ describe("readChanges", () => {
     git(repo, "config", "diff.external", script);
     git(repo, "config", "core.fsmonitor", script);
     writeFileSync(join(repo, "a.txt"), lines(10)); // same content, new times: git would like to refresh its index
+    utimesSync(join(repo, "a.txt"), 1_700_000_000, 1_700_000_000); // well apart from the index's own time
     const index = () => readFileSync(join(repo, ".git", "index")).toString("hex");
     const before = index();
     expect(await readChanges(repo, 0)).toMatchObject({ fileCount: 0 });
