@@ -391,6 +391,23 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertEqual(defaults.stringArray(forKey: "drafts.commands"), [])
     }
 
+    func testADraftComesBackAsItWasTyped() async {
+        let defaults = scratchDefaults()
+        func drafts() -> ChatDrafts { ChatDrafts(defaults: defaults, key: "drafts", isRemote: true) }
+        let first = drafts()
+        first.draft(for: "a").text = "    if cart.isEmpty {\n\n"
+        first.draft(for: "b").text = "  look at this\n"
+        await first.draft(for: "b").attach([URL(fileURLWithPath: "/tmp/a.png")]) { _ in ["/Users/x/.ccx/uploads/a/1/a.png"] }.value
+        first.draft(for: "c").text = " \n"
+        first.save()
+        let second = drafts()
+        XCTAssertEqual(second.draft(for: "a").text, "    if cart.isEmpty {\n\n")
+        XCTAssertEqual(second.draft(for: "b").text, "  look at this\n")
+        XCTAssertEqual(second.draft(for: "b").pictures.map(\.path), ["/Users/x/.ccx/uploads/a/1/a.png"])
+        XCTAssertTrue(second.draft(for: "c").text.isEmpty)
+        XCTAssertEqual(second.draft(for: "b").prompt, "look at this\n\n/Users/x/.ccx/uploads/a/1/a.png")
+    }
+
     func testReturnSaysWhyNothingIsSent() async {
         let api = FakeAPI()
         let (model, draft) = composer(api)
@@ -607,6 +624,20 @@ final class ThreadChatTests: XCTestCase {
         editor.submit()
         XCTAssertEqual(prompt, "mới")
         XCTAssertFalse(editor.hasMarkedText())
+    }
+
+    func testAFileOnItsWayToAnotherMacHoldsTheMessage() async {
+        let editor = ChatEditor(), draft = ChatDraft(threadId: "thr_1")
+        var arrive: CheckedContinuation<[String]?, Never>?
+        editor.uploader = { _ in await withCheckedContinuation { arrive = $0 } }
+        editor.uploading = { draft.uploading($0) }
+        editor.edit = { draft.text = $0 }
+        editor.insertFiles([URL(fileURLWithPath: "/tmp/plan.pdf")])
+        XCTAssertEqual(draft.attaching, 1)
+        while arrive == nil { await Task.yield() }
+        arrive?.resume(returning: ["/remote/plan.pdf"])
+        while draft.attaching > 0 { await Task.yield() }
+        XCTAssertEqual(draft.text, "/remote/plan.pdf", "in the text before the message can go")
     }
 
     func testDroppedPathsReplaceSelectionInOrder() {

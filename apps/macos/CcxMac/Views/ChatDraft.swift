@@ -44,11 +44,18 @@ final class ChatDraft {
     init(threadId: String, saved: String = "", isCommand: Bool = false, isRemote: Bool = false) {
         self.threadId = threadId
         let sent = SentAttachments(saved)
-        text = sent.text
+        let paths = Self.pathLines(sent.files.map(\.path))
+        text = !paths.isEmpty && saved.hasSuffix(paths) ? String(saved.dropLast(paths.count)) : sent.text
         self.isCommand = isCommand && text.hasPrefix("/")
         // The uploads folder is emptied after a week.
         pictures = sent.files.filter { isRemote || FileManager.default.fileExists(atPath: $0.path) }
             .map { Picture(path: $0.path, thumbnail: Self.thumbnail(URL(fileURLWithPath: $0.path))) }
+    }
+
+    /// The text as it was typed, and the pictures' paths: what is kept for the next launch.
+    var kept: String { isEmpty ? "" : text + Self.pathLines(pictures.map(\.path)) }
+    private static func pathLines(_ paths: [String]) -> String {
+        paths.isEmpty ? "" : "\n\n" + SentAttachments.prompt(text: "", paths: paths)
     }
 
     /// The text and the pictures' paths, as Claude gets them.
@@ -67,6 +74,9 @@ final class ChatDraft {
             }
         }
     }
+
+    /// A file that becomes text is on its way to the thread's Mac, or has arrived.
+    func uploading(_ started: Bool) { attaching += started ? 1 : -1 }
 
     func remove(_ picture: Picture) { pictures.removeAll { $0.path == picture.path } }
 
@@ -281,8 +291,8 @@ final class ChatDrafts {
         saving = nil
         guard !unsaved.isEmpty else { return }
         for id in unsaved {
-            let prompt = drafts[id]?.prompt ?? ""
-            saved[id] = prompt.isEmpty ? nil : prompt
+            let kept = drafts[id]?.kept ?? ""
+            saved[id] = kept.isEmpty ? nil : kept
             if drafts[id]?.isCommand == true { commands.insert(id) } else { commands.remove(id) }
         }
         unsaved = []

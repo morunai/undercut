@@ -48,6 +48,7 @@ struct ChatComposer: View {
         .padding(.top, 8).padding(.bottom, 12)
         .onAppear {
             editor.uploader = model.terminals.uploader(for: .thread(draft.threadId))
+            editor.uploading = { [draft] in draft.uploading($0) }
             editor.attach = { [draft, attach = model.terminals.attacher(for: .thread(draft.threadId))] in draft.attach($0, through: attach) }
             draft.type = { [weak editor] in editor?.type($0) ?? false }
             focusEditor()
@@ -288,6 +289,8 @@ final class ChatEditor: NSTextView, ObservableObject {
 
     /// Another Mac's thread: dropped files are sent there first and their paths there inserted (TerminalPool).
     var uploader: (@MainActor ([URL]) async -> [String]?)?
+    /// Files on their way there: true at the start, false once their paths are in the text.
+    var uploading: (Bool) -> Void = { _ in }
 
     func insertFiles(_ all: [URL]) {
         let pictures = all.filter { SentAttachments.File(path: $0.path).isImage }
@@ -295,7 +298,9 @@ final class ChatEditor: NSTextView, ObservableObject {
         let files = all.filter { !pictures.contains($0) }
         guard !files.isEmpty else { return }
         if let uploader {
-            Task { @MainActor [weak self] in
+            uploading(true)
+            Task { @MainActor [weak self, uploading] in
+                defer { uploading(false) }
                 guard let self, let paths = await uploader(files), !paths.isEmpty else { return }
                 TextComposition.commit(in: self)
                 self.insertText(paths.map(TerminalDrop.shellQuoted).joined(separator: " "), replacementRange: self.selectedRange())
