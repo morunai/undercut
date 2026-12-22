@@ -33,6 +33,9 @@ extension TranscriptMessage: Identifiable, @unchecked Sendable {
 }
 extension TranscriptPage: @unchecked Sendable {}
 extension PromptResponse: @unchecked Sendable {}
+extension ClaudeModel: @unchecked Sendable {}
+extension SetModelRequest: @unchecked Sendable {}
+extension SetModelResponse: @unchecked Sendable {}
 extension PromptDelivery: @unchecked Sendable {}
 extension Event: @unchecked Sendable {}
 extension PairingPayload: @unchecked Sendable, Equatable {
