@@ -115,6 +115,8 @@ struct AppCommands: Commands {
             Button("Toggle Sidebar") { model.toggleSidebar() }.keyboardShortcut("s", modifiers: [.command, .control])
             Button("Focus Sidebar") { model.focusSidebar() }.keyboardShortcut("e", modifiers: [.command, .shift])
             Button("Agents Panel") { model.toggleAgentsPanel() }.keyboardShortcut("b")
+            Button(model.inboxOpen ? "Close Inbox" : "Inbox") { model.toggleInbox() }.keyboardShortcut("i")
+            Button("Usage") { model.toggleUsage() }.keyboardShortcut("u")
             Button("Command Palette") { model.paletteOpen.toggle() }.keyboardShortcut("k")
             Button(model.split == nil ? "Split Side by Side" : "Close Split") { model.toggleSplit() }.keyboardShortcut("d")
                 .disabled(model.selectedTab == nil)

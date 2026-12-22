@@ -263,6 +263,8 @@ enum Automation {
         case "lower": DebugLaunch.setRaised(false)
         case "rename-tab": model.renamingTab = model.selectedTab
         case "icon-picker": if parts.count > 1 { model.iconPicker = parts.contains("tab") ? .tab(parts[1]) : .row(parts[1]) }
+        case "inbox": model.toggleInbox()
+        case "usage": model.toggleUsage()
         case "landing": if parts.count > 1 { model.projectLanding = parts[1] }
         case "add-project": if parts.count > 1 { Task { await model.addProject(path: String(command.dropFirst("add-project:".count))) } }
         case "selection-hint": model.selectionHintVisible = true

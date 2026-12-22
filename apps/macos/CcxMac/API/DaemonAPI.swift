@@ -178,6 +178,7 @@ struct ThreadPatch: Encodable, Equatable, Sendable {
     var title: String?
     var pinned: Bool?
     var done: Bool?
+    var read: Bool?
 }
 
 /// `GET /v1/health`, decoded leniently (older daemons answer fewer fields).

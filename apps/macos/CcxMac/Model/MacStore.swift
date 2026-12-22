@@ -68,6 +68,8 @@ final class MacStore {
     /// The sidebar as data. Rebuilt after events that can change it and only assigned when it changed, so the
     /// sidebar does not re-render for transcript, statusline or other events (hundreds of rows stay cheap).
     private(set) var sidebar = SidebarModel()
+    /// What waits for the user and what runs, across projects; kept like `sidebar`.
+    private(set) var inbox = Inbox()
     /// Thread id → what its turn is doing now ("Edit LoginStep.tsx"), from the newest tool call streamed in.
     @ObservationIgnored private var toolHints: [String: String] = [:]
     var toast: Toast?
@@ -282,6 +284,8 @@ final class MacStore {
         if batching { sidebarStale = true; return }
         sidebarStale = false
         sidebarBuilds += 1
+        let nextInbox = Inbox.build(state.current, hints: toolHints)
+        if nextInbox != inbox { inbox = nextInbox }
         let next = SidebarModel.build(state: state.current, groups: groups, worktrees: worktrees, toolHints: toolHints)
         if next != sidebar {
             sidebar = next
@@ -820,6 +824,20 @@ final class MacStore {
     func setDone(_ id: String, _ done: Bool) async {
         await run("Couldn't \(done ? "mark the thread done" : "reopen the thread")") {
             try await api.updateThread(id: id, patch: ThreadPatch(done: done))
+        }
+    }
+
+    /// The user has seen these threads: shown at once here, then in every app. `quiet`: not asked for (a thread came on
+    /// screen), so a failure says nothing.
+    func markRead(_ ids: [String], quiet: Bool = false) async {
+        let unread = ids.compactMap { state.current.thread($0) }.filter { $0.unread != nil }
+        guard !unread.isEmpty else { return }
+        apply(batch: unread.map { .daemon(.threadUpserted($0.patched(["unread": nil]))) })
+        do {
+            for t in unread { try await api.updateThread(id: t.id, patch: ThreadPatch(read: true)) }
+        } catch {
+            if !quiet { report(error, doing: "Couldn't mark it as read") }
+            await reconcile()
         }
     }
 

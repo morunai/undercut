@@ -105,7 +105,7 @@ private struct TabItem: View {
     @State private var draft = ""
 
     var body: some View {
-        let selected = model.selectedTab == tab
+        let selected = model.selectedTab == tab && !model.inboxOpen
         HStack(spacing: 7) {
             icon
             if editing {

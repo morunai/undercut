@@ -86,6 +86,8 @@ struct SidebarRow: Identifiable, Equatable, Sendable {
     var lanes: [SidebarLane]
     var runningAgents: Int
     var pinned: Bool
+    /// Its last turn finished and nobody has looked since.
+    var unread: Bool
     var unmanaged: Bool
     var openElsewhere: Bool
     var canFork: Bool
@@ -186,15 +188,9 @@ struct SidebarModel: Equatable, Sendable {
         func row(_ t: CcxThread, depth: Int, rootId: String, groupId: String?) -> SidebarRow {
             let activity = state.activities[t.id]
             let plainShell = t.kind == .terminal && t.claudeRunning != true
-            let activelyWorking = t.status == .working || (activity?.state == .working && t.status != .needsInput
-                && t.status != .exited && t.status != .failed && t.status != .done)
-            // Claude ended its turn but subagents it started still run: it picks up again when they report, so the
-            // row stays working. Background shells don't count (a dev server can run for days); they keep the ◇ count.
-            // Only a background agent counts: it has its id and runs on. A foreground one that was interrupted or
-            // denied can stay open without an id until the session ends, and must not keep the row working.
-            let subagents = (agentsByThread[t.id] ?? [])
-                .filter { $0.kind == .subagent && $0.status == .running && $0.agentID?.isEmpty == false }
-                .sorted { $0.startedAt < $1.startedAt }
+            let activelyWorking = t.isWorking(activity)
+            // Background shells don't keep a row working; they keep the ◇ count.
+            let subagents = (agentsByThread[t.id] ?? []).filter(\.keepsThreadWorking).sorted { $0.startedAt < $1.startedAt }
             let awaitingAgents = !activelyWorking && t.status == .idle && !subagents.isEmpty
             let glyph: SidebarGlyph
             switch t.status {
@@ -248,7 +244,7 @@ struct SidebarModel: Equatable, Sendable {
                               depth: depth, isTerminal: t.kind == .terminal,
                               workingSince: since, updatedAt: t.updatedAt, live: live, exitTag: exitTag, ports: userPorts(t.ports),
                               lanes: lanes, runningAgents: agentsByThread[t.id]?.count ?? 0, pinned: t.pinned,
-                              unmanaged: t.isUnmanaged, openElsewhere: t.openElsewhere != nil, canFork: !t.isUnmanaged && t.canFork != false,
+                              unread: t.unread != nil && [.idle, .shell, .exited, .failed].contains(glyph), unmanaged: t.isUnmanaged, openElsewhere: t.openElsewhere != nil, canFork: !t.isUnmanaged && t.canFork != false,
                               branch: t.branch)
         }
 
