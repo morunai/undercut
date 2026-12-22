@@ -152,6 +152,9 @@ ccx thread list
   already queued. **Stop** or Esc ends the turn; queued messages are read next.
   A slash command you type (`/compact`) runs; a pasted path that starts with `/` is sent as text. Typing after a click
   in the messages goes to the composer.
+  **Model and effort** stand beside Send: click them to switch for this session only; new sessions start with your
+  default. When the switch costs something (the conversation is read again without its cache), Claude Code's own question
+  is shown first.
   Answer questions and permissions in the terminal. Each thread remembers its view. In the **Info Panel** (⌘B), select a
   subagent to read its chat or **Main** to return to the session. ⌘+ / ⌘− size the chat's text (its own size, apart
   from the terminal's).
@@ -260,14 +263,21 @@ open screens and terminals disconnect; the other devices and the Mac are not aff
 A paired phone can see and use your threads but cannot pair or revoke devices.
 
 What you get: the threads of all projects in one list (what waits for you first; the chips on top narrow it to a project), chat view with a composer, permission cards (Allow / Deny), and a
-**Terminal** tab with the real TUI. Workspaces have a lanes menu that opens a shell in a lane.
+the real TUI: the terminal button at the top right lists Claude's terminal and the thread's other terminals, and opens
+new ones; the chat button there goes back. Workspaces have a lanes menu that opens a shell in a lane.
 
 - **Photos and files.** **+** in the composer offers Photos, Camera, Files and Paste Image. Each one is sent to the
   Mac as soon as you pick it (`~/.ccx/uploads/<thread>/`, removed after 7 days), and the prompt carries its path
   there, so Claude reads it like any file on the Mac. Photos go as JPEG (Claude can't read HEIC); up to 50 MB and 10
   files per message. The Mac needs Undercut 0.2.1 or later.
+- **While Claude works.** Send queues the message; hold the Send button for **Send Now**. The red button stops the turn.
+- **Model and effort.** Tap them in the composer to switch for this session only. The Mac needs the same version of
+  Undercut as the phone's app for this.
+- **Terminal size.** A terminal opened on the phone is fitted to its screen. The Mac then shows **Take Over**; that
+  button, or typing there, fits it to the Mac's window again. Drag to scroll; the row above the keyboard has Esc, Tab,
+  Control, arrows and Paste.
 - **Usage.** Tap the ring above the thread list for the 5-hour and weekly limits, their reset times, and whether you use
-  them faster than they last. Or tap the context ring in a thread's title bar: the 5-hour and weekly limits with their reset times, and
+  them faster than they last. Or tap the context ring in the composer: the 5-hour and weekly limits with their reset times, and
   the thread's context window. The figures are what Claude Code's statusline last reported.
 
 Plain `http://` is accepted only for loopback, `100.64.0.0/10` and full `*.ts.net` names (not a short name like
