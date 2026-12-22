@@ -803,7 +803,14 @@ final class AppModel {
     /// "Don't Trust": Esc in claude's own dialog, whose default is "No, exit".
     func declineTrust(_ threadId: String) {
         guard store.thread(threadId)?.awaitingTrust == true else { return }
-        terminals.existing(.thread(threadId))?.sendText("\u{1b}")
+        // Behind the chat the terminal may not be attached yet.
+        if terminals.existing(.thread(threadId))?.phase != .ready { showTerminal(threadId) }
+        let session = terminalSession(.thread(threadId))
+        Task {
+            await session.whenReady { [weak self] in
+                if self?.store.thread(threadId)?.awaitingTrust == true { session.sendText("\u{1b}") }
+            }
+        }
     }
 
     func restartShell(_ threadId: String) {
