@@ -86,7 +86,7 @@ struct ConnectionPill: View {
                 if let endpoint = model.endpoint { Text(endpoint.baseURL.absoluteString) }
                 Button("Reconnect", systemImage: "arrow.clockwise") { Task { await store.retry() } }
                 if !model.isMock {
-                    Button("Change daemon…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                    Button("Disconnect from This Mac…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                         changing = true
                     }
                     .accessibilityIdentifier("connection.disconnect")
@@ -159,7 +159,7 @@ struct OfflineNotice: Equatable {
                             detail: "Reconnect to Wi-Fi or cellular. \(Brand.name) reconnects by itself.",
                             banner: "This iPhone is offline", bannerDetail: "Reconnects when the network is back",
                             symbol: "wifi.slash", showsRetry: false)
-            : OfflineNotice(title: "Can't reach the daemon",
+            : OfflineNotice(title: "Can't reach your Mac",
                             detail: "Check that \(Brand.name) is running on your Mac and Tailscale is connected. Retrying automatically.\n\(reason)",
                             banner: "Offline · retrying", bannerDetail: reason,
                             symbol: "wifi.exclamationmark", showsRetry: true)
@@ -171,7 +171,6 @@ struct OfflineNotice: Equatable {
 struct OfflineView: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
-    @State private var retrying = false
 
     var body: some View {
         let reason = if case .offline(let reason) = store.connection { reason } else { "" }
@@ -182,17 +181,11 @@ struct OfflineView: View {
             Text(notice.detail)
         } actions: {
             if notice.showsRetry {
-                Button {
-                    retrying = true
-                    Task {
-                        await store.retry()
-                        retrying = false
-                    }
-                } label: {
-                    Label("Retry", systemImage: "arrow.clockwise")
+                Button { Task { await store.retry() } } label: {
+                    Label(store.retrying ? "Retrying…" : "Retry", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
-                .disabled(retrying)
+                .disabled(store.retrying)
             }
         }
     }
@@ -203,7 +196,6 @@ struct OfflineView: View {
 struct ConnectionBanner: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
-    @State private var retrying = false
     @State private var changing = false
 
     var body: some View {
@@ -231,18 +223,18 @@ struct ConnectionBanner: View {
                     Menu {
                         Button("Retry now", systemImage: "arrow.clockwise") { retry() }
                         if !model.isMock {
-                            Button("Change daemon…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                            Button("Disconnect from This Mac…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                                 changing = true
                             }
                         }
                     } label: {
-                        Text(retrying ? "Retrying…" : "Retry")
+                        Text(store.retrying ? "Retrying…" : "Retry")
                             .font(CCXFont.label)
                     } primaryAction: {
                         retry()
                     }
                     .buttonStyle(.glass)
-                    .disabled(retrying)
+                    .disabled(store.retrying)
                     .accessibilityIdentifier("banner.retry")
                 }
             }
@@ -257,11 +249,7 @@ struct ConnectionBanner: View {
     }
 
     private func retry() {
-        retrying = true
-        Task {
-            await store.retry()
-            retrying = false
-        }
+        Task { await store.retry() }
     }
 }
 
@@ -282,7 +270,7 @@ private struct DaemonChangeConfirmation: ViewModifier {
 }
 
 extension View {
-    /// "Change daemon…" erases the saved connection, and only the Mac can give a new one: ask first.
+    /// "Disconnect from This Mac…" erases the saved connection, and only the Mac can give a new one: ask first.
     func confirmsDaemonChange(_ isPresented: Binding<Bool>) -> some View {
         modifier(DaemonChangeConfirmation(isPresented: isPresented))
     }

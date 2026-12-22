@@ -142,7 +142,7 @@ private struct Composer: View {
                     AttachmentStrip(draft: draft)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
-                TextField(readOnlyReason ?? (working ? "Queue another message" : "Type / for commands"),
+                TextField(readOnlyReason ?? (working ? "Queue another message" : "Message Claude"),
                           text: Binding(get: { draft.text }, set: { draft.edit($0) }), axis: .vertical)
                     .lineLimit(1...6)
                     .font(ChatStyle.body)

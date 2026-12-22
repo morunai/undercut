@@ -39,7 +39,7 @@ struct TerminalsSheet: View {
                     }
                 } footer: {
                     if !terminals.isEmpty {
-                        Text("They keep running when you leave; Stop ends what runs in one. Tap a port to open it.")
+                        Text("Swipe a terminal to stop or rename it. Tap a port to open it.")
                     }
                 }
             }
@@ -147,11 +147,13 @@ private struct TerminalRow: View {
                     .font(CCXFont.bodyStrong)
                     .foregroundStyle(Color.ccxTextPrimary)
                     .lineLimit(2)
-                Text(terminal.summary)
-                    .font(CCXFont.meta)
-                    .foregroundStyle(Color.ccxTextTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                Group {
+                    Text(terminal.doing)
+                    Text(Format.shortPath(terminal.cwd)).truncationMode(.head)
+                }
+                .font(CCXFont.meta)
+                .foregroundStyle(Color.ccxTextTertiary)
+                .lineLimit(1)
                 if !terminal.ports.isEmpty {
                     HStack(spacing: CCXSpace.s6) {
                         ForEach(terminal.ports, id: \.self) { port in
@@ -175,17 +177,16 @@ private struct TerminalRow: View {
 
 extension AuxTerminal {
     /// What it does, and where: "Running bun dev · ~/app".
-    var summary: String {
-        var parts: [String] = []
+    var summary: String { doing + " · " + Format.shortPath(cwd) }
+
+    var doing: String {
         if exited == true {
-            parts.append(lastExit?.code.map { "Exited (code \($0)) · reopens a fresh shell" } ?? "Exited · reopens a fresh shell")
+            lastExit?.code.map { "Exited (code \($0)) · reopens a fresh shell" } ?? "Exited · reopens a fresh shell"
         } else if let command {
-            parts.append("Running \(command)")
+            "Running \(command)"
         } else {
-            parts.append("At the prompt")
+            "At the prompt"
         }
-        parts.append(Format.shortPath(cwd))
-        return parts.joined(separator: " · ")
     }
 }
 

@@ -111,7 +111,7 @@ struct HomeView: View {
                 FoldHeader(title: section.title, count: section.threads.count, collapsed: collapsed,
                            color: section.kind == .waiting ? CCXStatus.needsInput.fg : .ccxTextSecondary,
                            identifier: "section.\(section.id)",
-                           toggle: section.kind == .waiting ? nil : { toggleFold(section.id) })
+                           toggle: section.kind == .waiting || narrowed ? nil : { toggleFold(section.id) })
                     .homeRow(top: CCXSpace.s8)
                 if !collapsed {
                     ForEach(section.threads) { threadRow($0, showsProject: true) }
@@ -176,24 +176,19 @@ struct HomeView: View {
             if let group = section.group {
                 GroupHeader(section: section, group: group, isFirst: group.id == groups.first?.id,
                             isLast: group.id == groups.last?.id, offline: store.isOffline,
-                            toggle: {
-                                guard !narrowed else { return }
-                                Task { await store.setGroupCollapsed(group.id, !group.collapsed) }
-                            },
+                            toggle: narrowed ? nil : { Task { await store.setGroupCollapsed(group.id, !group.collapsed) } },
                             newThread: { creating = NewThreadTarget(projectId: group.projectID, groupId: group.id) },
                             action: { groupAction($0, group) })
             }
         case .ungrouped:
             if !groups.isEmpty { UngroupedHeader() }
         case .done:
-            FoldHeader(title: "Done", count: section.count, collapsed: section.collapsed, identifier: "section.done") {
-                toggleFold(section.id)
-            }
+            FoldHeader(title: "Done", count: section.count, collapsed: section.collapsed, identifier: "section.done",
+                       toggle: narrowed ? nil : { toggleFold(section.id) })
         }
     }
 
     private func toggleFold(_ section: String) {
-        guard !narrowed else { return }
         withAnimation(.snappy) { router.toggleFold(section) }
     }
 

@@ -42,7 +42,7 @@ struct ThreadScreen: View {
                 ContentUnavailableView {
                     Label("Thread not found", systemImage: "questionmark.bubble")
                 } description: {
-                    Text("It was deleted, or the daemon no longer knows it.")
+                    Text("It was deleted on your Mac.")
                 } actions: {
                     Button("Back to Threads") { if !router.path.isEmpty { router.path.removeLast() } }
                         .buttonStyle(.glass)
@@ -77,7 +77,7 @@ struct ThreadScreen: View {
                 ChatTab(thread: thread, showTerminal: { withAnimation(.snappy) { tab = .terminal } })
             case .terminal:
                 TerminalPane(target: .thread(thread.id), thread: thread,
-                             unavailableReason: thread.isUnmanaged ? "Started outside \(Brand.name): there is no tmux window to attach to." : nil)
+                             unavailableReason: thread.isUnmanaged ? "Started outside \(Brand.name), so its terminal can't be shown here." : nil)
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }

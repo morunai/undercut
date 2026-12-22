@@ -5,7 +5,7 @@ import UIKit
 /// The keys a phone keyboard lacks, in a row on top of it. Paste and hide-the-keyboard stay in place, the rest scrolls.
 final class TerminalKeyBar: UIInputView, UIInputViewAudioFeedback {
     enum Key: String, CaseIterable {
-        case escape, control, tab, shiftTab, up, down, left, right, slash, pipe, tilde
+        case escape, control, up, down, tab, shiftTab, left, right, slash, pipe, tilde
 
         /// What it types. Control itself changes the next key instead; of these keys only the arrows and the slash have a
         /// control version.

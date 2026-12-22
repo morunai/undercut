@@ -34,7 +34,11 @@ enum DeleteOutcome: Equatable, Sendable {
 final class AppStore {
     /// Observed in parts: an event re-renders only the views that read what it changed.
     let state = ObservedState()
-    private(set) var connection: ConnectionState = .connecting
+    private(set) var connection: ConnectionState = .connecting {
+        didSet { retrying = false }
+    }
+    /// Retry was tapped while offline, and the Mac has not answered yet.
+    private(set) var retrying = false
     /// A snapshot is in; until then an empty state says nothing about the Mac.
     private(set) var hasLoaded = false
     /// Bumped on every successful (re)connect; transcript views reload on change (events may have been missed).
@@ -472,7 +476,8 @@ final class AppStore {
     /// Retry now, without waiting for the next try.
     func retry() async {
         guard started else { return await run() }
-        connection = .connecting
+        // Still offline until the Mac has answered.
+        if isOffline { retrying = backoff != nil || session != nil } else { connection = .connecting }
         if let backoff {
             backoff.cancel()
         } else if let session {

@@ -196,9 +196,9 @@ struct LostAnswerTests {
         await eventually("offline") { store.isOffline }
         #expect(!store.hasLoaded, "an empty state is not the Mac's state")
         await store.retry()
-        #expect(!store.isOffline)
+        #expect(store.isOffline && store.retrying, "nothing looks connected before the Mac has answered")
         #expect(!store.hasLoaded)
-        await eventually("offline again") { store.isOffline }
+        await eventually("still offline") { store.isOffline && !store.retrying }
         client.snapshotFails = false
         await eventually("connected by itself") { store.hasLoaded && !store.isOffline }
         #expect(store.connectionEpoch == 1)

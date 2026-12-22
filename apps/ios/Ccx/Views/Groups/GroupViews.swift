@@ -40,7 +40,8 @@ struct GroupHeader: View {
     let isFirst: Bool
     let isLast: Bool
     let offline: Bool
-    var toggle: () -> Void
+    /// Nil: it doesn't fold.
+    var toggle: (() -> Void)?
     var newThread: () -> Void
     var action: (GroupAction) -> Void
 
@@ -48,32 +49,42 @@ struct GroupHeader: View {
         case rename, color(ThreadGroupColor), moveUp, moveDown, newGroup, delete
     }
 
+    private var label: some View {
+        HStack(spacing: CCXSpace.s8) {
+            Circle().fill(group.color.swatch).frame(width: 8, height: 8)
+            Text(group.name)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.ccxTextSecondary)
+                .lineLimit(1)
+            Text("\(section.count)")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(Color.ccxTextTertiary)
+            if toggle != nil { FoldChevron(collapsed: section.collapsed) }
+            Spacer(minLength: CCXSpace.s4)
+            if section.collapsed && section.working > 0 {
+                Badge(status: .working, count: section.working)
+            }
+        }
+        .frame(minHeight: CCXSize.controlMd)
+        .contentShape(.rect)
+    }
+
     var body: some View {
         HStack(spacing: CCXSpace.s8) {
-            Button(action: toggle) {
-                HStack(spacing: CCXSpace.s8) {
-                    Circle().fill(group.color.swatch).frame(width: 8, height: 8)
-                    Text(group.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.ccxTextSecondary)
-                        .lineLimit(1)
-                    Text("\(section.count)")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(Color.ccxTextTertiary)
-                    FoldChevron(collapsed: section.collapsed)
-                    Spacer(minLength: CCXSpace.s4)
-                    if section.collapsed && section.working > 0 {
-                        Badge(status: .working, count: section.working)
-                    }
-                }
-                .frame(minHeight: CCXSize.controlMd)
-                .contentShape(.rect)
+            if let toggle {
+                Button(action: toggle) { label }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(group.name), \(Format.count(section.count, "thread"))")
+                    .accessibilityValue(section.collapsed ? "collapsed" : "expanded")
+                    .accessibilityHint(section.collapsed ? "Expands the group" : "Collapses the group")
+                    .accessibilityIdentifier("group.toggle.\(group.name)")
+            } else {
+                label
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(group.name), \(Format.count(section.count, "thread"))")
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("group.toggle.\(group.name)")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(group.name), \(Format.count(section.count, "thread"))")
-            .accessibilityValue(section.collapsed ? "collapsed" : "expanded")
-            .accessibilityHint(section.collapsed ? "Expands the group" : "Collapses the group")
-            .accessibilityIdentifier("group.toggle.\(group.name)")
 
             Menu {
                 Group {

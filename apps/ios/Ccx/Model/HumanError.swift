@@ -39,7 +39,7 @@ enum HumanError {
             case 401:
                 return .init(sentence: "Your Mac no longer accepts this iPhone's key. Pair again.", details: details)
             case 404:
-                return .init(sentence: "It no longer exists on your Mac (deleted, or the daemon restarted without it).",
+                return .init(sentence: "It no longer exists on your Mac.",
                              details: details)
             case 409, 400, 410:
                 // The daemon's messages for these are sentences meant for people; only the ids go.

@@ -29,16 +29,18 @@ private struct ConnectedRoot: View {
                     }
                 }
         }
-        .overlay(alignment: .bottom) {
+        .overlay(alignment: router.path.isEmpty ? .bottom : .top) {
             if let error = store.lastError, store.sheetsShowingErrors == 0 {
                 ErrorCard(error: error) { store.lastError = nil }
                     .padding(.horizontal, CCXSpace.s12)
-                    // Home's search and new-thread button stay in reach.
-                    .padding(.bottom, router.path.isEmpty ? CCXSize.touchTarget + CCXSpace.s16 : CCXSpace.s8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    // Home's search and new-thread button, and a thread's composer, stay in reach.
+                    .padding(router.path.isEmpty ? .bottom : .top, CCXSize.touchTarget + CCXSpace.s16)
+                    .transition(.move(edge: router.path.isEmpty ? .bottom : .top).combined(with: .opacity))
             }
         }
         .animation(.snappy, value: store.lastError)
+        // What went wrong in one thread is not the next one's.
+        .onChange(of: router.path) { store.lastError = nil }
         // Under the navigation bar.
         .overlay(alignment: .top) { ThreadNotice().padding(.top, 56) }
     }
@@ -85,8 +87,8 @@ struct ErrorCard: View {
         .contentShape(.rect(cornerRadius: CCXRadius.xl, style: .continuous))
         .offset(y: drag)
         .gesture(DragGesture(minimumDistance: 10)
-            .updating($drag) { value, offset, _ in offset = max(0, value.translation.height) }
-            .onEnded { if $0.translation.height > 40 || $0.predictedEndTranslation.height > 120 { dismiss() } })
+            .updating($drag) { value, offset, _ in offset = value.translation.height }
+            .onEnded { if abs($0.translation.height) > 40 || abs($0.predictedEndTranslation.height) > 120 { dismiss() } })
         .animation(.snappy, value: drag)
         .accessibilityElement(children: .contain)
         .accessibilityAction(.escape, dismiss)
