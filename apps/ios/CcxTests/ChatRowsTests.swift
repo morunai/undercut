@@ -54,6 +54,12 @@ struct TurnFoldTests {
         #expect(rows.map(\.id) == ["time-u1", "u1", "fold-c1", "c1", "u2", "a2", "activity-t20", "b2", "activity-t21", "c2"])
     }
 
+    @Test func anAgentStillAtWorkStays() {
+        var messages = turn(1, at: 0)
+        messages.insert(call(90, "Task"), at: 4)
+        #expect(TurnFold.rows(boxes(messages), working: false).map(\.id) == ["time-u1", "u1", "fold-c1", "t90", "c1"])
+    }
+
     @Test func aShortTurnDoesNotFold() {
         let all = boxes(Array(turn(1, at: 0).prefix(5)))
         #expect(TurnFold.rows(all, working: false).map(\.id) == all.map(\.id))

@@ -94,6 +94,8 @@ extension ChatItem {
         switch self {
         case .user: .user
         case .assistant: .reply
+        // An agent still at work is not folded away.
+        case .tool(_, nil): .other
         case .thinking, .tool, .orphanResult, .activity: .work
         case .note(let m): m.kind == .taskNotification ? .wake : m.isInterruption ? .stop : .other
         case .error: .error

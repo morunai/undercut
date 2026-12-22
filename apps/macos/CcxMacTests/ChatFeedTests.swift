@@ -166,15 +166,15 @@ final class ChatFeedTests: XCTestCase {
     // MARK: On screen
 
     /// The chat in a window that is never shown.
-    private func chat(_ api: FakeAPI) async -> (AppModel, NSWindow, () -> NSScrollView?) {
+    private func chat(_ api: FakeAPI, height: CGFloat = 500) async -> (AppModel, NSWindow, () -> NSScrollView?) {
         let defaults = scratchDefaults()
         let model = AppModel(config: DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"]), api: api, defaults: defaults)
         model.store.load(api.snapshot)
         model.open(.thread("thr_1"))
         model.showChat(model.store.thread("thr_1")!)
         let host = NSHostingView(rootView: ThreadChat(thread: model.store.thread("thr_1")!)
-            .environment(model).environment(TerminalSettings(defaults: defaults)).frame(width: 700, height: 500))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+            .environment(model).environment(TerminalSettings(defaults: defaults)).frame(width: 700, height: height))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: height), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         func find(_ view: NSView) -> NSScrollView? {
@@ -195,6 +195,37 @@ final class ChatFeedTests: XCTestCase {
 
     private func distanceToEnd(_ scroll: NSScrollView) -> CGFloat {
         (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.maxY
+    }
+
+    /// Every kind of row in one chat; `CCX_TEST_RENDER_DIR` keeps a picture.
+    func testAFinishedTurnFolds() async throws {
+        let api = FakeAPI()
+        func m(_ n: Int, _ kind: String, _ more: [String: Any]) -> TranscriptMessage {
+            Fixtures.decode(TranscriptMessage.self, ["kind": kind, "uuid": "m\(n)", "sessionId": "s", "ts": n * 9_000].merging(more) { $1 })
+        }
+        func step(_ n: Int, _ tool: String, _ input: [String: Any], failed: Bool = false) -> [TranscriptMessage] {
+            [m(n, "tool_use", ["name": tool, "toolUseId": "c\(n)", "input": input]),
+             m(n + 1, "tool_result", ["toolUseId": "c\(n)", "content": "x", "isError": failed])]
+        }
+        let work = [m(1, "user", ["text": "Fix the cart\n\n/Users/me/.ccx/uploads/thr_1/1-ab/Photo\\ 2.jpg"]), msg(2, text: "Let me look.")]
+            + step(3, "Bash", ["command": "bun test"], failed: true) + [msg(5, text: "Now the fix.")] + step(6, "Edit", ["file_path": "/src/Cart.swift"])
+        api.transcriptPages = [nil: TranscriptPage(agentID: nil, messages: work + [msg(8, text: "The cart is **fixed**."),
+            m(9, "user", ["text": "Plan the next part"])] + step(10, "ExitPlanMode", ["plan": "# Move the cart\n\n1. Read it\n2. Move it"])
+            + [m(12, "compact_boundary", ["preTokens": 162_000, "postTokens": 18_000]),
+               m(13, "system", ["subtype": "api_error", "text": "5-hour limit reached · resets 3pm"])] + step(14, "Bash", ["command": "bun test"], failed: true),
+            nextCursor: nil, sessionID: "s", threadID: "thr_1")]
+        let (model, window, _) = await chat(api, height: 900)
+        defer { window.close() }
+        window.appearance = NSAppearance(named: .darkAqua)
+        await settle(window)
+        if let dir = ProcessInfo.processInfo.environment["CCX_TEST_RENDER_DIR"] {
+            let host = window.contentView!
+            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appending(path: "mac-chat-rows.png"))
+        }
+        let feed = model.store.feed(main)
+        XCTAssertEqual(TurnFold.rows(feed.rows, working: false).filter { $0.role != .other }.map(\.id), ["m1", "m8", "m9", "m13", "activity-m14"])
     }
 
     /// Return, Command-Return and Esc reach the composer, a queued prompt shows under the working line.

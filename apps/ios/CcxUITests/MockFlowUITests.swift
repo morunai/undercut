@@ -71,6 +71,10 @@ final class MockFlowUITests: XCTestCase {
     func testToolRowOpensCommandAndOutputSheet() {
         let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_ci_triage",
                           "-ccxChatTop", "YES"])
+        let fold = app.element("chat.fold")
+        XCTAssertTrue(fold.waitForExistence(timeout: 10))
+        screenshot(app, "turn-folded")
+        fold.tap()
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Inspected the failing run")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
