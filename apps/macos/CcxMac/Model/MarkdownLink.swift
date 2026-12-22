@@ -1,17 +1,20 @@
 import Foundation
 
 /// A Markdown file named by a ⌘-clicked terminal link: `docs/PLAN.md`, `~/notes/todo.md`, `/abs/README.md:12`,
-/// `file:///…/x.md`. Relative paths are tried in each folder given (the terminal's, then its thread's), in order.
+/// `file:///…/x.md`, `docs/my%20plan.md#steps`. Relative paths are tried in each folder given (the terminal's, then its thread's), in order.
 enum MarkdownLink {
     static let extensions: Set<String> = ["md", "markdown", "mdown", "mkd"]
 
     /// The existing Markdown file the link names, or nil (a web URL, another kind of file, nothing there).
     static func file(for link: String, in folders: [String], fileManager: FileManager = .default) -> URL? {
-        var path = link.trimmingCharacters(in: .whitespaces)
-        if let url = URL(string: path), let scheme = url.scheme {
-            guard scheme == "file" else { return nil }
-            path = url.path
+        for form in TerminalPath.addressForms(link) {
+            if let file = existing(form, in: folders, fileManager: fileManager) { return file }
         }
+        return nil
+    }
+
+    private static func existing(_ link: String, in folders: [String], fileManager: FileManager) -> URL? {
+        var path = link
         // A source location (`README.md:12`, `README.md:12:4`) names the file.
         if let r = path.range(of: #":[0-9]+(?::[0-9]+)?$"#, options: .regularExpression) {
             path = String(path[..<r.lowerBound])

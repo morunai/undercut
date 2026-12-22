@@ -40,6 +40,28 @@ enum TerminalPath {
             .compactMap { existing($0, in: folders, fileManager: fileManager) }.first
     }
 
+    /// The file or folder a link's address names: a path (`docs/PLAN.md#L3`, `my%20notes.md`) or a `file:` URL.
+    static func file(linked address: String, folders: [String], fileManager: FileManager = .default) -> URL? {
+        for form in addressForms(address) {
+            if let file = file(named: form, folders: folders, fileManager: fileManager) { return file }
+        }
+        return nil
+    }
+
+    /// An address as it is, then as links write paths: without the `#…` part, percent-decoded. None for a web address.
+    static func addressForms(_ address: String) -> [String] {
+        let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if address.lowercased().hasPrefix("file:") {
+            guard let path = URL(string: address)?.path, !path.isEmpty else { return [] }
+            return [path]
+        }
+        guard address.range(of: "^[A-Za-z][A-Za-z0-9+.-]*://|^(?i:mailto|javascript|data):", options: .regularExpression) == nil else { return [] }
+        var forms = [address]
+        if let hash = address.lastIndex(of: "#"), hash != address.startIndex { forms.append(String(address[..<hash])) }
+        for form in forms { if let decoded = form.removingPercentEncoding, !forms.contains(decoded) { forms.append(decoded) } }
+        return forms
+    }
+
     // MARK: Reading a line
 
     private static let wrapping = CharacterSet(charactersIn: "()[]{}<>\"'`“”‘’,;:!?…@")

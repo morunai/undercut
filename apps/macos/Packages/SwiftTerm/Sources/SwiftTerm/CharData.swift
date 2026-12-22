@@ -208,10 +208,13 @@ public struct TinyAtom {
         lock.lock()
         defer { lock.unlock() }
 
-        guard lastUsed < UInt16.max - 1 else {
+        // Codes go round, skipping those in use: a released one comes back as late as possible.
+        guard map.count < Int(UInt16.max) - 1 else {
             return nil
         }
-        lastUsed += 1
+        repeat {
+            lastUsed = lastUsed == UInt16.max ? 1 : lastUsed + 1
+        } while map[lastUsed] != nil
         let code = lastUsed
 
         map [code] = value

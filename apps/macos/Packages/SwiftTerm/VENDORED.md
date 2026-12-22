@@ -61,5 +61,8 @@
 16. `Apple/BoxDrawingRenderer.swift`, `drawBoxDrawings`, `drawBlockElements`: colours go through `cachedCGColor` (a
    `CGColor` per cell cost more than the line itself), and a horizontal rule is drawn as one line.
 17. `showNow()`: the terminal as it is now, for a view that just came into sight.
+18. Hyperlinks (OSC 8): the address is read as UTF-8 and may contain `;`; printing a link again reuses its payload
+   (`hyperlinkAtoms`); payloads out of both buffers are released from time to time (`payloadLimit`) and their codes used
+   again (`TinyAtom.lookup`; upstream runs out after 65 534 links). Tests: `CcxMacTests/TerminalLinkTests.swift`.
 
-To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–17, rebuild.
+To update: copy `Sources/SwiftTerm` from the new tag, re-apply 2–18, rebuild.

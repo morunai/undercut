@@ -106,7 +106,7 @@ async function record(scenario: Scenario, dir: string): Promise<void> {
       `exec '${process.execPath}' '${import.meta.path}' --program ${scenario}`,
       ...[";", "set-option", "-g", "status", "off", ";", "set-option", "-g", "mouse", "on"],
       ...[";", "set-option", "-s", "escape-time", "10", ";", "set-option", "-s", "focus-events", "on"],
-      ...[";", "set-option", "-s", "terminal-features[90]", "xterm-256color:RGB:usstyle"],
+      ...[";", "set-option", "-s", "terminal-features[90]", "xterm-256color:RGB:usstyle:hyperlinks"],
     );
     await Bun.sleep(700);
     const client = Bun.spawn(["tmux", "-L", socket, "attach-session", "-t", "rec"], {

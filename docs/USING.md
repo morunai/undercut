@@ -133,7 +133,9 @@ ccx thread list
   selected until you click, type or leave the terminal (⌘C copies it again). ⇧-drag selects what is on screen even in programs that use
   the mouse; copy that with ⌘C.
 - **Right-click** in a terminal for Copy and Paste; on a file path also Open, Show in Finder and Copy Path (relative
-  paths are taken from the terminal's folder, then the thread's), on a link Open Link and Copy Link.
+  paths are taken from the terminal's folder, then the thread's), on a link Open Link and Copy Link. A link Claude
+  writes behind words (`[the plan](docs/PLAN.md)`) works like the path or address itself.
+- **⌘-click** a web link to open it, or a file to show it in Finder (Markdown opens in Undercut, see below).
 - **Meters** in a thread's header: `ctx` (this session's context window), `5h` and `7d` (your account's rate limits,
   the highest figure any session reported for the current window; hover for when they reset). Claude Code sends them
   through its statusline; Undercut relays them and still runs your own statusline, so nothing changes in the terminal.

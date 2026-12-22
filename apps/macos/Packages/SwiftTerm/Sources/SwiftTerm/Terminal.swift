@@ -2682,6 +2682,11 @@ open class Terminal {
 
     private var activeHyperlink: ActiveHyperlink? = nil
     private var payloadCodes = Set<UInt16>()
+    /// The atom of each hyperlink still alive: a program that repaints a link prints the same cells again.
+    private var hyperlinkAtoms: [String: TinyAtom] = [:]
+    /// Payloads that make the next hyperlink look for those no longer in a buffer.
+    private var payloadLimit = Terminal.minPayloadLimit
+    private static let minPayloadLimit = 512
 
     private func resolveActiveHyperlink() -> TinyAtom? {
         guard let activeHyperlink else {
@@ -2690,10 +2695,15 @@ open class Terminal {
 
         switch activeHyperlink {
         case .pending(let payload):
+            if let atom = hyperlinkAtoms[payload] {
+                self.activeHyperlink = .resolved(atom)
+                return atom
+            }
             guard let atom = makePayload(value: payload) else {
                 self.activeHyperlink = .unavailable
                 return nil
             }
+            hyperlinkAtoms[payload] = atom
             self.activeHyperlink = .resolved(atom)
             return atom
         case .resolved(let atom):
@@ -2721,8 +2731,11 @@ open class Terminal {
         if data.count == 1 && data [data.startIndex] == UInt8 (ascii: ";") {
             activeHyperlink = nil
         } else {
-            let payload = String(bytes: data, encoding: .ascii) ?? ""
-            activeHyperlink = .pending(payload)
+            activeHyperlink = .pending(String(decoding: data, as: UTF8.self))
+            if payloadCodes.count >= payloadLimit {
+                garbageCollectPayload()
+                payloadLimit = max(Terminal.minPayloadLimit, payloadCodes.count * 2)
+            }
         }
     }
     
@@ -6377,6 +6390,7 @@ open class Terminal {
         if !released.isEmpty {
             TinyAtom.release(codes: released)
             payloadCodes.subtract(released)
+            hyperlinkAtoms = hyperlinkAtoms.filter { !released.contains($0.value.code) }
         }
     }
     
