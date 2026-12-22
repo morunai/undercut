@@ -105,6 +105,10 @@
           },
           "description": "macOS only: the privacy-protected folders (Desktop, Documents, Downloads, iCloud Drive, other volumes) that hold a registered project or thread folder, and whether the daemon may access them. Empty or absent: nothing to ask for. See docs/api-changes-2026-12.md \"Folder access\"."
         },
+        "fullDiskAccess": {
+          "$ref": "#/$defs/FullDiskAccess",
+          "description": "macOS, when launchd runs the daemon through the helper app: whether that helper has Full Disk Access. Absent: no helper, or not known yet."
+        },
         "fingerprint": {
           "type": "string",
           "description": "Identity of this daemon (`xxxx-xxxx-xxxx-xxxx`, derived from its token): the same value is in the pairing QR code and in the claim answers, so a phone can check it reached the Mac it scanned. Changes with `ccx token rotate`."
@@ -250,6 +254,28 @@
       "description": "`ok`: the daemon can read the folder. `denied`: macOS refused (the user answered Don't Allow, or turned it off in System Settings › Privacy & Security › Files & Folders). `pending`: not answered yet (the macOS prompt may be on screen) or not probed yet.",
       "type": "string",
       "enum": ["ok", "denied", "pending"]
+    },
+    "FullDiskAccess": {
+      "title": "FullDiskAccess",
+      "description": "Full Disk Access of the helper app macOS asks about for the daemon and its terminals (HealthResponse.fullDiskAccess).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "sessions", "helper"],
+      "properties": {
+        "status": {
+          "title": "FullDiskAccessStatus",
+          "type": "string",
+          "enum": ["granted", "denied"]
+        },
+        "sessions": {
+          "type": "boolean",
+          "description": "The terminals are covered too. false: the tmux server was started before the helper was installed; it is covered once it has ended (a restart of the Mac)."
+        },
+        "helper": {
+          "type": "string",
+          "description": "Absolute path of the helper's executable, inside its .app."
+        }
+      }
     },
     "FolderAccess": {
       "title": "FolderAccess",

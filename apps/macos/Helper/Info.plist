@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>dev.ccx.helper</string>
+	<key>CFBundleExecutable</key>
+	<string>ccx-helper</string>
+	<key>CFBundleName</key>
+	<string>Undercut Helper</string>
+	<key>CFBundleDisplayName</key>
+	<string>Undercut Helper</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Undercut runs Claude Code in your projects. Projects on your Desktop need access to it.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Undercut runs Claude Code in your projects. Projects in your Documents folder need access to it.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Undercut runs Claude Code in your projects. Projects in your Downloads folder need access to it.</string>
+	<key>NSFileProviderDomainUsageDescription</key>
+	<string>Undercut runs Claude Code in your projects. Projects in iCloud Drive need access to it.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Undercut runs Claude Code in your projects. Projects on external drives need access to them.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Undercut runs Claude Code in your projects. Projects on network drives need access to them.</string>
+</dict>
+</plist>
