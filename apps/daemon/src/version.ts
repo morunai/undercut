@@ -49,4 +49,5 @@ export const DAEMON_CAPABILITIES = [
   "thread.icon",
   "transcript.partial",
   "thread.interrupt",
+  "thread.changes",
 ] as const;

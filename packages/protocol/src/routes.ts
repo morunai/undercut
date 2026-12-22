@@ -60,6 +60,7 @@ import type {
   TakeoverRequest,
   TakeoverResponse,
   TerminalResponse,
+  ThreadChangesResponse,
   ThreadDeletePreview,
   TranscriptPage,
   UpdateGroupRequest,
@@ -350,6 +351,8 @@ export const ROUTES = {
   moveWorktree: { method: "POST", path: "/v1/threads/:id/move-worktree" },
   /** Exactly what DELETE /v1/threads/:id (same ?force) would do now. */
   threadDeletePreview: { method: "GET", path: "/v1/threads/:id/delete-preview" },
+  /** Files the work in the thread's folder changed, against the default branch and uncommitted (read-only git). */
+  threadChanges: { method: "GET", path: "/v1/threads/:id/changes" },
   /** Query: TRANSCRIPT_PARAMS. */
   transcript: { method: "GET", path: "/v1/threads/:id/transcript" },
   media: { method: "GET", path: "/v1/threads/:id/media" },
@@ -453,6 +456,7 @@ export interface RouteBodies {
   renameBranch: { request: RenameBranchRequest; response: UpdateThreadResponse };
   moveWorktree: { request: MoveWorktreeRequest | undefined; response: MoveWorktreeResponse };
   threadDeletePreview: { request: undefined; response: ThreadDeletePreview };
+  threadChanges: { request: undefined; response: ThreadChangesResponse };
   transcript: { request: undefined; response: TranscriptPage };
   media: { request: undefined; response: undefined };
   history: { request: undefined; response: HistorySearchResponse };

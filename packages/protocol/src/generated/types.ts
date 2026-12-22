@@ -3647,6 +3647,87 @@ export type ListWorktreesResponse = {
 }
 
 /**
+ * GET /v1/threads/:id/changes (capability `thread.changes`).
+ */
+export type ThreadChangesResponse = {
+    /**
+     * Absent: the thread's folder is not in a git repository (a workspace's root).
+     */
+    changes?: ThreadChanges;
+    threadId: string;
+}
+
+/**
+ * Absent: the thread's folder is not in a git repository (a workspace's root).
+ *
+ * What the work in a thread's folder changed, read with git. `fileCount` / `added` /
+ * `removed` compare the files as they are now (commits, uncommitted and untracked work)
+ * with the point where the branch left `base`; without a `base` they are the uncommitted
+ * work.
+ */
+export type ThreadChanges = {
+    added: number;
+    /**
+     * What it is compared with: the default branch (`main`), or its remote copy (`origin/main`)
+     * when the default branch itself is checked out. Absent when there is neither, or nothing
+     * in common.
+     */
+    base?: string;
+    /**
+     * Branch checked out there; absent when detached.
+     */
+    branch?:   string;
+    fileCount: number;
+    /**
+     * By path, at most 500: `fileCount` counts all.
+     */
+    files: ChangedFile[];
+    /**
+     * Top level of the checkout; `files` paths are relative to it.
+     */
+    folder: string;
+    /**
+     * Too much to read all of it: the counts are at least this much. Absent = false.
+     */
+    partial?: boolean;
+    /**
+     * Unix epoch ms of the read (answers may be a few seconds old).
+     */
+    readAt:  number;
+    removed: number;
+    /**
+     * Of that, what no commit holds yet (untracked files included, git-ignored ones not).
+     */
+    uncommitted: ChangeCount;
+}
+
+export type ChangedFile = {
+    /**
+     * Lines added; absent (with `removed`) for a binary file or an untracked one too large to
+     * count.
+     */
+    added?: number;
+    /**
+     * Relative to `ThreadChanges.folder`; a renamed file's new path.
+     */
+    path:     string;
+    removed?: number;
+    /**
+     * Has work no commit holds yet. Absent = false.
+     */
+    uncommitted?: boolean;
+}
+
+/**
+ * Of that, what no commit holds yet (untracked files included, git-ignored ones not).
+ */
+export type ChangeCount = {
+    added:   number;
+    files:   number;
+    removed: number;
+}
+
+/**
  * GET /v1/threads/:id/terminals: the thread's child terminals, oldest first.
  */
 export type ListTerminalsResponse = {

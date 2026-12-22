@@ -243,7 +243,7 @@ export async function runGit(
   gitBin: string,
   repo: string,
   args: readonly string[],
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; maxBytes?: number } = {},
 ): Promise<ExecResult> {
   await folderGate().require(repo);
   const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
@@ -252,6 +252,7 @@ export async function runGit(
   return exec([gitBin, "-C", repo, ...args], {
     env,
     ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+    ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
   });
 }
 

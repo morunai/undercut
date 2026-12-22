@@ -94,6 +94,7 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.renameBranch.method, routePath("renameBranch", { id: "thr_a" }), { name: "x" }],
   [ROUTES.moveWorktree.method, routePath("moveWorktree", { id: "thr_a" }), {}],
   [ROUTES.trustThread.method, routePath("trustThread", { id: "thr_a" })],
+  [ROUTES.threadChanges.method, routePath("threadChanges", { id: "thr_a" })],
   [ROUTES.transcript.method, routePath("transcript", { id: "thr_a" })],
   [ROUTES.media.method, routePath("media", { id: "thr_a" })],
   [ROUTES.history.method, routePath("history", { id: "thr_a" })],

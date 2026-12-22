@@ -74,6 +74,10 @@
 //   let moveWorktreeRequest = try? JSONDecoder().decode(MoveWorktreeRequest.self, from: jsonData)
 //   let moveWorktreeResponse = try? JSONDecoder().decode(MoveWorktreeResponse.self, from: jsonData)
 //   let listWorktreesResponse = try? JSONDecoder().decode(ListWorktreesResponse.self, from: jsonData)
+//   let threadChangesResponse = try? JSONDecoder().decode(ThreadChangesResponse.self, from: jsonData)
+//   let threadChanges = try? JSONDecoder().decode(ThreadChanges.self, from: jsonData)
+//   let changeCount = try? JSONDecoder().decode(ChangeCount.self, from: jsonData)
+//   let changedFile = try? JSONDecoder().decode(ChangedFile.self, from: jsonData)
 //   let listTerminalsResponse = try? JSONDecoder().decode(ListTerminalsResponse.self, from: jsonData)
 //   let createTerminalRequest = try? JSONDecoder().decode(CreateTerminalRequest.self, from: jsonData)
 //   let updateTerminalRequest = try? JSONDecoder().decode(UpdateTerminalRequest.self, from: jsonData)
@@ -3903,6 +3907,125 @@ public struct ListWorktreesResponse: Codable {
     public init(projectID: String, worktrees: [ProjectWorktree]) {
         self.projectID = projectID
         self.worktrees = worktrees
+    }
+}
+
+/// GET /v1/threads/:id/changes (capability `thread.changes`).
+// MARK: - ThreadChangesResponse
+public struct ThreadChangesResponse: Codable {
+    /// Absent: the thread's folder is not in a git repository (a workspace's root).
+    public let changes: ThreadChanges?
+    public let threadID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case changes = "changes"
+        case threadID = "threadId"
+    }
+
+    public init(changes: ThreadChanges?, threadID: String) {
+        self.changes = changes
+        self.threadID = threadID
+    }
+}
+
+/// Absent: the thread's folder is not in a git repository (a workspace's root).
+///
+/// What the work in a thread's folder changed, read with git. `fileCount` / `added` /
+/// `removed` compare the files as they are now (commits, uncommitted and untracked work)
+/// with the point where the branch left `base`; without a `base` they are the uncommitted
+/// work.
+// MARK: - ThreadChanges
+public struct ThreadChanges: Codable {
+    public let added: Int
+    /// What it is compared with: the default branch (`main`), or its remote copy (`origin/main`)
+    /// when the default branch itself is checked out. Absent when there is neither, or nothing
+    /// in common.
+    public let base: String?
+    /// Branch checked out there; absent when detached.
+    public let branch: String?
+    public let fileCount: Int
+    /// By path, at most 500: `fileCount` counts all.
+    public let files: [ChangedFile]
+    /// Top level of the checkout; `files` paths are relative to it.
+    public let folder: String
+    /// Too much to read all of it: the counts are at least this much. Absent = false.
+    public let partial: Bool?
+    /// Unix epoch ms of the read (answers may be a few seconds old).
+    public let readAt: Int
+    public let removed: Int
+    /// Of that, what no commit holds yet (untracked files included, git-ignored ones not).
+    public let uncommitted: ChangeCount
+
+    public enum CodingKeys: String, CodingKey {
+        case added = "added"
+        case base = "base"
+        case branch = "branch"
+        case fileCount = "fileCount"
+        case files = "files"
+        case folder = "folder"
+        case partial = "partial"
+        case readAt = "readAt"
+        case removed = "removed"
+        case uncommitted = "uncommitted"
+    }
+
+    public init(added: Int, base: String?, branch: String?, fileCount: Int, files: [ChangedFile], folder: String, partial: Bool?, readAt: Int, removed: Int, uncommitted: ChangeCount) {
+        self.added = added
+        self.base = base
+        self.branch = branch
+        self.fileCount = fileCount
+        self.files = files
+        self.folder = folder
+        self.partial = partial
+        self.readAt = readAt
+        self.removed = removed
+        self.uncommitted = uncommitted
+    }
+}
+
+// MARK: - ChangedFile
+public struct ChangedFile: Codable {
+    /// Lines added; absent (with `removed`) for a binary file or an untracked one too large to
+    /// count.
+    public let added: Int?
+    /// Relative to `ThreadChanges.folder`; a renamed file's new path.
+    public let path: String
+    public let removed: Int?
+    /// Has work no commit holds yet. Absent = false.
+    public let uncommitted: Bool?
+
+    public enum CodingKeys: String, CodingKey {
+        case added = "added"
+        case path = "path"
+        case removed = "removed"
+        case uncommitted = "uncommitted"
+    }
+
+    public init(added: Int?, path: String, removed: Int?, uncommitted: Bool?) {
+        self.added = added
+        self.path = path
+        self.removed = removed
+        self.uncommitted = uncommitted
+    }
+}
+
+/// Of that, what no commit holds yet (untracked files included, git-ignored ones not).
+// MARK: - ChangeCount
+public struct ChangeCount: Codable {
+    public let added: Int
+    public let files: Int
+    public let removed: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case added = "added"
+        case files = "files"
+        case removed = "removed"
+    }
+
+    public init(added: Int, files: Int, removed: Int) {
+        self.added = added
+        self.files = files
+        self.removed = removed
     }
 }
 

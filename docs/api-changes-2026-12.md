@@ -22,6 +22,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `thread.pendingInput` | `Thread.pendingInput`, needs_input recomputed from the screen (§12) |
 | `files` | `GET /v1/fs/list`, `/v1/fs/stat`, `/v1/fs/file`, `POST /v1/uploads` (§13) |
 | `transcript.partial` | a reply's text while Claude writes it (§14) |
+| `thread.changes` | `GET /v1/threads/:id/changes` (§18) |
 
 ---
 
@@ -1354,6 +1355,28 @@ the main agent's text on the way there:
 - Source: Claude Code's `MessageDisplay` hook, 2.1.152 or newer, in threads Undercut launched (`launch-settings.json`
   only, never the global hooks). Other threads keep getting whole messages. Text comes in finished lines, at most
   about 12 events a second for each thread, and is not stored.
+
+## 18. Files a thread changed (`thread.changes`)
+
+`GET /v1/threads/:id/changes` → `ThreadChangesResponse {threadId, changes?}`; no `changes` when the thread's folder is not
+in a git repository (a workspace's root).
+
+```json
+{"threadId": "thr_…", "changes": {"folder": "/Users/me/work/shop", "branch": "feature/login", "base": "main",
+ "files": [{"path": "src/login.ts", "added": 40, "removed": 3, "uncommitted": true}, {"path": "logo.png"}],
+ "fileCount": 2, "added": 40, "removed": 3, "uncommitted": {"files": 1, "added": 12, "removed": 0}, "readAt": 1766400000000}}
+```
+
+- `fileCount`, `added`, `removed` and `files` compare the files as they are now (commits, uncommitted and untracked work)
+  with the point where the branch left `base`. `base` is the default branch; of its local copy and `origin/`'s, whichever is
+  nearer counts, so a local `main` that is behind adds nobody else's work. On the default branch itself it is
+  `origin/<name>`, and without that copy the numbers are the uncommitted work alone.
+- `files`: by path, at most 500 (`fileCount` counts all). A binary file has no counts. `partial`: git answered more than
+  4 MB, or an untracked file is over 1 MB: the counts are at least this much.
+- Read-only git (no index refresh, no external diff, no fsmonitor), at most 10 s a command. Nothing runs until a client
+  asks. Requests at the same time share a read; an answer is kept for 3 s, or until the thread's status changes. Ask when
+  the numbers come on screen and when a turn ends; there is no event.
+- Swift: new types only (`ThreadChangesResponse`, `ThreadChanges`, `ChangeCount`, `ChangedFile`).
 
 ## Client checklist (Branches, Workspaces)
 

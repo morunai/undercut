@@ -54,6 +54,7 @@ import { LANE_ID_RE } from "../lanes/scan";
 import type { PairingService } from "../pairing/service";
 import { type PtyWsData, type PtyWsHandler, ptyUpgradeData } from "../pty/ws";
 import type { AuxTerminals } from "../terminals/service";
+import type { ThreadChangesReader } from "../threads/changes";
 import type { HistoryQuery, HistoryService } from "../threads/history";
 import { handleMediaRequest, handleTranscriptRequest } from "../transcripts/route";
 import { bearerFromHeader, bearerFromWsProtocol, constantTimeEqual } from "./auth";
@@ -97,6 +98,8 @@ export interface HttpDeps {
   lanes?: LaneRoutes;
   /** Child terminals (terminals/service.ts AuxTerminals). Absent → the terminal routes answer 501. */
   terminals?: TerminalRoutes;
+  /** GET /v1/threads/:id/changes (threads/changes.ts). Absent → 501. */
+  changes?: Pick<ThreadChangesReader, "read">;
   /** POST /v1/threads/:id/takeover. Absent → 501. */
   takeover?: (threadId: string, confirmed: ProcessIdentity[]) => Promise<{ killedPids: number[]; thread: Thread }>;
   /**
@@ -561,6 +564,10 @@ export function createFetchHandler(deps: HttpDeps) {
     .add("POST", ROUTES.scroll.path, async ({ req }, { id }) => {
       if (!deps.history) throw notImplemented("terminal history");
       return json(await deps.history.scroll(id as string, await body(req, "ScrollRequest")));
+    })
+    .add("GET", ROUTES.threadChanges.path, async (_ctx, { id }) => {
+      if (!deps.changes) throw notImplemented("changed files");
+      return json(await deps.changes.read(id as string));
     })
     .add("GET", ROUTES.media.path, async ({ url }, { id }) => {
       if (!deps.transcripts) throw notImplemented("transcripts");
