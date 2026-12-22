@@ -25,6 +25,7 @@
 //   let readiness = try? JSONDecoder().decode(Readiness.self, from: jsonData)
 //   let prerequisitesResponse = try? JSONDecoder().decode(PrerequisitesResponse.self, from: jsonData)
 //   let folderAccessStatus = try? JSONDecoder().decode(FolderAccessStatus.self, from: jsonData)
+//   let fullDiskAccess = try? JSONDecoder().decode(FullDiskAccess.self, from: jsonData)
 //   let folderAccess = try? JSONDecoder().decode(FolderAccess.self, from: jsonData)
 //   let folderAccessResponse = try? JSONDecoder().decode(FolderAccessResponse.self, from: jsonData)
 //   let pairingProblemCode = try? JSONDecoder().decode(PairingProblemCode.self, from: jsonData)
@@ -2534,6 +2535,9 @@ public struct HealthResponse: Codable {
     /// may access them. Empty or absent: nothing to ask for. See docs/api-changes-2026-12.md
     /// "Folder access".
     public let folderAccess: [FolderAccess]?
+    /// macOS, when launchd runs the daemon through the helper app: whether that helper has Full
+    /// Disk Access. Absent: no helper, or not known yet.
+    public let fullDiskAccess: FullDiskAccess?
     public let ok: Bool
     public let pid: Int
     /// The tools the daemon needs, as the daemon itself finds them (its PATH). Refreshed every
@@ -2557,6 +2561,7 @@ public struct HealthResponse: Codable {
         case executable = "executable"
         case fingerprint = "fingerprint"
         case folderAccess = "folderAccess"
+        case fullDiskAccess = "fullDiskAccess"
         case ok = "ok"
         case pid = "pid"
         case prerequisites = "prerequisites"
@@ -2566,12 +2571,13 @@ public struct HealthResponse: Codable {
         case version = "version"
     }
 
-    public init(build: String?, capabilities: [String]?, executable: String?, fingerprint: String?, folderAccess: [FolderAccess]?, ok: Bool, pid: Int, prerequisites: Prerequisites?, ready: Readiness?, shells: ShellCount?, startedAt: Int, version: String) {
+    public init(build: String?, capabilities: [String]?, executable: String?, fingerprint: String?, folderAccess: [FolderAccess]?, fullDiskAccess: FullDiskAccess?, ok: Bool, pid: Int, prerequisites: Prerequisites?, ready: Readiness?, shells: ShellCount?, startedAt: Int, version: String) {
         self.build = build
         self.capabilities = capabilities
         self.executable = executable
         self.fingerprint = fingerprint
         self.folderAccess = folderAccess
+        self.fullDiskAccess = fullDiskAccess
         self.ok = ok
         self.pid = pid
         self.prerequisites = prerequisites
@@ -2627,6 +2633,38 @@ public enum FolderAccessStatus: String, Codable {
     case denied = "denied"
     case ok = "ok"
     case pending = "pending"
+}
+
+/// macOS, when launchd runs the daemon through the helper app: whether that helper has Full
+/// Disk Access. Absent: no helper, or not known yet.
+///
+/// Full Disk Access of the helper app macOS asks about for the daemon and its terminals
+/// (HealthResponse.fullDiskAccess).
+// MARK: - FullDiskAccess
+public struct FullDiskAccess: Codable {
+    /// Absolute path of the helper's executable, inside its .app.
+    public let helper: String
+    /// The terminals are covered too. false: the tmux server was started before the helper was
+    /// installed; it is covered once it has ended (a restart of the Mac).
+    public let sessions: Bool
+    public let status: FullDiskAccessStatus
+
+    public enum CodingKeys: String, CodingKey {
+        case helper = "helper"
+        case sessions = "sessions"
+        case status = "status"
+    }
+
+    public init(helper: String, sessions: Bool, status: FullDiskAccessStatus) {
+        self.helper = helper
+        self.sessions = sessions
+        self.status = status
+    }
+}
+
+public enum FullDiskAccessStatus: String, Codable {
+    case denied = "denied"
+    case granted = "granted"
 }
 
 /// The tools the daemon needs, as the daemon itself finds them (its PATH). Refreshed every

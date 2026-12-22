@@ -94,6 +94,7 @@ export async function setupCommand(ctx: CliContext, argv: readonly string[]): Pr
       expect: { version: DAEMON_VERSION, build: DAEMON_BUILD },
       start: !boolFlag(args, "no-start"),
       globalHooks: boolFlag(args, "global-hooks"),
+      ...(ctx.env.CCX_SETUP_HELPER ? { helper: ctx.env.CCX_SETUP_HELPER === "1" } : {}),
       ...(binDir ? { binDir } : {}),
       ...(ctx.env.PATH ? { path: ctx.env.PATH } : {}),
       ...(appBundleId ? { appBundleId } : {}),

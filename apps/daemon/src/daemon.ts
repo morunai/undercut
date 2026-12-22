@@ -19,6 +19,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import type { RecoveryInfo, RecoveryTerminal, ShellCount, Thread } from "@ccx/protocol";
 import { FolderAccess, type FolderProbe, folderGate, setFolderGate } from "./access";
+import { FullDiskAccess } from "./access/helper";
 import { agentSignalsFromHook } from "./agents";
 import { systemClock } from "./clock";
 import { type Config, type EnvSource, ensureToken, type LoadConfigOptions, loadConfig } from "./config";
@@ -73,6 +74,8 @@ export interface DaemonOptions {
   clock?: Clock;
   /** Tmux paste delay override (tests). */
   submitDelayMs?: number;
+  /** The helper app launchd runs this daemon through (access/helper.ts). */
+  helper?: string;
   /** Working-indicator poll period while a thread is working (default 1000 ms; 0 = off). */
   activityMs?: number;
   /** Open-elsewhere process scan period (default 10 000 ms; 0 = only on demand / hooks). */
@@ -199,7 +202,13 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       socket: config.tmux.socket,
       sessionName: config.tmux.sessionName,
       ...(opts.submitDelayMs === undefined ? {} : { submitDelayMs: opts.submitDelayMs }),
+      ...(opts.helper ? { helper: opts.helper } : {}),
     });
+    const fullDiskAccess = opts.helper
+      ? new FullDiskAccess({ helper: opts.helper, serverPid: () => tmux.serverPid() })
+      : undefined;
+    // The first check also lists the helper in System Settings, where the user can then turn it on.
+    void fullDiskAccess?.refresh();
 
     // What the periodic jobs below read of tmux: one listing for all of them, renewed when something changed.
     const tmuxFeed = new TmuxFeed({ tmux });
@@ -538,6 +547,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       build: DAEMON_BUILD,
       capabilities: [...DAEMON_CAPABILITIES],
       folderAccess: { list: () => folderAccess.list(), refresh: () => folderAccess.refresh() },
+      ...(fullDiskAccess ? { fullDiskAccess: () => fullDiskAccess.current() } : {}),
       pairing,
       outsideSessions: new OutsideSessions({ home: env.HOME || homedir(), ccxHome: config.home, env }),
       files: remoteFiles,

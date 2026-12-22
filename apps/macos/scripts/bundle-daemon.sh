@@ -44,6 +44,25 @@ else
   codesign --force -s "$identity" -o runtime --timestamp -i dev.ccx.daemon "$OUT/ccxd"
 fi
 codesign --verify --strict "$OUT/ccxd"
+
+# "Undercut Helper.app" (apps/macos/Helper), which macOS asks about instead of the daemon. Shipped as an archive, so
+# that only the copy `ccxd setup` installs is an app on this Mac. $CCX_HELPER_ID: another identity, for tests.
+helper=$(mktemp -d)
+trap 'rm -rf "$helper"' EXIT
+app="$helper/Undercut Helper.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$helper/AppIcon.iconset"
+cp "$HERE/../Helper/Info.plist" "$app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${CCX_HELPER_ID:-dev.ccx.helper}" "$app/Contents/Info.plist"
+cp "$HERE/../CcxMac/Support/Assets.xcassets/AppIcon.appiconset/"*.png "$helper/AppIcon.iconset/"
+iconutil -c icns -o "$app/Contents/Resources/AppIcon.icns" "$helper/AppIcon.iconset"
+env -u SDKROOT xcrun --sdk macosx clang -Wall -Wextra -Werror -O2 -arch arm64 -mmacosx-version-min=14.0 \
+  -o "$app/Contents/MacOS/ccx-helper" "$HERE/../Helper/main.c"
+if [ "$identity" = "-" ]; then codesign --force -s - "$app"
+else codesign --force -s "$identity" -o runtime --timestamp "$app"; fi
+codesign --verify --strict "$app"
+"$app/Contents/MacOS/ccx-helper" version > "$OUT/helper.version"
+tar --no-xattrs -cf "$OUT/helper.tar" -C "$helper" "Undercut Helper.app"
+
 "$OUT/ccxd" version --json > "$OUT/ccxd.version.json"
 rm -rf "$OUT/bin" "$OUT/VERSION" "$OUT/KIND" "$OUT/SOURCE"
 echo "bundle-daemon: $(cat "$OUT/ccxd.version.json") -> $OUT" >&2

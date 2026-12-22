@@ -1,4 +1,5 @@
 /** `ccx daemon`: run the daemon in the foreground until SIGINT/SIGTERM (launchd runs exactly this). */
+import { takeHelper } from "../access/helper";
 import { startDaemon } from "../daemon";
 import type { DaemonRunOptions } from "./context";
 import { EXIT } from "./errors";
@@ -10,7 +11,8 @@ function describeError(err: unknown): string {
 export async function runDaemon({ env, io, signal }: DaemonRunOptions): Promise<number> {
   const log = (message: string, err?: unknown) =>
     io.err(err === undefined ? `ccx daemon: ${message}` : `ccx daemon: ${message}: ${describeError(err)}`);
-  const daemon = await startDaemon({ env, log });
+  const helper = takeHelper(env, () => process.kill(process.pid, "SIGTERM"));
+  const daemon = await startDaemon({ env, log, ...(helper ? { helper } : {}) });
   // The token value is never printed; only where it lives.
   io.out(`ccx daemon ${daemon.server.urls.join(" ")} (token file ${daemon.config.tokenPath})`);
   const r = daemon.recovery;

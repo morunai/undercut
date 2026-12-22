@@ -21,6 +21,7 @@ import type { HealthResponse } from "@ccx/protocol";
 import { tempDir } from "../testing";
 import { ensureTerminalFiles } from "../threads/terminal";
 import type { ExecLike } from "./doctor";
+import { HELPER_APP, helperDir, helperExecutable } from "./helper";
 import type { InstallResult } from "./installer";
 import {
   appBundleIdOf,
@@ -191,6 +192,56 @@ describe("ccx setup", () => {
     expect(again.cli.status).toBe("unchanged");
     expect(again.launchAgent).toMatchObject({ status: "unchanged", action: "none" });
     expect(verbs(w.calls)).toEqual([]);
+  });
+
+  test("a shipped helper is installed, runs the daemon, and is not replaced by an update of the same version", async () => {
+    const w = world();
+    const ship = (version: string, content: string) => {
+      const src = tempDir("helper-");
+      const macos = join(src, HELPER_APP, "Contents", "MacOS");
+      mkdirSync(macos, { recursive: true });
+      writeFileSync(join(macos, "ccx-helper"), content, { mode: 0o755 });
+      spawnSync("tar", ["-cf", join(w.binary, "..", "helper.tar"), "-C", src, HELPER_APP]);
+      writeFileSync(join(w.binary, "..", "helper.version"), `${version}\n`);
+    };
+    const exe = helperExecutable(w.ccxHome);
+    const plist = () => readFileSync(launchAgentPath(w.home), "utf8");
+    const args = `<string>${exe}</string>\n    <string>run</string>\n    <string>${installedExecutable(w.ccxHome)}</string>\n    <string>daemon</string>`;
+
+    // An installation from before the helper: its agent is reloaded, once launchd has let the old one go.
+    await runSetup(w.opts, w.deps);
+    expect(plist()).not.toContain("ccx-helper");
+    ship("1", "one");
+    w.setBootoutLag(3);
+    w.calls.length = 0;
+    const first = await runSetup(w.opts, w.deps);
+    expect(first).toMatchObject({
+      ok: true,
+      helper: { path: exe, status: "created" },
+      launchAgent: { action: "reload" },
+    });
+    expect(plist()).toContain(args);
+    expect(w.calls.slice(-6).map((c) => c[1])).toEqual(["bootout", "print", "print", "print", "print", "bootstrap"]);
+
+    ship("1", "rebuilt");
+    expect((await runSetup(w.opts, w.deps)).helper?.status).toBe("unchanged");
+    expect(readFileSync(exe, "utf8")).toBe("one");
+    ship("2", "two");
+    expect((await runSetup(w.opts, w.deps)).helper?.status).toBe("updated");
+    expect(readFileSync(exe, "utf8")).toBe("two");
+
+    await runUninstall(w.opts, w.deps);
+    expect(existsSync(helperDir(w.ccxHome))).toBe(false);
+  });
+
+  test("an isolated instance has no helper unless asked", async () => {
+    const w = world();
+    writeFileSync(join(w.binary, "..", "helper.version"), "1\n");
+    writeFileSync(join(w.binary, "..", "helper.tar"), "broken");
+    expect((await runSetup({ ...w.opts, label: "dev.ccx.daemon.other" }, w.deps)).helper).toBeUndefined();
+    const r = await runSetup({ ...w.opts, label: "dev.ccx.daemon.other", helper: true }, w.deps);
+    expect(r.helper).toBeUndefined();
+    expect(r.notes.join()).toContain("could not unpack the helper");
   });
 
   test("prerequisites are reported apart from the service: running is not ready to start Claude", async () => {

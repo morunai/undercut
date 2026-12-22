@@ -491,6 +491,25 @@ prompt on the developer's machine).
 next step, if the device test shows "ccx" without the app's usage text or re-prompts after an update, is
 SMAppService (below).
 
+### The helper app (`Undercut Helper.app`)
+
+What replaced that plan for a build without a Developer ID. Two things made macOS ask again and again:
+
+- The daemon's identity is its hash, so each update is a new client.
+- The tmux server outlives the daemon that started it. When that daemon is gone, every process in the server becomes
+  responsible for itself, and each program is asked about separately (checked with
+  `responsibility_get_pid_responsible_for_pid`).
+
+So `ccx setup` installs a small app, `$CCX_HOME/helper/Undercut Helper.app` (`apps/macos/Helper/main.c`), and leaves it
+alone afterwards: only a raised `HELPER_VERSION` replaces it, and then the user has to allow it again. launchd runs
+`ccx-helper run ~/.ccx/bin/ccx daemon`, and the daemon starts the tmux server through `ccx-helper hold tmux …`, a
+helper process that is responsible for itself and lives as long as the server. Both are the same app to macOS.
+Isolated instances (another label) have no helper unless `CCX_SETUP_HELPER=1`; build one with its own
+`CCX_HELPER_ID` for that.
+
+`GET /v1/health` has `fullDiskAccess: {status: "granted" | "denied", sessions, helper}`; `sessions` is false while the
+tmux server is still one started without the helper.
+
 ### macOS app TODO
 
 1. **Sign `ccxd` with the app's Developer ID** (same Team ID, hardened runtime, a stable identifier such as

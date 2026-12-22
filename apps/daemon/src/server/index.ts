@@ -83,6 +83,7 @@ export interface ServerOptions {
   capabilities?: string[];
   /** GET /v1/health folderAccess, POST /v1/folder-access. */
   folderAccess?: HttpDeps["folderAccess"];
+  fullDiskAccess?: HttpDeps["fullDiskAccess"];
   /** Pairing routes and device tokens (pairing/service.ts). */
   pairing?: HttpDeps["pairing"];
   /** Tool checks for health (install/prereqs.ts). */
@@ -154,6 +155,7 @@ export function startServer(opts: ServerOptions): RunningServer {
       ...(opts.takeover ? { takeover: opts.takeover } : {}),
       ...(opts.terminals ? { terminals: opts.terminals } : {}),
       ...(opts.folderAccess ? { folderAccess: opts.folderAccess } : {}),
+      ...(opts.fullDiskAccess ? { fullDiskAccess: opts.fullDiskAccess } : {}),
       ...(opts.pairing ? { pairing: opts.pairing } : {}),
       ...(opts.outsideSessions ? { outsideSessions: opts.outsideSessions } : {}),
       ...(opts.history ? { history: opts.history } : {}),

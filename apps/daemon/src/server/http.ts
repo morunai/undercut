@@ -108,6 +108,8 @@ export interface HttpDeps {
   health: { version: string; startedAt: number; build?: string; capabilities?: string[] };
   /** macOS privacy folders (access/folders.ts): listed in GET /v1/health, probed by POST /v1/folder-access. */
   folderAccess?: FolderAccessRoutes;
+  /** HealthResponse.fullDiskAccess (access/helper.ts); undefined while unknown. */
+  fullDiskAccess?: () => HealthResponse["fullDiskAccess"];
   /**
    * Pairing and device tokens (pairing/service.ts). Absent → the pairing routes answer 501 and only the Mac's own
    * token authenticates.
@@ -321,6 +323,10 @@ function checkLaneId(id: string): string {
 const NOT_FOUND = (path: string) => errorResponse(new CcxError("not_found", `no route ${path}`));
 
 /** Build the request handler of one listener. Auth runs before routing. */
+function fullDiskAccessField(info: HealthResponse["fullDiskAccess"]): Pick<HealthResponse, "fullDiskAccess"> {
+  return info ? { fullDiskAccess: info } : {};
+}
+
 export function createFetchHandler(deps: HttpDeps) {
   const maxBody = deps.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const listener: ListenerClass = deps.listener ?? "local";
@@ -348,6 +354,7 @@ export function createFetchHandler(deps: HttpDeps) {
         ...(deps.health.build ? { build: deps.health.build } : {}),
         ...(deps.health.capabilities ? { capabilities: deps.health.capabilities } : {}),
         ...(deps.folderAccess ? { folderAccess: deps.folderAccess.list() } : {}),
+        ...fullDiskAccessField(deps.fullDiskAccess?.()),
         ...(deps.pairing ? { fingerprint: deps.pairing.fingerprint() } : {}),
         ...(deps.prerequisites ? prerequisiteFields(deps.prerequisites.get()) : {}),
         ...(deps.shells?.() ? { shells: deps.shells() as ShellCount } : {}),

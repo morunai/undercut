@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { folderGate } from "../access";
+import { HELPER_FAILED } from "../access/helper";
 import { CcxError } from "../errors";
 import {
   type CaptureOptions,
@@ -27,6 +28,8 @@ export interface CreateTmuxOptions extends TmuxOptions {
    * Enter that arrives in the same read as the paste (M0 drivers use ~300 ms). Default 300.
    */
   submitDelayMs?: number;
+  /** Starts the server through this helper (access/helper.ts). */
+  helper?: string;
   /**
    * Environment the tmux clients (and therefore a server they start) inherit, before scrubbing
    * CLAUDECODE, the parent-session markers of tmux/env.ts, ORCA_* and TMUX (D27; backend settings are kept).
@@ -171,6 +174,7 @@ export class CliTmux implements TmuxAdapter {
   /** Absolute tmux path when found on PATH (placeholders run it from inside panes). */
   readonly tmuxBin: string;
   protected readonly base: string[];
+  private readonly helper: string | undefined;
   protected readonly submitDelayMs: number;
   protected readonly clientEnv: Record<string, string>;
   /** UTF-8 LANG given to a server that has no locale (`utf8LocaleEnv`, or the daemon's own UTF-8 LANG). */
@@ -187,6 +191,7 @@ export class CliTmux implements TmuxAdapter {
     // -u: the client is UTF-8 whatever the locale (launchd gives no LANG). Without it tmux escapes tabs in
     // -F output and draws `❯` as `_` for attached clients.
     this.base = [this.tmuxBin, "-u", "-L", this.socket];
+    this.helper = opts.helper;
     this.submitDelayMs = opts.submitDelayMs ?? 300;
     const source = opts.env ?? process.env;
     const localeEnv = opts.localeEnv ?? utf8LocaleEnv(source);
@@ -217,9 +222,24 @@ export class CliTmux implements TmuxAdapter {
 
   async ensureSession(): Promise<void> {
     if (await this.hasSession()) return;
-    const r = await this.run(["new-session", "-d", "-s", this.sessionName, "-n", TMUX_PLACEHOLDER_WINDOW]);
+    const args = ["new-session", "-d", "-s", this.sessionName, "-n", TMUX_PLACEHOLDER_WINDOW];
+    const r = (await this.startHeld(args)) ?? (await this.run(args));
     // A concurrent ensureSession may have won the race; that is fine.
     if (r.code !== 0 && !(await this.hasSession())) throw tmuxError("new-session", r);
+  }
+
+  /**
+   * Runs the `new-session` that starts the server through the helper (access/helper.ts), so that macOS keeps asking
+   * about the helper after this daemon is gone. undefined: there is none, or it failed; start without it.
+   */
+  private async startHeld(args: readonly string[]): Promise<ExecResult | undefined> {
+    if (!this.helper) return undefined;
+    // `hold` reads the server's pid from the output.
+    const argv = [this.helper, "hold", ...this.base, ...args, "-P", "-F", "#{pid}"];
+    // tmux opens its working folder first: in a protected one it would wait there for the user's answer. Windows are
+    // given their own (newWindow).
+    const r = await exec(argv, { env: this.clientEnv, cwd: "/" }).catch(() => undefined);
+    return r?.code === HELPER_FAILED ? undefined : r;
   }
 
   async newWindow(

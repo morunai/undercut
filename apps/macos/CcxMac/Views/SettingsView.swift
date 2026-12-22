@@ -159,6 +159,46 @@ private struct Preview: View {
     }
 }
 
+/// "Stop macOS asking about folders": what is allowed now, and the way to the switch in System Settings.
+struct FullDiskAccessSection: View {
+    @Environment(AppModel.self) private var model
+    var access: FullDiskAccess
+
+    var body: some View {
+        let on = access.status == .granted
+        Section {
+            LabeledContent("Full Disk Access") {
+                HStack(spacing: 6) {
+                    Circle().fill(on ? Color.ccxStatusDoneDot : Color.ccxStatusNeedsInputDot).frame(width: 7, height: 7)
+                    Text(on ? "On" : "Off")
+                }
+            }
+            HStack {
+                Button(on ? "Open System Settings" : "Turn On in System Settings…") { model.daemon.openFullDiskAccessSettings() }
+                if !on, let helper = model.daemon.fullDiskAccessHelper {
+                    Button("Show Helper in Finder") { NSWorkspace.shared.activateFileViewerSelecting([helper]) }
+                        .help("If Undercut Helper is not in the list, drag it there")
+                }
+            }
+            if !access.sessions {
+                Label("Terminals that were already open are covered after you restart this Mac.", systemImage: "arrow.clockwise")
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+        } footer: {
+            Text(on
+                ? "Claude and everything else in \(Brand.name)'s terminals can read your files without macOS asking about each folder. Updates keep this."
+                : "macOS asks each time something in a terminal first reads your Desktop, Documents or another app's files. Turn on **Undercut Helper** once and it stops asking, also after updates. Claude, and every program you run in a terminal, can then read nearly everything on this Mac, including Mail and Messages.")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+        .task {
+            while !Task.isCancelled {
+                await model.daemon.refreshHealth()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+}
+
 private struct ServicePane: View {
     @Environment(AppModel.self) private var model
     @State private var confirmUninstall = false
@@ -188,6 +228,7 @@ private struct ServicePane: View {
                 Text("The background service keeps your Claude sessions running in a private tmux server, even when this window is closed. Restarting or removing it never stops a running claude.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
+            if let access = daemon.fullDiskAccess { FullDiskAccessSection(access: access) }
             Section {
                 HStack {
                     Button("Restart Service") {

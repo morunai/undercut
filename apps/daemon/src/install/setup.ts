@@ -43,6 +43,7 @@ import type { HealthResponse, Prerequisites } from "@ccx/protocol";
 import { ensureCcxHome, HOME_MARKER } from "../config";
 import { isShimFile } from "../threads/terminal";
 import { type ExecLike, LAUNCHD_LABEL } from "./doctor";
+import { helperDir, installHelper, removeHelper } from "./helper";
 import {
   type CcxInstallOptions,
   claudeConfigDir,
@@ -89,6 +90,11 @@ export interface SetupOptions {
    * a key not given keeps the value the installed LaunchAgent already has, an empty value removes it.
    */
   settings?: Readonly<Record<string, string | undefined>>;
+  /**
+   * Run the daemon through the helper app (install/helper.ts). Default: only the user's own installation (the default
+   * label), so that isolated instances never show up under its name in System Settings.
+   */
+  helper?: boolean;
 }
 
 /**
@@ -181,6 +187,8 @@ export interface SetupReport {
   version: string;
   build: string;
   executable: { path: string; status: StepStatus };
+  /** The helper app launchd runs the daemon through (install/helper.ts). */
+  helper?: { path: string; status: StepStatus };
   hooksDir: string;
   cli: { path?: string; target: string; status: StepStatus; onPath: boolean; note?: string };
   launchAgent: { path: string; status: StepStatus; action: "bootstrap" | "reload" | "kickstart" | "none" | "skipped" };
@@ -272,6 +280,8 @@ export function appBundleIdOf(executable: string): string | undefined {
 
 export function renderLaunchAgent(o: {
   executable: string;
+  /** Runs the daemon through this helper (install/helper.ts). */
+  helper?: string;
   home: string;
   ccxHome: string;
   path: string;
@@ -302,7 +312,7 @@ export function renderLaunchAgent(o: {
   <string>${xml(o.label ?? LAUNCH_AGENT_LABEL)}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${xml(o.executable)}</string>
+${(o.helper ? [o.helper, "run"] : []).map((a) => `    <string>${xml(a)}</string>\n`).join("")}    <string>${xml(o.executable)}</string>
     <string>daemon</string>
   </array>
   <key>WorkingDirectory</key>
@@ -570,8 +580,18 @@ async function runSetupSteps(o: SetupOptions, deps: SetupDeps): Promise<SetupRep
     const value = o.settings?.[key] !== undefined ? o.settings[key] : kept[key];
     if (value) settings[key] = value;
   }
+  let helper: SetupReport["helper"];
+  if (o.source.kind === "binary" && o.platform === "darwin" && (o.helper ?? label === LAUNCH_AGENT_LABEL)) {
+    try {
+      helper = installHelper(o.ccxHome, o.source.path);
+    } catch (err) {
+      // The daemon runs without it; macOS then asks about each program again after updates.
+      notes.push(errText(err));
+    }
+  }
   const plist = renderLaunchAgent({
     executable: executable.path,
+    ...(helper ? { helper: helper.path } : {}),
     home: o.home,
     ccxHome: o.ccxHome,
     path: daemonPath(o.home, o.path),
@@ -604,6 +624,7 @@ async function runSetupSteps(o: SetupOptions, deps: SetupDeps): Promise<SetupRep
     version: o.expect.version,
     build: o.expect.build,
     executable,
+    ...(helper ? { helper } : {}),
     hooksDir,
     cli,
     launchAgent: { path: plistPath, status: plistStatus, action: "skipped" },
@@ -663,7 +684,12 @@ async function runSetupSteps(o: SetupOptions, deps: SetupDeps): Promise<SetupRep
   } else if (plistStatus !== "unchanged") action = "reload";
   else if (executable.status !== "unchanged" || stale || !running) action = "kickstart";
 
-  if (action === "reload") await launchctl(deps, ["bootout", service]);
+  if (action === "reload") {
+    await launchctl(deps, ["bootout", service]);
+    // launchd lets the old daemon finish first, and refuses the same label until then.
+    const gone = Date.now() + BOOTOUT_WAIT_MS;
+    while ((await serviceState(deps, service)).state === "present" && Date.now() < gone) await sleep(100);
+  }
   if (action === "bootstrap" || action === "reload") {
     const r = await launchctl(deps, ["bootstrap", domain, plistPath]);
     if (r.code !== 0) {
@@ -877,6 +903,14 @@ export async function runUninstall(
   if (installed.has(exe)) {
     if (rm(exe)) report.executable = "removed";
     else if (existsSync(exe)) report.executable = "failed";
+  }
+
+  try {
+    if (removeHelper(o.ccxHome)) report.executable = "removed";
+    rmEmptyDir(helperDir(o.ccxHome), notes);
+  } catch (err) {
+    failed = true;
+    notes.push(`could not remove the helper app: ${errText(err)}`);
   }
 
   try {

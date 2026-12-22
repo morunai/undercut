@@ -2739,8 +2739,13 @@ export type HealthResponse = {
      * "Folder access".
      */
     folderAccess?: FolderAccess[];
-    ok:            boolean;
-    pid:           number;
+    /**
+     * macOS, when launchd runs the daemon through the helper app: whether that helper has Full
+     * Disk Access. Absent: no helper, or not known yet.
+     */
+    fullDiskAccess?: FullDiskAccess;
+    ok:              boolean;
+    pid:             number;
     /**
      * The tools the daemon needs, as the daemon itself finds them (its PATH). Refreshed every
      * minute; POST /v1/prerequisites rechecks now. Absent until the first check finished (a
@@ -2796,6 +2801,28 @@ export type FolderAccessKind = "desktop" | "documents" | "downloads" | "icloud" 
  * `pending`: not answered yet (the macOS prompt may be on screen) or not probed yet.
  */
 export type FolderAccessStatus = "ok" | "denied" | "pending";
+
+/**
+ * macOS, when launchd runs the daemon through the helper app: whether that helper has Full
+ * Disk Access. Absent: no helper, or not known yet.
+ *
+ * Full Disk Access of the helper app macOS asks about for the daemon and its terminals
+ * (HealthResponse.fullDiskAccess).
+ */
+export type FullDiskAccess = {
+    /**
+     * Absolute path of the helper's executable, inside its .app.
+     */
+    helper: string;
+    /**
+     * The terminals are covered too. false: the tmux server was started before the helper was
+     * installed; it is covered once it has ended (a restart of the Mac).
+     */
+    sessions: boolean;
+    status:   FullDiskAccessStatus;
+}
+
+export type FullDiskAccessStatus = "granted" | "denied";
 
 /**
  * The tools the daemon needs, as the daemon itself finds them (its PATH). Refreshed every
