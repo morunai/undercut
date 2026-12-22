@@ -22,6 +22,8 @@ import Foundation
 ///     -ccxMockError YES         the mock starts with an error card on screen
 ///     -ccxFilter input|working|all  the home list's triage filter
 ///     -ccxNoNotificationPrompt YES  never ask for notification permission (UI tests)
+///     -ccxNotificationsDenied YES  as if notifications were refused
+///     -ccxPhoneOffline YES      as if this iPhone had no network (with `-ccxMockScript offline`)
 ///     -ccxDraftAttachments YES  the composer starts with a sample photo and file attached (mock screenshots)
 ///     -ccxKeepDrafts YES        the mock keeps the drafts of the last launch
 ///     -ccxMockUploadDelay <s>   the mock takes this long to receive a photo or file
@@ -61,6 +63,8 @@ struct LaunchOptions: Sendable {
     var uploadDelay: Double = 0
     var mockNew: String?
     var mockChat: String?
+    var phoneOffline = false
+    var notificationsDenied = false
 
     var usesMock: Bool { mockScript != nil && mockPairing == nil }
 
@@ -87,6 +91,8 @@ struct LaunchOptions: Sendable {
         o.keepDrafts = defaults.bool(forKey: "ccxKeepDrafts")
         o.uploadDelay = defaults.double(forKey: "ccxMockUploadDelay")
         o.mockChat = defaults.string(forKey: "ccxMockChat")
+        o.phoneOffline = defaults.bool(forKey: "ccxPhoneOffline")
+        o.notificationsDenied = defaults.bool(forKey: "ccxNotificationsDenied")
         o.mockNew = defaults.string(forKey: "ccxMockNew")
         o.prefillURL = environment["CCX_CONNECT_URL"].flatMap { $0.isEmpty ? nil : $0 }
         o.prefillToken = environment["CCX_CONNECT_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }

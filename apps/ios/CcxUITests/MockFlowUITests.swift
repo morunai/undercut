@@ -187,6 +187,28 @@ final class MockFlowUITests: XCTestCase {
     }
 
     @MainActor
+    func testWithoutANetworkTheBannerSaysItIsThisIPhone() {
+        let app = launch(["-ccxMockScript", "offline", "-ccxScreen", "thread", "-ccxThread", "thr_ci_triage", "-ccxPhoneOffline", "YES"])
+        XCTAssertTrue(app.element("banner.offline").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["This iPhone is offline"].exists)
+        XCTAssertFalse(app.element("banner.retry").exists)
+        screenshot(app, "offline-iphone")
+    }
+
+    @MainActor
+    func testTheConnectionMenuSaysWhenNotificationsAreOff() {
+        for denied in [true, false] {
+            let app = launch(["-ccxMockScript", "none", "-ccxScreen", "home"] + (denied ? ["-ccxNotificationsDenied", "YES"] : []))
+            let pill = app.element("connection.pill")
+            XCTAssertTrue(pill.waitForExistence(timeout: 10))
+            pill.tap()
+            XCTAssertTrue(app.buttons["Reconnect"].waitForExistence(timeout: 5))
+            XCTAssertEqual(app.buttons["Notifications Are Off"].exists, denied)
+            if denied { screenshot(app, "notifications-off") }
+        }
+    }
+
+    @MainActor
     func testConnectScreenRefusesPlainHTTPOutsideTailscale() {
         let app = launch(["-ccxResetConfig", "YES"],
                          env: ["CCX_CONNECT_URL": "http://192.168.1.20:47800", "CCX_CONNECT_TOKEN": "not-a-real-token"])

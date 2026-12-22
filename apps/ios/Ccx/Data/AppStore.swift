@@ -774,7 +774,9 @@ final class AppStore {
 
     func deleteTerminal(_ terminalId: String) async {
         do {
-            try await client.deleteTerminal(terminalId: terminalId)
+            do {
+                try await client.deleteTerminal(terminalId: terminalId)
+            } catch let error as DaemonClientError where error.status == 404 {} // already gone
             apply(.terminalRemoved(terminalId: terminalId))
         } catch {
             lastError = AppError("Couldn't stop the terminal", error)

@@ -212,21 +212,25 @@ struct AuxTerminalScreen: View {
                             Button("Stop", systemImage: "stop.circle", role: .destructive) {
                                 if t?.stopWarning == nil { stop() } else { stopping = t }
                             }
+                            .accessibilityIdentifier("auxterminal.stop")
                         } label: {
                             Image(systemName: "ellipsis")
                         }
                         .accessibilityLabel("More")
+                        .accessibilityIdentifier("auxterminal.more")
                     }
                 }
         }
         .confirmsStop($stopping) { _ in stop() }
+        .showsErrors()
+        // Stopped, here or elsewhere. One that could not be stopped stays on screen.
+        .onChange(of: t == nil) { _, gone in
+            if gone { dismiss() }
+        }
     }
 
     private func stop() {
-        Task {
-            await store.deleteTerminal(terminalId)
-            dismiss()
-        }
+        Task { await store.deleteTerminal(terminalId) }
     }
 }
 

@@ -14,7 +14,7 @@ struct CcxApp: App {
         let router = Router(options: options)
         let model = AppModel(options: options)
         _model = State(initialValue: model)
-        network = NetworkWatcher { model.store?.wake() }
+        network = NetworkWatcher { model.hasNetwork($0) } changed: { model.store?.wake() }
         _router = State(initialValue: router)
         Notifier.shared.install()
         Notifier.shared.openThread = { threadId, projectId in router.openThread(threadId, projectId: projectId) }
@@ -27,6 +27,7 @@ struct CcxApp: App {
                 .environment(router)
                 .preferredColorScheme(.dark)
                 .tint(Color.ccxAccentDefault)
+                .task { await model.checkNotifications() }
         }
         .onChange(of: scenePhase) { _, phase in
             Notifier.shared.sceneBecame(active: phase == .active)
@@ -35,6 +36,8 @@ struct CcxApp: App {
                 wasInBackground = true
                 model.store?.drafts.flush()
             }
+            // Allowed or not is changed in Settings.
+            if phase == .active { Task { await model.checkNotifications() } }
             if phase == .active, wasInBackground {
                 wasInBackground = false
                 model.store?.wake()

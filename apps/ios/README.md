@@ -60,7 +60,8 @@ Bedrock, GLM, …): it only talks to the Undercut daemon, never to Anthropic, an
   ways, `resize` text frames. No SSH. It is the same tmux window as on the Mac, in a view session with the status bar
   off. The phone attaches as a **viewer** (QA Q3): it never resizes the Mac's window. It renders the window at the
   controller's columns × rows (`GET …/size-control`, polled every 3 s and on `role` frames), fitted to the phone's
-  width; pinch to zoom, drag to pan. The chip "Mac size · 120×36" explains this and offers "Use This iPhone's Size"
+  width; pinch to zoom, then drag to pan. Otherwise a drag scrolls: it goes out as mouse wheel reports, one per line
+  (`?lineScroll=true`). Taps are never reported to the program. The chip "Mac size · 120×36" explains this and offers "Use This iPhone's Size"
   (`POST …/size-control` with its own `clientId`) and "Give the Size Back". Lane shells attach as `primary`.
 - **Workspace lanes** (ADR 0003): the thread header's branch menu lists the git worktrees the session created;
   tapping one opens a shell in it (`POST /v1/lanes/:id/shell` + `WS /v1/lanes/:id/pty`).
@@ -73,12 +74,13 @@ Bedrock, GLM, …): it only talks to the Undercut daemon, never to Anthropic, an
   different Mac (fingerprint). A revoked device (`device.revoked`, a 4401 close, or a 401 to the device token) goes
   back to pairing with the reason. "Connect with a Token" keeps the old URL + `ccx token` form.
   The event stream reconnects by itself (1, 2, 4, 8, then every 15 s), and transcripts reload after a reconnect.
-  Coming back to the app or another network reconnects at once; "Offline" shows only after 3 s. An open terminal
+  Coming back to the app or another network reconnects at once; "Offline" shows only after 3 s, and says when it is this iPhone that has no network. An open terminal
   whose connection was lost attaches again by itself (5 tries), then offers Reconnect.
 - **Notifications**: local ones (UNUserNotificationCenter) for a new permission request or `needs_input` while the
   app is in the background, one per thread; tapping opens the thread. There is no push/APNs: iOS suspends the app
   about half a minute after it leaves the screen (the app asks for that background time), so alerts arrive only while
-  it is open or just closed. Pairing says so.
+  it is open or just closed. Pairing says so. Refused in iOS, the connection menu says "Notifications Are Off" and opens
+  Settings.
 
 ## Build
 
@@ -137,7 +139,8 @@ access.
 These are for screenshots, UI tests and debugging (see `Ccx/App/LaunchOptions.swift`):
 
 - `-ccxMockScript demo|none|offline`: use the in-memory mock daemon instead of a real one. `none` freezes it,
-  `offline` drops it a second after launch (offline banner).
+  `offline` drops it a second after launch (offline banner; with `-ccxPhoneOffline YES` as if this iPhone had no network).
+- `-ccxNotificationsDenied YES`: as if notifications were refused.
 - `-ccxScreen home|threads|thread|background|permission|terminal`, `-ccxProject <id>`, `-ccxThread <id>`,
   `-ccxAgent <id>`: deep links.
 - `-ccxResetConfig YES`: forget the saved daemon.
@@ -173,7 +176,7 @@ IOS_E2E_ROOT=/path/to/scratch IOS_E2E_SIMULATOR_ID=<udid> bun apps/ios/e2e/run-p
 
 Starts an isolated daemon (temp `CCX_HOME`, tmux `-L ccx-ios-pair`, port 47891, `CCX_TAILSCALE=off`,
 `CCX_PAIRING_ALLOW_LOOPBACK=1` so the simulator may claim), opens the pairing window, approves the phone's claim through
-the loopback API, plays the Mac's terminal at 120×36, waits until the phone takes size control, revokes the device, and
+the loopback API, plays the Mac's terminal at 120×36, waits until the phone takes size control and has scrolled and tapped in the terminal, revokes the device, and
 runs `LivePairingE2ETests` for the phone side. Screenshots: `screenshots/final/live-*.png`.
 
 ## End to end against a real daemon and real claude

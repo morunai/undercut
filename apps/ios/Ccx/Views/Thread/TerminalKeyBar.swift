@@ -7,9 +7,12 @@ final class TerminalKeyBar: UIInputView, UIInputViewAudioFeedback {
     enum Key: String, CaseIterable {
         case escape, control, tab, shiftTab, up, down, left, right, slash, pipe, tilde
 
-        /// What it types. Control changes the next key instead.
-        func bytes(applicationCursor: Bool) -> [UInt8] {
-            func arrow(_ letter: Character) -> [UInt8] { [0x1b, applicationCursor ? 0x4f : 0x5b, letter.asciiValue!] }
+        /// What it types. Control itself changes the next key instead; of these keys only the arrows and the slash have a
+        /// control version.
+        func bytes(applicationCursor: Bool, control: Bool = false) -> [UInt8] {
+            func arrow(_ letter: Character) -> [UInt8] {
+                control ? Array("\u{1b}[1;5\(letter)".utf8) : [0x1b, applicationCursor ? 0x4f : 0x5b, letter.asciiValue!]
+            }
             return switch self {
             case .escape: [0x1b]
             case .control: []
@@ -19,7 +22,7 @@ final class TerminalKeyBar: UIInputView, UIInputViewAudioFeedback {
             case .down: arrow("B")
             case .right: arrow("C")
             case .left: arrow("D")
-            case .slash: Array("/".utf8)
+            case .slash: control ? [0x1f] : Array("/".utf8)
             case .pipe: Array("|".utf8)
             case .tilde: Array("~".utf8)
             }
@@ -139,7 +142,8 @@ final class TerminalKeyBar: UIInputView, UIInputViewAudioFeedback {
             control?.isSelected = terminal.controlModifier
         } else {
             (terminal as? SizedTerminalView)?.onTyped?()
-            terminal.send(key.bytes(applicationCursor: terminal.getTerminal().applicationCursor))
+            terminal.send(key.bytes(applicationCursor: terminal.getTerminal().applicationCursor, control: terminal.controlModifier))
+            terminal.controlModifier = false
         }
     }
 

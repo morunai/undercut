@@ -15,7 +15,27 @@ struct TerminalKeyBarTests {
         #expect(TerminalKeyBar.Key.control.bytes(applicationCursor: false).isEmpty)
     }
 
-    /// Control stays down until the next key; a key without a letter leaves it alone.
+    @Test func controlChangesArrowsAndSlashOnly() {
+        typealias Key = TerminalKeyBar.Key
+        for (key, letter) in [(Key.up, "A"), (.down, "B"), (.right, "C"), (.left, "D")] {
+            for application in [false, true] {
+                #expect(key.bytes(applicationCursor: application, control: true) == Array("\u{1b}[1;5\(letter)".utf8))
+            }
+        }
+        #expect(Key.slash.bytes(applicationCursor: false, control: true) == [0x1f])
+        for key in [Key.escape, .control, .tab, .shiftTab, .pipe, .tilde] {
+            #expect(key.bytes(applicationCursor: false, control: true) == key.bytes(applicationCursor: false))
+        }
+    }
+
+    @Test func whatIsPastedCannotEndThePasteOrPressKeys() {
+        #expect(TerminalPaste.clean("a\u{1b}[201~b") == "a[201~b")
+        #expect(TerminalPaste.clean("x\r\ny\nz") == "x\ry\rz")
+        #expect(TerminalPaste.clean("a\tb\u{0}\u{3}\u{7f}\u{9b}c") == "a\tbc")
+        #expect(TerminalPaste.clean("Đường 👨‍👩‍👧") == "Đường 👨‍👩‍👧")
+    }
+
+    /// Control stays down until the next key.
     @MainActor @Test func controlIsStickyAndLetsGo() throws {
         let terminal = SizedTerminalView(frame: CGRect(x: 0, y: 0, width: 402, height: 400), font: .monospacedSystemFont(ofSize: 10, weight: .regular))
         let bar = TerminalKeyBar(terminal: terminal)
@@ -35,6 +55,10 @@ struct TerminalKeyBarTests {
         #expect(!control.isSelected && !terminal.controlModifier)
         #expect(typed == 1)
         control.sendActions(for: .primaryActionTriggered)
+        try #require(find("terminal.key.left", in: bar)).sendActions(for: .touchDown)
+        #expect(!control.isSelected && !terminal.controlModifier)
+        try #require(find("terminal.key.left", in: bar)).sendActions(for: .touchUpInside)
+        control.sendActions(for: .primaryActionTriggered)
         for id in ["paste", "hide", "escape"] {
             let key = try #require(find("terminal.key.\(id)", in: bar))
             #expect(key.bounds.width >= 44 && key.bounds.height >= 44)
@@ -44,5 +68,29 @@ struct TerminalKeyBarTests {
             try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
             try picture.pngData()?.write(to: URL(filePath: folder).appending(path: "terminal-keys.png"))
         }
+    }
+
+    @Test func aDragBecomesWholeWheelReports() {
+        var steps = WheelSteps()
+        #expect(steps.take(0, step: 13) == 0)
+        #expect(steps.take(12, step: 13) == 0)
+        #expect(steps.take(2, step: 13) == 1) // 1 left over
+        #expect(steps.take(38, step: 13) == 3)
+        #expect(steps.take(-12, step: 13) == 0)
+        #expect(steps.take(-28, step: 13) == -3)
+    }
+
+    /// Zoomed in on the Mac's grid a drag pans; otherwise it is for the terminal.
+    @MainActor @Test func aDragScrollsUnlessThereIsSomethingToPan() {
+        let terminal = SizedTerminalView(frame: CGRect(x: 0, y: 0, width: 402, height: 600), font: .monospacedSystemFont(ofSize: 10, weight: .regular))
+        let zoom = TerminalZoomView(terminal: terminal)
+        zoom.layoutIfNeeded()
+        #expect(zoom.fitsHeight && terminal.frame.size == zoom.bounds.size)
+        zoom.setGrid(.init(cols: 120, rows: 36))
+        zoom.layoutIfNeeded()
+        #expect(zoom.fitsHeight)
+        zoom.zoomScale = zoom.maximumZoomScale
+        #expect(!zoom.fitsHeight)
+        #expect(!terminal.isScrollEnabled && !terminal.allowMouseReporting)
     }
 }

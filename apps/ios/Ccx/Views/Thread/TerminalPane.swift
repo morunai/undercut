@@ -189,7 +189,7 @@ private struct SizeControlInfo: View {
                 .foregroundStyle(Color.ccxTextPrimary)
             Text(alone ? "The terminal is sized for this iPhone. No other screen is showing it." : bridge.info.role == .primary
                  ? "The terminal fits this iPhone, so it is narrow on the Mac too. The Mac gets its size back when you leave or when someone types there. Terminals open like this until you give the size back here."
-                 : "Pinch to zoom, drag to pan. With this iPhone's size the terminal fits the screen, and is narrow on the Mac too until you leave or someone types there.")
+                 : "Pinch to zoom, drag to scroll; zoomed in, drag to pan. With this iPhone's size the terminal fits the screen, and is narrow on the Mac too until you leave or someone types there.")
                 .font(CCXFont.row)
                 .foregroundStyle(Color.ccxTextSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -408,7 +408,7 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
     private let target: PtyTarget
     private let bridge: TerminalBridge
     private let onLink: (TerminalLink) -> Void
-    weak var view: TerminalView?
+    weak var view: SizedTerminalView?
     weak var zoom: TerminalZoomView?
     private var connection: PtyConnection?
     private var screenUsed = false
@@ -502,6 +502,7 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
             quiet?.cancel()
             quiet = nil
             reattach.attached()
+            view?.linesPerReport = connection.scrollsByLine ? 1 : 5
             link = .ready
         case .closed(let why), .failed(let why):
             if connection.hasUnansweredInput { bridge.lostInput = .now }
@@ -587,7 +588,8 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
                 if fits {
                     // Who has the size now is who gets it back.
                     await self?.refreshSize()
-                    _ = await self?.bridge.takeSize()
+                    // On its own: the `role` frame that answers it cancels this poll, and a cancelled request counts as refused.
+                    _ = await Task { await self?.bridge.takeSize() }.value
                 }
                 while !Task.isCancelled {
                     await self?.refreshSize()
@@ -665,8 +667,8 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
 }
 
 /// Hosts the terminal. With a grid (viewer of the Mac's window) the terminal gets exactly that many columns × rows
-/// and this scroll view fits it to the width, pinch to zoom, drag to pan; without one it fills the view (the phone
-/// sets the size).
+/// and this scroll view fits it to the width, pinch to zoom, drag to pan when that makes it taller than the view; without
+/// one it fills the view (the phone sets the size).
 final class TerminalZoomView: UIScrollView, UIScrollViewDelegate {
     let terminal: SizedTerminalView
     private(set) var grid: TerminalSizing.Grid?
@@ -678,6 +680,12 @@ final class TerminalZoomView: UIScrollView, UIScrollViewDelegate {
         self.terminal = terminal
         super.init(frame: terminal.frame)
         addSubview(terminal)
+        // What is attached is tmux's alternate screen: the history is tmux's, there is none to scroll here.
+        terminal.isScrollEnabled = false
+        // SwiftTerm reports each tap and drag as the middle button, and tmux pastes on that.
+        terminal.allowMouseReporting = false
+        terminal.addGestureRecognizer(terminal.wheelPan)
+        panGestureRecognizer.require(toFail: terminal.wheelPan)
         delegate = self
         bouncesZoom = true
         showsVerticalScrollIndicator = true
@@ -689,6 +697,9 @@ final class TerminalZoomView: UIScrollView, UIScrollViewDelegate {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Nothing to pan up or down: a drag is for the terminal.
+    var fitsHeight: Bool { contentSize.height <= bounds.height + 1 }
 
     func setGrid(_ new: TerminalSizing.Grid?) {
         guard new != grid else { return }
@@ -722,7 +733,6 @@ final class TerminalZoomView: UIScrollView, UIScrollViewDelegate {
             let content = TerminalSizing.contentSize(grid, cell: TerminalSizing.cellSize(font: terminal.font))
             terminal.frame = CGRect(origin: .zero, size: content)
             contentSize = content
-            terminal.isScrollEnabled = false
             let z = TerminalSizing.zoom(content: content, viewport: bounds.size)
             minimumZoomScale = z.minimum
             maximumZoomScale = z.maximum
@@ -733,7 +743,6 @@ final class TerminalZoomView: UIScrollView, UIScrollViewDelegate {
             maximumZoomScale = 1
             terminal.frame = CGRect(origin: .zero, size: bounds.size)
             contentSize = bounds.size
-            terminal.isScrollEnabled = true
             accessibilityValue = "fill"
         }
         updateRenderScale()
@@ -767,10 +776,45 @@ final class TerminalZoomView: UIScrollView, UIScrollViewDelegate {
     }
 }
 
-/// Keeps the cursor steady when the program asks for a blinking one (DECSCUSR).
+/// Turns a finger drag into the mouse wheel, cleans what is pasted, and keeps the cursor steady when the program asks for
+/// a blinking one (DECSCUSR).
 final class SizedTerminalView: TerminalView {
     /// A key, a paste or a key of the bar; not the emulator's own replies.
     var onTyped: (() -> Void)?
+
+    /// How far tmux scrolls for one wheel report.
+    var linesPerReport = 5
+    private(set) lazy var wheelPan: UIPanGestureRecognizer = {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(wheel))
+        pan.maximumNumberOfTouches = 1
+        return pan
+    }()
+    private var steps = WheelSteps()
+
+    override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        guard recognizer === wheelPan else { return super.gestureRecognizerShouldBegin(recognizer) }
+        let v = wheelPan.velocity(in: self)
+        // With a selection a drag moves its ends (SwiftTerm).
+        return abs(v.y) > abs(v.x) && !selectionActive && (superview as? TerminalZoomView)?.fitsHeight != false
+    }
+
+    @objc private func wheel(_ pan: UIPanGestureRecognizer) {
+        guard pan.state == .changed else { return steps = WheelSteps() }
+        let cell = TerminalSizing.cellSize(font: font)
+        let n = steps.take(pan.translation(in: self).y, step: cell.height * CGFloat(linesPerReport))
+        pan.setTranslation(.zero, in: self)
+        let t = getTerminal()
+        guard n != 0, t.mouseMode != .off else { return }
+        let at = pan.location(in: self)
+        let flags = t.encodeButton(button: n > 0 ? 4 : 5, release: false, shift: false, meta: false, control: false)
+        for _ in 0..<min(abs(n), 50) {
+            t.sendEvent(buttonFlags: flags, x: min(max(Int(at.x / cell.width), 0), t.cols - 1),
+                        y: min(max(Int(at.y / cell.height), 0), t.rows - 1))
+        }
+    }
+
+    /// SwiftTerm would add its own drag here.
+    override func mouseModeChanged(source: Terminal) {}
 
     override func insertText(_ text: String) {
         onTyped?()
@@ -778,8 +822,11 @@ final class SizedTerminalView: TerminalView {
     }
 
     override func paste(_ sender: Any?) {
+        controlModifier = false
+        let text = TerminalPaste.clean(UIPasteboard.general.string ?? "")
+        guard !text.isEmpty else { return }
         onTyped?()
-        super.paste(sender)
+        send(txt: getTerminal().bracketedPasteMode ? "\u{1b}[200~\(text)\u{1b}[201~" : text)
     }
 
     override func cursorStyleChanged(source: Terminal, newStyle: CursorStyle) {
@@ -789,5 +836,14 @@ final class SizedTerminalView: TerminalView {
         case .blinkBar, .steadyBar: .steadyBar
         }
         super.cursorStyleChanged(source: source, newStyle: steady)
+    }
+}
+
+enum TerminalPaste {
+    /// Without control characters, of which Esc could end the paste early, and with Return for line ends as a keyboard types.
+    static func clean(_ text: String) -> String {
+        var clean = String.UnicodeScalarView()
+        clean.append(contentsOf: text.unicodeScalars.filter { $0.properties.generalCategory != .control || "\t\r\n".unicodeScalars.contains($0) })
+        return String(clean).replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
     }
 }

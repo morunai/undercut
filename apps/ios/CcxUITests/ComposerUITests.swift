@@ -168,4 +168,23 @@ final class ComposerUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         screenshot(app, "long-draft")
     }
+
+    @MainActor
+    func testATapInTheChatClosesTheKeyboard() {
+        let app = launch("thr_ci_triage", ["-ccxChatTop", "YES"])
+        app.element("composer.field").tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.element("chat.user").tap()
+        wait(for: app.keyboards.firstMatch, "exists == false", timeout: 5)
+        app.element("chat.fold").tap()
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Inspected the failing run")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        app.element("composer.field").tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        wait(for: row, "hittable == true", timeout: 5)
+        row.tap()
+        XCTAssertTrue(app.staticTexts["Command"].waitForExistence(timeout: 5))
+        app.element("sheet.close").tap()
+        wait(for: app.keyboards.firstMatch, "exists == false", timeout: 5)
+    }
 }

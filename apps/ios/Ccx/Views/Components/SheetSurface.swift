@@ -6,8 +6,11 @@ extension View {
     func sheetSurface() -> some View {
         presentationBackground(Color.ccxSurfaceRaised)
             .presentationDragIndicator(.visible)
-            .modifier(SheetErrors())
+            .showsErrors()
     }
+
+    /// For what covers the app's own error card.
+    func showsErrors() -> some View { modifier(SheetErrors()) }
 }
 
 extension View {

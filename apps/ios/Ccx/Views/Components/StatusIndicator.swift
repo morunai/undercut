@@ -77,6 +77,7 @@ struct AgentStatusDot: View {
 struct ConnectionPill: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
     @State private var changing = false
 
     var body: some View {
@@ -89,6 +90,14 @@ struct ConnectionPill: View {
                         changing = true
                     }
                     .accessibilityIdentifier("connection.disconnect")
+                }
+            }
+            if model.notificationsDenied {
+                Section {
+                    Button("Notifications Are Off", systemImage: "bell.slash") {
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                    }
+                    .accessibilityIdentifier("connection.notificationsOff")
                 }
             }
         } label: {
@@ -133,37 +142,64 @@ struct ConnectionPill: View {
     }
 }
 
+/// What to say while offline: whether the Mac doesn't answer, or this iPhone has no network to ask it over.
+struct OfflineNotice: Equatable {
+    var title: String
+    var detail: String
+    /// The same in the banner's two lines.
+    var banner: String
+    var bannerDetail: String
+    var symbol: String
+    /// Trying again by hand can help.
+    var showsRetry: Bool
+
+    static func of(reason: String, phoneOffline: Bool) -> OfflineNotice {
+        phoneOffline
+            ? OfflineNotice(title: "This iPhone is offline",
+                            detail: "Reconnect to Wi-Fi or cellular. \(Brand.name) reconnects by itself.",
+                            banner: "This iPhone is offline", bannerDetail: "Reconnects when the network is back",
+                            symbol: "wifi.slash", showsRetry: false)
+            : OfflineNotice(title: "Can't reach the daemon",
+                            detail: "Check that \(Brand.name) is running on your Mac and Tailscale is connected. Retrying automatically.\n\(reason)",
+                            banner: "Offline · retrying", bannerDetail: reason,
+                            symbol: "wifi.exclamationmark", showsRetry: true)
+    }
+}
+
 /// Daemon unreachable: shown instead of an empty list so "offline" never
 /// looks like "no projects".
 struct OfflineView: View {
     @Environment(AppStore.self) private var store
+    @Environment(AppModel.self) private var model
     @State private var retrying = false
 
     var body: some View {
+        let reason = if case .offline(let reason) = store.connection { reason } else { "" }
+        let notice = OfflineNotice.of(reason: reason, phoneOffline: model.phoneOffline)
         ContentUnavailableView {
-            Label("Can't reach the daemon", systemImage: "wifi.exclamationmark")
+            Label(notice.title, systemImage: notice.symbol)
         } description: {
-            if case .offline(let reason) = store.connection {
-                Text("Check that \(Brand.name) is running on your Mac and Tailscale is connected. Retrying automatically.\n\(reason)")
-            }
+            Text(notice.detail)
         } actions: {
-            Button {
-                retrying = true
-                Task {
-                    await store.retry()
-                    retrying = false
+            if notice.showsRetry {
+                Button {
+                    retrying = true
+                    Task {
+                        await store.retry()
+                        retrying = false
+                    }
+                } label: {
+                    Label("Retry", systemImage: "arrow.clockwise")
                 }
-            } label: {
-                Label("Retry", systemImage: "arrow.clockwise")
+                .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
+                .disabled(retrying)
             }
-            .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
-            .disabled(retrying)
         }
     }
 }
 
 /// Thin bar under the nav bar while the daemon is unreachable, over content that is still shown (stale): what
-/// happened, Retry now, or switch daemons. Every screen keeps a way out of "offline".
+/// happened, Retry now, or switch daemons. Every screen keeps a way out of "offline", except that of this iPhone itself.
 struct ConnectionBanner: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
@@ -177,35 +213,38 @@ struct ConnectionBanner: View {
 
     @ViewBuilder private var banner: some View {
         if case .offline(let reason) = store.connection {
+            let notice = OfflineNotice.of(reason: reason, phoneOffline: model.phoneOffline)
             HStack(spacing: CCXSpace.s8) {
-                Image(systemName: "wifi.exclamationmark")
+                Image(systemName: notice.symbol)
                     .foregroundStyle(CCXStatus.needsInput.fg)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("Offline · retrying")
+                    Text(notice.banner)
                         .font(CCXFont.label)
                         .foregroundStyle(Color.ccxTextPrimary)
-                    Text(reason)
+                    Text(notice.bannerDetail)
                         .font(CCXFont.meta)
                         .foregroundStyle(Color.ccxTextTertiary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: CCXSpace.s8)
-                Menu {
-                    Button("Retry now", systemImage: "arrow.clockwise") { retry() }
-                    if !model.isMock {
-                        Button("Change daemon…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                            changing = true
+                if notice.showsRetry {
+                    Menu {
+                        Button("Retry now", systemImage: "arrow.clockwise") { retry() }
+                        if !model.isMock {
+                            Button("Change daemon…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                                changing = true
+                            }
                         }
+                    } label: {
+                        Text(retrying ? "Retrying…" : "Retry")
+                            .font(CCXFont.label)
+                    } primaryAction: {
+                        retry()
                     }
-                } label: {
-                    Text(retrying ? "Retrying…" : "Retry")
-                        .font(CCXFont.label)
-                } primaryAction: {
-                    retry()
+                    .buttonStyle(.glass)
+                    .disabled(retrying)
+                    .accessibilityIdentifier("banner.retry")
                 }
-                .buttonStyle(.glass)
-                .disabled(retrying)
-                .accessibilityIdentifier("banner.retry")
             }
             .padding(.horizontal, CCXSpace.s16)
             .padding(.vertical, CCXSpace.s8)

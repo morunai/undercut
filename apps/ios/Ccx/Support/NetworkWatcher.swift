@@ -1,7 +1,8 @@
 import Foundation
 import Network
 
-/// Tells when the phone moved to another network (Wi-Fi to cellular, a VPN coming up) or got one back.
+/// Tells when the phone moved to another network (Wi-Fi to cellular, a VPN coming up) or got one back, and at once
+/// whether it has any.
 @MainActor
 final class NetworkWatcher {
     struct Path: Equatable, Sendable {
@@ -13,10 +14,13 @@ final class NetworkWatcher {
     private var last: Path?
     private var settling: Task<Void, Never>?
 
-    init(changed: @escaping @MainActor () -> Void) {
+    init(online: @escaping @MainActor (Bool) -> Void, changed: @escaping @MainActor () -> Void) {
         monitor.pathUpdateHandler = { [weak self] path in
             let new = Path(online: path.status == .satisfied, interfaces: path.availableInterfaces.map(\.name))
-            Task { @MainActor in self?.update(new, changed) }
+            Task { @MainActor in
+                online(new.online)
+                self?.update(new, changed)
+            }
         }
         monitor.start(queue: DispatchQueue(label: "ccx.network"))
     }

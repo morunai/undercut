@@ -11,7 +11,7 @@
  *
  * Plays the Mac: opens the pairing window (POST /v1/pairing with this daemon's own token), approves the claim from
  * the loopback API, attaches a primary terminal at 120×36 that prints a marker (the phone must watch at that size),
- * waits until the phone takes size control, then revokes the device (its sockets close with 4401). The UI side is
+ * waits until the phone takes size control, has scrolled and tapped without pasting tmux's buffer, then revokes the device (its sockets close with 4401). The UI side is
  * CcxUITests/LivePairingE2ETests. Screenshots land in $IOS_E2E_ROOT/pairing/shots. Everything started here stops at
  * the end; the simulator is left as it was.
  */
@@ -36,6 +36,7 @@ const SHOTS = join(ROOT, "shots");
 const BASE = `http://127.0.0.1:${PORT}`;
 const PROJECT = "pair-e2e";
 const MARKER_TEXT = "MAC-SIDE-MARKER";
+const PASTE_TEXT = "MIDDLE-CLICK-PASTE";
 
 if (PORT === 47800) throw new Error("refusing the default port 47800 (the user's daemon)");
 
@@ -161,6 +162,8 @@ try {
   }, 30_000);
   type("for i in $(seq 1 8); do printf '\\033[3%dm%-118s|\\033[0m\\n' $((i%7+1)) \"row $i: a long line that fills the Mac's 120 columns so the phone has to fit or pan\"; done\r");
   type("git --no-pager log --oneline --decorate; ls -la\r");
+  // What a middle click would paste.
+  sh(["tmux", "-L", SOCKET, "set-buffer", PASTE_TEXT]);
   await sleep(1000);
   log(`Mac pane:\n${pane().trimEnd()}`);
 
@@ -190,7 +193,10 @@ try {
     await until("Mac has its size back", controlledBy(false), 60_000);
     await until("phone takes size control", controlledBy(true), 120_000);
     const sc = await api<{ controller?: { cols: number; rows: number } }>("GET", `/v1/threads/${thread.id}/size-control`);
-    log(`phone controls the size now (${sc.controller?.cols}×${sc.controller?.rows}); revoking in 4 s`);
+    log(`phone controls the size now (${sc.controller?.cols}×${sc.controller?.rows})`);
+    await until("the phone is done in the terminal", async () => /^phone-is-done$/m.test(pane()), 120_000);
+    if (pane().includes(PASTE_TEXT)) throw new Error("a tap or drag on the phone pasted tmux's buffer");
+    log("scrolled and tapped, nothing pasted; revoking in 4 s");
     await sleep(4000);
     await api("DELETE", `/v1/devices/${device}`);
     log("device revoked");
