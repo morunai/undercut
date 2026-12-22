@@ -72,8 +72,8 @@ extension Color {
     static let ccxChatControl = Color(ccxHex: 0x313131, ios: 0x2e2e32)
     /// Composer capsule.
     static let ccxChatComposer = Color(ccxHex: 0x232323, ios: 0x1e1e21)
-    /// The app's working-indicator glyph (✶ Working…): Undercut's signal amber, the icon's accent.
-    static let ccxChatWorking = Color(ccxHex: 0xf5b83d)
+    /// The working line of the chat (✶ Working…): terracotta, as Claude Code draws it. Not amber, which means a thread waits for you.
+    static let ccxChatWorking = Color(ccxHex: 0xd97757)
     /// 5% white. text.secondary on it: terminal 8.3, base 8.0, sidebar 7.6, panel 7.2, raised 6.7
     static let ccxFillHover = Color(ccxHex: 0xffffff, opacity: 0.051)
     /// 8% white: active tree row, selected palette row, active tab outside the terminal. text.primary on it stays >= 11.9:1.
