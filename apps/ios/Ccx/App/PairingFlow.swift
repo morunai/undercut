@@ -44,9 +44,9 @@ enum PairingFailure: Equatable, Sendable {
     var message: String {
         switch self {
         case .invalidCode:
-            "The code has 8 letters and digits, like K7Q2-M9XD. It's under the QR code in \(Brand.name) on your Mac."
+            "The code has 8 letters and digits, like K7Q2-M9XD. It's next to the QR code in \(Brand.name) on your Mac."
         case .noAddress:
-            "Type your Mac's Tailscale name (like studio.tail1234.ts.net) or its 100.x address. \(Brand.name) on the Mac shows both under the QR code."
+            "Type your Mac's Tailscale name (like studio.tail1234.ts.net) or its 100.x address. \(Brand.name) on the Mac shows it under the QR code."
         case .tailscaleOff(let tried):
             "\(Brand.name) reaches your Mac only over Tailscale, and this iPhone isn't connected to it. Open Tailscale, turn it on, then try again. (Tried \(Self.list(tried)).)"
         case .unreachable(let tried):
@@ -54,7 +54,7 @@ enum PairingFailure: Equatable, Sendable {
         case .wrongCode:
             "Check the code on your Mac and type it again. After 5 wrong tries the Mac closes the code."
         case .codeExpired:
-            "Codes work once and last 5 minutes. On your Mac, choose Pair iPhone again for a new one."
+            "Codes work once and last 5 minutes. On your Mac, choose Pair Device… (Shift-Command-P) for a new one."
         case .denied:
             "Someone chose Don't Allow on the Mac. Start again if that was a mistake."
         case .rateLimited:

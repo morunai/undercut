@@ -13,7 +13,7 @@ enum PairingQR {
 
         var errorDescription: String? {
             switch self {
-            case .notCcx: "That isn't a \(Brand.name) pairing code. On your Mac, open \(Brand.name) and choose Pair iPhone."
+            case .notCcx: "That isn't a \(Brand.name) pairing code. On your Mac, open \(Brand.name) and choose Pair Device…"
             case .unreadable: "The code couldn't be read. Hold the phone steady, or enter the code by hand."
             case .unsupportedVersion: "This code is from a newer \(Brand.name). Update the \(Brand.name) app on this iPhone."
             }
@@ -42,7 +42,7 @@ enum PairingQR {
     }
 }
 
-/// The 8-character code shown under the QR code (`K7Q2-M9XD`, Crockford base32 without I L O U).
+/// The 8-character code shown next to the QR code (`K7Q2-M9XD`, Crockford base32 without I L O U).
 enum PairingCode {
     static let alphabet = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
     static let length = 8
