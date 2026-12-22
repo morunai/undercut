@@ -26,6 +26,7 @@
 
 - Keys are lowercase kebab-case (`needs-input`, `bright-black`). Each generator converts them to its own naming convention. Some keys start with a digit (`space.4`, `font.size.2xs`), which is not a valid Swift identifier, so the Swift generator prefixes them (for example `CCXSpace.s4`, `CCXFontSize.s2xs`).
 - `$extensions.ccx` carries the extra data the generators need:
+  - `ios` on a colour: the value the iPhone app uses in its place. Aliases follow it, and the Mac app ignores it.
   - At the root, `status-aliases`. It maps the protocol enums (thread, agent and permission statuses in `packages/protocol/schema`) onto `color.status.*` keys, and gives the priority order for aggregate status.
   - On each `color.status.<key>`, `glyph`: the lucide icon name, the SF Symbol name and a shape description, so both platforms use the same marker for the same status.
   - On each `text-style.*` except `terminal`, `iosTextStyle`: the Dynamic Type style to use on iOS instead of a fixed size. `text-style.terminal` has none on purpose, because SwiftTerm takes a fixed-size monospaced font.
