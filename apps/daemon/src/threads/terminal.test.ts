@@ -21,6 +21,7 @@ import { InMemoryEventBus } from "../events";
 import { createWorktreeManager } from "../git";
 import { createHookIngestService } from "../hooks";
 import { createIdProvider } from "../ids";
+import type { LaunchMode } from "../interfaces";
 import { createRecovery } from "../recovery";
 import { createStore, type SqliteStore } from "../store";
 import { fakeClaudeBin, tempDir } from "../testing";
@@ -238,10 +239,12 @@ describe("terminal launch spec", () => {
 
   test("recovery resumes a running claude once; other kinds still launch claude", () => {
     const running = { ...thread, claudeRunning: true, activeSessionId: "sess-1" };
-    expect(
-      buildThreadLaunch(ctx, running, { kind: "new" }, undefined, { recovering: true }).env.CCX_RESUME_SESSION,
-    ).toBe("sess-1");
-    expect(buildThreadLaunch(ctx, running, { kind: "new" }).env.CCX_RESUME_SESSION).toBeUndefined();
+    const resume = { kind: "resume", sessionId: "sess-1" } as const;
+    const resumed = (mode: LaunchMode, opts = {}) =>
+      buildThreadLaunch(ctx, running, mode, undefined, opts).env.CCX_RESUME_SESSION;
+    expect(resumed(resume, { recovering: true })).toBe("sess-1");
+    expect(resumed({ kind: "new" }, { recovering: true })).toBeUndefined(); // it never had a message
+    expect(resumed(resume)).toBeUndefined();
     const claude = buildThreadLaunch(ctx, { ...thread, kind: "task" }, { kind: "new" });
     expect(claude.cmd.slice(-4)).toEqual(["--mcp-config", "/h/mcp.json", "--settings", "/h/launch-settings.json"]);
     expect(() => buildTerminalLaunch({ ...ctx, terminal: undefined }, thread)).toThrow(CcxError);

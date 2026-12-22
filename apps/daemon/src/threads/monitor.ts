@@ -7,6 +7,7 @@
  * - lazy placeholder → `dormant`; a window that runs claude again after `dormant`/`exited` → `idle`.
  * - window gone after it was seen (killed by hand) → `exited` (recovery or the next open recreates it).
  * - window / pane ids are refreshed (D27).
+ * - a terminal tab whose claude ended without a word (killed: no SessionEnd) → `idle`, no claude running.
  * `done` (user-set, Q8) and unmanaged threads are never touched. Never kills or respawns anything. Windows ccx
  * did not create (a user shell in session `ccx`) and lane shells are ignored.
  *
@@ -17,6 +18,7 @@
 import type { LastExit, Thread, ThreadStatus } from "@ccx/protocol";
 import type { EventBus, Store, ThreadService, TmuxAdapter, TmuxWindowInfo } from "../interfaces";
 import { isThreadWindow } from "../tmux/adapter";
+import { type PaneInspector, systemPaneInspector, terminalClaudes } from "./foreground";
 
 export interface PaneMonitorDeps {
   store: Pick<Store, "listThreads" | "getThread" | "updateThread">;
@@ -24,6 +26,8 @@ export interface PaneMonitorDeps {
   threads: Pick<ThreadService, "setStatus">;
   bus: Pick<EventBus, "publish">;
   clock?: { now(): number };
+  /** Terminal tabs: the processes on a pane's terminal (threads/foreground.ts). */
+  paneInspector?: PaneInspector;
   /** Default 2000 ms; 0 disables the timer (call check() yourself). */
   intervalMs?: number;
   log?: (message: string, err?: unknown) => void;
@@ -39,6 +43,8 @@ export class PaneMonitor {
   private running: Promise<void> | undefined;
   /** What the previous pass saw per thread: `running` after `dead`/`lazy`/`missing` means claude (re)started. */
   private readonly seen = new Map<string, Seen>();
+  /** Terminal tabs whose claude was there at the last look. */
+  private readonly claudes = new Set<string>();
 
   constructor(private readonly deps: PaneMonitorDeps) {}
 
@@ -77,8 +83,31 @@ export class PaneMonitor {
       }
       const live = new Set(threads.map((t) => t.id));
       for (const id of this.seen.keys()) if (!live.has(id)) this.seen.delete(id);
+      for (const id of this.claudes) if (!live.has(id)) this.claudes.delete(id);
+      await this.findDeadClaudes(managed(), windows);
     } catch (err) {
       this.deps.log?.("pane monitor pass failed", err);
+    }
+  }
+
+  /** From the processes, not the listing: that one stands while the shells stay the same (tmux/feed.ts). */
+  private async findDeadClaudes(
+    threads: readonly Thread[],
+    windows: ReadonlyMap<string, TmuxWindowInfo>,
+  ): Promise<void> {
+    for (const t of threads) {
+      const win = windows.get(t.tmuxWindow);
+      if (t.kind !== "terminal" || !t.claudeRunning || !win || win.paneDead || isLazy(win)) continue;
+      if (win.panePid === undefined) continue;
+      const snap = await (this.deps.paneInspector ?? systemPaneInspector)(win.panePid).catch(() => undefined);
+      if (!snap) continue;
+      if (terminalClaudes(snap).length > 0) {
+        this.claudes.add(t.id);
+        continue;
+      }
+      // Never seen, and no hook heard from it: a shell that is still about to resume it.
+      const seen = this.claudes.delete(t.id) || t.status === "working" || t.status === "needs_input";
+      if (seen && this.deps.store.getThread(t.id)?.claudeRunning) claudeGone(this.deps, t.id);
     }
   }
 
@@ -136,6 +165,20 @@ export class PaneMonitor {
     this.deps.bus.publish("thread.updated", { thread: updated }, thread.id);
     return true;
   }
+}
+
+/** A terminal tab's claude ended without a SessionEnd: nothing runs there, and its turn is over. */
+export function claudeGone(
+  deps: {
+    store: Pick<Store, "updateThread">;
+    bus: Pick<EventBus, "publish">;
+    threads: Pick<ThreadService, "setStatus">;
+  },
+  threadId: string,
+): void {
+  const thread = deps.store.updateThread(threadId, { claudeRunning: false });
+  deps.bus.publish("thread.updated", { thread }, threadId);
+  if (thread.status === "working" || thread.status === "needs_input") deps.threads.setStatus(threadId, "idle");
 }
 
 /**

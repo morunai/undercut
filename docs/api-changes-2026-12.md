@@ -1362,7 +1362,8 @@ the main agent's text on the way there:
 ## 15. Read state (`thread.unread`)
 
 `Thread.unread` `{at, text?}` is there while nobody has looked at the thread since Claude last finished a turn (`text`:
-the last line of its reply) or stopped by itself (no `text`). It is stored, and the same for every app.
+the last line of its reply) or stopped by itself (no `text`; nor is there one when no hook told of the turn's end: an API
+error, or the daemon was not running). It is stored, and the same for every app.
 
 - `PATCH /v1/threads/:id {"read": true}` clears it; so do a new turn and `done: true`. Send it when the thread is on
   screen in the window in use. Setting or clearing it sends `thread.updated` and does not move `updatedAt`.
@@ -1630,9 +1631,14 @@ Capability `thread.interrupt`. An older daemon answers 400 to `whileWorking` (un
 | `"queue"` | Claude Code queues the prompt and reads it at its next step, or when the turn ends |
 | `"interrupt"` | the turn is stopped (Esc) once the prompt is in the queue, and Claude reads it now |
 
-It changes nothing when Claude is idle. An open dialog, a pending permission, the trust question and text already in
-the input box still answer 409. Send it only when the thread works, so that older daemons keep taking prompts; when
+It changes nothing when Claude is idle. An open dialog, a pending permission and the trust question still answer 409.
+Send it only when the thread works, so that older daemons keep taking prompts; when
 a thread that looked idle answers 409 "is working", send once more with it.
+
+Text somebody left in the terminal's input box no longer refuses a prompt (with or without `whileWorking`): it goes to
+Claude Code's own stash (ctrl+s) first, and Claude Code puts it back in the box as soon as the prompt is sent. Still 409,
+with the first 60 characters of the text in the message: when another draft is stashed already (it would be replaced),
+when Claude Code has no stash, and with `submit: false`.
 
 `PromptResponse.delivery` gained `"queued"`: the prompt waits in Claude Code's queue. `"interrupt"` answers
 `"submitted"`, or `"queued"` when the prompt was not seen in the queue: then nothing was stopped.
@@ -1650,6 +1656,8 @@ once, so this is also "send the queue now".
 
 Claude Code sends no `Stop` hook for an interrupted turn, so the daemon reads the screen: within about a second the
 thread is `idle`, or still `working` when it went on with a queued prompt. That holds for Esc in the terminal too. The
+same check settles a turn that ended with an API error, and turns that began or ended while the daemon was not running
+(within a few seconds of its start); Claude killed in a terminal tab makes it `idle` too. After an interruption the
 transcript gets a `user` message starting with `[Request interrupted by user`: show it as a note ("Stopped"), not as
 something the user said.
 

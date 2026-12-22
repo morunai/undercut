@@ -390,12 +390,12 @@ function resumeThenExec(sid: string, shellArgv: string[]): string[] {
  */
 export function buildThreadLaunch(
   ctx: LaunchContext,
-  thread: Pick<Thread, "id" | "cwd" | "worktreePath" | "kind" | "claudeRunning" | "activeSessionId">,
+  thread: Pick<Thread, "id" | "cwd" | "worktreePath" | "kind" | "claudeRunning">,
   mode: LaunchMode,
   prompt?: string,
   opts: LaunchOptions & { recovering?: boolean } = {},
 ): LaunchSpec {
   if (thread.kind !== "terminal") return buildLaunch(ctx, thread, mode, prompt, opts);
-  const resume = opts.recovering && thread.claudeRunning && thread.activeSessionId ? thread.activeSessionId : undefined;
+  const resume = opts.recovering && thread.claudeRunning && mode.kind === "resume" ? mode.sessionId : undefined;
   return buildTerminalLaunch(ctx, thread, resume ? { resumeSessionId: resume } : {});
 }
