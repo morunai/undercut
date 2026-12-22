@@ -77,7 +77,8 @@ private struct ProjectChip: View {
             }
             .padding(.horizontal, CCXSpace.s12 + 2)
             .frame(minHeight: CCXSize.controlLg)
-            .background(selected ? Color.ccxAccentSolid : .ccxSurfaceRaised, in: .capsule)
+            .background(selected ? Color.ccxAccentSolid : .ccxSurfacePanel, in: .capsule)
+            .glossyEdge(selected ? 0.45 : 0.24)
             .padding(.vertical, (Metrics.minTap - CCXSize.controlLg) / 2) // 44 pt to hit
             .contentShape(.rect)
         }
@@ -154,4 +155,19 @@ struct ProjectHeader: View {
 
 extension Project {
     var symbol: String { pinned ? "pin.fill" : isWorkspace ? "square.stack.3d.down.right" : "folder" }
+}
+
+extension View {
+    /// A hairline around a capsule that catches the light: brightest at the top, nearly gone at the sides, a little back at
+    /// the bottom.
+    func glossyEdge(_ strength: Double = 0.24) -> some View {
+        overlay {
+            Capsule().strokeBorder(
+                LinearGradient(stops: [.init(color: .white.opacity(strength), location: 0),
+                                       .init(color: .white.opacity(strength * 0.4), location: 0.5),
+                                       .init(color: .white.opacity(strength * 0.6), location: 1)],
+                               startPoint: .top, endPoint: .bottom),
+                lineWidth: 1)
+        }
+    }
 }
