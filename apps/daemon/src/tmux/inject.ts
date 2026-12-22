@@ -18,10 +18,20 @@
  *    back in its box, where it would block the next one: it is cleared (ctrl+y in the terminal brings it back).
  * 5. Confirmation by the next UserPromptSubmit is the hooks module's job (delivery `submitted` = Enter sent).
  */
-import type { PromptRequest, PromptResponse, ThreadStatus } from "@ccx/protocol";
+import type { PromptRequest, PromptResponse, SetModelResponse, ThreadStatus } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { ScreenInspector, ScreenState, TmuxServerControl } from "../interfaces";
-import { boxText, classifyScreen, createScreenInspector, openTitle, showsQueue, showsStash } from "./screen";
+import {
+  boxText,
+  classifyScreen,
+  createScreenInspector,
+  type ModelPicker,
+  modelPicker,
+  modelSwitchQuestion,
+  openTitle,
+  showsQueue,
+  showsStash,
+} from "./screen";
 import { promptText } from "./text";
 
 export interface PromptInjectorDeps {
@@ -47,6 +57,15 @@ export interface PromptTarget {
   claudeOwnsPane?: () => Promise<boolean>;
 }
 
+export interface ModelChoice {
+  /** Row of the picker, from 1, and the name it must have. Absent: the model in use. */
+  model?: { row: number; label: string };
+  /** All levels, lowest first, and one of them. */
+  effort?: { level: string; levels: readonly string[] };
+  /** Yes, switch although the conversation is cached for the other model. */
+  confirm?: boolean;
+}
+
 /** Thread statuses in which claude sits at its input prompt. */
 const PASTE_STATUSES: ReadonlySet<ThreadStatus> = new Set(["idle", "done"]);
 /** Screen states after our own paste in which Enter submits our text (and nothing else). */
@@ -54,6 +73,9 @@ const SUBMIT_STATES: ReadonlySet<ScreenState> = new Set(["input_pending", "ready
 /** A prompt sent this recently may not show as a running turn yet. */
 const JUST_SENT_MS = 1_000;
 const CLEAR_TRIES = 3;
+const PICKER_TRIES = 30;
+/** The input box is back (also with a draft in it). */
+const AT_PROMPT: ReadonlySet<ScreenState> = new Set(["ready", "busy", "input_pending"]);
 /** Claude Code's `chat:stash`; with an empty box it brings the draft back. */
 const STASH_KEY: readonly string[] = ["C-s"];
 /** Ctrl+U clears to the start of a line, then joins it to the one above: enough for any text shown unfolded. */
@@ -143,6 +165,82 @@ export class PromptInjector {
       if (now === shown || classifyScreen(now) !== "panel") return classifyScreen(now);
     }
     return "panel";
+  }
+
+  /**
+   * Model and effort of the running session, through the /model picker: `s` there means this session only, while
+   * `/model <name>` and `/effort <level>` also change the user's default. Every key goes to a picker just seen on
+   * screen; when it does not follow, it is closed with nothing changed.
+   */
+  async chooseModel(target: PromptTarget, want: ModelChoice): Promise<SetModelResponse> {
+    const { threadId, paneId } = target;
+    const command: PromptRequest = { text: "/model", asCommand: true, whileWorking: "queue" };
+    const sent = await this.inject(target, command, { makeRoom: true });
+    let shown = "";
+    /** The first screen that `is`; undefined after about 2 s. */
+    const see = async <T>(is: (capture: string) => T | undefined): Promise<T | undefined> => {
+      for (let i = 0; i < PICKER_TRIES; i++) {
+        shown = await this.deps.tmux.capturePane(paneId, { ansi: true });
+        const found = is(shown);
+        if (found !== undefined) return found;
+        if (this.settleMs > 0) await Bun.sleep(this.settleMs / 4);
+      }
+      return undefined;
+    };
+    const press = async (key: string) => {
+      if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) return;
+      await this.deps.tmux.sendKeysToPane(paneId, [key]);
+    };
+    const giveUp = async (why: string): Promise<never> => {
+      if (classifyScreen(shown) === "panel") await this.closePanel(target);
+      throw new CcxError("conflict", `thread ${threadId}: ${why}; the model was not changed`);
+    };
+
+    const opened = sent.delivery === "pending" ? undefined : await see(modelPicker);
+    if (!opened) return giveUp("Claude Code did not open its model picker");
+    let at: ModelPicker = opened;
+    /** One key at a time, each time a step nearer. */
+    const walk = async (place: (p: ModelPicker) => number, to: number, back: string, on: string): Promise<boolean> => {
+      for (let from = place(at); from !== to; from = place(at)) {
+        if (from < 0) return false;
+        await press(from < to ? on : back);
+        const next = await see((c) => {
+          const now = modelPicker(c);
+          return now && place(now) !== from ? now : undefined;
+        });
+        if (!next || Math.abs(place(next) - to) >= Math.abs(from - to)) return false;
+        at = next;
+      }
+      return true;
+    };
+    const { row, label } = want.model ?? at;
+    if (!want.model && !at.current) return giveUp("Claude Code's picker does not show the model in use");
+    // A narrow pane cuts the label: `Default` for `Default (recommended)`.
+    if (!(await walk((p) => p.row, row, "Up", "Down")) || at.label.split(" ")[0] !== label.split(" ")[0]) {
+      return giveUp(`Claude Code's picker does not have "${label}" in that place`);
+    }
+    if (want.effort) {
+      const { level, levels } = want.effort;
+      const place = (p: ModelPicker) => levels.indexOf(p.effort ?? "");
+      if (!(await walk(place, levels.indexOf(level), "Left", "Right")) || at.row !== row) {
+        return giveUp(`Claude Code's picker does not offer the effort "${level}" for "${at.label}"`);
+      }
+    }
+
+    await press("s");
+    const atPrompt = (c: string) => (AT_PROMPT.has(classifyScreen(c)) ? true : undefined);
+    const after = await see((c) => modelSwitchQuestion(c) ?? atPrompt(c));
+    if (after === undefined) {
+      if (modelPicker(shown)) return giveUp("Claude Code's picker stayed open");
+      throw await this.refusal(target, classifyScreen(shown));
+    }
+    if (after === true) return { applied: true };
+    await press(want.confirm ? "Enter" : "Escape");
+    await see((c) => (modelSwitchQuestion(c) === undefined ? true : undefined));
+    // "No" goes back to the picker.
+    const state = classifyScreen(shown) === "panel" ? await this.closePanel(target) : classifyScreen(shown);
+    if (!AT_PROMPT.has(state)) throw await this.refusal(target, state);
+    return want.confirm ? { applied: true } : { applied: false, confirm: after };
   }
 
   private async refusal(target: PromptTarget, state: ScreenState): Promise<CcxError> {

@@ -26,6 +26,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `pullRequests` | `thread.pullRequests` event, `StateSnapshot.pullRequests` (§16) |
 | `thread.interrupt` | prompts while Claude works, `POST /v1/threads/:id/interrupt` ("Prompts while Claude works") |
 | `thread.changes` | `GET /v1/threads/:id/changes` (§17) |
+| `thread.model` | `GET /v1/models`, `POST /v1/threads/:id/model`, `Statusline.modelId` and `effort` ("Model and effort") |
 
 ---
 
@@ -1666,7 +1667,52 @@ same check settles a turn that ended with an API error, and turns that began or 
 transcript gets a `user` message starting with `[Request interrupted by user`: show it as a note ("Stopped"), not as
 something the user said.
 
+## Model and effort
+
+Capability `thread.model`. Models of Claude Code only.
+
+**What a thread uses now** is in its statusline (`StateSnapshot.statuslines`, `statusline` event): `model` (name), and new
+`modelId` (`claude-opus-5-6`) and `effort` (`low` … `max`). Each is absent until Claude Code reports it.
+
+### `GET /v1/models` (new)
+
+What Claude Code offers this account, in the order of its own picker. Claude Code is asked for it (about half a second,
+kept for ten minutes, nothing is sent to a model). 503 when it does not say.
+
+```json
+{"models": [
+  {"id": "default", "name": "Default (recommended)", "description": "Use the default model (currently Opus 5.6) · …",
+   "modelId": "claude-opus-5-6", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+  {"id": "sonnet", "name": "Sonnet", "description": "Sonnet 5.6 · Most efficient for simpler tasks · …",
+   "modelId": "claude-sonnet-5-6", "efforts": ["low", "medium", "high", "xhigh", "max"]}]}
+```
+
+`default` and another entry can have the same `modelId`: mark one of them as current, not both.
+
+### `POST /v1/threads/:id/model` (new) — `SetModelRequest`
+
+`{"model": "sonnet", "effort": "high"}`, or one of the two. It takes about half a second, while Claude is idle or in a
+turn (the turn goes on). It holds for this session only: the user's default for new sessions does not change (typing
+`/model sonnet` or `/effort high` in Claude Code does change it). After Claude Code is started again for the thread the
+model stays, but the effort is the default one again. It never shows as a message of the user; the transcript has a
+`local_command` for it. The new values arrive with the next `statusline` event.
+
+When the conversation is cached for the model in use, Claude Code asks first, because the next reply reads all of it
+again. Then nothing is changed and the answer says why:
+
+```json
+{"applied": false, "confirm": "Your next response will be slower and use more tokens. This conversation is cached …"}
+```
+
+Show the text, and send the same request with `"confirm": true` to switch. Otherwise the answer is `{"applied": true}`.
+
+Errors: 400 for a model or effort that is not offered; 409 as for a prompt (a permission, question or trust question is
+open), when Claude does not run in the thread (open it first), and when Claude Code's picker did not do what was asked:
+then it is closed. A draft in the terminal's input box and an open panel are no obstacle, as for a prompt.
+
 ## Client checklist
+
+- Swift: `Statusline(…)` has two new arguments, `effort:` and `modelID:`.
 
 - **Swift exhaustive switches**: `EventType` gained `.projectDeleted` and `.threadActivity`; `ThreadKind` gained
   `.terminal`. `apps/ios/Ccx/Data/DaemonClient.swift` (`DaemonEvent.init(event:)`) switches over every

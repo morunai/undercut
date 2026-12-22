@@ -8,8 +8,17 @@ import { join } from "node:path";
 import type { PromptRequest, ThreadStatus } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import { tempDir } from "../testing";
-import { PromptInjector, type PromptTarget } from "./inject";
-import { classifyScreen, nonDimText, openTitle, showsQueue, showsStash, stripAnsi } from "./screen";
+import { type ModelChoice, PromptInjector, type PromptTarget } from "./inject";
+import {
+  classifyScreen,
+  modelPicker,
+  modelSwitchQuestion,
+  nonDimText,
+  openTitle,
+  showsQueue,
+  showsStash,
+  stripAnsi,
+} from "./screen";
 import { createTmuxServer } from "./server";
 import { killTestServer, privateSocket, waitUntil, writeFakeTui } from "./testkit";
 import { promptText, sanitizePaste } from "./text";
@@ -372,6 +381,71 @@ describe("PromptInjector (D25)", () => {
     expect(await run([cost, cost, WORKING, IDLE], stop("working"))).toEqual([true, ["Escape", "Escape"]]);
     expect(await run([cost, cost, IDLE], stop("working"))).toEqual([true, ["Escape"]]);
     expect((await run([real("login 100")], stop("idle")))[1]).toEqual([]);
+  });
+
+  test("chooseModel: the picker's `s`, never Enter or a number; what does not follow is closed", async () => {
+    expect(modelPicker(real("model 40"))).toEqual({ row: 1, label: "Default", current: true, effort: "medium" });
+    expect(modelPicker(real("model-notice 40"))).toEqual({ row: 4, label: "Sonnet", current: true, effort: "low" });
+    expect(modelPicker(real("model-notice 60"))).toEqual({ row: 4, label: "Sonnet", current: false, effort: "high" });
+    expect(modelPicker(real("theme 100"))).toBeUndefined();
+    const why = modelSwitchQuestion(real("switch-model 40"));
+    expect(why).toMatch(
+      /^Your next response will be slower and use more tokens\. This .* Haiku 5\.5 means .*re-read\.$/,
+    );
+    expect(modelSwitchQuestion(real("switch-model 100").replace("❯ 1.", "  1."))).toBeUndefined();
+
+    const models = ["Default (recommended)", "Opus", "Haiku"];
+    const levels = ["low", "medium", "high"];
+    const run = async (want: ModelChoice, opts: { asks?: boolean; stuck?: boolean; dialog?: boolean } = {}) => {
+      const keys: string[] = [];
+      let [open, row, effort] = ["box", 0, 1];
+      const screen = () => {
+        if (open === "box") return IDLE;
+        if (open === "asks") return real("switch-model 100");
+        if (open === "dialog") return PERMISSION;
+        const rows = models.map((m, i) => `  ${i === row ? "❯" : " "} ${i + 1}. ${m}${i === 0 ? " ✔" : ""}  About it`);
+        return ["▔".repeat(40), "  Select model", ...rows, `  ◐ ${levels[effort]} effort ←/→ to adjust`].join("\n");
+      };
+      const injector = new PromptInjector({
+        settleMs: 0,
+        tmux: {
+          capturePane: async () => screen(),
+          pasteBracketed: async (_pane, text) => void keys.push(text),
+          sendKeysToPane: async (_pane, [key = ""]) => {
+            keys.push(key);
+            if (open === "box") open = opts.dialog ? "dialog" : "picker";
+            else if (open === "asks") open = key === "Enter" ? "box" : "picker";
+            else if (key === "Escape") open = "box";
+            else if (key === "s") open = opts.asks ? "asks" : "box";
+            else if (opts.stuck) return;
+            else if (key === "Down" || key === "Up") row += key === "Down" ? 1 : -1;
+            else effort += key === "Right" ? 1 : -1;
+          },
+        },
+      });
+      const res = await injector.chooseModel(target("idle"), want).catch((e: CcxError) => e.message);
+      expect(keys.splice(0, 2)).toEqual(["/model", "Enter"]);
+      return [res, keys];
+    };
+    const haiku = { row: 3, label: "Haiku" };
+    const low = { level: "low", levels };
+    expect(await run({ model: haiku, effort: low })).toEqual([{ applied: true }, ["Down", "Down", "Left", "s"]]);
+    expect(await run({ effort: low })).toEqual([{ applied: true }, ["Left", "s"]]);
+    expect(await run({ model: haiku }, { asks: true })).toEqual([
+      { applied: false, confirm: expect.stringContaining("re-read") },
+      ["Down", "Down", "s", "Escape", "Escape"],
+    ]);
+    const yes = await run({ model: haiku, confirm: true }, { asks: true });
+    expect(yes).toEqual([{ applied: true }, ["Down", "Down", "s", "Enter"]]);
+    expect(await run({ model: { row: 3, label: "Fable" } })).toEqual([
+      expect.stringContaining("was not changed"),
+      ["Down", "Down", "Escape"],
+    ]);
+    expect(await run({ effort: { level: "max", levels: [...levels, "max"] } }, { stuck: true })).toEqual([
+      expect.stringContaining("was not changed"),
+      ["Right", "Escape"],
+    ]);
+    expect(await run({ effort: low }, { dialog: true })).toEqual([expect.stringContaining("was not changed"), []]);
   });
 
   test("whileWorking interrupt: Esc only once the prompt is in the queue", async () => {

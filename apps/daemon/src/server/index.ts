@@ -74,6 +74,7 @@ export interface ServerOptions {
   terminals?: HttpDeps["terminals"];
   /** GET /v1/threads/:id/changes. Absent → 501. */
   changes?: HttpDeps["changes"];
+  models?: HttpDeps["models"];
   /** C15: Tailscale whois check for the remote listener (see config/whois.ts). */
   peerCheck?: (ip: string) => Promise<PeerVerdict>;
   /** Startup gate: 503 on every route but /v1/health until it returns true. */
@@ -157,6 +158,7 @@ export function startServer(opts: ServerOptions): RunningServer {
       ...(opts.takeover ? { takeover: opts.takeover } : {}),
       ...(opts.terminals ? { terminals: opts.terminals } : {}),
       ...(opts.changes ? { changes: opts.changes } : {}),
+      ...(opts.models ? { models: opts.models } : {}),
       ...(opts.folderAccess ? { folderAccess: opts.folderAccess } : {}),
       ...(opts.fullDiskAccess ? { fullDiskAccess: opts.fullDiskAccess } : {}),
       ...(opts.pairing ? { pairing: opts.pairing } : {}),

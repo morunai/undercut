@@ -57,6 +57,7 @@ import { BranchTracker } from "./threads/branch-tracker";
 import { ThreadChangesReader } from "./threads/changes";
 import { ElsewhereTracker } from "./threads/elsewhere";
 import { HistoryService } from "./threads/history";
+import { ModelList } from "./threads/models";
 import { PaneMonitor } from "./threads/monitor";
 import { NeedsInputWatcher } from "./threads/needs-input";
 import { ensureTerminalFiles, type TerminalPaths } from "./threads/terminal";
@@ -593,6 +594,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       lanes,
       terminals,
       changes,
+      models: new ModelList({ claudeBin: config.claudeBin, cwd: config.home, env, now: () => clock.now() }),
       takeover: (threadId, confirmed) => elsewhere.takeover(threadId, confirmed),
       ready: () => ready,
       // C15 on any remote listener, including one bound later by the C3 re-detection below.

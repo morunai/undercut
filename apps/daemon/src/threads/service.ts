@@ -48,6 +48,7 @@ import type {
   PromptResponse,
   RecoveryInfo,
   Session,
+  SetModelResponse,
   StateSnapshot,
   Thread,
   ThreadActivity,
@@ -91,7 +92,7 @@ import type { AuditLog } from "../permissions/audit";
 import type { ThreadQueries } from "../store/sqlite";
 import { singleLine } from "../text";
 import { isThreadWindow } from "../tmux/adapter";
-import { PromptInjector } from "../tmux/inject";
+import { type ModelChoice, PromptInjector, type PromptTarget } from "../tmux/inject";
 import { createScreenInspector } from "../tmux/screen";
 import { createStoreForkSink, type DetectedFork, type ForkThreadSink } from "../transcripts/fork-sink";
 import {
@@ -151,7 +152,7 @@ export interface ThreadServiceDeps {
   /** Worktrees go to `<root>/<repo-name>/<slug>`; default `<repo>/../.ccx-worktrees/...` (git/worktrees.ts). */
   worktreeRoot?: string;
   /** D25 gated injection. Default: PromptInjector over deps.tmux. */
-  injector?: Pick<PromptInjector, "inject" | "answerTrust" | "interrupt">;
+  injector?: Pick<PromptInjector, "inject" | "answerTrust" | "interrupt" | "chooseModel">;
   /** D25.1: pending PermissionRequest cards of a thread (PermissionBroker). Default: none. */
   pendingPermissions?: (threadId: string) => number;
   /** The turn may have ended without a Stop (NeedsInputWatcher.recheck). */
@@ -237,7 +238,7 @@ type WindowState =
 
 export class DaemonThreadService implements ThreadService, ForkThreadSink {
   private readonly locks = new KeyedLock();
-  private readonly injector: Pick<PromptInjector, "inject" | "answerTrust" | "interrupt">;
+  private readonly injector: Pick<PromptInjector, "inject" | "answerTrust" | "interrupt" | "chooseModel">;
   private readonly screen: ScreenInspector;
   private readonly forkSink: ForkThreadSink;
   private readonly probes = new Map<string, AbortController>();
@@ -796,17 +797,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const win = await this.window(thread);
       const claudeOwnsPane = await this.claudeGuard(thread, win);
       if (win.kind === "running") {
-        return this.injector.inject(
-          {
-            threadId,
-            paneId: win.paneId,
-            status: thread.status,
-            permissionPending: (this.deps.pendingPermissions?.(threadId) ?? 0) > 0,
-            ...(claudeOwnsPane ? { claudeOwnsPane } : {}),
-          },
-          req,
-          { makeRoom: true },
-        );
+        return this.injector.inject(this.promptTarget(thread, win.paneId, claudeOwnsPane), req, { makeRoom: true });
       }
       if (req.submit === false) {
         throw new CcxError("conflict", `thread ${threadId} is not running; open it before pasting without submit`);
@@ -817,6 +808,16 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       await this.start(thread, win, req.text, req.asCommand === true);
       return { ok: true, delivery: "launched" };
     });
+  }
+
+  private promptTarget(thread: Thread, paneId: string, claudeOwnsPane?: () => Promise<boolean>): PromptTarget {
+    return {
+      threadId: thread.id,
+      paneId,
+      status: thread.status,
+      permissionPending: (this.deps.pendingPermissions?.(thread.id) ?? 0) > 0,
+      ...(claudeOwnsPane ? { claudeOwnsPane } : {}),
+    };
   }
 
   /** Terminal threads: refuses unless the thread's own claude is the foreground job; the result checks it again. */
@@ -843,6 +844,16 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     };
   }
 
+  async chooseModel(threadId: string, choice: ModelChoice): Promise<SetModelResponse> {
+    return this.locks.run(threadId, async () => {
+      const thread = this.requireManaged(threadId, "choosing a model");
+      const win = await this.window(thread);
+      if (win.kind !== "running") throw new CcxError("conflict", `thread ${threadId} is not running; open it first`);
+      const claudeOwnsPane = await this.claudeGuard(thread, win);
+      return this.injector.chooseModel(this.promptTarget(thread, win.paneId, claudeOwnsPane), choice);
+    });
+  }
+
   async interruptThread(threadId: string): Promise<void> {
     await this.locks.run(threadId, async () => {
       const thread = this.requireManaged(threadId, "interrupt");
@@ -851,13 +862,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       if (thread.kind === "terminal" && !thread.claudeRunning) return;
       const claudeOwnsPane = await this.claudeGuard(thread, win);
       await this.injector.interrupt(
-        {
-          threadId,
-          paneId: win.paneId,
-          status: thread.status,
-          permissionPending: (this.deps.pendingPermissions?.(threadId) ?? 0) > 0,
-          ...(claudeOwnsPane ? { claudeOwnsPane } : {}),
-        },
+        this.promptTarget(thread, win.paneId, claudeOwnsPane),
         // An interrupted turn sends no Stop.
         () => this.deps.recheckTurn?.(threadId),
       );

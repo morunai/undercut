@@ -29,7 +29,8 @@ export const BUSY = /esc to(?: interrupt|(?: i\w*)?\s*…)/i;
 /** The input box's top or bottom border; a named session has its name in it (`──── Fix login ─`). */
 export const BOX_RULE = /^\s*[─━]{3,}/;
 const PROMPT = "❯";
-const PANEL_RULE = /^▔{20,}$/;
+/** Claude Code draws its notices over it: `▔▔▔ ctrl+y to paste deleted text ▔`, ` Set model to … ▔`. */
+const PANEL_RULE = /^(?:▔{20,}|▔* \S.* ▔+)$/;
 /**
  * Panels that Esc closes without a decision, an answer or a running action lost. Not: `Ready to code?` (a plan),
  * `Login`, `Add directory to workspace` (a form), an IDE extension being installed, a panel's own sub-pages.
@@ -105,6 +106,41 @@ function openPanel(lines: readonly string[]): string | undefined {
   // The input box, a permission or a question begins with a rule from edge to edge.
   if (at < 0 || below.some((l) => /^[─━]{20,}/.test(l))) return undefined;
   return below.find((l) => l.trim() !== "")?.trimEnd() ?? "";
+}
+
+export interface ModelPicker {
+  /** The selected row: its number, its label (cut in a narrow pane), whether it is the model in use. */
+  row: number;
+  label: string;
+  current: boolean;
+  /** Effort shown for it; undefined when it has none. */
+  effort?: string;
+}
+
+/** Claude Code's /model picker (2.1.356), any width; undefined when that is not what is open. */
+export function modelPicker(capture: string): ModelPicker | undefined {
+  const lines = stripAnsi(capture).split("\n");
+  if (openPanel(lines) !== "  Select model") return undefined;
+  const open = lines.slice(lines.findLastIndex((l) => PANEL_RULE.test(l.trimEnd()))).join("\n");
+  const [, row, label, current] = /^ {2}❯ (\d+)\. (\S.*?)(?:( +✔.*)| {2,}.*)?$/m.exec(open) ?? [];
+  if (row === undefined || label === undefined) return undefined;
+  const effort = /^ {2}\S (\w+) effort\b/m.exec(open)?.[1]?.toLowerCase();
+  return { row: Number(row), label, current: current !== undefined, ...(effort ? { effort } : {}) };
+}
+
+/** Claude Code asks whether to switch, "Yes" selected: why it asks. */
+export function modelSwitchQuestion(capture: string): string | undefined {
+  const lines = stripAnsi(capture).split("\n");
+  if (openPanel(lines) !== "  Switch model?") return undefined;
+  const open = lines.slice(lines.findLastIndex((l) => PANEL_RULE.test(l.trimEnd())) + 2);
+  const yes = open.findIndex((l) => /^ {2}❯ 1\. Yes, switch to /.test(l));
+  if (yes < 0) return undefined;
+  const paragraphs = open.slice(0, yes).map((l) => l.trim());
+  return paragraphs
+    .join("\n")
+    .trim()
+    .replace(/\n{2,}/g, ". ")
+    .replaceAll("\n", " ");
 }
 
 /** What covers the input box, by its own first line: `Login`, `Bash command`, `Ask · Colour`. */

@@ -18,6 +18,7 @@ import type {
   Project,
   PromptRequest,
   Session,
+  SetModelResponse,
   StateSnapshot,
   Thread,
   ThreadDeletePreview,
@@ -36,6 +37,7 @@ import type {
   SpawnOrigin,
   ThreadService,
 } from "../interfaces";
+import type { ModelChoice } from "../tmux/inject";
 
 export const fakeProject: Project = {
   id: "prj_01test",
@@ -127,6 +129,12 @@ export class FakeThreadService implements ThreadService {
   async interruptThread(threadId: string): Promise<void> {
     this.record("interruptThread", threadId);
     this.get(threadId);
+  }
+
+  async chooseModel(threadId: string, choice: ModelChoice): Promise<SetModelResponse> {
+    this.record("chooseModel", threadId, choice);
+    this.get(threadId);
+    return { applied: true };
   }
 
   async deleteThread(threadId: string, opts: { force: boolean }): Promise<DeleteThreadResponse> {
