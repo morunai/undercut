@@ -34,6 +34,7 @@
 		2896BA2E2AB1AECA029AEBBC /* MacPtyConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA2B8B819E89DEFDDB279E6F /* MacPtyConnection.swift */; };
 		293C6A0D83D3351ACE6DFD4B /* FindHighlights.swift in Sources */ = {isa = PBXBuildFile; fileRef = 177F3190635225250F7E2F49 /* FindHighlights.swift */; };
 		2A010B7864307E0C5A2A3D22 /* TerminalPath.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C46358F6BB65F05AFC7033E /* TerminalPath.swift */; };
+		2AAE5193CEF5009F55317E37 /* SentAttachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB25102CF04836CFC12F0356 /* SentAttachments.swift */; };
 		2B23B20D8BA7F853FA007F0C /* FileSendsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7594EFABCCC96D5E143C4E47 /* FileSendsTests.swift */; };
 		2D9D7DD03FAB93E6064A5D48 /* FileSends.swift in Sources */ = {isa = PBXBuildFile; fileRef = 974646B7D222BDCB86795871 /* FileSends.swift */; };
 		2FAC83A036855B0B0AACBD5E /* PairingModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF7B67DE4587A34E655E3412 /* PairingModel.swift */; };
@@ -104,6 +105,7 @@
 		A601C05C865BA594CDDEB353 /* SettingsPanes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 883B9873B015550AE99EA38B /* SettingsPanes.swift */; };
 		A6DA7ABCD37592DAA808D8BC /* ThreadTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 086348E62AD52169D7C16218 /* ThreadTree.swift */; };
 		AB60D8E466827E30EA80BED3 /* RemoteViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 384B03ED49F53E54C1BC6190 /* RemoteViews.swift */; };
+		AE8A3F831C9A9BC096E7F307 /* TurnFolds.swift in Sources */ = {isa = PBXBuildFile; fileRef = 159277FD1260D23F002EA55E /* TurnFolds.swift */; };
 		B07E559BC8B9F7C2E1CFEE01 /* MacDaemonClient+QA.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85A1CA513C653C1089E9605D /* MacDaemonClient+QA.swift */; };
 		B359233C62FFA2465C2A76DB /* Sheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFE3F7ED7861B5FE99ABDE4C /* Sheets.swift */; };
 		B49AD1479F68D30D7821D036 /* ThreadHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD5F911459025C5DC33B7D40 /* ThreadHistory.swift */; };
@@ -177,6 +179,7 @@
 		11F9CFDE23D05100555D7D67 /* ModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelTests.swift; sourceTree = "<group>"; };
 		143F36B8D07DB2B01F16125C /* TerminalOverlays.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalOverlays.swift; sourceTree = "<group>"; };
 		1468C054207E8B245E70FD3C /* ChatFeedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatFeedTests.swift; sourceTree = "<group>"; };
+		159277FD1260D23F002EA55E /* TurnFolds.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TurnFolds.swift; path = ../ios/Ccx/Model/TurnFolds.swift; sourceTree = "<group>"; };
 		15CF6C1890BC6864C839976C /* status.stream */ = {isa = PBXFileReference; path = status.stream; sourceTree = "<group>"; };
 		177F3190635225250F7E2F49 /* FindHighlights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FindHighlights.swift; sourceTree = "<group>"; };
 		185CD203B293503705353C5B /* CcxMacTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CcxMacTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -266,6 +269,7 @@
 		A609D2293CD211A174CD3E30 /* FindHighlightTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FindHighlightTests.swift; sourceTree = "<group>"; };
 		A74EA97C8D57D7F519E25E9C /* DeleteSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeleteSheets.swift; sourceTree = "<group>"; };
 		AA79724B01977F342A8FC8D0 /* CaptureField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureField.swift; sourceTree = "<group>"; };
+		AB25102CF04836CFC12F0356 /* SentAttachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SentAttachments.swift; path = ../ios/Ccx/Model/SentAttachments.swift; sourceTree = "<group>"; };
 		AB6D1659466680F4C65D25ED /* SidebarModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarModelTests.swift; sourceTree = "<group>"; };
 		B0397BA1CF01CCABA16D2D16 /* Protocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Protocol.swift; path = ../../packages/protocol/swift/Protocol.swift; sourceTree = "<group>"; };
 		B1A049D64A85492267274F04 /* ThreadIconTile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ThreadIconTile.swift; path = ../ios/Ccx/Views/Components/ThreadIconTile.swift; sourceTree = "<group>"; };
@@ -486,10 +490,12 @@
 				52E02028D359C427C69A0ED4 /* ProtocolSupport.swift */,
 				5A6CD2AA68984554D0AC2BDB /* PtyConnection.swift */,
 				6AECE139B4F38C506182722F /* PullRequestBadge.swift */,
+				AB25102CF04836CFC12F0356 /* SentAttachments.swift */,
 				5A1BBE2BC90A98E2F7543308 /* ShellQuote.swift */,
 				B1A049D64A85492267274F04 /* ThreadIconTile.swift */,
 				086348E62AD52169D7C16218 /* ThreadTree.swift */,
 				50426CFD859772243B2D6016 /* TranscriptFeed.swift */,
+				159277FD1260D23F002EA55E /* TurnFolds.swift */,
 				DE5004786E5B7E61B76FA2F4 /* UsageMeters.swift */,
 				80E0CAAE49283DE61FB2AD0D /* UsagePace.swift */,
 				296AC57FA7CD2149FC39A000 /* WorkKind.swift */,
@@ -785,6 +791,7 @@
 				F04BCFA8B976D173F7E6F22E /* QATypes.swift in Sources */,
 				D5FC1B83D887D39B30C72431 /* RemoteMacs.swift in Sources */,
 				AB60D8E466827E30EA80BED3 /* RemoteViews.swift in Sources */,
+				2AAE5193CEF5009F55317E37 /* SentAttachments.swift in Sources */,
 				A601C05C865BA594CDDEB353 /* SettingsPanes.swift in Sources */,
 				EFB1098A322B4131F37EDA9D /* SettingsView.swift in Sources */,
 				B359233C62FFA2465C2A76DB /* Sheets.swift in Sources */,
@@ -811,6 +818,7 @@
 				C228F2EB62D739CA0DF8E0CA /* ThreadStates.swift in Sources */,
 				A6DA7ABCD37592DAA808D8BC /* ThreadTree.swift in Sources */,
 				EE4556D86D2CBC5E203BAF09 /* TranscriptFeed.swift in Sources */,
+				AE8A3F831C9A9BC096E7F307 /* TurnFolds.swift in Sources */,
 				C25893E36B21A186292DC1FD /* UsageMeters.swift in Sources */,
 				EBBC626BF8C86A0841F7E234 /* UsagePace.swift in Sources */,
 				7629D542100456130FC57F5C /* UsageView.swift in Sources */,

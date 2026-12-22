@@ -167,6 +167,8 @@ private struct ChatColumn: View {
     @State private var wanted = ChatPage.limit
     /// Load earlier messages is at work: it reveals rows already held, else a fetched page, once their long replies are parsed.
     @State private var loadingOlder = false
+    /// Finished turns whose work the reader unfolded.
+    @State private var folds = OpenFolds()
     @State private var scroll = ScrollState()
 
     /// Where the reader is. Not observed: it changes with every row's height, and nothing is drawn from it.
@@ -179,8 +181,17 @@ private struct ChatColumn: View {
         var newest: String?
     }
 
+    private var rows: [ChatRowBox] {
+        let store = model.store
+        let status = store.thread(key.threadId)?.status
+        // An agent's transcript is one turn: it stays as it is.
+        let working = key.agentId != nil || status == .working || status == .needsInput
+            || store.state.activity(key.threadId)?.state == .working
+        return TurnFold.rows(feed.rows, working: working, open: folds.ids)
+    }
+
     var body: some View {
-        let page = ChatPage(rows: feed.rows, firstShown: firstShown, wanted: wanted, following: scroll.position?.atBottom == true || scroll.glide != nil)
+        let page = ChatPage(rows: rows, firstShown: firstShown, wanted: wanted, following: scroll.position?.atBottom == true || scroll.glide != nil)
         let shown = page.shown
         let arrived = ChatPage.arrived(shown, after: scroll.newest)
         // Measure this page exactly. Lazy height estimates can put the end of a long
@@ -196,7 +207,7 @@ private struct ChatColumn: View {
                     }
             }
             ForEach(shown) { row in
-                ChatRow(row: row)
+                ChatRow(row: row, folds: folds)
                     .modifier(FadeIn(isOn: arrived.contains(row.id) && !feed.isSettledLive(row) && !reduceMotion))
                     .id(row.id)
             }
@@ -251,14 +262,14 @@ private struct ChatColumn: View {
     }
 
     private func showEarlier() async {
-        let before = ChatPage(rows: feed.rows, firstShown: firstShown)
+        let before = ChatPage(rows: rows, firstShown: firstShown)
         if before.earlier == nil {
             await model.store.loadOlderTranscript(threadId: key.threadId, agentId: key.agentId)
             // A page in front can take the first row away (its timestamp, the group it began).
-            firstShown = before.shown.first { row in feed.rows.contains { $0.id == row.id } }?.id
+            firstShown = before.shown.first { [rows] row in rows.contains { $0.id == row.id } }?.id
         }
-        let updated = ChatPage(rows: feed.rows, firstShown: firstShown)
-        let next = ChatPage(rows: feed.rows, firstShown: updated.earlier ?? updated.shown.first?.id)
+        let updated = ChatPage(rows: rows, firstShown: firstShown)
+        let next = ChatPage(rows: rows, firstShown: updated.earlier ?? updated.shown.first?.id)
         await next.prepare()
         wanted = max(wanted, next.shown.count)
         firstShown = next.shown.first?.id
@@ -315,15 +326,27 @@ private struct ChatQueue: View {
 }
 
 private struct UserBubble: View {
+    @Environment(\.chatScale) private var k
     let text: String
 
     var body: some View {
-        Text(text)
-            .lineSpacing(3)
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(Color.ccxChatUserBubble, in: .rect(cornerRadius: 16))
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.leading, 36)
+        let sent = SentAttachments(text)
+        VStack(alignment: .trailing, spacing: 8) {
+            ForEach(sent.files) { file in
+                Label(file.name, systemImage: file.symbol)
+                    .font(.system(size: 12 * k)).lineLimit(1).truncationMode(.middle)
+                    .padding(.horizontal, 12).frame(height: 32 * k)
+                    .background(Color.ccxChatUserBubble, in: .rect(cornerRadius: 10))
+            }
+            if !sent.text.isEmpty {
+                Text(sent.text)
+                    .lineSpacing(3)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(Color.ccxChatUserBubble, in: .rect(cornerRadius: 16))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 36)
     }
 }
 
@@ -418,6 +441,7 @@ private struct ChatRow: View {
     @Environment(\.chatScale) private var k
     /// A box: SwiftUI skips a row whose box is the same one.
     let row: ChatRowBox
+    let folds: OpenFolds
 
     var body: some View {
         switch row.item {
@@ -426,15 +450,56 @@ private struct ChatRow: View {
         case .assistant(let m):
             ChatReply(message: m)
         case .activity(_, let items):
-            Label(ChatItem.activityTitle(items), systemImage: "wrench.and.screwdriver")
+            let failed = ChatItem.failures(items)
+            Label(ChatItem.activityTitle(items) + (failed > 0 ? " · \(failed) failed" : ""),
+                  systemImage: failed > 0 ? "exclamationmark.circle" : "wrench.and.screwdriver")
                 .font(.system(size: 12 * k)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
         case .tool(let m, _), .sentFiles(let m):
             Label(ToolSummary.title(toolName: m.name ?? "Tool", input: m.inputValue), systemImage: "sparkle")
                 .font(.system(size: 12 * k)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
-        case .boundary:
+        case .fold(let fold):
+            Button { folds.toggle(fold) } label: {
+                HStack(spacing: 6) {
+                    Text(fold.title)
+                    Image(systemName: "chevron.right").font(.system(size: 9 * k, weight: .semibold)).rotationEffect(.degrees(fold.isOpen ? 90 : 0))
+                }
+                .font(.system(size: 12 * k)).foregroundStyle(Chrome.textTertiary).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(fold.isOpen ? "expanded" : "collapsed")
+            .accessibilityIdentifier("chat.fold")
+        case .plan(let use, let result):
+            let plan = ChatPlan(use: use, result: result)
+            VStack(alignment: .leading, spacing: 12) {
+                Label(plan.title, systemImage: "list.bullet.clipboard").fontWeight(.medium)
+                if !plan.body.isEmpty { MarkdownBody(markdown: plan.body) }
+                HStack {
+                    ChatCopy(text: plan.markdown, help: "Copy plan as Markdown")
+                    if let footnote = plan.footnote {
+                        Text(footnote).font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary)
+                    }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.ccxChatWell, in: .rect(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Chrome.hairline))
+        case .error(let m):
+            if let error = m.chatError {
+                let tint = error.isUsageLimit ? CCXStatus.needsInput.fg : CCXStatus.failed.fg
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(error.title, systemImage: "exclamationmark.triangle").fontWeight(.medium).foregroundStyle(tint)
+                    Text(error.text).foregroundStyle(Chrome.textSecondary)
+                }
+                .font(.system(size: 12 * k))
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(tint.opacity(0.1), in: .rect(cornerRadius: 10))
+            }
+        case .boundary(let m):
             HStack {
                 Rectangle().fill(Chrome.hairline).frame(height: 1)
-                Text("Context compacted").font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary)
+                Text(m.compactionText).font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary)
                 Rectangle().fill(Chrome.hairline).frame(height: 1)
             }
         case .timestamp(_, let date):

@@ -28,7 +28,7 @@ struct PermissionDetail: Equatable {
     }
 
     /// The inputs `ToolSummary.approvalDetail` reads.
-    private static let subjectKeys = ["command", "file_path", "url"]
+    private static let subjectKeys = ["command", "file_path", "url", "plan"]
 
     /// A command that runs outside the sandbox or in the background is not what its text alone says; a time limit, or a
     /// flag that is off, is.

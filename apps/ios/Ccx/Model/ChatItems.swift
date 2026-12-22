@@ -18,30 +18,51 @@ enum ChatItem: Identifiable, Sendable {
     case activity(id: String, items: [ChatItem])
     /// `SendUserFile`: Claude shared files with the user (rendered as images / file chips, never collapsed).
     case sentFiles(TranscriptMessage)
+    /// `ExitPlanMode`: the plan Claude proposes, a card of its own (see `ChatPlan`).
+    case plan(use: TranscriptMessage, result: TranscriptMessage?)
+    /// The turn died of an API error or a usage limit (see `ChatError`).
+    case error(TranscriptMessage)
     /// "22:52 Today" above a user message that starts a new stretch of conversation.
     case timestamp(id: String, date: Date)
     /// Copy / read-aloud under the last assistant message of a turn; `text` is the turn's prose.
     case turnActions(id: String, text: String)
+    /// A finished turn's work, folded to one line (`TurnFold.rows`; never from the grouper).
+    case fold(TurnFold)
 
     var id: String {
         switch self {
-        case .user(let m), .assistant(let m), .thinking(let m), .orphanResult(let m), .boundary(let m), .note(let m): m.uuid
-        case .tool(let use, _): use.uuid
+        case .user(let m), .assistant(let m), .thinking(let m), .orphanResult(let m), .boundary(let m), .note(let m),
+             .error(let m): m.uuid
+        case .tool(let use, _), .plan(let use, _): use.uuid
         case .activity(let id, _): "activity-\(id)"
         case .sentFiles(let m): "files-\(m.uuid)"
         case .timestamp(let id, _): "time-\(id)"
         case .turnActions(let id, _): "turn-\(id)"
+        case .fold(let fold): fold.id
         }
     }
 
     /// Task / Agent calls get their own row ("Running agent …"); every other tool folds into activity groups.
     static func isAgentCall(_ name: String?) -> Bool { name == "Task" || name == "Agent" }
 
+    /// A plan to show as a card; without its text the call is a step like any other.
+    static func isPlan(_ use: TranscriptMessage) -> Bool {
+        use.name == "ExitPlanMode" && (use.input?["plan"]?.value as? String)?.isEmpty == false
+    }
+
+    /// Notes and errors do not count as conversation for the next timestamp.
+    fileprivate var isNote: Bool {
+        switch self {
+        case .note, .error: true
+        default: false
+        }
+    }
+
     /// A new stretch starts when the previous message is older than this.
     static let timestampGap: TimeInterval = 10 * 60
 
-    /// Thinking and tool rows are folded into `.activity` groups (agent calls stay separate); turn-duration notes
-    /// are dropped. Adds a timestamp above user messages that start a new stretch, and turn actions under the
+    /// Thinking and tool rows are folded into `.activity` groups (agent calls stay separate); turn durations
+    /// and API retries are dropped. Adds a timestamp above user messages that start a new stretch, and turn actions under the
     /// last assistant message before the next user message (or at the end).
     /// `previousDate`: date of the last row before `messages` when grouping a tail (decides its first timestamp).
     static func grouped(from messages: [TranscriptMessage], previousDate: Date? = nil) -> [ChatItem] {
@@ -68,12 +89,15 @@ enum ChatItem: Identifiable, Sendable {
             case .tool(let use, _) where use.name == "SendUserFile":
                 flush()
                 out.append(.sentFiles(use))
+            case .tool(let use, let result) where isPlan(use):
+                flush()
+                out.append(.plan(use: use, result: result))
             case .tool(let use, _) where isAgentCall(use.name):
                 flush()
                 out.append(item)
             case .thinking, .tool, .orphanResult:
                 run.append(item)
-            case .note(let m) where m.kind == .system && m.subtype == "turn_duration":
+            case .note(let m) where m.isUnseen:
                 continue
             case .user(let m):
                 flush()
@@ -91,7 +115,7 @@ enum ChatItem: Identifiable, Sendable {
                 flush()
                 out.append(item)
             }
-            if case .note = item {} else if let d = item.date { lastDate = d }
+            if !item.isNote, let d = item.date { lastDate = d }
         }
         flush()
         closeTurn()
@@ -101,54 +125,121 @@ enum ChatItem: Identifiable, Sendable {
     var date: Date? {
         switch self {
         case .user(let m), .assistant(let m), .thinking(let m), .orphanResult(let m), .boundary(let m), .note(let m),
-             .sentFiles(let m): m.date
-        case .tool(let use, let result): (result ?? use).date
+             .sentFiles(let m), .error(let m): m.date
+        case .tool(let use, let result), .plan(let use, let result): (result ?? use).date
         case .activity(_, let items): items.last?.date
         case .timestamp(_, let date): date
-        case .turnActions: nil
+        case .turnActions, .fold: nil
         }
     }
 
-    /// Row title of an activity group: the tool's own description for a single call ("Inspected the failing
-    /// run"), else counts ("Ran 2 commands, read 1 file").
+    /// Row title of an activity group: the step running now ("Running bun test · step 7"), else the tool's own
+    /// description for a single call ("Inspected the failing run"), a line of the thought, or counts
+    /// ("Ran 2 commands, read 1 file").
     static func activityTitle(_ items: [ChatItem]) -> String {
-        let tools = items.compactMap { item -> (TranscriptMessage, TranscriptMessage?)? in
-            if case .tool(let use, let result) = item { return (use, result) }
-            return nil
+        var tools = 0
+        var only: TranscriptMessage?
+        for case .tool(let use, _) in items {
+            tools += 1
+            only = use
         }
-        if tools.count == 1, let (use, _) = tools.first {
-            return ToolSummary.title(toolName: use.name ?? "Tool", input: use.inputValue)
+        if activityRunning(items), let use = only {
+            return ToolSummary.runningTitle(toolName: use.name ?? "Tool", input: use.inputValue) + (tools > 1 ? " · step \(tools)" : "")
         }
+        if tools == 1, let use = only { return ToolSummary.title(toolName: use.name ?? "Tool", input: use.inputValue) }
         return activitySummary(items)
     }
 
-    /// "Ran 5 commands, edited 1 file, read 3 files" for an activity group.
+    /// "Edited 2 files, ran 5 commands and 3 more" for an activity group: files are counted once however often Claude
+    /// went back to them, and of many kinds only the two that matter most are named.
     static func activitySummary(_ items: [ChatItem]) -> String {
-        var counts: [(String, String, Int)] = []  // (singular, plural, n) in first-seen order
-        func bump(_ one: String, _ many: String) {
-            if let i = counts.firstIndex(where: { $0.0 == one }) { counts[i].2 += 1 } else { counts.append((one, many, 1)) }
+        var kinds: [Kind: (calls: Int, files: Set<String>, unnamed: Int)] = [:]
+        var seen: [Kind] = []
+        func count(_ kind: Kind, file: String? = nil) {
+            if kinds[kind] == nil { seen.append(kind) }
+            var k = kinds[kind] ?? (0, [], 0)
+            k.calls += 1
+            if let file { k.files.insert(file) } else { k.unnamed += 1 }
+            kinds[kind] = k
         }
-        var thought = false
         for item in items {
             switch item {
-            case .thinking: thought = true
             case .tool(let use, _):
-                switch use.name ?? "" {
-                case "Bash", "BashOutput", "KillShell": bump("ran 1 command", "ran %d commands")
-                case "Edit", "MultiEdit", "Write", "NotebookEdit": bump("edited 1 file", "edited %d files")
-                case "Read": bump("read 1 file", "read %d files")
-                case "Grep", "Glob": bump("searched 1 time", "searched %d times")
-                case "Agent", "Task": bump("started 1 subagent", "started %d subagents")
-                case "WebFetch", "WebSearch": bump("browsed 1 page", "browsed %d pages")
-                default: bump("used 1 tool", "used %d tools")
-                }
-            case .orphanResult: bump("used 1 tool", "used %d tools")
+                let kind = Kind(tool: use.name ?? "")
+                let path = kind == .edit || kind == .read ? use.input?["file_path"]?.value ?? use.input?["notebook_path"]?.value : nil
+                count(kind, file: path as? String)
+            case .orphanResult: count(.other)
             default: break
             }
         }
-        let parts = counts.map { $0.2 == 1 ? $0.0 : String(format: $0.1, $0.2) }
-        let text = parts.isEmpty ? (thought ? "thinking" : "worked") : parts.joined(separator: ", ")
+        guard !seen.isEmpty else { return thoughtTitle(items) ?? "Worked" }
+        let named = seen.count > 2 ? Set(seen.sorted { $0.rawValue < $1.rawValue }.prefix(2)) : Set(seen)
+        let parts = seen.filter(named.contains).map { kind in
+            let k = kinds[kind]!
+            if kind == .edit, k.unnamed == 0, k.files.count == 1 { return "edited " + (k.files.first! as NSString).lastPathComponent }
+            return kind.text(k.files.count + k.unnamed)
+        }
+        let more = seen.filter { !named.contains($0) }.reduce(0) { $0 + kinds[$1]!.calls }
+        let text = parts.joined(separator: ", ") + (more > 0 ? " and \(more) more" : "")
         return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    /// Kinds of steps, the ones that matter most first.
+    private enum Kind: Int {
+        case edit, command, agent, read, search, web, other
+
+        init(tool: String) {
+            switch tool {
+            case "Bash", "BashOutput", "KillShell": self = .command
+            case "Edit", "MultiEdit", "Write", "NotebookEdit": self = .edit
+            case "Read": self = .read
+            case "Grep", "Glob": self = .search
+            case "Agent", "Task": self = .agent
+            case "WebFetch", "WebSearch": self = .web
+            default: self = .other
+            }
+        }
+
+        func text(_ n: Int) -> String {
+            switch self {
+            case .edit: "edited " + Format.count(n, "file")
+            case .command: "ran " + Format.count(n, "command")
+            case .agent: "started " + Format.count(n, "subagent")
+            case .read: "read " + Format.count(n, "file")
+            case .search: "searched " + Format.count(n, "time")
+            case .web: "browsed " + Format.count(n, "page")
+            case .other: "used " + Format.count(n, "tool")
+            }
+        }
+    }
+
+    /// The first sentence of the newest thought; without its text (Claude Code can leave it out) how long it took.
+    /// Nil when the group has no thoughts.
+    static func thoughtTitle(_ items: [ChatItem]) -> String? {
+        var ms = 0, thought = false
+        for case .thinking(let m) in items.reversed() {
+            if let line = ToolSummary.firstSentence(m.text ?? "") { return line }
+            thought = true
+            ms += m.durationMS ?? 0
+        }
+        guard thought else { return nil }
+        return ms >= 1000 ? "Thought for \(Format.elapsed(Double(ms) / 1000))" : "Thought"
+    }
+
+    /// Whether there is anything to open behind the group's line: a thought without text has nothing.
+    static func hasSteps(_ items: [ChatItem]) -> Bool {
+        items.contains { if case .thinking(let m) = $0 { m.hasThought } else { true } }
+    }
+
+    /// Steps of the group that failed; 0 while it runs. A call the user stopped or refused did not fail.
+    static func failures(_ items: [ChatItem]) -> Int {
+        if activityRunning(items) { return 0 }
+        return items.reduce(0) { n, item in
+            switch item {
+            case .tool(_, let result?), .orphanResult(let result): n + (result.isFailure ? 1 : 0)
+            default: n
+            }
+        }
     }
 
     /// True while the group's last tool call has no result yet.
@@ -175,7 +266,7 @@ enum ChatItem: Identifiable, Sendable {
                 if let id = m.toolUseID, toolUseIds.contains(id) { continue }
                 out.append(.orphanResult(m))
             case .compactBoundary: out.append(.boundary(m))
-            case .system, .localCommand, .taskNotification: out.append(.note(m))
+            case .system, .localCommand, .taskNotification: out.append(m.chatError == nil ? .note(m) : .error(m))
             }
         }
         return out
@@ -371,7 +462,7 @@ struct ChatGrouper {
             case .assistantText, .agentMessage: add(.assistant(m), at: i)
             case .thinking: add(.thinking(m), at: i)
             case .compactBoundary: add(.boundary(m), at: i)
-            case .system, .localCommand, .taskNotification: add(.note(m), at: i)
+            case .system, .localCommand, .taskNotification: add(m.chatError == nil ? .note(m) : .error(m), at: i)
             }
         }
         return true
@@ -386,8 +477,11 @@ struct ChatGrouper {
         }
         switch loc {
         case .committed(let i):
-            guard case .tool(let use, _) = committed[i] else { return false }
-            patch(i, .tool(use: use, result: result))
+            switch committed[i] {
+            case .tool(let use, _): patch(i, .tool(use: use, result: result))
+            case .plan(let use, _): patch(i, .plan(use: use, result: result))
+            default: return false
+            }
         case .run(let j):
             guard case .tool(let use, _) = run[j] else { return false }
             run[j] = .tool(use: use, result: result)
@@ -405,7 +499,10 @@ struct ChatGrouper {
     private func pairedResult(_ loc: Location) -> TranscriptMessage? {
         switch loc {
         case .committed(let i):
-            if case .tool(_, let r) = committed[i] { return r }
+            switch committed[i] {
+            case .tool(_, let r), .plan(_, let r): return r
+            default: return nil
+            }
         case .run(let j):
             if case .tool(_, let r) = run[j] { return r }
         case .activity(let i, let j):
@@ -441,6 +538,10 @@ struct ChatGrouper {
             flush()
             if let id = use.toolUseID { location[id] = .sentFiles(committed.count) }
             commit(.sentFiles(use))
+        case .tool(let use, let result) where ChatItem.isPlan(use):
+            flush()
+            if let id = use.toolUseID { location[id] = .committed(committed.count) }
+            commit(.plan(use: use, result: result))
         case .tool(let use, _) where ChatItem.isAgentCall(use.name):
             flush()
             if let id = use.toolUseID { location[id] = .committed(committed.count) }
@@ -448,7 +549,7 @@ struct ChatGrouper {
         case .thinking, .tool, .orphanResult:
             if case .tool(let use, _) = item, let id = use.toolUseID { location[id] = .run(run.count) }
             run.append(item)
-        case .note(let m) where m.kind == .system && m.subtype == "turn_duration":
+        case .note(let m) where m.isUnseen:
             return
         case .user(let m):
             flush()
@@ -467,7 +568,7 @@ struct ChatGrouper {
             flush()
             commit(item)
         }
-        if case .note = item {} else if let d = item.date {
+        if !item.isNote, let d = item.date {
             lastDate = d
             if case .tool(let use, _) = item { lastDateToolUse = use.toolUseID } else { lastDateToolUse = nil }
         }
@@ -478,10 +579,30 @@ struct ChatGrouper {
 }
 
 extension TranscriptMessage {
-    /// One line for `.note` items.
+    /// System lines the chat leaves out: a turn's duration, and an API error without text (Claude Code tries again by
+    /// itself, and writes the text when it gives up).
+    var isUnseen: Bool {
+        kind == .system && (subtype == "turn_duration" || (subtype == "api_error" && (text ?? "").isEmpty))
+    }
+
+    var chatError: ChatError? { ChatError(self) }
+
+    var hasThought: Bool { text?.contains { !$0.isWhitespace } == true }
+
+    var isFailure: Bool {
+        isError == true && content?.hasPrefix("The user doesn't want to") != true && content?.hasPrefix("[Request interrupted") != true
+    }
+
+    /// "Context compacted · 162k → 18k tokens".
+    var compactionText: String {
+        guard let pre = preTokens, let post = postTokens else { return "Context compacted" }
+        return "Context compacted · \(Format.tokens(pre))\u{A0}→\u{A0}\(Format.tokens(post)) tokens"
+    }
+
     /// Claude Code's own line about a stopped turn, written as if the user had said it.
     var isInterruption: Bool { kind == .user && text?.hasPrefix("[Request interrupted by user") == true }
 
+    /// One line for `.note` items.
     var noteText: String {
         switch kind {
         case .user where isInterruption: "Stopped"
@@ -499,7 +620,7 @@ extension ChatItem {
     /// Activity rows (tool groups, single tool calls, agents) shown as grey one-line disclosures.
     var isActivityLine: Bool {
         switch self {
-        case .activity, .tool, .thinking: return true
+        case .activity, .tool, .thinking, .fold: return true
         default: return false
         }
     }
@@ -511,6 +632,63 @@ extension ChatItem {
             out.insert(item.id)
         }
         return out
+    }
+}
+
+/// An API error that ended a turn, as its card says it.
+struct ChatError: Equatable, Sendable {
+    /// The plan's limit, not a fault: usage shows when it resets.
+    let isUsageLimit: Bool
+    let text: String
+
+    var title: String { isUsageLimit ? "Usage limit reached" : "Claude hit an error" }
+
+    init?(_ m: TranscriptMessage) {
+        guard m.kind == .system, m.subtype == "api_error", let text = m.text, !text.isEmpty else { return nil }
+        self.text = text
+        let lower = text.lowercased()
+        isUsageLimit = lower.contains("limit") && ["usage", "reached", "hit your"].contains(where: lower.contains)
+            && !lower.contains("rate limit") && !lower.contains("context")
+    }
+}
+
+/// What the card of an `ExitPlanMode` call shows.
+struct ChatPlan: Equatable, Sendable {
+    enum Answer: Equatable, Sendable { case waiting, approved, notApproved }
+
+    /// The plan's own heading when it starts with one, else "Plan".
+    let title: String
+    /// The plan without that heading.
+    let body: String
+    /// The whole plan, to copy.
+    let markdown: String
+    let answer: Answer
+    /// The daemon sent only the start (it cuts long tool inputs).
+    let isCut: Bool
+
+    init(use: TranscriptMessage, result: TranscriptMessage?) {
+        markdown = (use.input?["plan"]?.value as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let lines = markdown.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        if let first = lines.first, first.hasPrefix("#"), let heading = ToolSummary.plainLine(first) {
+            title = heading
+            body = lines.dropFirst().first.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        } else {
+            title = "Plan"
+            body = markdown
+        }
+        answer = result.map { $0.isError == true ? .notApproved : .approved } ?? .waiting
+        isCut = use.truncated == true
+    }
+
+    /// The line under the plan.
+    var footnote: String? {
+        let said: String? = switch answer {
+        case .waiting: nil
+        case .approved: "Approved"
+        case .notApproved: "Not approved"
+        }
+        let parts = [said, isCut ? "Shown in part, the rest is in the terminal" : nil].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
@@ -550,6 +728,7 @@ enum ToolSummary {
         case "Bash": return s("command")
         case "Read", "Write", "Edit", "MultiEdit", "NotebookEdit": return s("file_path")
         case "WebFetch": return s("url")
+        case "ExitPlanMode": return s("plan")
         default: return nil
         }
     }
@@ -572,9 +751,56 @@ enum ToolSummary {
         case "WebFetch": return "Fetched " + (s("url").flatMap { URL(string: $0)?.host() } ?? "a page")
         case "WebSearch": return "Searched the web for " + (s("query") ?? "")
         case "TodoWrite": return "Updated the todo list"
+        case "ExitPlanMode": return "Proposed a plan"
         case "Task", "Agent": return s("description") ?? s("subagent_type") ?? "Agent"
         default: return "Used " + toolName
         }
+    }
+
+    /// `title` while the call runs: "Running bun test", "Reading Cart.swift".
+    static func runningTitle(toolName: String, input: JSONValue?) -> String {
+        func s(_ k: String) -> String? { input?[k]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } }
+        if let d = s("description"), !ChatItem.isAgentCall(toolName) { return d }
+        func file(_ k: String) -> String { s(k).map { ($0 as NSString).lastPathComponent } ?? "a file" }
+        switch toolName {
+        case "Bash": return "Running " + firstLine(s("command") ?? "a command")
+        case "BashOutput": return "Reading shell output"
+        case "KillShell": return "Stopping a shell"
+        case "Read": return "Reading " + file("file_path")
+        case "Write": return "Writing " + file("file_path")
+        case "Edit", "MultiEdit": return "Editing " + file("file_path")
+        case "NotebookEdit": return "Editing " + file("notebook_path")
+        case "Grep": return "Searching for " + (s("pattern").map { "\"\($0)\"" } ?? "text")
+        case "Glob": return "Searching for " + (s("pattern") ?? "files")
+        case "WebFetch": return "Fetching " + (s("url").flatMap { URL(string: $0)?.host() } ?? "a page")
+        case "WebSearch": return "Searching the web for " + (s("query") ?? "")
+        case "TodoWrite": return "Updating the todo list"
+        case "ExitPlanMode": return "Proposing a plan"
+        case "Task", "Agent": return title(toolName: toolName, input: input)
+        default: return "Using " + toolName
+        }
+    }
+
+    /// The first sentence of a Markdown text as plain words, at most 90 characters.
+    static func firstSentence(_ markdown: String) -> String? {
+        for line in markdown.split(whereSeparator: \.isNewline) {
+            guard let plain = plainLine(line) else { continue }
+            // A dot inside a word ("a.swift") ends no sentence.
+            let end = plain.indices.first {
+                let next = plain.index(after: $0)
+                return ".!?".contains(plain[$0]) && (next == plain.endIndex || plain[next] == " ")
+            }
+            let sentence = (end.map { plain[...$0] } ?? plain[...]).trimmingCharacters(in: CharacterSet(charactersIn: ".: "))
+            return sentence.count > 90 ? sentence.prefix(89).trimmingCharacters(in: .whitespaces) + "…" : sentence
+        }
+        return nil
+    }
+
+    /// A line of Markdown without its marks; nil when nothing is left.
+    static func plainLine(_ line: Substring) -> String? {
+        let text = line.replacing(/^\s*(#{1,6}\s+|[-*+>]\s+|\d+[.)]\s+)?/, with: "").replacing(/\*\*|__|`/, with: "")
+            .replacing(/(^|\s)[*_](\S[^*_]*)[*_]/) { "\($0.1)\($0.2)" }.trimmingCharacters(in: .whitespaces)
+        return text.contains { $0.isLetter || $0.isNumber } ? text : nil
     }
 
     private static func firstLine(_ text: String) -> String {
