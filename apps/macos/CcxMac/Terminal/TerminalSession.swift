@@ -299,14 +299,16 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     }
 
     /// Run `action` once the terminal is attached (up to 10 s), after the shell had a moment to print its prompt.
-    func whenReady(_ action: @escaping @MainActor () -> Void) async {
+    @discardableResult
+    func whenReady(_ action: @escaping @MainActor () -> Void) async -> Bool {
         for _ in 0..<100 {
             if phase == .ready { break }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        guard phase == .ready else { return }
+        guard phase == .ready else { return false }
         try? await Task.sleep(for: .milliseconds(250))
         action()
+        return true
     }
 
     /// Type text into the terminal as if the user did (Start Claude, Resume Conversation).

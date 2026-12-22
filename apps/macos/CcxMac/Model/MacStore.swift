@@ -26,6 +26,8 @@ struct Toast: Identifiable, Equatable {
     var kind: Kind = .error
     /// Kept work the user may want to see: the toast offers "Reveal in Finder".
     var revealPath: String?
+    /// How long it stays: long enough to read an error, or to reach its buttons.
+    var seconds: Double { kind == .error || revealPath != nil || details != nil ? 12 : 6 }
 
     init(message: String, details: String? = nil, kind: Kind = .error, revealPath: String? = nil) {
         self.message = message
@@ -83,12 +85,15 @@ final class MacStore {
     private(set) var worktrees: [String: [ProjectWorktree]] = [:]
     /// Every event after it was applied, with the thread's status before it (notifications).
     @ObservationIgnored var onEvent: (@MainActor (MacEvent, _ statusBefore: ThreadStatus?) -> Void)?
+    /// After a snapshot was loaded, with the state before it (nil: the first one). Events were missed in between.
+    @ObservationIgnored var onLoad: (@MainActor (DaemonState?) -> Void)?
     /// Called when the daemon answers 503 `unavailable` (e.g. waiting for macOS folder access), so the app can
     /// re-read health and show the folder-access step.
     @ObservationIgnored var onUnavailable: (@MainActor () -> Void)?
 
     @ObservationIgnored let api: any DaemonAPI
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var loadedOnce = false
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var backoff: Task<Void, Never>?
     @ObservationIgnored private let autoReconnect: Bool
@@ -260,6 +265,8 @@ final class MacStore {
     // MARK: Reducer
 
     func load(_ snapshot: StateSnapshot) {
+        let before = loadedOnce ? state.current : nil
+        loadedOnce = true
         state.load(snapshot)
         forgetLiveReplies()
         if let r = snapshot.recovery, (recovery?.at ?? 0) < r.at { recovery = r }
@@ -269,6 +276,7 @@ final class MacStore {
         loadedTranscripts.removeAll()
         updateMembership()
         refreshSidebar()
+        onLoad?(before)
     }
 
     private func updateMembership() {
@@ -373,7 +381,10 @@ final class MacStore {
 
     func refreshPairingClaims() async {
         guard let claims = try? await api.pendingPairingClaims() else { return }
+        let known = Set(pairingClaims.map(\.id))
         pairingClaims = claims.filter { $0.status == .pending }
+        // They asked while this app was closed or disconnected: the same as an event now.
+        for claim in pairingClaims where !known.contains(claim.id) { onEvent?(.pairingRequested(claim), nil) }
     }
 
     /// Approve / deny a phone; the claim disappears either way (the `pairing.resolved` event confirms it).
@@ -876,6 +887,20 @@ final class MacStore {
         }
     }
 
+    /// The program that has a terminal tab's keyboard now ("vim notes.md"); nil at the shell's prompt, and from a daemon
+    /// that can't tell.
+    func foregroundJob(_ threadId: String) async -> String? {
+        var job: String?
+        // More than one look: a shell that just opened still runs its startup files.
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(400)) }
+            guard let preview = try? await api.threadDeletePreview(id: threadId, choices: .defaults) else { return nil }
+            job = preview.processes.first { $0.foreground == true }?.command
+            if job == nil { return nil }
+        }
+        return job
+    }
+
     func projectDeletePreview(_ id: String) async -> Result<ProjectDeletePreview, DeleteFailure> {
         do { return .success(try await api.projectDeletePreview(id: id)) } catch {
             let h = ErrorText.humanize(error)
@@ -898,7 +923,8 @@ final class MacStore {
         await run(what) { try await api.openThread(id: id) }
     }
 
-    func trust(_ id: String) async {
+    @discardableResult
+    func trust(_ id: String) async -> Bool {
         await run("Couldn't trust the folder") { try await api.trustThread(id: id) }
     }
 
@@ -971,7 +997,7 @@ final class MacStore {
     }
 
     func recolorGroup(_ id: String, _ color: GroupColor) async {
-        await patchGroup(id, GroupPatch(color: color), optimistic: { $0.color = color }, doing: "Couldn't change the colour")
+        await patchGroup(id, GroupPatch(color: color), optimistic: { $0.color = color }, doing: "Couldn't change the color")
     }
 
     /// Collapsed is stored by the daemon (the phone shows the same); applied here at once.
