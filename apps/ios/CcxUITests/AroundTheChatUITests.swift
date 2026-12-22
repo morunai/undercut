@@ -86,6 +86,20 @@ final class AroundTheChatUITests: XCTestCase {
         XCTAssertFalse(app.element("composer.field").waitForExistence(timeout: 4))
     }
 
+    /// The app was opened by a notification: the home list was never on screen before.
+    @MainActor
+    func testTheListIsThereAfterOpeningTheAppInAThread() {
+        let app = launch(["-ccxScreen", "thread", "-ccxThread", "thr_passkeys_redis", "-ccxProject", "prj_storefront"])
+        XCTAssertTrue(app.element("composer.field").waitForExistence(timeout: 10))
+        app.element("composer.field").tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        let row = app.element("thread.row.thr_onboarding")
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.isHittable, "\(row.frame)")
+        XCTAssertLessThan(row.frame.minY, 300)
+        screenshot(app, "around-8-back-to-list")
+    }
+
     /// Swiped away or not: after a delete the thread's own screen is left.
     @MainActor
     func testAfterADeleteTheListIsBack() {
