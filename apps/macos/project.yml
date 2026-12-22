@@ -81,6 +81,10 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Model/UsageMeters.swift
         group: Shared
+      - path: ../ios/Ccx/Model/UsagePace.swift
+        group: Shared
+      - path: ../ios/Ccx/Model/Inbox.swift
+        group: Shared
       - path: ../ios/Ccx/Model/ShellQuote.swift
         group: Shared
       - path: ../ios/Ccx/Model/WorkKind.swift

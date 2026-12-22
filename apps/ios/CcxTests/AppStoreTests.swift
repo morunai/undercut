@@ -82,6 +82,30 @@ struct AppStoreTests {
         #expect(store.lastError?.message.contains("additional properties") == false)
     }
 
+    /// A finished turn is read once its chat is on screen, also when it finishes there; one behind it stays unread.
+    @Test func theChatOnScreenIsRead() async throws {
+        let client = MockDaemonClient(options: .init(script: .none))
+        let store = AppStore(client: client)
+        let state = try await client.fetchState()
+        store.apply(.snapshot(state))
+        let events = await client.events()
+        let pump = Task { for await e in events { store.apply(e) } }
+        defer { pump.cancel() }
+        let (a, b) = (state.threads[0], state.threads[1])
+        let unread: [String: JSONValue?] = ["unread": .object(["at": .number(1), "text": .string("Done.")])]
+        store.apply(.threadUpserted(a.patched(unread)))
+        store.apply(.threadUpserted(b.patched(unread)))
+        #expect(store.state.thread(a.id)?.unread?.text == "Done.")
+        let key = TranscriptKey(threadId: a.id, agentId: nil)
+        store.feedShown(key)
+        for _ in 0..<100 where store.state.thread(a.id)?.unread != nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.state.thread(a.id)?.unread == nil)
+        store.apply(.threadUpserted(a.patched(unread)))
+        for _ in 0..<100 where store.state.thread(a.id)?.unread != nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.state.thread(a.id)?.unread == nil)
+        #expect(store.state.thread(b.id)?.unread != nil)
+    }
+
     @Test func failedSnapshotGoesOfflineInsteadOfLookingEmpty() async {
         let store = AppStore(client: FlakyClient(), autoReconnect: false)
         await store.run()

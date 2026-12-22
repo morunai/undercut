@@ -22,6 +22,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `thread.pendingInput` | `Thread.pendingInput`, needs_input recomputed from the screen (§12) |
 | `files` | `GET /v1/fs/list`, `/v1/fs/stat`, `/v1/fs/file`, `POST /v1/uploads` (§13) |
 | `transcript.partial` | a reply's text while Claude writes it (§14) |
+| `thread.unread` | what finished and was not read yet, shared by all apps (§15) |
 | `pullRequests` | `thread.pullRequests` event, `StateSnapshot.pullRequests` (§16) |
 
 ---
@@ -1355,6 +1356,15 @@ the main agent's text on the way there:
 - Source: Claude Code's `MessageDisplay` hook, 2.1.152 or newer, in threads Undercut launched (`launch-settings.json`
   only, never the global hooks). Other threads keep getting whole messages. Text comes in finished lines, at most
   about 12 events a second for each thread, and is not stored.
+
+## 15. Read state (`thread.unread`)
+
+`Thread.unread` `{at, text?}` is there while nobody has looked at the thread since Claude last finished a turn (`text`:
+the last line of its reply) or stopped by itself (no `text`). It is stored, and the same for every app.
+
+- `PATCH /v1/threads/:id {"read": true}` clears it; so do a new turn and `done: true`. Send it when the thread is on
+  screen in the window in use. Setting or clearing it sends `thread.updated` and does not move `updatedAt`.
+- Threads Undercut did not start never get it, nor do turns that ended before this version.
 
 ## 16. Pull requests of a thread's branches (`pullRequests`)
 

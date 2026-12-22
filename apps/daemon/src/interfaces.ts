@@ -60,6 +60,7 @@ import type {
   ThreadIcon,
   ThreadIconSetBy,
   ThreadStatus,
+  ThreadUnread,
   TitleSource,
   TranscriptMessage,
   TranscriptPage,
@@ -183,6 +184,8 @@ export interface ThreadPatch {
   pendingInput?: PendingInput | null;
   /** The chosen icon; null: the apps derive one. */
   icon?: ThreadIcon | null;
+  /** What finished and was not read yet; null: read. A patch of only this keeps updatedAt. */
+  unread?: ThreadUnread | null;
 }
 
 /** Fields a child terminal update may change. `null` clears an optional field. */

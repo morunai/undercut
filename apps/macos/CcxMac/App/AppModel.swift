@@ -85,13 +85,17 @@ final class AppModel {
     var focusedProjectId: String?
     /// A project just added with nothing in it: the detail shows its "Start Claude / Open Terminal" landing.
     var projectLanding: String? {
-        didSet { if projectLanding != nil { worktreeLanding = nil } }
+        didSet { if projectLanding != nil { worktreeLanding = nil; inboxOpen = false } }
     }
     /// A worktree no thread works in, clicked in the sidebar: the detail shows it (path) with Start Claude / Open
     /// Terminal there.
     var worktreeLanding: String? {
-        didSet { if worktreeLanding != nil { projectLanding = nil } }
+        didSet { if worktreeLanding != nil { projectLanding = nil; inboxOpen = false } }
     }
+    /// The Inbox is shown in place of the selected tab (⌘I).
+    private(set) var inboxOpen = false
+    /// The usage popover at the foot of the sidebar (⌘U).
+    var usageOpen = false
     /// Side-by-side split (⌘D): this tab is shown to the right of the selected one.
     private(set) var split: TabID?
     /// The pane of the split that has keyboard focus (find, shortcuts act on it).
@@ -301,12 +305,14 @@ final class AppModel {
 
     @ObservationIgnored private var runTask: Task<Void, Never>?
     @ObservationIgnored private var latencyTask: Task<Void, Never>?
+    @ObservationIgnored private var keyObserver: (any NSObjectProtocol)?
 
     /// Another Mac's window closed: disconnect (its threads keep running there).
     func stop() {
         runTask?.cancel()
         latencyTask?.cancel()
         store.stop()
+        if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
         notifier.uninstall()
         daemon.stopRemote()
         for s in terminals.all { terminals.close(s.target) }
@@ -362,13 +368,19 @@ final class AppModel {
                 try await self.api.decidePermission(id: pid, threadId: tid, inputDigest: digest, allow: allow)
             }
         }
-        store.onEvent = { [weak self] event, before in
-            guard let self else { return }
-            self.notifier.handle(event, statusBefore: before, store: self.store)
-            self.noteClaudeActivity()
-            if case .pairingRequested = event, self.sheet == nil, !self.isRemote { self.sheet = .pairPhone }
-            if case .pairingResolved(let claim, let device) = event, claim.status == .approved { self.pairing.noteApproved(device) }
+        keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) {
+            [weak self] _ in MainActor.assumeIsolated { self?.readShown() }
         }
+        store.onEvent = { [weak self] event, before in self?.handle(event, statusBefore: before) }
+    }
+
+    /// After the store applied an event.
+    func handle(_ event: MacEvent, statusBefore: ThreadStatus?) {
+        notifier.handle(event, statusBefore: statusBefore, store: store)
+        noteClaudeActivity()
+        if case .daemon(.threadUpserted(let t)) = event, t.unread != nil { readShown() }
+        if case .pairingRequested = event, sheet == nil, !isRemote { sheet = .pairPhone }
+        if case .pairingResolved(let claim, let device) = event, claim.status == .approved { pairing.noteApproved(device) }
     }
 
     /// Daemon reconnects reattach terminals that lost their socket; thread/lane membership changes prune tabs.
@@ -386,6 +398,7 @@ final class AppModel {
                 self.terminals.reconnectAll()
                 if !Self.isUnitTestHost { Task { await self.daemon.refreshHealth() } }
                 self.pruneTabs()
+                self.readShown()
                 self.observeEpoch()
             }
         }
@@ -447,8 +460,7 @@ final class AppModel {
     }
 
     func open(_ tab: TabID) {
-        projectLanding = nil
-        worktreeLanding = nil
+        leaveLanding()
         tabs.open(tab)
         if case .thread(let id) = tab, let t = store.thread(id) {
             focusedProjectId = t.projectID
@@ -458,8 +470,7 @@ final class AppModel {
     }
 
     func select(_ tab: TabID) {
-        projectLanding = nil
-        worktreeLanding = nil
+        leaveLanding()
         if split == tab { split = tabs.selected }
         tabs.select(tab)
         splitFocused = false
@@ -473,7 +484,15 @@ final class AppModel {
         focusSelectedTerminal()
     }
 
+    /// Back to the selected tab, from a landing page or the Inbox.
+    private func leaveLanding() {
+        projectLanding = nil
+        worktreeLanding = nil
+        inboxOpen = false
+    }
+
     func closeSelectedTab() {
+        if inboxOpen { return toggleInbox() }
         if let sel = tabs.selected { close(sel) } else { NSApp.keyWindow?.performClose(nil) }
     }
 
@@ -521,7 +540,7 @@ final class AppModel {
             focusSelectedTerminal()
             return
         }
-        guard let sel = tabs.selected else { return }
+        guard let sel = tabs.selected, !inboxOpen else { return }
         let others = tabs.tabs.filter { $0 != sel }
         if let i = tabs.tabs.firstIndex(of: sel), !others.isEmpty {
             let after = tabs.tabs[(i + 1)...].first ?? others[0]
@@ -540,14 +559,46 @@ final class AppModel {
 
     func setSplit(_ tab: TabID?) {
         split = tab == tabs.selected ? nil : tab
+        readShown()
     }
 
-    /// The tab keyboard commands act on (the focused pane of a split).
-    var activeTab: TabID? { splitFocused ? (split ?? tabs.selected) : tabs.selected }
+    /// The tab keyboard commands act on (the focused pane of a split); none while the Inbox covers it.
+    var activeTab: TabID? { inboxOpen ? nil : splitFocused ? (split ?? tabs.selected) : tabs.selected }
 
     var activeThread: CcxThread? {
         if case .thread(let id) = activeTab { return store.thread(id) }
         return nil
+    }
+
+    // MARK: Inbox and usage
+
+    func toggleInbox() {
+        let opens = !inboxOpen
+        leaveLanding()
+        inboxOpen = opens
+        focusSelectedTerminal()
+    }
+
+    /// A row of the Inbox. A question opens in the terminal, which shows it (a chat has no Allow / Deny).
+    func openFromInbox(_ threadId: String) {
+        guard let t = store.thread(threadId) else { return }
+        if t.status == .needsInput, !t.isUnmanaged { showTerminal(threadId) } else { open(.thread(threadId)) }
+    }
+
+    func toggleUsage() {
+        if columnVisibility == .detailOnly { columnVisibility = .all }
+        usageOpen.toggle()
+    }
+
+    /// The threads on screen are read, here and in every other app, while this window is the one in use.
+    func readShown() {
+        guard store.isConnected, !inboxOpen, projectLanding == nil, worktreeLanding == nil, notifier.isWindowKey() else { return }
+        let shown = [tabs.selected, split].compactMap { tab -> String? in
+            guard case .thread(let id)? = tab, store.state.current.thread(id)?.unread != nil else { return nil }
+            return id
+        }
+        guard !shown.isEmpty else { return }
+        Task { await store.markRead(shown, quiet: true) }
     }
 
     // MARK: Chat
@@ -572,8 +623,7 @@ final class AppModel {
     func showChat(_ thread: CcxThread, agent: Agent? = nil) {
         guard thread.canShowChat else { return }
         if let agent, agent.threadID != thread.id || agent.kind != .subagent { return }
-        projectLanding = nil
-        worktreeLanding = nil
+        leaveLanding()
         splitFocused = split == .thread(thread.id)
         chatAgentIds[thread.id] = agent?.id
         guard !showsChat(thread) else { return }
@@ -664,8 +714,7 @@ final class AppModel {
         let tab = TabID.thread(row.id)
         if split == tab {
             // Already on screen: move to its pane, the split stays.
-            projectLanding = nil
-            worktreeLanding = nil
+            leaveLanding()
             splitFocused = true
             leaveChat(row.id)
             showLive(row.id)
@@ -794,8 +843,10 @@ final class AppModel {
 
     func dismissSignInUnverified() { signInNoteDismissed = true }
 
+    /// The selected tab came on screen: it is read, and its terminal takes the keyboard.
     private func focusSelectedTerminal() {
-        guard let sel = tabs.selected else { return }
+        readShown()
+        guard let sel = tabs.selected, !inboxOpen else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.tabs.selected == sel, self.selectedThread.map(self.showsChat) != true else { return }
             sel.ptyTarget.flatMap(self.terminals.existing)?.focus()

@@ -45,6 +45,7 @@
 		548C4F1B49A31180E8A02EFF /* ProjectsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54D24396A6C32B77CD2DE009 /* ProjectsView.swift */; };
 		5524ABDF1EC0E9BCB7A71EF3 /* MockDaemonClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B539A6F7F331CF651289A034 /* MockDaemonClient.swift */; };
 		57298E8CE26BAE727F27C7A3 /* ThreadPolishTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EDC9D9A4B05A55F304FEF76 /* ThreadPolishTests.swift */; };
+		575ABF6B970C00204585E25A /* UsagePace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 928FEABC836E96A2FB7D1404 /* UsagePace.swift */; };
 		57A8785B3B5D88C7040FA967 /* Branches.swift in Sources */ = {isa = PBXBuildFile; fileRef = B69E114F1EC4D17C364F51D3 /* Branches.swift */; };
 		5DC04B6F720343632E675081 /* Metrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2C462B00BE4DC794E466854 /* Metrics.swift */; };
 		640DA801A27FAED128C0733B /* MockFlowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FF93B6B310608BD1FB163CD /* MockFlowUITests.swift */; };
@@ -89,6 +90,7 @@
 		C9583610C01BAFBB6B698C8A /* PairingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B077BB39C9373C273AB3AD8 /* PairingTests.swift */; };
 		CADA5EBABD5B484E6740ADB2 /* TerminalReattach.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC71E0FC70C9F58C5D19069D /* TerminalReattach.swift */; };
 		CD2072D494A7680484B6AA0E /* TranscriptFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 557AD28C394F9E6D715AECA8 /* TranscriptFeed.swift */; };
+		CF13294D2B69822B2CEB8949 /* Inbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A74B645D3AFAE859FAA208B5 /* Inbox.swift */; };
 		D01B688B150B1059E2FB6E0D /* DaemonConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21484B10A309786B473CEC82 /* DaemonConfig.swift */; };
 		D2D64BAA5FBEBC8C3DB13FB8 /* Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B21309CB19BFAACAE71CADC /* Protocol.swift */; };
 		D57BE9444D9864871DFD2249 /* LaunchOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 585801DE63B3A31E21AF21DC /* LaunchOptions.swift */; };
@@ -180,6 +182,7 @@
 		8E3771C74D5C5BC3A9C43036 /* CcxUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CcxUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		8EA798B5358720FF460FE81F /* LanesMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LanesMenu.swift; sourceTree = "<group>"; };
 		8F3528D5F5C347AB934697ED /* ManageActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManageActions.swift; sourceTree = "<group>"; };
+		928FEABC836E96A2FB7D1404 /* UsagePace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsagePace.swift; sourceTree = "<group>"; };
 		92988E829BB0676D8C73A976 /* ProtocolSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolSupport.swift; sourceTree = "<group>"; };
 		9512004CC4CAF225A923BB00 /* CloseButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloseButton.swift; sourceTree = "<group>"; };
 		95C0E96F4775B443C45512DD /* PullRequestTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PullRequestTests.swift; sourceTree = "<group>"; };
@@ -190,6 +193,7 @@
 		9CE752D48A077F69B982ED3D /* EventBatches.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventBatches.swift; sourceTree = "<group>"; };
 		A1BEDC202267D25781A7F4E8 /* WorkKindTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkKindTests.swift; sourceTree = "<group>"; };
 		A6F1725D987621C509207061 /* ConnectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectView.swift; sourceTree = "<group>"; };
+		A74B645D3AFAE859FAA208B5 /* Inbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Inbox.swift; sourceTree = "<group>"; };
 		A7A4BE8CDCDE219F2E3D63E9 /* Formatting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Formatting.swift; sourceTree = "<group>"; };
 		B1D32B6678D47BCA0A84EA8D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		B479D7E058D41E8D8AFAB89A /* ThreadSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadSections.swift; sourceTree = "<group>"; };
@@ -412,12 +416,14 @@
 				1CD75599FDE1D85BCB168A4E /* DeletePlan.swift */,
 				A7A4BE8CDCDE219F2E3D63E9 /* Formatting.swift */,
 				D5FB7C245EEE488E1655E8A2 /* HumanError.swift */,
+				A74B645D3AFAE859FAA208B5 /* Inbox.swift */,
 				FAC34FA135120078E394991E /* ShellQuote.swift */,
 				BC71E0FC70C9F58C5D19069D /* TerminalReattach.swift */,
 				8E339D2B79EEDEF96A37F230 /* TerminalSizing.swift */,
 				B479D7E058D41E8D8AFAB89A /* ThreadSections.swift */,
 				E8854907984E88C87CB0DE3B /* ThreadTree.swift */,
 				10FD3C89FD424B6E70540EBD /* UsageMeters.swift */,
+				928FEABC836E96A2FB7D1404 /* UsagePace.swift */,
 				C4D314423F0EDA1ECA4ED501 /* WorkKind.swift */,
 			);
 			path = Model;
@@ -647,6 +653,7 @@
 				4C744E4C9BA3F1B6F4323F17 /* GroupViews.swift in Sources */,
 				3291572D9EC2E183EF5FEBE5 /* HitchMonitor.swift in Sources */,
 				3DC734C05EC19DC5ED989772 /* HumanError.swift in Sources */,
+				CF13294D2B69822B2CEB8949 /* Inbox.swift in Sources */,
 				F7B7910F1316D94BBEE031DF /* LanesMenu.swift in Sources */,
 				D57BE9444D9864871DFD2249 /* LaunchOptions.swift in Sources */,
 				A12DF41317BEE901804F0823 /* LiveDaemonClient.swift in Sources */,
@@ -690,6 +697,7 @@
 				7362A003C9945F13F24341E6 /* ThreadTree.swift in Sources */,
 				CD2072D494A7680484B6AA0E /* TranscriptFeed.swift in Sources */,
 				22FE59A90822AEDD7C50BDF3 /* UsageMeters.swift in Sources */,
+				575ABF6B970C00204585E25A /* UsagePace.swift in Sources */,
 				EDC939F5DC7F29B7E91EEA8D /* WorkKind.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

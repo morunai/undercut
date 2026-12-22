@@ -18,6 +18,9 @@ struct SidebarView: View {
             SidebarTopBar()
             SearchButton { model.paletteOpen = true }
                 .padding(.horizontal, 10)
+                .padding(.bottom, 4)
+            InboxButton()
+                .padding(.horizontal, 10)
                 .padding(.bottom, 8)
             TriageBar()
                 .padding(.horizontal, 10)
@@ -188,7 +191,7 @@ private struct SidebarList: View {
         let filter = model.sidebarFilter
         let base = model.store.sidebar
         let shown = base.filtered(filter)
-        let selected: String? = if case .thread(let id) = model.selectedTab { id } else { nil }
+        let selected: String? = if case .thread(let id) = model.selectedTab, !model.inboxOpen { id } else { nil }
         let items = SidebarLayout.items(shown, selected: selected, expandedDone: model.expandedDone,
                                         expandedWorktrees: model.expandedWorktrees,
                                         collapsedProjects: model.collapsedProjects, foldedLanes: model.foldedLanes,
@@ -757,7 +760,8 @@ private struct SidebarFooter: View {
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(SB.faint2)
                 .lineLimit(1)
-            Spacer()
+            Spacer(minLength: 4)
+            UsageButton()
             Button { model.addProject() } label: {
                 Image(systemName: "folder.badge.plus")
                     .font(.system(size: 12.5, weight: .medium))

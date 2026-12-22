@@ -19,11 +19,11 @@ struct PermissionBanner: View {
         let whole = detail?.omitted == false && (line == nil || !cut)
         Banner(symbol: "hand.raised", tint: .ccxStatusNeedsInputDot, title: "Claude wants to use \(request.toolName)",
                detail: line, onDetail: { reviewing = true }, onDetailCut: { cut = $0 }) {
-            Text("or answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
+            Text("or answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
             Button("Deny") { decide(allow: false) }.buttonStyle(SecondaryButtonStyle())
             Button { if whole { decide(allow: true) } else { reviewing = true } } label: {
                 // One width for both titles: which one shows must not change whether the line fits.
-                Text("Review…").hidden().overlay { Text(whole ? "Allow" : "Review…") }
+                Text("Review…").fixedSize().hidden().overlay { Text(whole ? "Allow" : "Review…") }
             }
             .buttonStyle(PrimaryButtonStyle())
             .accessibilityLabel(whole ? "Allow" : "Review…")

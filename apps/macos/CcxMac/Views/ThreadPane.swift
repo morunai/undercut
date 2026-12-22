@@ -387,7 +387,7 @@ private struct UnknownMeter: View {
     }
 }
 
-private struct MeterBar: View {
+struct MeterBar: View {
     var label: String
     var pct: Double
     var bar = true

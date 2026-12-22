@@ -155,6 +155,16 @@ ccx thread list
   front, leaving a handle at the edge that brings the card back. The file also gets its own tab:
   **Open as Tab** (or its tab) shows it full size. It follows the file as it changes, so a plan Claude is writing
   stays current.
+- **Inbox** (⌘I, or **Inbox** at the top of the sidebar) lists every project's threads that wait for an answer or a
+  permission, that stopped by themselves, or that finished since you last looked, newest first, with what is asked or
+  the last line of the reply. Click one to open it (or ↑ ↓ and Return; Escape goes back). Permission requests can be
+  allowed or denied right there. Below them is what runs now and for how long, with the threads Claude started under the
+  one that started them. The chips narrow it to one project. A thread is read once you have it in front of you, or with
+  **Mark as Read** / **Mark All as Read**; reading it on one Mac or phone reads it on all.
+- **Usage** (⌘U, or the figures at the foot of the sidebar) shows your account's 5-hour and weekly limits: how much is
+  used, when each resets, and whether you are ahead of pace. The mark on the bar is where the clock stands: a bar past
+  it uses the limit up faster than time passes. The figures come with Claude's replies, so the panel says how old they
+  are, and gives no pace when they are more than 30 minutes old.
 - **Threads waiting for you:** ⌃⌘↓ (**Go to Next Waiting Thread**) opens the next one, in any project
   (in another Mac's window: that Mac's). The Dock icon shows how many are waiting on this Mac.
 - **Permission requests** show above the terminal with **Allow** and **Deny**. When the line there is shortened, **Review…**

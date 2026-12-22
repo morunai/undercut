@@ -136,6 +136,8 @@ struct CommandPalette: View {
             ("add-project", "Add Project…", "folder.badge.plus", "⌘O"),
             ("fork", "Fork Current Thread", "arrow.turn.down.right", nil),
             ("rename", "Rename Current Thread…", "pencil", nil),
+            ("inbox", "Inbox", "tray", "⌘I"),
+            ("usage", "Usage", "gauge.with.dots.needle.33percent", "⌘U"),
             ("panel", "Toggle Agents Panel", "sidebar.right", "⌘B"),
             ("settings", "Settings…", "gearshape", "⌘,"),
         ]
@@ -166,6 +168,8 @@ struct CommandPalette: View {
             case "add-project": model.addProject()
             case "fork": if let t = model.selectedThread { model.fork(t.id) }
             case "rename": if let t = model.selectedThread { model.sheet = .renameThread(t.id) }
+            case "inbox": if !model.inboxOpen { model.toggleInbox() }
+            case "usage": model.toggleUsage()
             case "panel": model.toggleAgentsPanel()
             case "settings": openSettings()
             case "next-waiting": model.goToNextWaiting()

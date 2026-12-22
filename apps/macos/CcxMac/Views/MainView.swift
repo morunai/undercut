@@ -112,6 +112,8 @@ private struct DetailBody: View {
                        text: "Pick a git repository, or a folder of repositories. Threads you start there — and claude sessions in any terminal — show up here.") {
                 Button("Add Project…") { model.addProject() }.buttonStyle(PrimaryButtonStyle())
             }
+        } else if model.inboxOpen {
+            InboxView()
         } else if let pid = model.projectLanding, let project = store.project(pid) {
             ProjectLanding(project: project)
         } else if let path = model.worktreeLanding, let worktree = store.worktree(at: path) {

@@ -126,6 +126,7 @@ import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
 import { type IngestedTitle, SessionTitleSync, type TitleDelivery } from "./session-title";
 import { buildTerminalLaunch, buildThreadLaunch } from "./terminal";
 import { isPlaceholderTitle, projectTitles, promptTitle, uniqueTitle } from "./titles";
+import { lastLine, unreadAfter } from "./unread";
 
 /** What ThreadService needs from tmux: window ops plus pane-level control on the dedicated server. */
 export type ThreadTmux = TmuxAdapter &
@@ -1815,6 +1816,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       patch.icon = req.icon === null ? null : { kind: req.icon, setBy: by };
     }
     if (req.pinned !== undefined) patch.pinned = req.pinned;
+    if ((req.read || req.done) && before.unread) patch.unread = null;
     if (req.done === true && before.status !== "done") patch.status = "done";
     // Q8: `done` is user-set; clearing it falls back to idle (or exited after a recorded exit). The pane
     // monitor corrects dormant/exited from tmux within seconds.
@@ -1825,7 +1827,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (req.groupId !== undefined && req.groupId !== null) this.groups.check(req.groupId, before.projectId);
     const patched = Object.keys(patch).length > 0;
     if (!patched && req.groupId === undefined) {
-      if (req.done !== undefined || req.icon !== undefined) return before;
+      if (req.done !== undefined || req.icon !== undefined || req.read !== undefined) return before;
       throw new CcxError("bad_request", "nothing to update");
     }
     // A move in the tree or to a group changes the group of other threads too (forks follow their root).
@@ -1982,9 +1984,21 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   setStatus(threadId: string, status: ThreadStatus): Thread {
     const before = this.requireThread(threadId);
     if (before.status === status) return before;
-    const thread = this.deps.store.updateThread(threadId, { status });
+    const unread = unreadAfter(before, status, this.deps.clock.now());
+    const thread = this.deps.store.updateThread(threadId, { status, ...(unread !== undefined ? { unread } : {}) });
     this.deps.bus.publish("thread.status", { threadId, status, previousStatus: before.status }, threadId);
+    if (unread !== undefined) this.deps.bus.publish("thread.updated", { thread }, threadId);
     return thread;
+  }
+
+  /** Claude finished a turn with this reply: unread until an app shows the thread (Thread.unread). */
+  turnFinished(threadId: string, reply: string, at: number): void {
+    const before = this.deps.store.getThread(threadId);
+    // An outside session is read in its own terminal.
+    if (!before || before.unmanaged || before.status === "done") return;
+    const text = lastLine(reply);
+    const thread = this.deps.store.updateThread(threadId, { unread: { at, ...(text ? { text } : {}) } });
+    this.deps.bus.publish("thread.updated", { thread }, threadId);
   }
 
   sessionStarted(session: Session): Thread {

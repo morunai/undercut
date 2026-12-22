@@ -55,7 +55,7 @@ struct ThreadRow: View {
                             .help("Open in another terminal")
                     }
                 }
-                .font(.system(size: row.isFork ? 12 : 12.5, weight: row.dim ? .regular : .medium))
+                .font(.system(size: row.isFork ? 12 : 12.5, weight: row.unread ? .semibold : row.dim ? .regular : .medium))
                 .layoutPriority(1)
                 Spacer(minLength: 2)
                 if !row.lanes.isEmpty && !preview {
@@ -126,8 +126,8 @@ struct ThreadRow: View {
     private var tileSize: CGFloat { row.isFork && !preview ? 18 : 20 }
 
     private var titleColor: Color {
+        if selected || row.unread { return .white }
         if row.dim { return SB.muted }
-        if selected { return .white }
         return SB.text
     }
 
@@ -190,6 +190,8 @@ struct ThreadRow: View {
                         Text(SidebarTime.elapsed(Int(ctx.date.timeIntervalSince1970) - since / 1000))
                             .font(SB.mono).monospacedDigit().foregroundStyle(SB.workingText).fixedSize()
                     }
+                } else if row.unread {
+                    Circle().fill(SB.working).frame(width: 7, height: 7).padding(.trailing, 2).help("Not read yet")
                 } else if row.ports.isEmpty && row.glyph != .working {
                     Text(SidebarTime.ago(row.updatedAt, now: now)).font(SB.mono).foregroundStyle(SB.faint).fixedSize()
                 }
@@ -692,6 +694,7 @@ enum SidebarA11y {
         if !row.ports.isEmpty { parts.append("port\(row.ports.count == 1 ? "" : "s") \(row.ports.map(String.init).joined(separator: ", "))") }
         if row.runningAgents > 0 { parts.append("\(row.runningAgents) running in the background") }
         if let pr = row.pullRequests.first { parts.append(pr.spoken) }
+        if row.unread { parts.append("not read yet") }
         if row.pinned { parts.append("pinned") }
         if let place = row.place, place != .shell { parts.append(place.text) }
         if let icon = row.pickedIcon { parts.append("icon: \(icon)") }

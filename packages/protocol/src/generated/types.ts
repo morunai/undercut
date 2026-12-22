@@ -710,7 +710,15 @@ export type Thread = {
      * the app: no tmux window, no prompts, no phone permission cards in v1 (Q6). Absent = false.
      */
     unmanaged?: boolean;
-    updatedAt:  number;
+    /**
+     * Claude finished a turn (or stopped by itself: `failed`, or `exited` with an exit code and
+     * no SessionEnd reason) and nobody has looked since. Shared by all apps: cleared by PATCH
+     * `read: true` (an app showed the thread), and when the thread works again. Never set for
+     * unmanaged threads. Changing it does not move `updatedAt`. Daemons with the
+     * `thread.unread` capability.
+     */
+    unread?:   ThreadUnread;
+    updatedAt: number;
     /**
      * The user moved this thread to the top level: fork auto-detection never nests it again.
      * Cleared when the user nests it under a thread.
@@ -903,6 +911,27 @@ export type ThreadStatus = "working" | "needs_input" | "idle" | "exited" | "dorm
  * changed automatically again. Absent from older daemons (treat as `user`).
  */
 export type TitleSource = "default" | "prompt" | "job" | "user";
+
+/**
+ * Claude finished a turn (or stopped by itself: `failed`, or `exited` with an exit code and
+ * no SessionEnd reason) and nobody has looked since. Shared by all apps: cleared by PATCH
+ * `read: true` (an app showed the thread), and when the thread works again. Never set for
+ * unmanaged threads. Changing it does not move `updatedAt`. Daemons with the
+ * `thread.unread` capability.
+ *
+ * What finished in a thread and was not read yet (Thread.unread).
+ */
+export type ThreadUnread = {
+    /**
+     * When it finished (epoch ms).
+     */
+    at: number;
+    /**
+     * The last line of Claude's reply, without Markdown marks, at most 300 characters. Absent:
+     * there was no reply.
+     */
+    text?: string;
+}
 
 /**
  * Any thread field changed (title, activeSessionId, statusNote, ...).
@@ -3393,7 +3422,12 @@ export type UpdateThreadRequest = {
     /**
      * Pinned threads are resumed eagerly on recovery (SPEC §4.6).
      */
-    pinned?:     boolean;
+    pinned?: boolean;
+    /**
+     * The user has seen the thread: clears Thread.unread in every app. Daemons with the
+     * `thread.unread` capability.
+     */
+    read?:       boolean;
     statusNote?: null | string;
     title?:      string;
 }
