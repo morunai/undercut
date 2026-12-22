@@ -175,7 +175,7 @@ struct ChatDetailTests {
         field.setMarkedText("nhiều", selectedRange: NSRange(location: 5, length: 0))
         field.unmarkText()
         try await Task.sleep(for: .milliseconds(200))
-        #expect(store.drafts[thread.id].text.hasSuffix("giỏ hàng nhiều"))
+        #expect(store.drafts[thread.id].text.hasSuffix("thanh toán nhiều"))
     }
 
     private static func textView(in view: UIView) -> UITextView? {
