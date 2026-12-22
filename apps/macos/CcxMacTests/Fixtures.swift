@@ -270,9 +270,20 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     /// Runs while a transcript fetch is in flight (after the page is chosen, before it is returned).
     var duringTranscriptFetch: (@MainActor () -> Void)?
     var promptResult = PromptResponse(delivery: .submitted, ok: true)
-    func interruptThread(id: String) async throws { try record("interrupt \(id)") }
+    /// The next prompt alone is refused with this.
+    var promptRefusal: DaemonClientError?
+    /// What the daemon does once a turn is stopped (the status event).
+    var onInterrupt: (@MainActor () -> Void)?
+    func interruptThread(id: String) async throws {
+        try record("interrupt \(id)")
+        await onInterrupt?()
+    }
     func sendPrompt(threadId: String, text: String, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
         try record("prompt \(threadId) \(text)" + (whileWorking.map { " (\($0.rawValue))" } ?? ""))
+        if let refusal = promptRefusal {
+            promptRefusal = nil
+            throw refusal
+        }
         return promptResult
     }
 
