@@ -12,7 +12,7 @@ const STATUS_LABEL: Record<ThreadStatus, string> = {
   failed: "failed",
 };
 
-function statusLabel(s: string): string {
+export function statusLabel(s: string): string {
   return (STATUS_LABEL as Record<string, string>)[s] ?? s;
 }
 
@@ -91,6 +91,7 @@ export function renderThreadTree(state: StateView, opts: { currentThreadId?: str
       const bullet = depth === 0 ? "-" : "↳";
       let line = `${indent}${bullet} ${oneLine(t.title || "(untitled)")} [${statusLabel(t.status)}] (id ${t.id})`;
       if (t.statusNote) line += ` · note: ${oneLine(t.statusNote)}`;
+      if (t.pendingInput) line += ` · waiting: ${oneLine(t.pendingInput.text).slice(0, 120)}`;
       if (t.id === opts.currentThreadId) line += " ← you";
       lines.push(line);
       for (const c of children.get(t.id) ?? []) walk(c, depth + 1);
