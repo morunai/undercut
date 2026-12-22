@@ -36,7 +36,22 @@ test("the first lines go out at once, the next ones together, and the end withou
   expect(sent).toHaveLength(4);
 });
 
-test("a lost batch ends the message; the next message starts again", () => {
+test("a batch that overtook another waits for it", () => {
+  const { sent, take } = setup();
+  take("m1", 0, "a\n");
+  take("m1", 3, "d", true);
+  take("m1", 2, "c\n");
+  expect(sent).toHaveLength(1);
+  take("m1", 1, "b\n");
+  expect(sent[1]).toEqual({ messageId: "m1", part: 1, text: "b\nc\nd", final: true });
+  // One of the message before, late: the new one goes on.
+  take("m2", 0, "x\n");
+  take("m1", 1, "b\n");
+  take("m2", 1, "y", true);
+  expect(sent.slice(2).map((s) => s.text)).toEqual(["x\n", "y"]);
+});
+
+test("after a lost batch nothing more is sent; the next message starts again", () => {
   const { sent, take } = setup();
   take("m1", 0, "a\n");
   take("m1", 2, "c\n", true);
