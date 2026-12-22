@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// Projects → groups → threads (direction B of docs/design/sidebar): search, triage filter, project headers with a
-/// status bar, coloured group chips with guide lines, one-line rows with a second line only where it helps, the selected thread boxed with its lanes and forks, "No group" and a collapsed "Done" per project.
+/// status bar, coloured group chips with guide lines, one-line rows with a second line only where it helps, the selected
+/// thread boxed with its lanes and forks, "No group" and a collapsed "Done" per project.
 ///
 /// Fast with hundreds of threads: the store keeps the sidebar as a memoised value (`MacStore.sidebar`, rebuilt only
 /// for events that change it); here it is filtered and flattened (O(n)) and drawn in a lazy stack; rows never read
@@ -184,7 +185,7 @@ private struct SidebarList: View {
                                         filtering: filter != .all)
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                // One clock for every "8m ago" (rows with a running turn tick on their own).
+                // One clock for every "8m" and "Working 3m".
                 TimelineView(.aligned(every: 30)) { ctx in
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(items) { item in
