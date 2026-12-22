@@ -57,12 +57,14 @@ struct AccountUsageSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") { dismiss() }.accessibilityIdentifier("usage.close")
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                        .tint(Color.ccxTextPrimary)
+                        .accessibilityIdentifier("usage.close")
                 }
             }
         }
         .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .sheetSurface()
     }
 }
 
@@ -114,7 +116,7 @@ private struct LimitCard: View {
             }
         }
         .padding(CCXSpace.s16)
-        .background(Color.ccxSurfaceRaised, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
+        .background(Color.ccxFillHover, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("usage.limit")
     }

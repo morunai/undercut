@@ -22,6 +22,7 @@ struct ThreadIconSheet: View {
                         .font(CCXFont.meta).foregroundStyle(Color.ccxTextTertiary).padding(CCXSpace.s12)
                 }
             }
+            .background(Color.ccxSurfaceRaised)
             .overlay { if kinds.isEmpty { ContentUnavailableView.search(text: query) } }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search icons")
             .navigationTitle("Icon")
@@ -37,6 +38,7 @@ struct ThreadIconSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .sheetSurface()
     }
 
     private func cell(_ kind: WorkKind, chosen: Bool) -> some View {
@@ -51,7 +53,7 @@ struct ThreadIconSheet: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, CCXSpace.s6)
-            .background(chosen ? Color.ccxSurfacePanel : .clear, in: .rect(cornerRadius: 12))
+            .background(chosen ? Color.ccxFillSelected : .clear, in: .rect(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.ccxAccentDefault, lineWidth: chosen ? 1.5 : 0))
             .contentShape(Rectangle())
         }

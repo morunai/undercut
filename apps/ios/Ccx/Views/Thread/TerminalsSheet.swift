@@ -21,7 +21,7 @@ struct TerminalsSheet: View {
                     ForEach(terminals) { t in
                         Button { open = t } label: { TerminalRow(terminal: t) }
                             .buttonStyle(.plain)
-                            .listRowBackground(Color.ccxSurfacePanel)
+                            .listRowBackground(Color.ccxFillHover)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button("Stop", systemImage: "stop.circle", role: .destructive) {
                                     Task { await store.deleteTerminal(t.id) }
@@ -46,7 +46,7 @@ struct TerminalsSheet: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(Color.ccxSurfaceBase)
+            .background(Color.ccxSurfaceRaised)
             .overlay {
                 if terminals.isEmpty {
                     ContentUnavailableView {
@@ -86,7 +86,7 @@ struct TerminalsSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .sheetSurface()
         .fullScreenCover(item: $open) { t in AuxTerminalScreen(terminalId: t.id) }
         .alert("Rename terminal", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newTitle)
