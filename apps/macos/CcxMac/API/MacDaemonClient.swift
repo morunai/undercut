@@ -263,14 +263,20 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
     /// Tests: uploads through a stubbed session.
     nonisolated(unsafe) var uploadSessionOverride: URLSession?
 
-    /// Uploads take longer than the 15 s of ordinary requests (50 MB over a slow link).
-    static let uploadSession: URLSession = {
+    /// Silence allowed during an upload. macOS takes megabytes into its send buffer at once and reports nothing more
+    /// while they trickle out, so a healthy upload over a slow relay looks silent: the limit grows with the file
+    /// (25 KB/s at worst), and Cancel is there for the rest.
+    static func uploadTimeout(bytes: Int64) -> TimeInterval { max(120, Double(bytes) / 25_000) }
+
+    /// A session of its own for each upload: a kept connection may have died with a network change or sleep, and an
+    /// upload sent into it only fails when it times out.
+    static func makeUploadSession(bytes: Int64) -> URLSession {
         let c = URLSessionConfiguration.ephemeral
-        c.timeoutIntervalForRequest = 120
+        c.timeoutIntervalForRequest = uploadTimeout(bytes: bytes)
         c.httpCookieStorage = nil
         c.urlCache = nil
         return URLSession(configuration: c)
-    }()
+    }
 
     private func makeRequest(_ method: String, _ path: String, query: [URLQueryItem], body: (any Encodable)?) throws -> URLRequest {
         var req = URLRequest(url: endpoint.httpURL(path: path, query: query))

@@ -519,10 +519,14 @@ final class TerminalPool {
         return { [weak self] urls in await self?.upload(urls, through: client, for: target) }
     }
 
-    /// Something went wrong sending a dropped or pasted file to another Mac (AppModel shows it).
+    /// Files on their way to another Mac (`FileSendsView` shows them).
+    let sends = FileSends()
+
+    /// Something dropped or pasted can't be sent to another Mac (AppModel shows why).
     var onUploadProblem: ((String) -> Void)?
 
-    /// Send dropped / pasted files to the other Mac (into the terminal's own uploads folder there); their paths there.
+    /// Send dropped / pasted files to the other Mac (into the terminal's own uploads folder there); the paths there of
+    /// those that arrived (a cancelled one is left out).
     private func upload(_ urls: [URL], through client: MacDaemonClient, for target: PtyTarget) async -> [String]? {
         var paths: [String] = []
         for url in urls {
@@ -531,12 +535,10 @@ final class TerminalPool {
                 onUploadProblem?("“\(url.lastPathComponent)” is a folder: only files can be sent to another Mac.")
                 continue
             }
-            do {
-                paths.append(try await client.upload(url, threadId: target.id))
-            } catch {
-                onUploadProblem?("Couldn't send “\(url.lastPathComponent)” to the other Mac: \(error.localizedDescription)")
-                return nil
-            }
+            guard let path = await sends.send(url, with: { file, progress in
+                try await client.upload(file, threadId: target.id, progress: progress)
+            }) else { continue }
+            paths.append(path)
         }
         return paths
     }

@@ -3,12 +3,16 @@ import Foundation
 /// Another Mac's files, through its daemon (`files` capability): uploads for drops and pastes, folders for Add Project.
 extension MacDaemonClient {
     /// Send a local file to the daemon's Mac (`POST /v1/uploads`); returns its path there.
-    func upload(_ file: URL, name: String? = nil, threadId: String?) async throws -> String {
+    func upload(_ file: URL, name: String? = nil, threadId: String?,
+                progress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> String {
         var query = [URLQueryItem(name: "name", value: name ?? file.lastPathComponent)]
         if let threadId { query.append(URLQueryItem(name: "threadId", value: threadId)) }
         var req = try makeUploadRequest(query: query)
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        let (data, response) = try await (uploadSessionOverride ?? Self.uploadSession).upload(for: req, fromFile: file)
+        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
+        let session = uploadSessionOverride ?? Self.makeUploadSession(bytes: size)
+        defer { if uploadSessionOverride == nil { session.finishTasksAndInvalidate() } }
+        let (data, response) = try await session.upload(for: req, fromFile: file, delegate: progress.map(UploadProgress.init))
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let err = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? [String: Any]
@@ -22,5 +26,17 @@ extension MacDaemonClient {
         var query = [URLQueryItem(name: "path", value: path)]
         if hidden { query.append(URLQueryItem(name: "hidden", value: "1")) }
         return try JSONDecoder().decode(DirListResponse.self, from: try await send("GET", "v1/fs/list", query: query))
+    }
+}
+
+/// Reports the bytes of an upload handed to the network so far.
+private final class UploadProgress: NSObject, URLSessionTaskDelegate {
+    private let report: @Sendable (Int64, Int64) -> Void
+
+    init(_ report: @escaping @Sendable (Int64, Int64) -> Void) { self.report = report }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        report(totalBytesSent, totalBytesExpectedToSend)
     }
 }
