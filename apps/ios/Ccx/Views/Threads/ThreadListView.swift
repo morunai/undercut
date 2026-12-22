@@ -345,7 +345,7 @@ struct ThreadMark: View {
     }
 
     private func tile(_ state: ThreadIconState) -> some View {
-        ThreadIconTile(icon: store.state.icons[thread.id] ?? .of(thread), state: state, palette: .phone,
+        ThreadIconTile(icon: store.state.icon(thread.id) ?? .of(thread), state: state, palette: .phone,
                        size: Metrics.threadIcon, live: !store.isOffline,
                        label: [thread.status.label, thread.pickedIconLabel.map { "icon: \($0)" }].compactMap { $0 }.joined(separator: ", "))
     }

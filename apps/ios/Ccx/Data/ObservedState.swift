@@ -142,6 +142,8 @@ final class ObservedState {
     }
     func activity(_ threadId: String) -> ThreadActivity? { read(.activities, threadId); return current.activities[threadId] }
     func statusline(_ threadId: String) -> Statusline? { read(.statuslines, threadId); return current.statuslines[threadId] }
+    /// The icon worked out for a thread; it changes only with the thread itself.
+    func icon(_ threadId: String) -> WorkIcon? { read(.threads, threadId); return current.icons[threadId] }
 
     func lanes(forThread threadId: String) -> [Lane] {
         read(.lanes)

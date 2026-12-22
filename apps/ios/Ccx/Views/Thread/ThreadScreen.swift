@@ -74,7 +74,7 @@ struct ThreadScreen: View {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
                     HStack(spacing: CCXSpace.s4) {
-                        ThreadIconView(icon: store.state.icons[thread.id] ?? .of(thread), size: 12.5, box: 18)
+                        ThreadIconView(icon: store.state.icon(thread.id) ?? .of(thread), size: 12.5, box: 18)
                         Text(thread.title)
                             .font(.headline)
                             .foregroundStyle(Color.ccxTextPrimary)
