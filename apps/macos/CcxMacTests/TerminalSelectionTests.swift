@@ -190,6 +190,16 @@ final class TerminalSelectionTests: XCTestCase {
         key(NSWindow.didResignKeyNotification); key(NSWindow.didBecomeKeyNotification)
         XCTAssertEqual(sink.text, "\u{1b}[O\u{1b}[I")
         XCTAssertFalse(view.canCopy)
+        // In the history (a tab whose position the app does not follow: tmux's indicator says so) the selection stays.
+        view.feed(text: "\u{1b}[1;60H15:50 [9/1980]")
+        select()
+        key(NSWindow.didResignKeyNotification); key(NSWindow.didBecomeKeyNotification)
+        XCTAssertEqual(sink.text, "")
+        view.reportFocusLost()          // another tab
+        XCTAssertTrue(view.canCopy)
+        view.feed(text: "\u{1b}[1;60H\u{1b}[K15:50 [0/1980]")
+        XCTAssertFalse(view.showsTmuxHistory, "copy mode at the live screen")
+        view.feed(text: "\u{1b}[1;60H\u{1b}[K")
         // In the history the selection stays, and so does what ⌘C copies.
         view.isScrolledBack = { true }
         select()

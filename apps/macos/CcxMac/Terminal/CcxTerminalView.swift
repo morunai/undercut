@@ -29,8 +29,19 @@ final class CcxTerminalView: TerminalView {
     /// When a drag or a double click last ended: a copy that follows is that selection.
     private var selectingGestureEnded: TimeInterval = -.infinity
 
-    /// Whether the view shows history (AppModel): tmux keeps a selection there when the terminal loses focus.
+    /// Whether the view shows history (AppModel, from the daemon's scroll position; threads only): tmux keeps a
+    /// selection there when the terminal loses focus.
     var isScrolledBack: () -> Bool = { false }
+
+    /// Scrolled back in tmux's history, as the screen shows it: copy mode draws its position (`[9/1980]`, after a time
+    /// on newer tmux) at the right of the top row, also in tabs whose position the app does not follow.
+    var showsTmuxHistory: Bool {
+        guard let line = getTerminal().getLine(row: 0)?.translateToString(trimRight: true),
+              let match = line.firstMatch(of: /\[(\d+)\/\d+\]$/) else { return false }
+        return (Int(match.1) ?? 0) > 0
+    }
+
+    private var inHistory: Bool { isScrolledBack() || showsTmuxHistory }
 
     /// The highlight there is gone, or may be: ⌘C must not bring back what it copied.
     func forgetProgramSelection() {
@@ -391,7 +402,7 @@ final class CcxTerminalView: TerminalView {
     }
 
     private func focusLeft() {
-        if !isScrolledBack() { forgetProgramSelection() }
+        if !inHistory { forgetProgramSelection() }
     }
 
     /// Another app or window took over while something is selected at the live screen, where tmux holds output back:
@@ -400,7 +411,7 @@ final class CcxTerminalView: TerminalView {
     private var reportedInactive = false
 
     private func windowKeyChanged(_ isKey: Bool) {
-        if !isKey, programSelection != nil, !isScrolledBack(), window?.firstResponder === self {
+        if !isKey, programSelection != nil, !inHistory, window?.firstResponder === self {
             reportedInactive = true
             forgetProgramSelection()
             getTerminal().setTerminalFocus(false)
@@ -446,7 +457,7 @@ final class CcxTerminalView: TerminalView {
     override func scrollWheel(with event: NSEvent) {
         updateScrollSensitivity(notches: event.hasPreciseScrollingDeltas ? 0 : event.scrollingDeltaY)
         // Back down at the live screen tmux's selection ends.
-        if event.scrollingDeltaY < 0, !isScrolledBack() { forgetProgramSelection() }
+        if event.scrollingDeltaY < 0, !inHistory { forgetProgramSelection() }
         super.scrollWheel(with: event)
     }
 
