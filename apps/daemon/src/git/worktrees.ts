@@ -346,8 +346,10 @@ function canonical(path: string): string {
   }
 }
 
+/** Newer git says a pruned worktree's `.git` file "does not point to a valid repository". */
 function notRepository(path: string, r: ExecResult): CcxError | undefined {
-  if (!/not a git repository|must be run in a work tree/i.test(r.stderr)) return undefined;
+  if (!/not a git repository|must be run in a work tree|does not point to a valid repository/i.test(r.stderr))
+    return undefined;
   return new CcxError("bad_request", `${path} is not a git repository`);
 }
 
