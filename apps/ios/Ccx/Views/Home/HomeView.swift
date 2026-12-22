@@ -67,6 +67,8 @@ struct HomeView: View {
             .navigationTitle(Brand.name)
             .toolbarTitleDisplayMode(.inlineLarge)
             .searchable(text: $query, prompt: project.map { "Search \($0.name)" } ?? "Search threads")
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
             .toolbar { bars }
             .modifier(sheets)
             .opensPorts()

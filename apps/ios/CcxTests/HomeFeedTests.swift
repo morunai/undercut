@@ -37,6 +37,7 @@ struct HomeFeedTests {
         #expect(ids("cart", names) == ["1", "2"])
         #expect(ids("STORE cart", names) == ["1"])
         #expect(ids("gio hang", names) == ["1"], "accents don't matter")
+        #expect(HomeFeed.search([thread("3", .idle, title: "Đăng nhập".decomposedStringWithCanonicalMapping)], query: "dang NHẬP").count == 1)
         #expect(ids("  ", names) == ["1", "2"])
         #expect(ids("undercut", [:]).isEmpty, "a picked project's own name matches nothing")
     }

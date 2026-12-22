@@ -215,10 +215,10 @@ final class ChromeTests: XCTestCase {
         }
         let items = (0..<20).map { item("t\($0)", .thread("t\($0)")) } + [item("lane", .lane("l"))]
             + (0..<9).map { item("a\($0)", .action("a\($0)")) } + [item("next", .action("next"), leads: true)]
-        let start = PaletteSearch.start(items)
+        let start = PaletteSearch.start(items, excluding: "t0")
         XCTAssertEqual(start.actions.map(\.id), ["next", "a0", "a1", "a2", "a3", "a4"])
         XCTAssertEqual(start.threads.count, 12)
-        XCTAssertEqual(start.threads.first?.id, "t0")
+        XCTAssertEqual(start.threads.first?.id, "t1", "not the open one")
     }
 
     func testTheBranchButtonSaysWhatItDoes() {

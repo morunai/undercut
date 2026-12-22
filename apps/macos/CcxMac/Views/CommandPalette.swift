@@ -14,21 +14,28 @@ struct PaletteItem: Identifiable, Equatable {
     var leads = false
 }
 
-/// Fuzzy-ish ranking: all query words must appear (title, then subtitle); prefix and title hits rank higher.
+/// All query words must appear (title or subtitle), without case and accents; the start of the title ranks first, then the
+/// start of any of its words. Only when nothing has them all, letters in order are enough ("flr": Fix login redirect).
 enum PaletteSearch {
-    static func score(_ item: PaletteItem, query: String) -> Int? {
-        let q = query.lowercased().split(separator: " ").map(String.init)
-        guard !q.isEmpty else { return 0 }
-        let title = item.title.lowercased(), sub = item.subtitle.lowercased()
+    /// `words` are folded (`WorkKind.folded`).
+    static func score(_ item: PaletteItem, words: [String], loose: Bool) -> Int? {
+        let title = WorkKind.folded(item.title), sub = WorkKind.folded(item.subtitle)
         var score = 0
-        for word in q {
+        for word in words {
             if title.hasPrefix(word) { score += 30 }
-            else if title.contains(word) { score += 20 }
-            else if sub.contains(word) { score += 8 }
-            else if isSubsequence(word, of: title) { score += 3 }
+            else if startsWord(word, in: title) { score += 25 }
+            else if title.contains(word) || startsWord(word, in: sub) { score += 8 }
+            else if sub.contains(word) { score += 4 }
+            else if loose, isSubsequence(word, of: title) { score += 3 }
             else { return nil }
         }
         return score
+    }
+
+    private static func startsWord(_ word: String, in text: String) -> Bool {
+        text.ranges(of: word).contains { r in
+            r.lowerBound == text.startIndex || { !$0.isLetter && !$0.isNumber }(text[text.index(before: r.lowerBound)])
+        }
     }
 
     static func isSubsequence(_ needle: String, of hay: String) -> Bool {
@@ -41,20 +48,25 @@ enum PaletteSearch {
         return true
     }
 
-    /// Before anything is typed: a few actions (what leads first), then the threads used last.
-    static func start(_ items: [PaletteItem]) -> (actions: [PaletteItem], threads: [PaletteItem]) {
+    /// Before anything is typed: a few actions (what leads first), then the threads used last but the open one.
+    static func start(_ items: [PaletteItem], excluding open: String?) -> (actions: [PaletteItem], threads: [PaletteItem]) {
         let actions = items.filter { if case .action = $0.kind { true } else { false } }
-        let threads = items.filter { if case .thread = $0.kind { true } else { false } }
+        let threads = items.filter { if case .thread(let id) = $0.kind { id != open } else { false } }
         return (Array((actions.filter(\.leads) + actions.filter { !$0.leads }).prefix(6)), Array(threads.prefix(12)))
     }
 
     static func rank(_ items: [PaletteItem], query: String) -> [PaletteItem] {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return items.filter(\.leads) + items.filter { !$0.leads } }
-        return items.enumerated()
-            .compactMap { i, item in score(item, query: q).map { (item, $0, i) } }
-            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.2 < $1.2 }
-            .map(\.0)
+        let words = WorkKind.folded(q).split(separator: " ").map(String.init)
+        func ranked(loose: Bool) -> [PaletteItem] {
+            items.enumerated()
+                .compactMap { i, item in score(item, words: words, loose: loose).map { (item, $0, i) } }
+                .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.2 < $1.2 }
+                .map(\.0)
+        }
+        let exact = ranked(loose: false)
+        return exact.isEmpty ? ranked(loose: true) : exact
     }
 }
 
@@ -69,7 +81,7 @@ struct CommandPalette: View {
 
     var body: some View {
         let typed = !query.trimmingCharacters(in: .whitespaces).isEmpty
-        let start = typed || coloring != nil ? nil : PaletteSearch.start(allItems)
+        let start = typed || coloring != nil ? nil : PaletteSearch.start(allItems, excluding: model.activeThread?.id)
         // The keyboard moves through these and Return runs one of them: only what is drawn.
         let items = start.map { $0.actions + $0.threads }
             ?? Array(PaletteSearch.rank(coloring.map(colorItems) ?? allItems, query: query).prefix(60))
