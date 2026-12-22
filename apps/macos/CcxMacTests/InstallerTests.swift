@@ -486,6 +486,17 @@ final class FolderAccessTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(HealthInfo.self, from: Data(#"{"version":"0.1.0"}"#.utf8)).folderAccess, [])
     }
 
+    func testFullDiskAccessIsReadFromHealthOnThisMacOnly() async throws {
+        let json = #"{"version":"0.2.0","fullDiskAccess":{"status":"denied","sessions":false,"helper":"/Users/me/.ccx/helper/Undercut Helper.app/Contents/MacOS/ccx-helper"}}"#
+        let h = try JSONDecoder().decode(HealthInfo.self, from: Data(json.utf8))
+        XCTAssertEqual(h.fullDiskAccess?.status, .denied)
+        XCTAssertEqual(h.fullDiskAccess?.sessions, false)
+        XCTAssertNil(try JSONDecoder().decode(HealthInfo.self, from: Data(#"{"version":"0.1.0"}"#.utf8)).fullDiskAccess)
+        var on = h
+        on.fullDiskAccess = FullDiskAccess(helper: "/h", sessions: true, status: .granted)
+        XCTAssertNotEqual(h, on)
+    }
+
     func testCopyAsksOrSendsToSettings() {
         let pending = FolderAccess.lenientList([folder("desktop", "pending", projects: 2)])
         XCTAssertEqual(FolderAccessCopy.title(pending), "Allow \(Brand.name) to access your Desktop folder")

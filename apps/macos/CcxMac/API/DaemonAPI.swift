@@ -188,6 +188,8 @@ struct HealthInfo: Decodable, Equatable, @unchecked Sendable {
     var capabilities: [String]
     /// Protected macOS folders (Desktop, Documents, …) that hold projects, and whether the daemon may read them.
     var folderAccess: [FolderAccess] = []
+    /// Full Disk Access of the helper app macOS asks about; nil: no helper runs the daemon, or not known yet.
+    var fullDiskAccess: FullDiskAccess?
     /// "Service running" / "Ready to start Claude" (Q9); absent from older daemons.
     var ready: Readiness?
     /// tmux / claude / git as the daemon runs them; absent until its first check finished.
@@ -197,7 +199,7 @@ struct HealthInfo: Decodable, Equatable, @unchecked Sendable {
     var shells: Int?
 
     enum CodingKeys: String, CodingKey {
-        case ok, version, build, pid, startedAt, executable, capabilities, folderAccess, ready, prerequisites, fingerprint, shells
+        case ok, version, build, pid, startedAt, executable, capabilities, folderAccess, fullDiskAccess, ready, prerequisites, fingerprint, shells
     }
 
     init(ok: Bool = true, version: String, build: String? = nil, pid: Int? = nil, capabilities: [String] = []) {
@@ -217,6 +219,7 @@ struct HealthInfo: Decodable, Equatable, @unchecked Sendable {
         startedAt = try? c.decode(Int.self, forKey: .startedAt)
         executable = try? c.decode(String.self, forKey: .executable)
         folderAccess = FolderAccess.lenientList(try? c.decode([JSONValue].self, forKey: .folderAccess))
+        fullDiskAccess = try? c.decode(FullDiskAccess.self, forKey: .fullDiskAccess)
         capabilities = (try? c.decode([String].self, forKey: .capabilities)) ?? []
         ready = try? c.decode(Readiness.self, forKey: .ready)
         prerequisites = try? c.decode(Prerequisites.self, forKey: .prerequisites)
@@ -229,6 +232,7 @@ struct HealthInfo: Decodable, Equatable, @unchecked Sendable {
     static func == (a: HealthInfo, b: HealthInfo) -> Bool {
         a.ok == b.ok && a.version == b.version && a.build == b.build && a.pid == b.pid && a.startedAt == b.startedAt
             && a.executable == b.executable && a.capabilities == b.capabilities && a.folderAccess == b.folderAccess
+            && a.fullDiskAccess?.status == b.fullDiskAccess?.status && a.fullDiskAccess?.sessions == b.fullDiskAccess?.sessions
             && a.ready?.claude == b.ready?.claude && a.ready?.service == b.ready?.service
             && a.prerequisites?.checkedAt == b.prerequisites?.checkedAt && a.fingerprint == b.fingerprint
     }
