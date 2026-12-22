@@ -225,4 +225,43 @@ final class ChatFeedTests: XCTestCase {
         XCTAssertEqual(scroll.contentView.bounds.minY, reading, accuracy: 1, "the reader is not moved")
         XCTAssertGreaterThan(distanceToEnd(scroll), 1_000)
     }
+
+    /// "Load earlier messages": held rows first, then the page before them; what the reader looked at stays where it is.
+    func testLoadEarlierKeepsTheReadersPlace() async throws {
+        let api = FakeAPI()
+        api.transcriptPages = [nil: page(101...200, next: "c100"), "c100": page(1...100)]
+        let (model, window, find) = await chat(api)
+        defer { window.close() }
+        let scroll = try XCTUnwrap(find())
+        // SwiftUI builds its accessibility tree (the way to press a button in a window nobody sees) only for who asks for it.
+        let enhanced = "accessibilityEnhancedUserInterface", children = Selector(("accessibilityChildren")), press = Selector(("accessibilityPerformPress"))
+        NSApp.setValue(true, forKey: enhanced)
+        defer { NSApp.setValue(false, forKey: enhanced) }
+        func button() -> NSObject? {
+            var queue: [NSObject] = [window.contentView!]
+            while !queue.isEmpty {
+                let e = queue.removeFirst()
+                if e.responds(to: press), !(e is NSView), e.value(forKey: "accessibilityLabel") as? String == "Load earlier messages" { return e }
+                if e.responds(to: children) { queue += e.perform(children)?.takeUnretainedValue() as? [NSObject] ?? [] }
+            }
+            return nil
+        }
+        var shown = [scroll.documentView!.frame.height]
+        // 60 rows are shown: the 40 before them are held, then a page of 100 is fetched, 60 rows at a time.
+        for step in 1...3 {
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+            await settle(window)
+            let before = distanceToEnd(scroll)
+            _ = try XCTUnwrap(button(), "step \(step)").perform(press)
+            await settle(window)
+            await settle(window)
+            XCTAssertEqual(distanceToEnd(scroll), before, accuracy: 60, "step \(step): the first row stays at the top")
+            shown.append(scroll.documentView!.frame.height)
+            XCTAssertGreaterThan(shown[step], shown[step - 1] + 500, "step \(step): more rows")
+        }
+        XCTAssertEqual(api.calls.filter { $0.hasPrefix("transcript") }, ["transcript -", "transcript c100"])
+        XCTAssertEqual(model.store.transcript(threadId: "thr_1", agentId: nil).count, 200)
+        XCTAssertNil(button(), "the start is shown")
+    }
 }
