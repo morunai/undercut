@@ -14,6 +14,13 @@ Bedrock, GLM, …): it only talks to the Undercut daemon, never to Anthropic, an
   context ring and statusline popover show only the fields the backend reported. Rename / delete are in the "…"
   menu and on the lists (swipe or long press). "Fork conversation" shows only while `Thread.canFork`. Errors are one
   plain sentence (no ids) with the daemon's raw answer behind "Details".
+- **Home**: every thread of every project in one list: Waiting for you, Working, Recent, Done (folded; folds are
+  remembered). Chips on top narrow it to one project (amber number: threads that wait for you; blue: working); the picked
+  one again, or All, shows everything. The choice is remembered. With a project picked the list is its groups with forks
+  under their threads, and its "…" menu has New Group, Lanes, Rename and Remove (also on the chip: hold it). At the bottom:
+  a filter (all, waiting, working), search (title, branch, project) and the new-thread button, which asks for the project
+  when all are shown. On top: the 5-hour limit as a ring, which opens the limits with their reset times and whether use is
+  ahead of the clock, and the Mac with its connection.
 - **"+" on a project** (QA P1 #3): a labeled sheet, Claude first: New Claude thread, New terminal, New worktree…. The
   worktree step is one searchable branch list (`GET /v1/projects/:id/branches?q=`; local first, remote tagged, branches
   checked out elsewhere disabled, a worktree made outside Undercut opens in place via `worktreePath`); a name that doesn't
@@ -33,12 +40,12 @@ Bedrock, GLM, …): it only talks to the Undercut daemon, never to Anthropic, an
   their ports (`StateSnapshot.terminals`, `terminal.*` events); New Terminal, open one full screen (`WS
   /v1/terminals/:id/pty`, same viewer / automatic size control), rename, stop. A port chip opens
   `http://<Mac>:<port>` only when it answers over Tailscale; otherwise it says the server listens on the Mac only.
-- **Groups** (api-changes §10): a project's threads under an **Input · Working · All** triage bar, then its groups as
-  sections (coloured chip, count, + for a new thread in the group, "…" for rename, colour, move up/down, new group,
+- **Groups** (api-changes §10): a picked project's list is its groups as
+  sections (coloured dot, count, "…" for a new thread in the group, rename, colour, move up/down, new group,
   delete: its threads go to No group, never deleted). Collapsing is `PATCH /v1/groups/:id {collapsed}`, so the Mac
   shows the same; it shows at once and is put back if the daemon refuses. A collapsed group still lists the threads
-  that wait for you (amber, "wants Edit") with **Review**, which opens the thread on its permission card; its header
-  counts what is working. Working rows show the TUI's verb and elapsed time (`thread.activity`). Then "No group" and a
+  that wait for you (amber, "wants Edit"), which open on their permission card; its header
+  counts what is working. Working rows show the TUI's verb and, by the minute, the elapsed time (`thread.activity`). Then "No group" and a
   collapsed **Done** (threads with status `done`; they keep their group). "New group…" (name + one of the 8 palette
   colours) is in the + sheet and the group menu; "Move to Group…" is in a thread's long-press menu and its leading
   swipe (`PATCH /v1/threads/:id {groupId}`, `null` to ungroup; the whole tree moves: forks follow their root). Rows
@@ -129,7 +136,7 @@ These are for screenshots, UI tests and debugging (see `Ccx/App/LaunchOptions.sw
 
 - `-ccxMockScript demo|none|offline`: use the in-memory mock daemon instead of a real one. `none` freezes it,
   `offline` drops it a second after launch (offline banner).
-- `-ccxScreen projects|threads|thread|background|permission|terminal`, `-ccxProject <id>`, `-ccxThread <id>`,
+- `-ccxScreen home|threads|thread|background|permission|terminal`, `-ccxProject <id>`, `-ccxThread <id>`,
   `-ccxAgent <id>`: deep links.
 - `-ccxResetConfig YES`: forget the saved daemon.
 - `-ccxMockPairing approve|deny|expire|wait`: the pairing screen against a mock Mac (code `K7Q2-M9XD`), then the
