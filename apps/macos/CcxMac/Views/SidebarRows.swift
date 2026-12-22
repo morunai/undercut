@@ -41,7 +41,7 @@ struct ThreadRow: View {
                     Text(row.title)
                         .foregroundStyle(titleColor)
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                        .truncationMode(.tail)
                     if row.pinned {
                         Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(SB.faint)
                     }
