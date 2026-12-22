@@ -85,13 +85,8 @@ struct ConnectionPill: View {
             Section(text) {
                 if let endpoint = model.endpoint { Text(endpoint.baseURL.absoluteString) }
                 Button("Reconnect", systemImage: "arrow.clockwise") { Task { await store.retry() } }
-                if !model.isMock {
-                    Button("Disconnect from This Mac…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                        changing = true
-                    }
-                    .accessibilityIdentifier("connection.disconnect")
-                }
             }
+            MacChoices(disconnecting: $changing)
             if model.notificationsDenied {
                 Section {
                     Button("Notifications Are Off", systemImage: "bell.slash") {
@@ -222,11 +217,7 @@ struct ConnectionBanner: View {
                 if notice.showsRetry {
                     Menu {
                         Button("Retry now", systemImage: "arrow.clockwise") { retry() }
-                        if !model.isMock {
-                            Button("Disconnect from This Mac…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                                changing = true
-                            }
-                        }
+                        MacChoices(disconnecting: $changing)
                     } label: {
                         Text(store.retrying ? "Retrying…" : "Retry")
                             .font(CCXFont.label)
@@ -250,6 +241,33 @@ struct ConnectionBanner: View {
 
     private func retry() {
         Task { await store.retry() }
+    }
+}
+
+/// In a menu: the paired Macs, one more, and leaving the one in use.
+private struct MacChoices: View {
+    @Environment(AppModel.self) private var model
+    @Binding var disconnecting: Bool
+
+    var body: some View {
+        if model.canChangeMac {
+            if model.macs.count > 1 {
+                Picker("Mac", selection: Binding(get: { model.endpoint?.baseURL }, set: { url in
+                    if let mac = model.macs.first(where: { $0.baseURL == url }) { model.use(mac) }
+                })) {
+                    ForEach(model.macs, id: \.baseURL) { Text($0.name).tag(Optional($0.baseURL)) }
+                }
+                .pickerStyle(.inline)
+            }
+            Section {
+                Button("Pair Another Mac…", systemImage: "plus") { model.addMac() }
+                    .accessibilityIdentifier("connection.addMac")
+                Button("Disconnect from This Mac…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                    disconnecting = true
+                }
+                .accessibilityIdentifier("connection.disconnect")
+            }
+        }
     }
 }
 

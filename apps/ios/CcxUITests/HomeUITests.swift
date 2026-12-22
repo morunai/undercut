@@ -19,6 +19,33 @@ final class HomeUITests: XCTestCase {
     private func selected(_ app: XCUIApplication, _ id: String) -> Bool { app.element(id).isSelected }
 
     @MainActor
+    func testSwitchesBetweenPairedMacs() {
+        let app = launch(["-ccxScreen", "home", "-ccxMockMacs", "YES"])
+        XCTAssertTrue(app.staticTexts["MacBook Pro"].waitForExistence(timeout: 5), "whose threads these are")
+        let pill = app.element("connection.pill")
+        pill.tap()
+        XCTAssertTrue(app.buttons["Mac mini"].waitForExistence(timeout: 5))
+        screenshot(app, "macs-1-menu")
+        app.buttons["Mac mini"].tap()
+        XCTAssertTrue(app.staticTexts["Mac mini"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.element("chip.all").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.element("thread.row.thr_sk_1400").waitForExistence(timeout: 5))
+        screenshot(app, "macs-2-other")
+        pill.tap()
+        app.element("connection.addMac").tap()
+        XCTAssertTrue(app.element("pairing.close").waitForExistence(timeout: 5))
+        screenshot(app, "macs-3-pair")
+        app.element("pairing.close").tap()
+        pill.tap()
+        app.element("connection.disconnect").tap()
+        let confirm = app.element("connection.disconnect.confirm")
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["Undercut"].waitForExistence(timeout: 5), "one Mac left: it needs no name")
+        XCTAssertTrue(app.element("thread.row.thr_sk_1400").waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testAllThreadsInOneListByWhatTheyNeed() {
         let app = launch()
         XCTAssertTrue(selected(app, "chip.all"))

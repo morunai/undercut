@@ -3,14 +3,23 @@ import SwiftUI
 /// Pairing until a daemon is configured, then the threads of that daemon.
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
 
     var body: some View {
-        if let store = model.store {
-            ConnectedRoot()
-                .environment(store)
-                .task(id: ObjectIdentifier(store)) { await store.run() }
-        } else {
-            PairingView()
+        Group {
+            if let store = model.store {
+                ConnectedRoot()
+                    .environment(store)
+                    .task { await store.run() }
+                    // Nothing on screen (a search, a sheet) is about another Mac's threads.
+                    .id(ObjectIdentifier(store))
+            } else {
+                PairingView()
+            }
+        }
+        .onChange(of: model.endpoint?.baseURL) { router.macChanged() }
+        .fullScreenCover(isPresented: Binding(get: { model.isAddingMac }, set: { if !$0 { model.stopAddingMac() } })) {
+            PairingView(close: model.stopAddingMac)
         }
     }
 }

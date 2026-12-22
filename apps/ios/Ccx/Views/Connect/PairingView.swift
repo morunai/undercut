@@ -4,6 +4,8 @@ import UIKit
 /// Pair this iPhone with ccx on the Mac without commands (QA P0 #1): scan the QR code from the Mac's "Pair Device…",
 /// or type its 8-character code; the Mac approves; the device token goes into the Keychain.
 struct PairingView: View {
+    /// Open over the threads of a Mac paired before.
+    var close: (() -> Void)?
     @Environment(AppModel.self) private var model
     @State private var path: [PairingStep] = []
     @State private var scanning = false
@@ -46,6 +48,13 @@ struct PairingView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.ccxSurfaceBase)
             .animation(.smooth, value: flow.phase)
+            .toolbar {
+                if let close {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close", systemImage: "xmark", action: close).accessibilityIdentifier("pairing.close")
+                    }
+                }
+            }
             .navigationDestination(for: PairingStep.self) { step in
                 switch step {
                 case .code(let hosts, let port):

@@ -25,6 +25,7 @@ import Foundation
 ///     -ccxNotificationsDenied YES  as if notifications were refused
 ///     -ccxPhoneOffline YES      as if this iPhone had no network (with `-ccxMockScript offline`)
 ///     -ccxDraftAttachments YES  the composer starts with a sample photo and file attached (mock screenshots)
+///     -ccxMockMacs YES          two paired Macs to switch between (each shows the same mock threads)
 ///     -ccxKeepDrafts YES        the mock keeps the drafts of the last launch
 ///     -ccxMockUploadDelay <s>   the mock takes this long to receive a photo or file
 ///     -ccxMockChat rows|working|question|edit|command|plan|expired|trust  a thread `thr_rows` with every kind of row in its
@@ -60,6 +61,7 @@ struct LaunchOptions: Sendable {
     var mockError = false
     var filter: ThreadFilter?
     var keepDrafts = false
+    var mockMacs: [DaemonEndpoint] = []
     var uploadDelay: Double = 0
     var mockNew: String?
     var mockChat: String?
@@ -88,6 +90,11 @@ struct LaunchOptions: Sendable {
         o.mockAcme = defaults.bool(forKey: "ccxMockAcme")
         o.mockError = defaults.bool(forKey: "ccxMockError")
         o.filter = defaults.string(forKey: "ccxFilter").flatMap(ThreadFilter.init(rawValue:))
+        if defaults.bool(forKey: "ccxMockMacs") {
+            o.mockMacs = [("MacBook Pro", 7), ("Mac mini", 8)].map { name, n in
+                DaemonEndpoint(baseURL: URL(string: "http://100.64.0.\(n):47800")!, token: "mock", deviceId: "dev_mock", macName: name)
+            }
+        }
         o.keepDrafts = defaults.bool(forKey: "ccxKeepDrafts")
         o.uploadDelay = defaults.double(forKey: "ccxMockUploadDelay")
         o.mockChat = defaults.string(forKey: "ccxMockChat")

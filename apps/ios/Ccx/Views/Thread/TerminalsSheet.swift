@@ -39,7 +39,7 @@ struct TerminalsSheet: View {
                     }
                 } footer: {
                     if !terminals.isEmpty {
-                        Text("Swipe a terminal to stop or rename it. Tap a port to open it.")
+                        Text("Swipe a terminal to stop or rename it.")
                     }
                 }
             }
@@ -88,7 +88,7 @@ struct TerminalsSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.fraction(0.65), .large])
         .sheetSurface()
         .fullScreenCover(item: $open) { t in AuxTerminalScreen(terminalId: t.id) }
         .confirmsStop($stopping) { t in Task { await store.deleteTerminal(t.id) } }

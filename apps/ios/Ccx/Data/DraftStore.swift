@@ -49,16 +49,29 @@ final class DraftStore {
         for draft in drafts.values { draft.stop() }
     }
 
-    /// Deletes copies no draft needs, left by a run that ended while it was reading them.
+    /// Deletes copies no draft needs, left by a run that ended while it was reading them. The drafts of the other Macs
+    /// need theirs.
     func sweepFiles() {
-        StagedFile.sweep(keeping: Set(drafts.values.flatMap(\.attachments).compactMap(\.staged)))
+        var kept = Set(drafts.values.flatMap(\.attachments).compactMap(\.staged))
+        let support = (try? FileManager.default.contentsOfDirectory(at: StagedFile.support, includingPropertiesForKeys: nil)) ?? []
+        for other in support where other.lastPathComponent.hasPrefix("drafts") && other.lastPathComponent != folder?.lastPathComponent {
+            kept.formUnion(Self.saved(in: other).flatMap(\.1.attachments).compactMap(\.staged))
+        }
+        StagedFile.sweep(keeping: kept)
     }
 
     // MARK: Files
 
-    /// `mock`: the mock daemon's drafts stay apart from real ones.
-    static func folder(mock: Bool) -> URL {
-        StagedFile.support.appending(path: mock ? "drafts-mock" : "drafts", directoryHint: .isDirectory)
+    /// Each Mac has its own: a draft's files go to the Mac its thread is on. `mac` nil: the mock daemon.
+    static func folder(mac: URL?) -> URL {
+        let name = mac.map { $0.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "" } ?? "mock"
+        return StagedFile.support.appending(path: "drafts-" + name, directoryHint: .isDirectory)
+    }
+
+    private static func saved(in folder: URL) -> [(URL, SavedDraft)] {
+        ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).compactMap { file in
+            (try? JSONDecoder().decode(SavedDraft.self, from: Data(contentsOf: file))).map { (file, $0) }
+        }
     }
 
     private func file(_ threadId: String) -> URL? {
@@ -67,10 +80,8 @@ final class DraftStore {
     }
 
     private func load() {
-        guard let folder, let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return }
-        let saved = files.compactMap { file in
-            (try? JSONDecoder().decode(SavedDraft.self, from: Data(contentsOf: file))).map { (file, $0) }
-        }.sorted { $0.1.changedAt > $1.1.changedAt }
+        guard let folder else { return }
+        let saved = Self.saved(in: folder).sorted { $0.1.changedAt > $1.1.changedAt }
         for (_, draft) in saved.prefix(Self.maxSaved) { self[draft.threadId].restore(draft) }
         for (file, _) in saved.dropFirst(Self.maxSaved) { try? FileManager.default.removeItem(at: file) }
     }

@@ -5,6 +5,7 @@ import SwiftUI
 /// waits for you) with forks indented under their root (see `ThreadSections`, `ThreadTree`).
 struct HomeView: View {
     @Environment(AppStore.self) private var store
+    @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
     @State private var renaming: ManagedObject?
     @State private var deleting: ManagedObject?
@@ -64,7 +65,8 @@ struct HomeView: View {
                     }
                 }
             }
-            .navigationTitle(Brand.name)
+            // With several Macs: whose threads these are.
+            .navigationTitle(model.macs.count > 1 ? model.endpoint?.name ?? Brand.name : Brand.name)
             .toolbarTitleDisplayMode(.inlineLarge)
             .searchable(text: $query, prompt: project.map { "Search \($0.name)" } ?? "Search threads")
             .textInputAutocapitalization(.never)

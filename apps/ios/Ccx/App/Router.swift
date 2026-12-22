@@ -65,6 +65,13 @@ final class Router {
         if case .thread(let id)? = path.last { id } else { nil }
     }
 
+    /// Another Mac's threads are shown now.
+    func macChanged() {
+        path = []
+        tabs = [:]
+        arrivals += 1
+    }
+
     /// From a notification, a fork, the recovery banner. A list narrowed to another project shows all again, so the thread
     /// is on it after going back.
     func openThread(_ threadId: String, projectId: String) {
