@@ -347,6 +347,10 @@ extension DeleteBranchPlan {
     }
 }
 
+extension DeleteProcess {
+    init(command: String, pid: Int, what: What) { self.init(command: command, foreground: nil, pid: pid, what: what) }
+}
+
 extension ThreadDeletePreview {
     static func make(blocked: String?, branch: DeleteBranchPlan?, childrenMovedToTopLevel: [String], closesTab: Bool,
                      conversationKept: Bool, kind: ThreadKind, mainRepoTouched: Bool, newWorktreeOwner: String?,
