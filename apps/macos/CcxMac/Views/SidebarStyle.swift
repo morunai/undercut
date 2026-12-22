@@ -16,8 +16,8 @@ enum SB {
     static let text = Color(sbHex: 0xdedee3)
     static let textStrong = Color(sbHex: 0xf2f2f5)
     static let muted = Color(sbHex: 0x8b8b94)
-    static let faint = Color(sbHex: 0x6e6e78)
-    static let faint2 = Color(sbHex: 0x7d7d86)
+    static let faint = Color(sbHex: 0x8b8b94)
+    static let faint2 = Color(sbHex: 0x8b8b94)
     static let guide = Color(sbHex: 0x28282c)
     static let nest = Color(sbHex: 0x333338)
     static let hover = Color.white.opacity(0.038)
@@ -96,6 +96,12 @@ enum SidebarTime {
         if s < 60 { return "\(s)s" }
         if s < 3600 { return String(format: "%dm%02ds", s / 60, s % 60) }
         return String(format: "%dh%02dm", s / 3600, (s % 3600) / 60)
+    }
+
+    /// "Working", "Working 3m", "Working 1h 5m".
+    static func working(_ seconds: Int?) -> String {
+        guard let m = seconds.map({ $0 / 60 }), m > 0 else { return "Working" }
+        return m < 60 ? "Working \(m)m" : "Working \(m / 60)h \(m % 60)m"
     }
 
     /// "now", "8m", "2h", "3d", "5w".
