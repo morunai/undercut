@@ -29,6 +29,7 @@ import { CcxError } from "./errors";
 import { InMemoryEventBus } from "./events";
 import { RemoteFiles } from "./files/service";
 import { createWorktreeManager } from "./git";
+import { createBranchGit } from "./git/branches";
 import { WorktreeWatch } from "./git/watch";
 import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
@@ -43,6 +44,8 @@ import { childLinkTargets } from "./lanes/scan";
 import { checkReachability, PairingService } from "./pairing";
 import { auditPath, createFileAuditLog, createPermissionBroker, type DaemonPermissionBroker } from "./permissions";
 import { PtyWsHandler, TmuxPtyBridge } from "./pty";
+import { createGhRunner } from "./pull-requests/github";
+import { PullRequestTracker } from "./pull-requests/tracker";
 import { createRecovery, summarizeRecovery, TmuxWatchdog } from "./recovery";
 import { type RunningServer, startServer } from "./server";
 import { createStore, type SqliteStore } from "./store";
@@ -98,6 +101,8 @@ export interface DaemonOptions {
   laneScanMs?: number;
   /** Branch tracking HEAD read interval (default 15000; 0 disables the timer, hooks still trigger it). */
   branchScanMs?: number;
+  /** How often to look whether a repository's pull requests are due (default 30 s; 0 = off: gh is never run). */
+  pullRequestMs?: number;
   /** Tailscale re-detection period for the remote listener (ADR 0002 C3; default 30 s; 0 = off). */
   tailscalePollMs?: number;
   /** D30 trust probe after launches (default 20 × 500 ms; false = off). */
@@ -300,6 +305,22 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     });
     cleanups.push(() => terminals.stop());
 
+    // Pull requests of the threads' branches, read with the user's gh.
+    const pullRequests =
+      opts.pullRequestMs === 0
+        ? undefined
+        : new PullRequestTracker({
+            store,
+            lanes,
+            bus,
+            clock,
+            gh: createGhRunner(env),
+            git: createBranchGit(),
+            ...(opts.pullRequestMs !== undefined ? { intervalMs: opts.pullRequestMs } : {}),
+            log,
+          });
+    if (pullRequests) cleanups.push(() => pullRequests.stop());
+
     let activity: ActivityMonitor | undefined;
     let turnWatcher: NeedsInputWatcher | undefined;
     const recheckTurn = (threadId: string) => turnWatcher?.recheck(threadId);
@@ -326,6 +347,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       laneScan: () => lanes.scan(),
       terminals,
       activities: () => activity?.list() ?? [],
+      pullRequests: () => {
+        pullRequests?.viewed();
+        return pullRequests?.list() ?? [];
+      },
       recovery: () => lastRecovery,
       bus,
       ids,
@@ -414,6 +439,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       branches: {
         observeHook: (input) => {
           branches.observeHook(input);
+          pullRequests?.observeHook(input);
           const projectId = store.getThread(input.threadId)?.projectId;
           if (projectId) worktreeTracker.observeHook({ ...input, projectId });
         },
@@ -707,6 +733,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     terminals.start();
     branches.start();
     worktreeTracker.start();
+    pullRequests?.start();
     elsewhere.start();
     // Terminal tabs titled after what runs in them until the user renames them.
     if (opts.titleMs !== 0) {

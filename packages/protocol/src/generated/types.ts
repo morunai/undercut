@@ -1058,6 +1058,65 @@ export type ThreadActivityState = "working" | "done";
 export type TokensDirection = "up" | "down";
 
 /**
+ * The pull requests of a thread changed (see ThreadPullRequests): the full list, empty when
+ * it has none any more.
+ */
+export type ThreadPullRequestsEvent = {
+    payload: ThreadPullRequestsEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "thread.pullRequests";
+}
+
+export type ThreadPullRequestsEventPayload = {
+    pullRequests: PullRequest[];
+    threadId:     string;
+}
+
+/**
+ * A GitHub pull request of a branch a thread works on, as the user's `gh` last answered.
+ */
+export type PullRequest = {
+    /**
+     * The local branch it was found for.
+     */
+    branch: string;
+    /**
+     * Checks and statuses of its last commit together. Absent when there are none.
+     */
+    checks?: PullRequestChecks;
+    number:  number;
+    /**
+     * `owner/name` of the repository it was opened in (for a fork: the repository it was forked
+     * from).
+     */
+    repository: string;
+    state:      PullRequestState;
+    title:      string;
+    /**
+     * Its page: always https://github.com/…
+     */
+    url: string;
+}
+
+/**
+ * Checks and statuses of its last commit together. Absent when there are none.
+ */
+export type PullRequestChecks = "running" | "passed" | "failed";
+
+export type PullRequestState = "open" | "draft" | "merged" | "closed";
+
+/**
  * A Claude session started in a thread (startup, resume, /clear, compaction, fork).
  */
 export type SessionStartedEvent = {
@@ -2698,6 +2757,11 @@ export type StateSnapshot = {
     permissions: PermissionRequest[];
     projects:    Project[];
     /**
+     * Threads whose branch has GitHub pull requests. Absent from daemons without the
+     * `pullRequests` capability.
+     */
+    pullRequests?: ThreadPullRequests[];
+    /**
      * The last recovery of this daemon run (at start-up, or after the tmux server was lost):
      * what stopped and which conversations can be resumed. Absent when nothing needed
      * recovering.
@@ -2720,6 +2784,16 @@ export type StateSnapshot = {
      * the `worktrees` capability.
      */
     worktrees?: ProjectWorktree[];
+}
+
+/**
+ * Pull requests of the branches a thread works on: the thread's own branch, or the branches
+ * of its lanes (workspace projects). The most relevant first: open, draft, merged, closed,
+ * then the newest.
+ */
+export type ThreadPullRequests = {
+    pullRequests: PullRequest[];
+    threadId:     string;
 }
 
 /**
@@ -4366,6 +4440,7 @@ export type Event =
   | ThreadDeletedEvent
   | ThreadStatusEvent
   | ThreadActivityEvent
+  | ThreadPullRequestsEvent
   | SessionStartedEvent
   | SessionUpdatedEvent
   | AgentStartedEvent
@@ -4409,6 +4484,7 @@ export const EVENT_TYPES = [
   "thread.deleted",
   "thread.status",
   "thread.activity",
+  "thread.pullRequests",
   "session.started",
   "session.updated",
   "agent.started",

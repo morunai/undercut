@@ -82,6 +82,13 @@
         "$ref": "thread.schema.json#/$defs/ThreadActivity"
       }
     },
+    "pullRequests": {
+      "type": "array",
+      "description": "Threads whose branch has GitHub pull requests. Absent from daemons without the `pullRequests` capability.",
+      "items": {
+        "$ref": "thread.schema.json#/$defs/ThreadPullRequests"
+      }
+    },
     "recovery": {
       "$ref": "#/$defs/RecoveryInfo",
       "description": "The last recovery of this daemon run (at start-up, or after the tmux server was lost): what stopped and which conversations can be resumed. Absent when nothing needed recovering."

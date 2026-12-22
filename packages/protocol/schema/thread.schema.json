@@ -251,6 +251,69 @@
       "type": "string",
       "enum": ["working", "needs_input", "idle", "exited", "dormant", "done", "failed"]
     },
+    "PullRequestState": {
+      "title": "PullRequestState",
+      "type": "string",
+      "enum": ["open", "draft", "merged", "closed"]
+    },
+    "PullRequestChecks": {
+      "title": "PullRequestChecks",
+      "type": "string",
+      "enum": ["running", "passed", "failed"]
+    },
+    "PullRequest": {
+      "title": "PullRequest",
+      "description": "A GitHub pull request of a branch a thread works on, as the user's `gh` last answered.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["number", "title", "url", "state", "repository", "branch"],
+      "properties": {
+        "number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "description": "Its page: always https://github.com/…"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState"
+        },
+        "checks": {
+          "$ref": "#/$defs/PullRequestChecks",
+          "description": "Checks and statuses of its last commit together. Absent when there are none."
+        },
+        "repository": {
+          "type": "string",
+          "description": "`owner/name` of the repository it was opened in (for a fork: the repository it was forked from)."
+        },
+        "branch": {
+          "type": "string",
+          "description": "The local branch it was found for."
+        }
+      }
+    },
+    "ThreadPullRequests": {
+      "title": "ThreadPullRequests",
+      "description": "Pull requests of the branches a thread works on: the thread's own branch, or the branches of its lanes (workspace projects). The most relevant first: open, draft, merged, closed, then the newest.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "pullRequests"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "pullRequests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullRequest"
+          }
+        }
+      }
+    },
     "ThreadActivity": {
       "title": "ThreadActivity",
       "description": "What Claude Code's TUI shows about the current turn, scraped from the thread's tmux pane (capture-pane, about once a second while the thread is `working`). `working`: the spinner line, e.g. `✶ Ideating… (17s · ↓ 1.5k tokens · esc to interrupt)`. `done`: the line printed when the turn ended, e.g. `✻ Brewed for 36s`; kept until the next turn starts. Render it like the official Claude app (spinner + verb + timer). Clients may tick the timer locally from `startedAt`.",

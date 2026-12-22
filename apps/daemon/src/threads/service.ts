@@ -54,6 +54,7 @@ import type {
   ThreadDeletePreview,
   ThreadGroup,
   ThreadIconSetBy,
+  ThreadPullRequests,
   ThreadStatus,
   TitleSource,
   UpdateGroupRequest,
@@ -169,6 +170,8 @@ export interface ThreadServiceDeps {
   laneScan?: () => Promise<void>;
   /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
   activities?: () => ThreadActivity[];
+  /** Pull requests by thread (PullRequestTracker.list) for snapshots. */
+  pullRequests?: () => ThreadPullRequests[];
   /** The last recovery of this daemon run (StateSnapshot.recovery). */
   recovery?: () => RecoveryInfo | undefined;
   log?: (message: string, err?: unknown) => void;
@@ -2067,6 +2070,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       ...(this.deps.lanes ? { lanes: this.deps.lanes() } : {}),
       ...(this.deps.projectWorktrees ? { worktrees: this.deps.projectWorktrees.list() } : {}),
       ...(this.deps.activities ? { activities: this.deps.activities() } : {}),
+      ...(this.deps.pullRequests ? { pullRequests: this.deps.pullRequests() } : {}),
       ...(this.deps.recovery?.() ? { recovery: this.deps.recovery() as RecoveryInfo } : {}),
     };
   }

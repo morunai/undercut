@@ -181,6 +181,26 @@ describe("events", () => {
       },
     },
     { type: "thread.activity", seq: 5, ts: 5, payload: { threadId: fx.thread.id } },
+    {
+      type: "thread.pullRequests",
+      seq: 5,
+      ts: 5,
+      threadId: fx.thread.id,
+      payload: {
+        threadId: fx.thread.id,
+        pullRequests: [
+          {
+            number: 12,
+            title: "Add login",
+            url: "https://github.com/acme/shop/pull/12",
+            state: "open",
+            checks: "running",
+            repository: "acme/shop",
+            branch: "feature/login",
+          },
+        ],
+      },
+    },
     { type: "session.started", seq: 6, ts: 6, threadId: fx.thread.id, payload: { session: fx.session } },
     { type: "session.updated", seq: 6, ts: 6, threadId: fx.fork.id, payload: { session: fx.forkSession } },
     { type: "agent.started", seq: 7, ts: 7, threadId: fx.thread.id, payload: { agent: fx.shell } },
@@ -321,6 +341,7 @@ describe("events", () => {
         "thread.deleted",
         "thread.status",
         "thread.activity",
+        "thread.pullRequests",
         "thread.updated",
       ].sort(),
     );
