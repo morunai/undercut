@@ -1,0 +1,1035 @@
+=== panel cost 100
+
+✻ Brewed for 0s · done 2:32 AM
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Settings  Status   Config   Usage   Stats
+
+  Session
+  Estimated cost:         $0.0000
+  Total duration (API):   0s
+  Total duration (wall):  3s
+  Total code changes:     0 lines added, 0 lines removed
+  Usage by model:
+  claude-opus-5-6:        1 input, 1 output, 0 cache read, 0 cache write ($0.0000)
+  Prompt cache (main):    1 request · 0% of input tokens from cache · no misses · no prompt
+                          caching reported by the API
+
+  ←/→ to switch · esc to close
+=== panel cost 40
+
+✻ Brewed for 0s · done 2:32 AM
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Settings  Status   Config   Usage
+            Stats
+
+  Session
+  Estimated cost:        $0.0000
+  Total duration (API):  0s
+  Total duration (wall): 3s
+  Total code changes:    0 lines
+  added, 0 lines removed
+  Usage by model:
+       claude-opus-5-6:  1 input, 1
+  output, 0 cache read, 0 cache write
+  ($0.0000)
+  Prompt cache (main):   1 request ·
+  0% of input tokens from cache · no
+  misses · no prompt caching reported
+  by the API
+
+  ←/→ to switch · esc to close
+=== panel status 100
+
+  ⎿  Kept model as Opus 5.6 (default)
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Settings  Status   Config   Usage   Stats
+
+  Version:                    2.1.356
+  Session name:               /rename to add a name
+  Session ID:                 00000000-0000-4000-8000-000000000000
+  Session kind:               interactive
+  Peer address:               uds:/tmp/cc-socks/1.sock
+  cwd:                        /Users/me/shop
+  Auth token:                 none
+  API key:                    ANTHROPIC_API_KEY
+  Anthropic base URL:         http://127.0.0.1:8080
+
+  Model:                      Default (claude-opus-5-6)
+  MCP servers:                1 connected · /mcp
+  Setting sources:            User settings, Command line arguments
+  Managed settings (remote):  not fetched — not available with a custom ANTHROPIC_BASE_URL
+  Organization policy:        not fetched with a custom ANTHROPIC_BASE_URL
+  Auto mode server:           Disabled
+  Features:                   some aren't available while CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+                              is set, such as /advisor, /artifact-diagramming, /design,
+                              /design-sync, /import, /skill-doctor:
+                              https://code.claude.com/docs/en/env-vars
+
+  System diagnostics
+  ⚠ Native installation exists but ~/.local/bin is not in your PATH. Run:
+    echo 'export PATH="$HOME/.local/bin:$PATH"' >> your shell config file && source your shell
+    config file                                                                                    ↓
+=== panel status 40
+
+  ⎿  Kept model as Opus 5.6 (default)
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Settings  Status   Config   Usage
+            Stats
+
+  Version:
+  2.1.356
+  Session name:
+  /rename to add a name
+  Session ID:
+  00000000-0000-4000-8000-000000000000
+  Session kind:
+  interactive
+  Peer address:
+  uds:/tmp/cc-socks/1.sock
+  cwd:
+  /Users/me/shop
+  Auth token:
+  none
+  API key:
+  ANTHROPIC_API_KEY
+  Anthropic base URL:
+  http://127.0.0.1:8080
+
+  Model:
+  Default (claude-opus-5-6)
+  MCP servers:
+  1 connected · /mcp                   ↓
+=== panel help 100
+
+❯ /model
+  ⎿  Kept model as Opus 5.6 (default)
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Help  General   Commands   Custom commands
+
+  Claude understands your codebase, makes edits with your permission, and runs commands — right
+  from your terminal.
+
+  Shortcuts
+  ! for shell mode        esc twice to clear input           ctrl+shift+_ to undo
+  / for commands          shift+tab to cycle modes           ctrl+z to suspend
+  @ for file paths        ctrl+o to see full transcript      ctrl+v to paste images
+  /btw for side question  ctrl+t to toggle tasks             opt+p to switch model
+  shift+← to select text  backslash (\) then enter to add a  ctrl+s to stash prompt
+  ctrl+] to open the      line                               ctrl+g to edit in $EDITOR
+  link at the cursor                                         /keybindings to customize
+
+  For more help: https://code.claude.com/docs/en/overview
+
+  ←/→ to switch · esc to close
+=== panel help 40
+
+  ⎿  Kept model as Opus 5.6 (default)
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Help  General   Commands
+        Custom commands
+
+  Claude understands your codebase,
+  makes edits with your permission,
+  and runs commands — right from your
+  terminal.
+  Shortcuts
+  ! for     esc twice to   ctrl+shift+
+  shell     clear input    _ to undo
+  mode      shift+tab to   ctrl+z to
+  / for     cycle modes    suspend
+  commands  ctrl+o to see  ctrl+v to
+  @ for     full           paste
+  file      transcript     images
+  paths     ctrl+t to      opt+p to
+  /btw for  toggle tasks   switch
+  side      backslash (\)  model
+  question  then enter     ctrl+s to
+  shift+←   to add a line  stash
+  to                       prompt
+  select                   ctrl+g to
+  text                     edit in
+  ctrl+]                   $EDITOR
+  to open                  /keybinding
+  the link                 s to
+  at the                   customize
+=== panel config 100
+
+  ⎿  Kept model as Opus 5.6 (default)
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Settings  Status   Config   Usage   Stats
+
+  ⌕ Search settings…
+
+  ❯ Auto-compact                                on
+    Auto-compact window                         auto (400k tokens) ›
+    Idle compaction                             on
+    Continue automatically at usage limit       on
+    Switch models when a message is flagged     Switch automatically ›
+    Show tips                                   on
+    Reduce motion                               off
+    Thinking mode                               on
+    Session recap                               on
+    Rewind code (checkpoints)                   on
+    Dynamic workflows                           on
+    Ultracode keyword trigger                   on
+    Dynamic workflow size                       medium (default)
+    Verbose output                              off
+    Terminal progress bar                       on
+    Show turn duration                          on
+    Time format                                 auto ›
+    Default permission mode                     Manual
+    Worktree base ref                           fresh
+    Use auto mode during plan                   on
+    ↓ 22 more
+
+  ↓ to navigate · ↑ to switch tabs · esc to go back
+=== panel config 40
+
+  ⎿  Kept model as Opus 5.6 (default)
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Settings  Status   Config   Usage
+            Stats
+
+  ⌕ Search settings…
+
+  ❯ Auto-compact
+      on
+    Auto-compact window
+      auto (400k tokens) ›
+    Idle compaction
+      on
+    Continue automatically at usage
+    limit
+      on
+    Switch models when a message is
+    flagged
+      Switch automatically ›
+    Show tips
+      on
+    Reduce motion
+      off
+    Thinking mode
+      on
+    Session recap
+      on
+    ↓ 33 more
+=== panel model 100
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Select model
+  Your pick is the default for new sessions. For other models, use --model.
+
+  ❯ 1. Default (recommended) ✔  Use the default model (currently Opus 5.6) · $4/$20 per Mtok
+    2. Opus                     Opus 5.6 · For complex work and everyday tasks · $4/$20 per Mtok
+    3. Fable                    Fable 5.2 · For your toughest challenges · $8/$40 per Mtok
+    4. Sonnet                   Sonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok
+    5. Haiku                    Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok
+                                ($0.50/$2.50 for prompts over 100k)
+
+  ◐ Medium effort (default) ←/→ to adjust
+
+  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel
+=== panel model 40
+⏺ Reply 2, line 0.
+
+✻ Brewed for 0s · done 2:32 AM
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Select model
+  Your pick is the default for new
+  sessions. For other models, use
+  --model.
+
+  ❯ 1. Default        ✔  Use the
+       (recommended)     default model
+                         (currently
+                         Opus 5.6)
+    2. Opus              Opus 5.6
+    3. Fable             Fable 5.2
+    4. Sonnet            Sonnet 5.6
+    5. Haiku             Haiku 5.5
+
+  $4/$20 per Mtok
+
+  ◐ Medium effort (default) ←/→ to
+  adjust
+
+  s to use this session only · enter
+  to save · esc to cancel
+=== panel theme 100
+
+❯ /resume
+  ⎿  Resume cancelled
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Theme
+  Choose the text style that looks best with your terminal
+
+      Auto (match terminal)
+  ❯ ✔ Dark mode
+      Light mode
+      Dark mode (colorblind-friendly)
+      Light mode (colorblind-friendly)
+      Dark mode (ANSI colors only)
+      Light mode (ANSI colors only)
+      New custom theme…
+
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   1  function greet() {
+   2 -  console.log("Hello, World!");
+   2 +  console.log("Hello, Claude!");
+   3  }
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   Syntax theme: Monokai Extended (ctrl+t to disable)
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+=== panel theme 40
+
+❯ /resume
+  ⎿  Resume cancelled
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Theme
+  Choose the text style that looks
+  best with your terminal
+
+      Auto (match terminal)
+  ❯ ✔ Dark mode
+      Light mode
+      Dark mode (colorblind-friendly)
+      Light mode (colorblind-friendly)
+      Dark mode (ANSI colors only)
+      Light mode (ANSI colors only)
+      New custom theme…
+
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   1  function greet() {
+   2 -  console.log("Hello, World!");
+   2 +  console.log("Hello, Claude!");
+   3  }
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   Syntax theme: Monokai Extended
+  (ctrl+t to disable)
+
+  enter to select · esc to cancel
+=== panel effort 100
+
+❯ /resume
+  ⎿  Resume cancelled
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Effort
+
+                   Faster                             Smarter
+                   ──────────▲───────────────────────────────      Ultracode  off
+                   low     medium     high     xhigh      max      tab to toggle
+
+
+  ←/→ to adjust · s to use this session only · enter to save · esc to cancel
+=== panel effort 40
+
+❯ /resume
+  ⎿  Resume cancelled
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Effort
+
+               ‹ medium ›
+
+
+             Ultracode  off
+             tab to toggle
+
+  ←/→ to adjust · s to use this
+  session only · enter to save · esc
+  to cancel
+=== panel mcp 100
+
+     9 MCP tools · 13 skills
+     /context all to expand
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  MCP servers
+  1 server
+
+    Other MCPs
+  ❯ ✔ ccx   9 tools
+
+  Learn more: https://code.claude.com/docs/en/mcp
+
+  enter to view · esc to close
+=== panel mcp 40
+
+     9 MCP tools · 13 skills
+     /context all to expand
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  MCP servers
+  1 server
+
+    Other MCPs
+  ❯ ✔ ccx   9 tools
+
+  Learn more:
+  https://code.claude.com/docs/en/mcp
+
+  enter to view · esc to close
+=== panel permissions 100
+       • ~/.claude/agents/     (all projects)
+
+     Docs: https://code.claude.com/docs/en/sub-agents
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Permissions  Recently blocked   Allow   Ask   Deny   Auto mode   Workspace
+
+  Claude Code won't ask before using allowed tools.
+
+  ⌕ type to search
+
+  ❯ Add a new rule…
+    Bash(sleep:*)
+    Write
+
+  ↓ to navigate · ←/→ to switch · / to search · esc to close
+=== panel permissions 40
+
+     Docs: https://code.claude.com/docs/
+     en/sub-agents
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Permissions  Recently blocked
+               Allow   Ask   Deny
+               Auto mode   Workspace
+
+  Claude Code won't ask before using
+  allowed tools.
+
+  ⌕ type to search
+
+  ❯ Add a new rule…
+    Bash(sleep:*)
+    Write
+
+  / to search · esc to close
+=== panel hooks 100
+
+     Docs: https://code.claude.com/docs/en/sub-agents
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Hooks
+  13 hooks on 13 events
+
+  This menu is read-only. To add or change a hook, edit settings.json or ask Claude. Learn more
+
+    PreToolUse  before tool execution
+  ❯ [Startup] /Users/me/hook /Users/me/hook   Agent|Task|Bash · command
+
+    PostToolUse  after tool execution
+    [Startup] /Users/me/hook /Users/me/hook   Agent|Task|Bash · command
+
+    Notification  when notifications are sent
+    [Startup] /Users/me/hook /Users/me/hook   command
+
+    UserPromptSubmit  when the user submits a prompt
+    [Startup] /Users/me/hook /Users/me/hook   command
+
+    SessionStart  when a new session is started
+    [Startup] /Users/me/hook /Users/me/hook   command
+
+    Stop  right before Claude concludes its response
+    [Startup] /Users/me/hook /Users/me/hook   command
+
+
+    ↓ 8 more
+
+  ↑/↓ to navigate · enter to view · esc to close
+=== panel hooks 40
+     Docs: https://code.claude.com/docs/
+     en/sub-agents
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Hooks
+  13 hooks on 13 events
+
+  This menu is read-only. To add or
+  change a hook, edit settings.json or
+  ask Claude. Learn more
+
+    PreToolUse  before tool execut…
+  ❯ [Startup] /Users/me/hook   Agent|Ta…
+
+    PostToolUse  after tool execut…
+    [Startup] /Users/me/hook   Agent|Ta…
+
+    Notification  when notificatio…
+    [Startup] /Users/me/hook   command
+
+    UserPromptSubmit  when the use…
+    [Startup] /Users/me/hook   command
+
+    SessionStart  when a new sessi…
+    [Startup] /Users/me/hook   command
+
+    Stop  right before Claude conc…
+    [Startup] /Users/me/hook   command
+    ↓ 8 more
+
+  enter to view · esc to close
+=== panel memory 100
+       • ~/.claude/agents/     (all projects)
+
+     Docs: https://code.claude.com/docs/en/sub-agents
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Memory
+
+  ❯ Auto-memory  on
+
+  ❯ User instructions      Saved in ~/.claude/CLAUDE.md
+    Project instructions   Checked in at ./CLAUDE.md
+    Open auto-memory folder
+
+  Learn more: https://code.claude.com/docs/en/memory
+
+  ↑/↓ to navigate · enter to select · esc to close
+=== panel memory 40
+
+     Docs: https://code.claude.com/docs/
+     en/sub-agents
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Memory
+
+  ❯ Auto-memory  on
+
+  ❯ User instructions
+    Saved in ~/.claude/CLAUDE.md
+    Project instructions
+    Checked in at ./CLAUDE.md
+    Open auto-memory folder
+
+  Learn more: https://code.claude.com/
+  docs/en/memory
+
+  enter to select · esc to close
+=== panel resume 100
+
+❯ /memory
+  ⎿  Closed memory
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Resume session
+
+  ⌕ type to search
+    repo
+
+  ❯ hello
+    8 seconds ago · main · 170.3KB
+
+  space to preview · enter to resume · ctrl+a to show all projects · ctrl+b to only show current
+  branch · ctrl+r to rename · esc to close
+=== panel resume 40
+
+❯ /memory
+  ⎿  Closed memory
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Resume session
+
+  ⌕ type to search
+    repo
+
+  ❯ hello
+    8 seconds ago · main · 170.6KB
+
+  space to preview · ctrl+a to show
+  all projects · ctrl+b to only show
+  current branch · ctrl+r to rename ·
+  esc to close
+=== panel rewind 100
+
+  ⎿  Export cancelled
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Rewind
+
+  Restore the code and/or conversation to the point before…
+
+    hello
+    No code changes
+
+    /agents
+    No code changes
+
+    /effort
+    No code changes
+
+    /doctor
+    No code changes
+
+    /plugin
+    No code changes
+
+    /export
+    No code changes
+
+  ❯ (current)
+
+
+
+  ↑/↓ to navigate · enter to continue · esc to cancel
+=== panel rewind 40
+
+  ⎿  Export cancelled
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Rewind
+
+  Restore the code and/or conversation
+  to the point before…
+
+    ↑ 1 more
+    /agents
+    No code changes
+
+    /effort
+    No code changes
+
+    /doctor
+    No code changes
+
+    /plugin
+    No code changes
+
+    /export
+    No code changes
+
+  ❯ (current)
+
+
+
+
+  enter to continue · esc to cancel
+=== panel plugin 100
+⏺ Reply 4, line 0.
+
+✻ Brewed for 1s · done 2:32 AM
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Plugins  Discover   Installed   Built-in   Marketplaces   Errors
+
+  · Loading plugins…
+
+  ←/→ to switch · esc to close
+=== panel plugin 40
+⏺ Reply 3, line 0.
+
+✻ Churned for 1s · done 2:32 AM
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Plugins  Discover   Installed
+   Built-in   Marketplaces   Errors
+
+  ✢ Loading plugins…
+
+  ←/→ to switch · esc to close
+=== panel skills 100
+⏺ Reply 4, line 0.
+
+✻ Brewed for 1s · done 2:32 AM
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Skills
+
+  No skills yet
+  Create skills in .claude/skills/ or ~/.claude/skills/
+
+  esc to close
+=== panel skills 40
+⏺ Reply 3, line 0.
+
+✻ Churned for 1s · done 2:32 AM
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Skills
+
+  No skills yet
+  Create skills in .claude/skills/ or
+  ~/.claude/skills/
+
+  esc to close
+=== panel tasks 100
+✻ Brewed for 1s · done 2:32 AM
+
+❯ /plugin
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Background
+
+  No tasks currently running
+
+  ❯ Earlier in this session (0)
+
+  esc to close
+=== panel tasks 40
+✻ Churned for 1s · done 2:32 AM
+
+❯ /plugin
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Background
+
+  No tasks currently running
+
+  ❯ Earlier in this session (0)
+
+  esc to close
+=== panel export 100
+✻ Brewed for 1s · done 2:32 AM
+
+❯ /plugin
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Export conversation
+
+  ❯ Copy to clipboard  Copy the conversation to your system clipboard
+    Save to file       Save the conversation to a file in the current directory
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+=== panel export 40
+✻ Churned for 1s · done 2:32 AM
+
+❯ /plugin
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Export conversation
+
+  ❯ Copy to clipboard  Copy the
+                       conversation to
+                       your system
+                       clipboard
+    Save to file       Save the
+                       conversation to
+                       a file in the
+                       current
+                       directory
+
+  enter to select · esc to cancel
+=== panel release-notes 100
+⏺ Reply 6, line 0.
+
+✻ Brewed for 0s · done 2:32 AM
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Changelog
+
+  ⌕ type to search
+
+  ❯ 2.1.353   14 features · 90 fixes · 33 other changes
+    2.1.352   15 features · 73 fixes · 24 other changes
+    2.1.351   bug fixes
+    2.1.350   bug fixes
+    2.1.349   6 features · 58 fixes · 23 other changes
+    2.1.348   10 features · 71 fixes · 23 other changes
+    2.1.347   19 features · 61 fixes · 29 other changes
+    2.1.346   9 features · 58 fixes · 16 other changes
+
+  Some versions may be missing. See
+  https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md
+
+  ↑/↓ to navigate · enter to view · esc to close
+=== panel release-notes 40
+⏺ Reply 5, line 0.
+
+✻ Churned for 0s · done 2:32 AM
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Changelog
+
+  ⌕ type to search
+
+  ❯ 2.1.353   14 features · 90 fixes
+    2.1.352   15 features · 73 fixes
+    2.1.351   bug fixes
+    2.1.350   bug fixes
+    2.1.349   6 features · 58 fixes
+    2.1.348   10 features · 71 fixes
+    2.1.347   19 features · 61 fixes
+    2.1.346   9 features · 58 fixes
+
+  Some versions may be missing. See
+  https://github.com/anthropics/claude
+  -code/blob/main/CHANGELOG.md
+
+  enter to view · esc to close
+=== panel fast 100
+
+∷ /privacy-settings needs a Claude subscription. This session uses ANTHROPIC_API_KEY
+  instead.
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  ↯ Fast mode
+  High-speed mode for Opus 5.5. Draws from usage credits at a higher rate. Separate rate limits
+  apply.
+
+  ✘ Fast mode is currently unavailable
+
+  Learn more: https://code.claude.com/docs/en/fast-mode
+
+  esc to cancel
+=== panel fast 40
+  Claude subscription. This
+  session uses ANTHROPIC_API_KEY
+  instead.
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  ↯ Fast mode
+  High-speed mode for Opus 5.5. Draws
+  from usage credits at a higher rate.
+  Separate rate limits apply.
+
+  ✘ Fast mode is currently unavailable
+
+  Learn more: https://code.claude.com/
+  docs/en/fast-mode
+
+  esc to cancel
+=== panel btw_hi 100
+
+❯ /color
+  ⎿  Session color set to: pink
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  /btw hi
+
+    Reply 7, line 0.
+
+  c to copy · f to fork · esc to close
+=== panel btw_hi 40
+
+❯ /color
+  ⎿  Session color set to: yellow
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  /btw hi
+
+    Reply 8, line 0.
+
+  c to copy · f to fork · esc to close
+=== dialog login 100
+
+❯ /color
+  ⎿  Session color set to: pink
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Login
+
+  Claude Code can be used with your Claude subscription or billed based on API usage through your
+  Console account.
+
+  Select login method:
+
+  ❯ 1. Claude account with subscription · Individual, Team, or Enterprise
+    2. Anthropic Console account · API usage billing
+    3. 3rd-party platform · Bedrock, Microsoft Foundry, Google Vertex AI
+
+  esc to cancel
+=== dialog login 40
+
+❯ /color
+  ⎿  Session color set to: yellow
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Login
+
+  Claude Code can be used with your
+  Claude subscription or billed based
+  on API usage through your Console
+  account.
+
+  Select login method:
+
+  ❯ 1. Claude account with
+       subscription · Individual,
+       Team, or Enterprise
+    2. Anthropic Console account · API
+       usage billing
+    3. 3rd-party platform · Bedrock,
+       Microsoft Foundry, Google
+       Vertex AI
+
+  esc to cancel
+=== unknown ide 100
+
+❯ /diff
+  ⎿  Resize your terminal to at least 110 columns to show the diff panel
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Installing the Claude Code extension in VS Code… (esc to stop waiting)
+=== unknown ide 40
+❯ /diff
+  ⎿  Resize your terminal to at least
+     110 columns to show the diff panel
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Installing the Claude Code extension
+  in VS Code… (esc to stop waiting)
+=== dialog add-dir 100
+❯ /ide
+  ⎿  Still installing the Claude Code extension in VS Code. /status shows the result when it
+     finishes.
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Add directory to workspace
+
+  Claude Code will be able to read files in this directory and make edits when auto-accept edits
+  is on.
+
+  Directory path
+  > ../other-project
+
+  enter to add · esc to cancel
+=== dialog add-dir 40
+  ⎿  Still installing the Claude Code
+     extension in VS Code. /status shows
+     the result when it finishes.
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Add directory to workspace
+
+  Claude Code will be able to read
+  files in this directory and make
+  edits when auto-accept edits is on.
+
+  Directory path
+  > ../other-project
+
+  enter to add · esc to cancel
+=== dialog permission 100
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ test
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ mkdir -p asked && rmdir asked
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for mkdir -p asked and rmdir asked * commands in
+      /Users/me/shop
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · esc to cancel
+=== dialog permission 40
+⏺ Testing
+  ⎿  $ mkdir -p asked && rmdir asked
+
+────────────────────────────────────────
+ Bash command
+ test
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ mkdir -p asked && rmdir asked
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for
+      mkdir -p asked and rmdir asked *
+      commands in /Users/me/shop
+   3. Yes, and switch to auto mode ·
+      auto mode handles these prompts
+      for you
+   4. No
+
+ tab to amend · esc to cancel
+=== dialog question 100
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Colour
+
+  Which colour?
+  ❯ 1. Red
+       Paint it red
+    2. Blue
+       Paint it blue
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+=== dialog question 40
+
+
+
+────────────────────────────────────────
+  Ask · Colour
+
+  Which colour?
+  ❯ 1. Red
+       Paint it red
+    2. Blue
+       Paint it blue
+    3. Type something else
+
+  enter to select · esc to cancel
+=== dialog plan 100
+
+  ⎿  /plan to preview
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   Ready to code?
+   Here is Claude's plan:
+
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   1. Read the notes.
+   2. Write the summary.
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+
+
+
+
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────────────
+   Would you like to proceed?
+
+   ❯ 1. Yes, and use auto mode
+     2. Yes, manually approve edits
+     3. Tell Claude what to change
+        shift+tab to approve with this feedback
+
+   ctrl+g to edit in True · ~/.claude/plans/plan.md · esc to cancel
+=== dialog plan 40
+
+  ⎿  /plan to preview
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   Ready to code?
+   Here is Claude's plan:
+
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   1. Read the notes.
+   2. Write the summary.
+  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+
+
+
+
+
+
+
+
+  ────────────────────────────────────
+   Would you like to proceed?
+
+   ❯ 1. Yes, and use auto mode
+     2. Yes, manually approve edits
+     3. Tell Claude what to change
+        shift+tab to approve with
+        this feedback
+
+   ctrl+g to edit in True ·
+   ~/.claude/plans/plan.md · esc to cancel
+=== trust trust 100
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this folder?
+
+ /Users/me/shop
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel
+=== trust trust 40
+
+────────────────────────────────────────
+ Trust this folder?
+
+ │ /Users/me/shop
+
+ Files here can run code without
+ asking.
+ Learn more
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel

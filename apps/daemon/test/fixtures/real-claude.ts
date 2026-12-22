@@ -114,6 +114,9 @@ export async function startRealClaude(claude: string, name: string, opts: { path
     ANTHROPIC_BASE_URL: model.url,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     DISABLE_AUTOUPDATER: "1",
+    // Claude Code looks for an editor on PATH and would open the user's (/keybindings, /memory).
+    EDITOR: "true",
+    VISUAL: "true",
   };
   mkdirSync(repo);
   mkdirSync(join(config, "projects"), { recursive: true });

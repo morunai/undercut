@@ -805,7 +805,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
             ...(claudeOwnsPane ? { claudeOwnsPane } : {}),
           },
           req,
-          { keepDraft: true },
+          { makeRoom: true },
         );
       }
       if (req.submit === false) {

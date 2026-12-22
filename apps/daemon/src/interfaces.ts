@@ -626,6 +626,8 @@ export type ScreenState =
   | "input_pending"
   /** Claude is working (`esc to interrupt`) and its input line is empty: a prompt would be queued. */
   | "busy"
+  /** One of Claude Code's own panels or pickers (/cost, /model, …) in place of the input box: Esc only closes it. */
+  | "panel"
   | "unknown";
 
 export interface ScreenInspector {

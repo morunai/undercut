@@ -1635,6 +1635,11 @@ It changes nothing when Claude is idle. An open dialog, a pending permission and
 Send it only when the thread works, so that older daemons keep taking prompts; when
 a thread that looked idle answers 409 "is working", send once more with it.
 
+A panel or picker that a slash command left open (`/cost`, `/model`, `/status`, `/help`, `/config` and the like) no
+longer refuses a prompt: it is closed with Esc first. `…/interrupt` closes one too, also when Claude is idle. Everything
+else that covers the input box still answers 409, and the message names it: a permission, a question, a plan, the trust
+question, `/login`, `/add-dir`, a panel's own sub-page, and any panel the daemon does not know.
+
 Text somebody left in the terminal's input box no longer refuses a prompt (with or without `whileWorking`): it goes to
 Claude Code's own stash (ctrl+s) first, and Claude Code puts it back in the box as soon as the prompt is sent. Still 409,
 with the first 60 characters of the text in the message: when another draft is stashed already (it would be replaced),
