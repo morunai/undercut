@@ -8,6 +8,7 @@ import {
   checkStatusAliases,
   color,
   contrast,
+  iosColor,
   loadTokens,
   over,
   parseHex,
@@ -21,10 +22,10 @@ const set = loadTokens();
 /** Surfaces text sits on (README: "text.* must stay at or above 4.5:1 on every surface.*"). */
 const SURFACES = ["terminal", "base", "sidebar", "panel", "raised"].map((s) => `color.surface.${s}`);
 
-const ratio = (fg: string, bg: string, under?: string) => {
-  const base = parseHex(color(set, bg));
-  const back = under ? over(parseHex(color(set, under)), base) : base;
-  return contrast(over(parseHex(color(set, fg)), back), back);
+const ratio = (fg: string, bg: string, under?: string, of = color) => {
+  const base = parseHex(of(set, bg));
+  const back = under ? over(parseHex(of(set, under)), base) : base;
+  return contrast(over(parseHex(of(set, fg)), back), back);
 };
 
 describe("tokens.json", () => {
@@ -76,6 +77,34 @@ describe("tokens.json", () => {
 
   test("the inverse surface keeps tooltip text legible", () => {
     expect(ratio("color.text.inverse", "color.surface.inverse")).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+describe("the iPhone palette", () => {
+  test("text, status and group colours keep their contrast on the darker surfaces", () => {
+    const low: string[] = [];
+    const need = (min: number, fg: string, bg: string, under?: string) => {
+      const r = ratio(fg, bg, under, iosColor);
+      if (r < min) low.push(`${fg} on ${under ?? bg} (${bg}): ${r.toFixed(2)} < ${min}`);
+    };
+    const text = tokensUnder(set, "color.text").filter((t) => !["disabled", "inverse"].includes(t.path[2] as string));
+    for (const s of [...SURFACES, "color.chat.composer", "color.chat.well"]) {
+      for (const t of text) need(4.5, t.id, s);
+      for (const key of statusKeys(set)) {
+        need(3, `color.status.${key}.dot`, s);
+        need(4.5, `color.status.${key}.fg`, s, `color.status.${key}.tint`);
+      }
+      need(3, "color.border.control", s);
+    }
+    need(4.5, "color.accent.on-accent", "color.accent.solid");
+    need(4.5, "color.text.secondary", "color.chat.user-bubble");
+    expect(low).toEqual([]);
+  });
+
+  test("an alias follows its target's iPhone colour", () => {
+    expect(iosColor(set, "color.text.link")).toBe(iosColor(set, "color.accent.default"));
+    expect(iosColor(set, "color.status.working.dot")).toBe(iosColor(set, "color.accent.default"));
+    expect(iosColor(set, "color.surface.sunken")).toBe(iosColor(set, "color.surface.terminal"));
   });
 });
 

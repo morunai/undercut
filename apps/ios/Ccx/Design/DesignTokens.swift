@@ -27,51 +27,51 @@ import SwiftUI
 
 extension Color {
     /// xterm well and shell cards: the darkest tier so the real TUI reads as the page.
-    static let ccxSurfaceTerminal = Color(ccxHex: 0x141414)
+    static let ccxSurfaceTerminal = Color(ccxHex: 0x141414, ios: 0x0a0a0a)
     /// Main column chrome: tab bar background, statusline header, agent strip, active tab fill.
-    static let ccxSurfaceBase = Color(ccxHex: 0x191919)
+    static let ccxSurfaceBase = Color(ccxHex: 0x191919, ios: 0x0a0a0a)
     /// Left project/thread tree.
-    static let ccxSurfaceSidebar = Color(ccxHex: 0x1e1e1e)
+    static let ccxSurfaceSidebar = Color(ccxHex: 0x1e1e1e, ios: 0x0e0e0f)
     /// Docked side panels: background panel, subagent transcript panel.
-    static let ccxSurfacePanel = Color(ccxHex: 0x222222)
+    static let ccxSurfacePanel = Color(ccxHex: 0x222222, ios: 0x141415)
     /// Overlays: popover, dropdown, select, Cmd+K palette, dialog, toast.
-    static let ccxSurfaceRaised = Color(ccxHex: 0x272727)
+    static let ccxSurfaceRaised = Color(ccxHex: 0x272727, ios: 0x1b1b1d)
     /// Code / command wells inside panels and cards.
-    static let ccxSurfaceSunken = Color(ccxHex: 0x141414)
+    static let ccxSurfaceSunken = Color(ccxHex: 0x141414, ios: 0x0a0a0a)
     /// Tooltip surface (the only bright surface). text.inverse on it: 16.3:1.
     static let ccxSurfaceInverse = Color(ccxHex: 0xececf0)
     /// Titles, body, active rows. terminal 17.7, base 17.2, sidebar 16.5, panel 15.9, raised 15.0
-    static let ccxTextPrimary = Color(ccxHex: 0xf2f2f5)
+    static let ccxTextPrimary = Color(ccxHex: 0xf2f2f5, ios: 0xf5f5f6)
     /// Descriptions, inactive tabs, labels. terminal 9.1, base 8.9, sidebar 8.6, panel 8.3, raised 7.8
-    static let ccxTextSecondary = Color(ccxHex: 0xb0b0ba)
+    static let ccxTextSecondary = Color(ccxHex: 0xb0b0ba, ios: 0xa6a6ab)
     /// Meta: timestamps, counts, project prefix, placeholders. Passes AA on every surface: terminal 6.5, base 6.4, sidebar 6.1, panel 5.9, raised 5.5. Exception: on fill.selected over surface.raised it is only 4.4:1 (below AA), so selected rows in overlays (palette, menus) switch meta text to text.secondary.
-    static let ccxTextTertiary = Color(ccxHex: 0x94949e)
+    static let ccxTextTertiary = Color(ccxHex: 0x94949e, ios: 0x8a8a90)
     /// Disabled controls only (exempt from AA). terminal 3.0, base 2.9, sidebar 2.8, panel 2.7, raised 2.5
     static let ccxTextDisabled = Color(ccxHex: 0x5d5d67)
     /// Text on surface.inverse (tooltips) and on action.primary.bg.
     static let ccxTextInverse = Color(ccxHex: 0x191919)
     /// Links and the fork breadcrumb parent link.
-    static let ccxTextLink = Color(ccxHex: 0x5b94ff)
+    static let ccxTextLink = Color(ccxHex: 0x5b94ff, ios: 0x5088ff)
     /// Region seams (sidebar|main|panel), row dividers. terminal 1.2, base 1.2, sidebar 1.1, panel 1.1, raised 1.0
-    static let ccxBorderSubtle = Color(ccxHex: 0x2a2a2a)
+    static let ccxBorderSubtle = Color(ccxHex: 0x2a2a2a, ios: 0x1c1c1e)
     /// Overlay outlines, inputs, chips. terminal 1.4, base 1.3, sidebar 1.3, panel 1.2, raised 1.2
-    static let ccxBorderDefault = Color(ccxHex: 0x333333)
+    static let ccxBorderDefault = Color(ccxHex: 0x333333, ios: 0x28282a)
     /// Hovered inputs, split divider on hover, outline buttons. terminal 2.0, base 2.0, sidebar 1.9, panel 1.8, raised 1.7
-    static let ccxBorderStrong = Color(ccxHex: 0x4a4a4a)
+    static let ccxBorderStrong = Color(ccxHex: 0x4a4a4a, ios: 0x3f3f43)
     /// Outline of controls whose boundary is the only cue: unchecked checkbox, switch-off track, radio. Meets 3:1 non-text on every surface tier: terminal 4.2, base 4.1, sidebar 4.0, panel 3.8, raised 3.6.
     static let ccxBorderControl = Color(ccxHex: 0x74747e)
     /// Focus ring colour (2px + 2px offset).
-    static let ccxBorderFocus = Color(ccxHex: 0x5b94ff)
+    static let ccxBorderFocus = Color(ccxHex: 0x5b94ff, ios: 0x5088ff)
     /// Your messages: a dark navy bubble. text.primary on it: 14.6:1.
-    static let ccxChatUserBubble = Color(ccxHex: 0x19212c)
+    static let ccxChatUserBubble = Color(ccxHex: 0x19212c, ios: 0x161c28)
     /// Code / command / output wells and cards in the chat and its sheets, with border.subtle.
-    static let ccxChatWell = Color(ccxHex: 0x1d1d1d)
+    static let ccxChatWell = Color(ccxHex: 0x1d1d1d, ios: 0x111112)
     /// Background of `inline code` runs in prose.
-    static let ccxChatInlineCode = Color(ccxHex: 0x262626)
+    static let ccxChatInlineCode = Color(ccxHex: 0x262626, ios: 0x1e1e20)
     /// Round buttons inside the composer (+, send when empty).
-    static let ccxChatControl = Color(ccxHex: 0x313131)
+    static let ccxChatControl = Color(ccxHex: 0x313131, ios: 0x262628)
     /// Composer capsule.
-    static let ccxChatComposer = Color(ccxHex: 0x232323)
+    static let ccxChatComposer = Color(ccxHex: 0x232323, ios: 0x18181a)
     /// The app's working-indicator glyph (✶ Working…): Undercut's signal amber, the icon's accent.
     static let ccxChatWorking = Color(ccxHex: 0xf5b83d)
     /// 5% white. text.secondary on it: terminal 8.3, base 8.0, sidebar 7.6, panel 7.2, raised 6.7
@@ -81,11 +81,11 @@ extension Color {
     /// 11% white.
     static let ccxFillPressed = Color(ccxHex: 0xffffff, opacity: 0.1098)
     /// Focus ring, selected-chip ring, links, 2px selection bar. As text: terminal 6.7, base 6.5, sidebar 6.2, panel 6.0, raised 5.6
-    static let ccxAccentDefault = Color(ccxHex: 0x5b94ff)
+    static let ccxAccentDefault = Color(ccxHex: 0x5b94ff, ios: 0x5088ff)
     static let ccxAccentHover = Color(ccxHex: 0x7aa8ff)
     static let ccxAccentPressed = Color(ccxHex: 0x4a82ec)
     /// Filled accent controls (checked checkbox, switch on). text.on-accent on it: 4.8:1; vs surface.base 3.9:1 (>= 3 non-text).
-    static let ccxAccentSolid = Color(ccxHex: 0x2f6be0)
+    static let ccxAccentSolid = Color(ccxHex: 0x2f6be0, ios: 0x2f6bf0)
     /// 14% accent fill: running agent chip, selected agent chip background.
     static let ccxAccentTint = Color(ccxHex: 0x5b94ff, opacity: 0.1412)
     /// Text/icons on accent.solid.
@@ -103,7 +103,7 @@ extension Color {
     /// Destructive menu items and destructive-outline buttons.
     static let ccxActionDestructiveText = Color(ccxHex: 0xff8f8b)
     /// dot: terminal 6.7, base 6.5, sidebar 6.2, panel 6.0, raised 5.6
-    static let ccxStatusWorkingDot = Color(ccxHex: 0x5b94ff)
+    static let ccxStatusWorkingDot = Color(ccxHex: 0x5b94ff, ios: 0x5088ff)
     /// fg on tint: terminal 9.0, base 8.7, sidebar 8.2, panel 7.9, raised 7.3
     static let ccxStatusWorkingFg = Color(ccxHex: 0x9cc0ff)
     /// 14% fill
@@ -156,7 +156,7 @@ extension Color {
     static let ccxGroupPinkText = Color(ccxHex: 0xf7a3cb)
     static let ccxGroupTealSwatch = Color(ccxHex: 0x2fc3c3)
     static let ccxGroupTealText = Color(ccxHex: 0x8fe0e0)
-    static let ccxGroupBlueSwatch = Color(ccxHex: 0x5b94ff)
+    static let ccxGroupBlueSwatch = Color(ccxHex: 0x5b94ff, ios: 0x5088ff)
     static let ccxGroupBlueText = Color(ccxHex: 0x9cc0ff)
     static let ccxGroupOrangeSwatch = Color(ccxHex: 0xf08a4b)
     static let ccxGroupOrangeText = Color(ccxHex: 0xffb98f)
@@ -169,7 +169,7 @@ extension Color {
     /// 10% white track.
     static let ccxMeterTrack = Color(ccxHex: 0xffffff, opacity: 0.102)
     /// Below threshold.warn.
-    static let ccxMeterFill = Color(ccxHex: 0xb0b0ba)
+    static let ccxMeterFill = Color(ccxHex: 0xb0b0ba, ios: 0xa6a6ab)
     /// >= meter.threshold.warn
     static let ccxMeterWarn = Color(ccxHex: 0xf5a524)
     /// >= meter.threshold.critical
@@ -180,11 +180,11 @@ extension Color {
     static let ccxDiffRemovedBg = Color(ccxHex: 0xf0524f, opacity: 0.1216)
     /// 7.1:1 on removed-bg over surface.panel
     static let ccxDiffRemovedFg = Color(ccxHex: 0xff8f8b)
-    static let ccxTerminalBackground = Color(ccxHex: 0x141414)
+    static let ccxTerminalBackground = Color(ccxHex: 0x141414, ios: 0x0a0a0a)
     /// 15.6:1
     static let ccxTerminalForeground = Color(ccxHex: 0xe4e4ea)
     static let ccxTerminalCursor = Color(ccxHex: 0xe4e4ea)
-    static let ccxTerminalCursorText = Color(ccxHex: 0x141414)
+    static let ccxTerminalCursorText = Color(ccxHex: 0x141414, ios: 0x0a0a0a)
     /// 30% accent
     static let ccxTerminalSelection = Color(ccxHex: 0x5b94ff, opacity: 0.302)
     /// 1.3:1
@@ -220,8 +220,11 @@ extension Color {
     /// 17.7:1
     static let ccxTerminalAnsiBrightWhite = Color(ccxHex: 0xf2f2f5)
 
-    /// sRGB from 0xRRGGBB, as written in tokens.json.
-    fileprivate init(ccxHex hex: UInt32, opacity: Double = 1) {
+    /// sRGB from 0xRRGGBB, as written in tokens.json; `ios` (`$extensions.ccx.ios`) replaces it on the iPhone.
+    fileprivate init(ccxHex hex: UInt32, ios: UInt32? = nil, opacity: Double = 1) {
+        #if os(iOS)
+        let hex = ios ?? hex
+        #endif
         self.init(
             .sRGB,
             red: Double((hex >> 16) & 0xFF) / 255,
