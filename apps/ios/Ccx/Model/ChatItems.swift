@@ -167,7 +167,7 @@ enum ChatItem: Identifiable, Sendable {
         var out: [ChatItem] = []
         for m in messages {
             switch m.kind {
-            case .user: out.append(.user(m))
+            case .user: out.append(m.isInterruption ? .note(m) : .user(m))
             case .assistantText, .agentMessage: out.append(.assistant(m))
             case .thinking: out.append(.thinking(m))
             case .toolUse: out.append(.tool(use: m, result: m.toolUseID.flatMap { resultsByToolUse[$0] }))
@@ -367,7 +367,7 @@ struct ChatGrouper {
                     useAt[id] = i
                 }
                 add(.tool(use: m, result: m.toolUseID.flatMap { results[$0] }), at: i)
-            case .user: add(.user(m), at: i)
+            case .user: add(m.isInterruption ? .note(m) : .user(m), at: i)
             case .assistantText, .agentMessage: add(.assistant(m), at: i)
             case .thinking: add(.thinking(m), at: i)
             case .compactBoundary: add(.boundary(m), at: i)
@@ -479,8 +479,12 @@ struct ChatGrouper {
 
 extension TranscriptMessage {
     /// One line for `.note` items.
+    /// Claude Code's own line about a stopped turn, written as if the user had said it.
+    var isInterruption: Bool { kind == .user && text?.hasPrefix("[Request interrupted by user") == true }
+
     var noteText: String {
         switch kind {
+        case .user where isInterruption: "Stopped"
         case .system where subtype == "turn_duration":
             durationMS.map { "Turn took \(Format.duration(Double($0) / 1000))" } ?? "Turn ended"
         case .system: text ?? subtype ?? "system"

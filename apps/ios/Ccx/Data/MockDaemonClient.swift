@@ -132,6 +132,41 @@ actor MockDaemonClient: DaemonClient {
         }
     }
 
+    /// Like Claude Code: a prompt sent while it works waits, and is read when the turn ends or is stopped.
+    private var queue: [String: [String]] = [:]
+    /// Counts the turns stopped: a reply under way ends with its own.
+    private var turns: [String: Int] = [:]
+
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
+        guard let thread = state.thread(threadId), thread.status == .working, !asCommand else {
+            return try await sendPrompt(threadId: threadId, text: text, asCommand: asCommand)
+        }
+        guard let whileWorking else {
+            throw DaemonClientError.http(status: 409, code: "conflict",
+                                         message: "thread \(threadId) is working; prompts are accepted when idle")
+        }
+        queue[threadId, default: []].append(text)
+        guard whileWorking == .interrupt else { return PromptResponse(delivery: .queued, ok: true) }
+        try await interruptThread(threadId: threadId)
+        return PromptResponse(delivery: .submitted, ok: true)
+    }
+
+    func interruptThread(threadId: String) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        guard thread.status == .working else { return }
+        turns[threadId, default: 0] += 1
+        emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [message(thread, .user, "[Request interrupted by user]")]))
+        emit(.threadActivity(threadId: threadId, activity: nil))
+        emit(.threadStatus(threadId: threadId, status: .idle))
+        try await readQueue(threadId)
+    }
+
+    private func readQueue(_ threadId: String) async throws {
+        guard let next = queue[threadId], !next.isEmpty else { return }
+        queue[threadId] = nil
+        for text in next { _ = try await sendPrompt(threadId: threadId, text: text) }
+    }
+
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
         guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
         if thread.isUnmanaged { throw MockError.readOnly(threadId) }
@@ -142,9 +177,10 @@ actor MockDaemonClient: DaemonClient {
         emit(.threadStatus(threadId: threadId, status: .working))
 
         let delay = options.replyDelay
+        let turn = turns[threadId, default: 0]
         Task { [weak self] in
             try? await Task.sleep(for: delay)
-            await self?.finishReply(threadId: threadId, prompt: trimmed)
+            await self?.finishReply(threadId: threadId, prompt: trimmed, turn: turn)
         }
         return PromptResponse(delivery: launched ? .launched : .submitted, ok: true)
     }
@@ -619,8 +655,8 @@ actor MockDaemonClient: DaemonClient {
         }
     }
 
-    private func finishReply(threadId: String, prompt: String) async {
-        guard let thread = state.thread(threadId) else { return }
+    private func finishReply(threadId: String, prompt: String, turn: Int) async {
+        guard turns[threadId, default: 0] == turn, let thread = state.thread(threadId) else { return }
         emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [
             message(thread, .thinking, "The user sent a prompt from the phone. Acknowledge it and continue the current plan."),
         ]))
@@ -628,10 +664,12 @@ actor MockDaemonClient: DaemonClient {
                      "- Read the failing test\n", "- Fix the **smallest** thing that makes it pass\n", "- Run the whole suite"]
         let id = UUID().uuidString
         for (n, line) in lines.enumerated() {
+            guard turns[threadId, default: 0] == turn else { return }
             emit(.transcriptPartial(LivePart(threadId: threadId, sessionId: thread.activeSessionID ?? "ses_\(threadId)", messageId: id,
                                              part: n, text: line, isFinal: n == lines.count - 1)))
             try? await Task.sleep(for: options.lineDelay)
         }
+        guard turns[threadId, default: 0] == turn else { return }
         emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [message(thread, .assistantText, lines.joined())]))
         if let line = state.statuslines[threadId] {
             emit(.statusline(line.patched([
@@ -640,6 +678,7 @@ actor MockDaemonClient: DaemonClient {
             ])))
         }
         emit(.threadStatus(threadId: threadId, status: .idle))
+        try? await readQueue(threadId)
     }
 
     private func finishApprovedTool(threadId: String, toolUseId: String?) {

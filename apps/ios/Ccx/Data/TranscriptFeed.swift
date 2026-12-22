@@ -28,6 +28,8 @@ final class TranscriptFeed {
     private(set) var live: LiveReply?
     /// The message that took the place of `live` last: it is on screen already, so its row does not fade in.
     @ObservationIgnored private(set) var settledLive: String?
+    /// Prompts sent while Claude works that it has not read yet, oldest first.
+    private(set) var queued: [QueuedPrompt] = []
     /// `live`, as the store handed it over.
     @ObservationIgnored private var liveHeld: LiveReply?
     @ObservationIgnored private var index: [String: Int] = [:]
@@ -64,6 +66,7 @@ final class TranscriptFeed {
             }
         }
         messages.append(contentsOf: fresh)
+        settleQueue()
         let state = Self.signposter.beginInterval("group", "\(self.messages.count) messages")
         if let firstChanged { grouper.replace(at: firstChanged, in: messages) } else { grouper.append(messages) }
         Self.signposter.endInterval("group", state)
@@ -71,6 +74,38 @@ final class TranscriptFeed {
         if new.contains(where: { $0.kind == .user }) { liveHeld = nil }
         settleLive()
         sync()
+    }
+
+    /// The user messages held that say `text`. Taken before a prompt is sent: they are not that prompt.
+    func said(_ text: String) -> Set<String> {
+        Set(messages.lazy.filter { QueuedPrompt.matches($0, text) }.map(\.uuid))
+    }
+
+    /// `text` was delivered into Claude Code's queue. `earlier`: `said(text)` from before it was sent (its message can
+    /// be here before the daemon's answer).
+    func queue(_ text: String, earlier: Set<String>) {
+        queued.append(QueuedPrompt(text: text, earlier: earlier))
+        settleQueue()
+    }
+
+    /// The turn is over: what still waits was taken back in the terminal, or read without a trace.
+    func clearQueue() {
+        if !queued.isEmpty { queued = [] }
+    }
+
+    /// Prompts leave the queue when their message is in the transcript, each its own.
+    private func settleQueue() {
+        guard !queued.isEmpty else { return }
+        var used: Set<String> = []
+        let left = queued.filter { prompt in
+            guard let m = messages.first(where: {
+                !prompt.earlier.contains($0.uuid) && !used.contains($0.uuid) && QueuedPrompt.matches($0, prompt.text)
+            }) else { return true }
+            used.insert(m.uuid)
+            return false
+        }
+        guard left.count != queued.count else { return }
+        queued = left.map { QueuedPrompt(id: $0.id, text: $0.text, earlier: $0.earlier.union(used)) }
     }
 
     /// The reply being written now; nil when it stopped without a finished message (interrupted, connection lost).
@@ -148,6 +183,7 @@ final class TranscriptFeed {
 
     private func set(_ list: [TranscriptMessage]) {
         messages = list
+        settleQueue()
         index = Dictionary(list.enumerated().map { ($1.uuid, $0) }, uniquingKeysWith: { _, b in b })
         let state = Self.signposter.beginInterval("group", "\(self.messages.count) messages")
         grouper.rebuild(list)
@@ -167,6 +203,20 @@ final class TranscriptFeed {
         rows.replaceSubrange(stable..., with: fresh.map(ChatRowBox.init))
         grouper.markSynced()
         lastRegroupCount = grouper.lastProcessed
+    }
+}
+
+/// A prompt in Claude Code's queue.
+struct QueuedPrompt: Identifiable, Equatable, Sendable {
+    var id = UUID()
+    let text: String
+    fileprivate var earlier: Set<String>
+
+    fileprivate static func matches(_ m: TranscriptMessage, _ text: String) -> Bool {
+        guard m.kind == .user, m.agentID == nil, let said = m.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !said.isEmpty else { return false }
+        let mine = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return said == mine || (m.truncated == true && mine.hasPrefix(said))
     }
 }
 

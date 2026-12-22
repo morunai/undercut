@@ -57,7 +57,10 @@ protocol DaemonAPI: Sendable {
     func takeoverThread(id: String, processes: [ProcessIdentity]) async throws -> CcxThread?
 
     /// `POST /v1/threads/:id/prompt`: ordinary prompt text, including a leading slash.
-    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse
+    /// `whileWorking` (capability `thread.interrupt`): `.queue` or `.interrupt` a turn; `nil` = 409 while Claude works.
+    func sendPrompt(threadId: String, text: String, whileWorking: PromptWhileWorking?) async throws -> PromptResponse
+    /// `POST /v1/threads/:id/interrupt`: stop the turn (Esc). 409 while a dialog is open, 404 from an older daemon.
+    func interruptThread(id: String) async throws
     /// `GET /v1/threads/:id/transcript[?agentId][&cursor]`: the newest page (`cursor == nil`) or the page before
     /// `cursor`; `nextCursor` is absent at the start of the chain.
     func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage

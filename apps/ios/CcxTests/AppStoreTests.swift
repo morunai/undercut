@@ -178,7 +178,7 @@ struct AppStoreTests {
     @Test func successfulSendDoesNotSetError() async {
         let store = AppStore(client: MockDaemonClient(options: .init(script: .none)))
         let outcome = await store.sendPrompt("hi", to: MockFixture.IDs.iosShell)
-        #expect(outcome == .sent(.submitted))
+        #expect(outcome == .sent(.queued)) // it works
         #expect(store.lastError == nil)
     }
 }

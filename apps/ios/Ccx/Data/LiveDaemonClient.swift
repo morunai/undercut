@@ -120,7 +120,15 @@ final class LiveDaemonClient: DaemonClient {
     }
 
     func sendPrompt(threadId: String, text: String, asCommand: Bool) async throws -> PromptResponse {
-        let body = PromptRequest(asCommand: asCommand ? true : nil, submit: nil, text: text)
+        try await sendPrompt(threadId: threadId, text: text, asCommand: asCommand, whileWorking: nil)
+    }
+
+    func interruptThread(threadId: String) async throws {
+        _ = try await send(request("v1/threads/\(escape(threadId))/interrupt", method: "POST"))
+    }
+
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
+        let body = PromptRequest(asCommand: asCommand ? true : nil, submit: nil, text: text, whileWorking: whileWorking)
         let data = try await send(request("v1/threads/\(escape(threadId))/prompt", method: "POST", body: body))
         return try JSONDecoder().decode(PromptResponse.self, from: data)
     }

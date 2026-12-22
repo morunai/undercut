@@ -447,11 +447,22 @@ final class MacStore {
         for feed in feeds.values { feed.show(live: nil) }
     }
 
+    /// Prompts still shown as queued once the turn is over: their messages may be on the way, then they are gone.
+    private func settleQueue(_ threadId: String) {
+        guard let feed = feeds[TranscriptKey(threadId: threadId, agentId: nil)], !feed.queued.isEmpty else { return }
+        Task { [weak self, weak feed] in
+            try? await Task.sleep(for: .seconds(3))
+            if let status = self?.state.current.thread(threadId)?.status, status == .working || status == .needsInput { return }
+            feed?.clearQueue()
+        }
+    }
+
     /// Replies still being written end with their turn, their thread, or a snapshot (events before it may be lost).
     private func followLiveReplies(_ event: DaemonEvent) {
         switch event {
         case .threadStatus(let id, let status) where status != .working && status != .needsInput:
             liveReplies.turnEnded(id)
+            settleQueue(id)
             if liveReplies[id] == nil { feeds[TranscriptKey(threadId: id, agentId: nil)]?.show(live: nil) }
         case .threadRemoved(let id): liveReplies.forget(id)
         case .snapshot: forgetLiveReplies()

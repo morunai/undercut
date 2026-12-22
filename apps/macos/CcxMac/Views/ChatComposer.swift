@@ -43,7 +43,7 @@ final class ChatDraft {
         return Task {
             defer { sending = false }
             do {
-                let response = try await model.api.sendPrompt(threadId: threadId, text: prompt)
+                let response = try await model.api.sendPrompt(threadId: threadId, text: prompt, whileWorking: nil)
                 switch response.ok ? response.delivery : nil {
                 case .submitted:
                     sent += 1
@@ -55,6 +55,9 @@ final class ChatDraft {
                     // Claude starts with it as its first message: keeping the draft would invite a second send.
                     if text == prompt { text = "" }
                     notice = "Claude started with your message."
+                case .queued:
+                    sent += 1
+                    if text == prompt { text = "" }
                 case nil:
                     notice = "Delivery unconfirmed. Check the terminal before resending."
                 }

@@ -51,3 +51,35 @@ struct ThreadPolishTests {
         UserDefaults.standard.removeObject(forKey: "ccx.exits.closed")
     }
 }
+
+struct PromptQueueTests {
+    private func message(_ uuid: String, _ kind: String, _ text: String) throws -> TranscriptMessage {
+        let json: [String: Any] = ["kind": kind, "uuid": uuid, "sessionId": "s", "ts": 1, "text": text]
+        return try JSONDecoder().decode(TranscriptMessage.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    @MainActor @Test func aQueuedPromptWaitsForItsOwnMessage() throws {
+        let feed = TranscriptFeed()
+        feed.append([try message("1", "user", "go on")])
+        let earlier = feed.said("go on")
+        feed.queue("go on", earlier: earlier)
+        feed.queue("go on", earlier: earlier)
+        #expect(feed.queued.count == 2)
+        feed.append([try message("2", "user", "go on")])
+        #expect(feed.queued.count == 1)
+        feed.append([try message("3", "user", " go on ")])
+        #expect(feed.queued.isEmpty)
+        // Its message came before the daemon's answer.
+        let before = feed.said("next")
+        feed.append([try message("4", "user", "next")])
+        feed.queue("next", earlier: before)
+        #expect(feed.queued.isEmpty)
+    }
+
+    @MainActor @Test func aStoppedTurnReadsAsANote() throws {
+        let feed = TranscriptFeed()
+        feed.append([try message("1", "user", "hi"), try message("2", "user", "[Request interrupted by user]")])
+        guard case .note(let m)? = feed.rows.last?.item else { Issue.record("not a note"); return }
+        #expect(m.noteText == "Stopped")
+    }
+}

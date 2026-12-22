@@ -32,6 +32,14 @@ protocol DaemonClient: Sendable {
     /// protects slash-leading text (a pasted path) by sending it as an ordinary prompt.
     func sendPrompt(threadId: String, text: String, asCommand: Bool) async throws -> PromptResponse
 
+    /// The same, also while Claude works (capability `thread.interrupt`; 400 from an older daemon): `.queue` = Claude
+    /// Code queues it, `.interrupt` = the turn is stopped and Claude reads it now. `nil` = 409 while it works.
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse
+
+    /// `POST /v1/threads/:id/interrupt`: stop the turn (Esc). Nothing to do when none runs; 409 while a dialog is open,
+    /// 404 from an older daemon.
+    func interruptThread(threadId: String) async throws
+
     /// `POST /v1/uploads?name&threadId` (capability `files`): a photo or file for the prompt, saved in a temporary
     /// folder on the Mac, streamed from `file`. Returns its path there. 404 from a daemon too old to take files.
     func upload(fileAt file: URL, name: String, threadId: String?) async throws -> String
@@ -150,6 +158,10 @@ extension DaemonClient {
     func sendPrompt(threadId: String, text: String, asCommand: Bool) async throws -> PromptResponse {
         try await sendPrompt(threadId: threadId, text: text)
     }
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
+        try await sendPrompt(threadId: threadId, text: text, asCommand: asCommand)
+    }
+    func interruptThread(threadId: String) async throws { throw DaemonClientError.unsupported }
     func upload(fileAt file: URL, name: String, threadId: String?) async throws -> String {
         throw DaemonClientError.unsupported
     }

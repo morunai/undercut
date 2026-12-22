@@ -324,11 +324,22 @@ final class AppStore {
         for feed in feeds.values { feed.show(live: nil) }
     }
 
+    /// Prompts still shown as queued once the turn is over: their messages may be on the way, then they are gone.
+    private func settleQueue(_ threadId: String) {
+        guard let feed = feeds[TranscriptKey(threadId: threadId, agentId: nil)], !feed.queued.isEmpty else { return }
+        Task { [weak self, weak feed] in
+            try? await Task.sleep(for: .seconds(3))
+            if let status = self?.state.current.thread(threadId)?.status, status == .working || status == .needsInput { return }
+            feed?.clearQueue()
+        }
+    }
+
     /// Replies still being written end with their turn, their thread, or a snapshot (events before it may be lost).
     private func followLiveReplies(_ event: DaemonEvent) {
         switch event {
         case .threadStatus(let id, let status) where status != .working && status != .needsInput:
             liveReplies.turnEnded(id)
+            settleQueue(id)
             if liveReplies[id] == nil { feeds[TranscriptKey(threadId: id, agentId: nil)]?.show(live: nil) }
         case .threadRemoved(let id): liveReplies.forget(id)
         case .snapshot: forgetLiveReplies()
@@ -492,15 +503,47 @@ final class AppStore {
     /// Sends a composer prompt. A refusal is not an alert: the composer shows it inline and keeps the draft.
     /// `asCommand`: the user chose a slash command (menu or typed "/" into an empty composer), so `/clear` runs
     /// as a Claude command instead of reaching the model as text.
-    func sendPrompt(_ text: String, to threadId: String, asCommand: Bool = false) async -> PromptOutcome {
+    /// While Claude works the prompt waits in Claude Code's queue; `interrupting` stops the turn so Claude reads it now.
+    func sendPrompt(_ text: String, to threadId: String, asCommand: Bool = false, interrupting: Bool = false) async -> PromptOutcome {
+        let feed = feed(threadId: threadId, agentId: nil)
+        let earlier = feed.said(text)
+        let mode: PromptWhileWorking = interrupting ? .interrupt : .queue
+        let working = state.current.thread(threadId)?.status == .working
         do {
-            let response = try await client.sendPrompt(threadId: threadId, text: text, asCommand: asCommand)
+            let response: PromptResponse
+            do {
+                response = try await client.sendPrompt(threadId: threadId, text: text, asCommand: asCommand,
+                                                       whileWorking: working ? mode : nil)
+            } catch let error as DaemonClientError where !working && error.status == 409
+                && error.localizedDescription.contains("is working") {
+                // It began to work a moment ago.
+                response = try await client.sendPrompt(threadId: threadId, text: text, asCommand: asCommand, whileWorking: mode)
+            }
+            if response.delivery == .queued { feed.queue(text, earlier: earlier) }
             return .sent(response.delivery)
+        } catch let error as DaemonClientError where error.status == 400 && working {
+            return .refused("Claude is working. Update \(Brand.name) on your Mac to send meanwhile.")
         } catch let error as DaemonClientError where error.status == 409 {
             return .refused(HumanError.stripIds(Self.refusalText(error.localizedDescription, threadId: threadId)))
         } catch {
             return .failed("Not sent. " + HumanError.describe(error).sentence)
         }
+    }
+
+    /// Stops Claude's turn. The status follows from the daemon.
+    @discardableResult
+    func interrupt(_ threadId: String) async -> Bool {
+        do {
+            try await client.interruptThread(threadId: threadId)
+            return true
+        } catch let error as DaemonClientError where error.status == 404 {
+            lastError = AppError(message: "Update \(Brand.name) on your Mac to stop Claude from here.")
+        } catch let error as DaemonClientError where error.status == 409 {
+            lastError = AppError(message: "Couldn't stop Claude: " + HumanError.stripIds(Self.refusalText(error.localizedDescription, threadId: threadId)))
+        } catch {
+            lastError = AppError("Couldn't stop Claude", error)
+        }
+        return false
     }
 
     /// "thread thr_x is working; prompts are accepted when idle" → "Claude is working; prompts are accepted when idle".
