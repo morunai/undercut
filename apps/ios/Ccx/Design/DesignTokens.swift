@@ -190,33 +190,33 @@ extension Color {
     /// 1.3:1
     static let ccxTerminalAnsiBlack = Color(ccxHex: 0x2a2a31)
     /// 6.1:1
-    static let ccxTerminalAnsiRed = Color(ccxHex: 0xf0605d, ios: 0xff4d5a)
+    static let ccxTerminalAnsiRed = Color(ccxHex: 0xf0605d, ios: 0xff2e3f)
     /// 9.9:1
-    static let ccxTerminalAnsiGreen = Color(ccxHex: 0x3fcf8e, ios: 0x23cf63)
+    static let ccxTerminalAnsiGreen = Color(ccxHex: 0x3fcf8e, ios: 0x0dbe4e)
     /// 11.0:1
-    static let ccxTerminalAnsiYellow = Color(ccxHex: 0xf2b84b, ios: 0xffc72e)
+    static let ccxTerminalAnsiYellow = Color(ccxHex: 0xf2b84b, ios: 0xffca00)
     /// 7.2:1
-    static let ccxTerminalAnsiBlue = Color(ccxHex: 0x5c9dff, ios: 0x2f9bff)
+    static let ccxTerminalAnsiBlue = Color(ccxHex: 0x5c9dff, ios: 0x009fff)
     /// 7.8:1
-    static let ccxTerminalAnsiMagenta = Color(ccxHex: 0xc58af9, ios: 0xcf62ee)
+    static let ccxTerminalAnsiMagenta = Color(ccxHex: 0xc58af9, ios: 0xc635e4)
     /// 9.9:1
-    static let ccxTerminalAnsiCyan = Color(ccxHex: 0x4fc8d6, ios: 0x1cc3ef)
+    static let ccxTerminalAnsiCyan = Color(ccxHex: 0x4fc8d6, ios: 0x08c0ef)
     /// 12.0:1
-    static let ccxTerminalAnsiWhite = Color(ccxHex: 0xc9c9d1, ios: 0xcdcdd2)
+    static let ccxTerminalAnsiWhite = Color(ccxHex: 0xc9c9d1, ios: 0xc6c6c8)
     /// 4.9:1
     static let ccxTerminalAnsiBrightBlack = Color(ccxHex: 0x7e7e88, ios: 0x85858d)
     /// 8.9:1
-    static let ccxTerminalAnsiBrightRed = Color(ccxHex: 0xff8f8b, ios: 0xff7d84)
+    static let ccxTerminalAnsiBrightRed = Color(ccxHex: 0xff8f8b, ios: 0xff2e3f)
     /// 11.7:1
-    static let ccxTerminalAnsiBrightGreen = Color(ccxHex: 0x71dcaa, ios: 0x5fe08f)
+    static let ccxTerminalAnsiBrightGreen = Color(ccxHex: 0x71dcaa, ios: 0x0dbe4e)
     /// 13.8:1
-    static let ccxTerminalAnsiBrightYellow = Color(ccxHex: 0xfcd27e, ios: 0xffdb75)
+    static let ccxTerminalAnsiBrightYellow = Color(ccxHex: 0xfcd27e, ios: 0xffca00)
     /// 10.7:1
-    static let ccxTerminalAnsiBrightBlue = Color(ccxHex: 0x9cc0ff, ios: 0x79bdff)
+    static let ccxTerminalAnsiBrightBlue = Color(ccxHex: 0x9cc0ff, ios: 0x009fff)
     /// 11.2:1
-    static let ccxTerminalAnsiBrightMagenta = Color(ccxHex: 0xdcb3ff, ios: 0xe09bf7)
+    static let ccxTerminalAnsiBrightMagenta = Color(ccxHex: 0xdcb3ff, ios: 0xc635e4)
     /// 13.1:1
-    static let ccxTerminalAnsiBrightCyan = Color(ccxHex: 0x8ee0ea, ios: 0x74dcf7)
+    static let ccxTerminalAnsiBrightCyan = Color(ccxHex: 0x8ee0ea, ios: 0x08c0ef)
     /// 17.7:1
     static let ccxTerminalAnsiBrightWhite = Color(ccxHex: 0xf2f2f5, ios: 0xf7f7f8)
 
@@ -505,5 +505,5 @@ enum CCXTerminal {
     static let selection = Color.ccxTerminalSelection
     static let ansi: [Color] = [.ccxTerminalAnsiBlack, .ccxTerminalAnsiRed, .ccxTerminalAnsiGreen, .ccxTerminalAnsiYellow, .ccxTerminalAnsiBlue, .ccxTerminalAnsiMagenta, .ccxTerminalAnsiCyan, .ccxTerminalAnsiWhite, .ccxTerminalAnsiBrightBlack, .ccxTerminalAnsiBrightRed, .ccxTerminalAnsiBrightGreen, .ccxTerminalAnsiBrightYellow, .ccxTerminalAnsiBrightBlue, .ccxTerminalAnsiBrightMagenta, .ccxTerminalAnsiBrightCyan, .ccxTerminalAnsiBrightWhite]
     /// The iPhone's table as 0xRRGGBB, for SwiftTerm's `installColors`.
-    static let ansiHex: [UInt32] = [0x2a2a31, 0xff4d5a, 0x23cf63, 0xffc72e, 0x2f9bff, 0xcf62ee, 0x1cc3ef, 0xcdcdd2, 0x85858d, 0xff7d84, 0x5fe08f, 0xffdb75, 0x79bdff, 0xe09bf7, 0x74dcf7, 0xf7f7f8]
+    static let ansiHex: [UInt32] = [0x2a2a31, 0xff2e3f, 0x0dbe4e, 0xffca00, 0x009fff, 0xc635e4, 0x08c0ef, 0xc6c6c8, 0x85858d, 0xff2e3f, 0x0dbe4e, 0xffca00, 0x009fff, 0xc635e4, 0x08c0ef, 0xf7f7f8]
 }
