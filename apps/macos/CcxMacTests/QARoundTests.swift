@@ -519,8 +519,9 @@ final class NotifierTests: XCTestCase {
         let n = Notifier()
         var key = true
         n.isWindowKey = { key }
+        n.isOnScreen = { _ in true }
         n.handle(.daemon(.threadStatus(threadId: "thr_1", status: .needsInput)), statusBefore: .working, store: store)
-        XCTAssertTrue(n.posted.isEmpty, "the window is key")
+        XCTAssertTrue(n.posted.isEmpty, "the window is key and shows the thread")
         key = false
         n.handle(.daemon(.threadStatus(threadId: "thr_1", status: .idle)), statusBefore: .working, store: store)
         XCTAssertEqual(n.posted.last?.kind, .finished)
