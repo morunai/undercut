@@ -116,6 +116,50 @@ describe.skipIf(!claude)("a Mac and an iPhone, one daemon", () => {
     expect(box()).toBe(true);
   });
 
+  test.concurrent("a slash command's panel left open: the next prompt closes it, wide and narrow; Login stays", async () => {
+    await Promise.all(
+      [100, 40].map(async (columns) => {
+        const t = await on.open();
+        on.tmux("resize-window", "-t", t.pane, "-x", String(columns), "-y", "30");
+        await Bun.sleep(500);
+        const opens = async (command: string) => {
+          expect(await t.send(command, { asCommand: true })).toMatchObject({ httpStatus: 200 });
+          await until(() => /^▔{20,}\s*$/m.test(t.screen()), `${command} is open`);
+        };
+        for (const command of ["/cost", "/model", "/status", "/help", "/config"]) {
+          await opens(command);
+          const at = Date.now();
+          expect(await t.send(`after ${command.slice(1)}`)).toMatchObject({ httpStatus: 200, delivery: "submitted" });
+          took(`${command} open -> prompt sent`, Date.now() - at);
+          await on.read(`after ${command.slice(1)}`);
+          await t.is("idle");
+          await Bun.sleep(300);
+        }
+        // Stop closes it too, and in the middle of a turn the turn goes on until the prompt is read.
+        await opens("/theme");
+        expect((await t.stop()).httpStatus).toBe(200);
+        expect(t.screen()).toMatch(/^❯\s*$/m);
+        await t.send("do:sleep");
+        await t.is("working");
+        await Bun.sleep(1000);
+        t.type("/status");
+        await Bun.sleep(400);
+        t.key("Enter");
+        await until(() => t.screen().includes("▔▔▔"), "/status is open");
+        expect((await t.send("after the tool", { whileWorking: "queue" })).delivery).toBe("queued");
+        await t.is("idle");
+        await opens("/login");
+        const refused = await t.send("x");
+        expect(refused).toMatchObject({ httpStatus: 409 });
+        expect(JSON.stringify(refused)).toContain("Login");
+        expect(t.screen()).toContain("Select login method");
+        const said = (await t.said()).filter((m) => m.startsWith("after"));
+        expect(said).toEqual(["cost", "model", "status", "help", "config", "the tool"].map((c) => `after ${c}`));
+        expect((await t.said()).join("\n")).not.toContain("interrupted");
+      }),
+    );
+  });
+
   test.concurrent("unread after a turn, read on the phone, seen by the Mac; a failed turn is idle and unread too", async () => {
     const t = await on.open();
     for (const what of ["do:slow", "do:fail"]) {
