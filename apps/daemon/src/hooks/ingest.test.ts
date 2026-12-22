@@ -374,6 +374,18 @@ describe("status (ADR 0001 §3.4, Q4, Q8)", () => {
     expect(thread().status).toBe("idle");
   });
 
+  test("a daemon started in the middle of a turn: its Stop is in doubt, a prompt may have been queued before", async () => {
+    await hook("SessionStart", { source: "startup" });
+    await hook("UserPromptSubmit", { prompt: "first" });
+    const asked: string[] = [];
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    ingest = new DaemonHookIngest({ ...ingest["deps"], recheckTurn: (id) => asked.push(id) > 0 });
+    await hook("Stop");
+    expect([thread().status, asked]).toEqual(["working", ["thr_a"]]);
+    await hook("Stop");
+    expect(thread().status).toBe("idle");
+  });
+
   test("/compact: working until it is done; in the middle of a turn it changes nothing", async () => {
     await hook("SessionStart", { source: "startup" });
     await hook("PreCompact", { trigger: "manual" });

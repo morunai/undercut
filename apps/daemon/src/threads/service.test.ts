@@ -18,7 +18,7 @@ import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest
 import { createIdProvider } from "../ids";
 import { createRecovery } from "../recovery";
 import { createStore, type SqliteStore } from "../store";
-import { makeAgent } from "../store/fixtures";
+import { makeAgent, makeThread } from "../store/fixtures";
 import { fakeClaudeBin, tempDir } from "../testing";
 import { createTmuxServer } from "../tmux";
 import { killTestServer, privateSocket } from "../tmux/testkit";
@@ -390,6 +390,19 @@ describe("fork, prompt, status, updates", () => {
     await expectCode(() => svc.updateThread(thread.id, {}), "bad_request");
     await expectCode(() => svc.updateThread(thread.id, { title: "  " }), "bad_request");
     await expectCode(() => svc.updateThread("thr_missing", { title: "x" }), "not_found");
+  });
+
+  test("reopening a Done thread asks the screen whether Claude still works; a tab without Claude has none", async () => {
+    const asked: string[] = [];
+    svc = makeService({ recheckTurn: (id) => asked.push(id) });
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
+    const tab = store.insertThread(makeThread({ id: "thr_tab", kind: "terminal", projectId: thread.projectId }));
+    for (const id of [thread.id, tab.id]) {
+      svc.updateThread(id, { done: true });
+      expect(asked).toEqual([]);
+      svc.updateThread(id, { done: false });
+      expect(asked.splice(0)).toEqual(id === thread.id ? [thread.id] : []);
+    }
   });
 
   test("updateThread icon: the user's choice wins over Claude's, null brings the derived one back", async () => {

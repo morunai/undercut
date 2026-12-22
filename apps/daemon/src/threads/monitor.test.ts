@@ -6,6 +6,7 @@ import { type BusEvent, InMemoryEventBus } from "../events";
 import type { TmuxWindowInfo } from "../interfaces";
 import { createStore, type SqliteStore } from "../store";
 import { makeProject, makeThread } from "../store/fixtures";
+import type { PaneSnapshot } from "./foreground";
 import { PaneMonitor } from "./monitor";
 
 let store: SqliteStore;
@@ -13,6 +14,7 @@ let bus: InMemoryEventBus;
 let events: BusEvent[];
 let windows: (TmuxWindowInfo & { lazy?: boolean })[];
 let monitor: PaneMonitor;
+let pane: PaneSnapshot | undefined;
 
 const win = (name: string, over: Partial<TmuxWindowInfo & { lazy: boolean }> = {}) => ({
   name,
@@ -44,6 +46,7 @@ beforeEach(() => {
       },
     },
     intervalMs: 0,
+    paneInspector: async () => pane,
   });
 });
 
@@ -130,4 +133,27 @@ test("lastExit: a terminal tab's dead pane is its shell; a claude tab's is claud
   const n = events.filter((e) => e.type === "thread.updated").length;
   await monitor.check();
   expect(events.filter((e) => e.type === "thread.updated").length).toBe(n);
+});
+
+test("claude killed in a terminal tab (no SessionEnd): idle and not running; suspended, unknown or yet to come: stays", async () => {
+  store.insertThread(makeThread({ id: "thr_t", kind: "terminal", status: "idle", claudeRunning: true }));
+  const shell = { pid: 7, pgid: 7, comm: "zsh", args: "-zsh" };
+  const claude = { pid: 8, pgid: 8, comm: "claude", args: "claude" };
+  const leader = { pid: 7, pgid: 7, tpgid: 7, comm: "zsh" };
+  const running = () => store.getThread("thr_t")?.claudeRunning === true;
+  windows = [win("thr_t", { panePid: 7 })];
+  const look = (processes?: PaneSnapshot["processes"]) => {
+    pane = processes && { leader, processes };
+    return monitor.check();
+  };
+  await look([shell]); // recovered: the shell resumes it in a moment
+  await look([shell, claude]);
+  await look();
+  expect(running()).toBe(true);
+  await look([shell]);
+  expect(running()).toBe(false);
+
+  store.updateThread("thr_t", { status: "working", claudeRunning: true });
+  await look([shell]);
+  expect([status("thr_t"), running()]).toEqual(["idle", false]);
 });

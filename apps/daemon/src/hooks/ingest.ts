@@ -161,6 +161,8 @@ export class DaemonHookIngest implements HookIngest {
     this.liveText = new LiveText(deps.bus);
     this.exists = deps.fileExists ?? existsSync;
     this.maxPending = deps.maxPendingPerThread ?? 16;
+    // A prompt may have been queued before this daemon started, or while none ran.
+    for (const t of deps.store.listThreads({ status: ["working"] })) this.midTurn.add(t.id);
   }
 
   async ingest(req: HookIngestRequest, ctx?: HookContext): Promise<HookIngestResponse> {

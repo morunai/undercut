@@ -35,6 +35,8 @@ let screen: string;
 const noTimers: TimerApi = { set: () => 0, clear: () => undefined };
 
 const threads = {
+  finished: [] as string[],
+  turnFinished: (id: string) => void threads.finished.push(id),
   setStatus(id: string, status: ThreadStatus) {
     const before = store.getThread(id);
     const t = store.updateThread(id, { status });
@@ -283,6 +285,56 @@ describe("turns whose end no hook tells", () => {
     await watcher.check();
     expect(thread()?.status).toBe("working");
     expect(events.filter((e) => e.type === "thread.status")).toEqual([]);
+  });
+
+  test("a draft in the box hides the footer: a reply being written is not the end, a screen that rests is", async () => {
+    const reply = (n: number) => [`⏺ Line ${n}.`, "", "─".repeat(40), "❯ next idea", "─".repeat(40)].join("\n");
+    watcher.recheck("thr_a", { ended: true });
+    for (let n = 0; n < 3; n++) {
+      screen = reply(n);
+      await watcher.check();
+    }
+    expect(thread()?.status).toBe("working");
+    expect(watcher.watching).toEqual([]);
+    watcher.recheck("thr_a", { ended: true });
+    for (let n = 0; n < 3; n++) await watcher.check();
+    expect(thread()?.status).toBe("idle");
+  });
+
+  test("a daemon that starts: an idle thread whose turn began meanwhile works, one at its prompt stays", async () => {
+    threads.setStatus("thr_a", "idle");
+    store.insertThread(makeThread({ id: "thr_tab", kind: "terminal", status: "idle", tmuxPaneId: "%2" }));
+    await watcher.stop();
+    const start = async () => {
+      watcher.start();
+      expect(watcher.watching).toEqual(["thr_a"]); // a tab without claude shows nothing of claude's
+      await watcher.check();
+      await watcher.check();
+      expect(watcher.watching).toEqual([]);
+      await watcher.stop();
+      return thread()?.status;
+    };
+    screen = PROMPT;
+    expect(await start()).toBe("idle");
+    screen = BUSY;
+    expect(await start()).toBe("working");
+  });
+
+  test("a turn that ended without a Stop is reported as finished; an interrupted one, or after a Stop, is not", async () => {
+    const DONE = ["✻ Brewed for 3s · done 10:00 AM", "", "─".repeat(40), "❯ ", "─".repeat(40)].join("\n");
+    const run = async (shown: string, ended: boolean) => {
+      threads.setStatus("thr_a", "working");
+      threads.finished = [];
+      screen = shown;
+      watcher.recheck("thr_a", { ended });
+      await watcher.check();
+      await watcher.check();
+      expect(thread()?.status).toBe("idle");
+      return threads.finished;
+    };
+    expect(await run(DONE, false)).toEqual(["thr_a"]);
+    expect(await run(DONE, true)).toEqual([]);
+    expect(await run(PROMPT, false)).toEqual([]);
   });
 
   test("after a Stop: a screen that never tells means idle", async () => {

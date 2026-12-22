@@ -15,7 +15,7 @@ import type {
 } from "../interfaces";
 import { type PaneInspector, systemPaneInspector, terminalClaudes } from "../threads/foreground";
 import { forkSourceSession, type LaunchContext, threadCwd } from "../threads/launch";
-import { paneExit } from "../threads/monitor";
+import { claudeGone, paneExit } from "../threads/monitor";
 import { buildThreadLaunch } from "../threads/terminal";
 import { isThreadWindow } from "../tmux/adapter";
 import { type Releasable, StaggeredReleaser } from "../tmux/release";
@@ -155,7 +155,7 @@ async function reconcileLazy(
           // shell prompt must not be mistaken for claude's. Cleared only when no claude is on the pane's terminal at
           // all (a suspended one is alive; an inspection that fails proves nothing). Prompts re-check anyway.
           const snap = await (deps.paneInspector ?? systemPaneInspector)(win.panePid).catch(() => undefined);
-          if (snap && terminalClaudes(snap).length === 0) updateThread(deps, thread.id, { claudeRunning: false });
+          if (snap && terminalClaudes(snap).length === 0) claudeGone(deps, thread.id);
         } else if (
           thread.kind !== "terminal" &&
           claudePids &&

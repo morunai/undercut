@@ -123,6 +123,7 @@ import { ThreadGroups } from "./groups";
 import { forkSourceSession, type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
+import { claudeGone } from "./monitor";
 import { type IngestedTitle, SessionTitleSync, type TitleDelivery } from "./session-title";
 import { buildTerminalLaunch, buildThreadLaunch } from "./terminal";
 import { isPlaceholderTitle, projectTitles, promptTitle, uniqueTitle } from "./titles";
@@ -1080,8 +1081,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
 
   /** A terminal's claude is gone without a SessionEnd (crash, kill): drop the stale flag. */
   private clearClaudeRunning(threadId: string): void {
-    const updated = this.deps.store.updateThread(threadId, { claudeRunning: false });
-    this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+    claudeGone({ store: this.deps.store, bus: this.deps.bus, threads: this }, threadId);
   }
 
   /**
@@ -1852,6 +1852,10 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       );
     }
     this.deps.bus.publish("thread.updated", { thread }, thread.id);
+    // Reopened in the middle of a turn: the screen tells.
+    if (patch.status === "idle" && (thread.kind !== "terminal" || thread.claudeRunning)) {
+      this.deps.recheckTurn?.(threadId);
+    }
     if (groupsBefore) {
       for (const other of this.deps.store.listThreads({ projectId: before.projectId })) {
         if (other.id !== threadId && groupsBefore.get(other.id) !== other.groupId) {
