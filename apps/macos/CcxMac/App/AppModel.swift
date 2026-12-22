@@ -18,6 +18,8 @@ enum SheetRequest: Identifiable, Equatable {
     case moveWorktree(String)
     /// Add Project on another Mac: pick one of its folders.
     case remoteFolder
+    /// Turn on Full Disk Access for the helper (offered when the app opens).
+    case fullDiskAccess
 
     var id: String {
         switch self {
@@ -31,6 +33,7 @@ enum SheetRequest: Identifiable, Equatable {
         case .newWorktree(let id): "nw-\(id)"
         case .moveWorktree(let id): "mw-\(id)"
         case .remoteFolder: "remote-folder"
+        case .fullDiskAccess: "full-disk-access"
         }
     }
 }
@@ -290,6 +293,31 @@ final class AppModel {
         if Self.ownsDockBadge(config, remote) { observeDockBadge() }
         if isRemote { measureLatency() }
     }
+
+    // MARK: Full Disk Access
+
+    @ObservationIgnored private var offeredFullDiskAccess = false
+    private static let neverOfferFullDiskAccessKey = "ccx.neverOfferFullDiskAccess"
+
+    /// Setup is done, on first launch while its window still shows.
+    var canOfferFullDiskAccess: Bool { !isRemote && (!daemon.showsOnboarding || daemon.installComplete) }
+
+    /// Asks once each time the app runs, while it is off. The daemon's first answer takes a moment (it runs the helper),
+    /// more after an update. Another sheet goes first; then it is asked the next time.
+    func offerFullDiskAccess(every interval: Duration = .seconds(2), attempts: Int = 15) async {
+        guard canOfferFullDiskAccess, !offeredFullDiskAccess, !defaults.bool(forKey: Self.neverOfferFullDiskAccessKey) else { return }
+        for _ in 0..<attempts {
+            await daemon.refreshHealth()
+            if daemon.fullDiskAccess != nil { break }
+            try? await Task.sleep(for: interval)
+            if Task.isCancelled { return }
+        }
+        guard daemon.fullDiskAccess?.status == .denied, sheet == nil, !offeredFullDiskAccess else { return }
+        offeredFullDiskAccess = true
+        sheet = .fullDiskAccess
+    }
+
+    func neverOfferFullDiskAccess() { defaults.set(true, forKey: Self.neverOfferFullDiskAccessKey) }
 
     @ObservationIgnored private var runTask: Task<Void, Never>?
     @ObservationIgnored private var latencyTask: Task<Void, Never>?
