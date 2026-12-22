@@ -431,7 +431,7 @@ private struct ChatWorkingLine: View {
                     HStack(spacing: 7) {
                         SpinnerGlyph(size: 13 * k).frame(width: 15 * k)
                         Text((now.verb.hasPrefix("Compacting") ? "Compacting" : "Working") + " for " + Format.elapsed(now.elapsed))
-                            .font(.system(size: 13 * k)).monospacedDigit().foregroundStyle(Chrome.textTertiary)
+                            .font(.system(size: 13 * k)).monospacedDigit().foregroundStyle(Color.ccxChatWorking)
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("chat.working")
