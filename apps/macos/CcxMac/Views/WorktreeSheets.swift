@@ -169,9 +169,12 @@ struct NewWorktreeSheet: View {
                             BranchRowView(row: row, highlighted: i == highlighted, openThread: { id in
                                 dismiss()
                                 model.open(.thread(id))
-                            }, openWorktree: { path in openIn(path) }) { choose(row) }
+                            }, openWorktree: { path in openIn(path) }) {
+                                // A click picks the row; Return, the button or a double click does what the button says.
+                                highlighted = i
+                                if Click.count == 2 { choose(row) }
+                            }
                             .id(row.id)
-                            .onHover { if $0 { highlighted = i } }
                         }
                         if rows.isEmpty {
                             Text(picker.loaded ? (picker.problem ?? "No branches") : "Loading branches…")
@@ -192,11 +195,12 @@ struct NewWorktreeSheet: View {
                     Text("↑↓ to move · Return to pick · Esc to close").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
                 }
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Create") { if rows.indices.contains(highlighted) { choose(rows[highlighted]) } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(busy || picker.query.trimmingCharacters(in: .whitespaces).isEmpty
-                              || !(rows.indices.contains(highlighted) && rows[highlighted].pickable))
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(SecondaryButtonStyle())
+                let row = rows.indices.contains(highlighted) ? rows[highlighted] : nil
+                Button(row?.actionTitle ?? "Open Branch") { if let row { choose(row) } }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(busy || row?.pickable != true)
+                    .accessibilityIdentifier("branch.confirm")
             }
         }
     }
@@ -279,8 +283,16 @@ enum BranchRow: Identifiable {
 
     var pickable: Bool {
         switch self {
-        case .branch(let b, _, _): b.checkedOutAt == nil || b.external == true
+        case .branch(let b, _, _): b.checkedOutAt == nil || b.external == true || b.threadID != nil
         case .create(_, let problem): problem == nil
+        }
+    }
+
+    /// What picking it does, on the sheet's button.
+    var actionTitle: String {
+        switch self {
+        case .create: "Create Branch…"
+        case .branch(let b, _, _): b.checkedOutAt == nil ? "Open Branch" : b.threadID != nil ? "Go to Thread" : "Open Thread"
         }
     }
 }
@@ -346,6 +358,7 @@ private struct BranchRowView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
         .accessibilityIdentifier("branch.row.\(row.id)")
     }
 }
@@ -434,11 +447,11 @@ private struct BaseStep: View {
                 Toggle("Fetch latest from origin first", isOn: $fetch).toggleStyle(.checkbox).font(.system(size: 12))
             }
             HStack {
-                Button("Back") { back() }
+                Button("Back") { back() }.buttonStyle(SecondaryButtonStyle())
                 Spacer()
                 if busy { CreatingLabel() }
                 Button("Create Thread") { create(base, picker.hasRemote && fetch) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction)
                     .disabled(busy || base == nil)
                     .accessibilityIdentifier("branch.createFrom")
@@ -503,9 +516,9 @@ struct MoveWorktreeSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(SecondaryButtonStyle())
                 Button("Rename Folder") { move() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PrimaryButtonStyle())
                     .disabled(busy || blocker != nil || t == nil)
             }
         }

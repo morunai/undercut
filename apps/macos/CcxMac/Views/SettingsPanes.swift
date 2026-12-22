@@ -178,9 +178,9 @@ private struct OutsideSessionsConsent: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(SecondaryButtonStyle())
                 Button(turningOn ? "Turn On" : "Turn Off") { confirm(); dismiss() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PrimaryButtonStyle())
                     .accessibilityIdentifier("outside.confirm")
             }
         }
@@ -221,13 +221,12 @@ struct UninstallSheet: View {
             .background(RoundedRectangle(cornerRadius: 8).fill(removeData ? Color.ccxActionDestructiveBg.opacity(0.12) : Color.white.opacity(0.04)))
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(SecondaryButtonStyle())
                 Button(removeData ? "Uninstall and Delete Data" : "Uninstall", role: .destructive) {
                     confirm(removeData)
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.ccxActionDestructiveBg)
+                .buttonStyle(PrimaryButtonStyle())
             }
         }
         .padding(20)

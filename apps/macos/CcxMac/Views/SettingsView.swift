@@ -1,28 +1,32 @@
 import SwiftUI
 
-/// Settings window: Terminal look, background service, shortcuts.
+/// Settings window: Terminal look, background service, shortcuts. Each tab is as high as it needs.
 struct SettingsView: View {
     @AppStorage("ccx.settingsTab", store: AppModel.sharedDefaults) private var tab = "terminal"
 
     var body: some View {
         TabView(selection: $tab) {
             TerminalSettingsPane()
+                .frame(width: 640, height: 640)
                 .tabItem { Label("Terminal", systemImage: "terminal") }
                 .tag("terminal")
             DevicesPane()
+                .frame(width: 640, height: 380)
                 .tabItem { Label("Devices", systemImage: "iphone.gen3") }
                 .tag("devices")
             IntegrationPane()
+                .frame(width: 640, height: 420)
                 .tabItem { Label("Outside Sessions", systemImage: "rectangle.connected.to.line.below") }
                 .tag("outside")
             ServicePane()
+                .frame(width: 640, height: 600)
                 .tabItem { Label("Background Service", systemImage: "server.rack") }
                 .tag("service")
             ShortcutsPane()
+                .frame(width: 640, height: 640)
                 .tabItem { Label("Shortcuts", systemImage: "command") }
                 .tag("shortcuts")
         }
-        .frame(width: 640, height: 640)
         .preferredColorScheme(.dark)
     }
 }
@@ -61,8 +65,11 @@ private struct TerminalSettingsPane: View {
             Section("Theme") {
                 HStack(spacing: 12) {
                     ForEach(TerminalTheme.all) { theme in
-                        ThemeSwatch(theme: theme, selected: settings.themeId == theme.id)
-                            .onTapGesture { settings.themeId = theme.id }
+                        let selected = settings.themeId == theme.id
+                        Button { settings.themeId = theme.id } label: { ThemeSwatch(theme: theme, selected: selected) }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Theme \(theme.name)")
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
                 .padding(.vertical, 4)
@@ -83,8 +90,8 @@ private struct TerminalSettingsPane: View {
                 .disabled(!settings.isTranslucent)
                 Text("Below 100%, the desktop behind the window shows through the terminal, blurred. Text stays opaque.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
-                Toggle("Use bright colours for bold text", isOn: $settings.boldIsBright)
-                Text("Off: bold text keeps its colour and is drawn with the bold font, like Terminal.app.")
+                Toggle("Use bright colors for bold text", isOn: $settings.boldIsBright)
+                Text("Off: bold text keeps its color and is drawn with the bold font, like Terminal.app.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Section("Cursor & Keyboard") {
@@ -218,8 +225,13 @@ private struct ServicePane: View {
                 LabeledContent("Version", value: daemon.runningVersion.map { v in daemon.runningBuild.map { "\(v) (\($0))" } ?? v } ?? "—")
                 LabeledContent("Included in this app", value: daemon.bundledVersion ?? "none")
                 if let f = daemon.foreign {
-                    LabeledContent("Running outside launchd") {
-                        Button("Switch Over (pid \(String(f.pid)))") { Task { await daemon.switchOver() } }
+                    LabeledContent("Started outside the app") {
+                        Button { Task { await daemon.switchOver() } } label: { BusyLabel("Switch Over", busy: daemon.switchingOver) }
+                            .disabled(daemon.switchingOver)
+                            .help("Process \(String(f.pid))")
+                    }
+                    if let why = daemon.installError {
+                        Text(why).font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusFailedFg)
                     }
                 }
                 LabeledContent("Data folder", value: Format.shortPath(model.config.home.path))
@@ -265,24 +277,49 @@ private struct ServicePane: View {
     }
 }
 
-private struct ShortcutsPane: View {
-    private let rows: [(String, String)] = [
-        ("New Terminal", "⌘T"), ("New Claude Thread", "⌘N"), ("New Worktree Thread", "⇧⌘N"),
-        ("Add Project", "⌘O"), ("Command Palette", "⌘K"), ("Close Tab", "⌘W"),
-        ("Next / Previous Tab", "⇧⌘] / ⇧⌘["), ("Go to Tab 1–9", "⌘1 … ⌘9"),
-        ("Go to Next Waiting Thread", "⌃⌘↓"),
-        ("Rename Thread", "⌘R"), ("Toggle Sidebar", "⌃⌘S"), ("Agents Panel", "⌘B"),
-        ("Bigger / Smaller Text", "⌘+ / ⌘−"), ("Copy / Paste", "⌘C / ⌘V"),
-        ("Find in Terminal History", "⌘F"), ("Next / Previous Match", "⌘G / ⇧⌘G"), ("Jump to Live", "⌘↓"),
-        ("Split Side by Side", "⌘D"), ("Rename Tab", "double-click the tab"), ("Pair Device", "⇧⌘P"),
-        ("Select and Copy", "drag, double or triple click"),
-        ("Select What Is on Screen", "⇧ drag, then ⌘C"), ("Open or Show a File in Finder", "right-click its path"),
+/// The keys of the menus (CcxMacApp.swift) and of what has no menu.
+struct ShortcutsPane: View {
+    private enum How { case keys([String]), mouse(String) }
+
+    private let groups: [(String, [(String, How)])] = [
+        ("Threads", [
+            ("New Terminal", .keys(["⌘T"])), ("New Claude Thread", .keys(["⌘N"])), ("New Worktree Thread", .keys(["⇧⌘N"])),
+            ("New Group", .keys(["⌥⌘N"])), ("Add Project", .keys(["⌘O"])), ("Rename Thread", .keys(["⌘R"])),
+            ("Fork into New Tab", .keys(["⇧⌘F"])), ("Delete Thread", .keys(["⌘⌫"])),
+            ("Go to Next Waiting Thread", .keys(["⌃⌘↓"])), ("Pair Device", .keys(["⇧⌘P"])),
+        ]),
+        ("Tabs and Split", [
+            ("Close Tab", .keys(["⌘W"])), ("Next / Previous Tab", .keys(["⇧⌘]", "⇧⌘["])), ("Go to Tab 1–9", .keys(["⌘1", "⌘9"])),
+            ("Split Side by Side", .keys(["⌘D"])), ("Rename Tab", .mouse("double-click the tab")),
+        ]),
+        ("Terminal", [
+            ("Show or Hide Terminals", .keys(["⌃`"])), ("New Terminal in Drawer", .keys(["⌃⇧`"])),
+            ("Copy / Paste", .keys(["⌘C", "⌘V"])), ("Find in Terminal History", .keys(["⌘F"])),
+            ("Next / Previous Match", .keys(["⌘G", "⇧⌘G"])), ("Jump to Live", .keys(["⌘↓"])),
+            ("Select and Copy", .mouse("drag, double or triple click")),
+            ("Select What Is on Screen", .mouse("⇧ drag, then ⌘C")),
+            ("Open or Show a File in Finder", .mouse("right-click its path")),
+        ]),
+        ("View", [
+            ("Command Palette", .keys(["⌘K"])), ("Chat or Terminal", .keys(["⌥⌘T"])), ("Inbox", .keys(["⌘I"])),
+            ("Usage", .keys(["⌘U"])), ("Toggle Sidebar", .keys(["⌃⌘S"])), ("Focus Sidebar", .keys(["⇧⌘E"])),
+            ("Agents Panel", .keys(["⌘B"])), ("Bigger / Smaller Text", .keys(["⌘+", "⌘−"])), ("Actual Size", .keys(["⌘0"])),
+        ]),
     ]
 
     var body: some View {
         Form {
-            ForEach(rows, id: \.0) { row in
-                LabeledContent(row.0) { Text(row.1).monospaced().foregroundStyle(.secondary) }
+            ForEach(groups, id: \.0) { group in
+                Section(group.0) {
+                    ForEach(group.1, id: \.0) { row in
+                        LabeledContent(row.0) {
+                            switch row.1 {
+                            case .keys(let all): HStack(spacing: 8) { ForEach(all, id: \.self) { Keycaps($0) } }
+                            case .mouse(let how): Text(how).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
             }
         }
         .formStyle(.grouped)

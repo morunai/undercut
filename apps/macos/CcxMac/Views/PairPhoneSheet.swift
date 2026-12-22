@@ -51,6 +51,14 @@ private struct PairingOfferView: View {
                     let expired = pairing.expired(now: ctx.date)
                     HStack(alignment: .center, spacing: 18) {
                         QRCodeView(text: offer.qr, dimmed: expired || !offer.reachability.ok)
+                            .overlay {
+                                if expired && !pairing.loading {
+                                    VStack(spacing: 8) {
+                                        Text("Code expired").font(.system(size: 13, weight: .semibold)).foregroundStyle(Chrome.textPrimary)
+                                        Button("New Code") { Task { await pairing.start() } }.buttonStyle(PrimaryButtonStyle())
+                                    }
+                                }
+                            }
                         VStack(alignment: .leading, spacing: 10) {
                             Text("On your iPhone, open \(Brand.name) and tap **Scan Code**. On another Mac, choose **Connect to Another Mac…** and paste the link. Or type this code:")
                                 .font(.system(size: 12)).foregroundStyle(Chrome.textSecondary)
@@ -61,8 +69,8 @@ private struct PairingOfferView: View {
                                 .textSelection(.enabled)
                                 .accessibilityIdentifier("pairing.code")
                             if expired {
-                                Label("This code expired", systemImage: "clock.badge.exclamationmark")
-                                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Color.ccxStatusNeedsInputFg)
+                                Label(pairing.loading ? "Getting a new code…" : "Couldn't get a new code", systemImage: "clock")
+                                    .font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary)
                             } else {
                                 let s = pairing.secondsLeft(now: ctx.date)
                                 Label("Expires in \(s / 60):\(String(format: "%02d", s % 60))", systemImage: "clock")
@@ -104,11 +112,14 @@ private struct PairingOfferView: View {
                 .buttonStyle(.link).font(.system(size: 12))
                 Spacer()
                 Button("New Code") { Task { await pairing.start() } }
+                    .buttonStyle(SecondaryButtonStyle())
                     .disabled(pairing.loading)
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(PrimaryButtonStyle())
             }
         }
         .padding(20)
+        // The sheet is still open when the code runs out: show the next one.
+        .task(id: pairing.offer?.expiresAt) { await pairing.renewWhenExpired() }
     }
 }
 
@@ -197,9 +208,10 @@ private struct PairingApproval: View {
                 Spacer()
                 Button("Don't Allow") { decide(false) }
                     .keyboardShortcut(.cancelAction)
+                    .buttonStyle(SecondaryButtonStyle())
                     .disabled(busy)
                 Button("Allow") { decide(true) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PrimaryButtonStyle())
                     .disabled(busy)
                     .accessibilityIdentifier("pairing.allow")
             }
