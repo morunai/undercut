@@ -106,6 +106,46 @@ final class ChromeTests: XCTestCase {
         XCTAssertEqual(n.withdrawn, ["done-thr_1"], "read: the notification goes too")
     }
 
+    func testNothingIsDoneWhileItsAgentsStillRun() {
+        for tellsFinished in [true, false] {
+            let store = MacStore(api: FakeAPI())
+            store.load(snapshot([t("thr_1", "working", title: "Fix login")]))
+            let n = notifier(store)
+            n.tellsFinished = { tellsFinished }
+            store.onEvent = { n.handle($0, statusBefore: $1, store: store) }
+            func agent(_ status: String) {
+                store.apply(.daemon(.agentUpserted(Fixtures.decode(Agent.self, [
+                    "id": "a1", "threadId": "thr_1", "sessionId": "s", "kind": "subagent", "label": "Review", "status": status,
+                    "startedAt": base, "agentId": "a_1"]))))
+            }
+            func turnEnds(at: Int) {
+                store.apply(.daemon(.threadStatus(threadId: "thr_1", status: .idle)))
+                store.apply(.daemon(.threadUpserted(Fixtures.thread(t("thr_1", title: "Fix login", tellsFinished ? ["unread": ["at": at]] : [:])))))
+            }
+            agent("running")
+            turnEnds(at: 5)
+            XCTAssertTrue(n.posted.isEmpty, "it goes on when the agent reports")
+            agent("done")
+            if tellsFinished { turnEnds(at: 5) } else {
+                store.apply(.daemon(.threadStatus(threadId: "thr_1", status: .working)))
+                turnEnds(at: 6)
+            }
+            turnEnds(at: 5)
+            XCTAssertEqual(n.posted.map(\.title), ["Fix login is done"])
+        }
+    }
+
+    func testAFinishNotedBeforeTheStatusIsToldOnceItIsIdle() {
+        let store = MacStore(api: FakeAPI())
+        store.load(snapshot([t("thr_1", "working", title: "Fix login")]))
+        let n = notifier(store)
+        store.onEvent = { n.handle($0, statusBefore: $1, store: store) }
+        store.apply(.daemon(.threadUpserted(Fixtures.thread(t("thr_1", "working", title: "Fix login", ["unread": ["at": 5]])))))
+        XCTAssertTrue(n.posted.isEmpty)
+        store.apply(.daemon(.threadStatus(threadId: "thr_1", status: .idle)))
+        XCTAssertEqual(n.posted.map(\.title), ["Fix login is done"])
+    }
+
     func testWhatHappenedWhileDisconnectedIsToldOnReconnectButNotAtLaunch() {
         let store = MacStore(api: FakeAPI())
         let n = notifier(store)

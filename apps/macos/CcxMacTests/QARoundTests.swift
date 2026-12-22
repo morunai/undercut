@@ -428,10 +428,14 @@ final class QAClientRequestTests: XCTestCase {
         XCTAssertEqual(StubProtocol.requests.last?.url?.path, "/v1/devices/dev_1")
         try await client.cancelPairing()
         XCTAssertEqual(StubProtocol.requests.last?.url?.path, "/v1/pairing")
-        try await client.decidePermission(id: "prm_1", threadId: "t", inputDigest: "d", allow: true)
+        try await client.decidePermission(id: "prm_1", threadId: "t", inputDigest: "d", allow: true, message: nil)
         let b = body(StubProtocol.requests.last!)
         XCTAssertEqual(b["decision"] as? String, "allow")
         XCTAssertEqual(b["inputDigest"] as? String, "d")
+        try await client.decidePermission(id: "prm_1", threadId: "t", inputDigest: "d", allow: false, message: nil)
+        XCTAssertNil(body(StubProtocol.requests.last!)["message"], "Deny in a banner is not from a notification")
+        try await client.decidePermission(id: "prm_1", threadId: "t", inputDigest: "d", allow: false, message: "No.")
+        XCTAssertEqual(body(StubProtocol.requests.last!)["message"] as? String, "No.")
     }
 }
 
@@ -531,5 +535,16 @@ final class NotifierTests: XCTestCase {
         n.handle(.daemon(.permission(perm)), statusBefore: nil, store: store)
         XCTAssertEqual(n.posted.filter { $0.kind == .permission }.count, 1)
         XCTAssertEqual(n.posted.last?.title, "Claude wants to use Bash")
+        func ask(_ id: String, _ tool: String, _ input: [String: Any]) {
+            let p = Fixtures.decode(PermissionRequest.self, ["id": id, "threadId": "thr_1", "toolName": tool, "toolInput": input,
+                                                             "summary": tool, "inputDigest": "d", "status": "pending", "createdAt": 1, "expiresAt": 2])
+            n.handle(.daemon(.permission(p)), statusBefore: nil, store: store)
+        }
+        ask("prm_2", "AskUserQuestion", ["questions": [["question": "Which database?", "options": [["label": "Postgres"]]]]])
+        XCTAssertEqual(n.posted.last?.title, "Claude has a question")
+        XCTAssertEqual(n.posted.last?.body, "Fix login — Which database?")
+        ask("prm_3", "ExitPlanMode", ["plan": "# Move the cart"])
+        XCTAssertEqual(n.posted.last?.title, "Claude proposes a plan")
+        XCTAssertEqual(n.posted.last?.body, "Fix login")
     }
 }

@@ -150,6 +150,8 @@ ccx thread list
   You can send while Claude works: Return queues the message (it shows dimmed until Claude reads it, at its next step
   or when the turn ends), ⌘Return stops the turn so Claude reads it now, and **Send now** does that for messages
   already queued. **Stop** or Esc ends the turn; queued messages are read next.
+  A slash command you type (`/compact`) runs; a pasted path that starts with `/` is sent as text. Typing after a click
+  in the messages goes to the composer.
   Answer questions and permissions in the terminal. Each thread remembers its view. In the **Info Panel** (⌘B), select a
   subagent to read its chat or **Main** to return to the session. ⌘+ / ⌘− size the chat's text (its own size, apart
   from the terminal's).
@@ -180,7 +182,8 @@ ccx thread list
 - **Threads waiting for you:** ⌃⌘↓ (**Go to Next Waiting Thread**) opens the next one, in any project
   (in another Mac's window: that Mac's). The Dock icon shows how many are waiting on this Mac.
 - **Permission requests** show above the terminal with **Allow Once** and **Deny**. When the line there is shortened, **Review…**
-  shows the whole command or path first, with its other inputs; a click on the line does too.
+  shows the whole command or path first, with its other inputs; a click on the line does too. When Claude asks a
+  question, a click on it shows the choices, and **Show Terminal** goes where you answer it.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **macOS keeps asking for folders?** Settings → Background Service → **Full Disk Access** opens the switch in System
   Settings: turn on **Undercut Helper** (if it is not listed, drag it in with **Show Helper in Finder**). Updates keep

@@ -7,10 +7,13 @@ final class ChatDraft {
     var text = "" {
         didSet {
             guard oldValue != text else { return }
+            isCommand = SlashCommandIntent.after(edit: oldValue, to: text, wasCommand: isCommand)
             notice = nil
             changed()
         }
     }
+    /// The text was typed as a slash command: it runs. A pasted path that starts with "/" does not.
+    private(set) var isCommand = false
     /// Pictures that go with the text, as they lie in the uploads folder of the thread's Mac.
     private(set) var pictures: [Picture] = [] {
         didSet { if oldValue.map(\.path) != pictures.map(\.path) { changed() } }
@@ -21,6 +24,8 @@ final class ChatDraft {
     /// The turn is being stopped: until the status says so, or a moment later.
     private(set) var stopping = false
     private(set) var notice: String?
+    /// The notice that says why Return did nothing.
+    @ObservationIgnored private var blockNotice: String?
     /// How many messages were delivered: the chat goes to its end after each.
     private(set) var sent = 0
     /// Requests to put the cursor in the composer.
@@ -36,10 +41,11 @@ final class ChatDraft {
         var id: String { path }
     }
 
-    init(threadId: String, saved: String = "", isRemote: Bool = false) {
+    init(threadId: String, saved: String = "", isCommand: Bool = false, isRemote: Bool = false) {
         self.threadId = threadId
         let sent = SentAttachments(saved)
         text = sent.text
+        self.isCommand = isCommand && text.hasPrefix("/")
         // The uploads folder is emptied after a week.
         pictures = sent.files.filter { isRemote || FileManager.default.fileExists(atPath: $0.path) }
             .map { Picture(path: $0.path, thumbnail: Self.thumbnail(URL(fileURLWithPath: $0.path))) }
@@ -74,15 +80,41 @@ final class ChatDraft {
 
     func focus() { focusRequests += 1 }
 
+    /// Hands a key to the composer; false when it has none on screen (`ChatComposer`).
+    @ObservationIgnored var type: (NSEvent) -> Bool = { _ in false }
+
     func isWorking(in model: AppModel) -> Bool {
         model.store.thread(threadId)?.status == .working || model.store.state.activity(threadId)?.state == .working
     }
 
-    /// Main's chat is on show and no dialog is open: what is typed would answer it.
+    /// The thread, while Main's chat is on show.
+    private func shownThread(in model: AppModel) -> CcxThread? {
+        model.store.thread(threadId).flatMap { model.showsChat($0) && model.chatAgent(for: $0) == nil ? $0 : nil }
+    }
+
+    /// The dialog that is open in the terminal: what is typed would answer it.
+    private func dialog(of thread: CcxThread, in model: AppModel) -> String? {
+        if thread.awaitingTrust == true || model.store.state.pendingPermission(forThread: threadId) != nil {
+            return "Answer Claude's request first."
+        }
+        return thread.status == .needsInput ? "Claude is waiting for an answer in the terminal." : nil
+    }
+
     private func reachesClaude(in model: AppModel) -> Bool {
-        let store = model.store
-        guard let thread = store.thread(threadId), model.showsChat(thread), model.chatAgent(for: thread) == nil else { return false }
-        return thread.status != .needsInput && thread.awaitingTrust != true && store.state.pendingPermission(forThread: threadId) == nil
+        shownThread(in: model).map { dialog(of: $0, in: model) == nil } ?? false
+    }
+
+    /// Why nothing can be sent now, or nil.
+    func blockReason(in model: AppModel) -> String? {
+        guard let thread = shownThread(in: model) else { return nil }
+        return dialog(of: thread, in: model) ?? (attaching > 0 ? "Still attaching. Send again in a moment." : nil)
+    }
+
+    /// `reason` is what `blockReason` says now: a notice about an earlier one follows it, or goes.
+    func blockChanged(to reason: String?) {
+        guard notice != nil, notice == blockNotice else { return }
+        notice = reason
+        blockNotice = reason
     }
 
     func canSend(in model: AppModel) -> Bool {
@@ -96,7 +128,14 @@ final class ChatDraft {
     /// While Claude works the message waits in Claude Code's queue; `interrupting` stops the turn, so it is read now.
     @discardableResult
     func send(in model: AppModel, interrupting: Bool = false) -> Task<Void, Never>? {
-        guard canSend(in: model) else { return nil }
+        guard canSend(in: model) else {
+            if !sending, !isEmpty || attaching > 0, let reason = blockReason(in: model) {
+                notice = reason
+                blockNotice = reason
+            }
+            return nil
+        }
+        let asCommand = isCommand && pictures.isEmpty && prompt.hasPrefix("/")
         let (said, prompt) = (text, prompt)
         let mode: PromptWhileWorking = interrupting ? .interrupt : .queue
         let working = isWorking(in: model)
@@ -109,11 +148,11 @@ final class ChatDraft {
             do {
                 let response: PromptResponse
                 do {
-                    response = try await model.api.sendPrompt(threadId: threadId, text: prompt, whileWorking: working ? mode : nil)
+                    response = try await model.api.sendPrompt(threadId: threadId, text: prompt, asCommand: asCommand, whileWorking: working ? mode : nil)
                 } catch let error as DaemonClientError where !working && error.status == 409
                     && error.localizedDescription.contains("is working") {
                     // It began to work a moment ago.
-                    response = try await model.api.sendPrompt(threadId: threadId, text: prompt, whileWorking: mode)
+                    response = try await model.api.sendPrompt(threadId: threadId, text: prompt, asCommand: asCommand, whileWorking: mode)
                 }
                 switch response.ok ? response.delivery : nil {
                 case .submitted:
@@ -135,6 +174,8 @@ final class ChatDraft {
                 }
             } catch let error as DaemonClientError where error.status == 400 && error.localizedDescription.contains("whileWorking") {
                 notice = "Claude is working. \(Self.update(model)) to send meanwhile."
+            } catch let error as DaemonClientError where error.status == 400 && error.localizedDescription.contains("starts with '!'") {
+                notice = "A line that starts with ! runs a shell command. Type it in the terminal."
             } catch {
                 notice = Self.sentence(error)
             }
@@ -193,6 +234,9 @@ final class ChatDrafts {
     private let isRemote: Bool
     private var drafts: [String: ChatDraft] = [:]
     private var saved: [String: String]
+    /// The threads whose saved draft is a slash command.
+    private var commands: Set<String>
+    private var commandsKey: String { "\(key).commands" }
     private var unsaved: Set<String> = []
     private var saving: Task<Void, Never>?
 
@@ -201,6 +245,7 @@ final class ChatDrafts {
         self.key = key
         self.isRemote = isRemote
         saved = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
+        commands = Set(defaults.stringArray(forKey: "\(key).commands") ?? [])
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.save() }
         }
@@ -208,7 +253,7 @@ final class ChatDrafts {
 
     func draft(for threadId: String) -> ChatDraft {
         if let draft = drafts[threadId] { return draft }
-        let draft = ChatDraft(threadId: threadId, saved: saved[threadId] ?? "", isRemote: isRemote)
+        let draft = ChatDraft(threadId: threadId, saved: saved[threadId] ?? "", isCommand: commands.contains(threadId), isRemote: isRemote)
         draft.changed = { [weak self] in self?.noteChange(threadId) }
         drafts[threadId] = draft
         return draft
@@ -219,7 +264,8 @@ final class ChatDrafts {
         drafts = drafts.filter { threads.contains($0.key) }
         guard saved.contains(where: { !threads.contains($0.key) }) else { return }
         saved = saved.filter { threads.contains($0.key) }
-        defaults.set(saved, forKey: key)
+        commands.formIntersection(threads)
+        write()
     }
 
     private func noteChange(_ threadId: String) {
@@ -237,8 +283,14 @@ final class ChatDrafts {
         for id in unsaved {
             let prompt = drafts[id]?.prompt ?? ""
             saved[id] = prompt.isEmpty ? nil : prompt
+            if drafts[id]?.isCommand == true { commands.insert(id) } else { commands.remove(id) }
         }
         unsaved = []
+        write()
+    }
+
+    private func write() {
         defaults.set(saved, forKey: key)
+        defaults.set(commands.sorted(), forKey: commandsKey)
     }
 }

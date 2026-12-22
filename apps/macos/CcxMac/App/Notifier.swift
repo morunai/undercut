@@ -69,19 +69,25 @@ final class Notifier {
             if p.status == .pending {
                 guard !notifiedPermissions.contains(p.id) else { return }
                 notifiedPermissions.insert(p.id)
-                let title = store.thread(p.threadID)?.title ?? "Claude"
-                post(.permission, id: "perm-\(p.id)", title: "Claude wants to use \(p.toolName)",
-                     body: [title, p.summary].compactMap { $0 }.joined(separator: " — "),
-                     info: ["threadId": p.threadID, "permissionId": p.id, "digest": p.inputDigest],
-                     category: Self.permissionCategory)
+                let thread = store.thread(p.threadID)?.title ?? "Claude"
+                // A question is answered in the terminal and a plan is read first: those only open the thread.
+                let (title, said, category): (String, String?, String?) = switch PermissionAsk(p) {
+                case .question(let questions): ("Claude has a question", questions.first?.text, nil)
+                case .plan: ("Claude proposes a plan", nil, nil)
+                case .tool(let name): ("Claude wants to use \(name)", p.summary, Self.permissionCategory)
+                }
+                post(.permission, id: "perm-\(p.id)", title: title, body: [thread, said].compactMap { $0 }.joined(separator: " — "),
+                     info: ["threadId": p.threadID, "permissionId": p.id, "digest": p.inputDigest], category: category)
             } else {
                 withdraw("perm-\(p.id)")
             }
         case .daemon(.threadStatus(let id, let status)):
             statusChanged(id, from: statusBefore, to: status, store: store)
+            // A finish noted while the status still said working.
+            if let t = store.thread(id) { noteFinish(t, store: store) }
         case .daemon(.threadUpserted(let t)):
             statusChanged(t.id, from: statusBefore, to: t.status, store: store)
-            noteFinish(t)
+            noteFinish(t, store: store)
         case .pairingRequested(let claim):
             post(.pairing, id: "pair-\(claim.id)", title: "Allow “\(claim.deviceName)” to control \(Brand.name)?",
                  body: "A phone is asking to pair with this Mac. Open \(Brand.name) to allow or deny it.", info: ["pairing": claim.id])
@@ -107,12 +113,19 @@ final class Notifier {
         for t in now.threads { handle(.daemon(.threadUpserted(t)), statusBefore: before.thread(t.id)?.status, store: store) }
     }
 
+    /// Its turn is not the end: it works, or it goes on when its background agents report.
+    private func goesOn(_ t: CcxThread, store: MacStore) -> Bool {
+        t.status == .working || t.status == .idle && store.state.agents.contains { $0.threadID == t.id && $0.keepsThreadWorking }
+    }
+
     /// The daemon's own word that a turn finished: told once, taken back when it was read or Claude works again.
-    private func noteFinish(_ t: CcxThread) {
+    private func noteFinish(_ t: CcxThread, store: MacStore) {
         guard let unread = t.unread else {
             if finishes.removeValue(forKey: t.id) != nil { withdraw("done-\(t.id)") }
             return
         }
+        // Not recorded: told once that is over.
+        guard !goesOn(t, store: store) else { return }
         guard finishes.updateValue(unread.at, forKey: t.id) != unread.at else { return }
         let failed = unread.text == nil && (t.status == .failed || t.status == .exited)
         post(.finished, id: "done-\(t.id)", title: failed ? "\(t.title) stopped" : "\(t.title) is done",
@@ -128,7 +141,7 @@ final class Notifier {
             guard store.state.pendingPermission(forThread: id) == nil else { return }
             post(.needsInput, id: "input-\(id)", title: "\(t.title) needs your input",
                  body: "Claude is waiting for an answer.", info: ["threadId": id])
-        } else if before == .working, status == .idle || status == .done, t.isUnmanaged || !tellsFinished() {
+        } else if before == .working, status == .idle || status == .done, t.isUnmanaged || !tellsFinished(), !goesOn(t, store: store) {
             let done = store.state.activity(id).flatMap { $0.state == .done ? $0.text : nil }
             post(.finished, id: "done-\(id)", title: "\(t.title) is done", body: done ?? "Claude finished its turn.",
                  info: ["threadId": id])

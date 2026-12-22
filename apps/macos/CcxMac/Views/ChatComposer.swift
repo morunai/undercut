@@ -49,9 +49,11 @@ struct ChatComposer: View {
         .onAppear {
             editor.uploader = model.terminals.uploader(for: .thread(draft.threadId))
             editor.attach = { [draft, attach = model.terminals.attacher(for: .thread(draft.threadId))] in draft.attach($0, through: attach) }
+            draft.type = { [weak editor] in editor?.type($0) ?? false }
             focusEditor()
         }
         .onChange(of: draft.focusRequests) { focusEditor() }
+        .onChange(of: draft.blockReason(in: model), initial: true) { _, reason in draft.blockChanged(to: reason) }
     }
 
     private func bar(working: Bool) -> some View {
@@ -77,7 +79,7 @@ struct ChatComposer: View {
             if !working || !draft.isEmpty {
                 RoundButton(symbol: draft.sending ? "ellipsis" : "arrow.up", size: 14, prominent: true, enabled: draft.canSend(in: model)) { editor.submit() }
                     .accessibilityLabel("Send")
-                    .help(working ? "Queue (Return) · Send now (Command-Return) · New line (Shift-Return)" : "Send (Return) · New line (Shift-Return)")
+                    .help(draft.blockReason(in: model) ?? (working ? "Queue (Return) · Send now (Command-Return) · New line (Shift-Return)" : "Send (Return) · New line (Shift-Return)"))
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: working)
@@ -196,6 +198,14 @@ final class ChatEditor: NSTextView, ObservableObject {
     func submit(now: Bool = false) {
         edit(TextComposition.commit(in: self))
         send(now)
+    }
+
+    /// A key pressed while the messages had the keyboard. As an event, not as text: an input method composes from it.
+    func type(_ event: NSEvent) -> Bool {
+        guard let window, window.makeFirstResponder(self) else { return false }
+        setSelectedRange(NSRange(location: (string as NSString).length, length: 0))
+        keyDown(with: event)
+        return true
     }
 
     override func keyDown(with event: NSEvent) {

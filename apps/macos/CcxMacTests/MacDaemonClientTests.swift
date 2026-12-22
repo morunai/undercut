@@ -74,12 +74,16 @@ final class MacDaemonClientTests: XCTestCase {
     func testPromptPostsOnlyTextAndDecodesDelivery() async throws {
         StubProtocol.handler = { _ in (200, Fixtures.data(["ok": true, "delivery": "pending"])) }
         let text = "/tmp/acme\nDự án mới"
-        let response = try await client.sendPrompt(threadId: "thr_1", text: text, whileWorking: nil)
+        let response = try await client.sendPrompt(threadId: "thr_1", text: text, asCommand: false, whileWorking: nil)
         let request = try XCTUnwrap(StubProtocol.requests.last)
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.url?.path, "/v1/threads/thr_1/prompt")
         XCTAssertEqual(body(request) as? [String: String], ["text": text])
         XCTAssertEqual(response.delivery, .pending)
+        _ = try await client.sendPrompt(threadId: "thr_1", text: "/compact", asCommand: true, whileWorking: nil)
+        let command = body(try XCTUnwrap(StubProtocol.requests.last))
+        XCTAssertEqual(command["asCommand"] as? Bool, true)
+        XCTAssertEqual(command["text"] as? String, "/compact")
     }
 
     func testDeleteProjectUsesForceQuery() async throws {

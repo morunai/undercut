@@ -111,9 +111,9 @@ extension MacDaemonClient {
         try decode(OutsideSessionsSettings.self, try await send("PUT", "v1/settings/outside-sessions", body: ["enabled": enabled]))
     }
 
-    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool) async throws {
+    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool, message: String?) async throws {
         let body = PermissionDecisionRequest(decision: allow ? .allow : .deny, inputDigest: inputDigest,
-                                             message: allow ? nil : "Denied from the \(Brand.name) notification.", threadID: threadId)
+                                             message: message, threadID: threadId)
         _ = try await send("POST", "v1/permissions/\(escape(id))", body: body)
     }
 }

@@ -209,8 +209,8 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         try record("createWorktree \(projectId) \(branch)")
         return createdThread
     }
-    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool) async throws {
-        try record("permission \(id) \(allow ? "allow" : "deny")")
+    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool, message: String?) async throws {
+        try record("permission \(id) \(allow ? "allow" : "deny")" + (message.map { ": \($0)" } ?? ""))
     }
     func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread {
         try record("createThread \(projectId) \(kind.rawValue)" + (groupId.map { " group=\($0)" } ?? ""))
@@ -299,8 +299,8 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         try record("model \(threadId) \(request.model ?? "-") \(request.effort ?? "-")")
         return SetModelResponse(applied: true, confirm: nil)
     }
-    func sendPrompt(threadId: String, text: String, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
-        try record("prompt \(threadId) \(text)" + (whileWorking.map { " (\($0.rawValue))" } ?? ""))
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
+        try record("prompt \(threadId) \(text)" + (asCommand ? " as command" : "") + (whileWorking.map { " (\($0.rawValue))" } ?? ""))
         if let refusal = promptRefusal {
             promptRefusal = nil
             throw refusal

@@ -341,6 +341,117 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertTrue(api.calls.isEmpty)
     }
 
+    func testATypedSlashCommandRunsAndAPastedPathDoesNot() async {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        func type(_ text: String) {
+            draft.text = ""
+            for end in text.indices { draft.text = String(text[...end]) }
+        }
+        type("/compact")
+        await draft.send(in: model)?.value
+        XCTAssertFalse(draft.isCommand)
+        draft.text = "/Users/x/a.txt"
+        await draft.send(in: model)?.value
+        type("/clear")
+        draft.text = "clear"
+        XCTAssertFalse(draft.isCommand)
+        type("/compact")
+        await draft.attach([URL(fileURLWithPath: "/tmp/a.png")]) { _ in ["/Users/x/.ccx/uploads/a/1/a.png"] }.value
+        await draft.send(in: model)?.value
+        XCTAssertEqual(api.calls.count, 3)
+        XCTAssertEqual(api.calls.prefix(2), ["prompt thr_1 /compact as command", "prompt thr_1 /Users/x/a.txt"])
+        XCTAssertFalse(api.calls[2].contains("as command"), "a picture goes with it: a message")
+        // It began to work a moment ago: the second try is still the command.
+        type("/compact")
+        api.promptRefusal = .http(status: 409, code: "conflict", message: "thread thr_1 is working; prompts are accepted when idle")
+        await draft.send(in: model)?.value
+        XCTAssertEqual(api.calls.last, "prompt thr_1 /compact as command (queue)")
+        draft.text = "!ls"
+        api.promptRefusal = .http(status: 400, code: "bad_request", message: "prompt starts with '!' (runs a shell command); send it with asCommand")
+        await draft.send(in: model)?.value
+        XCTAssertEqual(draft.notice, "A line that starts with ! runs a shell command. Type it in the terminal.")
+        XCTAssertEqual(draft.text, "!ls")
+    }
+
+    func testASavedCommandIsStillOne() {
+        let defaults = scratchDefaults()
+        func drafts() -> ChatDrafts { ChatDrafts(defaults: defaults, key: "drafts", isRemote: false) }
+        let first = drafts()
+        first.draft(for: "a").text = "/"
+        first.draft(for: "a").text = "/compact"
+        first.draft(for: "b").text = "/Users/x/a.txt"
+        first.save()
+        let second = drafts()
+        XCTAssertTrue(second.draft(for: "a").isCommand)
+        XCTAssertEqual(second.draft(for: "a").text, "/compact")
+        XCTAssertFalse(second.draft(for: "b").isCommand)
+        second.retain(only: ["b"])
+        XCTAssertFalse(drafts().draft(for: "a").isCommand)
+        XCTAssertEqual(defaults.stringArray(forKey: "drafts.commands"), [])
+    }
+
+    func testReturnSaysWhyNothingIsSent() async {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        func permission(_ status: String) {
+            model.store.apply(.permission(Fixtures.decode(PermissionRequest.self, ["id": "prm_1", "threadId": "thr_1", "toolName": "Bash",
+                "toolInput": [:], "inputDigest": "d", "status": status, "createdAt": 1, "expiresAt": 2])))
+        }
+        permission("pending")
+        XCTAssertNil(draft.send(in: model))
+        XCTAssertEqual(draft.notice, "Answer Claude's request first.")
+        XCTAssertEqual(draft.text, "Dự án mới")
+        permission("allowed")
+        XCTAssertNil(draft.blockReason(in: model))
+        draft.blockChanged(to: nil)
+        XCTAssertNil(draft.notice)
+        setStatus("needs_input", model)
+        XCTAssertNil(draft.send(in: model))
+        XCTAssertEqual(draft.notice, "Claude is waiting for an answer in the terminal.")
+        setStatus("idle", model)
+        // A picture alone, still on its way.
+        draft.text = ""
+        let attaching = draft.attach([URL(fileURLWithPath: "/tmp/a.png")]) { $0.map(\.path) }
+        XCTAssertNil(draft.send(in: model))
+        XCTAssertEqual(draft.notice, "Still attaching. Send again in a moment.")
+        await attaching.value
+        XCTAssertNil(draft.blockReason(in: model))
+        XCTAssertTrue(api.calls.isEmpty)
+        // Another notice stays when a block ends.
+        api.error = URLError(.timedOut)
+        await draft.send(in: model)?.value
+        XCTAssertNotNil(draft.notice)
+        draft.blockChanged(to: nil)
+        XCTAssertNotNil(draft.notice)
+    }
+
+    func testOnlyKeysThatWriteGoToTheComposer() {
+        XCTAssertTrue(ChatTyping.redirects(characters: "a", modifiers: []))
+        XCTAssertTrue(ChatTyping.redirects(characters: "A", modifiers: .shift))
+        XCTAssertTrue(ChatTyping.redirects(characters: "/", modifiers: .capsLock))
+        XCTAssertTrue(ChatTyping.redirects(characters: "ư", modifiers: []))
+        XCTAssertFalse(ChatTyping.redirects(characters: "a", modifiers: .command))
+        for other in [" ", "\r", "\t", "\u{1b}", "\u{7f}", "\u{F700}", "\u{F72B}", "", "ab"] {
+            XCTAssertFalse(ChatTyping.redirects(characters: other, modifiers: []), other.debugDescription)
+        }
+    }
+
+    func testAKeyFromTheMessagesIsTypedAtTheEndOfTheDraft() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 60), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let editor = ChatEditor(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
+        let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                                 context: nil, characters: "7", charactersIgnoringModifiers: "7", isARepeat: false, keyCode: 89))
+        XCTAssertFalse(editor.type(key), "not on screen")
+        window.contentView?.addSubview(editor)
+        editor.string = "Room "
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(editor.type(key))
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(editor.string, "Room 7")
+    }
+
     private func setStatus(_ status: String, _ model: AppModel) {
         model.store.apply(.threadStatus(threadId: "thr_1", status: ThreadStatus(rawValue: status)!))
     }

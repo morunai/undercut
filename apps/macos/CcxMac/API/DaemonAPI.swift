@@ -58,7 +58,7 @@ protocol DaemonAPI: Sendable {
 
     /// `POST /v1/threads/:id/prompt`: ordinary prompt text, including a leading slash.
     /// `whileWorking` (capability `thread.interrupt`): `.queue` or `.interrupt` a turn; `nil` = 409 while Claude works.
-    func sendPrompt(threadId: String, text: String, whileWorking: PromptWhileWorking?) async throws -> PromptResponse
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse
     /// `POST /v1/threads/:id/interrupt`: stop the turn (Esc). 409 while a dialog is open, 404 from an older daemon.
     func interruptThread(id: String) async throws
     /// `GET /v1/models`, `POST /v1/threads/:id/model` (capability `thread.model`): for this session only.
@@ -119,7 +119,7 @@ protocol DaemonAPI: Sendable {
     /// `PUT /v1/settings/outside-sessions {enabled}`
     func setOutsideSessions(enabled: Bool) async throws -> OutsideSessionsSettings
     /// `POST /v1/permissions/:id`: answer a permission request (allow / deny).
-    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool) async throws
+    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool, message: String?) async throws
 
     // MARK: Groups (§10)
 

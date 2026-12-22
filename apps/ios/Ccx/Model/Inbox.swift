@@ -98,8 +98,10 @@ struct Inbox: Equatable, Sendable {
                 if let p = permissions[t.id] {
                     let summary = ToolSummary.summary(toolName: p.toolName, input: p.input)
                     let detail = summary.isEmpty ? p.summary ?? "" : summary
-                    add(.waiting, detail.isEmpty || detail == p.toolName ? p.toolName : "\(p.toolName) · \(firstLine(detail))",
-                        at: p.createdAt, permission: p.id)
+                    let text = ClaudeQuestion.all(toolName: p.toolName, input: p.input).first?.text
+                        ?? (p.toolName == "ExitPlanMode" ? "Plan to approve"
+                            : detail.isEmpty || detail == p.toolName ? p.toolName : "\(p.toolName) · \(firstLine(detail))")
+                    add(.waiting, text, at: p.createdAt, permission: p.id)
                 } else if let q = t.terminalQuestion(hasPermission: false) {
                     add(.waiting, q.rowText, at: q.since)
                 } else {
