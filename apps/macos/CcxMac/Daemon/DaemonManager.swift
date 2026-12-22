@@ -56,6 +56,8 @@ final class DaemonManager {
     private(set) var foreign: ForeignDaemon?
     /// Protected folders holding projects (health `folderAccess`); the onboarding step / banner shows those not `ok`.
     private(set) var folderAccess: [FolderAccess] = []
+    /// Full Disk Access of this Mac's helper app (health `fullDiskAccess`); nil: nothing to turn on.
+    private(set) var fullDiskAccess: FullDiskAccess?
     private(set) var requestingFolderAccess = false
     @ObservationIgnored private var folderPoll: Task<Void, Never>?
     private(set) var lastReport: SetupReport?
@@ -279,6 +281,9 @@ final class DaemonManager {
         runningBuild = h.build
         capabilities = h.capabilities
         if folderAccess != h.folderAccess { folderAccess = h.folderAccess }
+        let disk = isRemote ? nil : h.fullDiskAccess
+        if fullDiskAccess?.status != disk?.status || fullDiskAccess?.sessions != disk?.sessions
+            || fullDiskAccess?.helper != disk?.helper { fullDiskAccess = disk }
     }
 
     // MARK: Prerequisites (Q9)
@@ -402,6 +407,20 @@ final class DaemonManager {
 
     /// Denied folders only change in System Settings › Privacy & Security › Files & Folders.
     static let filesAndFoldersSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!
+
+    static let fullDiskAccessSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
+
+    /// macOS lets only the user turn this on, in System Settings.
+    func openFullDiskAccessSettings() {
+        NSWorkspace.shared.open(Self.fullDiskAccessSettings)
+        if !foldersNeedingAccess.isEmpty { pollFolderAccess() }
+    }
+
+    /// The helper app itself, to drag into the list in System Settings when it is not there.
+    var fullDiskAccessHelper: URL? {
+        // …/Undercut Helper.app/Contents/MacOS/ccx-helper
+        fullDiskAccess.map { URL(fileURLWithPath: $0.helper).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent() }
+    }
 
     func openFolderAccessSettings() {
         NSWorkspace.shared.open(Self.filesAndFoldersSettings)

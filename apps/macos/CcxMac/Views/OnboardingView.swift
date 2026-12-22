@@ -307,6 +307,10 @@ struct FolderAccessButton: View {
 
     var body: some View {
         let daemon = model.daemon
+        if daemon.fullDiskAccess?.status == .denied {
+            Button("Full Disk Access…") { daemon.openFullDiskAccessSettings() }.buttonStyle(SecondaryButtonStyle())
+                .help("Turn on Undercut Helper there and macOS stops asking about each folder. Settings › Background Service says more.")
+        }
         if FolderAccessCopy.needsSettings(folders) {
             Button("Open System Settings") { daemon.openFolderAccessSettings() }.buttonStyle(PrimaryButtonStyle())
         } else {
