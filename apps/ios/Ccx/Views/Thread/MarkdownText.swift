@@ -40,7 +40,7 @@ private struct BlockView: View {
                 ForEach(items) { item in
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
                         Group {
-                            if item.ordered {
+                            if item.marker != "•" {
                                 Text(item.marker).font(ChatStyle.body.monospacedDigit())
                             } else {
                                 // A solid dot, like the Claude app (the "•" glyph is too light at 17 pt).

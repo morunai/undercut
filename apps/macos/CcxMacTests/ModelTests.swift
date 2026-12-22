@@ -171,10 +171,18 @@ final class PaletteSearchTests: XCTestCase {
     func testRanking() {
         let items = [item("Fix login redirect", "web"), item("Add rate limiting", "api"), item("Login page polish", "web")]
         XCTAssertEqual(PaletteSearch.rank(items, query: "login").map(\.title), ["Login page polish", "Fix login redirect"])
-        XCTAssertEqual(PaletteSearch.rank(items, query: "api").map(\.title), ["Add rate limiting", "Login page polish"])
+        XCTAssertEqual(PaletteSearch.rank(items, query: "api").map(\.title), ["Add rate limiting"], "no loose rows beside a real hit")
         XCTAssertEqual(PaletteSearch.rank(items, query: "flr").map(\.title), ["Fix login redirect"])
         XCTAssertEqual(PaletteSearch.rank(items, query: "").count, 3)
         XCTAssertTrue(PaletteSearch.rank(items, query: "zzz").isEmpty)
+    }
+
+    func testAccentsDoNotMatterAndWordStartsComeFirst() {
+        let items = [item("Sửa lỗi đăng nhập"), item("Đăng nhập".decomposedStringWithCanonicalMapping), item("Support page"), item("Port forwarding"),
+                     item("Open a port")]
+        XCTAssertEqual(PaletteSearch.rank(items, query: "sua loi").map(\.id), [items[0].id])
+        XCTAssertEqual(PaletteSearch.rank(items, query: "ĐĂNG nhap").map(\.id), [items[1].id, items[0].id])
+        XCTAssertEqual(PaletteSearch.rank(items, query: "port").map(\.title), ["Port forwarding", "Open a port", "Support page"])
     }
 
     func testALeadingItemIsFirstUntilSomethingIsTyped() {

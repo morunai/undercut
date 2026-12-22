@@ -239,17 +239,20 @@ extension WorkKind {
         s.folding(options: .diacriticInsensitive, locale: nil).replacingOccurrences(of: "đ", with: "d")
     }
 
+    /// What search compares: no case, no accents ("sua loi" finds "Sửa lỗi"). Lowercase first: Đ has no plain form.
+    static func folded(_ s: String) -> String { unaccented(s.lowercased()) }
+
     /// The kinds the icon picker shows for what is typed: every typed word starts one of the kind's words, with or
     /// without accents. Kinds whose name starts with it come first.
     static func matching(_ query: String) -> [WorkKind] {
-        let typed = unaccented(query.lowercased()).split(separator: " ")
+        let typed = folded(query).split(separator: " ")
         guard !typed.isEmpty else { return allCases }
         let hits = allCases.filter { kind in
             let words = kind.searchTerms.flatMap { $0.split(separator: " ") }
             return typed.allSatisfy { t in words.contains { $0.hasPrefix(t) } }
         }
         func named(_ kind: WorkKind) -> Bool {
-            unaccented(kind.label.lowercased()).hasPrefix(typed[0]) || kind.rawValue.hasPrefix(typed[0])
+            folded(kind.label).hasPrefix(typed[0]) || kind.rawValue.hasPrefix(typed[0])
         }
         return hits.filter(named) + hits.filter { !named($0) }
     }

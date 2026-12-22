@@ -45,11 +45,11 @@ enum HomeFeed {
     /// Threads whose title, branch or project has every word of `query`, ignoring case and accents. `projects`: names by
     /// id; empty where the project is already picked.
     static func search(_ threads: [CcxThread], query: String, projects: [String: String] = [:]) -> [CcxThread] {
-        let words = query.split(whereSeparator: \.isWhitespace)
+        let words = WorkKind.folded(query).split(whereSeparator: \.isWhitespace)
         guard !words.isEmpty else { return threads }
         return threads.filter { t in
-            let text = [t.title, t.branch, projects[t.projectID]].compactMap { $0 }.joined(separator: "\n")
-            return words.allSatisfy { text.localizedStandardContains($0) }
+            let text = WorkKind.folded([t.title, t.branch, projects[t.projectID]].compactMap { $0 }.joined(separator: "\n"))
+            return words.allSatisfy { text.contains($0) }
         }
     }
 

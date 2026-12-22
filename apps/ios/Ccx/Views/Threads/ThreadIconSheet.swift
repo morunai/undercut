@@ -25,6 +25,8 @@ struct ThreadIconSheet: View {
             .background(Color.ccxSurfaceRaised)
             .overlay { if kinds.isEmpty { ContentUnavailableView.search(text: query) } }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search icons")
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
             .navigationTitle("Icon")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

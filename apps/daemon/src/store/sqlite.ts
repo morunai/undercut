@@ -192,6 +192,22 @@ function placeholders(count: number): string {
 }
 
 /** Builds `SET a = ?, b = ?` from a patch, skipping undefined; booleans become 0/1. */
+/** Not activity: a patch of only these keeps updatedAt, so lists sorted by it keep their order. */
+const QUIET_THREAD_KEYS: ReadonlySet<string> = new Set<keyof ThreadPatch>([
+  "unread",
+  "pinned",
+  "icon",
+  "title",
+  "titleSource",
+  "ports",
+  "tmuxWindowId",
+  "tmuxPaneId",
+  "tmuxWindow",
+  "openElsewhere",
+  "userDetached",
+  "permissionMode",
+]);
+
 function setClause(patch: object, columns: Readonly<Record<string, string>>): { sql: string[]; params: Param[] } {
   const sql: string[] = [];
   const params: Param[] = [];
@@ -587,8 +603,8 @@ class SqliteStoreImpl implements SqliteStore {
       sql.push(patch.branch === undefined ? "owned_branch = branch" : "owned_branch = ?");
       if (patch.branch !== undefined) params.push(patch.branch);
     }
-    // Read or unread is not activity: lists sorted by it keep their order.
-    if (Object.keys(patch).some((key) => key !== "unread")) {
+    if (sql.length === 0) return this.mustGetThread(id);
+    if (Object.entries(patch).some(([key, value]) => value !== undefined && !QUIET_THREAD_KEYS.has(key))) {
       sql.push("updated_at = ?");
       params.push(this.clock.now());
     }

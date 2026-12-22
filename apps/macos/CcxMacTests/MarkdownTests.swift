@@ -98,4 +98,31 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(first, "**Hello**,\n\n  two spaces\nno space")
         XCTAssertEqual(second, "next")
     }
+
+    func testCodeUnderAListItemLosesTheItemsIndentation() {
+        let blocks = MarkdownParser.parse("1. Install:\n\n   ```bash\n   bun install\n     --frozen\n ls\n   ```\n\n2. Run")
+        guard blocks.count == 3, case .list(let first) = blocks[0].kind, case .code("bash", let code) = blocks[1].kind,
+              case .list(let second) = blocks[2].kind else { return XCTFail("Expected list, code, list") }
+        XCTAssertEqual(code, "bun install\n  --frozen\nls")
+        XCTAssertEqual((first + second).map(\.marker), ["1.", "2."])
+    }
+
+    func testBlankLinesInsideAList() {
+        func lists(_ text: String) -> [[String]?] {
+            MarkdownParser.parse(text).map { if case .list(let items) = $0.kind { items.map { String($0.text.characters) } } else { nil } }
+        }
+        XCTAssertEqual(lists("- a\n\n- b\n\n\n- c"), [["a", "b", "c"]])
+        XCTAssertEqual(lists("- a\n\n  more\n  text"), [["a\nmore text"]])
+        XCTAssertEqual(lists("1. a\n\n   - x\n\n2. b"), [["a", "x", "b"]])
+        XCTAssertEqual(lists("- a\n\n1. b"), [["a"], ["b"]], "another kind of list")
+        XCTAssertEqual(lists("- a\n\ntext"), [["a"], nil])
+        XCTAssertEqual(lists("- a\n\n"), [["a"]])
+    }
+
+    func testTaskItemsAndFenceInfo() {
+        guard case .list(let items) = MarkdownParser.parse("- [ ] todo\n- [x] done\n- [link](a)").first?.kind else { return XCTFail("No list") }
+        XCTAssertEqual(items.map(\.marker), ["☐", "☑", "•"])
+        XCTAssertEqual(items.map { String($0.text.characters) }, ["todo", "done", "link"])
+        guard case .code("ts", "x") = MarkdownParser.parse("```ts title=\"a.ts\"\nx\n```").first?.kind else { return XCTFail("Not ts") }
+    }
 }
