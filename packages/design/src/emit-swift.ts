@@ -269,8 +269,8 @@ export function emitSwift(set: TokenSet): string {
     "    static let cursor = Color.ccxTerminalCursor",
     "    static let selection = Color.ccxTerminalSelection",
     `    static let ansi: [Color] = [${ansi.map((t) => `.ccx${pascal(t.path.slice(1))}`).join(", ")}]`,
-    "    /// Same table as 0xRRGGBB, for SwiftTerm's `installColors`.",
-    `    static let ansiHex: [UInt32] = [${ansi.map((t) => `0x${color(set, t.id).slice(1, 7)}`).join(", ")}]`,
+    "    /// The iPhone's table as 0xRRGGBB, for SwiftTerm's `installColors`.",
+    `    static let ansiHex: [UInt32] = [${ansi.map((t) => `0x${iosColor(set, t.id).slice(1, 7)}`).join(", ")}]`,
     "}",
   );
   return `${out.join("\n").trimEnd()}\n`;
