@@ -12,6 +12,8 @@
  *    With `whileWorking` a busy claude takes the paste too: Claude Code queues it. `interrupt` then presses Esc once
  *    the prompt is seen in the queue (Claude Code stops the turn and reads the queue), never before: the turn may
  *    have ended by itself, and Esc would stop the new one.
+ *    `interrupt` alone is the Stop button: one Esc. Stopped before Claude wrote anything, Claude Code puts the prompt
+ *    back in its box, where it would block the next one: it is cleared (ctrl+y in the terminal brings it back).
  * 5. Confirmation by the next UserPromptSubmit is the hooks module's job (delivery `submitted` = Enter sent).
  */
 import type { PromptRequest, PromptResponse, ThreadStatus } from "@ccx/protocol";
@@ -47,10 +49,17 @@ export interface PromptTarget {
 const PASTE_STATUSES: ReadonlySet<ThreadStatus> = new Set(["idle", "done"]);
 /** Screen states after our own paste in which Enter submits our text (and nothing else). */
 const SUBMIT_STATES: ReadonlySet<ScreenState> = new Set(["input_pending", "ready", "busy"]);
+/** A prompt sent this recently may not show as a running turn yet. */
+const JUST_SENT_MS = 1_000;
+const CLEAR_TRIES = 3;
+/** Ctrl+U clears to the start of a line, then joins it to the one above: enough for any text shown unfolded. */
+const CLEAR_KEYS: readonly string[] = Array.from({ length: 20 }, () => "C-u");
 
 export class PromptInjector {
   private readonly screen: ScreenInspector;
   private readonly settleMs: number;
+  /** Pane → when a prompt was last submitted to it. */
+  private readonly sent = new Map<string, number>();
 
   constructor(private readonly deps: PromptInjectorDeps) {
     this.screen = deps.screen ?? createScreenInspector(deps.tmux);
@@ -92,6 +101,7 @@ export class PromptInjector {
       );
     }
     await this.deps.tmux.sendKeysToPane(target.paneId, ["Enter"]);
+    this.sent.set(target.paneId, Date.now());
     if (before !== "busy" && target.status !== "working") return { ok: true, delivery: "submitted" };
     if (req.whileWorking !== "interrupt") return { ok: true, delivery: "queued" };
 
@@ -102,18 +112,25 @@ export class PromptInjector {
     if (!showsQueue(queued)) return { ok: true, delivery: "queued" };
     if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) return { ok: true, delivery: "queued" };
     await this.deps.tmux.sendKeysToPane(target.paneId, ["Escape"]);
+    await this.clearReturned(target);
     return { ok: true, delivery: "submitted" };
   }
 
   /**
    * Stop the current turn: one Esc. False when nothing runs. Refused while a dialog is open: Esc would answer it.
-   * Text in the input box stays there.
+   * Text the user has in the input box stays there. `pressed` is called right after the Esc.
    */
-  async interrupt(target: PromptTarget): Promise<boolean> {
+  async interrupt(target: PromptTarget, pressed?: () => void): Promise<boolean> {
     if (target.permissionPending) {
       throw new CcxError("conflict", `thread ${target.threadId} is waiting for a permission decision`);
     }
-    const screen = await this.screen.inspect(target.paneId);
+    let screen = await this.screen.inspect(target.paneId);
+    const sentAt = this.sent.get(target.paneId) ?? 0;
+    const atPrompt = () => screen === "ready" || screen === "input_pending";
+    while (target.status !== "working" && atPrompt() && Date.now() - sentAt < JUST_SENT_MS) {
+      await Bun.sleep(50);
+      screen = await this.screen.inspect(target.paneId);
+    }
     if (screen === "dialog" || screen === "trust") {
       throw new CcxError("conflict", screenRefusal(target.threadId, screen));
     }
@@ -125,7 +142,26 @@ export class PromptInjector {
       );
     }
     await this.deps.tmux.sendKeysToPane(target.paneId, ["Escape"]);
+    pressed?.();
+    if (screen === "unknown") {
+      // A menu (/cost, /config) covered the box: the Esc closed that, the turn goes on.
+      if (this.settleMs > 0) await Bun.sleep(this.settleMs);
+      if ((await this.screen.inspect(target.paneId)) !== "busy") return true;
+      await this.deps.tmux.sendKeysToPane(target.paneId, ["Escape"]);
+      pressed?.();
+    }
+    if (screen !== "input_pending") await this.clearReturned(target);
     return true;
+  }
+
+  /** The box was empty before the Esc: text in it now is the prompt Claude Code gave back. */
+  private async clearReturned(target: PromptTarget): Promise<void> {
+    for (let i = 0; i < CLEAR_TRIES; i++) {
+      if (this.settleMs > 0) await Bun.sleep(this.settleMs);
+      if ((await this.screen.inspect(target.paneId)) !== "input_pending") return;
+      if (target.claudeOwnsPane && !(await target.claudeOwnsPane())) return;
+      await this.deps.tmux.sendKeysToPane(target.paneId, CLEAR_KEYS);
+    }
   }
 
   /**

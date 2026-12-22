@@ -152,7 +152,7 @@ export interface ThreadServiceDeps {
   /** D25.1: pending PermissionRequest cards of a thread (PermissionBroker). Default: none. */
   pendingPermissions?: (threadId: string) => number;
   /** The turn may have ended without a Stop (NeedsInputWatcher.recheck). */
-  recheckTurn?: (threadId: string) => void;
+  recheckTurn?: (threadId: string) => unknown;
   /** D4.5: whether a session's transcript exists (TranscriptTailer.locate). Default: assume it does. */
   sessionExists?: (sessionId: string) => Promise<boolean>;
   /** D30 probe after each launch: attempts × intervalMs of capture-pane. false disables. Default 20 × 500 ms. */
@@ -844,15 +844,17 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       if (win.kind !== "running") return;
       if (thread.kind === "terminal" && !thread.claudeRunning) return;
       const claudeOwnsPane = await this.claudeGuard(thread, win);
-      const pressed = await this.injector.interrupt({
-        threadId,
-        paneId: win.paneId,
-        status: thread.status,
-        permissionPending: (this.deps.pendingPermissions?.(threadId) ?? 0) > 0,
-        ...(claudeOwnsPane ? { claudeOwnsPane } : {}),
-      });
-      // An interrupted turn sends no Stop.
-      if (pressed) this.deps.recheckTurn?.(threadId);
+      await this.injector.interrupt(
+        {
+          threadId,
+          paneId: win.paneId,
+          status: thread.status,
+          permissionPending: (this.deps.pendingPermissions?.(threadId) ?? 0) > 0,
+          ...(claudeOwnsPane ? { claudeOwnsPane } : {}),
+        },
+        // An interrupted turn sends no Stop.
+        () => this.deps.recheckTurn?.(threadId),
+      );
     });
   }
 

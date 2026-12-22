@@ -11,6 +11,8 @@
  * - idle: the last line starting with `❯` is the input box; it is empty when ready. An empty box may show a
  *   dimmed suggestion, which Enter does not submit: dim (SGR 2) text is ignored. Anything else after `❯`
  *   is user type-ahead (`input_pending`).
+ * With the input box on screen its frame settles it: no dialog is open unless the hint above the box says so
+ * (`Send or clear your message to answer`), whatever the chat above quotes.
  * Anything not recognised is `unknown`; callers treat every state except `ready` as "do not paste".
  */
 import type { CaptureOptions, ScreenInspector, ScreenState } from "../interfaces";
@@ -18,7 +20,12 @@ import type { CaptureOptions, ScreenInspector, ScreenState } from "../interfaces
 const TRUST = /trust this folder|Quick safety check/i;
 const DIALOG =
   /Do you want to proceed\?|tab to amend|esc to cancel|Send or clear your message to answer|Enter to confirm/i;
-const BUSY = /esc to interrupt/i;
+/** A dialog with text typed before it opened: the box stays below it. */
+const DIALOG_OVER_BOX = /Send or clear your message to answer/i;
+/** Narrow panes cut the footer: `esc to interrupt…`, `esc to…`. */
+export const BUSY = /esc to(?: interrupt|(?: i\w*)?\s*…)/i;
+/** The input box's top or bottom border; a named session has its name in it (`──── Fix login ─`). */
+export const BOX_RULE = /^\s*[─━]{3,}/;
 const PROMPT = "❯";
 /** The empty box while prompts wait. Under the cursor its first letter is not dim. */
 const QUEUE_HINT = /^Press up to edit queued/;
@@ -60,9 +67,11 @@ export function nonDimText(line: string): string {
 /** Classify one capture (with or without ANSI escapes). */
 export function classifyScreen(capture: string): ScreenState {
   const plain = stripAnsi(capture);
-  if (TRUST.test(plain)) return "trust";
-  if (DIALOG.test(plain)) return "dialog";
   const lines = capture.split("\n");
+  if (!boxOnly(plain.split("\n"))) {
+    if (TRUST.test(plain)) return "trust";
+    if (DIALOG.test(plain)) return "dialog";
+  }
   for (let i = lines.length - 1; i >= 0; i--) {
     const raw = lines[i] ?? "";
     const text = stripAnsi(raw).replace(/^[\s│┃|]+/, "");
@@ -75,6 +84,13 @@ export function classifyScreen(capture: string): ScreenState {
     return rest.replace(/[\s ]+/g, "") === "" ? (busy ? "busy" : "ready") : "input_pending";
   }
   return "unknown";
+}
+
+/** The input box is on screen, between its two borders, and no dialog waits above it. */
+function boxOnly(lines: readonly string[]): boolean {
+  const at = lines.findLastIndex((l) => l.trimStart().startsWith(PROMPT));
+  if (at < 1 || !BOX_RULE.test(lines[at - 1] ?? "")) return false;
+  return lines.slice(at + 1).some((l) => BOX_RULE.test(l)) && !DIALOG_OVER_BOX.test(linesAbove(lines, at));
 }
 
 /** Whether Claude Code shows prompts waiting in its queue. */
