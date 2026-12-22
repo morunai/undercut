@@ -22,6 +22,7 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `thread.pendingInput` | `Thread.pendingInput`, needs_input recomputed from the screen (§12) |
 | `files` | `GET /v1/fs/list`, `/v1/fs/stat`, `/v1/fs/file`, `POST /v1/uploads` (§13) |
 | `transcript.partial` | a reply's text while Claude writes it (§14) |
+| `pullRequests` | `thread.pullRequests` event, `StateSnapshot.pullRequests` (§16) |
 
 ---
 
@@ -1354,6 +1355,31 @@ the main agent's text on the way there:
 - Source: Claude Code's `MessageDisplay` hook, 2.1.152 or newer, in threads Undercut launched (`launch-settings.json`
   only, never the global hooks). Other threads keep getting whole messages. Text comes in finished lines, at most
   about 12 events a second for each thread, and is not stored.
+
+## 16. Pull requests of a thread's branches (`pullRequests`)
+
+`StateSnapshot.pullRequests` lists the threads that have any; `thread.pullRequests` brings one thread's full list when it
+changed (empty: none any more). Both are absent from older daemons, and older clients skip the event.
+
+```json
+{"type": "thread.pullRequests", "threadId": "thr_…", "payload": {"threadId": "thr_…", "pullRequests": [
+ {"number": 128, "title": "Add login", "url": "https://github.com/acme/shop/pull/128", "state": "open",
+  "checks": "running", "repository": "acme/shop", "branch": "feature/login"}]}}
+```
+
+- `state`: `open`, `draft`, `merged`, `closed`. `checks`: `running`, `passed`, `failed`; absent when there are none.
+- The most relevant first: open, draft, merged, closed, then the newest. A repo thread has at most one (of
+  `Thread.branch`); a workspace thread one for each of its lanes that has one.
+- A pull request belongs to a branch when its head is that branch in the repository the branch is pushed to (for a fork,
+  it is looked for in the repository it was forked from too). Never for the default branch, never another fork's branch of
+  the same name, and not one that was merged or closed before the thread began, unless its last commit is the branch's.
+- Source: one `gh api graphql` query for each repository, read-only, with the user's own sign-in and a 15 s limit. Asked
+  for a new branch, after a push or `gh pr …` (3 s and 30 s later), at a turn's end (once a minute at most), every 5
+  minutes (1 minute while checks run) while a thread of the repository worked within the last 2 hours, and when an app
+  connects and an open one was last read over 30 minutes ago. Not stored.
+- Without `gh`, signed out, offline, or a remote that is not on github.com: no error, nothing to show.
+- Swift: `EventType.threadPullRequests`; the memberwise initializers of `EventPayload` and `StateSnapshot` gained
+  `pullRequests:`.
 
 ## Client checklist (Branches, Workspaces)
 

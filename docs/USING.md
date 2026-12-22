@@ -169,6 +169,13 @@ ccx thread list
   coloured cells stay opaque.
 - **Fork:** "Fork thread" in the thread header, Fork in a row's right-click or ⋯ menu, `/branch` in the TUI, or
   `ccx thread fork <thread>`. The fork opens in a new tab.
+- **Pull requests:** a thread whose branch has a pull request on GitHub shows its number in the sidebar and in the
+  thread's header: green is open, grey a draft, purple merged, red closed. While it is open, a mark tells its checks: ✓
+  passed, × failed, a dotted circle still running. Click it to open the page; right-click for **Open** and **Copy Link**
+  (also in the thread's own menu). A workspace thread shows the most relevant one of its lanes and **+2** for the others.
+  Undercut reads them with your own `gh`, so install the GitHub CLI and sign in once (`gh auth login`); without it nothing shows.
+  They are read again after a push or `gh pr …`, when Claude ends a turn, and every few minutes in repositories you
+  work in. The default branch never shows one, and only github.com is supported.
 - **Lanes** (workspaces only): when a session runs `git worktree add` in a child repo, the worktree shows up under
   that thread as a lane; lanes no thread claimed are behind the workspace header's **⎇ N** button. Click a lane to open
   a shell in it; the **⎇ N** in the thread's row folds its lanes to that count and back (←/→ with the keyboard). Undercut only watches lanes; it never creates or deletes them. If two live threads use the same lane, you get a warning (nothing is blocked). `ccx lanes` lists them.
