@@ -40,7 +40,11 @@ struct ChatRow: View {
         case .timestamp(_, let date):
             Text(ChatTime.stamp(date)).font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary).frame(maxWidth: .infinity)
         case .note(let m):
-            Text(m.noteText).font(.system(size: 12 * k)).foregroundStyle(Chrome.textTertiary)
+            if let printed = m.printedLines {
+                MarkdownBlocksView(blocks: [MarkdownBlock(id: 0, kind: .code(m.command ?? "Output", printed))], settled: false)
+            } else {
+                Text(m.noteText).font(.system(size: 12 * k)).foregroundStyle(Chrome.textTertiary)
+            }
         case .thinking, .orphanResult, .turnActions:
             // Grouped into activity, or replaced by a copy action per reply.
             EmptyView()

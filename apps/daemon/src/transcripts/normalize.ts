@@ -9,6 +9,7 @@
 
 import type { TranscriptMessageOf } from "@ccx/protocol";
 import type { LineContext, NormalizedLine, TaskNotification, TranscriptNormalizer } from "../interfaces";
+import { stripAnsi } from "../tmux/screen";
 import { imageRefs } from "./media";
 
 /** Per-message text cap (characters). Longer text is cut and the message gets `truncated: true`. */
@@ -95,7 +96,9 @@ const SHOWN_SYSTEM_SUBTYPES = new Set([
 /** `system` subtypes deliberately not shown. */
 const HIDDEN_SYSTEM_SUBTYPES = new Set(["stop_hook_summary", "bridge_status"]);
 
-function clip(text: string, max = MAX_TEXT_CHARS): { text: string; truncated: boolean } {
+/** At most `max` characters, without the colours of a terminal (output of `/context`, `!` commands and tools). */
+function clip(raw: string, max = MAX_TEXT_CHARS): { text: string; truncated: boolean } {
+  const text = raw.includes("\x1b") ? stripAnsi(raw) : raw;
   return text.length <= max ? { text, truncated: false } : { text: text.slice(0, max), truncated: true };
 }
 

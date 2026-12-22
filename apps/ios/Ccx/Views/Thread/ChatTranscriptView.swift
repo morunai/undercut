@@ -349,9 +349,13 @@ private struct ChatRow: View {
                 TurnActions(text: text, date: date)
             }
         case .note(let m):
-            Text(m.noteText)
-                .font(ChatStyle.meta)
-                .foregroundStyle(ChatStyle.muted)
+            if let printed = m.printedLines {
+                CodeBlock(code: printed, language: m.command ?? "Output", header: true)
+            } else {
+                Text(m.noteText)
+                    .font(ChatStyle.meta)
+                    .foregroundStyle(ChatStyle.muted)
+            }
         }
     }
 }

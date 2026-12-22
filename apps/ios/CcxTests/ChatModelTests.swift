@@ -12,6 +12,18 @@ struct ChatModelTests {
                      toolUseId: id, input: input, content: content, isError: kind == .toolResult ? false : nil)
     }
 
+    @Test func whatACommandPrintedIsLaidOutAndAModelListReadIsNotShown() {
+        func command(_ uuid: String, _ fields: [String: JSONValue]) -> TranscriptMessage { m(.localCommand, uuid, at: 1).patched(fields) }
+        let context = command("c", ["output": .string("\nContext usage\n⛁ ⛁ ⛶\n")])
+        #expect(context.printedLines == "Context usage\n⛁ ⛁ ⛶")
+        let set = command("s", ["output": .string("Set model to `Sonnet` for this session only")])
+        #expect(set.printedLines == nil)
+        #expect(set.noteText == "Set model to Sonnet for this session only")
+        let quiet = [command("m", ["command": .string("/model")]), command("k", ["output": .string("Kept model as `Opus`")])]
+        #expect(quiet.allSatisfy(\.isUnseen))
+        #expect(!set.isUnseen && !command("h", ["command": .string("/model haiku")]).isUnseen)
+    }
+
     @Test func groupsToolsSeparatesAgentsAndAddsTimestampsAndTurnActions() {
         let items = ChatItem.grouped(from: [
             m(.user, "u1", at: 0, text: "hi"),

@@ -584,7 +584,12 @@ extension TranscriptMessage {
     /// System lines the chat leaves out: a turn's duration, and an API error without text (Claude Code tries again by
     /// itself, and writes the text when it gives up).
     var isUnseen: Bool {
-        kind == .system && (subtype == "turn_duration" || (subtype == "api_error" && (text ?? "").isEmpty))
+        switch kind {
+        case .system: subtype == "turn_duration" || (subtype == "api_error" && (text ?? "").isEmpty)
+        // What `/model` did is in its output; closed without a choice (the list of models is read from it) it did nothing.
+        case .localCommand: command == "/model" && output == nil || output?.hasPrefix("Kept model as") == true
+        default: false
+        }
     }
 
     var chatError: ChatError? { ChatError(self) }
@@ -604,6 +609,12 @@ extension TranscriptMessage {
     /// Claude Code's own line about a stopped turn, written as if the user had said it.
     var isInterruption: Bool { kind == .user && text?.hasPrefix("[Request interrupted by user") == true }
 
+    /// What a command printed when that is more than a line, like `/context`: laid out for a terminal.
+    var printedLines: String? {
+        guard kind == .localCommand, let text = output?.trimmingCharacters(in: .newlines), text.contains("\n") else { return nil }
+        return text
+    }
+
     /// One line for `.note` items.
     var noteText: String {
         switch kind {
@@ -611,7 +622,7 @@ extension TranscriptMessage {
         case .system where subtype == "turn_duration":
             durationMS.map { "Turn took \(Format.duration(Double($0) / 1000))" } ?? "Turn ended"
         case .system: text ?? subtype ?? "system"
-        case .localCommand: [command, output].compactMap { $0 }.joined(separator: " → ")
+        case .localCommand: [command, output?.replacing("`", with: "")].compactMap { $0 }.joined(separator: " → ")
         case .taskNotification: "\(summary ?? taskID ?? "task") · \(status ?? "")"
         default: text ?? ""
         }

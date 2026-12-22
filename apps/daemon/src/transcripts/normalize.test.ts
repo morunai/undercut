@@ -311,6 +311,13 @@ describe("defensive (D24)", () => {
     expect(m.truncated).toBe(true);
   });
 
+  test("what a command printed comes without the terminal's colours", () => {
+    const content =
+      "<local-command-stdout>\x1b[1mContext usage\x1b[22m\n\x1b[38;2;136;136;136m⛁ \x1b[39mfree</local-command-stdout>";
+    const r = norm.normalizeLine({ type: "system", subtype: "local_command", uuid: "c", content }, { sessionId: "s" });
+    expect(r.messages[0]).toMatchObject({ kind: "local_command", output: "Context usage\n⛁ free" });
+  });
+
   test("compact summary is reported for folding, not as a user message", () => {
     const r = norm.normalizeLine(
       { type: "user", uuid: "s1", parentUuid: "cb", isCompactSummary: true, message: { content: "Summary" } },
