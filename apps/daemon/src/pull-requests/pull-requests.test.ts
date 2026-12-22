@@ -462,6 +462,9 @@ describe("PullRequestTracker", () => {
     await settle();
     expect(shown("t1")).toEqual([3, 4]);
     expect(hub.calls).toHaveLength(2);
+    lanes = lanes.slice(1);
+    bus.publish("lane.removed", { laneId: "l1", projectId: "p" }, "t1");
+    expect(shown("t1")).toEqual([3]);
   });
 
   test("signed out or offline: silent, what is known stays, and tries get rarer", async () => {

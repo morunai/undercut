@@ -94,8 +94,9 @@ export class PullRequestTracker {
         case "thread.updated":
           this.branchesMayHaveChanged(e.payload.thread);
           break;
-        case "lane.updated": {
-          const thread = e.payload.lane.threadId ? this.deps.store.getThread(e.payload.lane.threadId) : undefined;
+        case "lane.updated":
+        case "lane.removed": {
+          const thread = e.threadId ? this.deps.store.getThread(e.threadId) : undefined;
           if (thread) this.branchesMayHaveChanged(thread);
           break;
         }
