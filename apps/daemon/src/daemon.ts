@@ -302,7 +302,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
 
     let activity: ActivityMonitor | undefined;
     let turnWatcher: NeedsInputWatcher | undefined;
-    const recheckTurn = (threadId: string) => turnWatcher?.recheck(threadId);
+    const recheckTurn = (threadId: string, opts?: { ended?: boolean }) => turnWatcher?.recheck(threadId, opts) ?? false;
     let lastRecovery: RecoveryInfo | undefined;
     // Created below (it needs `threads`); the thread service asks it about outside claude processes.
     let elsewhereTracker: ElsewhereTracker | undefined;
@@ -679,7 +679,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         tmux,
         bus,
         clock,
-        onInterrupted: recheckTurn,
+        onTurnOver: recheckTurn,
         ...(opts.activityMs !== undefined ? { intervalMs: opts.activityMs } : {}),
         log,
       });

@@ -276,6 +276,52 @@ describe("turns whose end no hook tells", () => {
     expect(thread()?.status).toBe("working");
   });
 
+  test("after a Stop: busy with the queued prompt → working all along, also with a draft in the box", async () => {
+    screen = BUSY.replace(" · esc to interrupt", "").replace("❯ ", "❯ next idea");
+    expect(watcher.recheck("thr_a", { ended: true })).toBe(true);
+    await watcher.check();
+    await watcher.check();
+    expect(thread()?.status).toBe("working");
+    expect(events.filter((e) => e.type === "thread.status")).toEqual([]);
+  });
+
+  test("after a Stop: a screen that never tells means idle", async () => {
+    screen = "a menu";
+    watcher.recheck("thr_a", { ended: true });
+    await watcher.check();
+    await watcher.check();
+    expect(thread()?.status).toBe("working");
+    clock.advance(6_000);
+    await watcher.check();
+    expect(thread()?.status).toBe("idle");
+    expect(watcher.watching).toEqual([]);
+  });
+
+  test("a second trigger does not start the count again", async () => {
+    await watcher.stop();
+    watcher = new NeedsInputWatcher({
+      store,
+      bus,
+      threads,
+      tmux: { capturePane: async () => screen },
+      clock,
+      intervalMs: 60_000,
+      recheckDelaysMs: [5, 60],
+    });
+    watcher.start();
+    screen = PROMPT;
+    watcher.recheck("thr_a");
+    await Bun.sleep(30);
+    expect(watcher.recheck("thr_a")).toBe(true);
+    await Bun.sleep(60);
+    expect(thread()?.status).toBe("idle");
+  });
+
+  test("no pane, no answer", () => {
+    store.updateThread("thr_a", { tmuxPaneId: null });
+    expect(watcher.recheck("thr_a", { ended: true })).toBe(false);
+  });
+
   test("Claude's own line about an interruption starts the check, an old one does not", async () => {
     screen = PROMPT;
     const appended = (ts: number) =>

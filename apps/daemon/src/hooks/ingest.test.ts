@@ -347,6 +347,46 @@ describe("status (ADR 0001 §3.4, Q4, Q8)", () => {
     expect(store.getSession("s1")).toMatchObject({ endReason: "prompt_input_exit", endedAt: T0 });
   });
 
+  test("a Stop after a prompt sent mid-turn: the screen tells whether Claude goes on", async () => {
+    const asked: [string, unknown][] = [];
+    let hasScreen = true;
+    setup({ recheckTurn: (id, opts) => asked.push([id, opts]) > 0 && hasScreen });
+    await hook("SessionStart", { source: "startup" });
+    await hook("UserPromptSubmit", { prompt: "first" });
+    await hook("Stop");
+    expect(thread().status).toBe("idle"); // nothing queued: no doubt
+    expect(asked).toEqual([]);
+
+    await hook("UserPromptSubmit", { prompt: "first" });
+    clock.advance(60_000);
+    await hook("UserPromptSubmit", { prompt: "second" }); // queued now, read after the Stop
+    clock.advance(60_000);
+    await hook("Stop");
+    expect(thread().status).toBe("working");
+    expect(asked).toEqual([["thr_a", { ended: true }]]);
+    await hook("Stop");
+    expect(thread().status).toBe("idle");
+
+    hasScreen = false;
+    await hook("UserPromptSubmit", { prompt: "first" });
+    await hook("UserPromptSubmit", { prompt: "second" });
+    await hook("Stop");
+    expect(thread().status).toBe("idle");
+  });
+
+  test("/compact: working until it is done; in the middle of a turn it changes nothing", async () => {
+    await hook("SessionStart", { source: "startup" });
+    await hook("PreCompact", { trigger: "manual" });
+    expect(thread().status).toBe("working");
+    await hook("PostCompact", { trigger: "manual" });
+    expect(thread().status).toBe("idle");
+
+    await hook("UserPromptSubmit", { prompt: "first" });
+    await hook("PreCompact", { trigger: "auto" });
+    await hook("PostCompact", { trigger: "auto" });
+    expect(thread().status).toBe("working");
+  });
+
   test("a Stop with an assistant message reports a completed turn (sign-in proof); an empty one does not", async () => {
     const turns: string[] = [];
     setup({ onTurnCompleted: (id) => turns.push(id) });

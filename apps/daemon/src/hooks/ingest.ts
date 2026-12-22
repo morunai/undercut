@@ -12,7 +12,9 @@
  *
  * Status (§3.4 table, Q4, Q8): UserPromptSubmit → working; PermissionRequest → needs_input; Notification
  * permission_prompt → needs_input (backup, push only when no card is pending); PreToolUse / PostToolUse /
- * a decision / a hook disconnect leave needs_input once nothing is pending; Stop and idle_prompt → idle;
+ * a decision / a hook disconnect leave needs_input once nothing is pending; Stop and idle_prompt → idle (a Stop
+ * after a prompt sent mid-turn only once the screen agrees: a queued prompt's turn begins without a hook);
+ * /compact: PreCompact → working, PostCompact → idle;
  * SessionEnd (not /clear, not /branch) → exited. `done` is never derived and is not overwritten by the
  * passive idle/exited transitions (it is by new activity: working, needs_input).
  *
@@ -112,8 +114,8 @@ export interface HookIngestServiceDeps {
   onClaudePid?: (pid: number, sessionId: string) => void;
   /** A turn finished with an assistant message (Stop): claude reached its backend (prerequisites: signed in). */
   onTurnCompleted?: (threadId: string) => void;
-  /** A Stop right after a prompt sent mid-turn: maybe the turn before it (NeedsInputWatcher.recheck). */
-  recheckTurn?: (threadId: string) => void;
+  /** Let the screen tell whether Claude goes on after this (NeedsInputWatcher.recheck). False: it cannot. */
+  recheckTurn?: (threadId: string, opts: { ended: boolean }) => boolean;
   /** Pending permission cards per thread beyond which PermissionRequest answers `{}`. Default 16. */
   maxPendingPerThread?: number;
   fileExists?: (path: string) => boolean;
@@ -124,8 +126,6 @@ const SOURCES: readonly SessionSource[] = ["startup", "resume", "clear", "compac
 const THREAD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const PERMISSION_MODE_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const BIG = 2 * 1024 * 1024;
-/** A Stop this soon after a prompt sent mid-turn may belong to the turn before it. */
-const QUEUE_RACE_MS = 2_000;
 const MAX_PIDS = 1024;
 /** How long a SessionEnd(reason=resume) is taken as the parent of the next unknown fork id (/branch). */
 const BRANCH_WINDOW_MS = 60_000;
@@ -145,8 +145,8 @@ export class DaemonHookIngest implements HookIngest {
   private readonly background = new Set<Promise<unknown>>();
   private readonly statuslines: StatuslineRelay;
   private readonly liveText: LiveText;
-  /** Threads whose last prompt came while they worked: when. */
-  private readonly midTurn = new Map<string, number>();
+  /** Threads that got a prompt while they worked, since their last Stop. */
+  private readonly midTurn = new Set<string>();
 
   constructor(private readonly deps: HookIngestServiceDeps) {
     const rl = deps.rateLimit === undefined ? DEFAULT_HOOK_RATE_LIMIT : deps.rateLimit;
@@ -255,7 +255,10 @@ export class DaemonHookIngest implements HookIngest {
         break;
       case "PreCompact":
       case "PostCompact":
-        // Optional UI marker only (§3.4); compaction keeps the session id (D9).
+        // Compaction keeps the session id (D9). /compact is no turn (no prompt hook, no Stop); `auto` happens in one.
+        if (str(p, "trigger", 32) !== "manual") break;
+        if (event === "PreCompact") this.setStatus(thread.id, "working");
+        else this.turnEnded(thread.id, true);
         break;
     }
     if (sid) this.trackTranscript(thread.id, sid, p);
@@ -581,7 +584,7 @@ export class DaemonHookIngest implements HookIngest {
     } else {
       // D16: a real prompt means any open card of the main agent was answered in the terminal.
       this.deps.permissions?.cancelForSession(sid, "answered_in_terminal", { agentId: null });
-      if (this.deps.store.getThread(thread.id)?.status === "working") this.midTurn.set(thread.id, now);
+      if (this.deps.store.getThread(thread.id)?.status === "working") this.midTurn.add(thread.id);
       else this.midTurn.delete(thread.id);
       this.setStatus(thread.id, "working");
       // The first prompt titles a thread that still has its placeholder ("New thread", "Terminal").
@@ -612,11 +615,8 @@ export class DaemonHookIngest implements HookIngest {
   private onStop(thread: Thread, sid: string, p: Payload, now: number): void {
     this.deps.permissions?.cancelForSession(sid, "answered_in_terminal", { agentId: null });
     this.applyAgents("Stop", thread, sid, p, now);
-    this.setStatus(thread.id, "idle");
-    // The two hooks of a queued prompt race: this turn's Stop and the next one's UserPromptSubmit.
-    const queuedAt = this.midTurn.get(thread.id);
-    this.midTurn.delete(thread.id);
-    if (queuedAt !== undefined && now - queuedAt < QUEUE_RACE_MS) this.deps.recheckTurn?.(thread.id);
+    // Claude Code runs a queued prompt's hook when it is queued: nothing tells that its turn begins after this Stop.
+    this.turnEnded(thread.id, this.midTurn.delete(thread.id));
     const message = str(p, "last_assistant_message", BIG);
     if (message) this.deps.onTurnCompleted?.(thread.id);
     if (message) {
@@ -718,6 +718,13 @@ export class DaemonHookIngest implements HookIngest {
     if (!current || current.status === next) return;
     if (current.status === "done" && (next === "idle" || next === "exited")) return;
     this.deps.threads.setStatus(threadId, next);
+  }
+
+  /** `unsure`: Claude may go on with a queued prompt; the thread stays `working` until its screen has told. */
+  private turnEnded(threadId: string, unsure: boolean): void {
+    const working = this.deps.store.getThread(threadId)?.status === "working";
+    if (unsure && working && this.deps.recheckTurn?.(threadId, { ended: true })) return;
+    this.setStatus(threadId, "idle");
   }
 
   private leaveNeedsInput(threadId: string): void {
