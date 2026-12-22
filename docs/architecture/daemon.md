@@ -45,6 +45,7 @@ apps/daemon/src/
                             for the periodic scans only when something may have changed
   lanes/                    ADR 0003: child repos of a workspace, `git worktree list` scans, LaneTracker
                             (attribution, lane.conflict, lane shell windows)
+  pull-requests/            pull requests of the threads' branches: gh query, remotes, PullRequestTracker
   threads/                  ThreadService, launch argv/env (+ --settings hooks), PaneMonitor (D28),
                             mcp-caps.ts: MCP spawn caps / H3 project rule / H5 prompt audit (0002 D17, C25-C27),
                             activity.ts: working indicator scraped from the pane (thread.activity),
@@ -84,6 +85,7 @@ Wiring happens in one place: `daemon.ts` (`startDaemon`), run by `ccx daemon` (`
 | `ScreenInspector` | threads/ (over tmux) | `capture-pane` → `ready \| dialog \| trust \| input_pending \| unknown` |
 | `PtyBridge`, `PtySession` | pty/ | WS `/v1/threads/:id/pty` and `/v1/lanes/:id/pty` ⇄ `tmux attach` of a view session |
 | `LaneTracker` (class) | lanes/ | ADR 0003: observed lanes, `observeHook`, `openShell`, snapshots' `lanes` |
+| `PullRequestTracker` (class) | pull-requests/ | GitHub pull requests of the threads' branches through the user's `gh`: when a repository is asked, `thread.pullRequests`, snapshots' `pullRequests` |
 | `ThreadService` | threads/ | projects/threads/forks/prompts/open/trust; publishes events |
 | `HookIngest` (+ `HookContext`) | hooks/ | all hook semantics; holds PermissionRequest open |
 | `UnmanagedSessions` | hooks/ | principle 4: adopt sessions started outside ccx |

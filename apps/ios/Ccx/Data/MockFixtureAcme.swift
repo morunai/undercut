@@ -108,6 +108,18 @@ extension MockFixture {
             activity(S.timezone, "Cogitating", "✻", started: 48, tokens: 1300),
         ] { state.activities[a.threadID] = a }
 
+        func pullRequest(_ number: Int, _ repo: String, _ branch: String, _ title: String, _ prState: PullRequestState,
+                         _ checks: PullRequestChecks?) -> PullRequest {
+            PullRequest(branch: branch, checks: checks, number: number, repository: "acme/\(repo)", state: prState, title: title,
+                        url: "https://github.com/acme/\(repo)/pull/\(number)")
+        }
+        state.pullRequests = [
+            S.unifyLogin: [pullRequest(412, "web", "tkt-1280-unify-login", "One checkout login", .pullRequestStateOpen, .running),
+                           pullRequest(88, "auth-api", "tkt-1280-unify-login", "Accept the checkout session", .draft, .passed)],
+            S.csvExport: [pullRequest(407, "web", "tkt-1302-csv", "Export orders as CSV", .pullRequestStateOpen, .passed)],
+            S.bannerOverlap: [pullRequest(398, "web", "1379-banner", "Keep the cookie banner clear of the footer", .merged, .passed)],
+        ]
+
         let editInput: [String: JSONValue] = [
             "file_path": .string("\(root)/web-embed/src/components/CheckoutDialog.tsx"),
             "old_string": .string("window.top.location.href = loginUrl"),

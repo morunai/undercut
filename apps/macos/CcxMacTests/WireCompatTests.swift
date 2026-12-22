@@ -108,6 +108,8 @@ final class WireCompatTests: XCTestCase {
         newer["threads"] = [Fixtures.threadJSON(status: "pondering", kind: "robot"), Fixtures.threadJSON(id: "b", extra: ["openElsewhere": true])]
         newer["groups"] = [group.merging(["color": "ultraviolet"]) { $1 }]
         newer["activities"] = [["threadId": "thr_1", "state": "napping"]]
+        state["pullRequests"] = [["threadId": "thr_1", "pullRequests": [Fixtures.pullRequestJSON()]]]
+        newer["pullRequests"] = [["threadId": "thr_1", "pullRequests": [Fixtures.pullRequestJSON(state: "queued")]]]
         newer["projects"] = [Fixtures.projectJSON().merging(["kind": "galaxy"]) { $1 }]
         let activity: [String: Any] = ["threadId": "thr_1", "state": "working", "verb": "Ideating", "text": "✶ Ideating…", "updatedAt": 1, "elapsedSec": 3]
         let events: [(String, [String: Any])] = [
@@ -119,6 +121,8 @@ final class WireCompatTests: XCTestCase {
             ("thread.status", ["threadId": "thr_1", "status": "pondering"]),
             ("thread.activity", ["threadId": "thr_1", "activity": activity]), ("thread.activity", ["threadId": "thr_1", "activity": NSNull()]),
             ("thread.activity", ["threadId": "thr_1", "activity": ["state": "napping"]]), ("thread.activity", ["threadId": "thr_1"]),
+            ("thread.pullRequests", ["threadId": "thr_1", "pullRequests": [Fixtures.pullRequestJSON(), Fixtures.pullRequestJSON(3, state: "queued")]]),
+            ("thread.pullRequests", ["threadId": "thr_1", "pullRequests": []]),
             ("agent.started", ["agent": agent]), ("agent.ended", ["agent": agent.merging(["status": "vanished"]) { $1 }]),
             ("statusline", ["statusline": status]), ("lane.updated", ["lane": lane]), ("lane.removed", ["laneId": "ln"]),
             ("lane.conflict", ["lane": lane, "threadIds": ["a", "b"]]),

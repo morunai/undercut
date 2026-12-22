@@ -46,6 +46,9 @@ final class ObservedStateTests: XCTestCase {
               other: .threadUpserted(Fixtures.thread(Fixtures.threadJSON(id: "b", title: "New")))) { _ = s.thread("a") }
         check("activity", own: .threadActivity(threadId: "a", activity: Fixtures.activity("a")),
               other: .threadActivity(threadId: "b", activity: Fixtures.activity("b"))) { _ = s.indicator(for: s.thread("a")!, now: .now) }
+        let pullRequest = Fixtures.decode(PullRequest.self, Fixtures.pullRequestJSON())
+        check("pull requests", own: .threadPullRequests(threadId: "a", pullRequests: [pullRequest]),
+              other: .threadPullRequests(threadId: "b", pullRequests: [pullRequest])) { _ = s.state.pullRequests("a") }
         check("statusline", own: statusline("a"), other: statusline("b")) { _ = s.state.statusline("a") }
         check("agents", own: agent("x", thread: "a"), other: agent("y", thread: "b")) { _ = s.runningAgents(threadId: "a") }
         check("project", own: .threadStatus(threadId: "b", status: .idle), other: .threadStatus(threadId: "c", status: .idle)) {

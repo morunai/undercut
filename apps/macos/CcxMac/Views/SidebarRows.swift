@@ -17,6 +17,7 @@ struct ThreadRow: View {
     var now: Date
     @State private var hover = false
     @State private var dropTarget = false
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         let live = model.store.isConnected
@@ -60,6 +61,7 @@ struct ThreadRow: View {
                 if !row.lanes.isEmpty && !preview {
                     LanesButton(threadId: row.id, count: row.lanes.count, dirty: row.lanes.count(where: \.dirty), folded: lanesFolded)
                 }
+                if !preview { PullRequestBadge(pullRequests: row.pullRequests, style: .plain) }
                 trailing
             }
             .padding(.leading, 4)
@@ -114,6 +116,7 @@ struct ThreadRow: View {
         .accessibilityAction { model.open(.thread(row.id)) }
         .accessibilityAction(named: "Delete") { model.sheet = .deleteThread(row.id) }
         .accessibilityActions {
+            if let link = row.pullRequests.first?.link { Button("Open Pull Request") { openURL(link) } }
             if !row.lanes.isEmpty && !preview {
                 Button(lanesFolded ? "Show Worktrees" : "Hide Worktrees") { model.toggleLanes(row.id) }
             }
@@ -688,6 +691,7 @@ enum SidebarA11y {
         }
         if !row.ports.isEmpty { parts.append("port\(row.ports.count == 1 ? "" : "s") \(row.ports.map(String.init).joined(separator: ", "))") }
         if row.runningAgents > 0 { parts.append("\(row.runningAgents) running in the background") }
+        if let pr = row.pullRequests.first { parts.append(pr.spoken) }
         if row.pinned { parts.append("pinned") }
         if let place = row.place, place != .shell { parts.append(place.text) }
         if let icon = row.pickedIcon { parts.append("icon: \(icon)") }

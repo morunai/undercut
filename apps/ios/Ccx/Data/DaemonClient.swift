@@ -299,6 +299,8 @@ enum DaemonEvent: Sendable {
     case threadStatus(threadId: String, status: ThreadStatus)
     /// The TUI's working / done indicator line (`nil` = cleared).
     case threadActivity(threadId: String, activity: ThreadActivity?)
+    /// All pull requests of the thread's branches (empty: none any more).
+    case threadPullRequests(threadId: String, pullRequests: [PullRequest])
     case sessionUpserted(Session)
     case agentUpserted(Agent)
     case statusline(Statusline)
@@ -345,6 +347,9 @@ extension DaemonEvent {
         case .threadActivity:
             guard let id = p.threadID ?? e.threadID ?? p.activity?.threadID else { return nil }
             self = .threadActivity(threadId: id, activity: p.activity)
+        case .threadPullRequests:
+            guard let id = p.threadID ?? e.threadID else { return nil }
+            self = .threadPullRequests(threadId: id, pullRequests: p.pullRequests ?? [])
         case .threadCreated, .threadUpdated:
             guard let thread = p.thread else { return nil }
             self = .threadUpserted(thread)
@@ -429,6 +434,8 @@ struct DaemonState: Sendable {
     var statuslines: [String: Statusline] = [:]
     /// Thread id → the TUI's working / done line (daemons from 2026-12).
     var activities: [String: ThreadActivity] = [:]
+    /// Thread id → the pull requests of its branches, the most relevant first (daemons with the `pullRequests` capability).
+    var pullRequests: [String: [PullRequest]] = [:]
     /// Pending requests only (like `StateSnapshot.permissions`).
     var permissions: [PermissionRequest] = []
     /// Observed worktrees of workspace projects (ADR 0003).
@@ -460,6 +467,7 @@ struct DaemonState: Sendable {
         agents = s.agents
         statuslines = Dictionary(s.statuslines.map { ($0.threadID, $0) }, uniquingKeysWith: { _, b in b })
         activities = Dictionary((s.activities ?? []).map { ($0.threadID, $0) }, uniquingKeysWith: { _, b in b })
+        pullRequests = Dictionary((s.pullRequests ?? []).map { ($0.threadID, $0.pullRequests) }, uniquingKeysWith: { _, b in b })
         permissions = s.permissions.filter { $0.status == .pending }
         lanes = s.lanes ?? []
         recovery = s.recovery
@@ -483,7 +491,9 @@ struct DaemonState: Sendable {
             statuslines: statuslines.values.sorted { $0.threadID < $1.threadID },
             threads: threads,
             terminals: terminals.isEmpty ? nil : terminals,
-            groups: groups.isEmpty ? nil : groups
+            groups: groups.isEmpty ? nil : groups,
+            pullRequests: pullRequests.isEmpty ? nil : pullRequests.sorted { $0.key < $1.key }
+                .map { ThreadPullRequests(pullRequests: $0.value, threadID: $0.key) }
         )
     }
 
@@ -503,6 +513,7 @@ struct DaemonState: Sendable {
             icons.update(t)
         case .threadRemoved(let id):
             activities[id] = nil
+            pullRequests[id] = nil
             icons.remove(id)
             threads.removeAll { $0.id == id }
             sessions.removeAll { $0.threadID == id }
@@ -517,6 +528,8 @@ struct DaemonState: Sendable {
             }
         case .threadActivity(let tid, let activity):
             activities[tid] = activity
+        case .threadPullRequests(let tid, let list):
+            pullRequests[tid] = list.isEmpty ? nil : list
         case .sessionUpserted(let s):
             Self.upsert(&sessions, s)
         case .agentUpserted(let a):

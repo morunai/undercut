@@ -87,6 +87,8 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Views/Components/ThreadIconTile.swift
         group: Shared
+      - path: ../ios/Ccx/Views/Components/PullRequestBadge.swift
+        group: Shared
       # The daemon the app installs (scripts/bundle-daemon.sh fills it before the build; folder reference).
       - path: CcxMac/Resources/daemon
         type: folder

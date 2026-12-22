@@ -219,6 +219,7 @@ private struct ThreadHeader: View {
             } else if let cwd = thread.workingDirectory {
                 Chip(text: (cwd as NSString).lastPathComponent, symbol: "folder").help(cwd)
             }
+            PullRequestBadge(pullRequests: store.state.pullRequests(thread.id))
             // A Claude thread always has its meters, `ctx –` until it reports, so the header does not jump.
             if !store.isPlainShell(thread) || store.state.statusline(thread.id) != nil || store.state.accountLimits(now: .now) != (nil, nil) {
                 ThreadMeters(thread: thread)

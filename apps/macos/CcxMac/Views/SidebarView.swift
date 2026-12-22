@@ -704,6 +704,11 @@ struct ThreadMenuItems: View {
         if let sid = t.activeSessionID {
             Button("Copy Resume Command") { copy("claude --resume \(sid)") }
         }
+        let pullRequests = model.store.state.pullRequests(t.id)
+        if !pullRequests.isEmpty {
+            Divider()
+            PullRequestMenuItems(pullRequests: pullRequests)
+        }
         Divider()
         Button(t.kind == .terminal ? "End Shell…" : "Delete Thread…", role: .destructive) { model.sheet = .deleteThread(t.id) }
     }

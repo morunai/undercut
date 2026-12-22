@@ -148,6 +148,9 @@ import Foundation
 /// The TUI's working indicator of a thread changed (see ThreadActivity). Sent at most about
 /// once a second per working thread. `activity` absent = nothing to show (cleared).
 ///
+/// The pull requests of a thread changed (see ThreadPullRequests): the full list, empty when
+/// it has none any more.
+///
 /// A Claude session started in a thread (startup, resume, /clear, compaction, fork).
 ///
 /// Session fields changed: transcript located, lineage detected (D5/D6), or SessionEnd.
@@ -256,6 +259,7 @@ public struct EventPayload: Codable {
     public let previousStatus: ThreadStatus?
     public let status: ThreadStatus?
     public let activity: ThreadActivity?
+    public let pullRequests: [PullRequest]?
     public let session: Session?
     public let agent: Agent?
     public let statusline: Statusline?
@@ -296,6 +300,7 @@ public struct EventPayload: Codable {
         case previousStatus = "previousStatus"
         case status = "status"
         case activity = "activity"
+        case pullRequests = "pullRequests"
         case session = "session"
         case agent = "agent"
         case statusline = "statusline"
@@ -323,7 +328,7 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -331,6 +336,7 @@ public struct EventPayload: Codable {
         self.previousStatus = previousStatus
         self.status = status
         self.activity = activity
+        self.pullRequests = pullRequests
         self.session = session
         self.agent = agent
         self.statusline = statusline
@@ -1583,6 +1589,57 @@ public enum ProjectKind: String, Codable {
     case workspace = "workspace"
 }
 
+/// A GitHub pull request of a branch a thread works on, as the user's `gh` last answered.
+// MARK: - PullRequest
+public struct PullRequest: Codable {
+    /// The local branch it was found for.
+    public let branch: String
+    /// Checks and statuses of its last commit together. Absent when there are none.
+    public let checks: PullRequestChecks?
+    public let number: Int
+    /// `owner/name` of the repository it was opened in (for a fork: the repository it was forked
+    /// from).
+    public let repository: String
+    public let state: PullRequestState
+    public let title: String
+    /// Its page: always https://github.com/…
+    public let url: String
+
+    public enum CodingKeys: String, CodingKey {
+        case branch = "branch"
+        case checks = "checks"
+        case number = "number"
+        case repository = "repository"
+        case state = "state"
+        case title = "title"
+        case url = "url"
+    }
+
+    public init(branch: String, checks: PullRequestChecks?, number: Int, repository: String, state: PullRequestState, title: String, url: String) {
+        self.branch = branch
+        self.checks = checks
+        self.number = number
+        self.repository = repository
+        self.state = state
+        self.title = title
+        self.url = url
+    }
+}
+
+/// Checks and statuses of its last commit together. Absent when there are none.
+public enum PullRequestChecks: String, Codable {
+    case failed = "failed"
+    case passed = "passed"
+    case running = "running"
+}
+
+public enum PullRequestState: String, Codable {
+    case closed = "closed"
+    case draft = "draft"
+    case merged = "merged"
+    case pullRequestStateOpen = "open"
+}
+
 /// The last recovery of this daemon run (at start-up, or after the tmux server was lost):
 /// what stopped and which conversations can be resumed. Absent when nothing needed
 /// recovering.
@@ -1823,6 +1880,9 @@ public struct StateSnapshot: Codable {
     /// Pending permission requests only.
     public let permissions: [PermissionRequest]
     public let projects: [Project]
+    /// Threads whose branch has GitHub pull requests. Absent from daemons without the
+    /// `pullRequests` capability.
+    public let pullRequests: [ThreadPullRequests]?
     /// The last recovery of this daemon run (at start-up, or after the tmux server was lost):
     /// what stopped and which conversations can be resumed. Absent when nothing needed
     /// recovering.
@@ -1846,6 +1906,7 @@ public struct StateSnapshot: Codable {
         case lanes = "lanes"
         case permissions = "permissions"
         case projects = "projects"
+        case pullRequests = "pullRequests"
         case recovery = "recovery"
         case seq = "seq"
         case sessions = "sessions"
@@ -1855,13 +1916,14 @@ public struct StateSnapshot: Codable {
         case worktrees = "worktrees"
     }
 
-    public init(activities: [ThreadActivity]?, agents: [Agent], groups: [ThreadGroup]?, lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], terminals: [AuxTerminal]?, threads: [Thread], worktrees: [ProjectWorktree]?) {
+    public init(activities: [ThreadActivity]?, agents: [Agent], groups: [ThreadGroup]?, lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], pullRequests: [ThreadPullRequests]?, recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], terminals: [AuxTerminal]?, threads: [Thread], worktrees: [ProjectWorktree]?) {
         self.activities = activities
         self.agents = agents
         self.groups = groups
         self.lanes = lanes
         self.permissions = permissions
         self.projects = projects
+        self.pullRequests = pullRequests
         self.recovery = recovery
         self.seq = seq
         self.sessions = sessions
@@ -1869,6 +1931,25 @@ public struct StateSnapshot: Codable {
         self.terminals = terminals
         self.threads = threads
         self.worktrees = worktrees
+    }
+}
+
+/// Pull requests of the branches a thread works on: the thread's own branch, or the branches
+/// of its lanes (workspace projects). The most relevant first: open, draft, merged, closed,
+/// then the newest.
+// MARK: - ThreadPullRequests
+public struct ThreadPullRequests: Codable {
+    public let pullRequests: [PullRequest]
+    public let threadID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case pullRequests = "pullRequests"
+        case threadID = "threadId"
+    }
+
+    public init(pullRequests: [PullRequest], threadID: String) {
+        self.pullRequests = pullRequests
+        self.threadID = threadID
     }
 }
 
@@ -2486,6 +2567,7 @@ public enum EventType: String, Codable {
     case threadActivity = "thread.activity"
     case threadCreated = "thread.created"
     case threadDeleted = "thread.deleted"
+    case threadPullRequests = "thread.pullRequests"
     case threadStatus = "thread.status"
     case threadUpdated = "thread.updated"
     case transcriptAppended = "transcript.appended"
