@@ -22,6 +22,8 @@ final class PtyConnection {
     /// `pty-…` from the `ready` frame: what `POST …/size-control` takes.
     private(set) var clientId: String?
     private(set) var role: PtyRole?
+    /// The daemon scrolls one line per wheel report; older ones five.
+    private(set) var scrollsByLine = false
 
     /// Whether attaching again can help: the connection was lost, as opposed to a program that ended or a refusal.
     private(set) var canReattach = false
@@ -234,6 +236,7 @@ final class PtyConnection {
             case .ready:
                 clientId = msg.clientID ?? clientId
                 role = msg.role ?? role
+                scrollsByLine = msg.lineScroll == true
                 attachTimer?.cancel()
                 state = .ready
                 startPinging()

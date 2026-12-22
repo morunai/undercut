@@ -68,4 +68,28 @@ struct TerminalKeyBarTests {
             try picture.pngData()?.write(to: URL(filePath: folder).appending(path: "terminal-keys.png"))
         }
     }
+
+    @Test func aDragBecomesWholeWheelReports() {
+        var steps = WheelSteps()
+        #expect(steps.take(0, step: 13) == 0)
+        #expect(steps.take(12, step: 13) == 0)
+        #expect(steps.take(2, step: 13) == 1) // 1 left over
+        #expect(steps.take(38, step: 13) == 3)
+        #expect(steps.take(-12, step: 13) == 0)
+        #expect(steps.take(-28, step: 13) == -3)
+    }
+
+    /// Zoomed in on the Mac's grid a drag pans; otherwise it is for the terminal.
+    @MainActor @Test func aDragScrollsUnlessThereIsSomethingToPan() {
+        let terminal = SizedTerminalView(frame: CGRect(x: 0, y: 0, width: 402, height: 600), font: .monospacedSystemFont(ofSize: 10, weight: .regular))
+        let zoom = TerminalZoomView(terminal: terminal)
+        zoom.layoutIfNeeded()
+        #expect(zoom.fitsHeight && terminal.frame.size == zoom.bounds.size)
+        zoom.setGrid(.init(cols: 120, rows: 36))
+        zoom.layoutIfNeeded()
+        #expect(zoom.fitsHeight)
+        zoom.zoomScale = zoom.maximumZoomScale
+        #expect(!zoom.fitsHeight)
+        #expect(!terminal.isScrollEnabled && !terminal.allowMouseReporting)
+    }
 }

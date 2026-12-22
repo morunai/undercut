@@ -66,3 +66,16 @@ enum TerminalSizing {
         return "Mac size · \(size)"
     }
 }
+
+/// A finger's way over the terminal in whole wheel reports; what is left over counts for the next one.
+struct WheelSteps {
+    private var rest: CGFloat = 0
+
+    /// Reports for another `distance`: positive when the finger moves down, towards earlier output.
+    mutating func take(_ distance: CGFloat, step: CGFloat) -> Int {
+        rest += distance
+        let n = Int(rest / step)
+        rest -= CGFloat(n) * step
+        return n
+    }
+}

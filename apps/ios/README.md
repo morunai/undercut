@@ -60,7 +60,8 @@ Bedrock, GLM, …): it only talks to the Undercut daemon, never to Anthropic, an
   ways, `resize` text frames. No SSH. It is the same tmux window as on the Mac, in a view session with the status bar
   off. The phone attaches as a **viewer** (QA Q3): it never resizes the Mac's window. It renders the window at the
   controller's columns × rows (`GET …/size-control`, polled every 3 s and on `role` frames), fitted to the phone's
-  width; pinch to zoom, drag to pan. The chip "Mac size · 120×36" explains this and offers "Use This iPhone's Size"
+  width; pinch to zoom, then drag to pan. Otherwise a drag scrolls: it goes out as mouse wheel reports, one per line
+  (`?lineScroll=true`). Taps are never reported to the program. The chip "Mac size · 120×36" explains this and offers "Use This iPhone's Size"
   (`POST …/size-control` with its own `clientId`) and "Give the Size Back". Lane shells attach as `primary`.
 - **Workspace lanes** (ADR 0003): the thread header's branch menu lists the git worktrees the session created;
   tapping one opens a shell in it (`POST /v1/lanes/:id/shell` + `WS /v1/lanes/:id/pty`).
@@ -173,7 +174,7 @@ IOS_E2E_ROOT=/path/to/scratch IOS_E2E_SIMULATOR_ID=<udid> bun apps/ios/e2e/run-p
 
 Starts an isolated daemon (temp `CCX_HOME`, tmux `-L ccx-ios-pair`, port 47891, `CCX_TAILSCALE=off`,
 `CCX_PAIRING_ALLOW_LOOPBACK=1` so the simulator may claim), opens the pairing window, approves the phone's claim through
-the loopback API, plays the Mac's terminal at 120×36, waits until the phone takes size control, revokes the device, and
+the loopback API, plays the Mac's terminal at 120×36, waits until the phone takes size control and has scrolled and tapped in the terminal, revokes the device, and
 runs `LivePairingE2ETests` for the phone side. Screenshots: `screenshots/final/live-*.png`.
 
 ## End to end against a real daemon and real claude

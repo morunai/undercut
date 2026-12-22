@@ -322,6 +322,7 @@ final class LiveDaemonClient: DaemonClient {
             URLQueryItem(name: "cols", value: String(Self.clamp(cols))),
             URLQueryItem(name: "rows", value: String(Self.clamp(rows))),
             URLQueryItem(name: "role", value: role.rawValue),
+            URLQueryItem(name: "lineScroll", value: "true"),
         ])
         return authorized(URLRequest(url: url))
     }

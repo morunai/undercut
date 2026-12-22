@@ -6,7 +6,7 @@ import XCTest
 /// this device. Skipped without `TEST_RUNNER_CCX_PAIR_*`.
 ///
 /// Flow: Enter code → waiting for approval → paired (device token in the Keychain) → projects → the terminal tab as a
-/// viewer at the Mac's size → "Use this iPhone's size" → revoked on the Mac → back to pairing with the explanation.
+/// viewer at the Mac's size → "Use this iPhone's size" → a drag scrolls, a tap pastes nothing → revoked on the Mac → back to pairing with the explanation.
 final class LivePairingE2ETests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
@@ -84,7 +84,33 @@ final class LivePairingE2ETests: XCTestCase {
         wait(for: size, "NOT label CONTAINS %@", "· 120×", timeout: 10)
         screenshot(app, "live-phone-size")
 
-        // 6. The driver revokes this device on the Mac: back to pairing, with the reason.
+        // 6. With the keyboard up a drag scrolls tmux's history and back, and neither it nor a tap pastes (the driver left
+        // a tmux buffer for a middle click to paste). Then tell the driver, which looks at the pane itself.
+        screen.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.typeText("clear; seq 1 300\n")
+        let last = #"(?s).*\n300(\n.*)?"#
+        wait(for: screen, "value MATCHES %@", last, timeout: 15)
+        func drag(from: CGFloat, to: CGFloat) {
+            screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
+                .press(forDuration: 0.05, thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)))
+        }
+        drag(from: 0.2, to: 0.9)
+        wait(for: screen, "NOT value MATCHES %@", last, timeout: 5)
+        screenshot(app, "live-scrolled-back")
+        drag(from: 0.9, to: 0.1)
+        drag(from: 0.9, to: 0.1)
+        wait(for: screen, "value MATCHES %@", last, timeout: 5)
+        for x in [0.3, 0.6] {
+            screen.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.4)).tap()
+            Thread.sleep(forTimeInterval: 1)
+        }
+        XCTAssertFalse((screen.value as? String ?? "").contains("MIDDLE-CLICK"))
+        app.typeText("echo phone-is-done\n")
+        wait(for: screen, "value CONTAINS %@", "\nphone-is-done", timeout: 10)
+        screenshot(app, "live-scrolled-and-tapped")
+
+        // 7. The driver revokes this device on the Mac: back to pairing, with the reason.
         let notice = app.element("pairing.notice")
         XCTAssertTrue(notice.waitForExistence(timeout: 60), "revocation never reached the app")
         screenshot(app, "live-revoked")
