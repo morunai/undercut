@@ -198,6 +198,8 @@ final class ChatGlide {
     weak var view: NSScrollView?
     private var task: Task<Void, Never>?
     var isRunning: Bool { task != nil }
+    /// Sent to the end, and not seen there yet: what arrives meanwhile is followed too.
+    var isHeading = false
 
     func stop() {
         task?.cancel()
@@ -211,14 +213,18 @@ final class ChatGlide {
         let clip = view.contentView, begin = Date.now
         func end() -> CGFloat { max(0, document.frame.height - clip.bounds.height) }
         let distance = end() - clip.bounds.minY
-        var last = clip.bounds.minY
+        var last = clip.bounds.minY, height = document.frame.height
         task = Task { [weak self] in
             var t = 0.0
             while t < 1 {
                 try? await Task.sleep(for: .milliseconds(8))
                 if Task.isCancelled { return }
-                // Higher than it was put: the reader takes over.
-                if clip.bounds.minY < min(last, end()) - 0.5 { break }
+                // Higher than it was put: the reader takes over. Not when the rows changed: letting old ones go moves it too.
+                if document.frame.height == height, clip.bounds.minY < min(last, end()) - 0.5 {
+                    self?.isHeading = false
+                    break
+                }
+                height = document.frame.height
                 t = min(1, Date.now.timeIntervalSince(begin) / 0.25)
                 last = max(0, end() - distance * pow(1 - t, 3))
                 clip.scroll(to: NSPoint(x: 0, y: last))
@@ -372,7 +378,9 @@ private struct ChatColumn: View {
                 if end.isAway { end.isAway = false }
                 if lastTurnOpen, !isWorking { lastTurnOpen = false }
             }
-            guard !end.isOpening, new.shouldFollow(from: old, gliding: scroll.glide.isRunning) else {
+            let heading = scroll.glide.isRunning || scroll.glide.isHeading
+            if !scroll.glide.isRunning { scroll.glide.isHeading = false }
+            guard !end.isOpening, new.shouldFollow(from: old, gliding: heading) else {
                 if new.isFarFromEnd, !scroll.glide.isRunning, !end.isAway {
                     end.hasNews = false
                     end.isAway = true
@@ -401,6 +409,7 @@ private struct ChatColumn: View {
 
     /// Glides only a short way and never under Reduce Motion; otherwise it is there at once.
     private func goToEnd(gliding: Bool) {
+        scroll.glide.isHeading = true
         if gliding, !reduceMotion, scroll.glide.isRunning || scroll.position?.isNearEnd == true, scroll.glide.start() { return }
         scroll.glide.stop()
         proxy.scrollTo("chat-end", anchor: .bottom)

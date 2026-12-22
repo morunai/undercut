@@ -282,6 +282,39 @@ final class ChatFeedTests: XCTestCase {
         XCTAssertTrue(store.feed(main).queued.isEmpty)
     }
 
+    /// Rows above are let go and new ones arrive between two steps of a glide: that is not the reader scrolling up.
+    func testAGlideGoesOnWhenTheRowsChangeUnderIt() async throws {
+        final class Rows: NSView { override var isFlipped: Bool { true } }
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 400))
+        let rows = Rows(frame: NSRect(x: 0, y: 0, width: 300, height: 3_000)), glide = ChatGlide()
+        scroll.documentView = rows
+        glide.view = scroll
+        func place(_ y: CGFloat) {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        place(2_400)
+        glide.isHeading = true
+        XCTAssertTrue(glide.start())
+        try await Task.sleep(for: .milliseconds(60))
+        rows.setFrameSize(NSSize(width: 300, height: 1_500))
+        place(1_100)
+        rows.setFrameSize(NSSize(width: 300, height: 2_000))
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(glide.isRunning)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 1_600, accuracy: 1, "at the new end")
+
+        // The reader, over the same rows: the chat is theirs.
+        place(1_300)
+        glide.isHeading = true
+        XCTAssertTrue(glide.start())
+        try await Task.sleep(for: .milliseconds(60))
+        place(1_000)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(scroll.contentView.bounds.minY, 1_000, accuracy: 1)
+        XCTAssertFalse(glide.isRunning || glide.isHeading)
+    }
+
     /// Following the end across many messages (rows above are let go meanwhile); a reader further up is not moved.
     func testTheChatFollowsItsEndAndLeavesAReaderAlone() async throws {
         let api = FakeAPI()
