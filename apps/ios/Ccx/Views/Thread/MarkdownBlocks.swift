@@ -104,6 +104,7 @@ enum MarkdownParser {
         var blocks: [MarkdownBlock] = []
         var paragraph: [String] = []
         var listItems: [MarkdownBlock.ListItem] = []
+        var afterBlank = false
         var quote: [String] = []
         var lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")[...]
 
@@ -124,26 +125,42 @@ enum MarkdownParser {
             add(.quote(inline(source), source: source))
             quote = []
         }
+        /// Whether the list goes on with `next`, the first line after a blank one: an item of the same kind or a nested
+        /// one, or more text of the last item. Code stays a block of its own.
+        func listContinues(_ next: String) -> Bool {
+            if let item = listItem(next) {
+                guard let peer = listItems.last(where: { $0.depth <= item.depth }) else { return true }
+                return peer.depth < item.depth || peer.ordered == item.ordered
+            }
+            return next.hasPrefix("  ") && !isFence(next.trimmingCharacters(in: .whitespaces))
+        }
         func flushAll() { flushParagraph(); flushList(); flushQuote() }
 
         while let raw = lines.popFirst() {
             let line = raw
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+            if isFence(trimmed) {
                 flushAll()
                 let fence = trimmed.prefix { $0 == trimmed.first }
-                let language = String(trimmed.dropFirst(fence.count)).trimmingCharacters(in: .whitespaces)
+                let language = trimmed.dropFirst(fence.count).split(whereSeparator: \.isWhitespace).first.map(String.init)
+                let indent = line.prefix { $0 == " " }.count
                 var code: [String] = []
                 while let next = lines.popFirst() {
                     let end = next.trimmingCharacters(in: .whitespaces)
                     if end.hasPrefix(fence), end.allSatisfy({ $0 == fence.first }) { break }
-                    code.append(next)
+                    // The fence's own indentation (it sits under a list item) is not part of the code.
+                    code.append(String(next.dropFirst(next.prefix(indent).prefix { $0 == " " }.count)))
                 }
-                add(.code(language.isEmpty ? nil : language, code.joined(separator: "\n")))
+                add(.code(language, code.joined(separator: "\n")))
                 continue
             }
             if trimmed.isEmpty {
-                flushAll()
+                while let next = lines.first, next.allSatisfy(\.isWhitespace) { lines.removeFirst() }
+                if !listItems.isEmpty, let next = lines.first, listContinues(next) {
+                    afterBlank = true
+                } else {
+                    flushAll()
+                }
                 continue
             }
             if let heading = headingLevel(trimmed) {
@@ -165,6 +182,7 @@ enum MarkdownParser {
             }
             if let item = listItem(line) {
                 flushParagraph(); flushQuote()
+                afterBlank = false
                 listItems.append(MarkdownBlock.ListItem(id: listItems.count, marker: item.marker, ordered: item.ordered,
                                                         depth: item.depth, text: inline(item.text)))
                 continue
@@ -188,7 +206,8 @@ enum MarkdownParser {
                 // Continuation of the previous list item.
                 let last = listItems.removeLast()
                 var text = last.text
-                text.append(AttributedString(" "))
+                text.append(AttributedString(afterBlank ? "\n" : " "))
+                afterBlank = false
                 text.append(inline(trimmed))
                 listItems.append(MarkdownBlock.ListItem(id: last.id, marker: last.marker, ordered: last.ordered,
                                                         depth: last.depth, text: text))
@@ -201,6 +220,8 @@ enum MarkdownParser {
         return blocks
     }
 
+    private static func isFence(_ trimmed: String) -> Bool { trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") }
+
     private static func headingLevel(_ line: String) -> (level: Int, text: String)? {
         let hashes = line.prefix { $0 == "#" }.count
         guard (1...6).contains(hashes), line.dropFirst(hashes).first == " " else { return nil }
@@ -212,7 +233,10 @@ enum MarkdownParser {
         let body = line.dropFirst(indent)
         let depth = min(indent / 2, 3)
         if let first = body.first, "-*+".contains(first), body.dropFirst().first == " " {
-            return ("•", false, depth, String(body.dropFirst(2)))
+            let text = body.dropFirst(2)
+            if text.hasPrefix("[ ] ") { return ("☐", false, depth, String(text.dropFirst(4))) }
+            if text.hasPrefix("[x] ") || text.hasPrefix("[X] ") { return ("☑", false, depth, String(text.dropFirst(4))) }
+            return ("•", false, depth, String(text))
         }
         let digits = body.prefix { $0.isNumber }
         if !digits.isEmpty, digits.count <= 3 {

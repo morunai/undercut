@@ -83,6 +83,22 @@ struct ChatModelTests {
         #expect(kinds == ["p", "list2u", "list2o", "code:sh:ls -la", "h2"])
     }
 
+    @Test func markdownStepsWithCodeAndTasks() {
+        let blocks = MarkdownParser.parse("1. Install:\n\n   ```bash title=x\n   bun install\n     --frozen\n   ```\n\n2. Run\n\n   it\n\n3. End")
+        guard blocks.count == 3, case .code("bash", let code) = blocks[1].kind, case .list(let rest) = blocks[2].kind else {
+            Issue.record("expected list, code, list")
+            return
+        }
+        #expect(code == "bun install\n  --frozen")
+        #expect(rest.map { String($0.text.characters) } == ["Run\nit", "End"])
+        guard case .list(let tasks)? = MarkdownParser.parse("- [ ] todo\n\n- [X] done").first?.kind else {
+            Issue.record("expected a list")
+            return
+        }
+        #expect(tasks.map(\.marker) == ["☐", "☑"])
+        #expect(tasks.map { String($0.text.characters) } == ["todo", "done"])
+    }
+
     @Test func linksInYourMessagesAreDetected() {
         let s = LinkText.attributed("check https://example.com/a now")
         #expect(s.runs.contains { $0.link?.absoluteString == "https://example.com/a" })
