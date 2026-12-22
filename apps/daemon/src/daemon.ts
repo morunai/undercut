@@ -274,7 +274,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     let transcripts: Transcripts | undefined;
     let broker: DaemonPermissionBroker | undefined;
     const sessionExists = async (sessionId: string) =>
-      (await transcripts?.tailer.locate(sessionId).catch(() => undefined)) !== undefined;
+      transcripts?.tailer.locate(sessionId).then(
+        (path) => path !== undefined,
+        (err) => err instanceof CcxError && err.code === "conflict", // it exists, more than once
+      ) ?? false;
 
     const worktrees = createWorktreeManager();
     // The trackers' periodic passes: git runs only when a worktree, its branch or its files may have changed.
@@ -655,7 +658,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       const checks = await Promise.all(
         report.resumed.map(async (id) => {
           const t = store.getThread(id);
-          const sessionId = t?.pendingSessionId ?? t?.activeSessionId;
+          const sessionId = t?.pendingSessionId ?? (t?.resumable ? t.activeSessionId : undefined);
           if (!t || !sessionId) return [id, true] as const; // a new conversation: nothing to resume
           const ok = await threads
             .verifyResumed(id, sessionId, {

@@ -1235,7 +1235,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       recovering,
       ...(name ? { name } : {}),
     });
-    if (thread.kind === "terminal" && thread.claudeRunning && !recovering) {
+    if (thread.kind === "terminal" && thread.claudeRunning && !(recovering && mode.kind === "resume")) {
       const cleared = this.deps.store.updateThread(thread.id, { claudeRunning: false });
       this.deps.bus.publish("thread.updated", { thread: cleared }, thread.id);
     }

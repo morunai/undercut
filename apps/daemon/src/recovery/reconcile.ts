@@ -180,6 +180,8 @@ async function reconcileLazy(
         continue;
       }
       const mode = await launchMode(deps, thread, report);
+      // Its claude had no message yet: nothing to resume, the tab starts as a shell.
+      if (thread.kind === "terminal" && thread.claudeRunning && mode.kind !== "resume") claudeGone(deps, thread.id);
       const spec = buildThreadLaunch(ctx(), thread, mode, undefined, { recovering: true });
       const ref = await tmux.newLazyWindow({ name: thread.tmuxWindow, cwd: spec.cwd, launch: spec });
       // Open in another terminal (last known): hold the placeholder until take over or the next scan frees it.
@@ -244,6 +246,8 @@ async function launchMode(deps: RecoveryDeps, thread: Thread, report: RecoveryRe
       return { kind: "fork", sessionId: source, newSessionId: active };
     }
   }
+  // Claude Code writes the file with the first message: before that there is nothing to resume, and it would fail.
+  if (exists && !(await exists(active).catch(() => true))) return { kind: "new" };
   return { kind: "resume", sessionId: active };
 }
 

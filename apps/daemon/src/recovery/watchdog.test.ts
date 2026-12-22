@@ -247,7 +247,10 @@ describe("resumed means verified (QA 2026-12-15 P1)", () => {
     writeFileSync(join(repo, "f"), "x");
     spawnSync("git", ["-C", repo, "add", "."]);
     spawnSync("git", ["-C", repo, "commit", "-qm", "i"]);
+    const projects = join(process.env.HOME as string, ".claude", "projects", "verify");
+    mkdirSync(projects, { recursive: true });
     const session = (threadId: string, id: string) => {
+      writeFileSync(join(projects, `${id}.jsonl`), "");
       d.threads.sessionStarted({ id, threadId, transcriptPath: "", cwd: repo, startedAt: 1, source: "startup" });
       d.store.markSessionHasMessages(id);
       d.threads.updateThread(threadId, { pinned: true });
