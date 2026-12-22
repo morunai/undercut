@@ -79,7 +79,7 @@ describe("server configuration (D27, D29.5)", () => {
     expect(tmuxRaw(socket, "show-options", "-g", "-w", "remain-on-exit")).toBe("remain-on-exit on");
     // Truecolor and the extended underline styles / colour for the attached client (TERM=xterm-256color).
     expect(tmuxRaw(socket, "show-options", "-s", "terminal-features")).toContain(
-      "terminal-features[90] xterm-256color:RGB:usstyle",
+      "terminal-features[90] xterm-256color:RGB:usstyle:hyperlinks",
     );
     const hooks = tmuxRaw(socket, "show-hooks", "-g");
     expect(hooks).toContain("session-window-changed[0] run-shell -C");

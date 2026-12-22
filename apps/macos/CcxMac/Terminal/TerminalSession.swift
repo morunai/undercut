@@ -417,6 +417,11 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     nonisolated func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
         MainActor.assumeIsolated {
             if openLink?(link) == true { return }
+            // Another file is shown, not opened: a link's text need not say what it leads to, and it may be a program.
+            if let folders = view.fileFolders?(), let file = TerminalPath.file(linked: link, folders: folders) {
+                view.showInFinder(file)
+                return
+            }
             if let url = Self.linkToOpen(link, remoteHost: remoteHost) { NSWorkspace.shared.open(url) }
         }
     }

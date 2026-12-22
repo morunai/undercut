@@ -79,6 +79,7 @@ final class CcxTerminalView: TerminalView {
     var fileFolders: (() -> [String]?)?
     /// Open a file from the menu (AppModel shows Markdown in the app).
     var openFile: ((URL) -> Void)?
+    var showInFinder: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         guard InputCapture.shared.allowsInput(to: self) else { return nil }
@@ -97,7 +98,7 @@ final class CcxTerminalView: TerminalView {
             add("Open “\(file.lastPathComponent)”") { [weak self] in
                 if let open = self?.openFile { open(file) } else { NSWorkspace.shared.open(file) }
             }
-            add("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+            add("Show in Finder") { [weak self] in self?.showInFinder(file) }
             add("Copy Path") { [weak self] in self?.setClipboard(file.path) }
             menu.addItem(.separator())
         } else if let link = webLink(at: point) {
@@ -138,6 +139,10 @@ final class CcxTerminalView: TerminalView {
         if selection.active, let file = TerminalPath.file(named: selection.getSelectedText(), folders: folders) { return file }
         guard let cell = cell(at: point) else { return nil }
         let t = getTerminal()
+        // The address behind a link's text says what it is, whatever the text looks like.
+        if let address = t.link(at: .screen(cell), mode: .explicitOnly) {
+            return TerminalPath.file(linked: address, folders: folders)
+        }
         let first = max(0, cell.row - 1), last = min(t.rows - 1, cell.row + 1)
         let texts = (first...last).map { GridSearch.rowText(in: t, row: $0) ?? ("", []) }
         // Characters, not columns: a wide one takes two.
