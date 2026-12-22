@@ -370,7 +370,7 @@ Not wired: the D11 `claude agents --json --all` cross-check (it would run the re
 ## Exit detection (D28)
 
 `threads/monitor.ts` looks every 2 s (through `tmux/feed.ts`, which asks tmux when the processes of its panes changed,
-and at least every 11 s): dead pane → `exited` with `exitCode`; lazy placeholder →
+when the daemon released a placeholder, and at least every 11 s): dead pane → `exited` with `exitCode`; lazy placeholder →
 `dormant`; a pane seen dead/lazy/missing that runs again → `idle`; a window that disappears after it was seen →
 `exited`; window/pane ids refreshed. `done` and unmanaged threads are never touched; only ccx thread windows
 are looked at (user windows and lane shells are ignored). SessionEnd still marks

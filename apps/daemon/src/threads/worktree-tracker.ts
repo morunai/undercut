@@ -11,6 +11,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import type { Project, ProjectWorktree, Thread } from "@ccx/protocol";
 import { folderGate } from "../access";
+import { letOthersRun } from "../clock";
 import { clearCheckoutCache } from "../git/common-dir";
 import type { EventBus, Store, Unsubscribe, WorktreeManager } from "../interfaces";
 
@@ -134,11 +135,16 @@ export class WorktreeTracker {
   private async read(project: Project, git: WorktreeTrackerDeps["git"]): Promise<ProjectWorktree[]> {
     if (!folderGate().mayTouch(project.repoPath) || !existsSync(project.repoPath))
       return this.lists.get(project.id) ?? [];
-    const threads = this.deps.store.listThreads({ projectId: project.id }).filter((t) => !t.unmanaged);
+    const threads = this.deps.store
+      .listThreads({ projectId: project.id })
+      .filter((t) => !t.unmanaged && t.worktreePath !== undefined)
+      .map((t) => ({ t, path: t.worktreePath as string, real: real(t.worktreePath as string) }));
     const out: ProjectWorktree[] = [];
     for (const wt of (await git.list(project.repoPath)).slice(1)) {
+      await letOthersRun();
       if (!folderGate().mayTouch(wt.path) || !existsSync(wt.path)) continue;
-      const users = threads.filter((t) => t.worktreePath !== undefined && same(t.worktreePath, wt.path));
+      const at = real(wt.path);
+      const users = threads.filter((u) => u.path === wt.path || (at !== undefined && u.real === at)).map((u) => u.t);
       let dirty: boolean | undefined;
       try {
         dirty = await git.isDirty(wt.path);
@@ -159,12 +165,12 @@ export class WorktreeTracker {
   }
 }
 
-function same(a: string, b: string): boolean {
-  if (a === b) return true;
-  if (!folderGate().mayTouch(a) || !folderGate().mayTouch(b)) return false;
+/** Where a folder really is; undefined when it is gone or must not be touched. */
+function real(path: string): string | undefined {
+  if (!folderGate().mayTouch(path)) return undefined;
   try {
-    return realpathSync(a) === realpathSync(b);
+    return realpathSync(path);
   } catch {
-    return false;
+    return undefined;
   }
 }
