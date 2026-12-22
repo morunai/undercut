@@ -150,6 +150,8 @@ ccx thread list
   You can send while Claude works: Return queues the message (it shows dimmed until Claude reads it, at its next step
   or when the turn ends), ⌘Return stops the turn so Claude reads it now, and **Send now** does that for messages
   already queued. **Stop** or Esc ends the turn; queued messages are read next.
+  A slash command you type (`/compact`) runs; a pasted path that starts with `/` is sent as text. Typing after a click
+  in the messages goes to the composer.
   Answer questions and permissions in the terminal. Each thread remembers its view. In the **Info Panel** (⌘B), select a
   subagent to read its chat or **Main** to return to the session. ⌘+ / ⌘− size the chat's text (its own size, apart
   from the terminal's).

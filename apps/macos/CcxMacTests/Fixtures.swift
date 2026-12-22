@@ -299,8 +299,8 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         try record("model \(threadId) \(request.model ?? "-") \(request.effort ?? "-")")
         return SetModelResponse(applied: true, confirm: nil)
     }
-    func sendPrompt(threadId: String, text: String, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
-        try record("prompt \(threadId) \(text)" + (whileWorking.map { " (\($0.rawValue))" } ?? ""))
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
+        try record("prompt \(threadId) \(text)" + (asCommand ? " as command" : "") + (whileWorking.map { " (\($0.rawValue))" } ?? ""))
         if let refusal = promptRefusal {
             promptRefusal = nil
             throw refusal

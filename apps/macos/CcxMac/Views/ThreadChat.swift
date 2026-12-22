@@ -100,6 +100,14 @@ extension TranscriptKey {
     }
 }
 
+/// Which keys go from the messages to the composer: the ones that write something. Space scrolls.
+enum ChatTyping {
+    static func redirects(characters: String, modifiers: EventModifiers) -> Bool {
+        guard modifiers.isSubset(of: [.shift, .capsLock]), characters.count == 1, let c = characters.first else { return false }
+        return c.isLetter || c.isNumber || c.isPunctuation || c.isSymbol
+    }
+}
+
 /// The scrolling chat. Its body reads nothing that a message changes: it would hand the rows a new environment each time, and
 /// every selectable text on screen then updates (`ChatColumn` changes instead).
 private struct ChatMessages: View {
@@ -137,6 +145,12 @@ private struct ChatMessages: View {
                 }
                 .onKeyPress(.escape, phases: .down) { _ in
                     key.agentId == nil && model.chatDraft(for: key.threadId).escape(in: model) ? .handled : .ignored
+                }
+                .onKeyPress(phases: .down) { press in
+                    guard key.agentId == nil, ChatTyping.redirects(characters: press.characters, modifiers: press.modifiers),
+                          !InputCapture.shared.isCaptured(in: model.window), let event = NSApp.currentEvent, event.type == .keyDown,
+                          model.chatDraft(for: key.threadId).type(event) else { return .ignored }
+                    return .handled
                 }
                 .onAppear {
                     // Main's composer takes the keyboard; an agent's chat has none.

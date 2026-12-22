@@ -201,8 +201,8 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         try JSONDecoder().decode(SetModelResponse.self, from: await send("POST", "v1/threads/\(escape(threadId))/model", body: request))
     }
 
-    func sendPrompt(threadId: String, text: String, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
-        let body = PromptRequest(asCommand: nil, submit: nil, text: text, whileWorking: whileWorking)
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
+        let body = PromptRequest(asCommand: asCommand ? true : nil, submit: nil, text: text, whileWorking: whileWorking)
         let data = try await send("POST", "v1/threads/\(escape(threadId))/prompt", body: body)
         return try JSONDecoder().decode(PromptResponse.self, from: data)
     }
