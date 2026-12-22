@@ -24,8 +24,8 @@ enum ChatItem: Identifiable, Sendable {
     case error(TranscriptMessage)
     /// "22:52 Today" above a user message that starts a new stretch of conversation.
     case timestamp(id: String, date: Date)
-    /// Copy / read-aloud under the last assistant message of a turn; `text` is the turn's prose.
-    case turnActions(id: String, text: String)
+    /// Copy / read-aloud under the last assistant message of a turn, and when that came; `text` is the turn's prose.
+    case turnActions(id: String, text: String, date: Date)
     /// A finished turn's work, folded to one line (`TurnFold.rows`; never from the grouper).
     case fold(TurnFold)
 
@@ -37,7 +37,7 @@ enum ChatItem: Identifiable, Sendable {
         case .activity(let id, _): "activity-\(id)"
         case .sentFiles(let m): "files-\(m.uuid)"
         case .timestamp(let id, _): "time-\(id)"
-        case .turnActions(let id, _): "turn-\(id)"
+        case .turnActions(let id, _, _): "turn-\(id)"
         case .fold(let fold): fold.id
         }
     }
@@ -69,7 +69,7 @@ enum ChatItem: Identifiable, Sendable {
         var out: [ChatItem] = []
         var run: [ChatItem] = []
         var turnText: [String] = []
-        var lastAssistant: String?
+        var lastAssistant: TranscriptMessage?
         var lastDate: Date? = previousDate
         func flush() {
             guard let first = run.first else { return }
@@ -77,9 +77,9 @@ enum ChatItem: Identifiable, Sendable {
             run = []
         }
         func closeTurn() {
-            if let id = lastAssistant, !turnText.isEmpty {
+            if let last = lastAssistant, !turnText.isEmpty {
                 // Directly after that assistant message, or after anything that followed it in the same turn.
-                out.append(.turnActions(id: id, text: turnText.joined(separator: "\n\n")))
+                out.append(.turnActions(id: last.uuid, text: turnText.joined(separator: "\n\n"), date: last.date))
             }
             lastAssistant = nil
             turnText = []
@@ -110,7 +110,7 @@ enum ChatItem: Identifiable, Sendable {
                 flush()
                 out.append(item)
                 if let text = m.text, !text.isEmpty { turnText.append(text) }
-                lastAssistant = m.uuid
+                lastAssistant = m
             default:
                 flush()
                 out.append(item)
@@ -294,7 +294,7 @@ struct ChatGrouper {
 
     private var run: [ChatItem] = []
     private var turnText: [String] = []
-    private var lastAssistant: String?
+    private var lastAssistant: TranscriptMessage?
     private var lastDate: Date?
     /// Tool call (toolUseID) whose row set `lastDate`: its result moves it.
     private var lastDateToolUse: String?
@@ -341,7 +341,9 @@ struct ChatGrouper {
     var tail: [ChatItem] {
         var out: [ChatItem] = []
         if let first = run.first { out.append(.activity(id: first.id, items: run)) }
-        if let id = lastAssistant, !turnText.isEmpty { out.append(.turnActions(id: id, text: turnText.joined(separator: "\n\n"))) }
+        if let last = lastAssistant, !turnText.isEmpty {
+            out.append(.turnActions(id: last.uuid, text: turnText.joined(separator: "\n\n"), date: last.date))
+        }
         return out
     }
 
@@ -524,8 +526,8 @@ struct ChatGrouper {
     }
 
     private mutating func closeTurn() {
-        if let id = lastAssistant, !turnText.isEmpty {
-            commit(.turnActions(id: id, text: turnText.joined(separator: "\n\n")))
+        if let last = lastAssistant, !turnText.isEmpty {
+            commit(.turnActions(id: last.uuid, text: turnText.joined(separator: "\n\n"), date: last.date))
         }
         lastAssistant = nil
         turnText = []
@@ -563,7 +565,7 @@ struct ChatGrouper {
             flush()
             commit(item)
             if turnActions, let text = m.text, !text.isEmpty { turnText.append(text) }
-            lastAssistant = m.uuid
+            lastAssistant = m
         default:
             flush()
             commit(item)

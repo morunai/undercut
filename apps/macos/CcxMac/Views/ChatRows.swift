@@ -270,7 +270,7 @@ private struct StepDetail: View {
     var body: some View {
         switch step {
         case .tool(let use, let result):
-            let sections = ToolSections.sections(name: use.name ?? "Tool", input: use.inputValue, result: result)
+            let sections = ToolSections.sections(name: use.name ?? "Tool", input: use.inputValue, result: result, isCut: use.truncated == true)
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(sections) { section in
                     if section.id != sections.first?.id { Rectangle().fill(Chrome.hairline).frame(height: 1) }
@@ -279,7 +279,7 @@ private struct StepDetail: View {
             }
             .modifier(ChatWell())
         case .orphanResult(let m):
-            SectionText(section: .init(label: "Output", body: .code(m.content ?? "", language: nil), isError: m.isError == true)).modifier(ChatWell())
+            SectionText(section: .init(label: "Output", body: .output(m.content ?? "", fromEnd: true), isError: m.isError == true)).modifier(ChatWell())
         case .thinking(let m):
             MarkdownBody(markdown: m.text ?? "").font(.system(size: 13 * k)).foregroundStyle(Chrome.textSecondary)
         default:
@@ -295,17 +295,23 @@ private struct SectionText: View {
 
     var body: some View {
         let size = 12 * k
-        Group {
+        VStack(alignment: .leading, spacing: 0) {
             switch section.body {
             case .code(let text, let language):
                 Scrolling(lines: text) { CodeText(code: text, language: language, size: size) }
-                    .foregroundStyle(section.isError ? CCXStatus.failed.fg : section.label == "Output" ? Chrome.textSecondary : Chrome.textPrimary)
-            case .diff(let old, let new):
-                Scrolling(lines: old + "\n" + new) {
-                    Text(Self.diff(old, new)).font(.system(size: size, design: .monospaced)).lineSpacing(size * 0.25)
+                    .foregroundStyle(section.isError ? CCXStatus.failed.fg : Chrome.textPrimary)
+            case .output(let text, let fromEnd):
+                Scrolling(lines: text, fromEnd: fromEnd) { CodeText(code: text, language: nil, size: size) }
+                    .foregroundStyle(section.isError ? CCXStatus.failed.fg : Chrome.textSecondary)
+            case .diff(let diff, _):
+                Scrolling(lines: diff.text) {
+                    Text(Self.text(diff)).font(.system(size: size, design: .monospaced)).lineSpacing(size * 0.25)
                 }
             case .placeholder(let text):
                 Text(text).font(.system(size: size)).foregroundStyle(Chrome.textTertiary).padding(.horizontal, 12).padding(.vertical, 8)
+            }
+            if let footnote = section.footnote {
+                Text(footnote).font(.system(size: 11 * k)).foregroundStyle(Chrome.textTertiary).padding(.horizontal, 12).padding(.bottom, 8)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -320,27 +326,34 @@ private struct SectionText: View {
         .accessibilityLabel(section.label)
     }
 
-    static func diff(_ old: String, _ new: String) -> AttributedString {
-        func part(_ text: String, _ mark: String, _ color: Color) -> AttributedString {
-            var out = AttributedString(text.split(separator: "\n", omittingEmptySubsequences: false).map { "\(mark) \($0)" }.joined(separator: "\n"))
-            out.foregroundColor = color
-            return out
+    static func text(_ diff: LineDiff) -> AttributedString {
+        var out = AttributedString()
+        for (i, row) in diff.rows.enumerated() {
+            let (line, color): (String, Color) = switch row {
+            case .context(let text): ("  " + text, Chrome.textTertiary)
+            case .removed(let text): ("- " + text, .ccxDiffRemovedFg)
+            case .added(let text): ("+ " + text, .ccxDiffAddedFg)
+            case .unchanged(let n): (n == 0 ? "…" : "  " + Format.count(n, "unchanged line"), Chrome.textTertiary)
+            }
+            var part = AttributedString((i == 0 ? "" : "\n") + line)
+            part.foregroundColor = color
+            out += part
         }
-        if old.isEmpty { return part(new, "+", .ccxDiffAddedFg) }
-        if new.isEmpty { return part(old, "-", .ccxDiffRemovedFg) }
-        return part(old, "-", .ccxDiffRemovedFg) + AttributedString("\n") + part(new, "+", .ccxDiffAddedFg)
+        return out
     }
 
     /// As high as its text, up to a limit; then it scrolls by itself.
     private struct Scrolling<Content: View>: View {
         @Environment(\.chatScale) private var k
         let lines: String
+        /// A long output starts with its last lines, as in a terminal.
+        var fromEnd = false
         @ViewBuilder let content: Content
 
         var body: some View {
             let text = content.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8)
             if Self.rows(lines) > 13 {
-                ScrollView { text }.frame(height: 240 * k)
+                ScrollView { text }.defaultScrollAnchor(fromEnd ? .bottom : .top).frame(height: 240 * k)
             } else {
                 text
             }

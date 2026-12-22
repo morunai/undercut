@@ -29,7 +29,7 @@ struct ChatModelTests {
         } else {
             Issue.record("expected an activity group")
         }
-        if case .turnActions(_, let text) = items[6] {
+        if case .turnActions(_, let text, _) = items[6] {
             #expect(text == "Done.\n\nStarted a reviewer.")
         }
     }

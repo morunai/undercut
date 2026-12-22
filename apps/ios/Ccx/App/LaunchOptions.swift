@@ -25,6 +25,8 @@ import Foundation
 ///     -ccxDraftAttachments YES  the composer starts with a sample photo and file attached (mock screenshots)
 ///     -ccxKeepDrafts YES        the mock keeps the drafts of the last launch
 ///     -ccxMockUploadDelay <s>   the mock takes this long to receive a photo or file
+///     -ccxMockChat rows|question|edit|command|plan|expired|trust  a thread `thr_rows` with every kind of row in its
+///                               chat, and what it waits for (anything but `rows`)
 ///     -ccxMockNew slow|refused  a new thread or fork takes the mock 3 s, or it refuses new threads
 ///
 /// Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN` pre-fill the connect screen (UI tests pass the sandbox
@@ -58,6 +60,7 @@ struct LaunchOptions: Sendable {
     var keepDrafts = false
     var uploadDelay: Double = 0
     var mockNew: String?
+    var mockChat: String?
 
     var usesMock: Bool { mockScript != nil && mockPairing == nil }
 
@@ -83,6 +86,7 @@ struct LaunchOptions: Sendable {
         o.filter = defaults.string(forKey: "ccxFilter").flatMap(ThreadFilter.init(rawValue:))
         o.keepDrafts = defaults.bool(forKey: "ccxKeepDrafts")
         o.uploadDelay = defaults.double(forKey: "ccxMockUploadDelay")
+        o.mockChat = defaults.string(forKey: "ccxMockChat")
         o.mockNew = defaults.string(forKey: "ccxMockNew")
         o.prefillURL = environment["CCX_CONNECT_URL"].flatMap { $0.isEmpty ? nil : $0 }
         o.prefillToken = environment["CCX_CONNECT_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
@@ -93,6 +97,7 @@ struct LaunchOptions: Sendable {
         var fixture = MockFixture.standard(longTranscript: threadId == MockFixture.CI.longThread)
         if mockRecovery { fixture.state.recovery = MockFixture.recovery(now: .now) }
         if mockAcme { MockFixture.addAcme(to: &fixture.state, now: .now) }
+        if let mockChat { MockFixture.addChatRows(to: &fixture.state, waitsFor: mockChat, now: .now) }
         return MockDaemonClient(fixture: fixture,
                          options: .init(script: mockScript == "demo" ? .demo : .none,
                                         offlineAfter: mockScript == "offline" ? .seconds(1) : nil,

@@ -2,28 +2,31 @@ import Foundation
 
 /// What the details of a step show for each kind of call.
 enum ToolSections {
-    enum Body: Hashable {
+    enum Body: Equatable {
         case code(String, language: String?)
-        case diff(old: String, new: String)
+        /// `fromEnd`: a long one starts with its last lines.
+        case output(String, fromEnd: Bool)
+        case diff(LineDiff, new: String)
         case placeholder(String)
     }
 
-    struct Section: Identifiable, Hashable {
+    struct Section: Identifiable, Equatable {
         let label: String
         let body: Body
         var isError = false
+        var footnote: String?
         var id: String { label }
 
         var copyText: String? {
             switch body {
-            case .code(let text, _): text
-            case .diff(_, let new): new
+            case .code(let text, _), .output(let text, _), .diff(_, let text): text
             case .placeholder: nil
             }
         }
     }
 
-    static func sections(name: String, input: JSONValue?, result: TranscriptMessage?) -> [Section] {
+    /// `isCut`: the daemon sent only the start of the input.
+    static func sections(name: String, input: JSONValue?, result: TranscriptMessage?, isCut: Bool = false) -> [Section] {
         func s(_ k: String) -> String? { input?[k]?.stringValue }
         var out: [Section] = []
         switch name {
@@ -33,10 +36,13 @@ enum ToolSections {
             out.append(Section(label: "File", body: .code(s("file_path") ?? s("notebook_path") ?? "", language: nil)))
         case "Write":
             out.append(Section(label: "File", body: .code(s("file_path") ?? "", language: nil)))
-            out.append(Section(label: "Content", body: .code(s("content") ?? "", language: nil)))
-        case "Edit":
+            out.append(Section(label: "Content", body: .output(s("content") ?? "", fromEnd: false), footnote: isCut ? "Long file, shown in part" : nil))
+        case "Edit", "MultiEdit":
             out.append(Section(label: "File", body: .code(s("file_path") ?? "", language: nil)))
-            out.append(Section(label: "Changes", body: .diff(old: s("old_string") ?? "", new: s("new_string") ?? "")))
+            if let diff = LineDiff(toolName: name, input: input) {
+                out.append(Section(label: "Changes", body: .diff(diff, new: s("new_string") ?? diff.text),
+                                   footnote: isCut ? "Long edit, shown in part" : nil))
+            }
         case "Grep", "Glob":
             let where_ = s("path").map { " in \($0)" } ?? ""
             out.append(Section(label: "Pattern", body: .code((s("pattern") ?? "") + where_, language: nil)))
@@ -50,8 +56,9 @@ enum ToolSections {
         if let result {
             let text = result.content ?? ""
             out.append(Section(label: result.isError == true ? "Error" : "Output",
-                               body: .code(text.isEmpty ? "(no output)" : text, language: nil),
-                               isError: result.isError == true))
+                               body: .output(text.isEmpty ? "(no output)" : text, fromEnd: name != "Read"),
+                               isError: result.isError == true,
+                               footnote: result.truncated == true ? "Long output, shown in part" : nil))
         } else {
             out.append(Section(label: "Output", body: .placeholder("Running…")))
         }

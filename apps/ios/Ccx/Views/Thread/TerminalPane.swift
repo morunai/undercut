@@ -49,9 +49,12 @@ struct TerminalPane: View {
         .background(CCXTerminal.background)
         .overlay(alignment: .bottom) {
             if let thread {
-                ShellActions(thread: thread, untouched: untouched)
-                    .padding(.bottom, CCXSpace.s12)
-                    .animation(.easeOut(duration: 0.18), value: untouched)
+                VStack(spacing: 0) {
+                    ExitOverTerminal(thread: thread).padding(.bottom, CCXSpace.s12)
+                    // Over the empty rows: the terminal keeps its size when it goes.
+                    StartClaudeBar(thread: thread, untouched: untouched)
+                }
+                .animation(.easeOut(duration: 0.18), value: untouched)
             }
         }
         .onChange(of: store.wakes) { bridge.coordinator?.wake() }
@@ -151,9 +154,10 @@ struct TerminalPane: View {
             .font(CCXFont.meta)
             .foregroundStyle(Color.ccxTextSecondary)
             .padding(.horizontal, CCXSpace.s12)
-            .padding(.vertical, CCXSpace.s6)
-            .buttonStyle(.plain)
+            .frame(minHeight: 32)
             .background(Color.ccxSurfacePanel)
+            .buttonStyle(.plain)
+            .zIndex(1)
             .overlay(alignment: .bottom) { Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline) }
         }
     }
@@ -174,42 +178,53 @@ private struct SizeControlInfo: View {
     let bridge: TerminalBridge
     let close: () -> Void
     @State private var working = false
+    @State private var failed = false
 
     var body: some View {
+        // Nobody to give the size back to.
+        let alone = bridge.info.role == .primary && bridge.previousController == nil
         VStack(alignment: .leading, spacing: CCXSpace.s12) {
             Text(bridge.info.role == .primary ? "This iPhone sets the size" : "Showing your Mac's size")
                 .font(CCXFont.bodyStrong)
                 .foregroundStyle(Color.ccxTextPrimary)
-            Text(bridge.info.role == .primary
+            Text(alone ? "The terminal is sized for this iPhone. No other screen is showing it." : bridge.info.role == .primary
                  ? "The terminal fits this iPhone, so it is narrow on the Mac too. The Mac gets its size back when you leave or when someone types there. Terminals open like this until you give the size back here."
                  : "Pinch to zoom, drag to pan. With this iPhone's size the terminal fits the screen, and is narrow on the Mac too until you leave or someone types there.")
                 .font(CCXFont.row)
                 .foregroundStyle(Color.ccxTextSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button {
-                working = true
-                Task {
-                    await bridge.choose(phoneSize: bridge.info.role != .primary)
-                    working = false
-                    close()
-                }
-            } label: {
-                Label(bridge.info.role == .primary ? "Give the Size Back" : "Use This iPhone's Size",
-                      systemImage: bridge.info.role == .primary ? "laptopcomputer" : "iphone")
-                    .frame(maxWidth: .infinity)
+            if failed {
+                Text("Couldn't change the size. Try again.")
+                    .font(CCXFont.row)
+                    .foregroundStyle(CCXStatus.failed.fg)
+                    .accessibilityIdentifier("terminal.sizeFailed")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
-            .disabled(working || (bridge.info.role == .primary && bridge.previousController == nil))
-            .accessibilityIdentifier("terminal.takeSize")
+            if !alone {
+                Button {
+                    working = true
+                    failed = false
+                    Task {
+                        let done = await bridge.choose(phoneSize: bridge.info.role != .primary)
+                        working = false
+                        if done { close() } else { failed = true }
+                    }
+                } label: {
+                    BusyLabel(bridge.info.role == .primary ? "Give the Size Back" : "Use This iPhone's Size",
+                              symbol: bridge.info.role == .primary ? "laptopcomputer" : "iphone", busy: working)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(working)
+                .accessibilityIdentifier("terminal.takeSize")
+            }
         }
         .padding(CCXSpace.s16)
         .frame(width: 320)
     }
 }
 
-/// Start Claude in a shell, or the way back after something ended (QA P1 #3, Q6), over the terminal.
-private struct ShellActions: View {
+/// A shell at its prompt: start Claude in it.
+private struct StartClaudeBar: View {
     @Environment(AppStore.self) private var store
     let thread: CcxThread
     /// An empty shell nobody typed in: only there "Start Claude" is offered, as on the Mac.
@@ -217,16 +232,7 @@ private struct ShellActions: View {
     @State private var working = false
 
     var body: some View {
-        if let exit = ExitState.of(thread), thread.claudeRunning != true {
-            // Closed for this exit: the terminal under it is all there is to see.
-            if !store.isExitClosed(thread) {
-                card(title: exit.title, message: exit.message, button: exit.buttonTitle, symbol: exit.symbol) {
-                    await store.perform(exit, on: thread.id)
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("terminal.exit")
-            }
-        } else if untouched || working, thread.kind == .terminal, thread.claudeRunning != true, ShellState.atPrompt(thread) {
+        if untouched || working, ExitState.of(thread) == nil, thread.kind == .terminal, thread.claudeRunning != true, ShellState.atPrompt(thread) {
             Button {
                 working = true
                 Task {
@@ -234,16 +240,32 @@ private struct ShellActions: View {
                     working = false
                 }
             } label: {
-                HStack(spacing: CCXSpace.s8) {
-                    if working { ProgressView().controlSize(.small) } else { Image(systemName: "sparkle") }
-                    Text("Start Claude").font(CCXFont.bodyStrong)
-                }
-                .padding(.horizontal, CCXSpace.s8)
+                BusyLabel("Start Claude", symbol: "sparkle", busy: working).font(CCXFont.bodyStrong)
             }
             .buttonStyle(.glassProminent)
             .controlSize(.large)
             .disabled(working || store.isOffline)
+            .padding(.horizontal, CCXSpace.s16)
+            .padding(.vertical, CCXSpace.s8)
             .accessibilityIdentifier("terminal.startClaude")
+        }
+    }
+}
+
+/// The way back after something ended (QA P1 #3, Q6), over the terminal.
+private struct ExitOverTerminal: View {
+    @Environment(AppStore.self) private var store
+    let thread: CcxThread
+    @State private var working = false
+
+    var body: some View {
+        // Closed for this exit: the terminal under it is all there is to see.
+        if let exit = ExitState.of(thread), thread.claudeRunning != true, !store.isExitClosed(thread) {
+            card(title: exit.title, message: exit.message, button: exit.buttonTitle, symbol: exit.symbol) {
+                await store.perform(exit, on: thread.id)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("terminal.exit")
         }
     }
 
@@ -305,21 +327,26 @@ final class TerminalBridge {
         set { UserDefaults.standard.set(newValue, forKey: "ccx.terminal.fitsPhone") }
     }
 
-    func takeSize() async {
-        previousController = info.controller?.clientID == info.clientId ? previousController : info.controller?.clientID
-        await coordinator?.giveSizeControl(to: info.clientId)
+    func takeSize() async -> Bool {
+        let before = previousController
+        if info.controller?.clientID != info.clientId { previousController = info.controller?.clientID }
+        if await coordinator?.giveSizeControl(to: info.clientId) == true { return true }
+        previousController = before
+        return false
     }
 
-    func giveBack() async {
-        guard let previous = previousController else { return }
-        await coordinator?.giveSizeControl(to: previous)
+    func giveBack() async -> Bool {
+        guard await coordinator?.giveSizeControl(to: previousController) == true else { return false }
         previousController = nil
+        return true
     }
 
     /// The size button's choice, kept for the terminals opened later.
-    func choose(phoneSize: Bool) async {
+    @discardableResult
+    func choose(phoneSize: Bool) async -> Bool {
+        guard phoneSize ? await takeSize() : await giveBack() else { return false }
         Self.fitsPhone = phoneSize
-        if phoneSize { await takeSize() } else { await giveBack() }
+        return true
     }
 }
 
@@ -560,7 +587,7 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
                 if fits {
                     // Who has the size now is who gets it back.
                     await self?.refreshSize()
-                    await self?.bridge.takeSize()
+                    _ = await self?.bridge.takeSize()
                 }
                 while !Task.isCancelled {
                     await self?.refreshSize()
@@ -584,15 +611,12 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
         }
     }
 
-    func giveSizeControl(to clientId: String?) async {
-        guard let id = target.sizeControlId, let clientId else { return }
-        do {
-            let answer = try await client.giveSizeControl(threadId: id, clientId: clientId)
-            bridge.info.controller = answer.controller
-            // The `role` frame follows and switches the layout.
-        } catch {
-            bridge.info.controller = bridge.info.controller
-        }
+    func giveSizeControl(to clientId: String?) async -> Bool {
+        guard let id = target.sizeControlId, let clientId,
+              let answer = try? await client.giveSizeControl(threadId: id, clientId: clientId) else { return false }
+        bridge.info.controller = answer.controller
+        // The `role` frame follows and switches the layout.
+        return true
     }
 
     /// The visible screen as the view's accessibility value (VoiceOver, and how UI tests read the TUI).

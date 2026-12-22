@@ -10,6 +10,7 @@ struct TerminalsSheet: View {
 
     @State private var open: AuxTerminal?
     @State private var renaming: AuxTerminal?
+    @State private var stopping: AuxTerminal?
     @State private var newTitle = ""
     @State private var creating = false
 
@@ -23,18 +24,16 @@ struct TerminalsSheet: View {
                             .buttonStyle(.plain)
                             .listRowBackground(Color.ccxFillHover)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button("Stop", systemImage: "stop.circle", role: .destructive) {
-                                    Task { await store.deleteTerminal(t.id) }
-                                }
+                                Button("Stop", systemImage: "stop.circle", role: t.stopWarning == nil ? .destructive : nil) { stop(t) }
+                                    .tint(.red)
                                 .accessibilityIdentifier("terminals.stop")
                                 Button("Rename", systemImage: "pencil") { renaming = t; newTitle = t.title }
                                     .tint(Color.ccxStatusIdleDot)
                             }
                             .contextMenu {
                                 Button("Rename…", systemImage: "pencil") { renaming = t; newTitle = t.title }
-                                Button("Stop", systemImage: "stop.circle", role: .destructive) {
-                                    Task { await store.deleteTerminal(t.id) }
-                                }
+                                Button("Stop", systemImage: "stop.circle", role: t.stopWarning == nil ? .destructive : nil) { stop(t) }
+                                    .tint(.red)
                             }
                             .accessibilityIdentifier("terminals.row.\(t.id)")
                     }
@@ -77,18 +76,21 @@ struct TerminalsSheet: View {
                 .padding(.vertical, CCXSpace.s8)
                 .accessibilityIdentifier("terminals.new")
             }
-            .navigationTitle("Terminals")
+            .navigationTitle("Other Terminals")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .close) { dismiss() }
+                        .tint(Color.ccxTextPrimary)
+                        .accessibilityIdentifier("sheet.close")
                 }
             }
         }
         .presentationDetents([.medium, .large])
         .sheetSurface()
         .fullScreenCover(item: $open) { t in AuxTerminalScreen(terminalId: t.id) }
-        .alert("Rename terminal", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+        .confirmsStop($stopping) { t in Task { await store.deleteTerminal(t.id) } }
+        .alert("Rename Terminal", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newTitle)
             Button("Cancel", role: .cancel) {}
             Button("Rename") {
@@ -97,6 +99,34 @@ struct TerminalsSheet: View {
         }
         .opensPorts()
         .accessibilityIdentifier("terminals.sheet")
+    }
+
+    /// An idle shell just closes.
+    private func stop(_ t: AuxTerminal) {
+        if t.stopWarning == nil { Task { await store.deleteTerminal(t.id) } } else { stopping = t }
+    }
+}
+
+extension AuxTerminal {
+    /// What ends with it: "This stops pnpm dev (port 5173)."; nil when nothing runs in it.
+    var stopWarning: String? {
+        guard exited != true else { return nil }
+        let where_ = ports.isEmpty ? nil : (ports.count == 1 ? "port " : "ports ") + ports.map(String.init).joined(separator: ", ")
+        if let command { return "This stops \(command)" + (where_.map { " (\($0))" } ?? "") + "." }
+        return where_.map { "This stops what listens on \($0)." }
+    }
+}
+
+private extension View {
+    func confirmsStop(_ terminal: Binding<AuxTerminal?>, stop: @escaping (AuxTerminal) -> Void) -> some View {
+        confirmationDialog("Stop \"\(terminal.wrappedValue?.title ?? "")\"?",
+                           isPresented: Binding(get: { terminal.wrappedValue != nil }, set: { if !$0 { terminal.wrappedValue = nil } }),
+                           titleVisibility: .visible, presenting: terminal.wrappedValue) { t in
+            Button("Stop", role: .destructive) { stop(t) }.accessibilityIdentifier("terminals.confirmStop")
+            Button("Cancel", role: .cancel) {}
+        } message: { t in
+            Text(t.stopWarning ?? "")
+        }
     }
 }
 
@@ -158,6 +188,7 @@ struct AuxTerminalScreen: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let terminalId: String
+    @State private var stopping: AuxTerminal?
 
     var body: some View {
         let t = store.state.terminals.first { $0.id == terminalId }
@@ -174,16 +205,22 @@ struct AuxTerminalScreen: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Button("Stop", systemImage: "stop.circle", role: .destructive) {
-                                Task {
-                                    await store.deleteTerminal(terminalId)
-                                    dismiss()
-                                }
+                                if t?.stopWarning == nil { stop() } else { stopping = t }
                             }
                         } label: {
                             Image(systemName: "ellipsis")
                         }
+                        .accessibilityLabel("More")
                     }
                 }
+        }
+        .confirmsStop($stopping) { _ in stop() }
+    }
+
+    private func stop() {
+        Task {
+            await store.deleteTerminal(terminalId)
+            dismiss()
         }
     }
 }

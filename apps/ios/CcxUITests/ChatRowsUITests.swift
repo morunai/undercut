@@ -1,0 +1,198 @@
+import XCTest
+
+/// Every kind of row and card of a chat (`-ccxMockChat`), against the mock daemon.
+final class ChatRowsUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    @MainActor
+    private func launch(_ chat: String, _ args: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ccxMockScript", "none", "-ccxMockChat", chat, "-ccxScreen", "thread", "-ccxThread", "thr_rows",
+                               "-ccxNoNotificationPrompt", "YES"] + args
+        app.launch()
+        XCTAssertTrue(app.element("thread.title").waitForExistence(timeout: 10))
+        return app
+    }
+
+    @MainActor
+    func testLongMessagesFoldAndStepsSayWhatFailed() {
+        let app = launch("rows", ["-ccxChatTop", "YES"])
+        let more = app.buttons["Show Full Message"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Worked for 4m 12s"].exists)
+        screenshot(app, "rows-1-top")
+        app.element("chat.fold").tap()
+        let failed = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "1 failed")).firstMatch
+        XCTAssertTrue(failed.waitForExistence(timeout: 5))
+        screenshot(app, "rows-2-unfolded")
+        failed.tap()
+        let step = app.buttons.matching(NSPredicate(format: "label == %@", "Ran the cart tests")).firstMatch
+        XCTAssertTrue(step.waitForExistence(timeout: 5))
+        XCTAssertEqual(step.value as? String, "failed")
+        screenshot(app, "rows-3-steps")
+        step.tap()
+        let all = app.element("output.showAll")
+        XCTAssertTrue(all.waitForExistence(timeout: 5))
+        XCTAssertEqual(all.label, "Show All 214 Lines")
+        screenshot(app, "rows-4-output")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["Edited cart.ts"].firstMatch.tap()
+        XCTAssertTrue(app.element("diff").waitForExistence(timeout: 5))
+        app.swipeUp()
+        screenshot(app, "rows-5-diff")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.element("sheet.close").tap()
+        more.tap()
+        XCTAssertTrue(app.buttons["Show Less"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testCardsForPlansErrorsAndFiles() {
+        let app = launch("rows")
+        let usage = app.element("chat.usage")
+        XCTAssertTrue(usage.waitForExistence(timeout: 10))
+        screenshot(app, "cards-1-end")
+        usage.tap()
+        XCTAssertTrue(app.element("sheet.usage").waitForExistence(timeout: 5))
+        screenshot(app, "cards-2-usage")
+        app.element("sheet.close").tap()
+        let plan = app.buttons["Show Full Plan"]
+        for _ in 0..<6 where !(plan.exists && plan.isHittable) { app.swipeDown(velocity: .slow) }
+        XCTAssertTrue(plan.isHittable)
+        screenshot(app, "cards-3-plan")
+        let files = app.element("chat.moreFiles")
+        for _ in 0..<4 where !(files.exists && files.isHittable) { app.swipeDown(velocity: .slow) }
+        screenshot(app, "cards-4-files")
+        files.tap()
+        wait(for: files, "exists == false", timeout: 3)
+        let summary = app.element("chat.compacted")
+        for _ in 0..<4 where !(summary.exists && summary.isHittable) { app.swipeDown(velocity: .slow) }
+        screenshot(app, "cards-5-code")
+        summary.tap()
+        XCTAssertTrue(app.navigationBars["Summary"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testAQuestionIsReadHereAndAnsweredInTheTerminal() {
+        let app = launch("question")
+        XCTAssertTrue(app.staticTexts["How should an expired coupon behave?"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Keep it until checkout"].exists)
+        XCTAssertFalse(app.element("permission.allow").exists)
+        screenshot(app, "ask-1-question")
+        app.element("permission.showTerminal").tap()
+        XCTAssertTrue(app.staticTexts["No terminal"].waitForExistence(timeout: 5))
+        // And back, with one tap.
+        app.element("thread.chat").tap()
+        XCTAssertTrue(app.element("permission.showTerminal").waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testAnEditIsReviewedBeforeItIsAllowed() {
+        let app = launch("edit")
+        let review = app.element("permission.review")
+        XCTAssertTrue(review.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["src/checkout/cart.ts"].exists)
+        screenshot(app, "ask-2-edit")
+        review.tap()
+        XCTAssertTrue(app.navigationBars["cart.ts"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.element("diff").waitForExistence(timeout: 5))
+        screenshot(app, "ask-3-review")
+        app.elements("permission.allow", where: "hittable == true").firstMatch.tap()
+        wait(for: app.element("permission.allow"), "exists == false", timeout: 5)
+    }
+
+    @MainActor
+    func testALongCommandSaysHowMuchThereIs() {
+        let app = launch("command")
+        let all = app.buttons["Show All 24 Lines"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        screenshot(app, "ask-4-command")
+        all.tap()
+        XCTAssertTrue(app.buttons["Show Less"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.element("permission.allow").isHittable)
+        screenshot(app, "ask-5-command-open")
+    }
+
+    @MainActor
+    func testAPlanAnExpiredRequestAndTheTrustDialog() {
+        var app = launch("plan")
+        XCTAssertTrue(app.staticTexts["Approve this plan?"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.element("permission.allow").label, "Approve")
+        screenshot(app, "ask-6-plan")
+        app.terminate()
+        app = launch("expired")
+        XCTAssertTrue(app.element("permission.expired").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.element("permission.allow").exists)
+        XCTAssertTrue(app.element("permission.showTerminal").exists)
+        screenshot(app, "ask-7-expired")
+        app.terminate()
+        app = launch("trust")
+        XCTAssertTrue(app.element("trust.allow").waitForExistence(timeout: 10))
+        XCTAssertEqual(app.element("trust.folder").label, "/Users/me/code/shop")
+        screenshot(app, "ask-8-trust")
+    }
+
+    @MainActor
+    func testTheTitleHasAMenuAndThePullRequestIsInTheHeader() {
+        let app = launch("rows")
+        XCTAssertTrue(app.element("pull-request").waitForExistence(timeout: 5))
+        app.element("thread.title").tap()
+        XCTAssertTrue(app.buttons["Copy Branch Name"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Open Pull Request #128"].exists)
+        screenshot(app, "title-menu")
+    }
+
+    @MainActor
+    func testTheJumpButtonSaysThatClaudeWorks() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_long", "-ccxNoNotificationPrompt", "YES"]
+        app.launch()
+        let field = app.element("composer.field")
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        app.swipeDown()
+        let jump = app.element("chat.scrollToBottom")
+        XCTAssertTrue(jump.waitForExistence(timeout: 5))
+        screenshot(app, "jump-1-quiet")
+        XCTAssertLessThan(jump.frame.width, 60)
+        app.terminate()
+        app.launchArguments = ["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_recovery", "-ccxNoNotificationPrompt", "YES"]
+        app.launch()
+        XCTAssertTrue(app.element("chat.working").waitForExistence(timeout: 10))
+        screenshot(app, "jump-2-working")
+        app.swipeDown()
+        app.swipeDown()
+        XCTAssertTrue(jump.waitForExistence(timeout: 5))
+        XCTAssertEqual(jump.value as? String, "Claude is working")
+        screenshot(app, "jump-3-working-further-up")
+    }
+
+    @MainActor
+    func testStoppingADevServerAsksFirst() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_recovery", "-ccxSheet", "terminals",
+                               "-ccxNoNotificationPrompt", "YES"]
+        app.launch()
+        let dev = app.element("terminals.row.trm_dev")
+        XCTAssertTrue(dev.waitForExistence(timeout: 10))
+        dev.swipeLeft()
+        app.element("terminals.stop").tap()
+        let confirm = app.element("terminals.confirmStop")
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(dev.exists)
+        screenshot(app, "terminals-stop")
+        confirm.tap()
+        wait(for: dev, "exists == false", timeout: 5)
+    }
+
+    @MainActor
+    func testOfflineTheWorkingLineStandsStill() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ccxMockScript", "offline", "-ccxScreen", "thread", "-ccxThread", "thr_recovery", "-ccxNoNotificationPrompt", "YES"]
+        app.launch()
+        XCTAssertTrue(app.element("chat.wasWorking").waitForExistence(timeout: 15))
+        XCTAssertFalse(app.element("chat.working").exists)
+        screenshot(app, "offline-was-working")
+    }
+}

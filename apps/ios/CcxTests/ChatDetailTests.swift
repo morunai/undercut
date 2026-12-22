@@ -1,0 +1,185 @@
+import SwiftUI
+import Testing
+import UIKit
+@testable import Ccx
+
+@Suite("What the chat's sheets and cards show")
+@MainActor
+struct ChatDetailTests {
+    // MARK: Diffs
+
+    @Test func aChangedLineKeepsWhatIsAroundIt() {
+        let diff = LineDiff(old: "a\nb\nc", new: "a\nB\nc\n")
+        #expect(diff.rows == [.context("a"), .removed("b"), .added("B"), .context("c")])
+        #expect(diff.added == 1)
+        #expect(diff.removed == 1)
+        #expect(diff.text == "  a\n- b\n+ B\n  c")
+    }
+
+    @Test func anInsertLeavesTheRestAlone() {
+        #expect(LineDiff(old: "a\nb", new: "a\nx\nb").rows == [.context("a"), .added("x"), .context("b")])
+        #expect(LineDiff(old: "", new: "a\n").rows == [.added("a")])
+        #expect(LineDiff(old: "a", new: "").rows == [.removed("a")])
+    }
+
+    @Test func longUnchangedRunsAreCounted() {
+        let old = (1...30).map(String.init)
+        var new = old
+        new[9] = "ten"
+        new[25] = "twenty-six"
+        let rows = LineDiff(old: old.joined(separator: "\n"), new: new.joined(separator: "\n")).rows
+        #expect(rows.first == .unchanged(6))
+        #expect(rows.contains(.unchanged(9)))
+        #expect(rows.last == .context("30"), "one more line is not worth a gap")
+        #expect(rows.filter { if case .context = $0 { true } else { false } }.count == 13)
+    }
+
+    @Test func eachToolSaysWhatItChanges() {
+        #expect(LineDiff(toolName: "Bash", input: .object(["command": .string("ls")])) == nil)
+        #expect(LineDiff(toolName: "Write", input: .object(["content": .string("a\nb\n")]))?.added == 2)
+        let edits = JSONValue.object(["edits": .array([("a", "b"), ("c", "d")].map {
+            .object(["old_string": .string($0.0), "new_string": .string($0.1)])
+        })])
+        #expect(LineDiff(toolName: "MultiEdit", input: edits)?.rows
+            == [.removed("a"), .added("b"), .unchanged(0), .removed("c"), .added("d")])
+    }
+
+    /// The permission card starts at the change, not at the lines above it.
+    @Test func thePreviewStartsAtTheChange() {
+        let diff = LineDiff(old: "a\nb\nc\nd", new: "a\nb\nc\nD\nE")
+        #expect(Array(diff.preview(3)) == [.context("c"), .removed("d"), .added("D")])
+    }
+
+    // MARK: Output
+
+    @Test func longOutputStartsWithThePartThatMatters() {
+        let long = (1...100).map(String.init).joined(separator: "\n") + "\n\n"
+        let end = ToolOutput(long, fromEnd: true)
+        #expect(end.lineCount == 100)
+        #expect(end.excerpt?.hasPrefix("61\n") == true)
+        #expect(end.excerpt?.hasSuffix("\n100") == true)
+        #expect(ToolOutput(long, fromEnd: false).excerpt?.hasSuffix("\n40") == true)
+        #expect(end.pieces.joined(separator: "\n") == long)
+        #expect(ToolOutput("one\ntwo\n", fromEnd: true).excerpt == nil)
+    }
+
+    @Test func terminalColoursAreLeftOut() {
+        #expect(ToolOutput.withoutEscapes("\u{1B}[1;32m✓\u{1B}[0m ok\u{1B}[K [1]") == "✓ ok [1]")
+    }
+
+    @Test func aCutInputOrOutputSaysSo() {
+        let input = JSONValue.object(["file_path": .string("/a"), "old_string": .string("a"), "new_string": .string("b")])
+        #expect(ToolSections.sections(name: "Edit", input: input, result: nil, isCut: true)[1].footnote == "Long edit, shown in part")
+        let result = Make.message(.toolResult, uuid: "r", session: "s", agentId: nil, ts: 1, content: "x").patched(["truncated": .bool(true)])
+        #expect(ToolSections.sections(name: "Bash", input: nil, result: result).last?.footnote == "Long output, shown in part")
+    }
+
+    // MARK: Links
+
+    @Test(arguments: [("src/a%20b.swift", "src/a b.swift"), ("src/cart.ts#L12", "src/cart.ts"), ("Cart.swift:12", "Cart.swift"),
+                      ("/Users/me/x.ts:12:3", "/Users/me/x.ts"), ("file:///tmp/a.txt", "/tmp/a.txt")])
+    func aLinkToAFileGivesItsPath(_ link: String, _ path: String) throws {
+        #expect(try FileLink(#require(URL(string: link)))?.path == path)
+    }
+
+    @Test(arguments: ["https://example.com/a:12", "http://localhost:3000", "mailto:me@example.com"])
+    func aPageIsTheSystems(_ link: String) throws { #expect(try FileLink(#require(URL(string: link))) == nil) }
+
+    @Test func aPathIsShownFromTheThreadsFolder() {
+        #expect(Format.relativePath("/Users/me/shop/src/a.ts", to: "/Users/me/shop") == "src/a.ts")
+        #expect(Format.relativePath("/Users/me/shop2/a.ts", to: "/Users/me/shop") == "~/shop2/a.ts")
+    }
+
+    // MARK: Questions
+
+    @Test func aQuestionShowsItsOptions() {
+        let input = JSONValue.object(["questions": .array([.object([
+            "question": .string("Which one?"),
+            "options": .array([.object(["label": .string("A"), "description": .string("the first")]), .object(["label": .string("B")])]),
+        ])])])
+        #expect(ClaudeQuestion.all(toolName: "AskUserQuestion", input: input)
+            == [ClaudeQuestion(text: "Which one?", options: [.init(label: "A", detail: "the first"), .init(label: "B", detail: nil)])])
+        #expect(ClaudeQuestion.all(toolName: "Bash", input: input).isEmpty)
+    }
+
+    // MARK: The end of a turn
+
+    @Test func aTurnFoldsOnlyWhenTheReaderIsAtTheEnd() {
+        let turn = RunningTurn()
+        #expect(turn.isOpen(true, atEnd: false))
+        #expect(turn.isOpen(false, atEnd: false), "being read")
+        #expect(!turn.isOpen(false, atEnd: true))
+        #expect(!turn.isOpen(false, atEnd: false), "folded once, it stays so")
+    }
+
+    @Test func thePhoneIsFeltOnlyWhenItMatters() {
+        #expect(TurnHaptic.of(from: .working, to: .idle, worked: 60, stopped: false) == .finished)
+        #expect(TurnHaptic.of(from: .working, to: .needsInput, worked: 1, stopped: false) == .needsYou)
+        #expect(TurnHaptic.of(from: .working, to: .idle, worked: 60, stopped: true) == nil)
+        #expect(TurnHaptic.of(from: .working, to: .idle, worked: 2, stopped: false) == nil)
+        #expect(TurnHaptic.of(from: .idle, to: .idle, worked: 60, stopped: false) == nil)
+        #expect(TurnHaptic.of(from: nil, to: .idle, worked: 60, stopped: false) == nil)
+    }
+
+    // MARK: Terminals
+
+    @Test func stoppingAsksOnlyWhenSomethingRuns() throws {
+        let dev = try #require(MockFixture.standard().state.terminals.first { $0.id == "trm_dev" })
+        #expect(dev.stopWarning == "This stops \(try #require(dev.command)) (ports 5173, 47811).")
+        let idle = dev.patched(["command": nil, "ports": .array([])])
+        #expect(idle.stopWarning == nil)
+        #expect(dev.patched(["exited": .bool(true)]).stopWarning == nil)
+    }
+
+    // MARK: Pictures
+
+    @Test func aZoomedPictureReachesItsEdges() {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 200)).image { _ in }
+        let view = ZoomingImageView(image: image) {}
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        view.layoutIfNeeded()
+        #expect(view.picture.frame == CGRect(x: 0, y: 300, width: 400, height: 200))
+        view.toggleZoom(at: CGPoint(x: 400, y: 200), animated: false)
+        view.layoutIfNeeded()
+        #expect(abs(view.zoomScale - 2.5) < 0.01)
+        #expect(abs(view.contentSize.width - 1000) < 1)
+        #expect(view.picture.frame.minX <= 0.5)
+        view.toggleZoom(at: .zero, animated: false)
+        #expect(view.zoomScale == 1)
+    }
+
+    // MARK: Composer
+
+    /// Typing with an input method (Vietnamese Telex and others keep the word being built as marked text) goes on while the
+    /// field grows from one row to the whole width: same view, same focus, same marked text.
+    @Test func markedTextSurvivesTheFieldGrowing() async throws {
+        let store = AppStore(client: MockDaemonClient(options: .init(script: .none)), autoReconnect: false)
+        let thread = MockFixture.standard().state.thread(MockFixture.IDs.redisFork)!
+        store.apply(.threadUpserted(thread))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: ComposerArea(thread: thread, selection: .main).environment(store))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .milliseconds(300))
+        let field = try #require(Self.textView(in: window))
+        #expect(field.becomeFirstResponder())
+        let narrow = field.bounds.width
+        field.insertText("xin chào, hôm nay mình muốn sửa lại phần giỏ hàng ")
+        field.setMarkedText("nhieu", selectedRange: NSRange(location: 5, length: 0))
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(field.bounds.width > narrow + 40, "on a row of its own")
+        #expect(Self.textView(in: window) === field)
+        #expect(field.isFirstResponder)
+        #expect(field.markedTextRange.flatMap(field.text(in:)) == "nhieu")
+        field.setMarkedText("nhiều", selectedRange: NSRange(location: 5, length: 0))
+        field.unmarkText()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.drafts[thread.id].text.hasSuffix("giỏ hàng nhiều"))
+    }
+
+    private static func textView(in view: UIView) -> UITextView? {
+        if let field = view as? UITextView { return field }
+        return view.subviews.lazy.compactMap { textView(in: $0) }.first
+    }
+}

@@ -69,7 +69,7 @@ private struct BlockView: View {
                     Rectangle().fill(Color.ccxBorderStrong).frame(width: 2)
                 }
         case .code(let language, let code):
-            CodeBlock(code: code, language: language)
+            CodeBlock(code: code, language: language, header: true)
         case .rule:
             Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline)
                 .padding(.vertical, CCXSpace.s4)
@@ -77,25 +77,66 @@ private struct BlockView: View {
     }
 }
 
-/// Monospaced code well (also used by the tool sheets): rounded, hairline border, wraps like the Claude app.
+/// Monospaced code well (also used by the tool sheets). In a reply it has a header: the language, wrap and copy.
 struct CodeBlock: View {
     let code: String
     var language: String? = nil
-    var maxLines: Int? = nil
+    var header = false
+    @State private var wraps: Bool
+
+    init(code: String, language: String? = nil, header: Bool = false) {
+        self.code = code
+        self.language = language
+        self.header = header
+        _wraps = State(initialValue: !header || Self.wrapsAtFirst(language))
+    }
+
+    /// Commands and prose read on in the next line; code keeps its lines and scrolls sideways.
+    static func wrapsAtFirst(_ language: String?) -> Bool {
+        guard let language, !language.isEmpty else { return true }
+        return ["sh", "bash", "zsh", "shell", "console", "text", "txt", "md", "markdown"].contains(language.lowercased())
+    }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if header {
+                HStack(spacing: 0) {
+                    Text(language.flatMap { $0.isEmpty ? nil : $0 } ?? "Code").font(ChatStyle.meta).foregroundStyle(ChatStyle.muted).lineLimit(1)
+                    Spacer(minLength: CCXSpace.s8)
+                    Button { wraps.toggle() } label: {
+                        Image(systemName: "text.word.spacing")
+                            .font(.system(size: 14))
+                            .foregroundStyle(wraps ? Color.ccxTextSecondary : ChatStyle.muted.opacity(0.6))
+                            .frame(width: Metrics.minTap, height: Metrics.minTap)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Wrap lines")
+                    .accessibilityAddTraits(wraps ? .isSelected : [])
+                    CopyButton(text: code)
+                }
+                .frame(height: 32)
+                .padding(.leading, CCXSpace.s16)
+                .padding(.trailing, CCXSpace.s4)
+                .padding(.top, CCXSpace.s4)
+            }
+            if wraps {
+                text.fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView(.horizontal) { text.fixedSize() }.scrollIndicators(.hidden)
+            }
+        }
+        .well()
+    }
+
+    private var text: some View {
         Text(SyntaxHighlight.attributed(code, language: language))
             .font(ChatStyle.code)
             .foregroundStyle(Color.ccxTextPrimary)
-            .lineLimit(maxLines)
             .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, CCXSpace.s16)
-            .padding(.vertical, CCXSpace.s16)
-            .background(ChatStyle.wellFill, in: .rect(cornerRadius: ChatStyle.wellRadius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: ChatStyle.wellRadius, style: .continuous)
-                .stroke(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
+            .padding(.top, header ? CCXSpace.s4 : CCXSpace.s16)
+            .padding(.bottom, header ? 14 : CCXSpace.s16)
     }
 }
 
