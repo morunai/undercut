@@ -77,6 +77,8 @@ notifications.
 - **Project → thread → fork tree.** A fork opens in a new tab and keeps its place in the tree.
 - **Threads name themselves.** A small MCP server lets Claude rename its own thread (and branch), set a status
   note, or spawn a fork or a new thread.
+- **Ask one thread about the others.** "What is finished, what is waiting for me?": Claude can list the threads and
+  read the end of their conversations, without disturbing them.
 - **Worktrees and workspaces.** A thread in a repo can get its own git worktree and branch. In a folder of repos
   (a workspace), the `git worktree`s a session creates show up as *lanes* you can open a shell in.
 - **Live status.** Working, needs input, or idle comes from hooks plus the TUI's own spinner line. Context and

@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { HOOK_HEADERS, routePath } from "@ccx/protocol";
+import { HOOK_HEADERS, routePath, TRANSCRIPT_PARAMS, type TranscriptPage } from "@ccx/protocol";
 import type { McpConfig } from "./config";
 import type {
   CreateGroupRequest,
@@ -134,6 +134,17 @@ export class DaemonApi {
     return this.request("POST", routePath("renameBranch", { id: threadId }), body, this.config.timeoutMs).then(
       unwrapThread,
     );
+  }
+
+  /** `GET /v1/threads/:id/transcript` (read_threads): the newest page, or the one before `cursor`. */
+  async transcript(threadId: string, cursor?: string): Promise<TranscriptPage> {
+    const query = cursor ? `?${new URLSearchParams({ [TRANSCRIPT_PARAMS.cursor]: cursor })}` : "";
+    const path = `${routePath("transcript", { id: threadId })}${query}`;
+    const res = await this.request("GET", path, undefined, this.config.timeoutMs);
+    if (!isObject(res) || !Array.isArray(res.messages)) {
+      throw new CcxError("bad_response", "The ccx daemon returned an unexpected transcript response.");
+    }
+    return res as unknown as TranscriptPage;
   }
 
   /** `PATCH /v1/threads/:id` (rename_thread, set_status_note, set_icon, set_group). */

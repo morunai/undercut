@@ -94,6 +94,7 @@ describe("tool listing", () => {
     expect(Object.keys(byName).sort()).toEqual(
       [
         "list_threads",
+        "read_threads",
         "rename_branch",
         "rename_thread",
         "set_group",
@@ -600,5 +601,70 @@ describe("protocol alignment and limits", () => {
     const r = await call(s, "list_threads", { project: "p2" });
     expect(r.text).toContain("gone [exited] (id t5)");
     expect(r.text).toContain("sleepy [dormant] (id t6)");
+  });
+});
+
+describe("read_threads", () => {
+  const at = (minutes: number) => Date.now() - minutes * 60_000 - 1000;
+  const line = (minutes: number) => ({ uuid: `u${minutes}`, sessionId: "s", ts: at(minutes) });
+
+  test("shows the end of several threads: last prompt, last answer, what ran since, what it waits for", async () => {
+    must(daemon.state.threads.find((t) => t.id === "t2")).pendingInput = {
+      kind: "terminal",
+      since: at(5),
+      text: "Run the migration?",
+    };
+    daemon.transcripts.t2 = [
+      [
+        { kind: "user", ...line(30), text: "Swap the cache" },
+        { kind: "assistant_text", ...line(20), text: "Redis works,\nmigrating now." },
+        { kind: "tool_use", ...line(19), toolUseId: "a", name: "Edit", input: { file_path: "/src/cache.ts" } },
+        { kind: "tool_result", ...line(18), toolUseId: "a", content: "SECRET RESULT", isError: false },
+        { kind: "tool_use", ...line(5), toolUseId: "b", name: "Bash", input: { command: "bun migrate" } },
+      ],
+    ];
+    const s = await connect(ccxEnv());
+    const r = await call(s, "read_threads", { threads: ["redis", "t3", "nope"] });
+    expect(r.isError).toBe(false);
+    expect(r.text).toContain("## try Redis [needs input] (id t2)");
+    expect(r.text).toContain("project my-app · branch ccx/t2 · last activity 5 min ago");
+    expect(r.text).toContain("waiting for the user: Run the migration?");
+    expect(r.text).toContain("User (30 min ago): Swap the cache");
+    expect(r.text).toContain("Claude (20 min ago): Redis works,\n    migrating now.");
+    expect(r.text).toContain("Since then: 2 tool calls, the last one Bash (bun migrate)");
+    expect(r.text).not.toContain("SECRET RESULT");
+    expect(r.text).toContain("## fix-cart [done] (id t3)");
+    expect(r.text).toContain("no Claude conversation");
+    expect(r.text).toContain('No ccx thread matches "nope"');
+    expect(daemon.requests.every((q) => q.method === "GET")).toBe(true);
+  });
+
+  test("reads back past pages of tool calls and keeps the prompt; long and hostile text is cut and cleaned", async () => {
+    const tool = { kind: "tool_use" as const, ...line(1), toolUseId: "x", name: "Read", input: {} };
+    daemon.transcripts.t1 = [
+      [tool, tool],
+      [
+        { kind: "assistant_text", ...line(8), text: "one" },
+        { kind: "assistant_text", ...line(7), text: `START${"x".repeat(9000)}\u001b[31mEND` },
+      ],
+      [{ kind: "user", ...line(200), text: "Do the auth work" }],
+    ];
+    const s = await connect(ccxEnv());
+    const r = await call(s, "read_threads", { threads: ["t1"], messages: 1 });
+    expect(r.text).toContain("User (3 h ago): Do the auth work");
+    expect(r.text).toContain("START");
+    expect(r.text).toContain("[31mEND");
+    expect(r.text).not.toContain("\u001b");
+    expect(r.text).not.toContain(": one");
+    expect(r.text.length).toBeLessThan(2600);
+    expect(r.text).toContain("Since then: 2 tool calls, the last one Read");
+  });
+
+  test("an ambiguous title names the candidates; nothing readable is an error", async () => {
+    const s = await connect(ccxEnv());
+    const r = await call(s, "read_threads", { threads: ["f"] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("matches 2 threads");
+    expect(r.text).toContain("(id t3)");
   });
 });

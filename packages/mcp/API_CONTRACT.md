@@ -67,6 +67,12 @@ Response `200`:
 `{ "state": { "projects": [...], "threads": [...] } }` is also accepted.
 Fields read: `Project.{id,name,repoPath,kind}`, `Thread.{id,projectId,title,status,parentThreadId,statusNote,icon}`.
 
+### `GET /v1/threads/:id/transcript` — `ROUTES.transcript` (`TranscriptPage`)
+
+Used by `read_threads`, for any thread. Reads the newest page and, while it holds too little text, up to four more
+through `nextCursor`. Shown to Claude: `user` and `assistant_text` messages (cut), and the count and last of the
+`tool_use` messages after them. Tool results and thinking are never shown.
+
 ### `POST /v1/threads` — existing (SPEC §4.7)
 
 Used by `spawn_thread`.
