@@ -65,7 +65,7 @@ struct ChatSheetHost: View {
         .tint(Color.ccxTextPrimary)
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
-        .presentationBackground(Color.ccxSurfaceBase)
+        .presentationBackground(Color.ccxSurfacePanel)
         .presentationCornerRadius(38)
     }
 }
@@ -85,7 +85,7 @@ private struct ChatSheetPage: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .background(Color.ccxSurfaceBase)
+        .background(Color.ccxSurfacePanel)
     }
 }
 
