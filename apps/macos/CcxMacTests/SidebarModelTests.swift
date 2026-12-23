@@ -204,6 +204,7 @@ final class SidebarModelTests: XCTestCase {
                                        "updatedAt": 20_000, "startedAt": 10_000, "elapsedSec": 10]
         let s = state([
             t("thr_wait", status: "needs_input"),
+            t("thr_note", status: "needs_input", extra: ["statusNote": "running e2e tests"]),
             t("thr_work", status: "working"),
             t("thr_fail", status: "failed", extra: ["exitCode": 1]),
             t("thr_exit", status: "exited"),
@@ -216,6 +217,8 @@ final class SidebarModelTests: XCTestCase {
                               uniquingKeysWith: { a, _ in a })
         XCTAssertEqual(rows["thr_wait"]?.glyph, .waiting)
         XCTAssertEqual(rows["thr_wait"]?.live, SidebarLive(verb: "Bash", detail: "pnpm db:migrate --env stg", waiting: true))
+        XCTAssertEqual(rows["thr_note"]?.live, SidebarLive(verb: "Needs your input", detail: "", waiting: true),
+                       "an old status note is not the reason for the wait")
         XCTAssertEqual(rows["thr_work"]?.glyph, .working)
         XCTAssertEqual(rows["thr_work"]?.live?.verb, "Refactoring")
         XCTAssertEqual(rows["thr_work"]?.workingSince, 10_000)

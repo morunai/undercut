@@ -254,7 +254,8 @@ struct SidebarModel: Equatable, Sendable {
                 } else if t.awaitingTrust == true {
                     live = SidebarLive(verb: "Trust this folder?", detail: "", waiting: true)
                 } else {
-                    live = SidebarLive(verb: t.statusNote.flatMap { $0.isEmpty ? nil : $0 } ?? "Needs your input", detail: "", waiting: true)
+                    // Not the status note: it is from earlier work, not the reason for this wait.
+                    live = SidebarLive(verb: "Needs your input", detail: "", waiting: true)
                 }
             }
             var exitTag: String?
