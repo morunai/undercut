@@ -65,14 +65,20 @@ case $token in
     ;;
 esac
 
-# Buffer stdin into an unlinked temp file opened twice (fd 3 for the relay,
-# fd 4 for the original command) so both see the identical bytes, including
-# trailing newlines / NULs, and nothing is left on disk.
-tmp=$(mktemp "${TMPDIR:-/tmp}/ccx-statusline.XXXXXX" 2>/dev/null) || tmp=
-[ -n "$tmp" ] || run_orig # cannot buffer: skip the relay, never break the statusline
-cat >"$tmp" 2>/dev/null
-exec 3<"$tmp" 4<"$tmp"
-rm -f "$tmp" >/dev/null 2>&1 &
+if [ -n "$orig" ]; then
+  # Buffer stdin into an unlinked temp file opened twice (fd 3 for the relay,
+  # fd 4 for the original command) so both see the identical bytes, including
+  # trailing newlines / NULs, and nothing is left on disk.
+  tmp=$(mktemp "${TMPDIR:-/tmp}/ccx-statusline.XXXXXX" 2>/dev/null) || tmp=
+  [ -n "$tmp" ] || run_orig # cannot buffer: skip the relay, never break the statusline
+  cat >"$tmp" 2>/dev/null
+  exec 3<"$tmp" 4<"$tmp"
+  rm -f "$tmp" >/dev/null 2>&1 &
+else
+  # Only the relay reads stdin. A saved descriptor, as sh gives a background
+  # job /dev/null for a plain stdin.
+  exec 3<&0
+fi
 
 headers="Authorization: Bearer $token"
 thread_id=${CCX_THREAD_ID-}
@@ -112,6 +118,7 @@ curl -q -s -g --noproxy '*' \
 $headers
 HDR
 exec 3<&-
+[ -n "$orig" ] || exit 0
 
 exec <&4 4<&-
 run_orig

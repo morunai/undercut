@@ -30,6 +30,8 @@ const inputs: [string, Uint8Array][] = [
   ["no trailing newline", enc.encode('{"session_id":"abc"}')],
   ["multiple trailing newlines", enc.encode('{"a":1}\n\n\n')],
   ["empty", new Uint8Array()],
+  // Larger than a pipe's buffer.
+  ["large", enc.encode(`${JSON.stringify({ transcript: "ü x ".repeat(80_000) })}\n`)],
 ];
 
 // Fixture "original" statusline commands (never the user's real script).
@@ -80,18 +82,25 @@ for (const sh of SHELLS) {
       }
     }
 
-    test("no original command: prints nothing, exit 0, still relays", async () => {
-      const h = withHome(null);
-      try {
-        const n = daemon.requests.length;
-        const r = await run([sh, WRAP], { stdin: must(inputs[0])[1], env: env(h.dir) });
-        expect(r.code).toBe(0);
-        expect(r.stdout.length + r.stderr.length).toBe(0);
-        expect(await daemon.waitFor(n + 1)).toBe(true);
-      } finally {
-        h.cleanup();
-      }
-    });
+    for (const [iname, input] of inputs) {
+      test(`no original command: prints nothing, exit 0, relays the same bytes: ${iname}`, async () => {
+        const h = withHome(null);
+        try {
+          const n = daemon.requests.length;
+          const r = await run([sh, WRAP], { stdin: input, env: env(h.dir) });
+          expect(r.code).toBe(0);
+          expect(r.stdout.length + r.stderr.length).toBe(0);
+          expect(await daemon.waitFor(n + 1)).toBe(true);
+          const req = must(daemon.requests.at(-1));
+          expect(req.headers.authorization).toBe(`Bearer ${TOKEN}`);
+          expect(req.headers["x-ccx-thread-id"]).toBe("t_status");
+          expect(req.headers["x-ccx-claude-pid"]).toMatch(/^\d+$/);
+          expect(Buffer.from(req.body).equals(Buffer.from(input))).toBe(true);
+        } finally {
+          h.cleanup();
+        }
+      });
+    }
 
     test("missing token: no relay, output still identical", async () => {
       const h = withHome(must(originals[0])[1]);
