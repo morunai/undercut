@@ -6,6 +6,14 @@ import XCTest
 /// The window around the terminal and the chat: menu commands, notifications, notices, header, tabs, palette, sheets.
 @MainActor
 final class ChromeTests: XCTestCase {
+    func testADoubleClickOnTheTabBarDoesWhatTheSystemSettingSays() {
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: "Minimize"), .minimize)
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: "None"), .nothing)
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: "Maximize"), .zoom)
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: "Fill"), .zoom)
+        XCTAssertEqual(WindowDragArea.DoubleClick(setting: nil), .zoom, "never set")
+    }
+
     func testTabsScrollWhereTheyDoNotFit() {
         XCTAssertFalse(TabBarView.scrolls(tabs: 6, width: 956), "the default window")
         XCTAssertTrue(TabBarView.scrolls(tabs: 6, width: 636), "with the Info panel open")
