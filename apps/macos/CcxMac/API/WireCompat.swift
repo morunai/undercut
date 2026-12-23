@@ -19,12 +19,14 @@ enum WireCompat {
         return a
     }
 
-    /// Without the pull requests in a state, and the checks with an outcome, this app does not know.
+    /// A state this app does not know shows as a draft, checks with an outcome it does not know as running (what the
+    /// generated decoders do).
     static func normalizePullRequests(_ obj: Any?) -> [[String: Any]] {
         (obj as? [[String: Any]] ?? []).compactMap { pr in
-            guard let state = pr["state"] as? String, PullRequestState(rawValue: state) != nil else { return nil }
+            guard let state = pr["state"] as? String else { return nil }
             var pr = pr
-            if let checks = pr["checks"], (checks as? String).flatMap(PullRequestChecks.init) == nil { pr["checks"] = nil }
+            if PullRequestState(rawValue: state) == nil { pr["state"] = PullRequestState.draft.rawValue }
+            if let checks = pr["checks"], (checks as? String).flatMap(PullRequestChecks.init) == nil { pr["checks"] = PullRequestChecks.running.rawValue }
             return pr
         }
     }
