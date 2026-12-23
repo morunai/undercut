@@ -244,6 +244,7 @@ final class RemoteMacTests: XCTestCase {
         }
         XCTAssertTrue(PairingFailure.tailscaleOff(tried: []).message.contains("this Mac isn't connected"))
         XCTAssertEqual(PairingFailure.fromThisMac.title, "That's this Mac's own link")
+        XCTAssertTrue(PairingFailure.fromThisMac.message.contains("on that Mac, copy its link and paste it here"))
 
         struct Approves: PairingAPI {
             func claim(baseURL: URL, code: String, deviceName: String) async throws -> PairingClaimResponse {

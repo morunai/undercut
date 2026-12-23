@@ -70,7 +70,7 @@ enum PairingFailure: Equatable, Sendable {
         case .wrongMac:
             "The Mac that answered isn't the one whose code you scanned. Check that you're on the right tailnet, then scan again."
         case .fromThisMac:
-            Self.onMac ? "A link is pasted on the other Mac: there, choose Connect to Another Mac… and paste it."
+            Self.onMac ? "To work on another Mac from here, choose Pair Device… on that Mac, copy its link and paste it here."
                 : "This request came from the Mac itself. Pair from the iPhone over Tailscale."
         case .other(let why):
             why
