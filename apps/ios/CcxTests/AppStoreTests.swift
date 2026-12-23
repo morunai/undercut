@@ -103,8 +103,8 @@ struct AppStoreTests {
         #expect(store.lastError?.message.contains("additional properties") == false)
     }
 
-    /// A finished turn is read once its chat is on screen, also when it finishes there; one behind it stays unread.
-    @Test func theChatOnScreenIsRead() async throws {
+    /// Only looking at it reads it (`ReadsOpenThread`): a chat that is open on a locked iPhone stays unread.
+    @Test func aFinishedTurnIsReadOnRequestOnly() async throws {
         let client = MockDaemonClient(options: .init(script: .none))
         let store = AppStore(client: client)
         let state = try await client.fetchState()
@@ -119,9 +119,9 @@ struct AppStoreTests {
         #expect(store.state.thread(a.id)?.unread?.text == "Done.")
         let key = TranscriptKey(threadId: a.id, agentId: nil)
         store.feedShown(key)
-        for _ in 0..<100 where store.state.thread(a.id)?.unread != nil { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(store.state.thread(a.id)?.unread == nil)
-        store.apply(.threadUpserted(a.patched(unread)))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(store.state.thread(a.id)?.unread != nil)
+        await store.markRead(a.id)
         for _ in 0..<100 where store.state.thread(a.id)?.unread != nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(store.state.thread(a.id)?.unread == nil)
         #expect(store.state.thread(b.id)?.unread != nil)

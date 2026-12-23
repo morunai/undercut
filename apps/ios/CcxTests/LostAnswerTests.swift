@@ -14,6 +14,7 @@ private final class LossyClient: DaemonClient, @unchecked Sendable {
     /// Prompts, new threads and transcripts end with this; whether the prompt gets there first.
     var failure: (any Error)?
     var delivers = false
+    var delivery: PromptDelivery = .submitted
     var transcriptDelay: Duration = .zero
     var transcriptFails = false
 
@@ -39,7 +40,7 @@ private final class LossyClient: DaemonClient, @unchecked Sendable {
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
         if delivers { _ = try await inner.sendPrompt(threadId: threadId, text: text) }
         if let failure { throw failure }
-        return PromptResponse(delivery: .submitted, ok: true)
+        return PromptResponse(delivery: delivery, ok: true)
     }
     func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?, groupId: String?) async throws -> CcxThread {
         throw failure ?? URLError(.unknown)
@@ -78,6 +79,42 @@ struct LostAnswerTests {
     }
 
     // MARK: Prompts
+
+    /// A dialog opened just then: the text is in the terminal's input, not sent.
+    @Test func aPromptLeftInTheTerminalStaysInTheComposer() async {
+        let store = await connected()
+        client.delivery = .pending
+        let draft = store.drafts[id]
+        draft.edit("ship it")
+        _ = await draft.send(through: store)
+        #expect(draft.text == "ship it")
+        #expect(draft.problem == "Your message is waiting in the terminal. Check it there before sending again.")
+        store.stop()
+    }
+
+    @Test func aChatOpenedBeforeItsSessionLearnsIt() {
+        let feed = TranscriptFeed()
+        feed.merge(page: TranscriptPage(agentID: nil, messages: [], nextCursor: nil, sessionID: "", threadID: "t"))
+        #expect(feed.sessionId == nil)
+        feed.append([Make.message(.user, uuid: "a", session: "s1", agentId: nil, ts: 1, text: "hi")])
+        #expect(feed.sessionId == "s1")
+    }
+
+    @Test func anOldMessageWithTheSameWordsIsNotTheWaitingPrompt() {
+        let feed = TranscriptFeed()
+        let now = Date.now.epochMs
+        func page(_ messages: [TranscriptMessage]) -> TranscriptPage {
+            TranscriptPage(agentID: nil, messages: messages, nextCursor: nil, sessionID: "s", threadID: "t")
+        }
+        func said(_ uuid: String, _ ts: Int) -> TranscriptMessage {
+            Make.message(.user, uuid: uuid, session: "s", agentId: nil, ts: ts, text: "continue")
+        }
+        feed.queue("continue", earlier: [])
+        feed.merge(page: page([said("old", now - 3_600_000)]))
+        #expect(feed.queued.count == 1)
+        feed.merge(page: page([said("old", now - 3_600_000), said("new", now)]))
+        #expect(feed.queued.isEmpty)
+    }
 
     @Test(arguments: [URLError.Code.timedOut, .networkConnectionLost])
     func aPromptWithoutAnAnswerIsNotCalledUnsentAndLeavesTheComposerOnceItIsInTheChat(_ code: URLError.Code) async {

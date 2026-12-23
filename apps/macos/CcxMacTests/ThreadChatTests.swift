@@ -301,6 +301,36 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertEqual(draft.text, "Next question")
     }
 
+    func testTypingOnAfterReturnLeavesOnlyWhatIsNew() async {
+        let (model, draft) = composer(FakeAPI())
+        let task = draft.send(in: model)
+        draft.text += "\nand run it"
+        await task?.value
+        XCTAssertEqual(draft.text, "and run it")
+    }
+
+    func testAPromptWithoutAnAnswerIsNotSentTwice() async {
+        let api = FakeAPI()
+        let (model, draft) = composer(api)
+        model.store.feed(TranscriptKey(threadId: "thr_1", agentId: nil)).load = .loaded
+        api.promptRefusal = URLError(.networkConnectionLost)
+        await draft.send(in: model)?.value
+        XCTAssertEqual(draft.notice, "This may have been sent. Check the chat before sending again.")
+        XCTAssertEqual(draft.text, "Dự án mới")
+        // It arrived after all.
+        let said = Fixtures.decode(TranscriptMessage.self, ["uuid": "u1", "threadId": "thr_1", "sessionId": "s1", "kind": "user",
+                                                            "ts": 1, "text": "Dự án mới"])
+        model.store.feed(TranscriptKey(threadId: "thr_1", agentId: nil)).append([said])
+        XCTAssertEqual(draft.text, "")
+        XCTAssertNil(draft.notice)
+        // Refused is something else.
+        draft.text = "again"
+        api.promptRefusal = URLError(.cannotConnectToHost)
+        await draft.send(in: model)?.value
+        XCTAssertEqual(draft.text, "again")
+        XCTAssertNotEqual(draft.notice, "This may have been sent. Check the chat before sending again.")
+    }
+
     func testDraftFollowsMainOnlyAndSurvivesViewChanges() {
         let api = FakeAPI()
         let (model, draft) = composer(api)
@@ -364,11 +394,11 @@ final class ThreadChatTests: XCTestCase {
         XCTAssertFalse(api.calls[2].contains("as command"), "a picture goes with it: a message")
         // It began to work a moment ago: the second try is still the command.
         type("/compact")
-        api.promptRefusal = .http(status: 409, code: "conflict", message: "thread thr_1 is working; prompts are accepted when idle")
+        api.promptRefusal = DaemonClientError.http(status: 409, code: "conflict", message: "thread thr_1 is working; prompts are accepted when idle")
         await draft.send(in: model)?.value
         XCTAssertEqual(api.calls.last, "prompt thr_1 /compact as command (queue)")
         draft.text = "!ls"
-        api.promptRefusal = .http(status: 400, code: "bad_request", message: "prompt starts with '!' (runs a shell command); send it with asCommand")
+        api.promptRefusal = DaemonClientError.http(status: 400, code: "bad_request", message: "prompt starts with '!' (runs a shell command); send it with asCommand")
         await draft.send(in: model)?.value
         XCTAssertEqual(draft.notice, "A line that starts with ! runs a shell command. Type it in the terminal.")
         XCTAssertEqual(draft.text, "!ls")
@@ -514,14 +544,14 @@ final class ThreadChatTests: XCTestCase {
     func testAPromptRefusedBecauseClaudeJustBeganIsQueued() async {
         let api = FakeAPI()
         let (model, draft) = composer(api)
-        api.promptRefusal = .http(status: 409, code: "conflict", message: "thread thr_1 is working; prompts are accepted when idle")
+        api.promptRefusal = DaemonClientError.http(status: 409, code: "conflict", message: "thread thr_1 is working; prompts are accepted when idle")
         api.promptResult = PromptResponse(delivery: .queued, ok: true)
         await draft.send(in: model)?.value
         XCTAssertEqual(api.calls, ["prompt thr_1 Dự án mới", "prompt thr_1 Dự án mới (queue)"])
         XCTAssertEqual(draft.text, "")
         // Another refusal is final.
         draft.text = "Again"
-        api.promptRefusal = .http(status: 409, code: "conflict", message: "thread thr_1 shows a dialog; answer it first")
+        api.promptRefusal = DaemonClientError.http(status: 409, code: "conflict", message: "thread thr_1 shows a dialog; answer it first")
         await draft.send(in: model)?.value
         XCTAssertEqual(api.calls.count, 3)
         XCTAssertEqual(draft.text, "Again")

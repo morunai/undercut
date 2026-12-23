@@ -151,8 +151,11 @@ final class ChatDraft {
         let working = isWorking(in: model)
         let feed = model.store.feed(TranscriptKey(threadId: threadId, agentId: nil))
         let earlier = feed.said(prompt)
+        // Before the chat is loaded an old message with the same words would pass for this one.
+        let known = feed.load == .loaded
         sending = true
         notice = nil
+        feed.forgetUnsure()
         return Task {
             defer { sending = false }
             do {
@@ -186,6 +189,19 @@ final class ChatDraft {
                 notice = "Claude is working. \(Self.update(model)) to send meanwhile."
             } catch let error as DaemonClientError where error.status == 400 && error.localizedDescription.contains("starts with '!'") {
                 notice = "A line that starts with ! runs a shell command. Type it in the terminal."
+            } catch where HumanError.mayHaveArrived(error) {
+                // The answer was lost, not the message: its turning up in the chat says so.
+                let unsure = "This may have been sent. Check the chat before sending again."
+                guard known else { return notice = unsure }
+                guard feed.said(prompt).isSubset(of: earlier) else {
+                    sent += 1
+                    return clear(said, prompt)
+                }
+                notice = unsure
+                feed.awaitUnsure(prompt, earlier: earlier) { [weak self] in
+                    self?.clear(said, prompt)
+                    if self?.notice == unsure { self?.notice = nil }
+                }
             } catch {
                 notice = Self.sentence(error)
             }
@@ -196,7 +212,8 @@ final class ChatDraft {
     private func clear(_ said: String, _ prompt: String) {
         let sent = SentAttachments(prompt).files.map(\.path)
         pictures.removeAll { sent.contains($0.path) }
-        if text == said { text = "" }
+        // Typed on after Return: only what is new.
+        if text.hasPrefix(said) { text = String(text.dropFirst(said.count).drop(while: \.isWhitespace)) }
     }
 
     /// Stops the turn, like Esc in the terminal. Claude then reads the queued messages, if any.

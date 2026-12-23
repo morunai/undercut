@@ -70,6 +70,8 @@ final class TranscriptFeed {
             }
         }
         messages.append(contentsOf: fresh)
+        // A chat opened before its session began learns it here: a later session (`/clear`) is told by it.
+        if sessionId == nil, let session = fresh.first(where: { $0.agentID == nil })?.sessionID, !session.isEmpty { sessionId = session }
         settleQueue()
         let state = Self.signposter.beginInterval("group", "\(self.messages.count) messages")
         if let firstChanged { grouper.replace(at: firstChanged, in: messages) } else { grouper.append(messages) }
@@ -138,7 +140,7 @@ final class TranscriptFeed {
             return false
         }
         guard left.count != queued.count else { return }
-        queued = left.map { QueuedPrompt(id: $0.id, text: $0.text, earlier: $0.earlier.union(used)) }
+        queued = left.map { QueuedPrompt(id: $0.id, text: $0.text, earlier: $0.earlier.union(used), sentAt: $0.sentAt) }
     }
 
     /// The reply being written now; nil when it stopped without a finished message (interrupted, connection lost).
@@ -183,6 +185,8 @@ final class TranscriptFeed {
                                             fetched: page.messages)
         if !merged.keptOlder { olderCursor = page.nextCursor }
         if let session { sessionId = session }
+        // Said before a prompt that was sent while this page was on its way: not that prompt.
+        predates(page.messages)
         set(merged.messages)
     }
 
@@ -204,6 +208,18 @@ final class TranscriptFeed {
         for i in outgoing.indices { outgoing[i].earlier.formUnion(old) }
         unsure?.prompt.earlier.formUnion(old)
         set(TranscriptMerge.older(page.messages, before: messages))
+    }
+
+    /// Messages clearly older than a waiting prompt are not its own. The Mac's clock and this one can differ a little; a
+    /// message as new as the prompt may be it.
+    private func predates(_ page: [TranscriptMessage]) {
+        func mark(_ prompt: inout QueuedPrompt) {
+            let limit = prompt.sentAt - QueuedPrompt.clockSlack
+            prompt.earlier.formUnion(page.lazy.filter { $0.ts < limit }.map(\.uuid))
+        }
+        for i in queued.indices { mark(&queued[i]) }
+        for i in outgoing.indices { mark(&outgoing[i]) }
+        if unsure != nil { mark(&unsure!.prompt) }
     }
 
     /// Back to empty (the cursor is no longer valid, the transcript is evicted).
@@ -249,6 +265,9 @@ struct QueuedPrompt: Identifiable, Equatable, Sendable {
     var id = UUID()
     let text: String
     fileprivate var earlier: Set<String>
+    /// Epoch milliseconds, by this device's clock.
+    var sentAt = Date.now.epochMs
+    static let clockSlack = 60_000
 
     fileprivate static func matches(_ m: TranscriptMessage, _ text: String) -> Bool {
         guard m.kind == .user, m.agentID == nil, let said = m.text?.trimmingCharacters(in: .whitespacesAndNewlines),

@@ -201,7 +201,6 @@ final class AppStore {
         hasLoaded = true
         forgetLiveReplies()
         for t in state.current.threads {
-            if t.unread != nil { readIfShown(t.id) }
             if t.status != .working && t.status != .needsInput {
                 settleQueue(t.id)
             }
@@ -419,7 +418,6 @@ final class AppStore {
             if let active = t.activeSessionID, !active.isEmpty, let held = feeds[key]?.sessionId, held != active {
                 switchSession(key, to: active)
             }
-            readIfShown(t.id)
         case .threadRemoved(let id):
             dropFeeds { $0.threadId == id }
             drafts.remove(id)
@@ -502,15 +500,9 @@ final class AppStore {
     func feedShown(_ key: TranscriptKey) {
         shownFeeds.add(key)
         client.watch(shownFeeds.keys)
-        readIfShown(key.threadId)
     }
 
-    /// A finished turn in the chat on screen is read, in every app. A failure is no matter: it is tried again next time.
-    private func readIfShown(_ threadId: String) {
-        guard isShown(TranscriptKey(threadId: threadId, agentId: nil)), state.current.thread(threadId)?.unread != nil else { return }
-        Task { await markRead(threadId) }
-    }
-
+    /// Read in every app. The open thread is while someone looks at it (`ReadsOpenThread`).
     func markRead(_ threadId: String) async {
         try? await client.markThreadRead(threadId: threadId)
     }
@@ -688,8 +680,12 @@ final class AppStore {
                 // It began to work a moment ago.
                 response = try await client.sendPrompt(threadId: threadId, text: text, asCommand: asCommand, whileWorking: mode)
             }
+            // It is in the terminal's input, but a dialog that opened meanwhile kept it from being sent.
+            if response.delivery == .pending {
+                return .unsure("Your message is waiting in the terminal. Check it there before sending again.")
+            }
             if response.delivery == .queued { feed.queue(text, earlier: earlier, id: shown) }
-            arrives = response.delivery != .queued && response.delivery != .pending
+            arrives = response.delivery != .queued
             return .sent(response.delivery)
         } catch let error as DaemonClientError where error.status == 400 && working
             && !error.localizedDescription.hasPrefix("prompt ") { // about the text itself
