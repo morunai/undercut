@@ -52,7 +52,7 @@ final class DraftStore {
     /// Deletes copies no draft needs, left by a run that ended while it was reading them. The drafts of the other Macs
     /// need theirs.
     func sweepFiles() {
-        var kept = Set(drafts.values.flatMap(\.attachments).compactMap(\.staged))
+        var kept = Set(drafts.values.flatMap(\.saved.attachments).compactMap(\.staged))
         let support = (try? FileManager.default.contentsOfDirectory(at: StagedFile.support, includingPropertiesForKeys: nil)) ?? []
         for other in support where other.lastPathComponent.hasPrefix("drafts") && other.lastPathComponent != folder?.lastPathComponent {
             kept.formUnion(Self.saved(in: other).flatMap(\.1.attachments).compactMap(\.staged))
@@ -98,11 +98,12 @@ final class DraftStore {
     private func write(_ threadId: String) {
         saves.removeValue(forKey: threadId)?.cancel()
         guard let folder, let file = file(threadId), let draft = drafts[threadId] else { return }
-        if draft.text.isEmpty, draft.attachments.isEmpty {
+        let saved = draft.saved
+        if saved.text.isEmpty, saved.attachments.isEmpty {
             try? FileManager.default.removeItem(at: file)
             return
         }
-        guard let data = try? JSONEncoder().encode(draft.saved) else { return }
+        guard let data = try? JSONEncoder().encode(saved) else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }

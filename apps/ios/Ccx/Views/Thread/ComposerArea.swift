@@ -222,6 +222,8 @@ private struct Composer: View {
             }
         }
         .onDisappear { store.drafts.flush() }
+        .onChange(of: focused) { _, now in if now { store.warmUp() } }
+        .onChange(of: draft.text) { store.warmUp() }
         .sheet(isPresented: $choosesModel) { ModelSheet(threadId: thread.id) }
     }
 
@@ -341,12 +343,11 @@ private struct Composer: View {
         let draft = draft
         guard readOnlyReason == nil, blocked == nil else { return }
         taps += 1
-        Task {
-            guard case .sent(let delivery)? = await draft.send(through: store, interrupting: interrupting) else { return }
-            sent()
-            // A prompt starts a turn: get the keyboard out of the way of the reply. After one for the queue, more may follow.
-            if delivery != .queued { focused = false }
-        }
+        // A prompt starts a turn: get the keyboard out of the way of the reply. After one for the queue, more may follow.
+        if interrupting || !store.isWorking(thread.id) { focused = false }
+        Task { await draft.send(through: store, interrupting: interrupting) }
+        // The chat shows it at once.
+        Task { sent() }
     }
 }
 

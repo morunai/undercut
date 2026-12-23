@@ -138,7 +138,7 @@ struct ChatTranscriptView: View {
                 }
             } else if feed.rows.isEmpty, feed.load != .loaded {
                 if feed.load == .loading { SlowProgress() } else { loadFailed }
-            } else if feed.rows.isEmpty && store.hasLoaded {
+            } else if feed.rows.isEmpty, feed.outgoing.isEmpty, store.hasLoaded {
                 let program = agentId == nil ? store.state.thread(threadId).flatMap(ShellState.program) : nil
                 let ended = agentId == nil && [.exited, .failed].contains(store.state.thread(threadId)?.status)
                 let shell = agentId == nil && store.state.thread(threadId).map { $0.kind == .terminal && $0.claudeRunning != true } == true
@@ -413,9 +413,11 @@ private struct QueuedPrompts: View {
     let threadId: String
 
     var body: some View {
-        if !feed.queued.isEmpty {
+        let outgoing = feed.outgoing
+        if !feed.queued.isEmpty || !outgoing.isEmpty {
             VStack(alignment: .trailing, spacing: CCXSpace.s12) {
-                ForEach(feed.queued) { prompt in
+                ForEach(feed.queued + outgoing.filter { o in !feed.queued.contains { $0.id == o.id } }) { prompt in
+                    let isOutgoing = !feed.queued.contains { $0.id == prompt.id }
                     VStack(alignment: .trailing, spacing: CCXSpace.s4) {
                         let sent = SentAttachments(prompt.text)
                         SentFileChips(files: sent.files).opacity(0.55)
@@ -429,10 +431,10 @@ private struct QueuedPrompts: View {
                                 .padding(.vertical, CCXSpace.s12)
                                 .background(Color.ccxChatUserBubble.opacity(0.55),
                                             in: .rect(cornerRadius: ChatStyle.bubbleRadius, style: .continuous))
-                                .accessibilityIdentifier("chat.queued")
+                                .accessibilityIdentifier(isOutgoing ? "chat.sending" : "chat.queued")
                         }
                         HStack(spacing: CCXSpace.s12) {
-                            Label("Queued", systemImage: "clock")
+                            Label(isOutgoing ? "Sending…" : "Queued", systemImage: isOutgoing ? "arrow.up" : "clock")
                                 .labelIconToTitleSpacing(CCXSpace.s4)
                                 .foregroundStyle(ChatStyle.muted)
                             // One for all: Claude reads the whole queue.
@@ -457,6 +459,7 @@ private struct QueuedPrompts: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.leading, CCXSpace.s40)
             .animation(.smooth, value: feed.queued)
+            .animation(.smooth, value: outgoing)
         }
     }
 

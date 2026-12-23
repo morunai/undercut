@@ -103,7 +103,10 @@ final class AppStore {
     @ObservationIgnored private var goingOffline: Task<Void, Never>?
     @ObservationIgnored private var offlineReason = ""
     /// How long a lost connection may take to come back before the app says "Offline".
-    @ObservationIgnored var offlineGrace: Duration = .seconds(3)
+    @ObservationIgnored var offlineGrace: Duration = .seconds(6)
+    @ObservationIgnored private var checking: Task<Bool, Never>?
+    /// How long a prompt waits for a connection that is being made again.
+    @ObservationIgnored var sendPatience: Duration = .seconds(12)
 
     /// `autoReconnect: false` makes `run()` return when the stream ends (tests).
     init(client: any DaemonClient, drafts: DraftStore? = nil, autoReconnect: Bool = true) {
@@ -112,18 +115,25 @@ final class AppStore {
         self.autoReconnect = autoReconnect
     }
 
-    /// Reconnect delays: 1, 2, 4, 8, then every 15 s.
+    /// Reconnect delays: 1, 2, 4, then every 5 s. Only while the app is on screen: iOS stops it otherwise.
     static func reconnectDelay(attempt: Int) -> Duration {
-        .seconds(min(15, 1 << min(max(attempt - 1, 0), 4)))
+        .seconds(min(5, 1 << min(max(attempt - 1, 0), 4)))
     }
 
-    /// Subscribe first, then snapshot, then drain events until the stream ends; reconnect with backoff.
+    /// How long a try may go without an answer. Short at first: right after a change of network a connection can be
+    /// lost on the way while the next one gets through. Then longer, for a line that is only slow.
+    static func patience(attempt: Int) -> TimeInterval { attempt == 0 ? 5 : attempt == 1 ? 8 : 15 }
+
+    /// Snapshot, then the events since it until their stream ends; reconnect with backoff.
     func run() async {
         guard !started else { return }
         started = true
         defer { started = false }
         attempt = 0
+        var isFirst = true
         while !stopped && !Task.isCancelled {
+            if !isFirst { client.renewConnections(patience: Self.patience(attempt: attempt)) }
+            isFirst = false
             let session = Task { await connectOnce() }
             self.session = session
             let failure = await withTaskCancellationHandler { await session.value } onCancel: { session.cancel() }
@@ -146,10 +156,11 @@ final class AppStore {
 
     /// One connection until its stream ends; returns why the snapshot failed, nil when it was loaded.
     private func connectOnce() async -> String? {
-        let stream = await client.events()
+        let stream: AsyncStream<DaemonEvent>
         do {
             let snapshot = try await client.fetchState()
             try Task.checkCancellation()
+            stream = await client.events(since: snapshot.seq)
             state.load(snapshot)
             loaded()
             reached()
@@ -157,10 +168,6 @@ final class AppStore {
             connectionEpoch += 1
             attempt = 0
         } catch {
-            // Without a snapshot the stream is of no use: end it, so that the next try comes.
-            let ending = Task { await drain(stream) }
-            ending.cancel()
-            await ending.value
             if Task.isCancelled { return nil }
             if Self.isRevocation(error, deviceId: client.deviceId) {
                 markRevoked()
@@ -222,6 +229,37 @@ final class AppStore {
             // What is shown may be old until the snapshot is in.
             if case .connected = connection { lost("Can't reach your Mac.") }
         }
+    }
+
+    /// The user is about to send something: a connection that died unnoticed is found now, not by the message.
+    func warmUp() {
+        guard !client.heardLately, checking == nil, isConnected else { return }
+        Task { await checkConnection() }
+    }
+
+    private var isConnected: Bool {
+        if case .connected = connection, goingOffline == nil { true } else { false }
+    }
+
+    /// Asks the Mac for a sign of life after a silence, and connects afresh when none comes.
+    private func checkConnection() async -> Bool {
+        if let checking { return await checking.value }
+        if client.heardLately { return true }
+        let check = Task { [client] in await client.isReachable(within: 4) }
+        checking = check
+        let alive = await check.value
+        checking = nil
+        if !alive, isConnected { wake() }
+        return alive
+    }
+
+    /// Whether something can be sent now; waits for a connection that is being made again.
+    private func readyToSend() async -> Bool {
+        guard started, hasLoaded else { return true }
+        if isConnected, await checkConnection() { return true }
+        let end = ContinuousClock.now + sendPatience
+        while !isConnected, !stopped, .now < end { try? await Task.sleep(for: .milliseconds(50)) }
+        return isConnected
     }
 
     func isExitClosed(_ thread: CcxThread) -> Bool { closedExits[thread.id] == ExitState.time(thread) }
@@ -579,6 +617,11 @@ final class AppStore {
                     arrivedLate: @escaping @MainActor () -> Void = {}) async -> PromptOutcome {
         let feed = feed(threadId: threadId, agentId: nil)
         let key = TranscriptKey(threadId: threadId, agentId: nil)
+        // A command leaves no message to wait for.
+        let shown = asCommand ? nil : feed.show(outgoing: text)
+        var arrives = false
+        defer { if let shown { feed.settle(outgoing: shown, arrives: arrives) } }
+        guard await readyToSend() else { return .failed("Not sent. Can't reach your Mac.") }
         // Before the chat is loaded an old message with the same words would pass for this prompt.
         let known = loadedTranscripts.contains(key) && fetching[key] == nil
         let earlier = feed.said(text)
@@ -595,7 +638,8 @@ final class AppStore {
                 // It began to work a moment ago.
                 response = try await client.sendPrompt(threadId: threadId, text: text, asCommand: asCommand, whileWorking: mode)
             }
-            if response.delivery == .queued { feed.queue(text, earlier: earlier) }
+            if response.delivery == .queued { feed.queue(text, earlier: earlier, id: shown) }
+            arrives = response.delivery != .queued && response.delivery != .pending
             return .sent(response.delivery)
         } catch let error as DaemonClientError where error.status == 400 && working
             && !error.localizedDescription.hasPrefix("prompt ") { // about the text itself
@@ -603,6 +647,7 @@ final class AppStore {
         } catch let error as DaemonClientError where error.status == 409 {
             return .refused(HumanError.stripIds(Self.refusalText(error.localizedDescription, threadId: threadId)))
         } catch where HumanError.mayHaveArrived(error) {
+            if isConnected { wake() }
             if known {
                 guard feed.said(text).isSubset(of: earlier) else { return .sent(nil) }
                 feed.awaitUnsure(text, earlier: earlier, arrived: arrivedLate)

@@ -330,7 +330,7 @@ Links clicked in its terminals open there: `localhost` becomes that Mac's addres
 |---|---|
 | Warp / your terminal | Nothing is lost. `ccx attach` again. |
 | The Mac app | Nothing is lost. Reopen it; tabs reattach. |
-| The iPhone app / network | Nothing is lost. It reconnects by itself (backoff up to 15 s). |
+| The iPhone app / network | Nothing is lost. It reconnects by itself, also when the phone changes between Wi-Fi and cellular. |
 | The daemon | `claude` keeps running in tmux. launchd restarts the daemon; it re-reads tmux and catches up. |
 | The tmux server, or a reboot | Threads come back **dormant**. Opening one (tab, phone, `ccx attach`) resumes its Claude session with `--resume`. Pinned threads restart by themselves, one by one. |
 | A shell you opened yourself inside tmux session `ccx` | Undercut never touches it (no recovery, no kill). |

@@ -1712,6 +1712,13 @@ Errors: 400 for a model or effort that is not offered; 409 as for a prompt (a pe
 open), when Claude does not run in the thread (open it first), and when Claude Code's picker did not do what was asked:
 then it is closed. A draft in the terminal's input box and an open panel are no obstacle, as for a prompt.
 
+## Smaller answers for other devices
+
+- Over Tailscale, JSON answers of 1.4 KB and more are gzipped when the request says `Accept-Encoding: gzip` (URLSession
+  does, and unpacks them itself). Loopback is unchanged.
+- Take `GET /v1/state` first, then `WS /v1/events?since=<state.seq>`: the events in between are replayed and the state is
+  not sent a second time as a `snapshot` event.
+
 ## Client checklist
 
 - Swift: `Statusline(…)` has two new arguments, `effort:` and `modelID:`.

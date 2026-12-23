@@ -714,6 +714,34 @@ describe("listener classes (ADR 0002 D1, D14, D18)", () => {
     expect((await hit("GET", ROUTES.state.path))?.status).toBe(200);
   });
 
+  test("a long answer to another device is compressed when it can read that; short ones and loopback are not", async () => {
+    const many = new FakeThreadService(new InMemoryEventBus());
+    for (let i = 0; i < 40; i++) many.threads.set(`thr_${i}`, fakeThread(`thr_${i}`));
+    const make = (listener: "local" | "remote") =>
+      createFetchHandler({ token: TOKEN, listener, threads: many, health: { version: "x", startedAt: 0 } });
+    const get = (listener: "local" | "remote", path: string, encoding?: string) =>
+      make(listener)(
+        new Request(`http://${listener === "local" ? "127.0.0.1" : "100.64.0.5"}:47800${path}`, {
+          headers: { ...AUTH, ...(encoding ? { "accept-encoding": encoding } : {}) },
+        }),
+        server,
+      );
+    const plain = await (await get("remote", ROUTES.state.path))?.text();
+    const res = (await get("remote", ROUTES.state.path, "gzip, deflate")) as Response;
+    expect(res.headers.get("content-encoding")).toBe("gzip");
+    const packed = new Uint8Array(await res.arrayBuffer());
+    expect(packed.length * 5).toBeLessThan((plain as string).length);
+    expect(new TextDecoder().decode(Bun.gunzipSync(packed))).toBe(plain as string);
+    for (const [listener, path] of [
+      ["local", ROUTES.state.path],
+      ["remote", ROUTES.health.path],
+    ] as const) {
+      const other = (await get(listener, path, "gzip")) as Response;
+      expect(other.headers.get("content-encoding"), path).toBeNull();
+      expect(await other.json()).toBeDefined();
+    }
+  });
+
   test("PTY over Tailscale (DECISIONS 2026-12-13): thread and lane PTYs upgrade on the remote listener, behind every guard", async () => {
     const upgrades: unknown[] = [];
     const ws = { upgrade: "websocket", connection: "Upgrade", "sec-websocket-version": "13", "sec-websocket-key": "a" };

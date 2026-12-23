@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Real client: REST + `WS /v1/events` with `Authorization: Bearer` (also on every WS upgrade, ADR 0002 D10.1;
 /// the bearer subprotocol is loopback-only, so remote clients must send the header), decoding the generated
@@ -6,15 +7,53 @@ import Foundation
 /// endpoint.
 final class LiveDaemonClient: DaemonClient {
     let endpoint: DaemonEndpoint
-    private let session: URLSession
+    private let link: OSAllocatedUnfairLock<Link>
+    private let makeSession: @Sendable () -> URLSession
+    private var session: URLSession { link.withLock { $0.session } }
+
+    private struct Link {
+        var session: URLSession
+        var patience: TimeInterval = 15
+        var heard: ContinuousClock.Instant?
+    }
 
     /// Ping interval on the events socket: a dead socket (Wi-Fi switch, Mac asleep) ends the stream instead of
     /// hanging, and the store reconnects.
     static let pingInterval: Duration = .seconds(20)
 
-    init(endpoint: DaemonEndpoint, session: URLSession = LiveDaemonClient.makeSession()) {
+    init(endpoint: DaemonEndpoint, session: @escaping @autoclosure @Sendable () -> URLSession = LiveDaemonClient.makeSession()) {
         self.endpoint = endpoint
-        self.session = session
+        makeSession = session
+        link = OSAllocatedUnfairLock(initialState: Link(session: session()))
+    }
+
+    /// What is under way ends by itself on the old session.
+    func renewConnections(patience: TimeInterval) {
+        let new = makeSession()
+        let old = link.withLock { link in
+            defer { link = Link(session: new, patience: patience) }
+            return link.session
+        }
+        if old !== new { old.finishTasksAndInvalidate() }
+    }
+
+    /// Silence for longer than this is checked before something is sent.
+    static let silence: Duration = .seconds(10)
+
+    var heardLately: Bool {
+        link.withLock { $0.heard.map { .now - $0 < Self.silence } ?? false }
+    }
+
+    private func heard() { link.withLock { $0.heard = .now } }
+
+    func isReachable(within timeout: TimeInterval) async -> Bool {
+        do {
+            _ = try await send(request("v1/health", timeout: timeout))
+            return true
+        } catch {
+            // An answer, if not the best one.
+            return error is DaemonClientError
+        }
     }
 
     static func makeSession() -> URLSession {
@@ -39,11 +78,14 @@ final class LiveDaemonClient: DaemonClient {
     static let revokedCloseCode = 4401
 
     func fetchState() async throws -> StateSnapshot {
-        try JSONDecoder().decode(StateSnapshot.self, from: try await send(request("v1/state")))
+        try JSONDecoder().decode(StateSnapshot.self, from: try await send(request("v1/state", timeout: link.withLock { $0.patience })))
     }
 
-    func events() async -> AsyncStream<DaemonEvent> {
-        let socket = session.webSocketTask(with: authorized(URLRequest(url: endpoint.eventsURL)))
+    func events() async -> AsyncStream<DaemonEvent> { await events(since: nil) }
+
+    func events(since seq: Int?) async -> AsyncStream<DaemonEvent> {
+        let url = seq.map { endpoint.webSocketURL(path: "v1/events", query: [URLQueryItem(name: "since", value: String($0))]) }
+        let socket = session.webSocketTask(with: authorized(URLRequest(url: url ?? endpoint.eventsURL)))
         socket.maximumMessageSize = 64 * 1024 * 1024 // a snapshot of a big state is one message
         let (stream, continuation) = AsyncStream.makeStream(of: DaemonEvent.self)
 
@@ -61,6 +103,7 @@ final class LiveDaemonClient: DaemonClient {
                     }
                     return
                 }
+                heard()
                 let data: Data
                 switch message {
                 case .string(let s): data = Data(s.utf8)
@@ -361,6 +404,7 @@ final class LiveDaemonClient: DaemonClient {
     }
 
     private func check(_ data: Data, _ response: URLResponse) throws -> Data {
+        heard()
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let body = (try? JSONDecoder().decode(ErrorResponse.self, from: data))?.error

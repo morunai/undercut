@@ -202,6 +202,21 @@ export function json(body: unknown, status = 200, headers: Record<string, string
   return new Response(JSON.stringify(body), { status, headers: { ...JSON_HEADERS, ...headers } });
 }
 
+/** Smaller answers fit in a packet or two as they are. */
+const GZIP_MIN_BYTES = 1400;
+
+/** JSON for a phone or another Mac: the state of many threads is hundreds of KB, most of it repeated keys. */
+async function compressed(req: Request, res: Response): Promise<Response> {
+  if (!/\bgzip\b/i.test(req.headers.get("accept-encoding") ?? "")) return res;
+  if (!res.headers.get("content-type")?.startsWith("application/json")) return res;
+  const body = new Uint8Array(await res.arrayBuffer());
+  const small = body.length < GZIP_MIN_BYTES;
+  const headers = new Headers(res.headers);
+  headers.set("vary", "accept-encoding");
+  if (!small) headers.set("content-encoding", "gzip");
+  return new Response(small ? body : Bun.gzipSync(body, { level: 5 }), { status: res.status, headers });
+}
+
 export function errorResponse(err: CcxError, headers: Record<string, string> = {}, status = err.status): Response {
   const body: ErrorResponse = err.toResponse();
   return json(body, status, headers);
@@ -849,7 +864,8 @@ export function createFetchHandler(deps: HttpDeps) {
         "retry-after": "1",
       });
     }
-    return run(route.match, { req, url, server, cred, addr });
+    const res = await run(route.match, { req, url, server, cred, addr });
+    return res && !local ? compressed(req, res) : res;
   };
 
   async function run(match: Match<Ctx>, ctx: Ctx): Promise<Response | undefined> {

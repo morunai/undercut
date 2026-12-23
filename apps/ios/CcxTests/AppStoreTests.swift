@@ -191,9 +191,9 @@ struct AppStoreTests {
         #expect(AppStore.refusalText("something else", threadId: "thr_a") == "something else")
     }
 
-    @Test func reconnectBacksOffUpTo15Seconds() {
+    @Test func reconnectBacksOffUpTo5Seconds() {
         #expect((1...7).map { AppStore.reconnectDelay(attempt: $0) }
-            == [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15), .seconds(15), .seconds(15)])
+            == [.seconds(1), .seconds(2), .seconds(4), .seconds(5), .seconds(5), .seconds(5), .seconds(5)])
     }
 
     @Test func reconnectsAfterTheStreamDrops() async throws {

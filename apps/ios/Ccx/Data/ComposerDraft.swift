@@ -20,6 +20,8 @@ final class ComposerDraft {
     /// them too, and a batch can be cancelled from its chip.
     private(set) var picking: [UUID: Int] = [:]
     private(set) var sending = false
+    /// What is on its way: out of the field, and back in it when it was not delivered.
+    @ObservationIgnored private var leaving: (text: String, isCommand: Bool, attachments: [ComposerAttachment])?
     /// Why the daemon refused the last send (a dialog, a permission) or a file could not be added; until the next edit.
     private(set) var problem: String?
 
@@ -61,27 +63,47 @@ final class ComposerDraft {
 
     // MARK: Sending
 
-    /// Sends it and empties it, unless it was not delivered: then it stays, with the reason in `problem`.
+    /// Empties it and sends that; what was not delivered comes back, with the reason in `problem`.
     func send(through store: AppStore, interrupting: Bool = false) async -> PromptOutcome? {
         guard isReady else { return nil }
         let sentText = text
         let sentIds = Set(attachments.map(\.id))
         let prompt = Attachments.prompt(text: text, paths: attachments.compactMap(\.path))
+        let asCommand = isCommand && sentIds.isEmpty && prompt.hasPrefix("/")
         sending = true
         problem = nil
-        let outcome = await store.sendPrompt(prompt, to: threadId, asCommand: isCommand && sentIds.isEmpty && prompt.hasPrefix("/"),
+        leaving = (text, isCommand, attachments)
+        text = ""
+        isCommand = false
+        attachments = []
+        let outcome = await store.sendPrompt(prompt, to: threadId, asCommand: asCommand,
                                              interrupting: interrupting,
                                              arrivedLate: { [weak self] in self?.delivered(sentText, sentIds) })
         sending = false
+        if case .sent = outcome {} else { takeBack() }
+        leaving = nil
+        changed(self)
         switch outcome {
-        case .sent: delivered(sentText, sentIds)
+        case .sent: break
         case .refused(let why): problem = "Not sent: \(why)"
         case .failed(let why), .unsure(let why): problem = why
         }
         return outcome
     }
 
-    /// What was typed or picked since stays for the next prompt.
+    /// In front of what was typed or picked since.
+    private func takeBack() {
+        guard let leaving else { return }
+        if hasText {
+            text = leaving.text + "\n" + text
+        } else {
+            text = leaving.text
+            isCommand = leaving.isCommand
+        }
+        attachments = leaving.attachments + attachments
+    }
+
+    /// It turned up after all. What was typed or picked since stays for the next prompt.
     private func delivered(_ sentText: String, _ sentIds: Set<UUID>) {
         if text == sentText {
             text = ""
@@ -95,8 +117,10 @@ final class ComposerDraft {
     // MARK: Keeping
 
     var saved: SavedDraft {
-        SavedDraft(threadId: threadId, text: String(text.prefix(SavedDraft.maxText)), isCommand: isCommand,
-                   attachments: attachments, changedAt: .now)
+        // With what is on its way: the app can end before the answer.
+        let whole = [leaving?.text ?? "", text].filter { !$0.isEmpty }.joined(separator: "\n")
+        return SavedDraft(threadId: threadId, text: String(whole.prefix(SavedDraft.maxText)), isCommand: leaving?.isCommand ?? isCommand,
+                          attachments: (leaving?.attachments ?? []) + attachments, changedAt: .now)
     }
 
     func restore(_ saved: SavedDraft) {

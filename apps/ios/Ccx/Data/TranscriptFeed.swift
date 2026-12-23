@@ -30,6 +30,8 @@ final class TranscriptFeed {
     @ObservationIgnored private(set) var settledLive: String?
     /// Prompts sent while Claude works that it has not read yet, oldest first.
     private(set) var queued: [QueuedPrompt] = []
+    /// Prompts on their way to the Mac, and those it took whose message is not here yet.
+    private(set) var outgoing: [QueuedPrompt] = []
     /// `live`, as the store handed it over.
     @ObservationIgnored private var liveHeld: LiveReply?
     /// A prompt that may have been sent (`awaitUnsure`).
@@ -85,9 +87,26 @@ final class TranscriptFeed {
 
     /// `text` was delivered into Claude Code's queue. `earlier`: `said(text)` from before it was sent (its message can
     /// be here before the daemon's answer).
-    func queue(_ text: String, earlier: Set<String>) {
-        queued.append(QueuedPrompt(text: text, earlier: earlier))
+    /// `id`: it was shown as `outgoing` under this one.
+    func queue(_ text: String, earlier: Set<String>, id: UUID? = nil) {
+        queued.append(QueuedPrompt(id: id ?? UUID(), text: text, earlier: earlier))
         settleQueue()
+    }
+
+    /// Shows `text` at the end of the chat from the tap on Send.
+    func show(outgoing text: String) -> UUID {
+        let prompt = QueuedPrompt(text: text, earlier: said(text))
+        outgoing.append(prompt)
+        return prompt.id
+    }
+
+    /// The Mac has answered. `arrives`: its message is about to come and takes its place; else it goes now.
+    func settle(outgoing id: UUID, arrives: Bool, within limit: Duration = .seconds(10)) {
+        guard arrives else { return outgoing.removeAll { $0.id == id } }
+        Task { [weak self] in
+            try? await Task.sleep(for: limit)
+            self?.outgoing.removeAll { $0.id == id }
+        }
     }
 
     /// The turn is over: what still waits was taken back in the terminal, or read without a trace.
@@ -108,6 +127,7 @@ final class TranscriptFeed {
             unsure = nil
             arrived()
         }
+        if !outgoing.isEmpty { outgoing.removeAll { !said($0.text).isSubset(of: $0.earlier) } }
         guard !queued.isEmpty else { return }
         var used: Set<String> = []
         let left = queued.filter { prompt in
@@ -181,6 +201,7 @@ final class TranscriptFeed {
         // Said long ago: none of these is a prompt sent just now.
         let old = page.messages.map(\.uuid)
         for i in queued.indices { queued[i].earlier.formUnion(old) }
+        for i in outgoing.indices { outgoing[i].earlier.formUnion(old) }
         unsure?.prompt.earlier.formUnion(old)
         set(TranscriptMerge.older(page.messages, before: messages))
     }

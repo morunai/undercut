@@ -10,8 +10,22 @@ protocol DaemonClient: Sendable {
     /// `GET /v1/state`
     func fetchState() async throws -> StateSnapshot
 
+    /// Uses no connection made so far from now on: after a change of network they can look open and reach nothing.
+    /// The next snapshot may take `patience` to begin.
+    func renewConnections(patience: TimeInterval)
+
+    /// Something came from the Mac a moment ago.
+    var heardLately: Bool { get }
+
+    /// Whether the Mac answers within `timeout`. It also leaves an open connection for the request that follows.
+    func isReachable(within timeout: TimeInterval) async -> Bool
+
     /// `WS /v1/events`, decoded. The stream finishes when the connection drops.
     func events() async -> AsyncStream<DaemonEvent>
+
+    /// The same from just after `seq` (`StateSnapshot.seq`), so the state is not sent a second time. The daemon sends a
+    /// snapshot first when it no longer has all that came since.
+    func events(since seq: Int?) async -> AsyncStream<DaemonEvent>
 
     /// `GET /v1/threads/:id/transcript[?agentId]`: main session (`agentId == nil`) or a subagent (Claude agent id).
     func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage]
@@ -158,6 +172,10 @@ protocol DaemonClient: Sendable {
 
 /// Defaults for the management calls, so test doubles and other clients only implement what they use.
 extension DaemonClient {
+    func events(since seq: Int?) async -> AsyncStream<DaemonEvent> { await events() }
+    func renewConnections(patience: TimeInterval) {}
+    var heardLately: Bool { true }
+    func isReachable(within timeout: TimeInterval) async -> Bool { true }
     func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
         TranscriptPage(agentID: agentId, messages: cursor == nil ? try await fetchTranscript(threadId: threadId, agentId: agentId) : [],
                        nextCursor: nil, sessionID: "", threadID: threadId)
