@@ -75,9 +75,17 @@ esac
 # Thread fallbacks (ADR 0001 D8): the tmux pane, then the claude pid. Claude
 # Code runs the hook through `sh -c`, which execs this script, so $PPID is
 # the claude process.
-case ${TMUX_PANE-} in
-  %[0-9]*) case ${TMUX_PANE#%} in *[!0-9]*) ;; *) headers="$headers
+# A pane only of ccx's own tmux server: pane ids restart at %0 on every
+# server, so one from the user's own tmux would match some ccx thread.
+tmux_socket=${TMUX-}
+tmux_socket=${tmux_socket%%,*}
+case ${tmux_socket##*/} in
+  "${CCX_TMUX_SOCKET:-ccx}")
+    case ${TMUX_PANE-} in
+      %[0-9]*) case ${TMUX_PANE#%} in *[!0-9]*) ;; *) headers="$headers
 X-Ccx-Tmux-Pane: $TMUX_PANE" ;; esac ;;
+    esac
+    ;;
 esac
 case ${PPID-} in
   '' | *[!0-9]*) ;;

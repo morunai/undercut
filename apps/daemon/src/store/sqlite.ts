@@ -171,6 +171,8 @@ const PERMISSION_PATCH_COLUMNS = {
 
 /** Agent statuses that are still open (D21 interrupts them). */
 const OPEN_AGENT_STATUSES = ["starting", "running"] as const;
+/** Ended agents per thread in the state snapshot (the newest); older ones stay in the table. */
+export const SNAPSHOT_ENDED_AGENTS = 50;
 
 /** Maps SQLite constraint failures to CcxError; rethrows anything else unchanged. */
 function mapError(err: unknown, what: string): never {
@@ -1050,6 +1052,22 @@ class SqliteStoreImpl implements SqliteStore {
       .map(toAgent);
   }
 
+  /** Every open agent, and the newest SNAPSHOT_ENDED_AGENTS ended ones of each thread. */
+  private snapshotAgents(): Agent[] {
+    const open = OPEN_AGENT_STATUSES.map((s) => `'${s}'`).join(", ");
+    return this.db
+      .query<AgentRow, []>(
+        `SELECT * FROM (
+           SELECT *, ROW_NUMBER() OVER (
+             PARTITION BY thread_id, status IN (${open}) ORDER BY started_at DESC, id DESC
+           ) AS n FROM agents
+         ) WHERE status IN (${open}) OR n <= ${SNAPSHOT_ENDED_AGENTS}
+         ORDER BY started_at, id`,
+      )
+      .all()
+      .map(toAgent);
+  }
+
   updateAgent(id: string, patch: AgentPatch): Agent {
     const { sql, params } = setClause(patch, AGENT_PATCH_COLUMNS);
     if (sql.length > 0) {
@@ -1296,7 +1314,7 @@ class SqliteStoreImpl implements SqliteStore {
         projects: this.listProjects(),
         threads: this.listThreads(),
         sessions: this.listSessions(),
-        agents: this.listAgents(),
+        agents: this.snapshotAgents(),
         permissions: this.listPermissions({ status: ["pending"] }),
         statuslines: this.listStatuslines(),
         groups: this.listGroups(),

@@ -6,7 +6,8 @@
  * must name a login in the allowlist. The allowlist is `CCX_TAILSCALE_LOGINS` (comma-separated) or, by default,
  * the login that owns this Mac's own Tailscale node (`tailscale status --json`: Self.UserID → User[id].LoginName),
  * i.e. only the user's own devices. Fail closed: a missing CLI, a timeout or unparsable output → `unavailable`
- * (503); another login → `forbidden` (403). Answers are cached per address for a minute.
+ * (503); another login → `forbidden` (403). Answers are cached per address for a minute; requests that arrive together
+ * share one lookup, and an `allow` is asked again in the background before it expires.
  */
 import type { Clock } from "../interfaces";
 
@@ -51,6 +52,7 @@ export function parseLogins(raw: string | undefined): string[] {
 
 export class TailscaleWhois {
   private readonly cache = new Map<string, { verdict: PeerVerdict; at: number }>();
+  private readonly inflight = new Map<string, Promise<PeerVerdict>>();
   private readonly ttl: number;
   private allow: Set<string> | undefined;
 
@@ -62,14 +64,29 @@ export class TailscaleWhois {
   async check(ip: string): Promise<PeerVerdict> {
     const now = this.opts.clock.now();
     const hit = this.cache.get(ip);
-    if (hit && now - hit.at < this.ttl) return hit.verdict;
-    const verdict = await this.lookup(ip);
-    // Failures are not cached: the next request asks again.
-    if (verdict !== "unavailable") {
-      this.cache.set(ip, { verdict, at: now });
-      if (this.cache.size > 1024) this.cache.delete(this.cache.keys().next().value as string);
+    if (hit && now - hit.at < this.ttl) {
+      // A peer that keeps talking never waits for the CLI; until the answer comes the old one stands.
+      if (hit.verdict === "allow" && now - hit.at >= (this.ttl * 3) / 4) this.refresh(ip, now).catch(() => {});
+      return hit.verdict;
     }
-    return verdict;
+    return this.refresh(ip, now);
+  }
+
+  private refresh(ip: string, now: number): Promise<PeerVerdict> {
+    const running = this.inflight.get(ip);
+    if (running) return running;
+    const next = this.lookup(ip)
+      .then((verdict) => {
+        // Failures are not cached: the next request asks again.
+        if (verdict !== "unavailable") {
+          this.cache.set(ip, { verdict, at: now });
+          if (this.cache.size > 1024) this.cache.delete(this.cache.keys().next().value as string);
+        }
+        return verdict;
+      })
+      .finally(() => this.inflight.delete(ip));
+    this.inflight.set(ip, next);
+    return next;
   }
 
   private async lookup(ip: string): Promise<PeerVerdict> {

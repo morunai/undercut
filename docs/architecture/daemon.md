@@ -277,7 +277,7 @@ CLI / desktop / iOS ──HTTP (bearer)──▶ server ──▶ ThreadService 
   | Route | Body → response |
   |---|---|
   | `GET /v1/health` | → `HealthResponse` |
-  | `GET /v1/state` | → `StateSnapshot` (pending permissions only; `lanes`) |
+  | `GET /v1/state` | → `StateSnapshot` (pending permissions only; open agents and the newest 50 ended ones of each thread; `lanes`) |
   | `WS /v1/events[?since=]` | `Event` stream |
   | `POST /v1/projects` | `CreateProjectRequest` → `CreateProjectResponse` (201 new / 200 existing); a git repo → `repo`, a folder of repos → `workspace` |
   | `POST /v1/threads` | `CreateThreadRequest` → `CreateThreadResponse` |
@@ -303,7 +303,8 @@ CLI / desktop / iOS ──HTTP (bearer)──▶ server ──▶ ThreadService 
   another thread (a fork without its own worktree) or the repo itself (`worktree: false`) is never removed.
   Child forks of a deleted thread are kept and become top-level (`thread.updated` is published for each).
 - Initial prompts (`POST /v1/threads`, fork, and a prompt to a dormant/exited thread) are passed as claude's positional
-  argument (≤ 8 KiB, tmux message limit), so nothing is typed into a TUI that may still show a dialog
+  argument, so nothing is typed into a TUI that may still show a dialog. Over 8 KiB (the tmux message limit) the prompt
+  goes through a 0600 file in `$CCX_HOME/prompts` that the launch command reads and deletes; at most 256 KiB
   (`delivery: "launched"`). Prompts to a running claude follow D25 (`submitted` or `pending`).
 - Additions beyond SPEC §3 are listed in `docs/spec-amendments.md` §3.
 

@@ -220,6 +220,26 @@ describe("new worktree: branch choice and folder", () => {
     });
     expect(git(n.worktreePath as string, "rev-parse", "HEAD")).toBe(upstream);
     expect(git(repo, "rev-parse", "main")).not.toBe(upstream); // the local main is untouched
+    // The local main only behind origin: a new branch from it with fetch starts from origin/main.
+    const { thread: behind } = await svc.createThread({
+      projectId: project.id,
+      worktree: true,
+      title: "behind",
+      baseRef: "main",
+      fetch: true,
+    });
+    expect(git(behind.worktreePath as string, "rev-parse", "HEAD")).toBe(upstream);
+    // With a commit of its own, the local main stays the base.
+    git(repo, "commit", "-q", "--allow-empty", "-m", "local work");
+    const own = git(repo, "rev-parse", "main");
+    const { thread: ahead } = await svc.createThread({
+      projectId: project.id,
+      worktree: true,
+      title: "ahead",
+      baseRef: "main",
+      fetch: true,
+    });
+    expect(git(ahead.worktreePath as string, "rev-parse", "HEAD")).toBe(own);
 
     git(repo, "remote", "set-url", "origin", join(repo, "..", "gone.git"));
     const err = await expectCode(

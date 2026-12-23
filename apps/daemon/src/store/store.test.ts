@@ -7,6 +7,7 @@ import { CcxError } from "../errors";
 import { tempDir } from "../testing";
 import { makeAgent, makePermission, makeProject, makeSession, makeStatusline, makeThread, T0 } from "./fixtures";
 import { createStore, type SqliteStore } from "./index";
+import { SNAPSHOT_ENDED_AGENTS } from "./sqlite";
 
 function expectCcx(fn: () => unknown, code: CcxError["code"]): void {
   let caught: unknown;
@@ -341,6 +342,20 @@ describe("agents", () => {
     ]);
     expect(store.getAgent("a2")?.endedAt).toBe(T0 + 1);
     expect(store.markRunningAgentsInterrupted(T0 + 60)).toEqual([]);
+  });
+
+  test("the snapshot carries every open agent and only the newest ended ones of each thread", () => {
+    store.insertThread(makeThread({ id: "thr_b" }));
+    store.upsertAgent(makeAgent({ id: "open", startedAt: T0 }));
+    for (let i = 1; i <= 200; i++) {
+      store.upsertAgent(makeAgent({ id: `e${String(i).padStart(3, "0")}`, status: "done", startedAt: T0 + i }));
+    }
+    store.upsertAgent(makeAgent({ id: "other", threadId: "thr_b", status: "done", startedAt: T0 }));
+    const ids = store.snapshot(1).agents.map((a) => a.id);
+    expect(ids).toHaveLength(SNAPSHOT_ENDED_AGENTS + 2);
+    expect(ids.slice(0, 3)).toEqual(["open", "other", `e${200 - SNAPSHOT_ENDED_AGENTS + 1}`]);
+    expect(ids.at(-1)).toBe("e200");
+    expect(store.listAgents({ threadId: "thr_a" })).toHaveLength(201);
   });
 });
 

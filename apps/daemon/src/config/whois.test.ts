@@ -47,6 +47,32 @@ describe("Tailscale whois check (ADR 0002 D7, C15)", () => {
     expect(await w.check("100.64.0.4")).toBe("allow");
   });
 
+  test("requests that arrive together share one lookup; an allow is renewed before it expires", async () => {
+    const clock = new ManualClock();
+    const calls: string[] = [];
+    let answer: (v: unknown) => void = () => {};
+    const w = new TailscaleWhois({
+      clock,
+      logins: ["me@example.com"],
+      run: (args) => {
+        calls.push(args[0] as string);
+        return new Promise((resolve) => {
+          answer = resolve;
+        });
+      },
+    });
+    const first = Array.from({ length: 5 }, () => w.check("100.64.0.2"));
+    answer(whois("me@example.com"));
+    expect(await Promise.all(first)).toEqual(Array(5).fill("allow"));
+    expect(calls).toEqual(["whois"]);
+    clock.advance(50_000);
+    expect(await w.check("100.64.0.2")).toBe("allow"); // still the cached answer, a lookup runs behind it
+    expect(calls).toHaveLength(2);
+    answer(whois("other@x"));
+    await Bun.sleep(0);
+    expect(await w.check("100.64.0.2")).toBe("forbidden");
+  });
+
   test("no self login (CLI missing) → unavailable", async () => {
     const w = new TailscaleWhois({ clock: new ManualClock(), run: async () => undefined });
     expect(await w.check("100.64.0.2")).toBe("unavailable");

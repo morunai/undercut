@@ -901,7 +901,9 @@ export function createFetchHandler(deps: HttpDeps) {
       const e = toCcxError(err);
       if (e.code === "internal") {
         deps.log?.(`${ctx.req.method} ${ctx.url.pathname} failed`, err);
-        return errorResponse(new CcxError("internal", "internal error"));
+        // A CcxError thrown on purpose says what failed (git's or tmux's words); any other error stays hidden.
+        const told = err instanceof CcxError && ctx.cred.kind !== "none";
+        return errorResponse(new CcxError("internal", told ? e.message.slice(0, 500) : "internal error"));
       }
       return errorResponse(e);
     }

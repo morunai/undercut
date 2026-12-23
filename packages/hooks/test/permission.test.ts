@@ -88,7 +88,10 @@ for (const sh of SHELLS) {
         const raw = JSON.stringify(decision);
         const d = pollDaemon(() => new Response(raw, { headers: { "content-type": "application/json" } }));
         try {
-          const r = await run([sh, HOOK], { stdin: payload, env: env(d.url, { TMUX_PANE: "%4" }) });
+          const r = await run([sh, HOOK], {
+            stdin: payload,
+            env: env(d.url, { TMUX: "/private/tmp/tmux-501/ccx,123,0", TMUX_PANE: "%4" }),
+          });
           expect(r.code).toBe(0);
           expect(text(r.stdout)).toBe(raw);
           expect(r.stderr.length).toBe(0);

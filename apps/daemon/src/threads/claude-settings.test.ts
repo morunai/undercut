@@ -39,6 +39,19 @@ describe("a dangerous rm with both switches on", () => {
     expect(allowsUnasked({ ...both, skipLastChecks: false }, rm, [])).toBe(false);
     expect(allowsUnasked(both, { ...rm, permissionMode: "default" }, [])).toBe(false);
     expect(allowsUnasked(both, { ...rm, toolInput: { command: "git push" } }, [])).toBe(false);
+    const runs = (command: string) => allowsUnasked(both, { ...rm, toolInput: { command } }, []);
+    for (const command of [
+      "cd x && rm -rf y",
+      "rmdir a",
+      "sudo rm a",
+      "find . -name x -exec rm {} +",
+      "ls | xargs rm",
+    ]) {
+      expect(runs(command)).toBe(true);
+    }
+    for (const command of ["docker run --rm img", "git rm a", "./rm.sh", "echo rm", "rm.sh", "npm run rm-cache"]) {
+      expect(runs(command)).toBe(false);
+    }
     for (const toolName of ["AskUserQuestion", "ExitPlanMode", "Write"]) {
       expect(allowsUnasked(both, { ...rm, toolName }, [])).toBe(false);
     }
@@ -56,5 +69,12 @@ describe("a dangerous rm with both switches on", () => {
       expect(allowed(`{"permissions":{"ask":${ask}}}`)).toBe(false);
     }
     expect(allowed("{")).toBe(false);
+  });
+
+  test("a PreToolUse hook that only watches does not stand in the way", () => {
+    const path = join(tempDir("hooks-"), "settings.json");
+    const watch = { matcher: "*", hooks: [{ type: "command", command: "/x/watch.sh" }] };
+    writeFileSync(path, JSON.stringify({ hooks: { PreToolUse: [watch] } }));
+    expect(allowsUnasked(both, rm, [path])).toBe(true);
   });
 });
