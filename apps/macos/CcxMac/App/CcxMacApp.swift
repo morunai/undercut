@@ -97,7 +97,7 @@ struct AppCommands: Commands {
             }
         }
         CommandGroup(after: .textEditing) {
-            let hasTerminal = model.activeThread.map { !model.showsChat($0) } ?? false
+            let hasTerminal = model.activeThread.map { model.canFind($0) } ?? false
             Button("Find in Terminal History…") { model.openFind() }.keyboardShortcut("f")
                 .disabled(!hasTerminal)
             Button("Find Next") { model.findNext(backwards: false) }.keyboardShortcut("g")

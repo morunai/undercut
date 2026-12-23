@@ -59,6 +59,24 @@ final class ChromeTests: XCTestCase {
         XCTAssertFalse(TextEditing.deleteToLineStart(in: nil))
     }
 
+    func testFindNeedsAnAttachedTerminal() {
+        let m = model(FakeAPI())
+        let elsewhere: [String: Any] = ["pid": 5, "pids": [5], "sessionId": "s", "duplicate": false, "since": 1]
+        m.store.load(snapshot([t("a"), t("u", "idle", ["unmanaged": true]), t("e", "idle", ["openElsewhere": elsewhere])]))
+        for id in ["u", "e"] {
+            m.open(.thread(id))
+            XCTAssertFalse(m.canFind(m.store.thread(id)!), id)
+            m.openFind()
+            m.findNext(backwards: false)
+            XCTAssertFalse(m.history(id).findOpen, "\(id): no terminal to draw a Find bar in")
+        }
+        m.open(.thread("a"))
+        XCTAssertTrue(m.canFind(m.store.thread("a")!))
+        m.findNext(backwards: false)
+        XCTAssertTrue(m.history("a").findOpen)
+        m.history("a").close()
+    }
+
     func testCommandDeleteInATerminalClearsTheLineInsteadOfDeletingTheThread() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false

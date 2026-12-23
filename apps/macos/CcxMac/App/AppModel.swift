@@ -768,13 +768,19 @@ final class AppModel {
         return s
     }
 
+    /// Find needs the thread's terminal on screen: not its chat, not a notice in the terminal's place.
+    func canFind(_ t: CcxThread) -> Bool {
+        if case .terminal = ThreadPaneContent.of(t) { return !showsChat(t) }
+        return false
+    }
+
     func openFind() {
-        guard let t = activeThread, !t.isUnmanaged, !showsChat(t) else { return }
+        guard let t = activeThread, canFind(t) else { return }
         history(t.id).open()
     }
 
     func findNext(backwards: Bool) {
-        guard let t = activeThread, !showsChat(t) else { return }
+        guard let t = activeThread, canFind(t) else { return }
         let h = history(t.id)
         if !h.findOpen { h.open() }
         backwards ? h.previous() : h.next()
@@ -812,7 +818,7 @@ final class AppModel {
     }
 
     func jumpToLive() {
-        guard let t = activeThread, !showsChat(t) else { return }
+        guard let t = activeThread, canFind(t) else { return }
         let h = history(t.id)
         Task { await h.jumpToLive() }
         terminals.existing(.thread(t.id))?.scrolledBack = false
