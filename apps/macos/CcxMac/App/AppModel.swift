@@ -138,13 +138,17 @@ final class AppModel {
     var drawerWidth: CGFloat {
         didSet { defaults.set(Double(drawerWidth), forKey: "ccx.drawerWidth") }
     }
-    /// Settings → "Show terminals on the right" (beside the main terminal instead of under it).
+    /// Settings every window shares, another Mac's too: a change shows in all of them at once.
+    @ObservationIgnored private let settings: TerminalSettings
     /// Settings: running agents and shells as a small count beside a thread's title, not on a line of their own under it.
     var compactBackground: Bool {
-        didSet { defaults.set(compactBackground, forKey: "ccx.compactBackground") }
+        get { settings.compactBackground }
+        set { settings.compactBackground = newValue }
     }
+    /// Settings → "Show terminals on the right" (beside the main terminal instead of under it).
     var drawerOnRight: Bool {
-        didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") }
+        get { settings.drawerOnRight }
+        set { settings.drawerOnRight = newValue }
     }
     /// A Markdown file peeking over the right of the selected tab: a floating card that leaves the terminal as it is
     /// (its own tab is in the tab bar too, for reading it full size).
@@ -175,10 +179,11 @@ final class AppModel {
     @ObservationIgnored private(set) var storeReactions = 0
 
     init(config: DaemonConfig, api: any DaemonAPI, daemon: DaemonManager? = nil, defaults: UserDefaults = .standard,
-         remote: RemoteMac? = nil) {
+         remote: RemoteMac? = nil, settings: TerminalSettings? = nil) {
         self.config = config
         self.remote = remote
         self.defaults = defaults
+        self.settings = settings ?? TerminalSettings(defaults: defaults)
         store = MacStore(api: api)
         self.api = api
         pairing = PairingModel(api: api)
@@ -189,8 +194,6 @@ final class AppModel {
         drawerHeight = h >= 80 && h <= 2000 ? h : 220
         let w = defaults.double(forKey: "ccx.drawerWidth")
         drawerWidth = w >= 240 && w <= 1200 ? w : 420
-        drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
-        compactBackground = defaults.bool(forKey: "ccx.compactBackground")
         let pw = defaults.double(forKey: "ccx.peekWidth")
         peekWidth = pw >= 320 && pw <= 1400 ? pw : 560
         chatThreads = Set(defaults.stringArray(forKey: Self.stateKey("ccx.chatThreads", remote)) ?? [])
@@ -292,7 +295,7 @@ final class AppModel {
         let api = MacDaemonClient(config: config, remote: mac.endpoint)
         let daemon = DaemonManager(config: config, api: api, bundled: nil, defaults: sharedDefaults)
         daemon.remoteName = mac.name
-        return AppModel(config: config, api: api, daemon: daemon, defaults: sharedDefaults, remote: mac)
+        return AppModel(config: config, api: api, daemon: daemon, defaults: sharedDefaults, remote: mac, settings: .shared)
     }
 
     static func live() -> AppModel {
@@ -300,7 +303,7 @@ final class AppModel {
         let suite = Self.defaults(for: config)
         let api = MacDaemonClient(config: config)
         return AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, defaults: suite),
-                        defaults: suite)
+                        defaults: suite, settings: .shared)
     }
 
     func start() {

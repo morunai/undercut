@@ -132,6 +132,23 @@ final class RemoteMacTests: XCTestCase {
         XCTAssertTrue(studio.daemon.foldersNeedingAccess.isEmpty, "its privacy prompts are answered there")
     }
 
+    /// Settings binds this Mac's window only: what it changes must show in another Mac's open window too.
+    func testLayoutSettingsApplyToEveryOpenWindow() {
+        let defaults = scratchDefaults()
+        let settings = TerminalSettings(defaults: defaults)
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
+        let here = AppModel(config: config, api: FakeAPI(), defaults: defaults, settings: settings)
+        let studio = AppModel(config: config, api: FakeAPI(), defaults: defaults, remote: mac("dev_a"), settings: settings)
+        XCTAssertFalse(studio.drawerOnRight)
+        here.drawerOnRight = true
+        here.compactBackground = true
+        XCTAssertTrue(studio.drawerOnRight)
+        XCTAssertTrue(studio.compactBackground)
+        studio.drawerOnRight = false
+        XCTAssertFalse(here.drawerOnRight, "the drawer's own button in the other window")
+        XCTAssertTrue(TerminalSettings(defaults: defaults).compactBackground, "kept")
+    }
+
     func testAnOverlayHoldsOnlyItsOwnWindowsKeyboard() {
         let capture = InputCapture()
         func window() -> (NSWindow, NSView) {
