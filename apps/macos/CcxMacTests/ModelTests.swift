@@ -244,6 +244,33 @@ final class TabSelectionTests: XCTestCase {
         XCTAssertNil(m.split)
     }
 
+    func testCloseTabClosesThePaneInUse() {
+        let m = model()
+        m.setSplit(b)
+        m.splitFocused = true
+        m.closeSelectedTab()
+        XCTAssertEqual(m.tabs.tabs, [a, c], "the right pane had the keyboard")
+        XCTAssertEqual(m.selectedTab, a)
+        XCTAssertNil(m.split)
+        XCTAssertFalse(m.splitFocused)
+        m.closeSelectedTab()
+        XCTAssertEqual(m.tabs.tabs, [c])
+    }
+
+    func testCloseTabLeavesALandingPageAndKeepsTheTabUnderIt() {
+        let m = model()
+        m.worktreeLanding = "/tmp/app/wt"
+        XCTAssertNil(m.activeTab, "shortcuts do not act on a tab that is not on screen")
+        m.closeSelectedTab()
+        XCTAssertNil(m.worktreeLanding)
+        XCTAssertEqual(m.tabs.tabs, [a, b, c])
+        XCTAssertEqual(m.activeTab, a)
+        m.projectLanding = "prj_1"
+        m.closeSelectedTab()
+        XCTAssertNil(m.projectLanding)
+        XCTAssertEqual(m.tabs.tabs, [a, b, c])
+    }
+
     func testOpenSideBySideAddsTheTabAndLeavesTheInbox() {
         let m = model()
         m.toggleInbox()

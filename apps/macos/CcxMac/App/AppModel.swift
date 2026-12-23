@@ -536,9 +536,18 @@ final class AppModel {
         inboxOpen = false
     }
 
+    /// A project's or worktree's page covers the selected tab.
+    var landingShown: Bool { projectLanding != nil || worktreeLanding != nil }
+
+    /// ⌘W closes what is in front: the Inbox, a landing page, else the tab of the pane in use.
     func closeSelectedTab() {
         if inboxOpen { return toggleInbox() }
-        if let sel = tabs.selected { close(sel) } else { NSApp.keyWindow?.performClose(nil) }
+        if landingShown {
+            projectLanding = nil
+            worktreeLanding = nil
+            return focusSelectedTerminal()
+        }
+        if let tab = activeTab ?? tabs.selected { close(tab) } else { NSApp.keyWindow?.performClose(nil) }
     }
 
     func closeOtherTabs(_ tab: TabID) {
@@ -621,8 +630,8 @@ final class AppModel {
         focusMain(selected)
     }
 
-    /// The tab keyboard commands act on (the focused pane of a split); none while the Inbox covers it.
-    var activeTab: TabID? { inboxOpen ? nil : splitFocused ? (split ?? tabs.selected) : tabs.selected }
+    /// The tab keyboard commands act on (the focused pane of a split); none while the Inbox or a landing page covers it.
+    var activeTab: TabID? { inboxOpen || landingShown ? nil : splitFocused ? (split ?? tabs.selected) : tabs.selected }
 
     var activeThread: CcxThread? {
         if case .thread(let id) = activeTab { return store.thread(id) }
