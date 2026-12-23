@@ -103,6 +103,7 @@ final class AppStore {
     /// Shortest time between two applied event batches (bursts: at most 20 screen updates a second).
     @ObservationIgnored var batchInterval: Duration = .milliseconds(50)
     @ObservationIgnored private let mediaCache = NSCache<NSString, NSData>()
+    @ObservationIgnored private var mediaFetches: [NSString: Task<Data?, Never>] = [:]
     @ObservationIgnored private var started = false
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var backoff: Task<Void, Never>?
@@ -586,9 +587,15 @@ final class AppStore {
     func media(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async -> Data? {
         let key = "\(threadId)|\(agentId ?? "")|\(uuid)|\(index)|\(source.rawValue)" as NSString
         if let hit = mediaCache.object(forKey: key) { return hit as Data }
-        guard let data = try? await client.fetchMedia(threadId: threadId, agentId: agentId, uuid: uuid,
-                                                      index: index, source: source) else { return nil }
-        mediaCache.setObject(data as NSData, forKey: key, cost: data.count)
+        // Like `loadTranscript`, the download goes on when the view that asked goes away or reconnects, and one
+        // image is fetched once for every view that shows it.
+        let fetch = mediaFetches[key] ?? Task { [client] in
+            try? await client.fetchMedia(threadId: threadId, agentId: agentId, uuid: uuid, index: index, source: source)
+        }
+        mediaFetches[key] = fetch
+        let data = await fetch.value
+        if mediaFetches[key] == fetch { mediaFetches[key] = nil }
+        if let data { mediaCache.setObject(data as NSData, forKey: key, cost: data.count) }
         return data
     }
 

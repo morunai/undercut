@@ -93,6 +93,28 @@ private struct StoppingClient: DaemonClient {
     }
 }
 
+/// Pictures that take a while; counts the downloads.
+private actor SlowMediaClient: DaemonClient {
+    nonisolated let label = "Slow media"
+    private(set) var fetches = 0
+
+    func fetchState() async throws -> StateSnapshot { throw DaemonClientError.unsupported }
+    func events() async -> AsyncStream<DaemonEvent> { AsyncStream { $0.finish() } }
+    func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage] { [] }
+    func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data {
+        fetches += 1
+        try await Task.sleep(for: .milliseconds(300))
+        return Data("png".utf8)
+    }
+    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse { throw DaemonClientError.unsupported }
+    func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {}
+    func openThread(threadId: String) async throws {}
+    func trustThread(threadId: String) async throws {}
+    func adoptThread(threadId: String, force: Bool) async throws {}
+    func openLaneShell(laneId: String) async throws {}
+    nonisolated func ptyRequest(_ target: PtyTarget, cols: Int, rows: Int, role: PtyRole) -> URLRequest? { nil }
+}
+
 @Suite("AppStore errors and offline")
 @MainActor
 struct AppStoreTests {
@@ -125,6 +147,18 @@ struct AppStoreTests {
         for _ in 0..<100 where store.state.thread(a.id)?.unread != nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(store.state.thread(a.id)?.unread == nil)
         #expect(store.state.thread(b.id)?.unread != nil)
+    }
+
+    /// A picture whose view went away halfway is not fetched again from the start.
+    @Test func aPictureDownloadOutlivesItsView() async throws {
+        let client = SlowMediaClient()
+        let store = AppStore(client: client, autoReconnect: false)
+        let first = Task { await store.media(threadId: "t", agentId: nil, uuid: "u", index: 0, source: .block) }
+        try await Task.sleep(for: .milliseconds(100))
+        first.cancel()
+        let data = await store.media(threadId: "t", agentId: nil, uuid: "u", index: 0, source: .block)
+        #expect(data == Data("png".utf8))
+        #expect(await client.fetches == 1)
     }
 
     /// Done from the phone puts the thread in the Done section; Reopen takes it out.
