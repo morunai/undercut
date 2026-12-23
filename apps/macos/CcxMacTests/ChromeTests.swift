@@ -6,6 +6,16 @@ import XCTest
 /// The window around the terminal and the chat: menu commands, notifications, notices, header, tabs, palette, sheets.
 @MainActor
 final class ChromeTests: XCTestCase {
+    func testTheTerminalDrawerLeavesRoomForTheMainTerminal() {
+        // A split pane of the default window, the drawer on the right at its 420 pt.
+        XCTAssertEqual(min(420, ThreadTerminalArea.mostDrawer(of: 477, main: 240, upTo: 1200)), 238.5)
+        XCTAssertEqual(min(420, ThreadTerminalArea.mostDrawer(of: 1400, main: 240, upTo: 1200)), 420, "as dragged where it fits")
+        // Sized on a large display, then shown in a 700 pt high window.
+        XCTAssertEqual(min(900, ThreadTerminalArea.mostDrawer(of: 700, main: 160, upTo: 900)), 540)
+        XCTAssertEqual(ThreadTerminalArea.mostDrawer(of: 200, main: 160, upTo: 900), 100, "half of a pane too small for both")
+        XCTAssertEqual(ThreadTerminalArea.mostDrawer(of: 0, main: 160, upTo: 900), 900, "not measured yet")
+    }
+
     private let base = Int(Date.now.timeIntervalSince1970 * 1000)
 
     private func model(_ api: FakeAPI) -> AppModel {
