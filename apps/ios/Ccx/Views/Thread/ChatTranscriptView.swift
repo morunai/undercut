@@ -20,9 +20,10 @@ struct ChatTranscriptView: View {
     /// The end is in sight, or on its way there.
     @State private var atBottom = true
     /// Only the latest rows are built at first (a 2k-message transcript opens instantly); reaching the top of
-    /// what is shown adds an earlier page.
-    @State private var window = ChatTranscriptView.page
+    /// what is shown adds earlier ones.
+    @State private var window = LatestRows.count
     static let page = 120
+    @State private var latest = LatestRows()
     /// Finished turns whose work the reader unfolded.
     @State private var folds = OpenFolds()
     @State private var running = RunningTurn()
@@ -40,11 +41,11 @@ struct ChatTranscriptView: View {
                     if shown.count < rows.count {
                         ProgressView()
                             .frame(maxWidth: .infinity)
-                            .onAppear { window += ChatTranscriptView.page * 2 }
+                            .onReach(window) { addEarlier(above: shown.first?.id, proxy) }
                     } else if feed.hasOlder {
                         // Everything held is shown: fetch the page before it from the daemon.
                         EarlierMessages(feed: feed, threadId: threadId, agentId: agentId, isAtEnd: { follower.follows }) { wasAtEnd in
-                            window += ChatTranscriptView.page * 2
+                            addEarlier(above: shown.first?.id, proxy)
                             if wasAtEnd, !router.chatStartsAtTop { goToEnd(animated: false) }
                         }
                     }
@@ -52,15 +53,22 @@ struct ChatTranscriptView: View {
                     let tight = ChatItem.tightRows(shown)
                     let key = TranscriptKey(threadId: threadId, agentId: agentId)
                     let unfinished = ChatItem.unfinished(rows, turnOpen: store.isTurnOpen(key))
-                    ForEach(shown) { row in
+                    let split = latest.start(in: shown)
+                    let chatRow = { (row: ChatRowBox) in
                         ChatRow(row: row, key: key, isLast: row.id == lastId, isRunning: unfinished.contains(row.id), folds: folds)
                             // Activity lines in a run read as one block, not as paragraphs.
                             .padding(.top, tight.contains(row.id) ? ChatStyle.activitySpacing - ChatStyle.rowSpacing : 0)
                     }
-                    if agentId == nil {
-                        LiveReplyRow(feed: feed)
-                        TranscriptTail(threadId: threadId)
-                        QueuedPrompts(feed: feed, threadId: threadId)
+                    ForEach(shown[..<split], content: chatRow)
+                    // One piece, all of it built and measured. A lazy stack guesses the heights of rows it has not built: with a
+                    // few very long messages among short ones the chat opened in empty room behind its end.
+                    VStack(alignment: .leading, spacing: ChatStyle.rowSpacing) {
+                        ForEach(shown[split...], content: chatRow)
+                        if agentId == nil {
+                            LiveReplyRow(feed: feed)
+                            TranscriptTail(threadId: threadId)
+                            QueuedPrompts(feed: feed, threadId: threadId)
+                        }
                     }
                 }
                 .padding(.horizontal, ChatStyle.margin)
@@ -162,8 +170,14 @@ struct ChatTranscriptView: View {
         .showsTranscript(TranscriptKey(threadId: threadId, agentId: agentId))
     }
 
-    /// To the very end, and there again once the rows on the way are measured: until then a `LazyVStack` only guesses its
-    /// height, and a scroll can stop short of the end or in the empty room behind it.
+    /// More rows come in above `first`, which was at the top: it stays there instead of being pushed out of sight.
+    private func addEarlier(above first: String?, _ proxy: ScrollViewProxy) {
+        window += ChatTranscriptView.page
+        guard !follower.follows, let first else { return }
+        Task { @MainActor in proxy.scrollTo(first, anchor: .top) }
+    }
+
+    /// To the very end, and there again when rows still change their height on the way (pictures, a turn that folds).
     private func goToEnd(animated: Bool) {
         follower.follows = true
         atBottom = true
@@ -361,7 +375,7 @@ private struct EarlierMessages: View {
             } else {
                 ProgressView()
                     .accessibilityIdentifier("chat.loadingOlder")
-                    .task(id: page) {
+                    .onReach(page) {
                         let wasAtEnd = isAtEnd()
                         await store.loadOlder(threadId: threadId, agentId: agentId)
                         if feed.olderCursor != page.cursor { loaded(wasAtEnd) } else if !Task.isCancelled { failed = true }
@@ -370,6 +384,25 @@ private struct EarlierMessages: View {
         }
         .frame(maxWidth: .infinity)
         .onChange(of: page) { failed = false }
+    }
+}
+
+private extension View {
+    /// Runs `action` while this is in sight, and again for each new `id`.
+    func onReach(_ id: some Hashable, _ action: @escaping @MainActor () async -> Void) -> some View {
+        modifier(Reached(id: AnyHashable(id), action: action))
+    }
+}
+
+private struct Reached: ViewModifier {
+    let id: AnyHashable
+    let action: @MainActor () async -> Void
+    @State private var inSight = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollVisibilityChange(threshold: 0.01) { inSight = $0 }
+            .task(id: inSight ? id : nil) { if inSight { await action() } }
     }
 }
 

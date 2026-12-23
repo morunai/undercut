@@ -32,6 +32,7 @@ import Foundation
 ///                               chat, and what it waits for (anything but `rows`)
 ///     -ccxMockNew slow|refused  a new thread or fork takes the mock 3 s, or it refuses new threads
 ///     -ccxMockTranscriptDelay <s>  the mock takes this long to serve a page of a transcript
+///     -ccxMockDeepTurns YES     `thr_long` has turns of dozens of steps, and answers from one line to several screens
 ///     -ccxMockLongTurns YES     a prompt starts a long turn: many steps, screens of text
 ///
 /// Environment `CCX_CONNECT_URL` / `CCX_CONNECT_TOKEN` pre-fill the connect screen (UI tests pass the sandbox
@@ -113,7 +114,8 @@ struct LaunchOptions: Sendable {
     }
 
     func makeMockClient() -> MockDaemonClient {
-        var fixture = MockFixture.standard(longTranscript: threadId == MockFixture.CI.longThread)
+        var fixture = MockFixture.standard(longTranscript: threadId == MockFixture.CI.longThread,
+                                           deepTurns: UserDefaults.standard.bool(forKey: "ccxMockDeepTurns"))
         if mockRecovery { fixture.state.recovery = MockFixture.recovery(now: .now) }
         if mockAcme { MockFixture.addAcme(to: &fixture.state, now: .now) }
         if let mockChat { MockFixture.addChatRows(to: &fixture.state, waitsFor: mockChat, now: .now) }

@@ -39,6 +39,63 @@ final class ChatEndUITests: XCTestCase {
         }
     }
 
+    /// Older pages come in while it opens, and a row is anything from a line to several screens.
+    @MainActor
+    func testAThreadOfDeepTurnsOpensAtItsEndEachTime() {
+        let app = launch(["-ccxMockDeepTurns", "YES", "-ccxMockTranscriptDelay", "0.15", "-ccxTranscriptPage", "200"])
+        for n in 0..<6 {
+            XCTAssertTrue(app.element("composer.field").waitForExistence(timeout: 5))
+            usleep(300_000)
+            screenshot(app, "deep-\(n)a")
+            usleep(1_000_000)
+            screenshot(app, "deep-\(n)b")
+            assertInSight(app)
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            let row = app.element("thread.row.thr_long")
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.tap()
+        }
+    }
+
+    /// Earlier rows come in above what is read, which stays where it is.
+    @MainActor
+    func testScrollingBackBringsEarlierMessagesWithoutAJump() {
+        let app = launch(["-ccxMockTranscriptDelay", "0.3"])
+        /// Label and place of each message of the user that is built.
+        func mine() -> [(label: String, y: CGFloat)] {
+            var out: [(String, CGFloat)] = [], open: [any XCUIElementSnapshot] = []
+            if let root = try? app.snapshot() { open = [root] }
+            while let next = open.popLast() {
+                if next.identifier == "chat.user" { out.append((next.label, next.frame.minY)) }
+                open += next.children
+            }
+            return out
+        }
+        /// "Step 225: …" is the 225th; the last one is 250.
+        func oldest() -> Int { mine().compactMap { Int($0.label.split(separator: ":")[0].split(separator: " ").last ?? "") }.min() ?? .max }
+        let atFirst = oldest()
+        for swipe in 0..<8 {
+            app.scrollViews.firstMatch.swipeDown(velocity: .fast)
+            usleep(1_200_000)
+            let before = mine(), from = oldest()
+            guard let read = before.first(where: { $0.y > 150 && $0.y < 650 }) else { continue }
+            usleep(700_000)
+            XCTAssertEqual(mine().first { $0.label == read.label }?.y ?? 0, read.y, accuracy: 2, "it moved after swipe \(swipe)")
+            XCTAssertEqual(oldest(), from, "more came without scrolling")
+        }
+        XCTAssertLessThan(oldest(), atFirst - 10, "earlier messages")
+        screenshot(app, "scrolled-back")
+    }
+
+    /// Something Claude wrote is right above the composer. By frames: the middle of a long message can be above the screen.
+    @MainActor
+    private func assertInSight(_ app: XCUIApplication, line: UInt = #line) {
+        let bottom = app.element("composer.field").frame.minY
+        let sight = CGRect(x: 0, y: bottom - 260, width: app.frame.width, height: 260)
+        let shown = app.descendants(matching: .any).matching(identifier: "chat.assistant").allElementsBoundByIndex
+        XCTAssertTrue(shown.contains { $0.exists && $0.frame.intersection(sight).height > 40 }, "nothing in sight", line: line)
+    }
+
     @MainActor
     func testTheChatStaysAtItsEndWhileClaudeWritesALot() {
         let app = launch(["-ccxMockLongTurns", "YES"])
@@ -78,8 +135,7 @@ final class ChatEndUITests: XCTestCase {
                 XCTAssertTrue(app.element("composer.field").waitForExistence(timeout: 5))
                 usleep(500_000)
                 screenshot(app, "working-again-\(round)")
-                let shown = app.descendants(matching: .any).matching(identifier: "chat.assistant").allElementsBoundByIndex
-                XCTAssertTrue(shown.contains { $0.exists && $0.isHittable }, "nothing in sight")
+                assertInSight(app)
                 if working.exists { wait(for: working, "hittable == true OR exists == false", timeout: 2) }
             }
             wait(for: working, "exists == false", timeout: 25)

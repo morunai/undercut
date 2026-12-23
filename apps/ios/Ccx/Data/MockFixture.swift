@@ -170,7 +170,7 @@ struct MockFixture: Sendable {
     }
 
     /// `longTranscript` adds a 2,000-message thread (`thr_long`) for scrolling checks.
-    static func standard(now: Date = .now, longTranscript: Bool = false) -> MockFixture {
+    static func standard(now: Date = .now, longTranscript: Bool = false, deepTurns: Bool = false) -> MockFixture {
         let nowMs = now.epochMs
         func ago(_ s: TimeInterval) -> Int { nowMs - Int(s * 1000) }
         typealias I = IDs
@@ -370,7 +370,7 @@ struct MockFixture: Sendable {
         addOpenElsewhere(to: &state, now: now)
         addTerminalThread(to: &state, project: I.undercut, now: now)
         addAuxTerminals(to: &state, now: now)
-        if longTranscript { addLongThread(to: &state, project: I.undercut, now: now) }
+        if longTranscript { addLongThread(to: &state, project: I.undercut, now: now, deepTurns: deepTurns) }
         return MockFixture(state: state)
     }
 }
