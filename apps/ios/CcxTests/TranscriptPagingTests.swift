@@ -106,8 +106,8 @@ struct TranscriptPagingTests {
 
     /// What the Mac left out, thinking the chat is not on screen, is fetched; for one that is not, when it is shown.
     @Test func aGapInTheChatOnScreenIsFetched() async throws {
-        let store = AppStore(client: MockDaemonClient(options: .init(script: .none)))
-        let key = TranscriptKey(threadId: MockFixture.IDs.hookLatency, agentId: nil)
+        let store = AppStore(client: MockDaemonClient(fixture: .standard(longTranscript: true), options: .init(script: .none)))
+        let key = TranscriptKey(threadId: MockFixture.CI.longThread, agentId: nil)
         await store.loadTranscript(threadId: key.threadId, agentId: nil)
         let feed = store.feed(threadId: key.threadId, agentId: nil)
         let held = feed.messages.map(\.uuid)
