@@ -48,6 +48,17 @@ final class TerminalLinkTests: XCTestCase {
         XCTAssertNil(view.linkForClick(at: Position(col: 1, row: 0), hasCommandModifier: false))
     }
 
+    /// A path at the end of a sentence: the full stop is not part of it.
+    func testAPathBeforeAFullStopOpens() throws {
+        let path = root.appending(path: "docs/PLAN.md").path
+        for end in [".", ". Xem", ", rồi", ":", "…", "; "] {
+            let view = makeView("- (tiếng Việt): \(path)\(end)")
+            let col = 17 + path.count - 6, at = Position(col: col % view.terminal.cols, row: col / view.terminal.cols)
+            let link = try XCTUnwrap(view.terminal.linkMatch(at: .buffer(at), mode: .explicitAndImplicit)?.text, end)
+            XCTAssertEqual(MarkdownLink.file(for: link, in: [])?.lastPathComponent, "PLAN.md", end)
+        }
+    }
+
     func testAFileThatIsNotMarkdownIsShownInFinder() {
         let session = TerminalSession(target: .thread("t"), api: FakeAPI(), settings: TerminalSettings(defaults: scratchDefaults()))
         defer { session.close() }

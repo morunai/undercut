@@ -167,7 +167,7 @@ ccx thread list
   - **Servers**: the ports its terminals listen on, with the command when it runs in a drawer terminal. Click one to open
     it in the browser, right-click for **Copy URL**;
   - **Agents**: the running ones with their time, the finished ones under **Previous agents**.
-- **Markdown files:** ⌘-click a `.md` path in a terminal (`docs/PLAN.md`, `~/notes/todo.md:12`) to read it in a card
+- **Markdown files:** click a `.md` path in a chat, or ⌘-click it in a terminal (`docs/PLAN.md`, `~/notes/todo.md:12`) to read it in a card
   over the right of the terminal; the terminal keeps its size and the keyboard. Click the terminal and it comes to the
   front, leaving a handle at the edge that brings the card back. The file also gets its own tab:
   **Open as Tab** (or its tab) shows it full size. It follows the file as it changes, so a plan Claude is writing

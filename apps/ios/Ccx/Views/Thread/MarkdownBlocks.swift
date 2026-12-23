@@ -267,11 +267,37 @@ enum MarkdownParser {
         return true
     }
 
+    /// A file named in the text by its path: absolute or from home, or a Markdown file from the working folder
+    /// (`docs/PLAN.md`), with a line after it or not. What ends the sentence is not part of it.
+    private static let filePath = {
+        let part = #"[^\s()\[\]{}<>"'`“”‘’,;:|*…]"#
+        return try! NSRegularExpression(pattern: #"(?<![\p{L}\p{N}_/.~:\\-])(?:(?:~|\.{1,2})?/"# + part + #"*\.[A-Za-z][A-Za-z0-9]{0,9}|[\p{L}\p{N}_.-]+/"#
+            + part + #"*\.(?:md|markdown))(?::\d+(?::\d+)?)?(?![\p{L}\p{N}_/-])"#)
+    }()
+
+    /// Such paths become links, as in a terminal.
+    private static func linkFiles(in s: inout AttributedString, text: String) {
+        guard text.utf8.contains(UInt8(ascii: "/")), text.utf8.contains(UInt8(ascii: ".")) else { return }
+        let shown = String(s.characters)
+        for match in filePath.matches(in: shown, range: NSRange(shown.startIndex..., in: shown)) {
+            guard let path = Range(match.range, in: shown), let range = Range(match.range, in: s),
+                  !s[range].runs.contains(where: { $0.link != nil }),
+                  let address = shown[path].addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { continue }
+            s[range].link = URL(string: address)
+        }
+    }
+
     /// Inline markdown (bold, italic, `code`, links); keeps line breaks.
     static func inline(_ text: String) -> AttributedString {
-        if isPlain(text) { return AttributedString(text) }
+        if isPlain(text) {
+            var s = AttributedString(text)
+            linkFiles(in: &s, text: text)
+            showLinks(in: &s)
+            return s
+        }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         var s = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        linkFiles(in: &s, text: text)
         for run in s.runs {
             if run.inlinePresentationIntent?.contains(.code) == true {
                 #if os(macOS)
@@ -281,12 +307,16 @@ enum MarkdownParser {
                 s[run.range].font = ChatStyle.inlineCode
                 #endif
             }
-            if run.link != nil {
-                s[run.range].foregroundColor = Color.ccxTextLink
-                s[run.range].underlineStyle = .single
-            }
         }
+        showLinks(in: &s)
         return s
+    }
+
+    private static func showLinks(in s: inout AttributedString) {
+        for run in s.runs where run.link != nil {
+            s[run.range].foregroundColor = Color.ccxTextLink
+            s[run.range].underlineStyle = .single
+        }
     }
 }
 

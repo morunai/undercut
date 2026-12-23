@@ -4,6 +4,18 @@ import XCTest
 @testable import Ccx
 
 final class MarkdownTests: XCTestCase {
+    /// A path in the text opens like a link; its full stop, a web address and ordinary slashes are left alone.
+    func testPathsOfFilesAreLinks() {
+        func links(_ text: String) -> [String] {
+            MarkdownParser.inline(text).runs.compactMap { $0.link?.absoluteString.removingPercentEncoding }
+        }
+        XCTAssertEqual(links("Đọc chữ (tiếng Việt): /Users/me.name/Downloads/store-info.md. App để làm gì"), ["/Users/me.name/Downloads/store-info.md"])
+        XCTAssertEqual(links("see /tmp/kế-hoạch.md, ~/notes/todo.md:12 and `docs/PLAN.md`"), ["/tmp/kế-hoạch.md", "~/notes/todo.md:12", "docs/PLAN.md"])
+        XCTAssertEqual(links("Open /tmp/a.swift:3:4…"), ["/tmp/a.swift:3:4"])
+        XCTAssertEqual(links("[the plan](docs/PLAN.md) at https://example.com/x/y.md"), ["docs/PLAN.md", "https://example.com/x/y.md"])
+        for text in ["and/or", "5 km/h. Then", "1/2.5", "/clear", "src/app.ts", "GET /v1/state", "e.g. a/b"] { XCTAssertEqual(links(text), [], text) }
+    }
+
     func testProseAndLists() throws {
         let blocks = MarkdownParser.parse("## Plan\nSee [docs](https://example.com) and `help`.\n- one\n  - two\n\n1. first\n2. second\n---")
         XCTAssertEqual(blocks.count, 5)
