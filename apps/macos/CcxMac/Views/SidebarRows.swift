@@ -99,11 +99,10 @@ struct ThreadRow: View {
             .padding(.horizontal, 8).padding(.vertical, 5)
             .background(.regularMaterial, in: .rect(cornerRadius: 6))
         }
-        // Onto another thread: nest it there (same project, no cycles).
+        // Onto another thread: nest it there (same project, no cycles). A terminal of another project: beside it.
         .dropDestination(for: String.self) { items, _ in
-            guard let id = items.first.flatMap(ThreadDrag.threadId), model.store.canNest(id, under: row.id) else { return false }
-            Task { await model.store.moveThread(id, under: row.id) }
-            return true
+            guard let id = items.first.flatMap(ThreadDrag.threadId) else { return false }
+            return model.store.dropThread(id, onRow: row)
         } isTargeted: { dropTarget = $0 }
         .help([row.title, row.live.map { "\($0.verb) \($0.detail)" }, row.place?.text].compactMap { $0 }.joined(separator: "\n"))
         .accessibilityElement(children: .ignore)
@@ -553,9 +552,7 @@ struct GroupHeader: View {
         .dropDestination(for: String.self) { items, _ in
             guard let payload = items.first else { return false }
             if let tid = ThreadDrag.threadId(payload) {
-                guard model.store.thread(tid)?.projectID == projectId else { return false }
-                Task { await model.store.moveThread(tid, toGroup: g.id) }
-                return true
+                return model.store.dropThread(tid, onGroup: g.id, inProject: projectId)
             }
             if let gid = GroupDrag.groupId(payload), gid != g.id, model.store.group(gid)?.projectId == projectId {
                 Task { await model.store.moveGroup(gid, to: g.order) }
@@ -637,9 +634,8 @@ struct NoGroupLabel: View {
             .padding(.top, 2)
             .contentShape(Rectangle())
             .dropDestination(for: String.self) { items, _ in
-                guard let tid = items.first.flatMap(ThreadDrag.threadId), model.store.thread(tid)?.projectID == projectId else { return false }
-                Task { await model.store.moveThread(tid, toGroup: nil) }
-                return true
+                guard let tid = items.first.flatMap(ThreadDrag.threadId) else { return false }
+                return model.store.dropThread(tid, onGroup: nil, inProject: projectId)
             } isTargeted: { dropTarget = $0 }
     }
 }

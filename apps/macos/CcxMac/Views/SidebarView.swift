@@ -203,6 +203,13 @@ private struct SidebarList: View {
                 }
             }
             .scrollIndicators(.never)
+            // Beside the rows (the room under them): a terminal leaves its project.
+            .dropDestination(for: String.self) { items, _ in
+                guard let id = items.first.flatMap(ThreadDrag.threadId),
+                      model.store.canMoveTerminal(id, toProject: nil) else { return false }
+                Task { await model.store.moveTerminal(id, toProject: nil) }
+                return true
+            }
             .focusable()
             .focusEffectDisabled()
             .focused($focused)
@@ -403,7 +410,12 @@ private struct ProjectHeader: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Monogram(text: project.monogram, seed: project.name)
+            if project.isHome {
+                Image(systemName: "terminal").font(.system(size: 11, weight: .semibold)).foregroundStyle(SB.muted)
+                    .frame(width: 20, height: 20)
+            } else {
+                Monogram(text: project.monogram, seed: project.name)
+            }
             Text(project.name)
                 .font(.system(size: 12.5, weight: .bold))
                 .foregroundStyle(SB.textStrong)
@@ -412,9 +424,9 @@ private struct ProjectHeader: View {
                 // As a group's name: double-click renames, a click still folds.
                 .onTapGesture {
                     toggleCollapsed()
-                    if Click.count == 2 { model.sheet = .renameProject(project.id) }
+                    if Click.count == 2, !project.isHome { model.sheet = .renameProject(project.id) }
                 }
-                .help("\(project.repoPath)\nDouble-click to rename")
+                .help(project.isHome ? "Terminals in no project" : "\(project.repoPath)\nDouble-click to rename")
             if !project.subtitle.isEmpty {
                 Text(project.subtitle).font(SB.mono).foregroundStyle(SB.faint).lineLimit(1)
             }
@@ -448,15 +460,14 @@ private struct ProjectHeader: View {
         .onHover { hover = $0 }
         .onTapGesture { toggleCollapsed() }
         .help(project.repoPath)
+        // A terminal of another project: into this one. A thread of this one: out of its group or nest.
         .dropDestination(for: String.self) { items, _ in
-            guard let id = items.first.flatMap(ThreadDrag.threadId), let t = model.store.thread(id),
-                  t.projectID == project.id, ThreadNesting.isNested(t, in: model.store.state.threads) else { return false }
-            Task { await model.store.moveThread(id, under: nil) }
-            return true
+            guard let id = items.first.flatMap(ThreadDrag.threadId) else { return false }
+            return model.store.dropThread(id, onProject: project.id)
         } isTargeted: { dropTarget = $0 }
         .contextMenu { ProjectMenuItems(projectId: project.id, worktrees: project.idleWorktreeCount) }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Project \(project.name)\(project.subtitle.isEmpty ? "" : ", \(project.subtitle)"), \(collapsed ? "collapsed" : "expanded")")
+        .accessibilityLabel("\(project.isHome ? "" : "Project ")\(project.name)\(project.subtitle.isEmpty ? "" : ", \(project.subtitle)"), \(collapsed ? "collapsed" : "expanded")")
         .accessibilityAddTraits(.isHeader)
         .accessibilityAction { toggleCollapsed() }
         .accessibilityAction(named: "Rename") { model.sheet = .renameProject(project.id) }
@@ -534,12 +545,14 @@ private struct ProjectMenuItems: View {
                     model.toggleWorktreesShown(project.id, !shown)
                 }
             }
-            Divider()
-            Button("Rename Project…") { model.sheet = .renameProject(project.id) }
-            Button("Reveal in Finder") { model.revealInFinder(project.repoPath) }.disabled(!model.canRevealInFinder)
-            Button("Copy Path") { copy(project.repoPath) }
-            Divider()
-            Button("Remove Project…", role: .destructive) { model.sheet = .deleteProject(project.id) }
+            if !project.isHome {
+                Divider()
+                Button("Rename Project…") { model.sheet = .renameProject(project.id) }
+                Button("Reveal in Finder") { model.revealInFinder(project.repoPath) }.disabled(!model.canRevealInFinder)
+                Button("Copy Path") { copy(project.repoPath) }
+                Divider()
+                Button("Remove Project…", role: .destructive) { model.sheet = .deleteProject(project.id) }
+            }
         }
     }
 }
@@ -676,6 +689,7 @@ struct ThreadMenuItems: View {
         }
         Button("Nest Under…") { model.sheet = .nestThread(t.id) }
         MoveToGroupMenu(thread: t)
+        MoveToProjectMenu(thread: t)
         Divider()
         Button(t.pinned ? "Unpin" : "Pin") { Task { await model.store.setPinned(t.id, !t.pinned) } }
         Button(t.status == .done ? "Reopen" : "Mark as Done") { Task { await model.store.setDone(t.id, t.status != .done) } }
@@ -732,6 +746,27 @@ struct MoveToGroupMenu: View {
                         model.renamingGroup = g.id
                     }
                 }
+            }
+        }
+    }
+}
+
+/// "Move to Project ▸" of a plain terminal: No Project, and every other project.
+struct MoveToProjectMenu: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+
+    var body: some View {
+        let store = model.store
+        let targets = store.sortedProjects.filter { store.canMoveTerminal(thread.id, toProject: $0.id) }
+        let out = store.canMoveTerminal(thread.id, toProject: nil)
+        if out || !targets.isEmpty {
+            Menu("Move to Project") {
+                ForEach(targets) { p in
+                    Button(p.name) { Task { await store.moveTerminal(thread.id, toProject: p.id) } }
+                }
+                Divider()
+                Button("No Project") { Task { await store.moveTerminal(thread.id, toProject: nil) } }.disabled(!out)
             }
         }
     }

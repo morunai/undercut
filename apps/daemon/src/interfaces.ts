@@ -136,6 +136,9 @@ export interface BranchRecord {
 
 /** What is no activity (title, pin, icon, ports, tmux ids, …: QUIET_THREAD_KEYS in store/sqlite.ts) keeps updatedAt. */
 export interface ThreadPatch {
+  /** Only with a project the caller checked (plain terminals; the group must change with it). */
+  projectId?: string;
+  groupId?: null;
   title?: string;
   status?: ThreadStatus;
   statusNote?: string | null;

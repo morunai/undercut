@@ -447,8 +447,8 @@ export function createFetchHandler(deps: HttpDeps) {
     })
     .add("POST", ROUTES.createThread.path, async ({ req }) => {
       const input = await body(req, "CreateThreadRequest");
-      if ((input.projectId === undefined) === (input.repoPath === undefined)) {
-        throw new CcxError("bad_request", "exactly one of projectId or repoPath is required");
+      if ([input.projectId, input.repoPath, input.home].filter((v) => v !== undefined).length !== 1) {
+        throw new CcxError("bad_request", "exactly one of projectId, repoPath or home is required");
       }
       if (input.repoPath !== undefined && !isAbsolute(input.repoPath)) {
         throw new CcxError("bad_request", "repoPath must be absolute");

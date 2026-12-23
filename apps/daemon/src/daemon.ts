@@ -187,7 +187,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         const projects = store.listProjects();
         const paths = projects.map((p) => p.repoPath);
         // Workspace children that are symlinks (e.g. into ~/Desktop): their targets need access too.
-        for (const p of projects) if (p.kind === "workspace") paths.push(...childLinkTargets(p.repoPath));
+        for (const p of projects) if (p.kind === "workspace" && !p.home) paths.push(...childLinkTargets(p.repoPath));
         for (const t of store.listThreads({})) {
           if (t.unmanaged) continue;
           if (t.cwd) paths.push(t.cwd);
@@ -377,6 +377,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       refreshElsewhere: async () => (elsewhereTracker ? elsewhereTracker.scan() : true),
       audit,
       ...(opts.trustProbe !== undefined ? { trustProbe: opts.trustProbe } : {}),
+      ...(env.HOME ? { home: env.HOME } : {}),
       ...(config.worktreeRoot ? { worktreeRoot: config.worktreeRoot } : {}),
       ...(config.branchPrefix ? { branchPrefix: config.branchPrefix } : {}),
       ...(config.syncSessionTitle

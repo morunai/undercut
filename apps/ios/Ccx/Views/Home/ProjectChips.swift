@@ -98,13 +98,16 @@ struct ProjectActions: View {
     @Binding var deleting: ManagedObject?
 
     var body: some View {
-        Button("Rename…", systemImage: "pencil") { renaming = .project(id: project.id, name: project.name) }
-            .menuTint()
-        Button("Remove from \(Brand.name)…", systemImage: "trash", role: .destructive) {
-            deleting = .project(id: project.id, name: project.name)
+        // The terminals of no project are not a project to rename or remove.
+        if !project.isHome {
+            Button("Rename…", systemImage: "pencil") { renaming = .project(id: project.id, name: project.name) }
+                .menuTint()
+            Button("Remove from \(Brand.name)…", systemImage: "trash", role: .destructive) {
+                deleting = .project(id: project.id, name: project.name)
+            }
+            .tint(.red)
+            .accessibilityIdentifier("project.remove")
         }
-        .tint(.red)
-        .accessibilityIdentifier("project.remove")
     }
 }
 
@@ -120,7 +123,7 @@ struct ProjectHeader: View {
     var body: some View {
         let lanes = project.isWorkspace ? store.state.lanes : []
         HStack(spacing: CCXSpace.s8) {
-            Text(([Format.shortPath(project.repoPath)] + (project.isWorkspace ? [project.workspaceSummary(lanes: lanes)] : []))
+            Text(([Format.shortPath(project.repoPath)] + (project.isWorkspace && !project.isHome ? [project.workspaceSummary(lanes: lanes)] : []))
                 .joined(separator: " · "))
                 .font(CCXFont.meta)
                 .foregroundStyle(Color.ccxTextTertiary)
@@ -157,7 +160,7 @@ struct ProjectHeader: View {
 }
 
 extension Project {
-    var symbol: String { pinned ? "pin.fill" : isWorkspace && !isPlainFolder ? "square.stack.3d.down.right" : "folder" }
+    var symbol: String { isHome ? "terminal" : pinned ? "pin.fill" : isWorkspace && !isPlainFolder ? "square.stack.3d.down.right" : "folder" }
 }
 
 extension View {

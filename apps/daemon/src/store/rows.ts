@@ -242,6 +242,9 @@ export function toDevice(r: DeviceRow): Device {
   return d;
 }
 
+/** The one row of Project.home: a fixed id, so nothing else has to be stored about it. */
+export const HOME_PROJECT_ID = "prj_home";
+
 export function toProject(r: ProjectRow): Project {
   return {
     id: r.id,
@@ -250,6 +253,7 @@ export function toProject(r: ProjectRow): Project {
     kind: (r.kind || "repo") as ProjectKind,
     pinned: bool(r.pinned),
     createdAt: r.created_at,
+    ...(r.id === HOME_PROJECT_ID ? { home: true } : {}),
   };
 }
 

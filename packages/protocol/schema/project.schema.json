@@ -24,6 +24,10 @@
     "createdAt": {
       "type": "integer"
     },
+    "home": {
+      "type": "boolean",
+      "description": "true: not a project of the user but the place of terminals that belong to none (CreateThreadRequest.home); they start in the home folder. There is at most one. Clients call it \"Terminals\" and show it only while it has threads. Nothing in the home folder is scanned, and sessions outside ccx are never listed in it."
+    },
     "pinned": {
       "type": "boolean"
     },

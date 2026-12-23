@@ -194,6 +194,7 @@ final class AppModel {
         foldedLanes = Set(defaults.stringArray(forKey: Self.stateKey("ccx.foldedLanes", remote)) ?? [])
         chatDrafts = ChatDrafts(defaults: defaults, key: Self.stateKey("ccx.chatDrafts", remote), isRemote: remote != nil)
         let manager = self.daemon
+        store.supportsHomeTerminals = { manager.supports("terminals.home") }
         store.onUnavailable = { Task { await manager.refreshHealth() } }
         terminals.onUploadProblem = { [weak self] message in self?.store.toast = Toast(message: message) }
         terminals.onLink = { [weak self] link, target in self?.openTerminalLink(link, from: target) ?? false }
@@ -969,9 +970,15 @@ final class AppModel {
 
     // MARK: Actions
 
+    /// The + of the tab bar: a terminal in the home folder, in no project. An older daemon: in the current project.
+    func newHomeTerminal() {
+        guard daemon.supports("terminals.home") else { return newThread(.terminal) }
+        Task { if let t = await store.newHomeTerminal() { open(.thread(t.id)) } }
+    }
+
     func newThread(_ kind: NewThreadChoice, projectId: String? = nil, groupId: String? = nil) {
         guard let pid = projectId ?? currentProjectId else {
-            addProject()
+            if kind == .terminal, daemon.supports("terminals.home") { newHomeTerminal() } else { addProject() }
             return
         }
         if kind == .worktree, store.project(pid)?.isWorkspace == true {

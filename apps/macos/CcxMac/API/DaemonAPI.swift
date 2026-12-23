@@ -145,6 +145,11 @@ protocol DaemonAPI: Sendable {
     func deleteGroup(id: String) async throws
     /// `PATCH /v1/threads/:id {groupId}` (`nil` = ungroup, sent as an explicit null): moves the thread's whole tree.
     func setThreadGroup(threadId: String, groupId: String?) async throws -> CcxThread?
+    /// `POST /v1/threads {home: true, kind: "terminal"}`: a shell in the home folder, in no project (`terminals.home`).
+    func createHomeTerminal() async throws -> CcxThread
+    /// `PATCH /v1/threads/:id {projectId, groupId?}`: a plain terminal into another project (and one of its groups);
+    /// nil: out of every project (`terminals.home`).
+    func moveTerminal(threadId: String, projectId: String?, groupId: String?) async throws -> CcxThread?
 
     // MARK: Child terminals (§11)
 

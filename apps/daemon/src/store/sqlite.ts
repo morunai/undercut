@@ -99,6 +99,8 @@ export type SqliteStore = Store &
 type Param = string | number | null;
 
 const THREAD_PATCH_COLUMNS = {
+  projectId: "project_id",
+  groupId: "group_id",
   title: "title",
   status: "status",
   statusNote: "status_note",

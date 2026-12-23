@@ -19,6 +19,7 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type {
   AdoptCheckResponse,
@@ -89,6 +90,7 @@ import type {
   WorktreeManager,
 } from "../interfaces";
 import type { AuditLog } from "../permissions/audit";
+import { HOME_PROJECT_ID } from "../store/rows";
 import type { ThreadQueries } from "../store/sqlite";
 import { singleLine } from "../text";
 import { isThreadWindow } from "../tmux/adapter";
@@ -147,6 +149,8 @@ export interface ThreadServiceDeps {
   bus: EventBus;
   ids: IdProvider;
   clock: Clock;
+  /** The user's home folder, where terminals of no project start. */
+  home?: string;
   /** A function when the daemon URL is only known after the server binds (ephemeral ports). */
   launch: LaunchContext | (() => LaunchContext);
   /** Worktrees go to `<root>/<repo-name>/<slug>`; default `<repo>/../.ccx-worktrees/...` (git/worktrees.ts). */
@@ -290,7 +294,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const existing = this.deps.store.getProjectByRepoPath(repoPath);
     if (existing) {
       // A folder that became a repository since (`git init`): its next threads can have worktrees.
-      if (kind !== "repo" || existing.kind !== "workspace") return { project: existing, created: false };
+      if (existing.home || kind !== "repo" || existing.kind !== "workspace") return { project: existing, created: false };
       const project = this.deps.store.updateProject(existing.id, { kind });
       this.deps.bus.publish("project.updated", { project });
       return { project, created: false };
@@ -406,13 +410,53 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return { path: real, kind: "workspace" };
   }
 
+  /** Project.home, made on first use. When the user has the home folder as a project already, that is it. */
+  private homeProject(): Project {
+    const repoPath = realpathSync(this.deps.home ?? homedir());
+    const existing = this.deps.store.getProject(HOME_PROJECT_ID) ?? this.deps.store.getProjectByRepoPath(repoPath);
+    if (existing) return existing;
+    this.deps.store.insertProject({
+      id: HOME_PROJECT_ID,
+      name: "Terminals",
+      repoPath,
+      kind: "workspace",
+      createdAt: this.deps.clock.now(),
+      pinned: false,
+    });
+    const project = this.requireProject(HOME_PROJECT_ID);
+    this.deps.bus.publish("project.created", { project });
+    return project;
+  }
+
+  /** A plain terminal belongs to no checkout, so it can change projects; what runs in it goes on where it is. */
+  private projectPatch(thread: Thread, projectId: string | null): ThreadPatch {
+    const project = projectId === null ? this.homeProject() : this.requireProject(projectId);
+    if (project.id === thread.projectId) return {};
+    if (thread.kind !== "terminal" || thread.unmanaged || thread.ownsWorktree) {
+      throw new CcxError("conflict", "only a plain terminal can move to another project");
+    }
+    if (this.deps.store.listThreads({ projectId: thread.projectId }).some((t) => t.parentThreadId === thread.id)) {
+      throw new CcxError("conflict", "this terminal has threads below it; move them to the top level first");
+    }
+    // Like a new terminal there: no worktree or branch of its own. Its folder (cwd) stays.
+    return {
+      projectId: project.id,
+      groupId: null,
+      parentThreadId: null,
+      worktreePath: "",
+      branch: "",
+      cwd: threadCwd(thread),
+    };
+  }
+
   private async resolveProject(req: CreateThreadRequest): Promise<{ project: Project; created: boolean }> {
     if (req.projectId !== undefined) {
       const project = this.deps.store.getProject(req.projectId);
       if (!project) throw new CcxError("not_found", `project ${req.projectId} not found`);
       return { project, created: false };
     }
-    if (req.repoPath === undefined) throw new CcxError("bad_request", "projectId or repoPath is required");
+    if (req.home) return { project: this.homeProject(), created: false };
+    if (req.repoPath === undefined) throw new CcxError("bad_request", "projectId, repoPath or home is required");
     const name = req.projectName;
     return this.createProject(name === undefined ? { repoPath: req.repoPath } : { repoPath: req.repoPath, name });
   }
@@ -421,6 +465,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
 
   async createThread(req: CreateThreadRequest, origin: SpawnOrigin = {}): Promise<CreateThreadResponse> {
     const spawnedBy = origin.spawnedBy;
+    if (spawnedBy !== undefined && req.home) throw new CcxError("bad_request", "MCP spawns name a registered project");
     const release =
       spawnedBy === undefined
         ? undefined
@@ -442,6 +487,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     req: CreateThreadRequest,
     spawnedBy: string | undefined,
   ): Promise<CreateThreadResponse> {
+    if (req.home && req.kind !== "terminal") throw new CcxError("bad_request", "home is for terminals");
     if (req.kind === "terminal" && req.prompt !== undefined) {
       throw new CcxError("bad_request", "terminal threads take no prompt (type `claude` in the terminal)");
     }
@@ -1847,11 +1893,13 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (req.done === false && before.status === "done")
       patch.status = before.exitCode !== undefined ? "exited" : "idle";
     if (req.parentThreadId !== undefined) Object.assign(patch, this.movePatch(before, req.parentThreadId));
+    if (req.projectId !== undefined) Object.assign(patch, this.projectPatch(before, req.projectId));
     // Checked before anything changes: a group of the same project (null: ungrouped).
-    if (req.groupId !== undefined && req.groupId !== null) this.groups.check(req.groupId, before.projectId);
+    if (req.groupId) this.groups.check(req.groupId, patch.projectId ?? before.projectId);
     const patched = Object.keys(patch).length > 0;
     if (!patched && req.groupId === undefined) {
-      if (req.done !== undefined || req.icon !== undefined || req.read !== undefined) return before;
+      const alreadySo = [req.done, req.icon, req.read, req.projectId].some((v) => v !== undefined);
+      if (alreadySo) return before;
       throw new CcxError("bad_request", "nothing to update");
     }
     // A move in the tree or to a group changes the group of other threads too (forks follow their root).

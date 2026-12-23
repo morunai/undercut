@@ -84,7 +84,7 @@ struct PlusMenuButton: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Button { model.newThread(.terminal) } label: {
+            Button { model.newHomeTerminal() } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Chrome.textSecondary)
@@ -92,7 +92,14 @@ struct PlusMenuButton: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("New Terminal (⌘T)")
+            .help(model.daemon.supports("terminals.home") ? "New Terminal in your home folder" : "New Terminal (⌘T)")
+            // A terminal dragged here leaves its project.
+            .dropDestination(for: String.self) { items, _ in
+                guard let id = items.first.flatMap(ThreadDrag.threadId),
+                      model.store.canMoveTerminal(id, toProject: nil) else { return false }
+                Task { await model.store.moveTerminal(id, toProject: nil) }
+                return true
+            }
             .accessibilityLabel("New Terminal")
             .accessibilityIdentifier("plus-button")
             Menu {

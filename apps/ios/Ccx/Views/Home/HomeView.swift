@@ -296,7 +296,7 @@ struct HomeView: View {
 
     /// In a picked project (or the only one) it starts there; else it asks where.
     private var newThread: some View {
-        let projects = store.state.projects
+        let projects = store.sortedProjects
         return Button {
             creating = NewThreadTarget(projectId: project?.id ?? (projects.count == 1 ? projects.first?.id : nil))
         } label: {

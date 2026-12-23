@@ -85,6 +85,26 @@ final class MacDaemonClientTests: XCTestCase {
         XCTAssertEqual(body(r)["projectId"] as? String, "prj_1")
     }
 
+    func testATerminalOfNoProjectAndMovingOne() async throws {
+        StubProtocol.handler = { _ in
+            (201, Fixtures.data(["project": Fixtures.projectJSON(), "thread": Fixtures.threadJSON(id: "thr_t", kind: "terminal")]))
+        }
+        _ = try await client.createHomeTerminal()
+        let created = body(try XCTUnwrap(StubProtocol.requests.last))
+        XCTAssertEqual(created["home"] as? Bool, true)
+        XCTAssertEqual(created["kind"] as? String, "terminal")
+        XCTAssertNil(created["projectId"])
+
+        _ = try await client.moveTerminal(threadId: "thr_t", projectId: nil, groupId: nil)
+        let out = body(try XCTUnwrap(StubProtocol.requests.last))
+        XCTAssertEqual(StubProtocol.requests.last?.httpMethod, "PATCH")
+        XCTAssertTrue(out["projectId"] is NSNull) // Out of every project: an explicit null.
+        XCTAssertEqual(out.count, 1)
+
+        _ = try await client.moveTerminal(threadId: "thr_t", projectId: "prj_2", groupId: "grp_1")
+        XCTAssertEqual(body(try XCTUnwrap(StubProtocol.requests.last)) as? [String: String], ["projectId": "prj_2", "groupId": "grp_1"])
+    }
+
     func testPromptPostsOnlyTextAndDecodesDelivery() async throws {
         StubProtocol.handler = { _ in (200, Fixtures.data(["ok": true, "delivery": "pending"])) }
         let text = "/tmp/acme\nDự án mới"

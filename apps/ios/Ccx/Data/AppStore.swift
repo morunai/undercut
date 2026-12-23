@@ -1215,9 +1215,11 @@ final class AppStore {
         ThreadTree.rows(for: state.threads(inProject: projectId))
     }
 
-    /// Projects: pinned first, then by name, so a project keeps its place while its threads change.
+    /// Projects: pinned first, then by name, so a project keeps its place while its threads change. The terminals of
+    /// no project come last, while there are some.
     var sortedProjects: [Project] {
-        state.projects.sorted { a, b in
+        state.projects.filter { !$0.isHome || !state.threads(inProject: $0.id).isEmpty }.sorted { a, b in
+            if a.isHome != b.isHome { return b.isHome }
             if a.pinned != b.pinned { return a.pinned }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }

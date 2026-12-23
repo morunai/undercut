@@ -807,7 +807,7 @@
     },
     "CreateThreadRequest": {
       "title": "CreateThreadRequest",
-      "description": "POST /v1/threads. Exactly one of projectId / repoPath is required; repoPath registers the project if unknown.",
+      "description": "POST /v1/threads. Exactly one of projectId / repoPath / home is required; repoPath registers the project if unknown.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -817,6 +817,11 @@
         "repoPath": {
           "type": "string",
           "description": "Absolute path of a git repository or workspace folder."
+        },
+        "home": {
+          "type": "boolean",
+          "enum": [true],
+          "description": "A terminal of its own, in the home folder and in no project of the user (Project.home). Only with kind `terminal`. Daemons with the `terminals.home` capability."
         },
         "projectName": {
           "type": "string",
@@ -922,6 +927,10 @@
         "parentThreadId": {
           "type": ["string", "null"],
           "description": "Move the thread in the tree. null: to the top level (sets `userDetached`, so fork auto-detection never nests it again). A thread id: nest under that thread (same project, not itself, not one of its own descendants; else 400 `bad_request`); clears `userDetached`. kind and fork point are unchanged."
+        },
+        "projectId": {
+          "type": ["string", "null"],
+          "description": "Move a plain terminal to another project; null: out of every project (Project.home). It becomes ungrouped and top-level unless groupId says otherwise; its shell goes on in the folder it is in. 409 for any other thread, for one with a worktree of its own and for one with threads below it. Daemons with the `terminals.home` capability."
         },
         "groupId": {
           "type": ["string", "null"],

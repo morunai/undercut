@@ -1572,6 +1572,11 @@ public struct Project: Codable {
     /// start) and for repo projects.
     public let childRepos: [String]?
     public let createdAt: Int
+    /// true: not a project of the user but the place of terminals that belong to none
+    /// (CreateThreadRequest.home); they start in the home folder. There is at most one. Clients
+    /// call it "Terminals" and show it only while it has threads. Nothing in the home folder is
+    /// scanned, and sessions outside ccx are never listed in it.
+    public let home: Bool?
     /// Daemon-assigned id, e.g. prj_01j...
     public let id: String
     /// Absent = `repo` (daemons before ADR 0003).
@@ -1585,6 +1590,7 @@ public struct Project: Codable {
         case childRepoCount = "childRepoCount"
         case childRepos = "childRepos"
         case createdAt = "createdAt"
+        case home = "home"
         case id = "id"
         case kind = "kind"
         case name = "name"
@@ -1592,10 +1598,11 @@ public struct Project: Codable {
         case repoPath = "repoPath"
     }
 
-    public init(childRepoCount: Int?, childRepos: [String]?, createdAt: Int, id: String, kind: ProjectKind?, name: String, pinned: Bool, repoPath: String) {
+    public init(childRepoCount: Int?, childRepos: [String]?, createdAt: Int, home: Bool?, id: String, kind: ProjectKind?, name: String, pinned: Bool, repoPath: String) {
         self.childRepoCount = childRepoCount
         self.childRepos = childRepos
         self.createdAt = createdAt
+        self.home = home
         self.id = id
         self.kind = kind
         self.name = name
@@ -3456,8 +3463,8 @@ public struct JobAccepted: Codable {
     }
 }
 
-/// POST /v1/threads. Exactly one of projectId / repoPath is required; repoPath registers the
-/// project if unknown.
+/// POST /v1/threads. Exactly one of projectId / repoPath / home is required; repoPath
+/// registers the project if unknown.
 // MARK: - CreateThreadRequest
 public struct CreateThreadRequest: Codable {
     /// Ref the new branch starts from (default: the project folder's HEAD; with `fetch`:
@@ -3476,6 +3483,9 @@ public struct CreateThreadRequest: Codable {
     /// Put the new thread in this ThreadGroup (must belong to the thread's project, else 400 and
     /// nothing is created). Default: ungrouped.
     public let groupID: String?
+    /// A terminal of its own, in the home folder and in no project of the user (Project.home).
+    /// Only with kind `terminal`. Daemons with the `terminals.home` capability.
+    public let home: Bool?
     /// Default `task`.
     public let kind: NewThreadKind?
     public let projectID: String?
@@ -3511,6 +3521,7 @@ public struct CreateThreadRequest: Codable {
         case branch = "branch"
         case fetch = "fetch"
         case groupID = "groupId"
+        case home = "home"
         case kind = "kind"
         case projectID = "projectId"
         case projectName = "projectName"
@@ -3522,11 +3533,12 @@ public struct CreateThreadRequest: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(baseRef: String?, branch: String?, fetch: Bool?, groupID: String?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, title: String?, useExistingBranch: Bool?, worktree: Bool?, worktreePath: String?) {
+    public init(baseRef: String?, branch: String?, fetch: Bool?, groupID: String?, home: Bool?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, title: String?, useExistingBranch: Bool?, worktree: Bool?, worktreePath: String?) {
         self.baseRef = baseRef
         self.branch = branch
         self.fetch = fetch
         self.groupID = groupID
+        self.home = home
         self.kind = kind
         self.projectID = projectID
         self.projectName = projectName
@@ -3589,6 +3601,11 @@ public struct UpdateThreadRequest: Codable {
     public let parentThreadID: String?
     /// Pinned threads are resumed eagerly on recovery (SPEC §4.6).
     public let pinned: Bool?
+    /// Move a plain terminal to another project; null: out of every project (Project.home). It
+    /// becomes ungrouped and top-level unless groupId says otherwise; its shell goes on in the
+    /// folder it is in. 409 for any other thread, for one with a worktree of its own and for one
+    /// with threads below it. Daemons with the `terminals.home` capability.
+    public let projectID: String?
     /// The user has seen the thread: clears Thread.unread in every app. Daemons with the
     /// `thread.unread` capability.
     public let read: Bool?
@@ -3601,17 +3618,19 @@ public struct UpdateThreadRequest: Codable {
         case icon = "icon"
         case parentThreadID = "parentThreadId"
         case pinned = "pinned"
+        case projectID = "projectId"
         case read = "read"
         case statusNote = "statusNote"
         case title = "title"
     }
 
-    public init(done: Bool?, groupID: String?, icon: String?, parentThreadID: String?, pinned: Bool?, read: Bool?, statusNote: String?, title: String?) {
+    public init(done: Bool?, groupID: String?, icon: String?, parentThreadID: String?, pinned: Bool?, projectID: String?, read: Bool?, statusNote: String?, title: String?) {
         self.done = done
         self.groupID = groupID
         self.icon = icon
         self.parentThreadID = parentThreadID
         self.pinned = pinned
+        self.projectID = projectID
         self.read = read
         self.statusNote = statusNote
         self.title = title

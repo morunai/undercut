@@ -92,6 +92,8 @@ final class MacStore {
     /// Called when the daemon answers 503 `unavailable` (e.g. waiting for macOS folder access), so the app can
     /// re-read health and show the folder-access step.
     @ObservationIgnored var onUnavailable: (@MainActor () -> Void)?
+    /// The daemon has `terminals.home` (terminals of no project, moving terminals between projects).
+    @ObservationIgnored var supportsHomeTerminals: @MainActor () -> Bool = { true }
 
     @ObservationIgnored let api: any DaemonAPI
     @ObservationIgnored private var started = false
@@ -594,9 +596,9 @@ final class MacStore {
         return WorkingIndicator.make(thread: t, activity: state.activity(t.id), local: activity.turns[t.id], now: now)
     }
 
-    /// Projects: pinned first, then by name.
+    /// Projects: pinned first, then by name. Without the terminals of no project.
     var sortedProjects: [Project] {
-        state.projects.sorted { a, b in
+        state.projects.filter { !$0.isHome }.sorted { a, b in
             if a.pinned != b.pinned { return a.pinned }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
@@ -841,6 +843,73 @@ final class MacStore {
             report(error, doing: "Couldn't create the \(kind == .terminal ? "terminal" : "thread")", unanswered: Self.newThreadLook)
         }
         return nil
+    }
+
+    /// A terminal in the home folder, in no project.
+    func newHomeTerminal() async -> CcxThread? {
+        do {
+            let t = try await api.createHomeTerminal()
+            apply(.threadUpserted(t))
+            return t
+        } catch {
+            report(error, doing: "Couldn't create the terminal", unanswered: Self.newThreadLook)
+        }
+        return nil
+    }
+
+    /// The daemon can move this terminal to `projectId` (nil: out of every project).
+    func canMoveTerminal(_ id: String, toProject projectId: String?) -> Bool {
+        guard supportsHomeTerminals(), let t = state.thread(id), TerminalMoving.canMove(t, in: state.threads) else { return false }
+        if let projectId { return projectId != t.projectID && state.project(projectId) != nil }
+        return state.project(t.projectID)?.isHome != true
+    }
+
+    @discardableResult
+    func moveTerminal(_ id: String, toProject projectId: String?, group groupId: String? = nil) async -> Bool {
+        guard canMoveTerminal(id, toProject: projectId) else { return false }
+        return await run("Couldn't move the terminal") {
+            if let t = try await api.moveTerminal(threadId: id, projectId: projectId, groupId: groupId) { apply(.threadUpserted(t)) }
+            refreshSidebar()
+        }
+    }
+
+    /// What a thread dropped on a project's header does: into the project from another one; in its own project out of
+    /// its group, or to the top level. False: nothing to do.
+    func dropThread(_ id: String, onProject projectId: String) -> Bool {
+        guard let t = state.thread(id) else { return false }
+        if t.projectID != projectId {
+            let target = state.project(projectId)?.isHome == true ? nil : projectId
+            guard canMoveTerminal(id, toProject: target) else { return false }
+            Task { await moveTerminal(id, toProject: target) }
+        } else if ThreadNesting.isNested(t, in: state.threads) {
+            Task { await moveThread(id, under: nil) }
+        } else if t.groupID != nil {
+            Task { await moveThread(id, toGroup: nil) }
+        } else {
+            return false
+        }
+        return true
+    }
+
+    func dropThread(_ id: String, onRow row: SidebarRow) -> Bool {
+        if let t = state.thread(id), t.projectID != row.projectId {
+            return dropThread(id, onGroup: row.groupId, inProject: row.projectId)
+        }
+        guard canNest(id, under: row.id) else { return false }
+        Task { await moveThread(id, under: row.id) }
+        return true
+    }
+
+    func dropThread(_ id: String, onGroup groupId: String?, inProject projectId: String) -> Bool {
+        guard let t = state.thread(id) else { return false }
+        if t.projectID == projectId {
+            Task { await moveThread(id, toGroup: groupId) }
+        } else {
+            // The place of terminals without a project is an ordinary project to the daemon, groups included.
+            guard canMoveTerminal(id, toProject: projectId) else { return false }
+            Task { await moveTerminal(id, toProject: projectId, group: groupId) }
+        }
+        return true
     }
 
     func renameThread(_ id: String, to title: String) async -> Bool {

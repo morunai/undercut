@@ -140,6 +140,8 @@ struct SidebarProject: Identifiable, Equatable, Sendable {
     var name: String
     var monogram: String
     var isWorkspace: Bool
+    /// The terminals of no project.
+    var isHome = false
     var repoPath: String
     /// "8 repos" / "main".
     var subtitle: String
@@ -181,7 +183,10 @@ struct SidebarModel: Equatable, Sendable {
     static func build(state: DaemonState, groups: [GroupInfo], worktrees: [String: [ProjectWorktree]] = [:],
                       toolHints: [String: String] = [:]) -> SidebarModel {
         var model = SidebarModel()
-        let projects = state.projects.sorted { a, b in
+        // Terminals of no project: first, and only while there are some.
+        let used = Set(state.threads.map(\.projectID)).union(groups.map(\.projectId))
+        let projects = state.projects.filter { !$0.isHome || used.contains($0.id) }.sorted { a, b in
+            if a.isHome != b.isHome { return a.isHome }
             if a.pinned != b.pinned { return a.pinned }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
@@ -332,7 +337,7 @@ struct SidebarModel: Equatable, Sendable {
                 SidebarWorktree(path: $0.path, projectId: $0.projectID, branch: $0.branch, dirty: $0.dirty == true, owned: $0.ownedByCcx)
             }
             model.projects.append(SidebarProject(
-                id: p.id, name: p.name, monogram: monogram(p.name), isWorkspace: p.isWorkspace, repoPath: p.repoPath,
+                id: p.id, name: p.name, monogram: monogram(p.name), isWorkspace: p.isWorkspace, isHome: p.isHome, repoPath: p.repoPath,
                 subtitle: subtitle(p, threads: threads, lanes: state.lanes), distribution: dist, groups: sections,
                 ungrouped: ungrouped, done: done, lanes: freeLanes, worktrees: idle, hasNoThreads: threads.isEmpty))
         }
@@ -368,6 +373,7 @@ struct SidebarModel: Equatable, Sendable {
     /// Workspace: "3 repos" (its lanes are counted on the header's ⎇ button); repo: the branch of the main checkout
     /// (from a thread working there), else nothing.
     static func subtitle(_ p: Project, threads: [CcxThread], lanes: [Lane]) -> String {
+        if p.isHome { return "" }
         if p.isWorkspace {
             let repos = p.childRepoCount ?? p.childRepos?.count ?? Set(lanes.filter { $0.projectID == p.id }.map(\.repoName)).count
             return repos > 0 ? "\(repos) repo\(repos == 1 ? "" : "s")" : p.isPlainFolder ? "no git" : "workspace"

@@ -220,7 +220,7 @@ enum SidebarKeyboard {
             switch item.kind {
             case .row(let r, _): return .deleteThread(r.id)
             case .group(let s, _): return .deleteGroup(s.id)
-            case .project(let p, _): return .deleteProject(p.id)
+            case .project(let p, _): return p.isHome ? .none : .deleteProject(p.id)
             default: return .none
             }
         }

@@ -253,6 +253,14 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         try record("setThreadGroup \(threadId) \(groupId ?? "null")")
         return groupedThread
     }
+    func createHomeTerminal() async throws -> CcxThread {
+        try record("createHomeTerminal")
+        return createdThread
+    }
+    func moveTerminal(threadId: String, projectId: String?, groupId: String?) async throws -> CcxThread? {
+        try record("moveTerminal \(threadId) \(projectId ?? "null")" + (groupId.map { " group=\($0)" } ?? ""))
+        return groupedThread
+    }
     var terminalResult: AuxTerminal?
     func createTerminal(threadId: String, cwd: String?) async throws -> AuxTerminal {
         try record("createTerminal \(threadId)")

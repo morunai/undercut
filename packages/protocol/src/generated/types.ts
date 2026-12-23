@@ -419,6 +419,13 @@ export type Project = {
     childRepos?: string[];
     createdAt:   number;
     /**
+     * true: not a project of the user but the place of terminals that belong to none
+     * (CreateThreadRequest.home); they start in the home folder. There is at most one. Clients
+     * call it "Terminals" and show it only while it has threads. Nothing in the home folder is
+     * scanned, and sessions outside ccx are never listed in it.
+     */
+    home?: boolean;
+    /**
      * Daemon-assigned id, e.g. prj_01j...
      */
     id: string;
@@ -3328,8 +3335,8 @@ export type JobAccepted = {
 }
 
 /**
- * POST /v1/threads. Exactly one of projectId / repoPath is required; repoPath registers the
- * project if unknown.
+ * POST /v1/threads. Exactly one of projectId / repoPath / home is required; repoPath
+ * registers the project if unknown.
  */
 export type CreateThreadRequest = {
     /**
@@ -3356,6 +3363,11 @@ export type CreateThreadRequest = {
      * nothing is created). Default: ungrouped.
      */
     groupId?: string;
+    /**
+     * A terminal of its own, in the home folder and in no project of the user (Project.home).
+     * Only with kind `terminal`. Daemons with the `terminals.home` capability.
+     */
+    home?: boolean;
     /**
      * Default `task`.
      */
@@ -3451,6 +3463,13 @@ export type UpdateThreadRequest = {
      * Pinned threads are resumed eagerly on recovery (SPEC §4.6).
      */
     pinned?: boolean;
+    /**
+     * Move a plain terminal to another project; null: out of every project (Project.home). It
+     * becomes ungrouped and top-level unless groupId says otherwise; its shell goes on in the
+     * folder it is in. 409 for any other thread, for one with a worktree of its own and for one
+     * with threads below it. Daemons with the `terminals.home` capability.
+     */
+    projectId?: null | string;
     /**
      * The user has seen the thread: clears Thread.unread in every app. Daemons with the
      * `thread.unread` capability.

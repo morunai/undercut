@@ -131,7 +131,8 @@ export function projectForCwd(store: Pick<Store, "listProjects" | "listThreads">
       if (hit && (!best || depth > best.depth)) best = { project, depth };
     }
   };
-  const projects = store.listProjects();
+  // Everything is in the home folder: the terminals there do not make it the project of every session.
+  const projects = store.listProjects().filter((p) => !p.home);
   const byId = new Map(projects.map((p) => [p.id, p]));
   for (const p of projects) {
     consider(p, p.repoPath);

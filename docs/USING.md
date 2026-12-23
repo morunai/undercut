@@ -126,6 +126,10 @@ ccx thread list
   its status around it: solid amber with **!** waits for you, solid red with **×** failed, a blue outline fills while
   Claude works. To choose another one, right-click a thread (on iPhone hold it) → **Change Icon…**. Claude can choose one too
   (`set_icon`) but never replaces yours; **Automatic** goes back to the title's.
+- **Terminals of no project:** the **+** at the end of the tabs opens a terminal in your home folder. It is listed under
+  **Terminals**, above the projects. ⌘T and a project's own **+** open one in that project. Drag a terminal onto a
+  project, a group or a thread there to move it in; drag it onto **Terminals**, the tabs' **+** or the empty room under the
+  list to take it out (or right-click → **Move to Project**). What runs in it goes on, in the folder it is in.
 - **Worktrees no thread works in** (Claude's own, a tool's, made by hand) are hidden by default: the **⎇ N** button
   at the right of the project header counts them (an amber dot: some have uncommitted changes) and lists them right
   under the header (or Show Worktrees in the project's right-click menu). Click one to see it and start Claude or a

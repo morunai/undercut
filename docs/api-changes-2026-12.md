@@ -1833,3 +1833,14 @@ question to its answer, which is the label of the chosen option, several joined 
 
 - The text of a `user` message no longer has the `<pasted_content id="…">` tags Claude Code puts around a paste of several
   lines or a long one, and neither has a thread's title made from it.
+
+## Terminals of no project, and moving terminals (capability `terminals.home`)
+
+- `POST /v1/threads { "home": true, "kind": "terminal" }` instead of `projectId` or `repoPath`: a shell in the home folder.
+  Its project is one with `home: true`, named "Terminals" and made on first use (`project.created`). When the home folder
+  is a project already, that one is used.
+- Clients show it apart from the user's projects, and only while it has threads. The daemon scans nothing in the home
+  folder, and sessions outside ccx are never listed there.
+- `PATCH /v1/threads/:id { "projectId": "prj_…" | null }` moves a terminal to another project, or out of every project
+  (`null`). With `groupId`: into that group of the new project; otherwise it is ungrouped. The shell goes on in the folder
+  it is in. 409 for any other kind of thread, a thread with its own worktree, and one with threads below it.

@@ -55,4 +55,5 @@ export const DAEMON_CAPABILITIES = [
   "thread.model",
   "permission.answers",
   "settings.claude",
+  "terminals.home",
 ] as const;

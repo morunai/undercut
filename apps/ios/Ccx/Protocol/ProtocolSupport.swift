@@ -421,10 +421,13 @@ extension RecoveryInfo {
 
 extension Project {
     static func make(createdAt: Int, id: String, kind: ProjectKind?, name: String, pinned: Bool, repoPath: String,
-                     childRepos: [String]? = nil, childRepoCount: Int? = nil) -> Project {
-        Project(childRepoCount: childRepoCount, childRepos: childRepos, createdAt: createdAt, id: id, kind: kind, name: name,
+                     childRepos: [String]? = nil, childRepoCount: Int? = nil, home: Bool? = nil) -> Project {
+        Project(childRepoCount: childRepoCount, childRepos: childRepos, createdAt: createdAt, home: home, id: id, kind: kind, name: name,
                 pinned: pinned, repoPath: repoPath)
     }
+
+    /// The place of terminals that belong to no project ("Terminals").
+    var isHome: Bool { home == true }
 
     /// "3 repos · 1 lane": the git repositories in the workspace folder (`childRepoCount`, whether or not a lane
     /// exists in them) and its lanes. Older daemons: the repos its lanes span. "workspace" when nothing is known.
