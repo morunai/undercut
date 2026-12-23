@@ -190,8 +190,9 @@ final class MacStoreTests: XCTestCase {
                                  DaemonClientError.http(status: 500, code: "internal", message: "boom"),
                                  DaemonClientError.http(status: 409, code: "conflict", message: "busy")] {
             api.error = error
-            guard case .failed = await store.deleteThread("thr_1", force: false) else {
-                return XCTFail("\(error) must not offer force")
+            switch await store.deleteThread("thr_1", force: false) {
+            case .failed where !(error is URLError), .unanswered where error is URLError: break
+            default: return XCTFail("\(error) must not offer force")
             }
         }
         XCTAssertNotNil(store.thread("thr_1"))

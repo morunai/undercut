@@ -272,7 +272,7 @@ struct NewWorktreeSheet: View {
                 dismiss()
                 model.open(.thread(t.id))
             } catch {
-                self.error = ErrorText.humanize(error).sentence
+                self.error = ErrorText.unanswered(error, MacStore.newThreadLook) ?? ErrorText.humanize(error).sentence
             }
             busy = false
         }
@@ -544,7 +544,7 @@ struct MoveWorktreeSheet: View {
                 model.store.info(r.moved ? "Moved the folder to \(Format.shortPath(r.to))." : "The folder already has that name.", revealPath: r.to)
                 dismiss()
             } catch {
-                self.error = ErrorText.humanize(error).sentence
+                self.error = ErrorText.unanswered(error, "Look at the thread's folder before you try again.") ?? ErrorText.humanize(error).sentence
             }
             busy = false
         }

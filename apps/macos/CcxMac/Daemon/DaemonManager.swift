@@ -98,13 +98,25 @@ final class DaemonManager {
     @ObservationIgnored var remoteName: String?
     @ObservationIgnored private var remoteRetry: Task<Void, Never>?
 
-    /// Another Mac's window closed.
-    func stopRemote() { remoteRetry?.cancel() }
+    /// Try Again is asking the other Mac.
+    private(set) var retrying = false
+    @ObservationIgnored private var remoteStopped = false
+
+    /// Another Mac's window closed, or that Mac removed this one.
+    func stopRemote() {
+        remoteStopped = true
+        remoteRetry?.cancel()
+    }
     var isRemote: Bool { remoteName != nil }
 
     func start() async {
         if let remoteName {
-            phase = .checking
+            guard !retrying else { return }
+            remoteStopped = false
+            // The page that says why stays up while it is asked again.
+            if case .unavailable = phase {} else { phase = .checking }
+            retrying = true
+            defer { retrying = false }
             if let health = await probe(attempts: 2) {
                 note(health)
                 phase = .ready
@@ -112,6 +124,7 @@ final class DaemonManager {
                 phase = .unavailable("\(remoteName) doesn't answer. Check that it's awake, that \(Brand.name) runs on it, and that Tailscale is on on both Macs. Another VPN beside Tailscale can block it.")
                 // Asleep or offline now: ready as soon as it answers (the store reconnects by itself).
                 remoteRetry?.cancel()
+                guard !remoteStopped else { return }
                 remoteRetry = Task { [weak self] in
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .seconds(5))

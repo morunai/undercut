@@ -22,7 +22,8 @@ extension MacDaemonClient {
     }
 
     func moveWorktree(threadId: String, name: String?) async throws -> MoveWorktreeResponse {
-        let data = try await send("POST", "v1/threads/\(escape(threadId))/move-worktree", body: MoveWorktreeRequest(name: name))
+        let data = try await send("POST", "v1/threads/\(escape(threadId))/move-worktree", body: MoveWorktreeRequest(name: name),
+                                  timeout: LiveDaemonClient.slowTimeout)
         // Through the wire shim (unknown thread kinds / statuses from a newer daemon).
         guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return try decode(MoveWorktreeResponse.self, data)
@@ -36,7 +37,7 @@ extension MacDaemonClient {
 
     func createThread(projectId: String, kind: NewThreadChoice, inWorktree path: String) async throws -> CcxThread {
         let body = Self.createRequest(projectId: projectId, choice: kind == .worktree ? .claude : kind, title: nil, worktreePath: path)
-        return try Self.decodeThread(from: try await send("POST", "v1/threads", body: body))
+        return try Self.decodeThread(from: try await send("POST", "v1/threads", body: body, timeout: LiveDaemonClient.slowTimeout))
     }
 
     func createWorktreeThread(projectId: String, branch: BranchPick) async throws -> CcxThread {
@@ -46,7 +47,7 @@ extension MacDaemonClient {
         if let base = r.baseRef { body["baseRef"] = AnyEncodable(base) }
         if r.fetch == true { body["fetch"] = AnyEncodable(true) }
         if r.useExisting == true { body["useExistingBranch"] = AnyEncodable(true) }
-        return try Self.decodeThread(from: try await send("POST", "v1/threads", body: body))
+        return try Self.decodeThread(from: try await send("POST", "v1/threads", body: body, timeout: LiveDaemonClient.slowTimeout))
     }
 
     func projectDeletePreview(id: String) async throws -> ProjectDeletePreview {

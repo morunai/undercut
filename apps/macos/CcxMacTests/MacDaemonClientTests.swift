@@ -56,6 +56,20 @@ final class MacDaemonClientTests: XCTestCase {
         (try? JSONSerialization.jsonObject(with: r.httpBody ?? Data())) as? [String: Any] ?? [:]
     }
 
+    /// Making or removing a worktree, or waiting for claude, can take the daemon long.
+    func testWhatTakesTheDaemonAWhileMayTakeAWhile() async throws {
+        _ = try? await client.createThread(projectId: "p", kind: .claude, title: nil, groupId: nil)
+        _ = try? await client.createThread(projectId: "p", kind: .claude, inWorktree: "/w")
+        _ = try? await client.createWorktreeThread(projectId: "p", branch: .existing("b"))
+        _ = try? await client.forkThread(id: "t")
+        _ = try? await client.moveWorktree(threadId: "t", name: nil)
+        _ = try? await client.deleteThread(id: "t", choices: .defaults)
+        _ = try? await client.deleteProject(id: "p", force: true)
+        try? await client.adoptThread(id: "t", force: false)
+        _ = try? await client.takeoverThread(id: "t", processes: [])
+        XCTAssertEqual(StubProtocol.requests.map(\.timeoutInterval), Array(repeating: LiveDaemonClient.slowTimeout, count: 9))
+    }
+
     func testCreateTerminalThreadPostsKindAndDecodesUnknownKind() async throws {
         StubProtocol.handler = { _ in
             (201, Fixtures.data(["project": Fixtures.projectJSON(), "thread": Fixtures.threadJSON(id: "thr_t", kind: "terminal")]))

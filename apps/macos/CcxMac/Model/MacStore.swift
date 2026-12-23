@@ -14,6 +14,8 @@ enum DeleteThreadResult: Equatable, Sendable {
     case needsForce(String)
     /// Anything else: nothing was deleted; retry the same (non-forced) request.
     case failed(String)
+    /// No answer: it may be deleted, or be about to.
+    case unanswered(String)
 }
 
 /// A command's outcome, shown as a toast: a failure (a sentence; ids and raw codes only under Details) or a short
@@ -423,7 +425,7 @@ final class MacStore {
             apply(.threadUpserted(t))
             return t
         } catch {
-            report(error, doing: "Couldn't open a thread in that worktree")
+            report(error, doing: "Couldn't open a thread in that worktree", unanswered: Self.newThreadLook)
             return nil
         }
     }
@@ -723,20 +725,24 @@ final class MacStore {
     // MARK: Commands
 
     @discardableResult
-    func run(_ what: String, _ body: () async throws -> Void) async -> Bool {
+    func run(_ what: String, unanswered look: String? = nil, _ body: () async throws -> Void) async -> Bool {
         do {
             try await body()
             return true
         } catch {
-            report(error, doing: what)
+            report(error, doing: what, unanswered: look)
             return false
         }
     }
 
-    /// A failure as a sentence the user can act on; ids and status codes go under Details.
-    func report(_ error: any Error, doing what: String) {
+    /// Where a thread turns up whose request was not answered in time.
+    static let newThreadLook = "The thread appears in the sidebar when it's ready."
+
+    /// A failure as a sentence the user can act on; ids and status codes go under Details. `unanswered`: where to look
+    /// before trying again, for a request that may have worked although no answer came.
+    func report(_ error: any Error, doing what: String, unanswered look: String? = nil) {
         let human = ErrorText.humanize(error)
-        toast = Toast(message: "\(what). \(human.sentence)", details: human.details)
+        toast = Toast(message: look.flatMap { ErrorText.unanswered(error, $0) } ?? "\(what). \(human.sentence)", details: human.details)
         noteUnavailable(error)
         if Self.isOutOfTerminals(error) {
             // The daemon's own sentence says what to do; add how many shells ccx holds (health counts them).
@@ -818,7 +824,8 @@ final class MacStore {
                                           details: message))
         } catch {
             let h = ErrorText.humanize(error)
-            return .failure(DeleteFailure(sentence: h.sentence, details: h.details))
+            return .failure(DeleteFailure(sentence: ErrorText.unanswered(error, "The project leaves the sidebar when it's removed.") ?? h.sentence,
+                                          details: h.details))
         }
     }
 
@@ -831,7 +838,7 @@ final class MacStore {
         } catch let DaemonClientError.http(400, _, message?) where kind == .terminal && message.contains("kind") {
             toast = Toast(message: "This \(Brand.name) background service can't open plain terminals yet. Update it in Settings → Background Service, or start a Claude thread (⌘N).")
         } catch {
-            report(error, doing: "Couldn't create the \(kind == .terminal ? "terminal" : "thread")")
+            report(error, doing: "Couldn't create the \(kind == .terminal ? "terminal" : "thread")", unanswered: Self.newThreadLook)
         }
         return nil
     }
@@ -916,7 +923,8 @@ final class MacStore {
         } catch let DaemonClientError.http(_, code, message) where (code == "branch_unmerged" || code == "worktree_dirty") && !force {
             return (.needsForce(ErrorText.humanize(message ?? "The branch has work that is not merged.").sentence), nil)
         } catch {
-            return (.failed(ErrorText.humanize(error).sentence), nil)
+            return (ErrorText.unanswered(error, "The thread leaves the sidebar when it's deleted.").map(DeleteThreadResult.unanswered)
+                ?? .failed(ErrorText.humanize(error).sentence), nil)
         }
     }
 
@@ -950,7 +958,7 @@ final class MacStore {
 
     func fork(_ id: String) async -> CcxThread? {
         var created: CcxThread?
-        await run("Couldn't fork the thread") {
+        await run("Couldn't fork the thread", unanswered: Self.newThreadLook) {
             let t = try await api.forkThread(id: id)
             apply(.threadUpserted(t))
             created = t

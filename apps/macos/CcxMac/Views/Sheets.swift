@@ -185,6 +185,7 @@ extension DeleteThreadResult {
         case .deleted: nil
         case .needsForce(let m): m
         case .failed(let m): "Nothing was deleted: \(m)"
+        case .unanswered(let m): m
         }
     }
 }

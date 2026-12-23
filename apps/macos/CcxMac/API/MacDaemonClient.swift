@@ -137,7 +137,8 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
 
     func deleteProject(id: String, force: Bool) async throws -> ProjectDeleteAnswer {
         let (data, status) = try await sendWithStatus("DELETE", "v1/projects/\(escape(id))",
-                                                      query: force ? [URLQueryItem(name: "force", value: "true")] : [])
+                                                      query: force ? [URLQueryItem(name: "force", value: "true")] : [],
+                                                      timeout: LiveDaemonClient.slowTimeout)
         return ProjectDeleteAnswer.decode(status: status, data: data)
     }
 
@@ -147,7 +148,8 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
 
     func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread {
         let data = try await send("POST", "v1/threads", body: Self.createRequest(projectId: projectId, choice: kind, title: title,
-                                                                                  groupId: groupId))
+                                                                                  groupId: groupId),
+                                  timeout: LiveDaemonClient.slowTimeout)
         return try Self.decodeThread(from: data)
     }
 
@@ -179,12 +181,13 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
 
     func deleteThread(id: String, choices: DeleteRequestChoices) async throws -> DeleteThreadResponse {
         // Choices go as query parameters (older daemons read those) and, with lanes, as the JSON body.
-        let data = try await send("DELETE", "v1/threads/\(escape(id))", query: choices.items, body: choices.removeLanes.isEmpty ? nil : choices.body)
+        let data = try await send("DELETE", "v1/threads/\(escape(id))", query: choices.items,
+                                  body: choices.removeLanes.isEmpty ? nil : choices.body, timeout: LiveDaemonClient.slowTimeout)
         return try JSONDecoder().decode(DeleteThreadResponse.self, from: data)
     }
 
     func forkThread(id: String) async throws -> CcxThread {
-        let data = try await send("POST", "v1/threads/\(escape(id))/fork", body: [String: String]())
+        let data = try await send("POST", "v1/threads/\(escape(id))/fork", body: [String: String](), timeout: LiveDaemonClient.slowTimeout)
         return try Self.decodeThread(from: data)
     }
 
@@ -202,11 +205,12 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
 
     func adoptThread(id: String, force: Bool) async throws {
         _ = try await send("POST", "v1/threads/\(escape(id))/adopt",
-                           query: force ? [URLQueryItem(name: "force", value: "true")] : [])
+                           query: force ? [URLQueryItem(name: "force", value: "true")] : [], timeout: LiveDaemonClient.slowTimeout)
     }
 
     func takeoverThread(id: String, processes: [ProcessIdentity]) async throws -> CcxThread? {
-        let data = try await send("POST", "v1/threads/\(escape(id))/takeover", body: TakeoverRequest(processes: processes))
+        let data = try await send("POST", "v1/threads/\(escape(id))/takeover", body: TakeoverRequest(processes: processes),
+                                  timeout: LiveDaemonClient.slowTimeout)
         return try? Self.decodeThread(from: data)
     }
 
@@ -318,9 +322,13 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return URLSession(configuration: c)
     }
 
-    func makeRequest(_ method: String, _ path: String, query: [URLQueryItem], body: (any Encodable)?) throws -> URLRequest {
+    /// What can take the daemon a while (it makes or removes a worktree, waits for claude) gets
+    /// `LiveDaemonClient.slowTimeout`.
+    func makeRequest(_ method: String, _ path: String, query: [URLQueryItem], body: (any Encodable)?,
+                     timeout: TimeInterval? = nil) throws -> URLRequest {
         var req = URLRequest(url: endpoint.httpURL(path: path, query: query))
         req.httpMethod = method
+        if let timeout { req.timeoutInterval = timeout }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         authorize(&req)
         if let body {
@@ -331,18 +339,18 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
     }
 
     func send(_ method: String, _ path: String, query: [URLQueryItem] = [], body: (any Encodable)? = nil,
-                      retryOn401: Bool = true) async throws -> Data {
-        try await sendWithStatus(method, path, query: query, body: body, retryOn401: retryOn401).data
+              timeout: TimeInterval? = nil, retryOn401: Bool = true) async throws -> Data {
+        try await sendWithStatus(method, path, query: query, body: body, timeout: timeout, retryOn401: retryOn401).data
     }
 
     func sendWithStatus(_ method: String, _ path: String, query: [URLQueryItem] = [], body: (any Encodable)? = nil,
-                        retryOn401: Bool = true) async throws -> (data: Data, status: Int) {
-        let req = try makeRequest(method, path, query: query, body: body)
+                        timeout: TimeInterval? = nil, retryOn401: Bool = true) async throws -> (data: Data, status: Int) {
+        let req = try makeRequest(method, path, query: query, body: body, timeout: timeout)
         let (data, response) = try await session.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401, retryOn401, remote == nil {
             reloadToken()
-            return try await sendWithStatus(method, path, query: query, body: body, retryOn401: false)
+            return try await sendWithStatus(method, path, query: query, body: body, timeout: timeout, retryOn401: false)
         }
         guard (200..<300).contains(status) else {
             // Lenient: an error code newer than the generated `ErrorCode` must not hide the message.

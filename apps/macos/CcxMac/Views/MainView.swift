@@ -95,7 +95,12 @@ private struct DetailBody: View {
             EmptyState(symbol: "bolt.horizontal.circle",
                        title: model.remote.map { "Can't reach \($0.name)" } ?? "\(Brand.name)'s background service isn't running",
                        text: why) {
-                Button("Try Again") { Task { await model.daemon.start() } }.buttonStyle(PrimaryButtonStyle())
+                Button(model.daemon.retrying ? "Trying…" : "Try Again") {
+                    store.retryNow()
+                    Task { await model.daemon.start() }
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(model.daemon.retrying)
             }
         } else if !store.hasLoaded && !model.daemon.showsOnboarding {
             VStack(spacing: 10) {

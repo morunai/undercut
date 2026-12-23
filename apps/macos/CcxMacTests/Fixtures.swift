@@ -309,7 +309,7 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     }
     var promptResult = PromptResponse(delivery: .submitted, ok: true)
     /// The next prompt alone is refused with this.
-    var promptRefusal: DaemonClientError?
+    var promptRefusal: (any Error)?
     /// What the daemon does once a turn is stopped (the status event).
     var onInterrupt: (@MainActor () -> Void)?
     func interruptThread(id: String) async throws {
