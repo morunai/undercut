@@ -12,6 +12,7 @@
  *
  * - Claude at its prompt (empty or with type-ahead) in two consecutive samples → whatever card was still pending is
  *   cancelled (answered in the terminal) and the thread goes `idle`.
+ * - The transcript has the result of the call a card asks about → answered in the terminal, the card is cancelled.
  * - Busy (`esc to interrupt`) in two consecutive samples with nothing pending → `working`.
  * - A dialog with nothing pending → stays `needs_input` with `pendingInput: {kind: "terminal", text}` so apps say
  *   "answer it in the terminal" (the summary of the request that expired, else the dialog's question).
@@ -26,6 +27,7 @@ import type { PendingInput, Thread, ThreadStatus } from "@ccx/protocol";
 import type { BusEvent, CaptureOptions, Clock, EventBus, Store, ThreadService, Unsubscribe } from "../interfaces";
 import { BUSY, classifyScreen, stripAnsi } from "../tmux/screen";
 import { parseActivity, showsTurnEnd } from "./activity";
+import { asksFor, OpenCalls } from "./open-calls";
 
 export interface NeedsInputWatcherDeps {
   store: Pick<Store, "getThread" | "listThreads" | "updateThread" | "listPermissions" | "latestPermission">;
@@ -114,6 +116,7 @@ export class NeedsInputWatcher {
   private readonly rechecks = new Map<string, ReturnType<typeof setTimeout>[]>();
   /** Consecutive identical samples per thread. */
   private readonly streak = new Map<string, { seen: Seen; count: number; above: string }>();
+  private readonly calls = new OpenCalls();
   private timer: ReturnType<typeof setInterval> | undefined;
   private inFlight: Promise<void> | undefined;
   private unsubscribe: Unsubscribe | undefined;
@@ -252,14 +255,31 @@ export class NeedsInputWatcher {
       }
       case "transcript.appended": {
         const { threadId, agentId, messages } = e.payload;
+        const done = this.calls.note(threadId, messages);
+        if (done.length > 0) this.answered(threadId, done);
         const since = this.deps.clock.now() - INTERRUPTED_FRESH_MS;
         const stopped = messages.some((m) => m.kind === "user" && m.ts >= since && INTERRUPTED.test(m.text));
         if (stopped && !agentId && this.deps.store.getThread(threadId)?.status === "working") this.recheck(threadId);
         break;
       }
       case "thread.deleted":
+        this.calls.forget(e.payload.threadId);
         this.forget(e.payload.threadId);
         break;
+    }
+  }
+
+  /** The calls that have their results: whoever asked about them has the answer. */
+  private answered(threadId: string, done: ReturnType<OpenCalls["note"]>): void {
+    const pending = this.deps.store.listPermissions({ threadId, status: ["pending"] });
+    if (pending.length === 0) return;
+    for (const call of done) {
+      const i = pending.findIndex((p) => asksFor(p, call));
+      const [p] = i < 0 ? [] : pending.splice(i, 1);
+      if (p) this.deps.permissions?.cancel(p.id, "answered_in_terminal");
+    }
+    if (pending.length === 0 && this.deps.store.getThread(threadId)?.status === "needs_input") {
+      this.deps.threads.setStatus(threadId, "working");
     }
   }
 

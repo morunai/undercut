@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { PERMISSION_EXPIRY_MS, type ThreadStatus } from "@ccx/protocol";
+import { PERMISSION_EXPIRY_MS, type ThreadStatus, type TranscriptMessage } from "@ccx/protocol";
 import { ManualClock } from "../clock";
 import { InMemoryEventBus } from "../events";
 import type { BusEvent } from "../interfaces";
@@ -134,6 +134,46 @@ describe("needs_input watcher", () => {
     );
     expect(res.ok).toBe(true);
     expect(pasted).toEqual(["try again"]);
+  });
+
+  test("answered in the terminal: the call's result in the transcript takes its card away, and only its card", async () => {
+    const base = { uuid: "u", sessionId: "s1", ts: T0 };
+    const use = (toolUseId: string, name: string, input: Record<string, unknown>) =>
+      ({ ...base, kind: "tool_use", toolUseId, name, input }) as TranscriptMessage;
+    const result = (toolUseId: string) =>
+      ({ ...base, kind: "tool_result", toolUseId, content: "ok", isError: false }) as TranscriptMessage;
+    const append = (...messages: TranscriptMessage[]) =>
+      bus.publish("transcript.appended", { threadId: "thr_a", sessionId: "s1", messages }, "thr_a");
+    const ask = (toolName: string, toolInput: Record<string, unknown>) =>
+      broker.create({ threadId: "thr_a", sessionId: "s1", toolName, toolInput });
+    const long = "x".repeat(5000);
+    // The transcript has the input as Claude wrote it, cut where it is long; the hook the defaults too.
+    append(
+      use("t1", "Edit", { file_path: "/a", old_string: "1", new_string: `${long.slice(0, 2000)}…` }),
+      use("t2", "Edit", { file_path: "/b", old_string: "1", new_string: "2" }),
+      use("t3", "AskUserQuestion", { questions: [{ question: "Q?", options: [{ label: "A" }] }] }),
+      use("t4", "Read", { file_path: "/a" }),
+    );
+    const a = ask("Edit", { file_path: "/a", old_string: "1", new_string: long, replace_all: false });
+    const b = ask("Edit", { file_path: "/b", old_string: "1", new_string: "2", replace_all: false });
+    const q = ask("AskUserQuestion", {
+      questions: [{ question: "Q?", options: [{ label: "A" }], multiSelect: false }],
+    });
+    const open = () =>
+      store
+        .listPermissions({ threadId: "thr_a", status: ["pending"] })
+        .map((p) => p.id)
+        .sort();
+    append(result("t4"), result("t_unknown"));
+    expect(open()).toEqual([a.id, b.id, q.id].sort());
+    append(result("t2"));
+    expect(open()).toEqual([a.id, q.id].sort());
+    expect(store.getPermission(b.id)).toMatchObject({ status: "cancelled", decidedBy: "terminal" });
+    append(result("t1"));
+    expect(thread()?.status).toBe("needs_input");
+    append(result("t3"));
+    expect(open()).toEqual([]);
+    expect(thread()?.status).toBe("working");
   });
 
   test("an expired request with the dialog still up: needs_input with a terminal-only pendingInput", async () => {
