@@ -265,6 +265,9 @@ final class ChatEditor: NSTextView, ObservableObject {
         }
     }
 
+    /// Esc with nothing to stop would open the list of word completions, and the next Return would pick one of them.
+    override func complete(_ sender: Any?) {}
+
     /// What the composer takes in as files. Its own `readablePasteboardTypes` stay text.
     static let fileTypes = [.fileURL, .png, .tiff] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
 
