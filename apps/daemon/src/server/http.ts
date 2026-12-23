@@ -412,6 +412,7 @@ export function createFetchHandler(deps: HttpDeps) {
       const protocol = selectSubprotocol(req.headers.get("sec-websocket-protocol"));
       const data: WsData = {
         since: parseSince(url.searchParams.get(WS_SINCE_PARAM)),
+        ...(local ? {} : { remote: true }),
         ...(cred.kind === "device" ? { deviceId: cred.deviceId } : {}),
       };
       const ok = server.upgrade(req, { data, headers: protocol ? { "sec-websocket-protocol": protocol } : {} });

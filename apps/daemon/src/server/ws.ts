@@ -26,6 +26,8 @@ export interface WsData {
   unsubscribe?: Unsubscribe;
   /** Set when the client authenticated with a paired device's token (revocation closes it). */
   deviceId?: string;
+  /** Came in on the Tailscale listener: messages go out compressed when the client offers it. */
+  remote?: boolean;
   /** The transcripts the client shows (`watchKey`), once it has said so; undefined: it gets everything. */
   watch?: Set<string>;
 }
@@ -160,7 +162,7 @@ export class EventStream {
   }
 
   private sendText(ws: ServerWebSocket<WsData>, text: string): boolean {
-    const status = ws.send(text);
+    const status = ws.send(text, ws.data.remote === true);
     if (status === 0) {
       this.close(ws);
       ws.close(WS_CLOSE.lagging, "lagging; reconnect with since");
