@@ -6,6 +6,7 @@ struct ProjectChips: View {
     @Environment(Router.self) private var router
     @Binding var renaming: ManagedObject?
     @Binding var deleting: ManagedObject?
+    let add: () -> Void
 
     private static let all = "all"
 
@@ -25,6 +26,20 @@ struct ProjectChips: View {
                             .contextMenu { ProjectActions(project: project, renaming: $renaming, deleting: $deleting) }
                             .accessibilityIdentifier("chip.\(project.id)")
                     }
+                    Button(action: add) {
+                        Image(systemName: "plus")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.ccxTextSecondary)
+                            .frame(width: CCXSize.controlLg, height: CCXSize.controlLg)
+                            .background(Color.ccxSurfacePanel, in: .circle)
+                            .glossyEdge(0.2)
+                            .frame(minWidth: Metrics.minTap, minHeight: Metrics.minTap)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isOffline)
+                    .accessibilityLabel("Add project")
+                    .accessibilityIdentifier("project.add")
                 }
                 .padding(.horizontal, CCXSpace.s16)
             }

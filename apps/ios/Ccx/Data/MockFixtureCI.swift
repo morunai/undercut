@@ -34,7 +34,7 @@ extension MockFixture {
         state.threads.append(Make.thread(
             id: CI.thread, project: project, title: "Spawn a subagent to review the CI failures", kind: .issue,
             status: .idle, createdAt: ago(3 * 3600), updatedAt: ago(30), branch: "main", cwd: "/Users/me/code/undercut"))
-        state.statuslines[CI.thread] = Make.statusline(CI.thread, model: "Opus 4.5", ctx: 52, h5: 31, d7: 12,
+        state.statuslines[CI.thread] = Make.statusline(CI.thread, model: "Opus 5.6", ctx: 52, h5: 31, d7: 12,
                                                         cost: 4.12, updatedAt: ago(5))
         state.agents.append(Make.agent(id: CI.agent, thread: CI.thread, kind: .subagent,
                                        label: "Fix emulation tests on Brave/arm64", status: .running,

@@ -270,7 +270,15 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(rows["thr_bg"]?.live, SidebarLive(verb: "2 agents running", detail: "Fix typing races", waiting: false))
         XCTAssertEqual(rows["thr_bg"]?.workingSince, 5_000, "timed from the oldest running agent")
         XCTAssertEqual(rows["thr_shell"]?.glyph, .idle)
-        XCTAssertEqual(rows["thr_shell"]?.runningAgents, 1, "the shell keeps its ◇ count")
+        XCTAssertEqual(rows["thr_shell"]?.runningShells, 1)
+        XCTAssertEqual(rows["thr_shell"]?.runningAgents, 0, "a shell is not an agent")
+        XCTAssertEqual(rows["thr_shell"]?.background, ["pnpm dev"])
+        XCTAssertEqual(rows["thr_shell"].flatMap(SidebarA11y.backgroundText), "1 shell")
+        XCTAssertEqual(rows["thr_bg"]?.background, ["Fix typing races", "Update notice handling"])
+        XCTAssertEqual(rows["thr_bg"].flatMap(SidebarA11y.backgroundText), "2 agents")
+        for id in ["thr_done", "thr_exit", "thr_esc"] {
+            XCTAssertNil(rows[id].flatMap(SidebarA11y.backgroundText), id)
+        }
         XCTAssertEqual(rows["thr_done"]?.glyph, .idle)
         XCTAssertEqual(rows["thr_exit"]?.glyph, .exited)
         XCTAssertEqual(rows["thr_esc"]?.glyph, .idle)

@@ -3,10 +3,14 @@
  *   do:slow   twelve lines, one every 300 ms        do:hang   nothing for 4 s, then a line
  *   do:long   thirty of them                        do:fail   an error that Claude Code does not try again
  *   do:sleep  the Bash tool, `sleep 4`              do:ask    a Bash command that needs permission
+ *   do:danger an `rm` Claude Code calls dangerous, which does nothing
  *   do:nap    the same, `sleep 9`                   do:write  the Write tool, `notes.md` in Claude's folder
  *   do:choose the AskUserQuestion tool, one question with one answer, one with several;
  *             the answer SQLite makes the reply a slow one
  *   do:plan   the ExitPlanMode tool, with a plan in the file Claude Code names in plan mode
+ *   do:agent  the Agent tool in the background; its agent answers slowly
+ *   do:shell  the Bash tool in the background: two seconds, then exit code 3
+ *   do:rename the ccx MCP server's rename_thread tool, "Named by Claude"
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -15,6 +19,8 @@ export interface FakeModel {
   url: string;
   /** What Claude Code sent since the last reply, per request. */
   asked: string[];
+  /** Names of the tools Claude Code offered, all requests together. */
+  offered: Set<string>;
   stop(): void;
 }
 
@@ -22,7 +28,7 @@ type Block = { type: string; text?: string; content?: string | Block[] };
 type Body = {
   model: string;
   stream?: boolean;
-  tools?: unknown[];
+  tools?: { name?: string }[];
   messages: { role: string; content: string | Block[] }[];
 };
 
@@ -33,6 +39,7 @@ const COMMANDS: Record<string, string> = {
   sleep: "sleep 4",
   nap: "sleep 9",
   ask: "mkdir -p asked && rmdir asked",
+  danger: "false && rm -rf /ccx-nothing-here",
 };
 const QUESTIONS = [
   {
@@ -55,10 +62,27 @@ const QUESTIONS = [
     ],
   },
 ];
+const TOOLS: Record<string, { name: string; input: object }> = {
+  agent: {
+    name: "Agent",
+    input: {
+      description: "Look around",
+      prompt: "do:slow as the agent",
+      subagent_type: "general-purpose",
+      run_in_background: true,
+    },
+  },
+  shell: {
+    name: "Bash",
+    input: { command: "sleep 2; exit 3", description: "Wait and fail", run_in_background: true },
+  },
+  rename: { name: "mcp__ccx__rename_thread", input: { title: "Named by Claude" } },
+};
 const LINES: Record<string, number> = { slow: 12, long: 30 };
 
 export function startFakeModel(): FakeModel {
   const asked: string[] = [];
+  const offered = new Set<string>();
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -75,6 +99,7 @@ export function startFakeModel(): FakeModel {
         const content = [{ type: "text", text: "ok" }];
         return Response.json({ ...message, id: "msg_side", content, stop_reason: "end_turn", usage });
       }
+      for (const t of body.tools ?? []) if (t.name) offered.add(t.name);
       const since = body.messages.findLastIndex((m) => m.role === "assistant") + 1;
       const last = body.messages
         .slice(since)
@@ -82,8 +107,9 @@ export function startFakeModel(): FakeModel {
         .join("\n");
       const n = asked.push(last);
       const what =
-        [...last.matchAll(/do:(slow|long|hang|sleep|nap|ask|write|fail|choose|plan)/g)].at(-1)?.[1] ??
-        (last.includes('"SQLite"') ? "slow" : "");
+        [...last.matchAll(/do:(slow|long|hang|sleep|nap|ask|write|fail|choose|plan|agent|shell|rename|danger)/g)].at(
+          -1,
+        )?.[1] ?? (last.includes('"SQLite"') ? "slow" : "");
       if (what === "fail") {
         const error = { type: "invalid_request_error", message: "The test says no." };
         return Response.json({ type: "error", error }, { status: 400 });
@@ -103,7 +129,7 @@ export function startFakeModel(): FakeModel {
             ? { name: "AskUserQuestion", input: { questions: QUESTIONS } }
             : what === "plan"
               ? { name: "ExitPlanMode", input: {} }
-              : undefined;
+              : TOOLS[what];
       const encoder = new TextEncoder();
       const stream = new ReadableStream({
         async start(out) {
@@ -134,5 +160,5 @@ export function startFakeModel(): FakeModel {
       return new Response(stream, { headers: { "content-type": "text/event-stream" } });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, asked, stop: () => void server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, asked, offered, stop: () => void server.stop(true) };
 }

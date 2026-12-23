@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../testing";
 import {
@@ -96,7 +96,7 @@ describe("ccx doctor", () => {
     ]);
     expect(checks.filter((c) => c.level !== "ok")).toEqual([]);
     const c = byName(checks);
-    expect(c.claude?.detail).toBe("2.1.346 (tested)");
+    expect(c.claude?.detail).toBe(`${TESTED_CLAUDE_VERSION} (tested)`);
     expect(c.tmux?.detail).toBe("3.6a (tested)");
     expect(c.daemon?.detail).toContain("pid 77");
     expect(c.tailscale?.detail).toBe("100.64.0.5");
@@ -192,4 +192,14 @@ test("compareVersions", () => {
   expect(compareVersions("3.6a", "3.6")).toBe(1);
   expect(compareVersions("3.2", "3.6a")).toBe(-1);
   expect(compareVersions("3.6a", "3.6b")).toBe(-1);
+});
+
+test("the page on what is relied on in Claude Code names the tested version and every check", () => {
+  const root = join(import.meta.dir, "../../../..");
+  const page = readFileSync(join(root, "docs/architecture/claude-code.md"), "utf8");
+  expect(page).toContain(`Checked with Claude Code **${TESTED_CLAUDE_VERSION}**`);
+  const checks = readFileSync(join(root, "apps/daemon/test/claude-contract.test.ts"), "utf8");
+  const ids = [...checks.matchAll(/^ {2}test(?:\.concurrent)?\("(\[\w+\])/gm)].map((m) => m[1] as string);
+  expect(ids.length).toBeGreaterThan(5);
+  expect(ids.filter((id) => !page.includes(id))).toEqual([]);
 });

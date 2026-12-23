@@ -8,7 +8,7 @@ or crashing a window never kills them.
 > Personal tool, shared as-is. Unofficial, and not affiliated with or endorsed by Anthropic.
 
 <p align="center">
-  <img src="docs/media/hero.png" width="100%" alt="Undercut main window. The sidebar lists projects, threads and a violet “Checkout v2” group. One thread is waiting for review, two are working, and the open tab shows Claude Code editing a file and running tests.">
+  <img src="docs/media/hero.png" width="100%" alt="Undercut main window. The sidebar lists projects, threads and a violet “Checkout v2” group. One thread is waiting for review and two are working, one of them with two agents and a shell in the background. The open tab shows Claude Code editing a file and running tests, over the blurred desktop.">
 </p>
 
 ### Quit the app. Claude keeps working.
@@ -56,7 +56,7 @@ experimental iPhone app.
 
 ### Jump anywhere with ⌘K
 
-<img src="docs/media/palette.png" width="100%" alt="The command palette lists threads with their status, project, group and branch, followed by workspace lanes and commands.">
+<img src="docs/media/palette.png" width="100%" alt="The command palette lists commands with their shortcuts, then recent threads with their icon, project, group and branch.">
 
 ### On your iPhone (experimental)
 
@@ -64,7 +64,7 @@ The iPhone app works, but it is no longer actively developed: you build and side
 notifications.
 
 <p>
-<img src="docs/media/ios-threads.png" width="24%" alt="The iPhone app lists a workspace’s threads in coloured groups. Two need input, several are working, and a folded group still shows its waiting thread.">
+<img src="docs/media/ios-threads.png" width="24%" alt="The iPhone app lists a workspace’s threads in coloured groups. Two need input, those Claude works in have a terracotta tile around their icon, and a folded group still shows its waiting thread.">
 <img src="docs/media/ios-chat.png" width="24%" alt="A thread’s chat on the iPhone: Claude’s reply with grouped tool activity, two agents running, and a photo and a log file attached in the composer, which also holds the model, the context ring and Stop.">
 <img src="docs/media/ios-permission.png" width="24%" alt="A permission card on the iPhone shows the change Claude wants to make, with Deny and Allow Once, and how long is left to answer.">
 <img src="docs/media/ios-usage.png" width="24%" alt="The Usage sheet on the iPhone: the 5-hour and weekly limits with reset times, and whether use is ahead of an even pace.">

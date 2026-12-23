@@ -97,7 +97,7 @@ extension MockFixture {
         if waitsFor == "trust" { thread = thread.patched(["awaitingTrust": .bool(true)]) }
         if waitsFor != "rows" { thread = thread.patched(["status": .string(waitsFor == "working" ? "working" : "needs_input")]) }
         state.threads.append(thread)
-        state.statuslines[id] = Make.statusline(id, model: "Opus 4.5", ctx: 57, h5: 31, d7: 12, cost: 1.2, updatedAt: ago(5))
+        state.statuslines[id] = Make.statusline(id, model: "Opus 5.6", ctx: 57, h5: 31, d7: 12, cost: 1.2, updatedAt: ago(5))
         state.pullRequests[id] = [PullRequest(branch: "fix/coupons", checks: .passed, number: 128, repository: "acme/shop",
                                               state: .pullRequestStateOpen, title: "Count every coupon", url: "https://github.com/acme/shop/pull/128")]
     }

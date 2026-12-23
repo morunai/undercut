@@ -36,7 +36,7 @@ import { createIdProvider } from "./ids";
 import { claudeConfigDir, ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
 import { defaultExec } from "./install/doctor";
 import { OutsideSessions } from "./install/outside";
-import { checkPrerequisites, PrerequisiteCache } from "./install/prereqs";
+import { checkPrerequisites, MANAGED_SETTINGS, PrerequisiteCache } from "./install/prereqs";
 import type { Clock, RecoveryReport } from "./interfaces";
 import { JobService } from "./jobs/service";
 import { LANE_ID_RE, LaneTracker } from "./lanes";
@@ -55,7 +55,7 @@ import { ActivityMonitor } from "./threads/activity";
 import { createClaudeProbe } from "./threads/adopt";
 import { BranchTracker } from "./threads/branch-tracker";
 import { ThreadChangesReader } from "./threads/changes";
-import { ClaudeSettings } from "./threads/claude-settings";
+import { allowsUnasked, ClaudeSettings } from "./threads/claude-settings";
 import { ElsewhereTracker } from "./threads/elsewhere";
 import { HistoryService } from "./threads/history";
 import { ModelList } from "./threads/models";
@@ -447,6 +447,14 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         },
       },
       permissions,
+      allowsUnasked: (thread, request) => {
+        const folders = new Set([request.cwd, thread.cwd, thread.worktreePath].filter((d) => d !== undefined));
+        const own = [...folders].flatMap((d) => [
+          join(d, ".claude/settings.json"),
+          join(d, ".claude/settings.local.json"),
+        ]);
+        return allowsUnasked(claudeSettings.get(), request, [userSettingsPath, MANAGED_SETTINGS, ...own]);
+      },
       agents: tx.agents,
       agentSignals: agentSignalsFromHook,
       // D21: re-read the jsonl for terminal records first, then interrupt what is still open.

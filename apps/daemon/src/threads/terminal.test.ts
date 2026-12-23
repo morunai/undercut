@@ -83,10 +83,10 @@ describe("claude shim", () => {
       CLAUDECODE: "1",
     };
     expect(runShim(shim, ["--resume", "abc"], env)).toBe(
-      "real: --settings /h/launch-settings.json --mcp-config /h/mcp.json --resume abc hooks=1 cc=",
+      "real: --mcp-config=/h/mcp.json --settings /h/launch-settings.json --resume abc hooks=1 cc=",
     );
     // The real claude is found on PATH past the shim itself, or taken from CCX_REAL_CLAUDE.
-    expect(runShim(shim, [], { ...env, CCX_REAL_CLAUDE: real })).toContain("real: --settings");
+    expect(runShim(shim, [], { ...env, CCX_REAL_CLAUDE: real })).toContain("real: --mcp-config=");
   });
 
   test("in a ccx terminal: claude gets CLAUDE_CODE_TMUX_TRUECOLOR=1 unless the user set it", () => {
@@ -104,6 +104,7 @@ describe("claude shim", () => {
     expect(runShim(shim, ["hi"], base)).toBe("real: hi hooks= cc=");
     const env = { ...base, CCX_THREAD_ID: "thr_t", CCX_SETTINGS: "/s" };
     expect(runShim(shim, ["mcp", "list"], env)).toBe("real: mcp list hooks= cc=");
+    expect(runShim(shim, ["attach", "a1"], env)).toBe("real: attach a1 hooks= cc=");
     expect(runShim(shim, ["--version"], env)).toBe("real: --version hooks= cc=");
     expect(runShim(shim, ["-p", "2+2"], env)).toBe("real: -p 2+2 hooks= cc=");
     expect(runShim(shim, ["x", "--print"], env)).toBe("real: x --print hooks= cc=");

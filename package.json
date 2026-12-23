@@ -9,6 +9,7 @@
   "scripts": {
     "typecheck": "tsc -p packages/protocol --noEmit && tsc -p apps/daemon --noEmit && tsc -p scripts --noEmit && tsc -p packages/design --noEmit && tsc -p packages/hooks --noEmit && tsc -p packages/mcp --noEmit",
     "test": "bun test ./packages/protocol ./apps/daemon ./scripts ./packages/design ./packages/hooks ./packages/mcp",
+    "check:claude": "CCX_TEST_CLAUDE=\"${CCX_TEST_CLAUDE:-$(command -v claude)}\" bun test apps/daemon/test/claude-",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "gen": "bun run --cwd packages/protocol gen && bun packages/design/scripts/gen.ts",

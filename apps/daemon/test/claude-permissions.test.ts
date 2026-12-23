@@ -4,7 +4,7 @@
  *   CCX_TEST_CLAUDE="$(which claude)" bun test apps/daemon/test/claude-permissions.test.ts
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import type { StateSnapshot, TranscriptPage } from "@ccx/protocol";
+import type { StateSnapshot, Thread, TranscriptPage } from "@ccx/protocol";
 import { type RealClaude, startRealClaude, until } from "./fixtures/real-claude";
 
 setDefaultTimeout(90_000);
@@ -30,6 +30,38 @@ describe.skipIf(!claude)("what Claude asks", () => {
     await before.is("needs_input");
     const { permissions } = await on.api<StateSnapshot>("GET", "/v1/state");
     expect(permissions.filter((p) => p.status === "pending").map((p) => p.threadId)).toEqual([before.id]);
+  });
+
+  // The command does nothing: `false` comes first, and the folder does not exist.
+  test("a dangerous rm asks with the first switch alone, and runs unasked with both; a question still asks", async () => {
+    const set = (skipLastChecks: boolean) =>
+      on.api("PUT", "/v1/settings/claude", { skipPermissions: true, skipLastChecks });
+    await set(false);
+    const t = await on.open();
+    await t.send("do:danger");
+    await t.is("needs_input");
+    await until(() => t.screen().includes("Dangerous rm operation"), "the question on screen");
+    t.key("Escape");
+    await t.is("idle");
+    await set(true);
+    const from = Date.now();
+    await t.turn("do:danger");
+    expect(t.statuses(from)).not.toContain("needs_input");
+    expect(on.model.asked.at(-1)).toContain("Exit code 1");
+    await t.send("do:choose");
+    await t.is("needs_input");
+
+    // One typed in a terminal, started without prompts by hand.
+    const body = { projectId: on.projectId, kind: "terminal" };
+    const { thread } = await on.api<{ thread: Thread }>("POST", "/v1/threads", body);
+    const typed = on.thread(thread.id, thread.tmuxPaneId as string);
+    await Bun.sleep(1000);
+    typed.type("claude --dangerously-skip-permissions");
+    typed.key("Enter");
+    await typed.ready();
+    const at = Date.now();
+    await typed.turn("do:danger");
+    expect(typed.statuses(at)).not.toContain("needs_input");
   });
 
   test("a prompt of several lines comes back as it was written", async () => {

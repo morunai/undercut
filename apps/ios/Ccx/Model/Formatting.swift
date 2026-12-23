@@ -1,7 +1,7 @@
 import Foundation
 
 enum Format {
-    /// "Opus 4.5 · ctx 42% · 5h 31% · 7d 12% · $3.84" (SPEC §5 header order).
+    /// "Opus 5.6 · ctx 42% · 5h 31% · 7d 12% · $3.84" (SPEC §5 header order).
     /// Fields Claude Code did not report are left out, never shown as 0 (patterns §6).
     static func statusline(_ s: Statusline) -> String {
         [s.model, s.contextPct.map { "ctx \(pct($0))" }, s.limit5HPct.map { "5h \(pct($0))" },

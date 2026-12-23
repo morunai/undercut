@@ -108,6 +108,16 @@ private struct TerminalSettingsPane: View {
                 Text("On: Option+Enter inserts a newline in Claude Code and Option+letter sends Esc+letter. Off: Option types special characters (e.g. on some keyboard layouts).")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
+            Section("Sidebar") {
+                @Bindable var model = model
+                Picker("Agents and shells a thread runs", selection: $model.compactBackground) {
+                    Text("Line below").tag(false)
+                    Text("Small count").tag(true)
+                }
+                .pickerStyle(.segmented)
+                Text("What Claude left running in the background: on a line under the thread, or as two small numbers beside its title.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
             Section("Thread Terminals") {
                 @Bindable var model = model
                 Toggle("Show a thread's terminals on the right", isOn: $model.drawerOnRight)

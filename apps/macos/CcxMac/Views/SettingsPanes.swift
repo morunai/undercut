@@ -97,7 +97,7 @@ struct ClaudePane: View {
                     if on { confirming = .lastChecks } else { save(true, false) }
                 })) {
                     label("Also skip the last safety checks",
-                          "Commands like rm -rf on important folders, and Claude in Chrome on any site, run without asking too.",
+                          "Commands like rm -rf on important folders, and Claude in Chrome on any site, run without asking too. Questions and plans still wait for you.",
                           "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1")
                 }
                 .disabled(settings?.skipPermissions != true)
@@ -107,7 +107,7 @@ struct ClaudePane: View {
             } header: {
                 Text("Permissions")
             } footer: {
-                Text("For threads \(Brand.name) starts on this Mac, also from your iPhone. Threads already running keep what they started with until Claude is started again. A claude you type in a terminal is not changed.")
+                Text("For threads \(Brand.name) starts on this Mac, also from your iPhone. Threads already running keep what they started with until Claude is started again; the last safety checks change for them at once. A rule of your own that asks about commands still asks. A claude you type in a terminal asks as you started it; the last safety checks are skipped there only if you started it without prompts.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             .disabled(!supported || settings == nil || busy)

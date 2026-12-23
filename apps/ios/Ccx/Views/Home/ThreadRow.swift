@@ -55,7 +55,7 @@ struct ThreadRow: View {
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .accessibilityIdentifier(activity == nil ? "thread.caption" : "thread.activity")
-                            if badged { badges(t, running: running.count, pullRequests: pullRequests) }
+                            if badged { badges(t, running: running, pullRequests: pullRequests) }
                         }
                     }
                 }
@@ -75,7 +75,7 @@ struct ThreadRow: View {
         }
     }
 
-    private func badges(_ t: CcxThread, running: Int, pullRequests: [PullRequest]) -> some View {
+    private func badges(_ t: CcxThread, running: [Agent], pullRequests: [PullRequest]) -> some View {
         HStack(spacing: CCXSpace.s8) {
             PullRequestBadge(pullRequests: pullRequests, style: .plain)
             if let ports = t.ports, let port = ports.first {
@@ -87,16 +87,21 @@ struct ThreadRow: View {
                     }
                 }
             }
-            if running > 0 {
-                HStack(spacing: 3) {
-                    Image(systemName: "diamond").font(.system(size: Metrics.glyphTiny, weight: .bold))
-                    Text("\(running)").font(CCXFont.label.monospacedDigit())
-                }
-                .foregroundStyle(Color.ccxTextSecondary)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(running) running in background")
-            }
+            let shells = running.count { $0.kind == .shell }
+            if running.count > shells { count(running.count - shells, "agent", "person.2.fill", CCXStatus.working.fg) }
+            if shells > 0 { count(shells, "shell", "apple.terminal", .ccxTextTertiary) }
         }
+    }
+
+    /// What runs in the background: agents, and quieter the commands (often a dev server that runs all day).
+    private func count(_ n: Int, _ word: String, _ symbol: String, _ color: Color) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: symbol).font(.system(size: Metrics.glyphSmall, weight: .medium))
+            Text("\(n)").font(CCXFont.label.monospacedDigit())
+        }
+        .foregroundStyle(color)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(Format.count(n, word)) running in background")
     }
 
     /// "storefront · wants Edit": one text, so it truncates at its end. Nil: nothing worth saying, the time is beside the title.
@@ -193,18 +198,34 @@ private struct RowTime: View {
     }
 }
 
-/// A thread's icon, quiet unless something is wanted of you; what goes on is said beside it. VoiceOver says the status, and the
-/// icon only when the user picked it.
+/// A thread's icon: quiet at rest, amber when something is wanted of you, on a tile whose outline fills as the turn runs while
+/// Claude works (as in the Mac's sidebar). VoiceOver says the status, and the icon only when the user picked it.
 struct ThreadMark: View {
     @Environment(AppStore.self) private var store
     var thread: CcxThread
 
     var body: some View {
-        ThreadIconView(icon: store.state.icon(thread.id) ?? .of(thread), size: 17, box: Metrics.threadIcon, color: color)
-            .opacity(store.isOffline ? 0.55 : 1)
-            .accessibilityElement(children: .ignore)
-            .accessibilityHidden(false)
-            .accessibilityLabel([thread.status.label, thread.pickedIconLabel.map { "icon: \($0)" }].compactMap { $0 }.joined(separator: ", "))
+        let icon = store.state.icon(thread.id) ?? .of(thread)
+        Group {
+            if thread.status == .working, !ThreadSections.needsYou(thread) {
+                TimelineView(.aligned(every: 15)) { ctx in
+                    ThreadIconTile(icon: icon, state: .working(progress: progress(at: ctx.date)), palette: .phone, size: Metrics.threadIcon)
+                }
+            } else {
+                ThreadIconView(icon: icon, size: 17, box: Metrics.threadIcon, color: color)
+            }
+        }
+        .opacity(store.isOffline ? 0.55 : 1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityHidden(false)
+        .accessibilityLabel([thread.status.label, thread.pickedIconLabel.map { "icon: \($0)" }].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    /// Half of the outline at two minutes.
+    private func progress(at date: Date) -> Double? {
+        guard let activity = store.activity(threadId: thread.id), activity.state == .working, let start = activity.startedDate else { return nil }
+        let elapsed = max(0, date.timeIntervalSince(start))
+        return elapsed / (elapsed + 120)
     }
 
     private var color: Color {
@@ -215,6 +236,14 @@ struct ThreadMark: View {
         case .done, .exited, .dormant: .ccxTextTertiary
         }
     }
+}
+
+private extension ThreadIconPalette {
+    /// Claude's terracotta, like the mark that turns beside it.
+    static let phone = ThreadIconPalette(
+        working: CCXStatus.working.dot, workingInk: CCXStatus.working.fg, waiting: CCXStatus.needsInput.dot, waitingInk: .ccxSurfaceBase,
+        failed: CCXStatus.failed.dot, failedInk: .ccxSurfaceBase, done: .ccxTextTertiary, doneInk: .ccxSurfaceBase,
+        exited: .ccxTextTertiary, quiet: .ccxTextTertiary)
 }
 
 /// What a waiting thread asks, short enough for its row.
