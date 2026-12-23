@@ -198,6 +198,29 @@ final class RemoteMacTests: XCTestCase {
         XCTAssertTrue(model(mac("mac-1")).chatThreads == ["thr_remote"])
     }
 
+    /// Another Mac that sleeps is out of reach: its window does not say that a background service hangs.
+    func testAnotherMacThatStopsAnsweringIsNotCalledAStalledService() async {
+        let defaults = scratchDefaults()
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47990"])
+        for remote in [nil, mac("mac-1")] {
+            let api = FakeAPI()
+            let daemon = DaemonManager(config: config, api: api, bundled: nil, defaults: defaults)
+            daemon.remoteName = remote?.name
+            let model = AppModel(config: config, api: api, daemon: daemon, defaults: defaults, remote: remote)
+            await daemon.start()
+            api.silent = true
+            let run = Task { await model.store.run() }
+            while !model.store.isConnected { try? await Task.sleep(for: .milliseconds(5)) }
+            model.store.debugMarkStalled()
+            let notices = WindowNotice.present(model)
+            XCTAssertEqual(notices.contains(.stalled), remote == nil)
+            XCTAssertEqual(notices.contains(.reconnecting), remote != nil)
+            model.store.stop()
+            run.cancel()
+            await run.value
+        }
+    }
+
     func testLinksInAnotherMacsTerminalOpenThere() {
         let host = "studio.tail1234.ts.net"
         XCTAssertEqual(TerminalSession.linkToOpen("http://localhost:3000/a?b=1", remoteHost: host)?.absoluteString,
