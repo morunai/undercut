@@ -283,6 +283,9 @@ read yet; the chips on top narrow it to a project), chat view with a composer, p
 right lists Claude's terminal and the thread's other terminals, and opens new ones; the chat button there goes back.
 Workspaces have a lanes menu that opens a shell in a lane.
 
+**Add a project:** **+** at the end of the project chips (or the folder button where a new thread asks for its project)
+walks through the Mac's folders. Open the one you want and tap **Add This Folder**; it does not have to be a git repository.
+
 **Several Macs:** the laptop button above the list → **Pair Another Mac…**, then pick a Mac there. One Mac is shown at a
 time, under its name, and only that one sends notifications.
 
