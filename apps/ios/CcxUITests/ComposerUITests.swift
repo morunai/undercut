@@ -50,7 +50,7 @@ final class ComposerUITests: XCTestCase {
         let app = launch()
         let pill = app.element("composer.model")
         XCTAssertTrue(pill.waitForExistence(timeout: 5))
-        XCTAssertEqual(pill.label, "Model, Opus 4.5, effort High")
+        XCTAssertEqual(pill.label, "Model, Opus 5.6, effort High")
         pill.tap()
         let sonnet = app.element("model.sonnet")
         XCTAssertTrue(sonnet.waitForExistence(timeout: 5))
@@ -63,7 +63,7 @@ final class ComposerUITests: XCTestCase {
         wait(for: sonnet, "selected == true", timeout: 5)
         app.buttons["Max"].tap()
         app.element("sheet.close").tap()
-        wait(for: pill, "label == %@", "Model, Sonnet 4.5, effort Max", timeout: 5)
+        wait(for: pill, "label == %@", "Model, Sonnet 5.6, effort Max", timeout: 5)
         screenshot(app, "model-switched")
     }
 

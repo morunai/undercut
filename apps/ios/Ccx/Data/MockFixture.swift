@@ -113,10 +113,10 @@ enum Make {
 /// Seed data for `MockDaemonClient`. Invented content only — never real transcripts (SPEC §10).
 struct MockFixture: Sendable {
     static let models: [ClaudeModel] = [
-        model("default", "Default (recommended)", "Use the default model", "claude-opus-4-5"),
-        model("opus", "Opus", "Opus 4.5 · For complex work", "claude-opus-4-5"),
-        model("sonnet", "Sonnet", "Sonnet 4.5 · For everyday tasks", "claude-sonnet-4-5"),
-        model("haiku", "Haiku", "Haiku 4.5 · Fastest for quick answers", "claude-haiku-4-5", efforts: []),
+        model("default", "Default (recommended)", "Use the default model", "claude-opus-5-6"),
+        model("opus", "Opus", "Opus 5.6 · For complex work", "claude-opus-5-6"),
+        model("sonnet", "Sonnet", "Sonnet 5.6 · For everyday tasks", "claude-sonnet-5-6"),
+        model("haiku", "Haiku", "Haiku 5.5 · Fastest for quick answers", "claude-haiku-5-5", efforts: []),
     ]
 
     private static func model(_ id: String, _ name: String, _ description: String, _ modelID: String,
@@ -251,7 +251,7 @@ struct MockFixture: Sendable {
         }
 
         func line(_ thread: String, ctx: Double, h5: Double?, d7: Double?, cost: Double) -> Statusline {
-            Make.statusline(thread, model: "Opus 4.5", ctx: ctx, h5: h5, d7: d7, cost: cost, updatedAt: ago(5))
+            Make.statusline(thread, model: "Opus 5.6", ctx: ctx, h5: h5, d7: d7, cost: cost, updatedAt: ago(5))
         }
         let statuslines = [
             line(I.recovery, ctx: 42, h5: 31, d7: 12, cost: 3.84),

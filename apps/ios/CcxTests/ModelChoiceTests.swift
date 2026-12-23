@@ -25,11 +25,11 @@ struct ModelChoiceTests {
 
         await choice.choose(.init(model: "sonnet"))
         let question = try #require(choice.question)
-        #expect(store.state.statusline(id)?.model == "Opus 4.5")
+        #expect(store.state.statusline(id)?.model == "Opus 5.6")
 
         await choice.choose(question.pick, confirmed: true)
         #expect(choice.question == nil && choice.setting == nil && choice.problem == nil)
-        #expect(store.state.statusline(id)?.model == "Sonnet 4.5")
+        #expect(store.state.statusline(id)?.model == "Sonnet 5.6")
         #expect(ModelChoice.inUse(choice.models, store.state.statusline(id))?.id == "sonnet")
     }
 
@@ -38,7 +38,7 @@ struct ModelChoiceTests {
         await choice.choose(.init(effort: "max"))
         #expect(choice.question == nil)
         #expect(store.state.statusline(id)?.effort == "max")
-        #expect(store.state.statusline(id)?.model == "Opus 4.5")
+        #expect(store.state.statusline(id)?.model == "Opus 5.6")
     }
 
     @Test func anOlderDaemonSaysWhatToDo() async {
