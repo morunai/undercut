@@ -2,6 +2,7 @@
  * A streaming model for the real Claude Code: the newest prompt says what to answer.
  *   do:slow   twelve lines, one every 300 ms        do:hang   nothing for 4 s, then a line
  *   do:long   thirty of them                        do:fail   an error that Claude Code does not try again
+ *   do:limit  a usage limit, not to be tried again
  *   do:sleep  the Bash tool, `sleep 4`              do:ask    a Bash command that needs permission
  *   do:danger an `rm` Claude Code calls dangerous, which does nothing
  *   do:nap    the same, `sleep 9`                   do:write  the Write tool, `notes.md` in Claude's folder
@@ -107,12 +108,16 @@ export function startFakeModel(): FakeModel {
         .join("\n");
       const n = asked.push(last);
       const what =
-        [...last.matchAll(/do:(slow|long|hang|sleep|nap|ask|write|fail|choose|plan|agent|shell|rename|danger)/g)].at(
-          -1,
-        )?.[1] ?? (last.includes('"SQLite"') ? "slow" : "");
+        [
+          ...last.matchAll(/do:(slow|long|hang|sleep|nap|ask|write|fail|limit|choose|plan|agent|shell|rename|danger)/g),
+        ].at(-1)?.[1] ?? (last.includes('"SQLite"') ? "slow" : "");
       if (what === "fail") {
         const error = { type: "invalid_request_error", message: "The test says no." };
         return Response.json({ type: "error", error }, { status: 400 });
+      }
+      if (what === "limit") {
+        const error = { type: "rate_limit_error", message: "You have hit your limit." };
+        return Response.json({ type: "error", error }, { status: 429, headers: { "x-should-retry": "false" } });
       }
       const command = COMMANDS[what];
       const planFile = what === "plan" && /\/[^\s"'\\]+\/plans\/[\w-]+\.md/.exec(JSON.stringify(body))?.[0];

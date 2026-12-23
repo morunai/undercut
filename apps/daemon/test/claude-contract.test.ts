@@ -68,6 +68,26 @@ describe.skipIf(!claude)("what Undercut relies on in Claude Code", () => {
     });
   });
 
+  test.concurrent("[failure] a turn that an API error or a limit ended is told as failed, with its words", async () => {
+    const t = await on.open();
+    const unread = async () => (await t.now()).unread;
+    for (const [what, words] of [
+      ["do:fail", "The test says no."],
+      ["do:limit", "You have hit your limit."],
+    ] as const) {
+      await t.turn(what);
+      await until(async () => (await unread())?.failed, `${what} is told as failed`);
+      expect((await unread())?.text).toContain(words);
+      await until(
+        async () => (await messages(t.id)).some((m) => JSON.stringify(m).includes(words)),
+        `${what} is in the chat`,
+      );
+    }
+    await t.turn("do:slow");
+    await until(async () => (await unread())?.text?.startsWith("Reply"), "the next reply");
+    expect((await unread())?.failed).toBeFalsy();
+  });
+
   test.concurrent("[agents] a background agent is listed, runs and is done", async () => {
     const t = await on.open();
     await t.send("do:agent");

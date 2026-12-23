@@ -109,7 +109,7 @@ describe("renderLaunchSettings", () => {
   test("so is the hook of a turn that an API error ended: an older claude may not know the event", () => {
     const hooks = JSON.parse(renderLaunchSettings(opts, undefined, true)).hooks;
     expect(hooks.StopFailure).toEqual([
-      { hooks: [{ type: "command", command: `/bin/sh ${HOOK} StopFailure ${LAUNCH_HOOK_ARG}`, timeout: 5 }] },
+      { hooks: [{ type: "command", command: launchHookCommand(opts, "StopFailure"), timeout: 5 }] },
     ]);
     expect(JSON.parse(renderLaunchSettings(opts)).hooks.StopFailure).toBeUndefined();
     expect(HOOK_EVENTS.map((e) => e.event)).not.toContain("StopFailure");
