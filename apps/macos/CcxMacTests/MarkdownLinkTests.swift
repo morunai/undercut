@@ -141,4 +141,16 @@ final class MarkdownLinkTests: XCTestCase {
         try Data(count: MarkdownFileContent.maxBytes + 1).write(to: big)
         XCTAssertEqual(MarkdownFileContent.load(big), .tooLarge)
     }
+
+    /// The view gets a file already parsed: parsing a long one in the view's body would stall the terminal beside it.
+    func testAFileIsParsedBeforeTheViewGetsIt() async throws {
+        let text = "# Plan \(UUID().uuidString)\n\n```swift\nlet a = 1\n```\n"
+        try text.write(to: plan, atomically: true, encoding: .utf8)
+        XCTAssertFalse(MarkdownCache.isReady(text))
+        let file = plan
+        let content = await Task.detached { MarkdownFileContent.loadReady(file) }.value
+        XCTAssertEqual(content, .text(text))
+        XCTAssertTrue(MarkdownCache.isReady(text))
+        XCTAssertEqual(MarkdownFileContent.loadReady(root.appendingPathComponent("repo/docs/GONE.md")), .missing)
+    }
 }
