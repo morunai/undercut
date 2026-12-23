@@ -1031,9 +1031,9 @@ final class AppModel {
 
     // MARK: Groups (§10)
 
-    /// The group the selected thread is in (new threads from the palette go there).
+    /// The group the thread of the pane in use is in (the palette's group commands).
     var currentGroupId: String? {
-        guard let t = selectedThread else { return nil }
+        guard let t = activeThread else { return nil }
         return ThreadGroupingRules.root(of: t, in: store.state.threads).groupID
     }
 
