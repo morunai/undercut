@@ -75,4 +75,18 @@ final class KeepsInPlaceTests: XCTestCase {
         f.changed(.interacting)
         XCTAssertFalse(f.follows)
     }
+
+    @MainActor
+    func testTheChatsOwnSecondWayToTheEndIsNotTheReaders() {
+        let f = EndFollower()
+        f.settle = Task {}
+        f.changed(.animating)
+        XCTAssertTrue(f.follows, "it began one itself a moment ago")
+        f.moved(from: .init(distance: 900, top: 100, content: 2000), to: .init(distance: 400, top: 600, content: 2000))
+        f.moved(from: .init(distance: -900, top: 1900, content: 2000), to: .init(distance: 0, top: 1000, content: 2000))
+        f.moved(from: .init(distance: 0, top: 1000, content: 2000), to: .init(distance: 300, top: 1000, content: 2300))
+        XCTAssertTrue(f.follows, "down, back from behind the end, and more to read")
+        f.moved(from: .init(distance: 0, top: 1300, content: 2300), to: .init(distance: 200, top: 1100, content: 2300))
+        XCTAssertFalse(f.follows, "the status bar was tapped")
+    }
 }

@@ -85,10 +85,15 @@ struct TurnFold: Sendable, Equatable {
 @Observable
 final class OpenFolds {
     private(set) var ids: Set<String> = []
+    /// Before the rows change.
+    @ObservationIgnored var willToggle: () -> Void = {}
 
     func toggle(_ fold: TurnFold) { toggle(fold.id) }
     /// Also long messages, by their row's id.
-    func toggle(_ id: String) { ids.formSymmetricDifference([id]) }
+    func toggle(_ id: String) {
+        willToggle()
+        ids.formSymmetricDifference([id])
+    }
 }
 
 /// Whether the last turn is shown as still running. It is until the reader is back at the end: folding a turn while it is

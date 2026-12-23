@@ -75,9 +75,9 @@ struct ChatTranscriptView: View {
             .scrollPosition($position)
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
-            .onScrollGeometryChange(for: CGFloat.self) { EndFollower.distance($0) } action: { _, distance in
-                follower.distance = distance
-                let near = follower.follows || distance <= EndFollower.near
+            .onScrollGeometryChange(for: EndFollower.Place.self) { EndFollower.Place($0) } action: { old, new in
+                follower.moved(from: old, to: new)
+                let near = follower.follows || new.distance <= EndFollower.near
                 guard near != atBottom else { return }
                 if !near { lastSeen = feed.rows.last?.id }
                 atBottom = near
@@ -93,6 +93,7 @@ struct ChatTranscriptView: View {
             // The message itself can arrive after this: it is followed like any other from the bottom.
             .onChange(of: sends) { goToEnd(animated: true) }
             .onAppear {
+                folds.willToggle = { [follower] in follower.stay() }
                 if router.chatStartsAtTop { follower.follows = false } else { goToEnd(animated: false) }
             }
             .task(id: feed.rows.count > 0) {
@@ -181,6 +182,7 @@ struct ChatTranscriptView: View {
                 follower.isMoving = false
                 if abs(follower.distance) > 1 { position.scrollTo(edge: .bottom) }
             }
+            follower.settle = nil
         }
     }
 
@@ -251,18 +253,44 @@ final class EndFollower {
         }
     }
 
+    struct Place: Equatable {
+        var distance: CGFloat
+        var top: CGFloat
+        var content: CGFloat
+
+        init(distance: CGFloat, top: CGFloat, content: CGFloat) {
+            self.distance = distance
+            self.top = top
+            self.content = content
+        }
+
+        init(_ g: ScrollGeometry) {
+            self.init(distance: EndFollower.distance(g), top: g.visibleRect.minY.rounded(), content: g.contentSize.height.rounded())
+        }
+    }
+
+    private var isAnimating = false
+
     nonisolated static func distance(_ g: ScrollGeometry) -> CGFloat {
         // A chat shorter than the screen is always at its end.
         guard g.contentSize.height > g.containerSize.height else { return 0 }
         return (g.contentSize.height + g.contentInsets.bottom - g.visibleRect.maxY).rounded()
     }
 
+    /// The chat itself only ever goes down, or back from behind its end: a move up and away is the status bar's.
+    func moved(from old: Place, to new: Place) {
+        distance = new.distance
+        if isAnimating, follows, new.top < old.top, new.content >= old.content, new.distance > Self.near { leave() }
+    }
+
     func changed(_ phase: ScrollPhase) {
+        isAnimating = phase == .animating
         switch phase {
         case .tracking, .interacting:
             leave()
         case .animating:
-            if !isMoving { leave() }
+            // While rows still settle the chat can begin its own way to the end a second time: `moved` tells that apart.
+            if !isMoving, settle == nil { leave() }
         case .idle:
             isMoving = false
             if !follows, distance <= Self.near { follows = true }
@@ -271,8 +299,20 @@ final class EndFollower {
         }
     }
 
+    /// What was tapped to open stays where it is, also at the end of the chat. From there the end is followed again when
+    /// little or nothing was added below.
+    func stay() {
+        guard follows else { return }
+        leave()
+        settle = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled, distance <= Self.near { follows = true }
+        }
+    }
+
     private func leave() {
         settle?.cancel()
+        settle = nil
         isMoving = false
         follows = false
     }
