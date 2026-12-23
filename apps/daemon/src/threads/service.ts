@@ -294,7 +294,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const existing = this.deps.store.getProjectByRepoPath(repoPath);
     if (existing) {
       // A folder that became a repository since (`git init`): its next threads can have worktrees.
-      if (existing.home || kind !== "repo" || existing.kind !== "workspace") return { project: existing, created: false };
+      if (existing.home || kind !== "repo" || existing.kind !== "workspace")
+        return { project: existing, created: false };
       const project = this.deps.store.updateProject(existing.id, { kind });
       this.deps.bus.publish("project.updated", { project });
       return { project, created: false };
