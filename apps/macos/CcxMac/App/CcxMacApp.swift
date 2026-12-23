@@ -110,7 +110,7 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Terminal") { here?.newThread(.terminal) }.keyboardShortcut("t")
             Button("New Claude Thread") { here?.newThread(.claude) }.keyboardShortcut("n")
-            Button("New Worktree Thread") { here?.newThread(.worktree) }.keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("New Worktree Thread…") { here?.newThread(.worktree) }.keyboardShortcut("n", modifiers: [.command, .shift])
             Button("New Group") { here?.newGroup() }.keyboardShortcut("n", modifiers: [.command, .option])
                 .disabled(model.currentProjectId == nil)
             Divider()
@@ -122,9 +122,9 @@ struct AppCommands: Commands {
             Button("Close Window") { NSApp.keyWindow?.performClose(nil) }.keyboardShortcut("w", modifiers: [.command, .shift])
         }
         CommandGroup(after: .sidebar) {
-            Button("Toggle Sidebar") { model.toggleSidebar() }.keyboardShortcut("s", modifiers: [.command, .control])
+            Button(model.columnVisibility == .detailOnly ? "Show Sidebar" : "Hide Sidebar") { model.toggleSidebar() }.keyboardShortcut("s", modifiers: [.command, .control])
             Button("Focus Sidebar") { model.focusSidebar() }.keyboardShortcut("e", modifiers: [.command, .shift])
-            Button("Info Panel") { model.toggleAgentsPanel() }.keyboardShortcut("b")
+            Button(model.agentsPanelOpen ? "Hide Info Panel" : "Show Info Panel") { model.toggleAgentsPanel() }.keyboardShortcut("b")
             Button(model.inboxOpen ? "Close Inbox" : "Inbox") { model.toggleInbox() }.keyboardShortcut("i")
             Button("Usage") { model.toggleUsage() }.keyboardShortcut("u")
             Button("Command Palette") { model.paletteOpen.toggle() }.keyboardShortcut("k")
@@ -161,7 +161,7 @@ struct AppCommands: Commands {
                 Button(model.showsChat(t) ? "Show Terminal" : "Show Chat") { model.toggleChat(t) }
                     .keyboardShortcut("t", modifiers: [.command, .option])
             }
-            Button("Toggle Terminals") { here?.toggleDrawer() }
+            Button(t.map { here?.isDrawerOpen($0.id) == true } == true ? "Hide Terminals" : "Show Terminals") { here?.toggleDrawer() }
                 .keyboardShortcut("`", modifiers: .control)
                 .disabled(t == nil || t?.isUnmanaged == true)
             Button("New Terminal in Drawer") { if let t { here?.newDrawerTerminal(t.id) } }
