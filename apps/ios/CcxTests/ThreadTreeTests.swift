@@ -7,16 +7,27 @@ struct ThreadTreeTests {
     private let base = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func thread(_ id: String, _ status: ThreadStatus = .idle, parent: String? = nil, updated: TimeInterval = 0,
-                        project: String = "p") -> CcxThread {
+                        created: TimeInterval = 0, pinned: Bool = false, project: String = "p") -> CcxThread {
         Make.thread(id: id, project: project, title: id, kind: parent == nil ? .issue : .fork, status: status,
-                    createdAt: base.epochMs, updatedAt: base.addingTimeInterval(updated).epochMs, parent: parent,
-                    branch: id)
+                    createdAt: base.addingTimeInterval(created).epochMs, updatedAt: base.addingTimeInterval(updated).epochMs,
+                    parent: parent, branch: id, pinned: pinned)
     }
 
-    @Test func mostRecentlyUpdatedFirst() {
-        let rows = ThreadTree.rows(for: [thread("old", updated: 10), thread("new", updated: 50), thread("mid", updated: 30)])
-        #expect(rows.map(\.id) == ["new", "mid", "old"])
+    /// As on the Mac: pinned, then newest created. Work does not move a row.
+    @Test func pinnedThenNewestCreatedFirst() {
+        let rows = ThreadTree.rows(for: [thread("a", updated: 100, created: 1), thread("b", updated: 1, created: 2),
+                                         thread("c", created: 0, pinned: true)])
+        #expect(rows.map(\.id) == ["c", "b", "a"])
         #expect(rows.allSatisfy { $0.depth == 0 })
+        let busier = ThreadTree.rows(for: [thread("a", .working, updated: 900, created: 1), thread("b", updated: 1, created: 2),
+                                           thread("c", created: 0, pinned: true)])
+        #expect(busier.map(\.id) == ["c", "b", "a"])
+    }
+
+    @Test func forksOldestFirstUnderTheirParent() {
+        let rows = ThreadTree.rows(for: [thread("root"), thread("late", parent: "root", updated: 1, created: 20),
+                                         thread("early", parent: "root", updated: 90, created: 10)])
+        #expect(rows.map(\.id) == ["root", "early", "late"])
     }
 
     @Test func needsInputFloatsToTop() {
@@ -33,7 +44,7 @@ struct ThreadTreeTests {
             thread("fork-a", parent: "root", updated: 20),
             thread("root", updated: 0),
             thread("fork-a-1", parent: "fork-a", updated: 5),
-            thread("other", updated: 10),
+            thread("other", updated: 10, created: 10),
         ])
         #expect(rows.map(\.id) == ["other", "root", "fork-a", "fork-a-1"])
         #expect(rows.map(\.depth) == [0, 0, 1, 2])
