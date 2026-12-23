@@ -39,6 +39,19 @@ describe("a dangerous rm with both switches on", () => {
     expect(allowsUnasked({ ...both, skipLastChecks: false }, rm, [])).toBe(false);
     expect(allowsUnasked(both, { ...rm, permissionMode: "default" }, [])).toBe(false);
     expect(allowsUnasked(both, { ...rm, toolInput: { command: "git push" } }, [])).toBe(false);
+    const runs = (command: string) => allowsUnasked(both, { ...rm, toolInput: { command } }, []);
+    for (const command of [
+      "cd x && rm -rf y",
+      "rmdir a",
+      "sudo rm a",
+      "find . -name x -exec rm {} +",
+      "ls | xargs rm",
+    ]) {
+      expect(runs(command)).toBe(true);
+    }
+    for (const command of ["docker run --rm img", "git rm a", "./rm.sh", "echo rm", "rm.sh", "npm run rm-cache"]) {
+      expect(runs(command)).toBe(false);
+    }
     for (const toolName of ["AskUserQuestion", "ExitPlanMode", "Write"]) {
       expect(allowsUnasked(both, { ...rm, toolName }, [])).toBe(false);
     }
@@ -56,5 +69,22 @@ describe("a dangerous rm with both switches on", () => {
       expect(allowed(`{"permissions":{"ask":${ask}}}`)).toBe(false);
     }
     expect(allowed("{")).toBe(false);
+  });
+
+  test("a PreToolUse hook of the user's own for Bash may be what asked", () => {
+    const path = join(tempDir("hooks-"), "settings.json");
+    const allowed = (groups: unknown) => {
+      writeFileSync(path, JSON.stringify({ hooks: { PreToolUse: groups } }));
+      return allowsUnasked(both, rm, [path]);
+    };
+    const own = { type: "command", command: "/x/ccx-hook PreToolUse # ccx:managed" };
+    const theirs = { type: "command", command: "/x/guard.sh" };
+    expect(allowed([{ hooks: [own] }])).toBe(true);
+    expect(allowed([{ matcher: "Edit|Write", hooks: [theirs] }])).toBe(true);
+    for (const matcher of [undefined, "", "*", "Bash", "Bash|Edit", ".*", "("]) {
+      expect(allowed([{ matcher, hooks: [theirs] }])).toBe(false);
+    }
+    expect(allowed([{ matcher: "Bash", hooks: [own, theirs] }])).toBe(false);
+    expect(allowed({})).toBe(false);
   });
 });
