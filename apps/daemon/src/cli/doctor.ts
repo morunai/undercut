@@ -7,9 +7,10 @@ import { installOptionsFromArgs } from "./install";
 
 export const DOCTOR_USAGE = `usage: ccx doctor [--settings <path>] [--claude-md <path>] [--json]
 
-  Checks claude and tmux versions (against the versions ccx was verified with), the installed hooks,
-  statusline and MCP config, that the daemon answers, token file permissions, the Tailscale address
-  and the launchd agent. Changes nothing. Exits 1 if any check fails.`;
+  Checks claude and tmux versions (against the versions ccx was verified with), the hooks of the claude
+  sessions Undercut starts, the optional global hooks and statusline, the MCP config, that the daemon
+  answers, token file permissions, the Tailscale address and the launchd agent. Changes nothing. Exits 1
+  if any check fails.`;
 
 const LABEL: Record<DoctorCheck["level"], string> = { ok: "ok  ", warn: "warn", fail: "FAIL", info: "info" };
 
