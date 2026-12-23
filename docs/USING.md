@@ -97,7 +97,9 @@ open build/DerivedData/Build/Products/Release/ccx.app
   `ccxd setup`, which installs the `ccx` command and the launchd agent, so you can skip sections 2 and 4. Section 3
   (`ccx install`, hooks for sessions started outside Undercut) stays optional.
 - The app talks to the daemon on `127.0.0.1:47800` and reads the token itself (`~/.ccx/token`).
-- It is ad-hoc signed. A copy you built yourself opens normally. A downloaded copy: right-click → Open, once.
+- It is ad-hoc signed. A copy you built yourself opens normally. A downloaded copy is blocked on first launch: open it
+  once, then choose **Open Anyway** in System Settings → Privacy & Security, or run
+  `xattr -dr com.apple.quarantine /Applications/ccx.app`.
 - Daemon not running? The app shows "daemon down" and reconnects by itself when it comes back.
 
 ## 6. Add projects and start threads
