@@ -186,7 +186,7 @@ struct CommandPalette: View {
         let actions: [(id: String, title: String, symbol: String, keys: String?, can: Bool)] = [
             ("new-terminal", "New Terminal", "terminal", "⌘T", project != nil),
             ("new-claude", "New Claude Thread", "sparkle", "⌘N", project != nil),
-            ("new-worktree", "New Worktree Thread", "arrow.triangle.branch", "⇧⌘N", project != nil),
+            ("new-worktree", "New Worktree Thread…", "arrow.triangle.branch", "⇧⌘N", project != nil),
             ("inbox", "Inbox", "tray", "⌘I", !model.inboxOpen),
             ("add-project", "Add Project…", "folder.badge.plus", "⌘O", true),
             ("settings", "Settings…", "gearshape", "⌘,", true),
@@ -194,7 +194,7 @@ struct CommandPalette: View {
              current.map { !$0.isUnmanaged && $0.canFork != false } ?? false),
             ("rename", "Rename Current Thread…", "pencil", "⌘R", current != nil),
             ("usage", "Usage", "gauge.with.dots.needle.33percent", "⌘U", true),
-            ("panel", "Toggle Info Panel", "sidebar.right", "⌘B", true),
+            ("panel", "Show or Hide Info Panel", "sidebar.right", "⌘B", true),
         ]
         let waiting = model.waitingCount
         if waiting > 0 {
@@ -285,7 +285,7 @@ struct CommandPalette: View {
             out.append(item("delete", "Delete Group “\(g.name)”…", "trash"))
         }
         if let t = model.activeThread, !t.isUnmanaged {
-            out.append(PaletteItem(id: "a-drawer", kind: .action("drawer"), title: "Toggle Terminals", subtitle: t.title,
+            out.append(PaletteItem(id: "a-drawer", kind: .action("drawer"), title: "Show or Hide Terminals", subtitle: t.title,
                                    symbol: "rectangle.bottomthird.inset.filled", shortcut: "⌃`"))
             out.append(PaletteItem(id: "a-drawer-new", kind: .action("drawer-new"), title: "New Terminal in Drawer",
                                    subtitle: t.title, symbol: "plus.rectangle", shortcut: "⌃⇧`"))

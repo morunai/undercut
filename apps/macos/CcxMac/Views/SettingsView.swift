@@ -319,7 +319,7 @@ struct ShortcutsPane: View {
         ("View", [
             ("Command Palette", .keys(["⌘K"])), ("Chat or Terminal", .keys(["⌥⌘T"])), ("Inbox", .keys(["⌘I"])),
             ("Usage", .keys(["⌘U"])), ("Show or Hide Sidebar", .keys(["⌃⌘S"])), ("Focus Sidebar", .keys(["⇧⌘E"])),
-            ("Info Panel", .keys(["⌘B"])), ("Bigger / Smaller Text", .keys(["⌘+", "⌘−"])), ("Actual Size", .keys(["⌘0"])),
+            ("Show or Hide Info Panel", .keys(["⌘B"])), ("Bigger / Smaller Text", .keys(["⌘+", "⌘−"])), ("Actual Size", .keys(["⌘0"])),
         ]),
     ]
 
