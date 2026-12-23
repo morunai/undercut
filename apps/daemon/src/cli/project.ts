@@ -44,7 +44,7 @@ async function projectAdd(ctx: CliContext, argv: readonly string[]): Promise<num
   const args = parseArgs(argv, { name: "string", json: "boolean" });
   if (boolFlag(args, "help")) return help(ctx);
   const [path] = expectPositionals(args, 1, 1, "ccx project add <path> [--name <name>]");
-  // Resolved here, validated by the daemon (it may run on another host via CCX_DAEMON_URL).
+  // Resolved here, validated by the daemon.
   const repoPath = resolve(ctx.cwd, path as string);
   const name = stringFlag(args, "name");
   const { project } = await ctx.client().createProject(name === undefined ? { repoPath } : { repoPath, name });
