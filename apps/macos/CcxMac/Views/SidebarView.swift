@@ -48,6 +48,10 @@ struct SidebarMaterial: NSViewRepresentable {
         view.material = .sidebar
         view.blendingMode = .behindWindow
         view.state = .followsWindowActiveState
+        #if DEBUG
+        // The preview window for screenshots is never the active one.
+        if DebugLaunch.background { view.state = .active }
+        #endif
         view.appearance = NSAppearance(named: .darkAqua)
         return view
     }
