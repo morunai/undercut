@@ -112,10 +112,15 @@ final class AroundTheChatUITests: XCTestCase {
         XCTAssertTrue(message.isHittable)
         XCTAssertTrue(message.label.contains("No free terminal is left"), message.label)
         screenshot(app, "around-4-sheet-error")
+        // The choices under the error can still be reached.
+        let group = app.element("new.group")
+        app.element("new.claude").swipeUp()
+        XCTAssertTrue(group.isHittable)
+        screenshot(app, "around-4-sheet-error-scrolled")
         app.element("error.dismiss").tap()
         wait(for: message, "exists == false", timeout: 5)
-        app.buttons["Cancel"].tap()
-        XCTAssertTrue(app.element("threads.new").waitForExistence(timeout: 5))
+        group.tap()
+        XCTAssertTrue(app.element("group.name").waitForExistence(timeout: 5))
     }
 
     @MainActor
