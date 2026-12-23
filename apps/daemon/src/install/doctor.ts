@@ -6,7 +6,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { routePath } from "@ccx/protocol";
-import { type EnvSource, parsePort, resolvePaths } from "../config";
+import { type EnvSource, loopbackOrigin, parsePort, resolvePaths } from "../config";
 import { tailscaleFromCli, tailscaleFromInterfaces } from "../config/bind";
 import { type CcxInstallOptions, claudeConfigDir, defaultHookBins, installStatus } from "./installer";
 
@@ -177,12 +177,18 @@ function installChecks(opts: CcxInstallOptions): DoctorCheck[] {
 
 async function daemonCheck(deps: DoctorDeps, timeoutMs: number): Promise<DoctorCheck> {
   const { tokenPath } = resolvePaths(deps.env);
-  let base: string;
+  let base: string | undefined;
   try {
-    base = deps.env.CCX_DAEMON_URL || `http://127.0.0.1:${parsePort(deps.env.CCX_PORT)}`;
-    base = new URL(base).origin;
+    base = loopbackOrigin(deps.env.CCX_DAEMON_URL || `http://127.0.0.1:${parsePort(deps.env.CCX_PORT)}`);
   } catch (err) {
     return { name: "daemon", level: "fail", detail: (err as Error).message };
+  }
+  if (base === undefined) {
+    return {
+      name: "daemon",
+      level: "fail",
+      detail: "CCX_DAEMON_URL must be a loopback http URL (http://127.0.0.1:<port>); the token was not sent",
+    };
   }
   let token: string;
   try {
