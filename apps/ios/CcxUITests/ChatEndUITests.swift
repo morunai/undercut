@@ -107,8 +107,11 @@ final class ChatEndUITests: XCTestCase {
         XCTAssertTrue(working.waitForExistence(timeout: 5))
         // Out of sight for a moment is a row on its way; twice in a row the chat has lost its end.
         var missed = 0
-        for _ in 0..<12 where working.exists {
-            missed = working.exists && !working.isHittable ? missed + 1 : 0
+        let sight = app.element("composer.field").frame.minY
+        for _ in 0..<12 {
+            // One look: the turn can end between two questions.
+            guard let line = try? working.snapshot().frame else { break }
+            missed = line.midY > 0 && line.midY < sight ? 0 : missed + 1
             XCTAssertLessThan(missed, 2)
             usleep(300_000)
         }
