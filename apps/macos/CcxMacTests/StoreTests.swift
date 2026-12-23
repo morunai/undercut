@@ -113,6 +113,28 @@ final class MacStoreTests: XCTestCase {
         await run.value
     }
 
+    /// A VPN that keeps changing the network must not cut every load before it is done.
+    func testALoadGetsThroughWhileTheNetworkKeepsChanging() async throws {
+        let api = FakeAPI()
+        api.silent = true
+        api.stateDelay = .milliseconds(300)
+        let store = MacStore(api: api)
+        let run = Task { await store.run() }
+        let end = ContinuousClock.now + .seconds(3)
+        while store.connectionEpoch == 0, .now < end {
+            try await Task.sleep(for: .milliseconds(50))
+            if store.connectionEpoch == 0 { store.wake() }
+        }
+        XCTAssertEqual(store.connectionEpoch, 1)
+        XCTAssertEqual(api.calls.filter { $0 == "state" }.count, 2, "cut once, for a connection that may be dead")
+        store.wake()
+        while store.connectionEpoch == 1, .now < end { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(store.connectionEpoch, 2, "once it is up, a change connects afresh again")
+        store.stop()
+        run.cancel()
+        await run.value
+    }
+
     func testInboxWakesOnlyWhenEmpty() {
         let inbox = EventInbox()
         XCTAssertTrue(inbox.push(.deviceRevoked("a")))

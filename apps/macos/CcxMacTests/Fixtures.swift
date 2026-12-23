@@ -91,7 +91,13 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         if let healthDelay { try? await Task.sleep(for: healthDelay) }
         return healthResult
     }
-    func fetchState() async throws -> StateSnapshot { try record("state"); return snapshot }
+    /// A slow line.
+    var stateDelay: Duration?
+    func fetchState() async throws -> StateSnapshot {
+        try record("state")
+        if let stateDelay { try await Task.sleep(for: stateDelay) }
+        return snapshot
+    }
     /// A stream the test feeds, instead of `eventsToSend`.
     var liveEvents: AsyncStream<MacEvent>?
     /// Every stream stays open and says nothing, as over a connection the network dropped.

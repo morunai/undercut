@@ -99,6 +99,9 @@ final class MacStore {
     /// The connection of now, and that `wake` ended it.
     @ObservationIgnored private var link: Task<Bool, Never>?
     @ObservationIgnored private var waking = false
+    /// The state is on its way, and `wake` has cut that short since one last came through.
+    @ObservationIgnored private var isLoading = false
+    @ObservationIgnored private var cutLoading = false
     @ObservationIgnored private let autoReconnect: Bool
     /// Chats that were opened, each observed on its own (never through `state`). They take streamed messages also while hidden,
     /// so going back to a tab shows it up to date; other transcripts are fetched when they are opened.
@@ -172,9 +175,12 @@ final class MacStore {
     /// One connection until its stream ends; whether the state was loaded. The state comes once, over HTTP; the stream goes on
     /// from there.
     private func connectOnce() async -> Bool {
+        isLoading = true
+        defer { isLoading = false }
         do {
             let snapshot = try await api.fetchState()
             try Task.checkCancellation()
+            (isLoading, cutLoading) = (false, false)
             let stream = await api.events(since: snapshot.seq)
             load(snapshot)
             connection = .connected
@@ -196,6 +202,11 @@ final class MacStore {
         if let backoff {
             backoff.cancel()
         } else if let link {
+            // A load is cut once only: where a VPN keeps changing the network none would ever end. A dead one times out.
+            if isLoading {
+                guard !cutLoading else { return }
+                cutLoading = true
+            }
             waking = true
             link.cancel()
         }

@@ -108,6 +108,9 @@ final class AppStore {
     /// The connection in use, from the subscription to the end of its stream.
     @ObservationIgnored private var session: Task<String?, Never>?
     @ObservationIgnored private var waking = false
+    /// The state is on its way, and `wake` has cut that short since one last came through.
+    @ObservationIgnored private var isLoading = false
+    @ObservationIgnored private var cutLoading = false
     @ObservationIgnored private var goingOffline: Task<Void, Never>?
     @ObservationIgnored private var offlineReason = ""
     /// How long a lost connection may take to come back before the app says "Offline".
@@ -167,9 +170,12 @@ final class AppStore {
     /// One connection until its stream ends; returns why the snapshot failed, nil when it was loaded.
     private func connectOnce() async -> String? {
         let stream: AsyncStream<DaemonEvent>
+        isLoading = true
+        defer { isLoading = false }
         do {
             let snapshot = try await client.fetchState()
             try Task.checkCancellation()
+            (isLoading, cutLoading) = (false, false)
             client.watch(shownFeeds.keys)
             stream = await client.events(since: snapshot.seq)
             state.load(snapshot)
@@ -253,6 +259,11 @@ final class AppStore {
         if let backoff {
             backoff.cancel()
         } else if let session {
+            // A load is cut once only: where a VPN keeps changing the network none would ever end. A dead one times out.
+            if isLoading {
+                guard !cutLoading else { return }
+                cutLoading = true
+            }
             waking = true
             session.cancel()
             // What is shown may be old until the snapshot is in.

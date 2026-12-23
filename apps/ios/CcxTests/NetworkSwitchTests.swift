@@ -34,6 +34,25 @@ struct NetworkSwitchTests {
         run.cancel()
     }
 
+    /// A VPN that keeps changing the network must not cut every load before it is done.
+    @Test func aLoadGetsThroughWhileTheNetworkKeepsChanging() async throws {
+        let server = try await HTTPServer()
+        server.stateDelay = .milliseconds(300)
+        let store = AppStore(client: LiveDaemonClient(endpoint: DaemonEndpoint(baseURL: server.url, token: "t")))
+        let run = Task { await store.run() }
+        let end = ContinuousClock.now + .seconds(4)
+        while store.connectionEpoch == 0, .now < end {
+            try await Task.sleep(for: .milliseconds(50))
+            if store.connectionEpoch == 0 { store.wake() }
+        }
+        #expect(store.connectionEpoch == 1)
+        store.wake()
+        await until(.seconds(3)) { store.connectionEpoch == 2 }
+        #expect(store.connectionEpoch == 2, "once it is up, a change connects afresh again")
+        store.stop()
+        run.cancel()
+    }
+
     /// iOS does not always tell of a change: the message must find out itself, and go out once.
     @Test func aMessageOverADeadConnectionGoesOutOverANewOne() async throws {
         let server = try await HTTPServer()
@@ -115,6 +134,8 @@ final class HTTPServer {
     private var silent: Set<ObjectIdentifier> = []
     /// Nothing gets an answer, also over new connections.
     var isDead = false
+    /// A slow line.
+    var stateDelay: Duration = .zero
     private let state: Data
 
     init() async throws {
@@ -172,7 +193,11 @@ final class HTTPServer {
             return true
         }
         let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\n\r\n"
-        connection.send(content: Data(head.utf8) + body, completion: .idempotent)
+        let wait = request.hasPrefix("GET /v1/state ") ? stateDelay : .zero
+        Task {
+            if wait > .zero { try? await Task.sleep(for: wait) }
+            connection.send(content: Data(head.utf8) + body, completion: .idempotent)
+        }
         return true
     }
 }
