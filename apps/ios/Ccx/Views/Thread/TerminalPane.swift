@@ -27,6 +27,15 @@ struct TerminalPane: View {
     /// Without a terminal to look at (the mock), the shell counts as empty.
     private var untouched: Bool { !hasTerminal || bridge.screenEmpty && !bridge.typed }
 
+    /// Its program ended: attaching again would start it, which is for the user to ask (`ExitOverTerminal`).
+    private static func ended(_ target: PtyTarget, in store: AppStore) -> Bool {
+        switch target {
+        case .thread(let id): store.state.thread(id).flatMap(ExitState.of)?.action == .reopen
+        case .terminal(let id): store.state.terminals.first { $0.id == id }?.exited == true
+        case .lane: false
+        }
+    }
+
     var body: some View {
         Group {
             if let unavailableReason {
@@ -37,7 +46,8 @@ struct TerminalPane: View {
                 VStack(spacing: 0) {
                     sizeBar
                     ZStack(alignment: .top) {
-                        TerminalHost(client: store.client, target: target, bridge: bridge) {
+                        TerminalHost(client: store.client, target: target, bridge: bridge,
+                                     mayReattach: { [store, target] in !Self.ended(target, in: store) }) {
                             link = $0
                             noticeClosed = false
                         }
@@ -61,8 +71,8 @@ struct TerminalPane: View {
         // The daemon is back (it restarted, or the phone found it again).
         .onChange(of: store.connectionEpoch) { bridge.coordinator?.wake() }
         // A restarted shell shows itself.
-        .onChange(of: thread?.status == .exited) { _, exited in
-            if !exited, case .ended = link { bridge.coordinator?.reconnect() }
+        .onChange(of: Self.ended(target, in: store)) { _, ended in
+            if !ended, case .ended = link { bridge.coordinator?.reconnect() }
         }
         .task(id: bridge.lostInput) {
             guard bridge.lostInput != nil else { return }
@@ -84,7 +94,8 @@ struct TerminalPane: View {
         case .reattaching:
             progress(bridge.lostInput == nil ? "Reconnecting…" : "Reconnecting… typing isn't sent")
         case .ended(let why):
-            if !noticeClosed {
+            // An ended thread has its own card, with the way to go on.
+            if !noticeClosed, thread == nil || !Self.ended(target, in: store) {
                 notice(why, reconnect: { bridge.coordinator?.reconnect() }) { noticeClosed = true }
                     .accessibilityIdentifier("terminal.closed")
             }
@@ -220,6 +231,8 @@ private struct SizeControlInfo: View {
         }
         .padding(CCXSpace.s16)
         .frame(width: 320)
+        // Another screen may have come or gone since.
+        .task { await bridge.coordinator?.refreshSize() }
     }
 }
 
@@ -328,16 +341,33 @@ final class TerminalBridge {
         set { UserDefaults.standard.set(newValue, forKey: "ccx.terminal.fitsPhone") }
     }
 
+    /// The ids this terminal had: the daemon still lists a dead connection for a while.
+    @ObservationIgnored private var mine: Set<String> = []
+
+    func attached(as clientId: String?) {
+        info.clientId = clientId
+        if let clientId { mine.insert(clientId) }
+    }
+
+    /// Who gets the size back: the one it was taken from, else a Mac, else any other screen. nil: there is none.
+    func heir(in clients: [TerminalClient]) -> String? {
+        let others = clients.filter { !mine.contains($0.clientID) }
+        return (others.first { $0.clientID == previousController } ?? others.first { !$0.remote } ?? others.first)?.clientID
+    }
+
     func takeSize() async -> Bool {
         let before = previousController
-        if info.controller?.clientID != info.clientId { previousController = info.controller?.clientID }
+        if let holder = info.controller?.clientID, !mine.contains(holder) { previousController = holder }
         if await coordinator?.giveSizeControl(to: info.clientId) == true { return true }
         previousController = before
         return false
     }
 
     func giveBack() async -> Bool {
-        guard await coordinator?.giveSizeControl(to: previousController) == true else { return false }
+        guard let clients = await coordinator?.sizeClients() else { return false }
+        if let heir = heir(in: clients) {
+            guard await coordinator?.giveSizeControl(to: heir) == true else { return false }
+        }
         previousController = nil
         return true
     }
@@ -356,10 +386,12 @@ private struct TerminalHost: UIViewRepresentable {
     let client: any DaemonClient
     let target: PtyTarget
     let bridge: TerminalBridge
+    let mayReattach: () -> Bool
     let onLink: (TerminalLink) -> Void
 
     func makeCoordinator() -> TerminalHostCoordinator {
         let c = TerminalHostCoordinator(client: client, target: target, bridge: bridge, onLink: onLink)
+        c.mayReattach = mayReattach
         bridge.coordinator = c
         return c
     }
@@ -424,6 +456,8 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
     private var quiet: Task<Void, Never>?
     /// The last ending was a lost connection: coming back to the app tries again.
     private var canReattach = false
+    /// Asked before attaching again unasked.
+    var mayReattach: () -> Bool = { true }
     /// The Mac took the size back while this terminal was open: it keeps it, also after a lost connection.
     private var reclaimed = false
     private var startedAt = ContinuousClock.now
@@ -509,7 +543,7 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
             if connection.hasUnansweredInput { bridge.lostInput = .now }
             canReattach = connection.canReattach
             drop()
-            guard canReattach, let delay = reattach.lost() else {
+            guard canReattach, mayReattach(), let delay = reattach.lost() else {
                 quiet?.cancel()
                 quiet = nil
                 link = .ended(why)
@@ -546,7 +580,7 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
                 drop()
                 connect()
             }
-        } else if canReattach {
+        } else if canReattach, mayReattach() {
             reattach.startOver()
             if case .ended = link { link = .reattaching }
             connect()
@@ -567,7 +601,7 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
         if before == .primary, role == .viewer { reclaimed = true }
         if role == .primary { reclaimed = false }
         bridge.info.role = role
-        bridge.info.clientId = clientId
+        bridge.attached(as: clientId)
         sizePoll?.cancel()
         switch role {
         case .primary:
@@ -606,8 +640,14 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
         apply(answer)
     }
 
+    func sizeClients() async -> [TerminalClient]? {
+        guard let id = target.sizeControlId else { return nil }
+        return try? await client.sizeControl(threadId: id).clients
+    }
+
     private func apply(_ answer: SizeControlResponse) {
         bridge.info.controller = answer.controller
+        if bridge.info.role == .primary { bridge.previousController = bridge.heir(in: answer.clients) }
         guard bridge.info.role == .viewer else { return }
         if let c = answer.controller, c.clientID != bridge.info.clientId {
             zoom?.setGrid(TerminalSizing.Grid(cols: c.cols, rows: c.rows))

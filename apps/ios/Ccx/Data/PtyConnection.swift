@@ -46,6 +46,7 @@ final class PtyConnection {
     /// Typed before there was a socket (a branch shell is opened first); sent once attached.
     private var early: [UInt8] = []
     private var checking = false
+    private var framesHeard = 0
     private var awaitingAnswer = false
 
     /// How long the daemon may take to answer an attach.
@@ -85,8 +86,11 @@ final class PtyConnection {
         guard let socket, state == .ready, !checking else { return }
         checking = true
         Task { [weak self] in
-            let alive = await SocketPing.ping(socket, timeout: timeout)
+            let before = self?.framesHeard
+            let answered = await SocketPing.ping(socket, timeout: timeout)
             guard let self else { return }
+            // The answer waits behind the output on its way: on a slow line that itself is the sign of life.
+            let alive = answered || self.framesHeard != before
             self.checking = false
             guard self.socket === socket else { return }
             if alive {
@@ -227,6 +231,7 @@ final class PtyConnection {
 
     private func handle(_ message: URLSessionWebSocketTask.Message) {
         hasUnansweredInput = false
+        framesHeard += 1
         switch message {
         case .data(let data):
             onOutput(ArraySlice(data))

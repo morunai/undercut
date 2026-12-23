@@ -586,8 +586,14 @@ final class TerminalPool {
         for key in sessions.keys where !targets.contains(key) { close(key) }
     }
 
+    /// The daemon is back. What ended there stays ended: attaching would start it again.
     func reconnectAll() {
-        for s in sessions.values { s.reconnectIfNeeded() }
+        for s in sessions.values {
+            switch s.phase {
+            case .closed, .failed: if s.shouldReattach?() ?? true { s.reconnectIfNeeded() }
+            default: s.reconnectIfNeeded()
+            }
+        }
     }
 
     var all: [TerminalSession] { Array(sessions.values) }

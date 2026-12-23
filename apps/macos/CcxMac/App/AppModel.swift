@@ -358,6 +358,8 @@ final class AppModel {
                     // Not worth retrying: the key is gone for good. Stop and offer pairing again.
                     self.remoteRevoked = true
                     self.store.stop()
+                    self.daemon.stopRemote()
+                    for s in self.terminals.all { self.terminals.close(s.target) }
                     return
                 }
                 let ms = Int((Double(elapsed.components.attoseconds) / 1e15).rounded()) + Int(elapsed.components.seconds) * 1000
@@ -727,6 +729,9 @@ final class AppModel {
                 guard let t = self?.store.thread(id) else { return true }
                 return TabExitState.of(t) == nil
             }
+        }
+        if case .terminal(let id) = target, s.shouldReattach == nil {
+            s.shouldReattach = { [weak self] in self?.store.state.terminals.first { $0.id == id }?.exited != true }
         }
         return s
     }

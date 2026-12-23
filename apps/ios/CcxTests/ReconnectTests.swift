@@ -105,6 +105,38 @@ struct ReconnectTests {
 
     // MARK: The terminal
 
+    @Test func theSizeGoesToAScreenThatIsStillThere() {
+        func client(_ id: String, remote: Bool) -> TerminalClient {
+            TerminalClient(clientID: id, cols: 119, deviceID: nil, remote: remote, role: .viewer, rows: 35)
+        }
+        let bridge = TerminalBridge()
+        bridge.attached(as: "old")
+        bridge.attached(as: "new")
+        bridge.previousController = "mac-1"
+        let ghost = client("old", remote: true), me = client("new", remote: true)
+        #expect(bridge.heir(in: [ghost, me, client("mac-2", remote: false), client("mac-1", remote: false)]) == "mac-1")
+        // The Mac attached again under another id.
+        #expect(bridge.heir(in: [ghost, me, client("pad", remote: true), client("mac-2", remote: false)]) == "mac-2")
+        #expect(bridge.heir(in: [ghost, me]) == nil)
+    }
+
+    @Test func whatEndedDoesNotStartAgainUnasked() async throws {
+        let server = try await PtyServer()
+        let terminal = AttachedTerminal(server)
+        await until { terminal.coordinator.link == .ready }
+        terminal.coordinator.mayReattach = { false }
+        server.dropAll()
+        await until { terminal.coordinator.link != .ready }
+        if case .ended = terminal.coordinator.link {} else { Issue.record("\(terminal.coordinator.link)") }
+        terminal.coordinator.wake()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(server.attaches == 1)
+        terminal.coordinator.reconnect()
+        await until { terminal.coordinator.link == .ready }
+        #expect(server.attaches == 2)
+        terminal.coordinator.disconnect()
+    }
+
     @Test func aTerminalTriesAFewTimesAndStartsOverAfterAGoodConnection() {
         var r = TerminalReattach()
         let now = ContinuousClock.now

@@ -87,7 +87,10 @@ final class MacPtyConnection: @unchecked Sendable {
     /// Ends a socket to another Mac that no longer answers, so the terminal attaches again.
     @MainActor
     func check() async {
-        guard isRemote, let socket, await !SocketPing.ping(socket) else { return }
+        guard isRemote, let socket else { return }
+        let heard = framesReceived
+        // The answer waits behind the output on its way: on a slow line that itself is the sign of life.
+        guard await !SocketPing.ping(socket), lock.withLock({ framesReceived }) == heard else { return }
         socket.cancel(with: .goingAway, reason: nil)
         if self.socket === socket { finish(.failed("The connection was lost")) }
     }

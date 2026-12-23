@@ -89,7 +89,7 @@ struct TerminalDrawer: View {
                 ZStack {
                     TerminalContainer(session: session, padding: CGFloat(max(6, settings.padding - 4)),
                                       background: settings.wellBackground, blur: settings.blurRadius, focusOnAppear: false)
-                    DrawerConnectionOverlay(session: session)
+                    DrawerConnectionOverlay(session: session, exited: current.exited == true)
                 }
                 .id(current.id)
             }
@@ -211,9 +211,23 @@ enum DrawerText {
 
 private struct DrawerConnectionOverlay: View {
     var session: TerminalSession
+    /// Its shell ended; attaching starts a new one.
+    var exited: Bool
 
     var body: some View {
         switch session.phase {
+        case .ready where exited, .closed where exited, .failed where exited:
+            VStack {
+                Spacer()
+                HStack(spacing: 10) {
+                    Text("The shell ended.").font(.system(size: 12)).foregroundStyle(Chrome.textSecondary)
+                    Button("Restart Shell") { session.connect() }.buttonStyle(SecondaryButtonStyle())
+                        .accessibilityIdentifier("drawer.restart")
+                }
+                .padding(10)
+                .background(.ultraThinMaterial, in: .rect(cornerRadius: 10))
+                .padding(.bottom, 12)
+            }
         case .ready, .waitingForLayout: EmptyView()
         case .connecting: ProgressView().controlSize(.small)
         case .closed(let why), .failed(let why):
