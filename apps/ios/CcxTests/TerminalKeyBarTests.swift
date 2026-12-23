@@ -93,6 +93,14 @@ struct TerminalKeyBarTests {
         }
     }
 
+    /// Scrolled back in tmux, on any screen: the top row ends in its place.
+    @Test func historyIsSeenOnTheTopRow() {
+        #expect(TerminalBridge.showsHistory(topRow: "  some output                    [9/1980]"))
+        #expect(!TerminalBridge.showsHistory(topRow: "  some output                    [0/1980]"))
+        #expect(!TerminalBridge.showsHistory(topRow: "see [9/1980] in the log"))
+        #expect(!TerminalBridge.showsHistory(topRow: nil))
+    }
+
     @Test func aDragBecomesWholeWheelReports() {
         var steps = WheelSteps()
         #expect(steps.take(0, step: 13) == 0)
