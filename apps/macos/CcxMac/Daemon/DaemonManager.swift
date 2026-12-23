@@ -148,6 +148,13 @@ final class DaemonManager {
         if let health, isManagedAndCurrent(health) {
             phase = .ready
             if !onboarded { defaults.set(true, forKey: "ccx.onboarded") }
+            // Signed out as the service sees it: the shell profile may hold the key. Asked beside the launch, not in it.
+            if daemonTools?.claude.signInState == .signedOut, daemonTools?.claude.ok == true {
+                Task { [weak self] in
+                    guard let self, self.prerequisites == nil else { return }
+                    self.prerequisites = await (self.shellProbe ?? self.installer.prerequisites)()
+                }
+            }
             return
         }
         if let health, isManaged(health), installer.bundled?.isOlder(than: health) == true {
@@ -339,6 +346,12 @@ final class DaemonManager {
 
     /// claude runs but the daemon could not verify its sign-in ("unknown"): a small note, never a blocking banner.
     var signInUnverified: Bool { daemonTools?.claude.signInUnverified ?? false }
+
+    /// Claude Code is not signed in for the service, and the shell profile sets an API key, Bedrock or Vertex: that is
+    /// why, since the service does not read the profile.
+    var backendOnlyInShell: Bool {
+        !isRemote && prerequisites?.backendInShell == true && daemonTools?.claude.ok == true && daemonTools?.claude.signInState == .signedOut
+    }
 
     /// Ready to start Claude: the daemon says so (older daemons: no missing local tools).
     var readyForClaude: Bool {

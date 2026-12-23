@@ -268,7 +268,7 @@ struct WindowNotices: View {
             }
             .accessibilityIdentifier("banner.folderAccess")
         case .readiness:
-            if let tool = daemon.blockingTools.first { ReadinessBanner(tool: tool) }
+            if let tool = daemon.blockingTools.first { ReadinessBanner(tool: tool, backendInShell: daemon.backendOnlyInShell) }
         case .recovery:
             if let r = model.recoveryToShow { RecoveryBanner(recovery: r) }
         case .signIn:

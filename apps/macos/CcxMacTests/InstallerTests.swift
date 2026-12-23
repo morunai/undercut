@@ -38,6 +38,12 @@ final class InstallerTests: XCTestCase {
         let fish = DaemonInstaller.pathProbe(shell: "/opt/homebrew/bin/fish")
         XCTAssertEqual(fish.shell, "/opt/homebrew/bin/fish")
         XCTAssertTrue(fish.script.hasSuffix("end"))
+        // Whether a backend is set is asked without its value ever being written out.
+        XCTAssertTrue(DaemonInstaller.pathProbe(shell: "/bin/zsh").script.contains(#"[ -n "${ANTHROPIC_API_KEY:+1}${ANTHROPIC_AUTH_TOKEN:+1}${CLAUDE_CODE_USE_BEDROCK:+1}${CLAUDE_CODE_USE_VERTEX:+1}" ] && echo __CCX_BACKEND__;"#))
+        XCTAssertTrue(fish.script.contains("if set -q ANTHROPIC_API_KEY; or set -q ANTHROPIC_AUTH_TOKEN; or set -q CLAUDE_CODE_USE_BEDROCK; or set -q CLAUDE_CODE_USE_VERTEX; echo __CCX_BACKEND__; end;"))
+        for script in [fish.script, DaemonInstaller.pathProbe(shell: nil).script] {
+            for name in DaemonInstaller.backendVariables { XCTAssertFalse(script.contains("$\(name)"), "never its value") }
+        }
         XCTAssertEqual(DaemonInstaller.pathProbe(shell: "/opt/homebrew/bin/nu").shell, "/bin/zsh", "it speaks neither")
     }
 
@@ -565,6 +571,23 @@ final class DaemonManagerTests: XCTestCase {
         XCTAssertEqual(probes, 1)
         XCTAssertEqual(m.prerequisites, inShell)
         XCTAssertNil(m.lastReport)
+
+        // Signed out as the service sees it, with a key in the shell profile: said as that, not as "isn't signed in".
+        XCTAssertFalse(m.backendOnlyInShell)
+        var withKey = inShell
+        withKey.backendInShell = true
+        m.shellProbe = { withKey }
+        api.prerequisitesResult = tools(tmux: true, claudeSignedIn: false)
+        await m.recheckPrerequisites()
+        XCTAssertTrue(m.backendOnlyInShell)
+        let claude = tools(tmux: true, claudeSignedIn: false).prerequisites.claude
+        XCTAssertEqual(ToolCopy.title(claude), "Claude Code isn't signed in")
+        XCTAssertEqual(ToolCopy.title(claude, backendInShell: true), "\(Brand.name) can't see Claude Code's sign-in")
+        XCTAssertTrue(ToolCopy.detail(claude, backendInShell: true).contains("~/.claude/settings.json"))
+        XCTAssertTrue(ToolCopy.detail(claude).contains("~/.claude/settings.json"))
+        api.prerequisitesResult = tools(tmux: true)
+        await m.recheckPrerequisites()
+        XCTAssertFalse(m.backendOnlyInShell, "signed in now")
 
         let missing = tools(tmux: false).prerequisites
         XCTAssertTrue(DaemonManager.shellFinds(inShell, missingFrom: missing))
