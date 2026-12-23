@@ -526,12 +526,14 @@ private struct UserBubble: View {
         } else {
             VStack(alignment: .trailing, spacing: CCXSpace.s8) {
                 let sent = SentAttachments(message.text ?? "")
+                // The picture is shown above: not Claude Code's "[Image #1]" for it too.
+                let shown = message.images?.isEmpty == false ? SentAttachments.withoutImageMarks(sent.text) : sent.text
                 MessageImages(message: message, alignment: .trailing)
                 SentFileChips(files: sent.files)
-                if !sent.text.isEmpty {
-                    Clamped(height: 176, foldFrom: 352, isLong: sent.text.count > 600, more: "Show Full Message", button: .trailing,
+                if !shown.isEmpty {
+                    Clamped(height: 176, foldFrom: 352, isLong: shown.count > 600, more: "Show Full Message", button: .trailing,
                             isOpen: folds.ids.contains(message.uuid), toggle: { folds.toggle(message.uuid) }) {
-                        Text(LinkText.attributed(sent.text))
+                        Text(LinkText.attributed(shown))
                             .font(ChatStyle.body)
                             .foregroundStyle(Color.ccxTextPrimary)
                             .tint(Color.ccxTextLink)
