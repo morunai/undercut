@@ -39,6 +39,8 @@ final class AppStore {
     }
     /// Retry was tapped while offline, and the Mac has not answered yet.
     private(set) var retrying = false
+    /// A connection that worked is gone for more than a blip and is being made again; nothing is held back yet.
+    private(set) var isReconnecting = false
     /// A snapshot is in; until then an empty state says nothing about the Mac.
     private(set) var hasLoaded = false
     /// Bumped on every successful (re)connect; transcript views reload on change (events may have been missed).
@@ -58,6 +60,12 @@ final class AppStore {
     @ObservationIgnored var onAttention: ((Attention) -> Void)?
     /// The same for the app itself, one per thread, newest last; each goes once it is answered or read.
     private(set) var notices: [Attention] = []
+
+    /// The open thread whose question was just answered: its chat leads on to the next one that waits.
+    private var answeredThread: String?
+    @ObservationIgnored private var leadingOn: Task<Void, Never>?
+    /// The way on is on screen; the notice of a thread that waits would say it twice.
+    var showsNextWaiting = false
 
     @ObservationIgnored let client: any DaemonClient
     /// What is being written in each thread's composer.
@@ -104,6 +112,8 @@ final class AppStore {
     @ObservationIgnored private var offlineReason = ""
     /// How long a lost connection may take to come back before the app says "Offline".
     @ObservationIgnored var offlineGrace: Duration = .seconds(6)
+    /// How long of that nothing is said at all.
+    @ObservationIgnored var blipGrace: Duration = .seconds(2)
     @ObservationIgnored private var checking: Task<Bool, Never>?
     /// How long a prompt waits for a connection that is being made again.
     @ObservationIgnored var sendPatience: Duration = .seconds(12)
@@ -196,11 +206,13 @@ final class AppStore {
     private func reached() {
         goingOffline?.cancel()
         goingOffline = nil
+        isReconnecting = false
         connection = .connected(label: client.label)
         drafts.resume()
     }
 
-    /// A blip is not worth a banner: a connection that worked gets `offlineGrace` to come back first.
+    /// A blip is not worth a word: a connection that worked gets `offlineGrace` to come back first, and after `blipGrace`
+    /// the app says that it is at it.
     private func lost(_ reason: String) {
         offlineReason = reason
         guard autoReconnect, !stopped, case .connected = connection else {
@@ -208,11 +220,27 @@ final class AppStore {
             return
         }
         guard goingOffline == nil else { return }
-        goingOffline = Task { [weak self, offlineGrace] in
-            try? await Task.sleep(for: offlineGrace)
+        goingOffline = Task { [weak self, offlineGrace, quiet = min(blipGrace, offlineGrace)] in
+            await Self.wait(quiet)
+            guard !Task.isCancelled else { return }
+            if quiet < offlineGrace {
+                self?.isReconnecting = true
+                await Self.wait(offlineGrace - quiet)
+            }
             guard !Task.isCancelled, let self else { return }
             self.goingOffline = nil
+            self.isReconnecting = false
             self.connection = .offline(reason: self.offlineReason)
+        }
+    }
+
+    /// Waits that long with the app running. iOS can hold it still for hours in between: back on screen it would be
+    /// "Offline" at once, so the wait starts over then.
+    private static func wait(_ time: Duration) async {
+        while !Task.isCancelled {
+            let start = ContinuousClock.now
+            try? await Task.sleep(for: time)
+            if ContinuousClock.now - start < time + .seconds(1) { return }
         }
     }
 
@@ -519,6 +547,7 @@ final class AppStore {
         drafts.close()
         backoff?.cancel()
         goingOffline?.cancel()
+        isReconnecting = false
     }
 
     /// Retry now, without waiting for the next try.
@@ -728,6 +757,43 @@ final class AppStore {
             lastError = AppError("Couldn't \(decision.rawValue) the request", error)
             return false
         }
+    }
+
+    // MARK: On to the next that waits
+
+    /// Something is asked of you there: a permission, a question, a plan, the trust dialog.
+    func isWaiting(_ thread: CcxThread) -> Bool {
+        ThreadSections.needsYou(thread) || state.pendingPermission(forThread: thread.id) != nil
+    }
+
+    /// The same once Claude had a moment to ask on: requests of one turn often come in a row.
+    func answered(_ threadId: String, after pause: Duration) {
+        leadingOn?.cancel()
+        leadingOn = Task { [weak self] in
+            try? await Task.sleep(for: pause)
+            if !Task.isCancelled { self?.answered(threadId) }
+        }
+    }
+
+    /// The open thread waited and does not any more, here or in its terminal. One that ended was not answered.
+    func answered(_ threadId: String) {
+        guard let status = state.current.thread(threadId)?.status, status != .exited, status != .failed else { return }
+        answeredThread = threadId
+    }
+
+    /// It was left, or you write in it.
+    func forgetAnswer(in threadId: String) {
+        leadingOn?.cancel()
+        if answeredThread == threadId { answeredThread = nil }
+    }
+
+    /// After an answer in `threadId`: the thread that waits longest, for requests run out. Not one started outside: here
+    /// it can only be read.
+    func nextWaiting(after threadId: String) -> CcxThread? {
+        guard answeredThread == threadId, !isOffline, let open = state.thread(threadId), !isWaiting(open) else { return nil }
+        func since(_ t: CcxThread) -> Int { state.pendingPermission(forThread: t.id)?.createdAt ?? t.pendingInput?.since ?? t.updatedAt }
+        return state.threads.filter { $0.id != threadId && !$0.isUnmanaged && ThreadSections.needsYou($0) }
+            .min { (since($0), $0.id) < (since($1), $1.id) }
     }
 
     /// Resume an exited or dormant thread (`POST /v1/threads/:id/open`).

@@ -236,6 +236,49 @@ struct LostAnswerTests {
         store.stop()
     }
 
+    @Test func anAnswerLeadsOnToTheThreadThatWaitsLongest() throws {
+        let store = AppStore(client: client, autoReconnect: false)
+        store.apply(.snapshot(MockFixture.standard().state.snapshot))
+        let here = I.lazyResumeFork
+        func next() -> String? { store.nextWaiting(after: here)?.id }
+        #expect(next() == nil, "nothing was answered")
+        store.answered(here)
+        #expect(next() == nil, "it still waits itself")
+        let request = try #require(store.state.pendingPermission(forThread: here))
+        store.apply(.permission(request.patched(["status": .string("allowed")])))
+        store.apply(.threadStatus(threadId: here, status: .working))
+        #expect(next() == I.cartRounding)
+        store.apply(.threadStatus(threadId: I.cartRounding, status: .working))
+        #expect(next() == I.onboarding)
+        #expect(store.nextWaiting(after: I.recovery) == nil, "only where you answered")
+        store.forgetAnswer(in: I.recovery)
+        #expect(next() == I.onboarding)
+        let trust = try #require(store.state.thread(I.onboarding))
+        store.apply(.threadUpserted(trust.patched(["unmanaged": .bool(true)])))
+        #expect(next() == nil, "it can't be answered here")
+        store.apply(.threadUpserted(trust))
+        store.forgetAnswer(in: here)
+        #expect(next() == nil, "left, or something is written")
+        store.apply(.threadStatus(threadId: here, status: .exited))
+        store.answered(here)
+        #expect(next() == nil, "ended is not answered")
+    }
+
+    @Test func requestsInARowDoNotLeadOnInBetween() async throws {
+        let store = AppStore(client: client, autoReconnect: false)
+        store.apply(.snapshot(MockFixture.standard().state.snapshot))
+        let here = I.lazyResumeFork
+        let request = try #require(store.state.pendingPermission(forThread: here))
+        store.apply(.permission(request.patched(["status": .string("allowed")])))
+        store.apply(.threadStatus(threadId: here, status: .working))
+        store.answered(here, after: .milliseconds(50))
+        store.forgetAnswer(in: here)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.nextWaiting(after: here) == nil, "the next request came")
+        store.answered(here, after: .milliseconds(50))
+        await eventually("leads on after the pause") { store.nextWaiting(after: here) != nil }
+    }
+
     @Test func aFinishedTurnIsNoticedOnceAndUntilItIsRead() async throws {
         let store = await connected()
         store.apply(.threadStatus(threadId: id, status: .idle))

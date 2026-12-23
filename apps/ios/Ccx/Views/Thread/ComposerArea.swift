@@ -11,16 +11,19 @@ struct ComposerArea: View {
     var showTerminal: () -> Void = {}
     /// A prompt was delivered.
     var sent: () -> Void = {}
+    /// Felt once the Mac has the answer, not on the tap. Here, because the card can be gone by then.
+    @State private var answer: GivenAnswer?
 
     var body: some View {
         let permission = store.state.pendingPermission(forThread: thread.id)
+        let next = selection == .main ? store.nextWaiting(after: thread.id) : nil
         GlassEffectContainer(spacing: CCXSpace.s12) {
             VStack(spacing: CCXSpace.s8) {
                 if thread.awaitingTrust == true {
-                    TrustCard(thread: thread, showTerminal: showTerminal)
+                    TrustCard(thread: thread, showTerminal: showTerminal) { answer = $0 }
                         .transition(.blurReplace)
                 } else if let permission, !thread.isUnmanaged {
-                    PermissionCard(request: permission, showTerminal: showTerminal)
+                    PermissionCard(request: permission, showTerminal: showTerminal) { answer = $0 }
                         .id(permission.id)
                         .transition(.blurReplace)
                 } else if let question = thread.terminalQuestion(hasPermission: false) {
@@ -38,6 +41,10 @@ struct ComposerArea: View {
                 } else if isShellOnly {
                     StartClaudeCard(thread: thread, showTerminal: showTerminal)
                         .transition(.blurReplace)
+                }
+                if let next {
+                    NextWaitingButton(next: next)
+                        .transition(.opacity)
                 }
                 // A plain shell has nothing to chat with: the card above offers Start Claude instead of a dead field.
                 if !(isShellOnly && selection == .main) {
@@ -58,7 +65,9 @@ struct ComposerArea: View {
                 .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(false)
         }
+        .sensoryFeedback(trigger: answer) { _, new in new?.feedback }
         .animation(.smooth, value: permission?.id)
+        .animation(.smooth, value: next?.id)
         .animation(.smooth, value: thread.awaitingTrust)
         .animation(.smooth, value: thread.claudeRunning)
     }
@@ -89,10 +98,43 @@ enum SendBlock {
     }
 }
 
+/// After an answer: one tap to the thread that waits next. It goes once you write here instead.
+private struct NextWaitingButton: View {
+    @Environment(AppStore.self) private var store
+    @Environment(Router.self) private var router
+    let next: CcxThread
+
+    var body: some View {
+        Button { router.openThread(next.id, projectId: next.projectID) } label: {
+            HStack(spacing: CCXSpace.s6) {
+                Text("Next: \(next.title)")
+                    .foregroundStyle(Color.ccxTextSecondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .imageScale(.small)
+                    .foregroundStyle(Color.ccxTextTertiary)
+            }
+            .font(ChatStyle.meta.weight(.medium))
+            .padding(.horizontal, CCXSpace.s16)
+            .frame(minHeight: ChatStyle.composerButton)
+            .background(Color.ccxSurfaceRaised, in: .capsule)
+            .overlay(Capsule().strokeBorder(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
+            .frame(minHeight: Metrics.minTap)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Next: \(next.title)")
+        .accessibilityHint("Opens the next thread that waits for you")
+        .accessibilityIdentifier("composer.next")
+        .onAppear { store.showsNextWaiting = true }
+        .onDisappear { store.showsNextWaiting = false }
+    }
+}
+
 // MARK: - Composer
 
 /// The Claude app's composer: the text on top; below it "+", the model, how full the context is, and a round button that
-/// sends, or stops Claude while it works and nothing is written.
+/// sends. Stop comes and goes in the free room before them.
 private struct Composer: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openChatSheet) private var openSheet
@@ -104,6 +146,8 @@ private struct Composer: View {
 
     /// Taps on Send and Stop, felt under the finger.
     @State private var taps = 0
+    /// Prompts that came back.
+    @State private var unsent = 0
     @FocusState private var focused: Bool
     @State private var showPhotos = false
     @State private var photoItems: [PhotosPickerItem] = []
@@ -154,32 +198,33 @@ private struct Composer: View {
                     .padding(.bottom, CCXSpace.s2)
                     .padding(.horizontal, CCXSpace.s8)
                     .accessibilityIdentifier("composer.field")
-                HStack(spacing: CCXSpace.s4) {
+                HStack(spacing: 0) {
                     plusMenu
                     if let line, !readOnly {
                         ModelPill(line: line) { choosesModel = true }
                             .disabled(store.isOffline)
                     }
                     Spacer(minLength: 0)
+                    // Nothing makes room for it: a tap on Send as Claude starts, or on Stop as it ends, never meets the other.
+                    if working { stopButton }
                     if let percent = line?.contextPct {
                         Button { openSheet(.usage(threadId: thread.id)) } label: {
                             ContextRing(percent: percent)
                                 .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
-                                .contentShape(.circle)
+                                .composerTarget()
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Context, \(Int(percent.rounded())) percent used")
                         .accessibilityShowsLargeContentViewer { Label("Context \(Format.pct(percent)) used", systemImage: "gauge.with.dots.needle.33percent") }
                         .accessibilityIdentifier("thread.context")
-                        .padding(.trailing, CCXSpace.s4)
+                    } else if working {
+                        // The ring comes during a first turn: its place is kept, or it would come up where Stop was.
+                        Color.clear.frame(width: Metrics.minTap, height: Metrics.minTap).allowsHitTesting(false).accessibilityHidden(true)
                     }
-                    HStack(spacing: CCXSpace.s8) {
-                        if working { stopButton }
-                        if !working || !draft.isEmpty {
-                            sendButton(enabled: draft.isReady && !readOnly && blocked == nil, queues: working)
-                        }
-                    }
+                    sendButton(enabled: draft.isReady && !readOnly && blocked == nil, queues: working)
                 }
+                // The outer buttons keep their distance to the edge.
+                .padding(.horizontal, (ChatStyle.composerButton - Metrics.minTap) / 2)
             }
             .padding(CCXSpace.s8)
             .background {
@@ -196,6 +241,7 @@ private struct Composer: View {
         .animation(.snappy(duration: 0.18), value: draft.isEmpty)
         .animation(.snappy(duration: 0.18), value: working)
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
+        .sensoryFeedback(.error, trigger: unsent)
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: Attachments.maxCount,
                       matching: .images)
         .onChange(of: photoItems) { _, items in
@@ -223,7 +269,10 @@ private struct Composer: View {
             }
         }
         .onChange(of: focused) { _, now in if now { store.warmUp() } }
-        .onChange(of: draft.text) { store.warmUp() }
+        .onChange(of: draft.text) {
+            store.warmUp()
+            store.forgetAnswer(in: thread.id)
+        }
         .onDisappear { store.drafts.flush() }
         .sheet(isPresented: $choosesModel) { ModelSheet(threadId: thread.id) }
     }
@@ -265,7 +314,7 @@ private struct Composer: View {
                 .font(.system(size: 19, weight: .regular))
                 .foregroundStyle(Color.ccxTextPrimary)
                 .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
-                .contentShape(.circle)
+                .composerTarget()
         }
         .accessibilityLabel("More")
         .accessibilityIdentifier("composer.plus")
@@ -281,6 +330,7 @@ private struct Composer: View {
             .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
             .background(enabled ? Color.ccxActionPrimaryBg : Color.ccxChatControl, in: .circle)
             .symbolEffect(.variableColor.iterative, isActive: sending)
+            .composerTarget()
         Group {
             if queues {
                 Menu {
@@ -327,7 +377,7 @@ private struct Composer: View {
             }
             .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
             .background(Color.ccxChatControl, in: .circle)
-            .contentShape(.circle)
+            .composerTarget()
         }
         .buttonStyle(.plain)
         .disabled(stopping)
@@ -346,9 +396,23 @@ private struct Composer: View {
         taps += 1
         // A prompt starts a turn: get the keyboard out of the way of the reply. After one for the queue, more may follow.
         if interrupting || !store.isWorking(thread.id) { focused = false }
-        Task { await draft.send(through: store, interrupting: interrupting) }
+        Task {
+            switch await draft.send(through: store, interrupting: interrupting) {
+            case .sent?, nil: break
+            case .refused?, .failed?, .unsure?: unsent += 1
+            }
+        }
         // The chat shows it at once.
         Task { sent() }
+    }
+}
+
+private extension View {
+    /// 44 pt to hit around a button's 36: neighbours touch, and the row keeps its height.
+    func composerTarget() -> some View {
+        frame(width: Metrics.minTap, height: Metrics.minTap)
+            .contentShape(.rect)
+            .padding(.vertical, (ChatStyle.composerButton - Metrics.minTap) / 2)
     }
 }
 

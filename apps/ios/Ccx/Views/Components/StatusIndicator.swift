@@ -141,7 +141,7 @@ struct ConnectionPill: View {
 struct OfflineNotice: Equatable {
     var title: String
     var detail: String
-    /// The same in the banner's two lines.
+    /// The same in the banner's one line, and what its Retry menu and VoiceOver add.
     var banner: String
     var bannerDetail: String
     var symbol: String
@@ -186,57 +186,88 @@ struct OfflineView: View {
     }
 }
 
-/// Thin bar under the nav bar while the daemon is unreachable, over content that is still shown (stale): what
-/// happened, Retry now, or switch daemons. Every screen keeps a way out of "offline", except that of this iPhone itself.
+/// One quiet line under the bar while the Mac can't be reached, over content that is still shown (stale): in the layout, so
+/// it covers nothing, and never for a blip (`AppStore.blipGrace`). First it says that the app is reconnecting, then what
+/// happened, with Retry now, or another Mac when held. This iPhone being offline itself has no Retry.
 struct ConnectionBanner: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
     @State private var changing = false
+    /// What is on screen; it follows with an animation that the content below moves with.
+    @State private var shown: Line?
+    @State private var appeared = false
 
-    var body: some View {
-        // Around the banner: the question outlives it when the connection comes back meanwhile.
-        Group { banner }.confirmsDaemonChange($changing)
+    private enum Line: Equatable {
+        case reconnecting
+        case offline(OfflineNotice)
     }
 
-    @ViewBuilder private var banner: some View {
+    private var current: Line? {
         if case .offline(let reason) = store.connection {
-            let notice = OfflineNotice.of(reason: reason, phoneOffline: model.phoneOffline)
-            HStack(spacing: CCXSpace.s8) {
-                Image(systemName: notice.symbol)
-                    .foregroundStyle(CCXStatus.needsInput.fg)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(notice.banner)
-                        .font(CCXFont.label)
-                        .foregroundStyle(Color.ccxTextPrimary)
-                    Text(notice.bannerDetail)
-                        .font(CCXFont.meta)
-                        .foregroundStyle(Color.ccxTextTertiary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: CCXSpace.s8)
-                if notice.showsRetry {
-                    Menu {
-                        Button("Retry now", systemImage: "arrow.clockwise") { retry() }
-                        MacChoices(disconnecting: $changing)
-                    } label: {
-                        Text(store.retrying ? "Retrying…" : "Retry")
-                            .font(CCXFont.label)
-                    } primaryAction: {
-                        retry()
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(store.retrying)
-                    .accessibilityIdentifier("banner.retry")
-                }
-            }
-            .padding(.horizontal, CCXSpace.s16)
-            .padding(.vertical, CCXSpace.s8)
-            .background(Color.ccxSurfacePanel)
-            .overlay(alignment: .bottom) { Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline) }
-            .transition(.move(edge: .top).combined(with: .opacity))
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("banner.offline")
+            return .offline(OfflineNotice.of(reason: reason, phoneOffline: model.phoneOffline))
         }
+        return store.isReconnecting ? .reconnecting : nil
+    }
+
+    var body: some View {
+        let current = current
+        // The stack is there without a line too: the question outlives it when the connection comes back meanwhile.
+        VStack(spacing: 0) {
+            if let line = appeared ? shown : current { row(line) }
+        }
+        .onChange(of: current, initial: true) {
+            if appeared {
+                withAnimation(.smooth) { shown = current }
+            } else {
+                (shown, appeared) = (current, true)
+            }
+        }
+        .confirmsDaemonChange($changing)
+    }
+
+    private func row(_ line: Line) -> some View {
+        HStack(spacing: CCXSpace.s6) {
+            switch line {
+            case .reconnecting:
+                Text("Reconnecting…")
+            case .offline(let notice):
+                Image(systemName: notice.symbol).accessibilityHidden(true)
+                Text(notice.banner)
+                    .lineLimit(1)
+                    .accessibilityHint(notice.bannerDetail)
+                if notice.showsRetry { retryButton(notice) }
+            }
+        }
+        .font(CCXFont.label)
+        .foregroundStyle(Color.ccxTextSecondary)
+        .padding(.horizontal, CCXSpace.s16)
+        .frame(maxWidth: .infinity, minHeight: CCXSize.controlLg)
+        .background(Color.ccxSurfaceBase)
+        .transition(.opacity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(line == .reconnecting ? "banner.reconnecting" : "banner.offline")
+    }
+
+    private func retryButton(_ notice: OfflineNotice) -> some View {
+        Menu {
+            Section(notice.bannerDetail) {
+                Button("Retry now", systemImage: "arrow.clockwise") { retry() }
+            }
+            MacChoices(disconnecting: $changing)
+        } label: {
+            Text(store.retrying ? "Retrying…" : "Retry")
+                .font(CCXFont.label.weight(.semibold))
+                .foregroundStyle(store.retrying ? Color.ccxTextTertiary : .ccxTextPrimary)
+                .padding(.horizontal, CCXSpace.s8)
+                .frame(minWidth: Metrics.minTap, minHeight: Metrics.minTap)
+                .contentShape(.rect)
+                .padding(.vertical, (CCXSize.controlLg - Metrics.minTap) / 2)
+        } primaryAction: {
+            retry()
+        }
+        .buttonStyle(.plain)
+        .disabled(store.retrying)
+        .accessibilityIdentifier("banner.retry")
     }
 
     private func retry() {

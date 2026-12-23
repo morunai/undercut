@@ -35,6 +35,8 @@ private struct ConnectedRoot: View {
                 .navigationDestination(for: Route.self) { route in
                     switch route {
                     case .thread(let id): ThreadScreen(threadId: id)
+                            // From one thread straight to another nothing of the first is kept: its sheets, chat or terminal.
+                            .id(id)
                     }
                 }
         }

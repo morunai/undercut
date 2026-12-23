@@ -83,7 +83,7 @@ struct NewThreadSheet: View {
                             .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(Color.ccxTextLink)
+                    .foregroundStyle(Color.ccxTextPrimary)
                     .disabled(creating != nil || store.isOffline)
                     .accessibilityIdentifier("new.group")
                 }
@@ -428,8 +428,11 @@ private struct CreateFromView: View {
                                         .padding(.vertical, CCXSpace.s6)
                                         .foregroundStyle(base == chip ? Color.ccxActionPrimaryFg : Color.ccxTextPrimary)
                                         .background(base == chip ? Color.ccxActionPrimaryBg : Color.ccxFillSelected, in: .capsule)
+                                        .frame(minHeight: Metrics.minTap)
+                                        .contentShape(.rect)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(base == chip ? .isSelected : [])
                                 .accessibilityIdentifier("base.chip.\(chip)")
                             }
                         }

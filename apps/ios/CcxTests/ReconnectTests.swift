@@ -69,6 +69,29 @@ struct ReconnectTests {
         run.cancel()
     }
 
+    /// First nothing, then that it is reconnecting, then offline.
+    @Test func aLossIsSaidInSteps() async {
+        let client = SwitchedClient(failing: false)
+        let store = AppStore(client: client)
+        (store.blipGrace, store.offlineGrace) = (.seconds(1), .seconds(2))
+        let run = Task { await store.run() }
+        await until { store.connectionEpoch == 1 }
+        client.failing = true
+        client.dropStream()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(!store.isReconnecting && !store.isOffline)
+        await until { store.isReconnecting }
+        #expect(store.isReconnecting && !store.isOffline)
+        await until { store.isOffline }
+        #expect(store.isOffline && !store.isReconnecting)
+        client.failing = false
+        store.wake()
+        await until { store.connectionEpoch == 2 }
+        #expect(!store.isReconnecting && !store.isOffline)
+        store.stop()
+        run.cancel()
+    }
+
     @Test func onlyAnotherOrARegainedNetworkIsWorthReconnecting() {
         let wifi = NetworkWatcher.Path(online: true, interfaces: ["en0"])
         let cellular = NetworkWatcher.Path(online: true, interfaces: ["pdp_ip0"])

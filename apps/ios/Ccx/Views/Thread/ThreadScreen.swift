@@ -59,6 +59,7 @@ struct ThreadScreen: View {
             if router.path.last == .thread(threadId) { router.path.removeLast() }
         }
         .onAppear(perform: consumeDeepLink)
+        .onDisappear { store.forgetAnswer(in: threadId) }
         // Opened from a notification while something lies over it: show what it is about.
         .onChange(of: router.arrivals) {
             (sheet, laneTerminal, renaming, deleting) = (nil, nil, nil, nil)
@@ -82,6 +83,9 @@ struct ThreadScreen: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onChange(of: tab) { router.tabs[threadId] = tab }
+        .onChange(of: store.isWaiting(thread)) { _, waits in
+            if waits { store.forgetAnswer(in: threadId) } else { store.answered(threadId, after: .seconds(1.2)) }
+        }
         .navigationTitle(thread.title)
         .navigationBarTitleDisplayMode(.inline)
         // The bar's glass follows what is behind it; the labels on it are light at all times.

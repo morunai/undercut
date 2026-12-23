@@ -25,6 +25,15 @@ struct HomeFeedTests {
         #expect(HomeFeed.sections([]).isEmpty)
     }
 
+    @Test func aThreadAtRestSaysItsLastUnreadLine() {
+        let said: [String: JSONValue?] = ["unread": .object(["at": .number(1), "text": .string("The export is ready.")])]
+        #expect(ThreadRow.news(thread("1", .idle).patched(said)) == "The export is ready.")
+        #expect(ThreadRow.news(thread("1", .done).patched(said)) == "The export is ready.")
+        #expect(ThreadRow.news(thread("1", .idle)) == nil)
+        #expect(ThreadRow.news(thread("1", .working).patched(said)) == nil, "it writes something new")
+        #expect(ThreadRow.news(thread("1", .failed).patched(said)) == nil, "that it failed matters more")
+    }
+
     @Test func searchMatchesEveryWordInTitleProjectOrBranch() {
         let threads = [
             thread("1", .idle, project: "s", title: "Sửa giỏ hàng", branch: "fix/cart"),

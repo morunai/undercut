@@ -14,9 +14,13 @@ struct DeleteSheet: View {
     @State private var removeFolder = false
     @State private var deleteBranch = false
     @State private var working = false
+    @State private var visit = Visit()
     @State private var failure: String?
     @State private var contentHeight: CGFloat = 0
     @State private var buttonsHeight: CGFloat = 0
+
+    /// Read by a removal that outlives the sheet.
+    private final class Visit { var isOver = false }
 
     enum Phase {
         case loading
@@ -78,14 +82,24 @@ struct DeleteSheet: View {
         }
         .presentationDetents(detents)
         .sheetSurface()
-        .interactiveDismissDisabled(working)
+        .interactiveDismissDisabled(working && !runsOnTheMac)
+        // Opened again during a removal that has now ended: there is nothing left to remove.
+        .onChange(of: isGone) { _, gone in if gone, !working, case .project = phase { dismiss() } }
         .task { await load() }
         // Also when the receipt is swiped away.
-        .onDisappear { if case .done = phase { onDeleted(object) } }
+        .onDisappear {
+            visit.isOver = true
+            if case .done = phase { onDeleted(object) }
+        }
         .accessibilityIdentifier("delete.sheet")
     }
 
     private var isProject: Bool { if case .project = object { true } else { false } }
+
+    /// A large project's removal is the Mac's job, which can take minutes: nobody has to stay for it.
+    private var runsOnTheMac: Bool { if case .project(let id, _) = object { store.projectJobs[id] != nil } else { false } }
+
+    private var isGone: Bool { if case .project(let id, _) = object { store.state.project(id) == nil } else { false } }
 
     /// As high as what it says, with the title bar.
     private var detents: Set<PresentationDetent> { [.height(max(240, contentHeight + buttonsHeight + 60)), .large] }
@@ -236,11 +250,11 @@ struct DeleteSheet: View {
 
     private var cancelButton: some View {
         Button { dismiss() } label: {
-            Text("Cancel").font(CCXFont.bodyStrong).frame(maxWidth: .infinity)
+            Text(runsOnTheMac ? "Close" : "Cancel").font(CCXFont.bodyStrong).frame(maxWidth: .infinity)
         }
         .buttonStyle(.glass)
         .keyboardShortcut(.cancelAction)
-        .disabled(working)
+        .disabled(working && !runsOnTheMac)
         .accessibilityIdentifier("delete.cancel")
     }
 
@@ -255,7 +269,7 @@ struct DeleteSheet: View {
         }
         .buttonStyle(.bordered)
         .tint(Color.ccxActionDestructiveText)
-        .disabled(!ready || working)
+        .disabled(!ready || working || runsOnTheMac)
         .accessibilityIdentifier("delete.confirm")
     }
 
@@ -317,6 +331,14 @@ struct DeleteSheet: View {
             working = false
             switch outcome {
             case .deleted(let receipt):
+                guard !visit.isOver else {
+                    // Closed meanwhile: only what stayed on the Mac is still worth a word.
+                    if !receipt.keptPaths.isEmpty {
+                        store.lastError = AppError(message: "“\(receipt.title)” is removed. Some of its folders stay on your Mac.",
+                                                   details: receipt.keptPaths.map(Format.shortPath).joined(separator: "\n"))
+                    }
+                    return
+                }
                 phase = .done(receipt)
                 // Gone from the list says it all, unless something stayed on the Mac.
                 if receipt.keptPaths.isEmpty {
@@ -325,6 +347,7 @@ struct DeleteSheet: View {
                 }
             case .needsForce(let why), .failed(let why):
                 failure = why
+                if visit.isOver { store.lastError = AppError(message: why) }
             }
         }
     }
@@ -376,10 +399,13 @@ private struct ReceiptView: View {
                             copied = path
                         } label: {
                             Image(systemName: copied == path ? "checkmark" : "doc.on.doc")
+                                .frame(width: Metrics.minTap, height: Metrics.minTap)
+                                .contentShape(.rect)
+                                .padding(-CCXSpace.s12)
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(Color.ccxTextSecondary)
-                        .accessibilityLabel("Copy path")
+                        .accessibilityLabel(copied == path ? "Copied" : "Copy path")
                     }
                 }
                 .padding(.horizontal, CCXSpace.s16)

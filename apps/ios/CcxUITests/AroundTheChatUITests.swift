@@ -28,6 +28,35 @@ final class AroundTheChatUITests: XCTestCase {
     }
 
     @MainActor
+    func testAfterAnAnswerTheNextThreadThatWaitsIsOneTapAway() {
+        let app = launch(["-ccxScreen", "permission"])
+        let deny = app.element("permission.deny"), next = app.element("composer.next")
+        XCTAssertTrue(deny.waitForExistence(timeout: 10))
+        XCTAssertFalse(next.exists)
+        deny.tap()
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        XCTAssertEqual(next.label, "Next: fix-cart totals rounding")
+        XCTAssertGreaterThanOrEqual(next.frame.height, 44)
+        screenshot(app, "around-9-next")
+        next.tap()
+        wait(for: app.element("thread.title"), "label CONTAINS %@", "fix-cart totals rounding", timeout: 5)
+        wait(for: next, "exists == false", timeout: 5)
+    }
+
+    @MainActor
+    func testWritingTakesTheWayToTheNextThreadAway() {
+        let app = launch(["-ccxScreen", "permission"])
+        let deny = app.element("permission.deny"), next = app.element("composer.next")
+        XCTAssertTrue(deny.waitForExistence(timeout: 10))
+        deny.tap()
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        app.element("composer.field").tap()
+        app.element("composer.field").typeText("then")
+        wait(for: next, "exists == false", timeout: 5)
+        XCTAssertTrue(app.element("thread.title").label.contains("lazy resume on tab open"))
+    }
+
+    @MainActor
     func testAnUnreadThreadIsMarkedReadFromItsMenu() {
         let app = launch(["-ccxScreen", "threads", "-ccxProject", "prj_acme"])
         let row = app.element("thread.row.thr_sk_1302")

@@ -39,22 +39,29 @@ struct ThreadRow: View {
                     if ThreadSections.needsYou(t), let asked = ThreadRequest(t, permission: store.state.pendingPermission(forThread: id)) {
                         RequestPreview(asked: asked)
                     }
-                    line {
-                        if t.status == .working, !ThreadSections.needsYou(t), !store.isOffline { ClaudeSpark(size: 13).padding(.trailing, -CCXSpace.s2).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1.5 } }
-                        caption(t, activity: activity, subagents: running.count { $0.kind == .subagent })
-                            .font(.footnote)
-                            .foregroundStyle(Color.ccxTextTertiary)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityIdentifier(activity == nil ? "thread.caption" : "thread.activity")
-                        let pullRequests = store.state.pullRequests(id)
-                        if t.ports?.isEmpty == false || !running.isEmpty || !pullRequests.isEmpty {
-                            badges(t, running: running.count, pullRequests: pullRequests)
+                    let pullRequests = store.state.pullRequests(id)
+                    let said = caption(t, activity: activity, subagents: running.count { $0.kind == .subagent })
+                    let badged = t.ports?.isEmpty == false || !running.isEmpty || !pullRequests.isEmpty
+                    if said != nil || badged {
+                        line {
+                            if t.status == .working, !ThreadSections.needsYou(t), !store.isOffline {
+                                ClaudeSpark(size: 13)
+                                    .padding(.trailing, -CCXSpace.s2)
+                                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1.5 }
+                            }
+                            Text(said ?? "")
+                                .font(.footnote)
+                                .foregroundStyle(Color.ccxTextTertiary)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier(activity == nil ? "thread.caption" : "thread.activity")
+                            if badged { badges(t, running: running.count, pullRequests: pullRequests) }
                         }
                     }
                 }
             }
             .padding(.vertical, CCXSpace.s10)
+            .frame(minHeight: Metrics.minTap, alignment: .top)
             // In the margin, so that nothing moves when it is read.
             .overlay(alignment: .topLeading) {
                 if t.unread != nil {
@@ -92,8 +99,8 @@ struct ThreadRow: View {
         }
     }
 
-    /// "storefront · wants Edit": one text, so it truncates at its end.
-    private func caption(_ t: CcxThread, activity: ThreadActivity?, subagents: Int) -> Text {
+    /// "storefront · wants Edit": one text, so it truncates at its end. Nil: nothing worth saying, the time is beside the title.
+    private func caption(_ t: CcxThread, activity: ThreadActivity?, subagents: Int) -> AttributedString? {
         var out = AttributedString()
         func add(_ text: String, _ color: Color? = nil) {
             if !out.characters.isEmpty { out += AttributedString(" · ") }
@@ -111,12 +118,18 @@ struct ThreadRow: View {
             add("Working…", .ccxTextSecondary)
         } else if let parent {
             add("fork of \(parent.title)")
-        } else {
-            add(t.branch.flatMap { $0.isEmpty ? nil : $0 } ?? t.status.label)
+        } else if let branch = t.branch, !branch.isEmpty {
+            add(branch)
         }
         if t.isUnmanaged { add("read-only") }
         if let hint = store.state.forkedFromHint(t) { add(hint) }
-        return Text(out)
+        return out.characters.isEmpty ? nil : out
+    }
+
+    /// The last line of a reply nobody read yet, of a thread at rest.
+    static func news(_ t: CcxThread) -> String? {
+        guard [.idle, .done, .dormant].contains(t.status), let text = t.unread?.text, !text.isEmpty else { return nil }
+        return text
     }
 
     /// What needs saying about its status (patterns §1.2); nil at rest: the branch says more.
@@ -125,6 +138,8 @@ struct ThreadRow: View {
             let wants = ThreadSections.wants(t, permission: store.state.pendingPermission(forThread: t.id))
             return (showsProject ? wants : "Needs input · " + wants, showsProject ? nil : CCXStatus.needsInput.fg)
         }
+        // Before a note, which can be from long ago.
+        if let news = Self.news(t) { return (news, .ccxTextSecondary) }
         switch t.status {
         case .failed: return ("could not start", CCXStatus.failed.fg)
         case .exited:

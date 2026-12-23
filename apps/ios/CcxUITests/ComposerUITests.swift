@@ -97,17 +97,22 @@ final class ComposerUITests: XCTestCase {
     }
 
     @MainActor
-    func testStopReplacesSendWhileNothingIsWritten() {
+    func testStopAndSendKeepTheirPlaces() {
         let app = launch()
-        let stop = app.element("composer.stop")
+        let stop = app.element("composer.stop"), send = app.element("composer.send")
         XCTAssertTrue(stop.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.element("composer.send").exists)
+        XCTAssertFalse(send.isEnabled)
+        XCTAssertFalse(stop.frame.intersects(send.frame))
+        let places = (stop: stop.frame.midX, send: send.frame.midX)
         screenshot(app, "working")
         write(app, "a draft")
-        XCTAssertTrue(app.element("composer.send").isEnabled)
+        XCTAssertTrue(send.isEnabled)
         XCTAssertTrue(stop.isHittable) // also with a draft
+        XCTAssertEqual(stop.frame.midX, places.stop, accuracy: 1)
+        XCTAssertEqual(send.frame.midX, places.send, accuracy: 1)
         stop.tap()
         wait(for: stop, "exists == false", timeout: 5)
+        XCTAssertEqual(send.frame.midX, places.send, accuracy: 1)
         XCTAssertTrue(app.staticTexts["Stopped"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.element("chat.working").exists)
         XCTAssertEqual(app.element("composer.field").value as? String, "a draft")

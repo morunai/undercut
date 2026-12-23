@@ -59,7 +59,7 @@ struct HomeView: View {
             .overlay { empty }
             .safeAreaBar(edge: .top, spacing: 0) {
                 if !store.state.projects.isEmpty {
-                    VStack(spacing: CCXSpace.s4) {
+                    VStack(spacing: 0) {
                         ProjectChips(renaming: $renaming, deleting: $deleting)
                         ConnectionBanner()
                     }

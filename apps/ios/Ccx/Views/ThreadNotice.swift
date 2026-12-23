@@ -10,7 +10,7 @@ struct ThreadNotice: View {
 
     var body: some View {
         let open = router.openThreadId
-        let others = open == nil ? [] : store.notices.filter { $0.threadId != open }
+        let others = open == nil ? [] : store.notices.filter { $0.threadId != open && !($0.isWaiting && store.showsNextWaiting) }
         let notice = others.last { $0.isWaiting } ?? others.last
         ZStack {
             if let notice {

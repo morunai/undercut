@@ -7,6 +7,7 @@ struct ThreadIconSheet: View {
     @Environment(\.dismiss) private var dismiss
     let threadId: String
     @State private var query = ""
+    @State private var saving = false
 
     var body: some View {
         let icon = store.state.thread(threadId)?.icon
@@ -33,7 +34,7 @@ struct ThreadIconSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Automatic") { pick(nil) }
-                        .disabled(icon == nil)
+                        .disabled(icon == nil || saving)
                         .accessibilityHint("Follows the thread's title")
                         .accessibilityIdentifier("icon.automatic")
                 }
@@ -60,13 +61,18 @@ struct ThreadIconSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(saving)
         .accessibilityLabel(kind.label)
         .accessibilityAddTraits(chosen ? .isSelected : [])
         .accessibilityIdentifier("icon.\(kind.rawValue)")
     }
 
     private func pick(_ kind: WorkKind?) {
-        dismiss()
-        Task { await store.setIcon(threadId, kind) }
+        saving = true
+        Task {
+            // Not before the answer: a sheet on its way out takes the error with it.
+            if await store.setIcon(threadId, kind) { dismiss() }
+            saving = false
+        }
     }
 }

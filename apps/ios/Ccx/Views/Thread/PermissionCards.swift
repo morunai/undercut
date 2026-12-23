@@ -1,5 +1,21 @@
 import SwiftUI
 
+/// An answer on its way out of a card, for the feel of it.
+struct GivenAnswer: Equatable {
+    enum Outcome { case approved, denied, notSent }
+
+    let outcome: Outcome
+    let id = UUID()
+
+    var feedback: SensoryFeedback {
+        switch outcome {
+        case .approved: .success
+        case .denied: .impact(weight: .medium)
+        case .notSent: .error
+        }
+    }
+}
+
 /// In-app permission prompt (SPEC §6, patterns §24). The decision is bound to id + threadId + inputDigest
 /// (ADR 0002 D15); the TUI can answer too, first answer wins. The same decision can come from the push actions.
 /// It says what is about to happen: the command, the lines that change, the plan. A question can only be answered in the
@@ -8,6 +24,7 @@ struct PermissionCard: View {
     @Environment(AppStore.self) private var store
     let request: PermissionRequest
     let showTerminal: () -> Void
+    let answered: (GivenAnswer) -> Void
 
     @State private var resolving: PermissionDecision?
     @State private var reviewing = false
@@ -34,7 +51,6 @@ struct PermissionCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(questions.isEmpty ? "Permission request for \(request.toolName)" : "Claude has a question")
-        .sensoryFeedback(.impact(weight: .light), trigger: resolving) { _, new in new != nil }
         .sheet(isPresented: $reviewing) {
             if let diff { review(diff, path: input["file_path"]?.stringValue ?? "") }
         }
@@ -147,10 +163,13 @@ struct PermissionCard: View {
     }
 
     private func resolve(_ decision: PermissionDecision) {
+        guard resolving == nil else { return }
         resolving = decision
         Task {
-            await store.resolve(request.id, decision)
-            resolving = nil
+            let arrived = await store.resolve(request.id, decision)
+            answered(GivenAnswer(outcome: !arrived ? .notSent : decision == .allow ? .approved : .denied))
+            // Once it arrived the card only waits to be taken away: a second answer would be refused.
+            if !arrived { resolving = nil }
         }
     }
 }
@@ -275,6 +294,7 @@ struct TrustCard: View {
     @Environment(AppStore.self) private var store
     let thread: CcxThread
     let showTerminal: () -> Void
+    let answered: (GivenAnswer) -> Void
     @State private var sending = false
 
     var body: some View {
@@ -293,7 +313,8 @@ struct TrustCard: View {
                 Button {
                     sending = true
                     Task {
-                        await store.trust(thread.id)
+                        let arrived = await store.trust(thread.id)
+                        answered(GivenAnswer(outcome: arrived ? .approved : .notSent))
                         sending = false
                     }
                 } label: {
