@@ -5,6 +5,8 @@ import SwiftUI
 struct TabBarView: View {
     @Environment(AppModel.self) private var model
     @State private var width: CGFloat = 0
+    /// The window fills the screen: no traffic lights to keep clear of.
+    @State private var fullScreen = false
 
     /// Whether the tabs scroll: past a handful, and before that when the bar has less than about 110 pt for each
     /// (a narrow window, the Info panel open). `width` is the whole bar's, 0 before it is measured.
@@ -53,7 +55,7 @@ struct TabBarView: View {
         HStack(spacing: 6) {
             if model.columnVisibility == .detailOnly {
                 // Sidebar hidden: keep clear of the traffic lights.
-                Color.clear.frame(width: 70, height: 1)
+                if !fullScreen { Color.clear.frame(width: 70, height: 1) }
                 BarButton(symbol: "sidebar.left", help: "Show Sidebar (⌃⌘S)") { model.toggleSidebar() }
             }
             // Tabs shrink like Safari's; where they no longer fit they scroll instead of pushing the window wider than it is.
@@ -89,6 +91,13 @@ struct TabBarView: View {
         .frame(height: 40)
         .background(WindowDragArea())
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onAppear { fullScreen = model.window?.styleMask.contains(.fullScreen) == true }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { note in
+            if (note.object as? NSWindow) === model.window { fullScreen = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
+            if (note.object as? NSWindow) === model.window { fullScreen = false }
+        }
     }
 }
 
