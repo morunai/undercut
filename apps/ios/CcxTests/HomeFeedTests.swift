@@ -25,6 +25,17 @@ struct HomeFeedTests {
         #expect(HomeFeed.sections([]).isEmpty)
     }
 
+    @Test func whatFinishedUnreadComesBeforeWhatRuns() {
+        let news: [String: JSONValue?] = ["unread": .object(["at": .number(1)])]
+        let threads = [
+            thread("busy", .working).patched(news), thread("asks", .needsInput).patched(news), thread("read", .idle),
+            thread("new", .idle, updated: 1).patched(news), thread("newDone", .done, updated: 2).patched(news),
+        ]
+        let sections = HomeFeed.sections(threads)
+        #expect(sections.map(\.kind) == [.waiting, .finished, .working, .recent])
+        #expect(sections.map { $0.threads.map(\.id) } == [["asks"], ["newDone", "new"], ["busy"], ["read"]])
+    }
+
     @Test func aThreadAtRestSaysItsLastUnreadLine() {
         let said: [String: JSONValue?] = ["unread": .object(["at": .number(1), "text": .string("The export is ready.")])]
         #expect(ThreadRow.news(thread("1", .idle).patched(said)) == "The export is ready.")

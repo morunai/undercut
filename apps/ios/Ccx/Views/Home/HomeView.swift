@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Every thread of every project in one list: what waits for you, what works, the recent ones, and Done, folded. The chips
-/// on top narrow it to a project, whose groups are then the sections (shared fold state, a folded group still lists what
-/// waits for you) with forks indented under their root (see `ThreadSections`, `ThreadTree`).
+/// Every thread of every project in one list: what waits for you, what finished and is unread, what works, the recent ones,
+/// and Done, folded. The chips on top narrow it to a project, whose groups are then the sections (shared fold state, a
+/// folded group still lists what waits for you) with forks indented under their root (see `ThreadSections`, `ThreadTree`).
 struct HomeView: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model

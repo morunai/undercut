@@ -3,7 +3,7 @@ import Foundation
 /// One section of the home list with every project shown.
 struct HomeSection: Identifiable, Sendable {
     enum Kind: String, Sendable {
-        case waiting, working, recent, done
+        case waiting, finished, working, recent, done
     }
 
     var kind: Kind
@@ -15,6 +15,7 @@ struct HomeSection: Identifiable, Sendable {
     var title: String {
         switch kind {
         case .waiting: "Waiting for you"
+        case .finished: "Finished"
         case .working: "Working"
         case .recent: "Recent"
         case .done: "Done"
@@ -27,8 +28,10 @@ struct HomeSection: Identifiable, Sendable {
 enum HomeFeed {
     static func kind(_ t: CcxThread) -> HomeSection.Kind {
         if ThreadSections.needsYou(t) { return .waiting }
+        if t.status == .working { return .working }
+        // Its turn ended and nobody read it yet; opening it moves it on to where it belongs.
+        if t.unread != nil { return .finished }
         switch t.status {
-        case .working: return .working
         case .done: return .done
         default: return .recent
         }
@@ -37,7 +40,7 @@ enum HomeFeed {
     /// Sections that have threads, in display order.
     static func sections(_ threads: [CcxThread], filter: ThreadFilter = .all) -> [HomeSection] {
         let byKind = Dictionary(grouping: threads.filter(filter.matches), by: kind)
-        return [HomeSection.Kind.waiting, .working, .recent, .done].compactMap { kind in
+        return [HomeSection.Kind.waiting, .finished, .working, .recent, .done].compactMap { kind in
             byKind[kind].map { HomeSection(kind: kind, threads: $0.sorted { ($0.updatedAt, $1.id) > ($1.updatedAt, $0.id) }) }
         }
     }
@@ -60,7 +63,7 @@ enum HomeFeed {
             switch kind(t) {
             case .waiting: out[t.projectID, default: .init()].input += 1
             case .working: out[t.projectID, default: .init()].working += 1
-            case .recent, .done: break
+            case .finished, .recent, .done: break
             }
         }
     }
