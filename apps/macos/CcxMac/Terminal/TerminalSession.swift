@@ -442,13 +442,12 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         }
     }
 
-    /// What a ⌘-clicked link opens. In another Mac's terminal a `file:` link names a file over there (never opened
-    /// here), and `localhost` is that Mac: its Tailscale address instead.
+    /// What a ⌘-clicked link opens: never a file (one that exists is shown in Finder above). In another Mac's
+    /// terminal `localhost` is that Mac: its Tailscale address instead.
     static func linkToOpen(_ link: String, remoteHost: String?) -> URL? {
         guard var url = URL(string: link), let scheme = url.scheme?.lowercased(),
-              ["http", "https", "file", "mailto"].contains(scheme) else { return nil }
+              ["http", "https", "mailto"].contains(scheme) else { return nil }
         guard let remoteHost else { return url }
-        if scheme == "file" { return nil }
         if ["localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"].contains(url.host()?.lowercased() ?? ""),
            var c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
             c.host = remoteHost
@@ -525,7 +524,7 @@ final class TerminalPool {
         s.view.fileFolders = { [weak self] in self?.folders?(target) }
         s.view.isScrolledBack = { [weak self] in self?.isScrolledBack?(target) ?? false }
         s.view.openFile = { [weak self] file in
-            if self?.onLink?(file.absoluteString, target) != true { NSWorkspace.shared.open(file) }
+            if self?.onLink?(file.absoluteString, target) != true { LinkRule.show(file) }
         }
         if let remote = (api as? MacDaemonClient)?.remote { s.remoteHost = remote.baseURL.host() }
         sessions[target] = s

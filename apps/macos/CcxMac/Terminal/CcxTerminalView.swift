@@ -96,7 +96,7 @@ final class CcxTerminalView: TerminalView {
         let folders = fileFolders?()
         if let file = folders.flatMap({ self.file(at: point, folders: $0) }) {
             add("Open “\(file.lastPathComponent)”") { [weak self] in
-                if let open = self?.openFile { open(file) } else { NSWorkspace.shared.open(file) }
+                if let open = self?.openFile { open(file) } else { LinkRule.show(file) }
             }
             add("Show in Finder") { [weak self] in self?.showInFinder(file) }
             add("Copy Path") { [weak self] in self?.setClipboard(file.path) }
