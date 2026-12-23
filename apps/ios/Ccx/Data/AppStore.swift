@@ -509,6 +509,14 @@ final class AppStore {
         try? await client.markThreadRead(threadId: threadId)
     }
 
+    func setDone(_ threadId: String, _ done: Bool) async {
+        do {
+            try await client.setThreadDone(threadId: threadId, done: done)
+        } catch {
+            lastError = AppError(done ? "Couldn't mark the thread done" : "Couldn't reopen the thread", error)
+        }
+    }
+
     func feedHidden(_ key: TranscriptKey) {
         shownFeeds.remove(key)
         client.watch(shownFeeds.keys)

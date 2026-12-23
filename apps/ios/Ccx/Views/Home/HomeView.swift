@@ -240,6 +240,12 @@ struct HomeView: View {
                         .disabled(store.isOffline)
                         .accessibilityIdentifier("thread.markRead")
                 }
+                Button(thread.status == .done ? "Reopen" : "Mark as Done",
+                       systemImage: thread.status == .done ? "arrow.uturn.backward" : "checkmark.circle") {
+                    Task { await store.setDone(thread.id, thread.status != .done) }
+                }
+                .disabled(store.isOffline)
+                .accessibilityIdentifier("thread.done")
                 Button("Rename…", systemImage: "pencil") { renaming = .thread(id: thread.id, title: thread.title) }
                 Button("Change Icon…", systemImage: "square.grid.3x3") { changingIcon = thread }
                 Button("Move to Group…", systemImage: "folder") { regrouping = thread }

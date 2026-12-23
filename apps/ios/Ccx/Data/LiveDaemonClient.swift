@@ -357,6 +357,10 @@ final class LiveDaemonClient: DaemonClient {
         _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH", body: ["read": true]))
     }
 
+    func setThreadDone(threadId: String, done: Bool) async throws {
+        _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH", body: ["done": done]))
+    }
+
     func moveThread(threadId: String, parentThreadId: String?) async throws {
         _ = try await send(request("v1/threads/\(escape(threadId))", method: "PATCH",
                                    body: ThreadMoveBody(parentThreadId: parentThreadId)))

@@ -165,6 +165,11 @@ actor MockDaemonClient: DaemonClient {
         emit(.threadUpserted(thread.patched(["unread": nil])))
     }
 
+    func setThreadDone(threadId: String, done: Bool) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        emit(.threadUpserted(thread.with(status: done ? .done : .idle, at: Date.now.epochMs)))
+    }
+
     func moveThread(threadId: String, parentThreadId: String?) async throws {
         guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
         if let parentThreadId {

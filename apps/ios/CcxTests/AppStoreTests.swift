@@ -127,6 +127,25 @@ struct AppStoreTests {
         #expect(store.state.thread(b.id)?.unread != nil)
     }
 
+    /// Done from the phone puts the thread in the Done section; Reopen takes it out.
+    @Test func aThreadIsMarkedDoneAndReopened() async throws {
+        let client = MockDaemonClient(options: .init(script: .none))
+        let store = AppStore(client: client)
+        let state = try await client.fetchState()
+        store.apply(.snapshot(state))
+        let events = await client.events()
+        let pump = Task { for await e in events { store.apply(e) } }
+        defer { pump.cancel() }
+        let id = try #require(state.threads.first { $0.status == .idle && $0.unread == nil }).id
+        await store.setDone(id, true)
+        for _ in 0..<100 where store.state.thread(id)?.status != .done { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.state.thread(id).map(HomeFeed.kind) == .done)
+        await store.setDone(id, false)
+        for _ in 0..<100 where store.state.thread(id)?.status == .done { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.state.thread(id).map(HomeFeed.kind) == .recent)
+        #expect(store.lastError == nil)
+    }
+
     /// The screen of a terminal closes with the terminal: it stays when the Mac could not stop it.
     @Test(arguments: [nil, 404, 503]) func aTerminalGoesOnlyWhenItIsStopped(status: Int?) async throws {
         let client = StoppingClient(status: status)
