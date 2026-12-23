@@ -2722,6 +2722,12 @@ export type DeleteWorktreePlan = {
      */
     ignoredFiles?: string[];
     /**
+     * Commits that go with the folder: made on no branch (a detached HEAD), or in a submodule
+     * and not pushed. Present → the folder is kept by default (`reason: unmerged`), and
+     * removing it needs `discardChanges` (409 `worktree_dirty` otherwise).
+     */
+    looseCommits?: number;
+    /**
      * ccx created this folder for the thread: only then can it be removed (removeWorktree).
      * Always set by daemons with the `branches` capability.
      */

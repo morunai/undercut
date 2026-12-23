@@ -454,6 +454,13 @@ describe("fork, prompt, status, updates", () => {
     });
     const { thread } = await probing.createThread({ worktree: true, repoPath: repo });
     await waitFor(() => store.getThread(thread.id)?.awaitingTrust);
+    // It waits for the user: lists, counts and notifications go by the status.
+    await waitFor(() => store.getThread(thread.id)?.status === "needs_input");
+    // Claude quit at the question: nothing is asked any more.
+    events.length = 0;
+    probing.setStatus(thread.id, "exited");
+    expect(store.getThread(thread.id)?.awaitingTrust).toBeUndefined();
+    expect(events.map((e) => e.type)).toEqual(["thread.status", "thread.updated"]);
     probing.dispose();
 
     const { thread: plain } = await svc.createThread({ worktree: true, repoPath: repo });
@@ -905,6 +912,47 @@ describe("deleteThread", () => {
     const res = await svc.deleteThread(thread.id, { force: false, removeWorktree: true, discardChanges: true });
     expect(res).toMatchObject({ windowKilled: true, worktreeRemoved: true, branchDeleted: true });
     expect(git(repo, "branch", "--list", thread.branch as string)).toBe("");
+  });
+
+  test("commits on no branch would go with the folder: it stays unless they are discarded", async () => {
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo, title: "detached" });
+    const path = thread.worktreePath as string;
+    git(path, "checkout", "-q", "--detach");
+    expect((await svc.previewDeleteThread(thread.id, { force: false })).worktree?.action).toBe("remove");
+    git(path, "commit", "-q", "--allow-empty", "-m", "only here");
+    const { worktree } = await svc.previewDeleteThread(thread.id, { force: false });
+    expect(worktree).toMatchObject({ action: "keep", reason: "unmerged", defaultChecked: false, looseCommits: 1 });
+    expect(worktree?.reasonText).toContain("1 commit on no branch");
+    await expectCode(svc.deleteThread(thread.id, { force: false, removeWorktree: true }), "worktree_dirty");
+    expect(await tmux.hasWindow(thread.id)).toBe(true);
+    // A branch holds them now.
+    git(path, "branch", "rescued");
+    expect((await svc.deleteThread(thread.id, { force: false })).worktreeRemoved).toBe(true);
+  });
+
+  test("a folder with submodules is removed too, but not with commits that were never pushed", async () => {
+    const lib = join(tempDir("svc-sub-"), "lib");
+    mkdirSync(lib);
+    git(lib, "init", "-q", "-b", "main");
+    git(lib, "commit", "-q", "--allow-empty", "-m", "lib");
+    const add = async (title: string) => {
+      const { thread } = await svc.createThread({ worktree: true, repoPath: repo, title });
+      const path = thread.worktreePath as string;
+      git(path, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "lib");
+      git(path, "commit", "-q", "-m", "add lib");
+      return { id: thread.id, path };
+    };
+    const clean = await add("with submodule");
+    expect((await svc.deleteThread(clean.id, { force: false })).worktreeRemoved).toBe(true);
+    expect(existsSync(clean.path)).toBe(false);
+
+    const work = await add("work in submodule");
+    git(join(work.path, "lib"), "commit", "-q", "--allow-empty", "-m", "not pushed");
+    git(work.path, "commit", "-q", "-a", "-m", "move lib");
+    expect((await svc.previewDeleteThread(work.id, { force: false })).worktree).toMatchObject({
+      action: "keep",
+      looseCommits: 1,
+    });
   });
 
   test("defaults: a dirty worktree stays; a clean one goes and an unmerged branch stays (aheadBy)", async () => {

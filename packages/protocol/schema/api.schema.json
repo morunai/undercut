@@ -1158,6 +1158,11 @@
           "type": "boolean",
           "description": "Default of the \"Remove the folder\" checkbox: owned, clean, no git-ignored files Git cannot restore (ignoredFiles; build output does not count), not shared, still the checkout ccx made."
         },
+        "looseCommits": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Commits that go with the folder: made on no branch (a detached HEAD), or in a submodule and not pushed. Present → the folder is kept by default (`reason: unmerged`), and removing it needs `discardChanges` (409 `worktree_dirty` otherwise)."
+        },
         "dirtyFiles": {
           "type": "integer",
           "minimum": 0,

@@ -292,7 +292,7 @@ describe("routes", () => {
       headers: AUTH,
     });
     expect((await make(true)(req, timed))?.status).toBe(201);
-    expect(limits).toEqual([120]);
+    expect(limits.at(-1)).toBe(120);
   });
 
   test("authentication first; absent service → 501", async () => {

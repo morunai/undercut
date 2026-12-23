@@ -80,9 +80,10 @@ export class EventStream {
     return this.sockets.size;
   }
 
-  /** Close every client but keep serving (token rotation, C13). */
+  /** Close every client but paired devices, whose own keys still count, and keep serving (token rotation, C13). */
   disconnectAll(code: number, reason: string): void {
     for (const ws of [...this.sockets]) {
+      if (ws.data.deviceId !== undefined) continue;
       this.close(ws);
       ws.close(code, reason);
     }

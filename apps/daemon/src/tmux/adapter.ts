@@ -14,6 +14,7 @@ import {
   DEFAULT_TMUX_SOCKET,
   type Env,
   TMUX_PLACEHOLDER_WINDOW,
+  TMUX_VIEW_SESSION_PREFIX,
   type TmuxAdapter,
   type TmuxOptions,
   type TmuxWindowInfo,
@@ -303,6 +304,14 @@ export class CliTmux implements TmuxAdapter {
     checkWindowName(name);
     // Only windows ccx created: a user window in session `ccx` is never killed.
     if (!(await this.listWindows()).some((w) => w.name === name && w.managed)) return false;
+    // tmux would move a terminal that shows this window to another one, and what is typed there with it.
+    const views = await this.run(["list-sessions", "-F", "#{session_name}\t#{window_name}"]);
+    for (const line of views.code === 0 ? views.stdout.split("\n") : []) {
+      const [session = "", shown] = line.split("\t");
+      if (shown === name && session.startsWith(TMUX_VIEW_SESSION_PREFIX)) {
+        await this.run(["kill-session", "-t", `=${session}`]);
+      }
+    }
     const r = await this.run(["kill-window", "-t", this.target(name)]);
     if (r.code !== 0) {
       if (!(await this.hasWindow(name))) return false;

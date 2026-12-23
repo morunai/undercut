@@ -195,6 +195,8 @@ interface Ctx {
 
 /** Silence allowed in the middle of an upload or a download. */
 const TRANSFER_IDLE_SECONDS = 120;
+/** A request without a body is silent while it is worked on: removing a large folder takes longer than Bun's 10 s. */
+const WORK_SECONDS = 240;
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 
@@ -791,7 +793,10 @@ export function createFetchHandler(deps: HttpDeps) {
     })
     .add("POST", ROUTES.pairingPoll.path, async ({ req, addr }) => {
       const input = await body(req, "PairingPollRequest");
-      return json(pairing().poll(input.pollToken, { address: addr, listener }));
+      const res = pairing().poll(input.pollToken, { address: addr, listener });
+      // Its old key may have failed here again and again before it was paired anew.
+      if (res.token !== undefined) authFailures?.clear(addr);
+      return json(res);
     });
 
   // ADR 0002 D1/D14: hook ingest and the statusline relay exist on the loopback listener only.
@@ -867,6 +872,7 @@ export function createFetchHandler(deps: HttpDeps) {
         "retry-after": "1",
       });
     }
+    if (req.headers.get("upgrade") === null) server.timeout?.(req, WORK_SECONDS);
     const res = await run(route.match, { req, url, server, cred, addr });
     return res && !local ? compressed(req, res) : res;
   };

@@ -394,6 +394,13 @@ describe("PTY WS protocol", () => {
       await waitUntil(() => mac.control.find((m) => m.type === "role" && m.role === "viewer"));
       await waitUntil(() => phone.control.find((m) => m.type === "role" && m.role === "primary"));
 
+      // Taken by hand, it is not lost to a Mac terminal that attaches later: that one can take over.
+      const later = await connect("cols=100&rows=30");
+      expect(later.ready.role).toBe("viewer");
+      expect(windowSize()).toBe("44x19");
+      expect(phone.control.filter((m) => m.type === "role")).toHaveLength(1);
+      later.c.close();
+
       await ws.giveSizeControl("thr_p2", mac.ready.clientId as string);
       await waitUntil(() => windowSize() === "119x35");
       await expect(ws.giveSizeControl("thr_p2", "pty-nope")).rejects.toMatchObject({ code: "not_found" });
@@ -403,6 +410,22 @@ describe("PTY WS protocol", () => {
       await ws.closeAll();
       server.stop(true);
     }
+  });
+
+  test("a terminal ends with its window: what is typed there reaches no other one", async () => {
+    await tmux.newWindow("thr_gone", cwd, {}, ["cat"]);
+    let out = "";
+    const session = await bridge().open("thr_gone", { cols: 60, rows: 20 }, (chunk) => {
+      out += new TextDecoder().decode(chunk);
+    });
+    session.write("here\r");
+    await waitUntil(() => out.includes("here"));
+    expect(await tmux.killWindow("thr_gone")).toBe(true);
+    await session.exited;
+    expect(await tmux.listViews()).not.toContain(session.viewSession);
+    // The next one shows the new window.
+    await tmux.newWindow("thr_gone", cwd, {}, ["cat"]);
+    await tmux.killWindow("thr_gone");
   });
 
   test("automatic size control: a phone alone sizes the window; a Mac that attaches takes over and hands it back", async () => {

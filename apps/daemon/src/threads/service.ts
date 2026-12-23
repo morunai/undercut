@@ -1228,6 +1228,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       if (current.awaitingTrust) {
         const updated = this.deps.store.updateThread(threadId, { awaitingTrust: false });
         this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+        if (updated.status === "needs_input") this.setStatus(threadId, "idle");
       }
     });
   }
@@ -1359,6 +1360,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
           if (!thread.awaitingTrust) {
             const updated = this.deps.store.updateThread(threadId, { awaitingTrust: true });
             this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+            // It waits for the user like any other question: lists, counts and notifications go by the status.
+            this.setStatus(threadId, "needs_input");
           }
           return;
         }
@@ -1407,7 +1410,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const worktree = plan.worktree;
       if (worktree?.action === "remove") {
         worktreeRemoved = await this.ignoreNotFound(() =>
-          wm.remove(project.repoPath, worktree.path, { force: plan.discard }),
+          wm.remove(project.repoPath, worktree.path, { force: plan.discard, submodules: true }),
         );
         const planned = plan.branch;
         if (planned?.action === "delete") {
@@ -2010,9 +2013,15 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     const before = this.requireThread(threadId);
     if (before.status === status) return before;
     const unread = unreadAfter(before, status, this.deps.clock.now());
-    const thread = this.deps.store.updateThread(threadId, { status, ...(unread !== undefined ? { unread } : {}) });
+    // Claude quit at the question whether to trust the folder.
+    const asked = before.awaitingTrust === true && (status === "exited" || status === "dormant");
+    const thread = this.deps.store.updateThread(threadId, {
+      status,
+      ...(unread !== undefined ? { unread } : {}),
+      ...(asked ? { awaitingTrust: false } : {}),
+    });
     this.deps.bus.publish("thread.status", { threadId, status, previousStatus: before.status }, threadId);
-    if (unread !== undefined) this.deps.bus.publish("thread.updated", { thread }, threadId);
+    if (unread !== undefined || asked) this.deps.bus.publish("thread.updated", { thread }, threadId);
     return thread;
   }
 

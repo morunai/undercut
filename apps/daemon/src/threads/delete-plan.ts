@@ -175,7 +175,9 @@ export async function planThreadDelete(
     ...(unique.length > 0 ? { ignoredFiles: unique.slice(0, LIST_MAX), ignoredCount: unique.length } : {}),
     ...(buildOutput.length > 0 ? { buildOutput: buildOutput.slice(0, LIST_MAX) } : {}),
   };
-  const defaultRemove = dirtyFiles === 0 && unique.length === 0;
+  const looseCommits = existsSync(path) ? await deps.git.looseCommits(path) : 0;
+  const loose = looseCommits > 0 ? { looseCommits } : {};
+  const defaultRemove = dirtyFiles === 0 && unique.length === 0 && looseCommits === 0;
   const remove = wantRemove ?? defaultRemove;
   const named = (list: readonly string[]) =>
     `${list.slice(0, 3).join(", ")}${list.length > 3 ? `, and ${list.length - 3} more` : ""}`;
@@ -195,7 +197,12 @@ export async function planThreadDelete(
   const defaultDelete = ownsBranch && merged === true && defaultRemove && branchSharers.length === 0;
   const del = ownsBranch && branchSharers.length === 0 && (wantDelete ?? (merged === true && remove));
 
-  const lost = [dirtyFiles > 0 ? plural(dirtyFiles, "uncommitted change") : "", ignoredText].filter(Boolean);
+  const lost = [
+    dirtyFiles > 0 ? plural(dirtyFiles, "uncommitted change") : "",
+    looseCommits > 0 ? `${plural(looseCommits, "commit")} on no branch` : "",
+    ignoredText,
+  ].filter(Boolean);
+  const kept = dirtyFiles > 0 ? "dirty" : looseCommits > 0 ? "unmerged" : "ignored_files";
   const worktree: DeleteWorktreePlan = remove
     ? {
         path,
@@ -203,6 +210,7 @@ export async function planThreadDelete(
         owned: true,
         defaultChecked: defaultRemove,
         dirtyFiles,
+        ...loose,
         ...ignoredFacts,
         reasonText:
           lost.length > 0
@@ -212,10 +220,11 @@ export async function planThreadDelete(
     : {
         path,
         action: "keep",
-        reason: wantRemove === false ? "kept" : dirtyFiles > 0 ? "dirty" : "ignored_files",
+        reason: wantRemove === false ? "kept" : kept,
         owned: true,
         defaultChecked: defaultRemove,
         dirtyFiles,
+        ...loose,
         ...ignoredFacts,
         reasonText:
           wantRemove === false
@@ -273,7 +282,7 @@ export async function planThreadDelete(
         `${path} has ${lost.join(" and ")}: keep the folder, or discard them (discardChanges)`,
       ),
       {
-        worktree: { ...worktree, action: "keep", reason: dirtyFiles > 0 ? "dirty" : "ignored_files" },
+        worktree: { ...worktree, action: "keep", reason: kept },
         ...withBranch(
           branch && branch.action === "delete" ? { ...branch, action: "keep", reason: "worktree_kept" } : branch,
         ),

@@ -5,6 +5,7 @@
  * argv arrays only (runGit); nothing here changes a checkout.
  */
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { CcxError } from "../errors";
 import { runGit } from "./worktrees";
 
@@ -62,6 +63,11 @@ export interface BranchGit {
   aheadBy(repo: string, branch: string, into: string): Promise<number | undefined>;
   /** Uncommitted changes (tracked or untracked, not ignored) as `git status --porcelain` lines. */
   dirtyCount(path: string): Promise<number>;
+  /**
+   * Commits that go with the work tree at `path`: made on no branch (a detached HEAD), or in one of its submodules
+   * and not pushed.
+   */
+  looseCommits(path: string): Promise<number>;
   /**
    * Git-ignored entries in the work tree (`git status --porcelain -z --ignored`): files, or folders ending in `/`
    * when everything in them is ignored. Relative to `path`.
@@ -239,9 +245,21 @@ export function createBranchGit(gitBin = "git"): BranchGit {
 
     async dirtyCount(path) {
       if (!existsSync(path)) return 0;
-      const r = await git(path, ["status", "--porcelain", "--untracked-files=normal"]);
+      const r = await git(path, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]);
       if (r.code !== 0) throw new CcxError("internal", `git status failed: ${r.stderr.trim()}`);
       return r.stdout.split("\n").filter(Boolean).length;
+    },
+
+    async looseCommits(path) {
+      if (!existsSync(path)) return 0;
+      const own = await git(path, ["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags"]);
+      let count = own.code === 0 ? Number(own.stdout.trim()) || 0 : 0;
+      if (!existsSync(join(path, ".gitmodules"))) return count;
+      const each = "git rev-list --count HEAD --branches --not --remotes --tags";
+      const inside = await git(path, ["submodule", "--quiet", "foreach", "--recursive", each]);
+      if (inside.code !== 0) throw new CcxError("internal", `git submodule failed: ${inside.stderr.trim()}`);
+      for (const n of inside.stdout.split("\n")) count += Number(n) || 0;
+      return count;
     },
 
     async ignoredEntries(path) {

@@ -43,6 +43,8 @@ export interface PtyWsData {
   deviceId?: string;
   /** @internal size control was given automatically (no primary showed the window); taken back by a primary */
   autoPrimary?: boolean;
+  /** @internal size control was taken by hand (giveSizeControl): a primary that attaches later does not take it */
+  explicit?: boolean;
   /** @internal */
   session?: PtySession;
   /** @internal input that arrived before the attach finished */
@@ -181,6 +183,9 @@ export class PtyWsHandler {
           }
           data.session = session;
           if (data.held) session.hold(true);
+          // Before anything is awaited: what is typed from here on goes straight to the program.
+          for (const input of data.pending ?? []) session.write(input);
+          data.pending = undefined;
           // Size control before `ready`: the client learns its (possibly automatic) role there.
           await this.balance(session.threadId, ws);
           if (data.closed) return;
@@ -192,8 +197,6 @@ export class PtyWsHandler {
             role: session.role,
             ...(session.lineScroll ? { lineScroll: true } : {}),
           });
-          for (const input of data.pending ?? []) session.write(input);
-          data.pending = undefined;
           void session.exited.then((code) => {
             if (data.closed) return;
             send(ws, code === null ? { type: "exit" } : { type: "exit", code });
@@ -292,9 +295,10 @@ export class PtyWsHandler {
 
   private async rebalance(threadId: string, quiet?: ServerWebSocket<PtyWsData>): Promise<void> {
     const showing = [...this.sockets].filter((ws) => !ws.data.closed && ws.data.session?.threadId === threadId);
-    const roleOf = (ws: ServerWebSocket<PtyWsData>) => (ws.data.session as PtySession).role;
+    const roleOf = (ws: ServerWebSocket<PtyWsData>) => ws.data.session?.role;
     const setRole = async (ws: ServerWebSocket<PtyWsData>, role: PtyRole, auto: boolean) => {
-      const s = ws.data.session as PtySession;
+      const s = ws.data.session;
+      if (!s) return; // it closed meanwhile
       await s.setRole(role);
       ws.data.autoPrimary = auto;
       if (ws !== quiet) send(ws, { type: "role", role, clientId: s.id, threadId });
@@ -304,6 +308,9 @@ export class PtyWsHandler {
     if (chosen.length > 0) {
       // A real primary is here: automatic ones step back.
       for (const ws of primaries) if (ws.data.autoPrimary) await setRole(ws, "viewer", false);
+      // Someone took the size by hand: one that attached since shows it, and can take over.
+      const holder = chosen.find((ws) => ws.data.explicit);
+      if (holder) for (const ws of chosen) if (ws !== holder) await setRole(ws, "viewer", false);
       return;
     }
     if (primaries.length > 0) return; // an automatic primary already sizes it
@@ -311,9 +318,13 @@ export class PtyWsHandler {
     if (viewer) await setRole(viewer, "primary", true);
   }
 
-  /** Token rotation (ADR 0002 C13): close every PTY socket with `code`; the daemon keeps serving. */
+  /**
+   * Token rotation (ADR 0002 C13): close every PTY socket opened with the token; the daemon keeps serving. A paired
+   * device has a key of its own, which still counts.
+   */
   disconnectAll(code: number, reason: string): void {
     for (const ws of [...this.sockets]) {
+      if (ws.data.deviceId !== undefined) continue;
       this.close(ws);
       ws.close(code, reason);
     }
@@ -350,15 +361,18 @@ export class PtyWsHandler {
     }
     // Take it away from the others first, so two clients never fight over the size.
     for (const ws of showing) {
-      const s = ws.data.session as PtySession;
-      if (ws === target || s.role !== "primary") continue;
+      const s = ws.data.session; // undefined: it closed meanwhile
+      if (!s || ws === target || s.role !== "primary") continue;
       await s.setRole("viewer");
       ws.data.autoPrimary = false;
+      ws.data.explicit = false;
       send(ws, { type: "role", role: "viewer", clientId: s.id, threadId });
     }
     const t = target.data.session;
+    if (!t) throw new CcxError("not_found", `terminal ${clientId} just closed`);
     // Chosen explicitly: no longer an automatic primary that a later primary would take over from.
     target.data.autoPrimary = false;
+    target.data.explicit = true;
     if (t.role !== "primary") {
       await t.setRole("primary");
       send(target, { type: "role", role: "primary", clientId: t.id, threadId });

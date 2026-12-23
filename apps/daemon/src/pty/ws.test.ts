@@ -14,7 +14,7 @@ const TOKEN = "p".repeat(43);
 /** A terminal that prints numbered lines when asked, and notes when it is held. */
 class FakeSession implements PtySession {
   readonly viewSession = "ccx-view-fake";
-  readonly role: PtyRole = "primary";
+  role: PtyRole = "primary";
   readonly exited = new Promise<number | null>(() => {});
   readonly holds: boolean[] = [];
   closed = 0;
@@ -38,8 +38,16 @@ class FakeSession implements PtySession {
   hold(on: boolean): void {
     this.holds.push(on);
   }
-  async setRole(): Promise<void> {}
-  write(): void {}
+  /** What tmux takes to change the size. */
+  static roleDelay = 0;
+  async setRole(role: PtyRole): Promise<void> {
+    await Bun.sleep(FakeSession.roleDelay);
+    this.role = role;
+  }
+  readonly typed: string[] = [];
+  write(input: string | Uint8Array): void {
+    this.typed.push(typeof input === "string" ? input : new TextDecoder().decode(input));
+  }
   resize(): void {}
   async select(): Promise<void> {}
   async close(): Promise<void> {
@@ -86,6 +94,27 @@ async function fill(s: FakeSession): Promise<void> {
     return s.held;
   });
 }
+
+test("keys typed while a terminal attaches arrive in order", async () => {
+  FakeSession.roleDelay = 30; // alone and a viewer: it gets the size, which takes a while
+  attaching = async (s) => {
+    s.role = "viewer";
+    await Bun.sleep(20);
+  };
+  const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/v1/threads/thr_a/pty`, {
+    headers: { authorization: `Bearer ${TOKEN}` },
+  } as never);
+  await new Promise((resolve) => ws.addEventListener("open", resolve));
+  const keys = "abcdefghijklmnopqrstuvwxyz0123456789";
+  for (const key of keys) {
+    ws.send(new TextEncoder().encode(key));
+    await Bun.sleep(2);
+  }
+  await waitUntil(() => sessions[0]?.typed.join("").length === keys.length);
+  expect(sessions[0]?.typed.join("")).toBe(keys);
+  ws.close();
+  FakeSession.roleDelay = 0;
+});
 
 describe("a client that is behind", () => {
   test("holds its own terminal only, goes on when it caught up, and gets everything in order", async () => {

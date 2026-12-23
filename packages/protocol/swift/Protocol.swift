@@ -1130,6 +1130,10 @@ public struct DeleteWorktreePlan: Codable {
     /// otherwise). Paths relative to the folder; a folder ends with `/`. At most 100 (see
     /// ignoredCount).
     public let ignoredFiles: [String]?
+    /// Commits that go with the folder: made on no branch (a detached HEAD), or in a submodule
+    /// and not pushed. Present → the folder is kept by default (`reason: unmerged`), and
+    /// removing it needs `discardChanges` (409 `worktree_dirty` otherwise).
+    public let looseCommits: Int?
     /// ccx created this folder for the thread: only then can it be removed (removeWorktree).
     /// Always set by daemons with the `branches` capability.
     public let owned: Bool?
@@ -1153,6 +1157,7 @@ public struct DeleteWorktreePlan: Codable {
         case dirtyFiles = "dirtyFiles"
         case ignoredCount = "ignoredCount"
         case ignoredFiles = "ignoredFiles"
+        case looseCommits = "looseCommits"
         case owned = "owned"
         case path = "path"
         case reason = "reason"
@@ -1160,13 +1165,14 @@ public struct DeleteWorktreePlan: Codable {
         case sharedWith = "sharedWith"
     }
 
-    public init(action: DeleteWorktreePlanAction, buildOutput: [String]?, defaultChecked: Bool?, dirtyFiles: Int?, ignoredCount: Int?, ignoredFiles: [String]?, owned: Bool?, path: String, reason: DeleteWorktreePlanReason?, reasonText: String?, sharedWith: [String]?) {
+    public init(action: DeleteWorktreePlanAction, buildOutput: [String]?, defaultChecked: Bool?, dirtyFiles: Int?, ignoredCount: Int?, ignoredFiles: [String]?, looseCommits: Int?, owned: Bool?, path: String, reason: DeleteWorktreePlanReason?, reasonText: String?, sharedWith: [String]?) {
         self.action = action
         self.buildOutput = buildOutput
         self.defaultChecked = defaultChecked
         self.dirtyFiles = dirtyFiles
         self.ignoredCount = ignoredCount
         self.ignoredFiles = ignoredFiles
+        self.looseCommits = looseCommits
         self.owned = owned
         self.path = path
         self.reason = reason

@@ -93,6 +93,10 @@ export class AuthFailureLimiter {
     }
   }
 
+  clear(addr: string): void {
+    this.failures.delete(addr);
+  }
+
   private current(addr: string): { count: number; since: number } | undefined {
     const f = this.failures.get(addr);
     if (f && this.clock.now() - f.since >= this.windowMs) {

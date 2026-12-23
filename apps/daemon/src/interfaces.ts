@@ -736,7 +736,7 @@ export interface WorktreeManager {
   /** `git worktree move`: a linked worktree to a new (absent) path. Never the main worktree. */
   move(repo: string, from: string, to: string): Promise<void>;
   /** `git worktree remove` (+ prune). force discards local changes. */
-  remove(repo: string, path: string, opts?: { force?: boolean }): Promise<void>;
+  remove(repo: string, path: string, opts?: { force?: boolean; submodules?: boolean }): Promise<void>;
   list(repo: string): Promise<WorktreeInfo[]>;
   /** true if `branch` is fully merged into `into` (default: defaultBranch). */
   isMerged(repo: string, branch: string, into?: string): Promise<boolean>;
