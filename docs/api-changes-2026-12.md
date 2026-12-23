@@ -1866,3 +1866,12 @@ question to its answer, which is the label of the chosen option, several joined 
 - Clients say "stopped", never "done": for a usage limit "Usage limit reached" with the reset time when the text has
   one, else the error's own words. `failed` is optional: an older daemon leaves such a turn unmarked, and an older
   client shows the text as a finished turn's.
+
+## An older copy of the app no longer replaces a newer service (`builtAt`)
+
+- `GET /v1/health` and `ccxd version --json` report `builtAt`: when the binary was built (epoch ms). Absent from source
+  and on older daemons.
+- The Mac app runs `ccxd setup` by itself only when the running daemon is older than the one it ships, or of the same
+  build time. A daemon with a higher version, or with the same version and a later `builtAt`, is used as it is; a notice
+  offers "Replace". The times are compared only when both are known: a running daemon that does not say when it was
+  built counts as older, as before.

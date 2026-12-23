@@ -1,5 +1,5 @@
 import pkg from "../../package.json" with { type: "json" };
-import { DAEMON_BUILD } from "../version";
+import { DAEMON_BUILD, DAEMON_BUILT_AT } from "../version";
 import { ATTACH_USAGE, attachCommand, SSH_ATTACH_USAGE, sshAttachCommand } from "./attach";
 import { DaemonClient } from "./client";
 import type { CliContext, CliDeps, CliIO, WsFactory, WsLike } from "./context";
@@ -109,8 +109,12 @@ async function dispatch(ctx: CliContext, cmd: string, rest: string[]): Promise<n
     case "version":
     case "--version":
     case "-v":
-      // Plain version for scripts; `--json` adds the build id (what GET /v1/health reports).
-      ctx.io.out(rest.includes("--json") ? JSON.stringify({ version: pkg.version, build: DAEMON_BUILD }) : pkg.version);
+      // Plain version for scripts; `--json` adds the build id and time (what GET /v1/health reports).
+      ctx.io.out(
+        rest.includes("--json")
+          ? JSON.stringify({ version: pkg.version, build: DAEMON_BUILD, builtAt: DAEMON_BUILT_AT })
+          : pkg.version,
+      );
       return EXIT.ok;
     case "daemon":
       return daemonCommand(ctx, rest);

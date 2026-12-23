@@ -2694,6 +2694,10 @@ public struct HealthResponse: Codable {
     /// scripts/build-daemon-binary.sh (the fingerprint changes with any embedded input, also
     /// within one dirty revision); `dev` when run from source.
     public let build: String?
+    /// When the binary was built (epoch ms). Build ids have no order; with the same `version`,
+    /// the app leaves a daemon alone that was built later than the one it ships. Absent when run
+    /// from source and on older daemons, which count as older.
+    public let builtAt: Int?
     /// Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
     /// `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`,
     /// `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch
@@ -2746,6 +2750,7 @@ public struct HealthResponse: Codable {
 
     public enum CodingKeys: String, CodingKey {
         case build = "build"
+        case builtAt = "builtAt"
         case capabilities = "capabilities"
         case executable = "executable"
         case fingerprint = "fingerprint"
@@ -2760,8 +2765,9 @@ public struct HealthResponse: Codable {
         case version = "version"
     }
 
-    public init(build: String?, capabilities: [String]?, executable: String?, fingerprint: String?, folderAccess: [FolderAccess]?, fullDiskAccess: FullDiskAccess?, ok: Bool, pid: Int, prerequisites: Prerequisites?, ready: Readiness?, shells: ShellCount?, startedAt: Int, version: String) {
+    public init(build: String?, builtAt: Int?, capabilities: [String]?, executable: String?, fingerprint: String?, folderAccess: [FolderAccess]?, fullDiskAccess: FullDiskAccess?, ok: Bool, pid: Int, prerequisites: Prerequisites?, ready: Readiness?, shells: ShellCount?, startedAt: Int, version: String) {
         self.build = build
+        self.builtAt = builtAt
         self.capabilities = capabilities
         self.executable = executable
         self.fingerprint = fingerprint

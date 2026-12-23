@@ -2890,6 +2890,12 @@ export type HealthResponse = {
      */
     build?: string;
     /**
+     * When the binary was built (epoch ms). Build ids have no order; with the same `version`,
+     * the app leaves a daemon alone that was built later than the one it ships. Absent when run
+     * from source and on older daemons, which count as older.
+     */
+    builtAt?: number;
+    /**
      * Features this daemon serves, for feature detection: `projects.update`, `projects.delete`,
      * `thread.activity`, `threads.terminal`, `threads.takeover`, `setup`, `folderAccess`,
      * `branches` (GET /v1/projects/:id/branches, `useExistingBranch` / `fetch`, branch

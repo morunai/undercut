@@ -470,6 +470,40 @@ final class DaemonManagerTests: XCTestCase {
         XCTAssertTrue(m.isManagedAndCurrent(h), "older daemons do not report it")
         XCTAssertFalse(m.isManagedAndCurrent(HealthInfo(version: "0.1.0", build: "b1")))
     }
+
+    /// An older copy of the app was opened: it uses the newer service and replaces it only when asked.
+    func testANewerRunningServiceIsLeftAlone() async {
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-mgr-home", "CCX_PORT": "47902"])
+        var bundled = BundledDaemon(executable: URL(fileURLWithPath: "/x/ccxd"), version: "0.2.0", build: "b1")
+        bundled.builtAt = 2_000
+        func running(_ version: String, at: Int?) -> HealthInfo {
+            var h = HealthInfo(version: version, build: "b2")
+            h.builtAt = at
+            return h
+        }
+        XCTAssertTrue(bundled.isOlder(than: running("0.3.0", at: nil)))
+        XCTAssertTrue(bundled.isOlder(than: running("0.2.0", at: 3_000)))
+        XCTAssertFalse(bundled.isOlder(than: running("0.2.0", at: 1_000)))
+        XCTAssertFalse(bundled.isOlder(than: running("0.2.0", at: nil)), "a build that does not say when counts as older")
+        XCTAssertFalse(bundled.isOlder(than: running("0.1.9", at: 9_000)))
+        var unstamped = bundled
+        unstamped.builtAt = nil
+        XCTAssertFalse(unstamped.isOlder(than: running("0.2.0", at: 3_000)), "compared only when both say when")
+
+        for health in [running("0.3.0", at: nil), running("0.2.0", at: 3_000)] {
+            let api = FakeAPI()
+            api.healthResult = health
+            let m = DaemonManager(config: config, api: api, bundled: bundled, defaults: scratchDefaults())
+            await m.start()
+            XCTAssertEqual(m.phase, .ready)
+            XCTAssertTrue(m.newerService)
+            XCTAssertNil(m.lastReport, "setup did not run")
+            XCTAssertNil(m.installError)
+            XCTAssertEqual(m.runningVersion, health.version)
+            m.dismissNewerService()
+            XCTAssertFalse(m.newerService)
+        }
+    }
 }
 
 @MainActor
