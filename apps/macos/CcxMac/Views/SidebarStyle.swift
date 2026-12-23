@@ -158,7 +158,7 @@ struct ThreadMarkView: View {
     var size: CGFloat = 18
 
     var body: some View {
-        if let mark = model.store.sidebar.marks[threadId] {
+        if let mark = model.store.marks[threadId] {
             let status = SidebarA11y.status(mark.glyph)
             ThreadIconTile(icon: mark.icon, state: mark.glyph.iconState(), palette: .mac, size: size,
                            live: model.store.isConnected, label: status)

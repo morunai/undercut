@@ -476,7 +476,7 @@ final class AppModel {
     }
 
     /// How many threads wait for you, the sidebar's Input count; none while disconnected (the count would be stale).
-    var waitingCount: Int { store.isConnected ? store.sidebar.counts.input : 0 }
+    var waitingCount: Int { store.isConnected ? store.waitingInput : 0 }
 
     var dockBadge: String? { waitingCount > 0 ? "\(waitingCount)" : nil }
 
@@ -1143,7 +1143,7 @@ final class AppModel {
         }
     }
 
-    func groupColor(forThread id: String) -> GroupColor? { store.sidebar.threadColors[id] }
+    func groupColor(forThread id: String) -> GroupColor? { store.threadColors[id] }
 
     // MARK: Markdown files
 
