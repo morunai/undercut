@@ -207,6 +207,9 @@ ccx thread list
   coloured cells stay opaque.
 - **Fork:** "Fork thread" in the thread header, Fork in a row's right-click or ⋯ menu, `/branch` in the TUI, or
   `ccx thread fork <thread>`. The fork opens in a new tab.
+- **Agents and shells:** what Claude left running in the background shows on a line under its thread ("2 agents", "1
+  shell"); rest the pointer on it for their names. Settings → Terminal → **Sidebar** turns the line into two small counts
+  beside the title.
 - **Pull requests:** a thread whose branch has a pull request on GitHub shows its number in the sidebar and in the
   thread's header: green is open, grey a draft, purple merged, red closed. While it is open, a mark tells its checks: ✓
   passed, × failed, a dotted circle still running. Click it to open the page; right-click for **Open** and **Copy Link**
@@ -272,8 +275,8 @@ Each paired device has its own key. **Revoke…** one in the Mac's Settings (pai
 open screens and terminals disconnect; the other devices and the Mac are not affected. Pair it again to reconnect.
 A paired phone can see and use your threads but cannot pair or revoke devices.
 
-What you get: the threads of all projects in one list (what waits for you first; the chips on top narrow it to a
-project), chat view with a composer, permission cards (Allow / Deny), and the real TUI: the terminal button at the top
+What you get: the threads of all projects in one list (what waits for you first, then what finished and you have not
+read yet; the chips on top narrow it to a project), chat view with a composer, permission cards (Allow / Deny), and the real TUI: the terminal button at the top
 right lists Claude's terminal and the thread's other terminals, and opens new ones; the chat button there goes back.
 Workspaces have a lanes menu that opens a shell in a lane.
 
