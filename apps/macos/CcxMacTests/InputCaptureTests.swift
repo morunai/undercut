@@ -84,11 +84,10 @@ final class InputCaptureTests: XCTestCase {
 
     func testPasteWhileCapturedGoesToTheField() {
         let field = addField("find-thr_1")
-        let saved = NSPasteboard.general.string(forType: .string)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("rm -rf build", forType: .string)
+        terminal.pasteboard = NSPasteboard.withUniqueName()
+        defer { terminal.pasteboard.releaseGlobally() }
+        terminal.pasteboard.setString("rm -rf build", forType: .string)
         terminal.paste(self)
-        if let saved { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(saved, forType: .string) }
         XCTAssertEqual(recorder.sent, [])
         XCTAssertEqual(field.stringValue, "rm -rf build")
     }

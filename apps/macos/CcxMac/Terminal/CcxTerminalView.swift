@@ -21,7 +21,7 @@ final class CcxTerminalView: TerminalView {
 
     // MARK: Copying what the program selected
 
-    /// The clipboard this terminal writes (tests use their own).
+    /// The clipboard this terminal reads and writes (tests use their own).
     var pasteboard: NSPasteboard = .general
     /// What the last mouse selection in tmux or the program copied, while it is still highlighted there: ⌘C and the
     /// menu's Copy take it when nothing is selected here.
@@ -525,7 +525,7 @@ final class CcxTerminalView: TerminalView {
 
     override func paste(_ sender: Any) {
         if !InputCapture.shared.allowsInput(to: self) {
-            _ = InputCapture.shared.interceptText(NSPasteboard.general.string(forType: .string) ?? "", from: self)
+            _ = InputCapture.shared.interceptText(pasteboard.string(forType: .string) ?? "", from: self)
             return
         }
         if pasteUploadsIfRemote() { return }
