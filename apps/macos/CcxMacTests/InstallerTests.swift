@@ -503,6 +503,15 @@ final class DaemonManagerTests: XCTestCase {
             m.dismissNewerService()
             XCTAssertFalse(m.newerService)
         }
+
+        // A newer daemon that launchd did not start is not ours to keep or replace: setup offers the switch-over.
+        var own = running("0.3.0", at: nil)
+        let m = DaemonManager(config: config, api: FakeAPI(), bundled: bundled, defaults: scratchDefaults())
+        XCTAssertTrue(m.isManaged(own), "older daemons do not say what they run")
+        own.executable = "/tmp/ccx-mgr-home/bin/ccx"
+        XCTAssertTrue(m.isManaged(own))
+        own.executable = "/opt/homebrew/bin/bun"
+        XCTAssertFalse(m.isManaged(own))
     }
 }
 

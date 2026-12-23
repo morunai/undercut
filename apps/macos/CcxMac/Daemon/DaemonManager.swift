@@ -146,8 +146,9 @@ final class DaemonManager {
             if !onboarded { defaults.set(true, forKey: "ccx.onboarded") }
             return
         }
-        if let health, installer.bundled?.isOlder(than: health) == true {
+        if let health, isManaged(health), installer.bundled?.isOlder(than: health) == true {
             // An older copy of the app was opened: never put its service over a newer one unasked.
+            // (A newer daemon that launchd did not start goes to setup, which offers the switch-over.)
             newerService = true
             phase = .ready
             return
@@ -301,8 +302,12 @@ final class DaemonManager {
     /// The running daemon is the app's own LaunchAgent copy (`$CCX_HOME/bin/ccx`) and the version/build it ships.
     func isManagedAndCurrent(_ h: HealthInfo) -> Bool {
         guard let bundled = installer.bundled else { return true }
-        guard bundled.matches(h) else { return false }
-        return h.executable.map { URL(fileURLWithPath: $0).standardizedFileURL.path == config.installedExecutable.standardizedFileURL.path } ?? true
+        return bundled.matches(h) && isManaged(h)
+    }
+
+    /// The running daemon is the app's own copy. Older daemons do not say what they run: taken as managed.
+    func isManaged(_ h: HealthInfo) -> Bool {
+        h.executable.map { URL(fileURLWithPath: $0).standardizedFileURL.path == config.installedExecutable.standardizedFileURL.path } ?? true
     }
 
     /// "Not now" on the switch-over banner (asked again next launch).
