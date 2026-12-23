@@ -389,6 +389,10 @@ describe("fork, prompt, status, updates", () => {
     expect("statusNote" in t2).toBe(false);
     expect(svc.renameThread(thread.id, "Renamed").title).toBe("Renamed");
     expect(events.map((e) => e.type)).toEqual(["thread.updated", "thread.updated", "thread.updated"]);
+    // A new prompt starts new work: the note of the last one goes.
+    svc.setStatusNote(thread.id, "running e2e");
+    svc.promptSubmitted(thread.id, "next");
+    expect(store.getThread(thread.id)?.statusNote).toBeUndefined();
     expect(svc.updateThread(thread.id, { pinned: true }).pinned).toBe(true);
     events.length = 0;
     expect(svc.updateThread(thread.id, { done: true }).status).toBe("done");

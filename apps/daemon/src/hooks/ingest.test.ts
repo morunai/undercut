@@ -413,8 +413,10 @@ describe("status (ADR 0001 §3.4, Q4, Q8)", () => {
     await hook("SessionStart", { source: "startup" });
     expect(thread()).toMatchObject({ resumable: false, canFork: false });
     expect(thread().lastExit).toBeUndefined();
+    store.updateThread("thr_a", { statusNote: "running e2e tests" });
     await hook("SessionEnd", { reason: "prompt_input_exit" });
     expect(thread().lastExit).toEqual({ what: "claude", at: T0, reason: "prompt_input_exit" });
+    expect(thread().statusNote).toBeUndefined(); // the note went with the claude that wrote it
     // A resumed conversation has a transcript, so it has messages.
     await hook("SessionStart", { source: "resume" });
     expect(thread().lastExit).toBeUndefined();

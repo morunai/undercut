@@ -2154,8 +2154,15 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
   }
 
-  /** UserPromptSubmit (a real prompt): the first one titles a thread that still has its placeholder. */
+  /**
+   * UserPromptSubmit (a real prompt): the first one titles a thread that still has its placeholder. A status note
+   * belongs to the work before it.
+   */
   promptSubmitted(threadId: string, prompt: string): void {
+    if (this.deps.store.getThread(threadId)?.statusNote) {
+      const updated = this.deps.store.updateThread(threadId, { statusNote: null });
+      this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+    }
     const title = promptTitle(prompt);
     if (title) this.autoTitle(threadId, title, "prompt");
   }
