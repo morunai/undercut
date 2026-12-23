@@ -145,6 +145,9 @@ final class AppModel {
     /// A Markdown file peeking over the right of the selected tab: a floating card that leaves the terminal as it is
     /// (its own tab is in the tab bar too, for reading it full size).
     var peekFile: String?
+    /// A file of the other Mac, fetched and shown by Quick Look.
+    var shownRemoteFile: URL?
+    @ObservationIgnored var fetchingFile: Task<Void, Never>?
     /// The card is behind the terminal (a click in the terminal sent it there): only its handle shows at the edge.
     var peekBehind = false
     var peekWidth: CGFloat {

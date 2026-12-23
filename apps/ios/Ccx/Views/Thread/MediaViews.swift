@@ -273,6 +273,7 @@ struct MessageImages: View {
 /// `SendUserFile`: Claude shared files with you. Images render inline; other files show as a chip.
 struct SentFilesView: View {
     @Environment(\.mediaThread) private var mediaThread
+    @Environment(\.openMacFile) private var openFile
     let use: TranscriptMessage
 
     private static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic"]
@@ -296,7 +297,7 @@ struct SentFilesView: View {
                     Menu {
                         Button("Copy Path", systemImage: "doc.on.doc") { UIPasteboard.general.string = path }
                     } label: {
-                        Label((path as NSString).lastPathComponent, systemImage: "doc")
+                        Label((path as NSString).lastPathComponent, systemImage: MacFile.isVideo(path) ? "play.rectangle" : "doc")
                             .font(CCXFont.row)
                             .foregroundStyle(Color.ccxTextSecondary)
                             .lineLimit(1)
@@ -304,8 +305,10 @@ struct SentFilesView: View {
                             .padding(.horizontal, CCXSpace.s12)
                             .frame(minHeight: Metrics.minTap)
                             .well(radius: 12)
+                    } primaryAction: {
+                        openFile(path)
                     }
-                    .accessibilityHint("On your Mac")
+                    .accessibilityHint("Shows the file")
                     .accessibilityIdentifier("chat.file")
                 }
             }

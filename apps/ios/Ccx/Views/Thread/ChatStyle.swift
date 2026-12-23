@@ -130,33 +130,3 @@ struct SelfClamped<Content: View>: View {
         Clamped(height: height, isLong: isLong, more: more, scrollsFrom: scrollsFrom, isOpen: isOpen, toggle: { isOpen.toggle() }) { content }
     }
 }
-
-extension View {
-    /// Links in Claude's text: pages open, a file of the Mac offers its path.
-    func opensLinks() -> some View { modifier(OpensLinks()) }
-}
-
-private struct OpensLinks: ViewModifier {
-    @State private var file: FileLink?
-    @State private var copies = 0
-
-    func body(content: Content) -> some View {
-        content
-            .environment(\.openURL, OpenURLAction { url in
-                guard let link = FileLink(url) else { return .systemAction }
-                file = link
-                return .handled
-            })
-            .confirmationDialog(file?.name ?? "", isPresented: Binding(get: { file != nil }, set: { if !$0 { file = nil } }),
-                                titleVisibility: .visible, presenting: file) { file in
-                Button("Copy Path") {
-                    UIPasteboard.general.string = file.path
-                    copies += 1
-                }
-                .accessibilityIdentifier("link.copyPath")
-            } message: { file in
-                Text("\(file.path)\nThis file is on your Mac.")
-            }
-            .sensoryFeedback(.success, trigger: copies)
-    }
-}

@@ -10,7 +10,7 @@ struct SentAttachments: Equatable, Sendable {
         var isImage: Bool {
             ["png", "jpg", "jpeg", "gif", "webp", "heic"].contains((path as NSString).pathExtension.lowercased())
         }
-        var symbol: String { isImage ? "photo" : "doc" }
+        var symbol: String { isImage ? "photo" : MacFile.isVideo(name) ? "play.rectangle" : "doc" }
     }
 
     var text: String

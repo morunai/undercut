@@ -87,6 +87,32 @@ final class ChatRowsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Summary"].waitForExistence(timeout: 5))
     }
 
+    /// A file Claude sent is fetched from the Mac and shown here; one that is only named asks first.
+    @MainActor
+    func testFilesOfTheMacAreShownHere() {
+        let app = launch("rows")
+        XCTAssertTrue(app.element("chat.usage").waitForExistence(timeout: 10))
+        let file = app.element("chat.file")
+        for _ in 0..<8 where !(file.exists && file.isHittable) { app.swipeDown(velocity: .slow) }
+        file.tap()
+        let done = app.element("QLOverlayDoneButtonAccessibilityIdentifier")
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        sleep(2) // a tap while the page comes up only hides the buttons
+        screenshot(app, "files-1-shown")
+        done.tap()
+        wait(for: done, "exists == false", timeout: 10)
+        wait(for: file, "isHittable == true", timeout: 10)
+        let link = app.links["cart.ts"].firstMatch
+        for _ in 0..<8 where !(link.exists && link.isHittable) { app.swipeDown(velocity: .slow) }
+        link.tap()
+        XCTAssertTrue(app.element("link.open").waitForExistence(timeout: 5))
+        screenshot(app, "files-2-link")
+        app.element("link.open").tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        sleep(1)
+        screenshot(app, "files-3-code")
+    }
+
     @MainActor
     func testAQuestionIsReadHereAndAnsweredInTheTerminal() {
         let app = launch("question")

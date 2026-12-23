@@ -20,6 +20,13 @@ enum ChatSheet: Hashable, Identifiable {
 
     var id: Self { self }
 
+    var threadId: String {
+        switch self {
+        case .tool(let key, _), .steps(let key, _), .thinking(let key, _), .summary(let key, _): key.threadId
+        case .agent(let id, _), .background(let id), .usage(let id): id
+        }
+    }
+
     /// One call opens its own sheet; several open the list of steps.
     /// Nil when there is nothing to see (thoughts Claude Code left without text).
     static func forGroup(_ key: TranscriptKey, id: String, items: [ChatItem]) -> ChatSheet? {
@@ -67,7 +74,7 @@ struct ChatSheetHost: View {
         }
         .environment(\.openChatSheet, { path.append($0) })
         .environment(\.wellFill, .ccxFillHover)
-        .opensLinks()
+        .opensLinks(threadId: root.threadId)
         .tint(Color.ccxTextPrimary)
         .presentationDetents([.medium, .large], selection: $detent)
         .sheetSurface()

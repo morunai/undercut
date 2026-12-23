@@ -157,8 +157,7 @@ extension AppModel {
         }
         let address = link.absoluteString
         if isRemote {
-            copy(TerminalPath.addressForms(address).last ?? address)
-            store.toast = Toast(message: "Path copied: the file is on the other Mac", kind: .info)
+            openRemoteFile(TerminalPath.addressForms(address).last ?? address, threadId: threadId)
         } else if let file = TerminalPath.file(linked: address, folders: folders(of: .thread(threadId)) ?? []) {
             openChatFile(file)
         } else {
@@ -167,9 +166,40 @@ extension AppModel {
         return .handled
     }
 
+    /// A file of the other Mac is fetched and only looked at (Quick Look): nothing of it runs here. The last click counts.
+    func openRemoteFile(_ path: String, threadId: String?) {
+        let name = (path as NSString).lastPathComponent
+        let folder = threadId.flatMap { store.thread($0)?.workingDirectory }
+        fetchingFile?.cancel()
+        fetchingFile = Task {
+            var failed: Toast?
+            defer { if let failed { store.toast = failed } }
+            // Most are here before it would be of use to say so.
+            let note = Toast(message: "Fetching \(name)…", kind: .info)
+            let says = Task {
+                try await Task.sleep(for: .milliseconds(500))
+                store.toast = note
+            }
+            defer {
+                says.cancel()
+                if store.toast?.id == note.id { store.toast = nil }
+            }
+            do {
+                let info = try await MacFile.find(MacFile.candidates(path, in: folder), stat: api.statFile)
+                let file = try await api.fetchFile(info.path)
+                if Task.isCancelled { return MacFile.discard(file) }
+                shownRemoteFile = file
+            } catch {
+                if Task.isCancelled { return }
+                failed = Toast(message: "Couldn't show \(name)", details: "\(path)\n\(HumanError.describe(error).sentence)")
+            }
+        }
+    }
+
     func openChatFile(_ file: URL) {
-        guard !isRemote, FileManager.default.fileExists(atPath: file.path) else {
-            store.toast = Toast(message: isRemote ? "This file is on the other Mac" : "File not found: \(file.lastPathComponent)", kind: .info)
+        if isRemote { return openRemoteFile(file.path, threadId: nil) }
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            store.toast = Toast(message: "File not found: \(file.lastPathComponent)", kind: .info)
             return
         }
         if MarkdownLink.extensions.contains(file.pathExtension.lowercased()) { return peek(file.path) }

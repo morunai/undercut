@@ -183,6 +183,16 @@ final class LiveDaemonClient: DaemonClient {
         return try await send(req)
     }
 
+    func statFile(_ path: String) async throws -> PathStatResponse {
+        try JSONDecoder().decode(PathStatResponse.self,
+                                 from: await send(request("v1/fs/stat", query: [URLQueryItem(name: "path", value: path)])))
+    }
+
+    func fetchFile(_ path: String, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        let query = [URLQueryItem(name: "path", value: path), URLQueryItem(name: "download", value: "1")]
+        return try await MacFile.fetch(request("v1/fs/file", query: query), name: (path as NSString).lastPathComponent, progress: progress)
+    }
+
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
         try await sendPrompt(threadId: threadId, text: text, asCommand: false)
     }

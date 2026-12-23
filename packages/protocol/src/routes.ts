@@ -174,12 +174,15 @@ export const DELETE_BRANCH_TIP_PARAM = "branchTip";
  * GET /v1/fs/list, /v1/fs/stat, /v1/fs/file query parameters. `path` is absolute or starts with `~` (the daemon
  * user's home); `hidden=1` lists dot files too. These routes serve a paired device (another Mac's folder picker,
  * Markdown reader) with what its terminal could already read: they add no access.
+ * `download=1` on /v1/fs/file: the file is saved, not read into memory, so it may be large (a video).
  */
-export const FS_PARAMS = { path: "path", hidden: "hidden" } as const;
+export const FS_PARAMS = { path: "path", hidden: "hidden", download: "download" } as const;
 /** Entries of one GET /v1/fs/list answer at most (DirListResponse.truncated says when more were left out). */
 export const FS_LIST_MAX = 5000;
 /** GET /v1/fs/file serves files up to this size (413 above). */
 export const FS_FILE_MAX_BYTES = 25 * 1024 * 1024;
+/** And with `download=1` up to this one. */
+export const FS_DOWNLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 
 /** POST /v1/uploads query parameters: the file's name, and the thread it was dropped on (its own folder). */
 export const UPLOAD_PARAMS = { name: "name", threadId: "threadId" } as const;
@@ -396,7 +399,7 @@ export const ROUTES = {
   fsList: { method: "GET", path: "/v1/fs/list" },
   /** Whether a path exists there and what it is (404 when not). */
   fsStat: { method: "GET", path: "/v1/fs/stat" },
-  /** The bytes of a file there (at most FS_FILE_MAX_BYTES), with an ETag; If-None-Match → 304. */
+  /** The bytes of a file there (at most FS_FILE_MAX_BYTES, or FS_DOWNLOAD_MAX_BYTES with download=1), with an ETag; If-None-Match → 304. */
   fsFile: { method: "GET", path: "/v1/fs/file" },
   /** Raw bytes of a file dropped or pasted on another Mac (UPLOAD_PARAMS) → 201 UploadResponse. */
   upload: { method: "POST", path: "/v1/uploads" },

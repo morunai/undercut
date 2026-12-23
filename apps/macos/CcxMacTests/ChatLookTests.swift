@@ -323,6 +323,28 @@ final class ChatLookTests: XCTestCase {
         XCTAssertEqual(model.store.toast?.message, "File not found: src/gone.swift")
     }
 
+    func testAFileOfTheOtherMacIsFetchedAndShown() async throws {
+        let api = FakeAPI()
+        api.files = ["/srv/shop/out/clip.mp4": Data([0, 1, 2])]
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
+        let endpoint = DaemonEndpoint(baseURL: try XCTUnwrap(URL(string: "http://studio.example.ts.net:47800")), token: "t")
+        let model = AppModel(config: config, api: api, defaults: scratchDefaults(), remote: RemoteMac(id: "mac-1", name: "studio", endpoint: endpoint))
+        model.store.load(api.snapshot)
+        model.store.apply(.threadUpserted(Fixtures.thread(Fixtures.threadJSON(extra: ["worktreePath": "/srv/shop"]))))
+        _ = model.openChatLink(try XCTUnwrap(URL(string: "out/clip.mp4")), threadId: "thr_1")
+        await model.fetchingFile?.value
+        let shown = try XCTUnwrap(model.shownRemoteFile)
+        XCTAssertEqual(shown.lastPathComponent, "clip.mp4")
+        XCTAssertEqual(try Data(contentsOf: shown), Data([0, 1, 2]))
+        XCTAssertNil(model.store.toast)
+        MacFile.discard(shown)
+
+        _ = model.openChatLink(try XCTUnwrap(URL(string: "out/gone.mp4")), threadId: "thr_1")
+        await model.fetchingFile?.value
+        XCTAssertEqual(model.store.toast?.message, "Couldn't show gone.mp4")
+        XCTAssertFalse(api.calls.contains("fetch /srv/shop/out/gone.mp4"))
+    }
+
     // MARK: What waits for an answer
 
     func testAPermissionIsAnsweredInTheChat() async throws {

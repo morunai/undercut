@@ -1332,6 +1332,7 @@ with `~` (the daemon user's home); relative paths are 400.
   ⌘-clicked relative link by trying each candidate folder).
 - `GET /v1/fs/file?path=` → the bytes (`application/octet-stream`) with an `ETag` from the file's date, size and inode;
   `If-None-Match` with that tag → 304, so a reader can poll every second cheaply. 413 above `FS_FILE_MAX_BYTES` (25 MB).
+  With `download=1` it is sent from the disk as the client takes it, up to `FS_DOWNLOAD_MAX_BYTES` (2 GB): a video.
 - `POST /v1/uploads?name=&threadId=` with the raw bytes as the body → 201 `UploadResponse {path, name, size}`. Saved as
   `$CCX_HOME/uploads/<threadId or drops>/<ms>-<random>/<name>` (the name made safe: last component, no control
   characters, no leading dot), mode 0600 in 0700 folders. Streams to disk; 413 above `UPLOAD_MAX_BYTES` (50 MB), the

@@ -73,6 +73,7 @@
 		6AA1FFEEB8D7876DC5BF0F36 /* UsageMetersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EABA8FD5AAD3010EF1F89EA2 /* UsageMetersTests.swift */; };
 		6C72DFDAA4A00BD50564B1AC /* DaemonAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5638DDA1EE49C269122DE3F9 /* DaemonAPI.swift */; };
 		6E57DB433388F9A0751159EF /* Brand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63A1A0575CF4476ED43D290F /* Brand.swift */; };
+		6EA92F72B5FF7E46D7ADCC0A /* MacFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 991DBFFB2E1C4D81EA4D0BFF /* MacFile.swift */; };
 		6F447128113D5C49FA6FE28C /* CcxTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 554C52EC48FC30D06CCB8E4A /* CcxTerminalView.swift */; };
 		714140D4BFE23D3A878305DE /* TerminalDrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0893DBA14D7EDEA6B08752F1 /* TerminalDrop.swift */; };
 		73625B32A6D19CEA0971B9C3 /* PerformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCC8A83F02647FBB2242126A /* PerformanceTests.swift */; };
@@ -285,6 +286,7 @@
 		9671738EC996EF2A6946FFDF /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
 		9744FC8C1E30BEDC16A36A8E /* TerminalSelectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSelectionTests.swift; sourceTree = "<group>"; };
 		974646B7D222BDCB86795871 /* FileSends.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileSends.swift; sourceTree = "<group>"; };
+		991DBFFB2E1C4D81EA4D0BFF /* MacFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MacFile.swift; path = ../ios/Ccx/Data/MacFile.swift; sourceTree = "<group>"; };
 		9D191872CA403E1A17942B4B /* SidebarModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarModel.swift; sourceTree = "<group>"; };
 		9F57F079DE3CFD4DCC665104 /* HumanError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HumanError.swift; path = ../ios/Ccx/Model/HumanError.swift; sourceTree = "<group>"; };
 		A0786697E74300162482F60F /* ThreadChatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadChatTests.swift; sourceTree = "<group>"; };
@@ -523,6 +525,7 @@
 				6189A6C6F14A29E9275EE75F /* Inbox.swift */,
 				DE1A56DDB1A0D7CD106238E8 /* LineDiff.swift */,
 				1FCD89C304A99B8EB1A2E731 /* LiveDaemonClient.swift */,
+				991DBFFB2E1C4D81EA4D0BFF /* MacFile.swift */,
 				FAE4A66286E817080C77B1B4 /* MarkdownBlocks.swift */,
 				CE4FD4282EEC8E8A4AD1FF17 /* ModelChoice.swift */,
 				2965937067EA24AD761E914B /* NetworkWatcher.swift */,
@@ -826,6 +829,7 @@
 				27901402BA52A2A0FB7B83CE /* MacDaemonClient+Groups.swift in Sources */,
 				B07E559BC8B9F7C2E1CFEE01 /* MacDaemonClient+QA.swift in Sources */,
 				5D40BB2325E0F1675C4C58BA /* MacDaemonClient.swift in Sources */,
+				6EA92F72B5FF7E46D7ADCC0A /* MacFile.swift in Sources */,
 				2896BA2E2AB1AECA029AEBBC /* MacPtyConnection.swift in Sources */,
 				3CD0B38F96B5C260EAFA27E8 /* MacStore.swift in Sources */,
 				986D2377BBA182B17B5378CC /* MainView.swift in Sources */,

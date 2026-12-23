@@ -36,6 +36,7 @@ beforeAll(() => {
     clock: { now: () => now },
     maxUploadBytes: 1000,
     maxFileBytes: 100,
+    maxDownloadBytes: 3_000_000,
   });
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -139,6 +140,24 @@ describe("list / stat / file", () => {
     expect(await code(files.file("~/code", null))).toBe("bad_request");
     Bun.spawnSync(["mkfifo", join(home, "pipe")]);
     expect(await code(files.file("~/pipe", null))).toBe("bad_request");
+  });
+
+  test("download: a large file arrives whole over a real connection, with its size known first", async () => {
+    const bytes = new Uint8Array(2_500_000).map((_, i) => i % 251);
+    writeFileSync(join(home, "clip.mp4"), bytes);
+    expect(await code(files.file("~/clip.mp4", null))).toBe("payload_too_large");
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => files.file("~/clip.mp4", null, true) });
+    try {
+      const res = await fetch(server.url);
+      expect(res.headers.get("content-length")).toBe(String(bytes.length));
+      expect(Buffer.compare(new Uint8Array(await res.arrayBuffer()), bytes)).toBe(0);
+    } finally {
+      await server.stop(true);
+    }
+    writeFileSync(join(home, "film.mp4"), new Uint8Array(3_000_001));
+    expect(await code(files.file("~/film.mp4", null, true))).toBe("payload_too_large");
+    expect(await code(files.file("~/gone.mp4", null, true))).toBe("not_found");
+    expect(await code(files.file("~/pipe", null, true))).toBe("bad_request");
   });
 });
 
@@ -249,6 +268,10 @@ describe("routes", () => {
       headers: { "if-none-match": etag },
     });
     expect(cached.status).toBe(304);
+    writeFileSync(join(home, "large.mov"), new Uint8Array(200));
+    expect((await call(handler, "GET", `${ROUTES.fsFile.path}${q("~/large.mov")}`)).status).toBe(413);
+    const film = await call(handler, "GET", `${ROUTES.fsFile.path}${q("~/large.mov")}&${FS_PARAMS.download}=1`);
+    expect((await film.arrayBuffer()).byteLength).toBe(200);
     const up = await call(
       handler,
       "POST",

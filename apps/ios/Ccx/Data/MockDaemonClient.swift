@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// In-memory daemon used until the real daemon (apps/daemon) is reachable.
@@ -84,6 +85,39 @@ actor MockDaemonClient: DaemonClient {
 
     func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data {
         throw MockError.unknownThread(threadId)  // the mock transcripts carry no images
+    }
+
+    /// Files whose name says so are there: `chart.png`, `notes.md`; `slow.mov` takes its time.
+    func statFile(_ path: String) async throws -> PathStatResponse {
+        if path.contains("gone") { throw DaemonClientError.http(status: 404, code: "not_found", message: nil) }
+        return PathStatResponse(kind: path.hasSuffix("/") || (path as NSString).pathExtension.isEmpty ? .dir : .file, modifiedAt: 0,
+                                path: path, size: path.contains("large") ? 80_000_000 : 1_000)
+    }
+
+    func fetchFile(_ path: String, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        for step in 1...(path.contains("slow") ? 40 : 2) {
+            try await Task.sleep(for: .milliseconds(100))
+            progress(Double(step) / 40)
+        }
+        let name = (path as NSString).lastPathComponent
+        let data = name.hasSuffix(".pdf") ? Self.samplePDF() : MacFile.isMedia(name) ? await Attachments.sampleImage() : nil
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try (data ?? Data("Kept on the Mac.\n".utf8)).write(to: file)
+        return try MacFile.keep(file, name: name)
+    }
+
+    private static func samplePDF() -> Data {
+        let data = NSMutableData()
+        var page = CGRect(x: 0, y: 0, width: 420, height: 595)
+        guard let to = CGDataConsumer(data: data), let ctx = CGContext(consumer: to, mediaBox: &page, nil) else { return Data() }
+        ctx.beginPDFPage(nil)
+        for (i, width) in [260, 340, 340, 180].enumerated() {
+            ctx.setFillColor(gray: i == 0 ? 0.2 : 0.75, alpha: 1)
+            ctx.fill(CGRect(x: 40, y: 520 - i * 34, width: width, height: 14))
+        }
+        ctx.endPDFPage()
+        ctx.closePDF()
+        return data as Data
     }
 
     /// Texts sent with `asCommand` (tests: the slash-command path).

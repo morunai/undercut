@@ -81,6 +81,7 @@ final class AppModel {
         if isMock, !options.keepDrafts { try? FileManager.default.removeItem(at: folder) }
         let drafts = DraftStore(client: client, folder: folder)
         drafts.sweepFiles()
+        MacFile.sweep()
         let store = AppStore(client: client, drafts: drafts)
         store.onRevoked = { [weak self] in self?.revoked() }
         store.onAttention = { Notifier.shared.post($0) }

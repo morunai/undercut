@@ -11,6 +11,7 @@ import { join, normalize, resolve } from "node:path";
 import {
   type DirEntry,
   type DirListResponse,
+  FS_DOWNLOAD_MAX_BYTES,
   FS_FILE_MAX_BYTES,
   FS_LIST_MAX,
   type PathStatResponse,
@@ -45,6 +46,7 @@ export interface RemoteFilesOptions {
   clock?: { now(): number };
   maxUploadBytes?: number;
   maxFileBytes?: number;
+  maxDownloadBytes?: number;
   listMax?: number;
 }
 
@@ -84,6 +86,7 @@ export class RemoteFiles {
   private readonly clock: { now(): number };
   private readonly maxUploadBytes: number;
   private readonly maxFileBytes: number;
+  private readonly maxDownloadBytes: number;
   private readonly listMax: number;
 
   constructor(opts: RemoteFilesOptions) {
@@ -92,6 +95,7 @@ export class RemoteFiles {
     this.clock = opts.clock ?? { now: () => Date.now() };
     this.maxUploadBytes = opts.maxUploadBytes ?? UPLOAD_MAX_BYTES;
     this.maxFileBytes = opts.maxFileBytes ?? FS_FILE_MAX_BYTES;
+    this.maxDownloadBytes = opts.maxDownloadBytes ?? FS_DOWNLOAD_MAX_BYTES;
     this.listMax = opts.listMax ?? FS_LIST_MAX;
   }
 
@@ -156,8 +160,9 @@ export class RemoteFiles {
   /**
    * The file's bytes with an ETag from its date, size and inode (an editor's atomic save changes them). Read from one
    * open handle, never more than the limit: a file growing meanwhile is cut at what was there when it was opened.
+   * `download`: sent from the disk as the client takes it, so a video of any length costs no memory.
    */
-  async file(input: string | null, ifNoneMatch: string | null): Promise<Response> {
+  async file(input: string | null, ifNoneMatch: string | null, download = false): Promise<Response> {
     const path = this.path(input);
     // Check the kind before opening: opening a named pipe for reading would wait for a writer forever.
     const kind = await stat(path).catch((err: unknown) => {
@@ -173,14 +178,20 @@ export class RemoteFiles {
     try {
       const info = await handle.stat();
       if (!info.isFile()) throw new CcxError("bad_request", `not a file: ${path}`);
-      if (info.size > this.maxFileBytes) {
-        throw new CcxError("payload_too_large", `larger than ${this.maxFileBytes} bytes: ${path}`);
+      const max = download ? this.maxDownloadBytes : this.maxFileBytes;
+      if (info.size > max) {
+        throw new CcxError("payload_too_large", `larger than ${max} bytes: ${path}`);
       }
       const tag = createHash("sha256").update(`${info.mtimeMs}:${info.size}:${info.ino}`).digest("hex").slice(0, 24);
       const etag = `"${tag}"`;
       const headers = { etag, "cache-control": "no-cache" };
       if (ifNoneMatch?.split(",").some((t) => t.trim() === etag)) {
         return new Response(null, { status: 304, headers });
+      }
+      if (download) {
+        return new Response(Bun.file(path).slice(0, info.size), {
+          headers: { ...headers, "content-type": "application/octet-stream" },
+        });
       }
       const bytes = new Uint8Array(info.size);
       let at = 0;

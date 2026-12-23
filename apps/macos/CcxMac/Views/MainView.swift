@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 
 /// The main window: translucent sidebar, tab bar in the title-bar row, the selected tab, optional inspector.
@@ -57,6 +58,8 @@ struct MainView: View {
         .frame(minWidth: 820, minHeight: 480)
         .focusedSceneValue(\.appModel, model)
         .background(WindowReader { model.window = $0 })
+        .quickLookPreview(Bindable(model).shownRemoteFile)
+        .onChange(of: model.shownRemoteFile) { old, new in if new != old, let old { MacFile.discard(old) } }
         .onAppear {
             if !widthLoaded { sidebarWidth = model.initialSidebarWidth; widthLoaded = true }
             model.start()

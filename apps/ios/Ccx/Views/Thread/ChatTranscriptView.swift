@@ -160,7 +160,7 @@ struct ChatTranscriptView: View {
             }
         }
         // Reload after every reconnect: transcript events may have been missed while offline.
-        .opensLinks()
+        .opensLinks(threadId: threadId)
         .task(id: TranscriptLoad(key: TranscriptKey(threadId: threadId, agentId: agentId), epoch: store.connectionEpoch)) {
             guard !pendingAgent else { return }
             await store.loadTranscript(threadId: threadId, agentId: agentId)
@@ -627,13 +627,21 @@ private struct FoldRow: View {
 }
 
 private struct SentFileChips: View {
+    @Environment(\.openMacFile) private var openFile
     let files: [SentAttachments.File]
     @State private var showsAll = false
 
     var body: some View {
         ForEach(showsAll || files.count <= 4 ? files : Array(files.prefix(3))) { file in
-            chip { Label(file.name, systemImage: file.symbol).lineLimit(1).truncationMode(.middle) }
+            Menu {
+                Button("Copy Path", systemImage: "doc.on.doc") { UIPasteboard.general.string = file.path }
+            } label: {
+                chip { Label(file.name, systemImage: file.symbol).lineLimit(1).truncationMode(.middle) }
+            } primaryAction: {
+                openFile(file.path)
+            }
                 .accessibilityElement(children: .combine)
+                .accessibilityHint("Shows the file")
                 .accessibilityIdentifier("chat.sentFile")
         }
         if !showsAll, files.count > 4 {

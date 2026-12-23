@@ -73,6 +73,10 @@ protocol DaemonAPI: Sendable {
     func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage
     /// `GET /v1/threads/:id/media`: an image the transcript refers to.
     func fetchMedia(_ ref: ChatImageRef) async throws -> Data
+    /// `GET /v1/fs/stat`: whether a path is there on the daemon's Mac, and how large.
+    func statFile(_ path: String) async throws -> PathStatResponse
+    /// `GET /v1/fs/file?download=1`: saves a file of the daemon's Mac here (`MacFile`) and returns where.
+    func fetchFile(_ path: String) async throws -> URL
     /// `POST /v1/folder-access`: probe the protected folders again (this is what makes the macOS prompt appear);
     /// the answer shows up in later `GET /v1/health` responses.
     func requestFolderAccess() async throws -> [FolderAccess]
@@ -279,4 +283,6 @@ extension FolderAccess: Equatable, @unchecked Sendable {
 extension DaemonAPI {
     func events(since seq: Int) async -> AsyncStream<MacEvent> { await events() }
     func renewConnections() {}
+    func statFile(_ path: String) async throws -> PathStatResponse { throw MacFile.Failure.missing }
+    func fetchFile(_ path: String) async throws -> URL { throw MacFile.Failure.missing }
 }

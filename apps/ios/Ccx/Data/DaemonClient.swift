@@ -41,6 +41,12 @@ protocol DaemonClient: Sendable {
     /// (`.block`) or the `index`-th path of a `SendUserFile` call in that line (`.file`, images only).
     func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data
 
+    /// `GET /v1/fs/stat`: whether a path is there on the Mac, and how large.
+    func statFile(_ path: String) async throws -> PathStatResponse
+
+    /// `GET /v1/fs/file?download=1`: saves a file of the Mac here (`MacFile`) and returns where. `progress`: 0…1.
+    func fetchFile(_ path: String, progress: @escaping @Sendable (Double) -> Void) async throws -> URL
+
     /// `POST /v1/threads/:id/prompt` — gated bracketed paste into the TUI (ADR 0001 D25). A refusal (busy, dialog
     /// on screen, permission pending) is a `DaemonClientError.http(status: 409, …)` carrying the daemon's reason.
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse
@@ -177,6 +183,8 @@ protocol DaemonClient: Sendable {
 extension DaemonClient {
     func events(since seq: Int?) async -> AsyncStream<DaemonEvent> { await events() }
     func renewConnections(patience: TimeInterval) {}
+    func statFile(_ path: String) async throws -> PathStatResponse { throw MacFile.Failure.missing }
+    func fetchFile(_ path: String, progress: @escaping @Sendable (Double) -> Void) async throws -> URL { throw MacFile.Failure.missing }
     func watch(_ shown: Set<TranscriptKey>) {}
     var heardLately: Bool { true }
     func isReachable(within timeout: TimeInterval) async -> Bool { true }

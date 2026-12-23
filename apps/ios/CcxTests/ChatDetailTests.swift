@@ -114,6 +114,47 @@ struct ChatDetailTests {
     @Test(arguments: ["https://example.com/a:12", "http://localhost:3000", "mailto:me@example.com"])
     func aPageIsTheSystems(_ link: String) throws { #expect(try FileLink(#require(URL(string: link))) == nil) }
 
+    // MARK: Files of the Mac
+
+    @Test func aFileIsLookedForInTheThreadsFolder() async throws {
+        #expect(MacFile.candidates("out/a.png", in: "/Users/me/shop") == ["/Users/me/shop/out/a.png"])
+        #expect(MacFile.candidates("/tmp/a.png", in: "/Users/me/shop") == ["/tmp/a.png"])
+        #expect(MacFile.candidates("~/a.png", in: nil) == ["~/a.png"])
+        #expect(MacFile.candidates("a.png", in: nil).isEmpty)
+        let there = { @Sendable (path: String) async throws -> PathStatResponse in
+            if path == "/gone" { throw DaemonClientError.http(status: 404, code: "not_found", message: nil) }
+            if path == "/shut" { throw DaemonClientError.http(status: 403, code: "forbidden", message: nil) }
+            return PathStatResponse(kind: path == "/dir" ? .dir : .file, modifiedAt: 0, path: path, size: 1)
+        }
+        #expect(try await MacFile.find(["/gone", "/a"], stat: there).path == "/a")
+        await #expect(throws: MacFile.Failure.missing) { try await MacFile.find(["/gone"], stat: there) }
+        await #expect(throws: MacFile.Failure.folder) { try await MacFile.find(["/dir"], stat: there) }
+        await #expect(throws: DaemonClientError.self) { try await MacFile.find(["/shut", "/a"], stat: there) }
+    }
+
+    @Test func picturesAndVideosOpenAtOnceAndCodeAsks() {
+        for name in ["a.png", "a.HEIC", "a.mp4", "a.MOV", "a.m4a", "a.pdf"] { #expect(MacFile.isMedia(name), "\(name)") }
+        for name in ["cart.ts", "a.swift", "notes.md", "Makefile", "a.zip"] { #expect(!MacFile.isMedia(name), "\(name)") }
+        #expect(MacFile.isVideo("a.mov") && !MacFile.isVideo("a.png") && !MacFile.isVideo("cart.ts"))
+    }
+
+    @Test func aTextFileGetsAnEndingQuickLookKnows() throws {
+        let text = Data("let a = 1 // chào".utf8)
+        for name in ["a.swift", "cart.ts", "notes.md", "Makefile", ".env", "a.zzz"] {
+            #expect(MacFile.shownName(name, head: text) == name + ".txt")
+        }
+        #expect(MacFile.shownName("a.swift", head: text.dropLast()) == "a.swift.txt") // cut in the middle of a letter
+        for name in ["a.mp4", "a.png", "a.pdf", "a.csv", "a.html", "a.txt"] { #expect(MacFile.shownName(name, head: text) == name) }
+        #expect(MacFile.shownName("core", head: Data([0xCF, 0, 0, 1])) == "core")
+        let from = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try text.write(to: from)
+        let kept = try MacFile.keep(from, name: "a.swift")
+        #expect(try Data(contentsOf: kept) == text && kept.lastPathComponent == "a.swift.txt")
+        #expect(!FileManager.default.fileExists(atPath: from.path))
+        MacFile.discard(kept)
+        #expect(!FileManager.default.fileExists(atPath: kept.deletingLastPathComponent().path))
+    }
+
     @Test func aPathIsShownFromTheThreadsFolder() {
         #expect(Format.relativePath("/Users/me/shop/src/a.ts", to: "/Users/me/shop") == "src/a.ts")
         #expect(Format.relativePath("/Users/me/shop2/a.ts", to: "/Users/me/shop") == "~/shop2/a.ts")

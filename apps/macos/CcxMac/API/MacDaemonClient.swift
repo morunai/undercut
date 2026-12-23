@@ -318,7 +318,7 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return URLSession(configuration: c)
     }
 
-    private func makeRequest(_ method: String, _ path: String, query: [URLQueryItem], body: (any Encodable)?) throws -> URLRequest {
+    func makeRequest(_ method: String, _ path: String, query: [URLQueryItem], body: (any Encodable)?) throws -> URLRequest {
         var req = URLRequest(url: endpoint.httpURL(path: path, query: query))
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")

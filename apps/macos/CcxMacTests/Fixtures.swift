@@ -288,6 +288,19 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     var transcriptPages: [String?: TranscriptPage] = [:]
     /// Runs while a transcript fetch is in flight (after the page is chosen, before it is returned).
     var duringTranscriptFetch: (@MainActor () -> Void)?
+    /// Files of the other Mac by path.
+    var files: [String: Data] = [:]
+    func statFile(_ path: String) async throws -> PathStatResponse {
+        try record("stat \(path)")
+        guard let data = files[path] else { throw DaemonClientError.http(status: 404, code: "not_found", message: nil) }
+        return PathStatResponse(kind: .file, modifiedAt: 0, path: path, size: data.count)
+    }
+    func fetchFile(_ path: String) async throws -> URL {
+        try record("fetch \(path)")
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try (files[path] ?? Data()).write(to: file)
+        return try MacFile.keep(file, name: (path as NSString).lastPathComponent)
+    }
     var media: Data?
     func fetchMedia(_ ref: ChatImageRef) async throws -> Data {
         try record("media \(ref.uuid) \(ref.index) \(ref.source.rawValue)")

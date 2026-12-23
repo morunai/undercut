@@ -156,6 +156,8 @@ extension TranscriptMessageKind: @unchecked Sendable {}
 extension SessionSource: @unchecked Sendable {}
 extension EventType: @unchecked Sendable {}
 extension ProjectKind: @unchecked Sendable {}
+extension PathStatResponse: @unchecked Sendable {}
+extension DirEntryKind: @unchecked Sendable {}
 
 // MARK: - Dates (the protocol uses Unix epoch milliseconds)
 
