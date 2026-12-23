@@ -247,9 +247,11 @@ struct WindowNotices: View {
             }
             .accessibilityIdentifier("banner.serviceStalled")
         case .reconnecting:
+            // Out of reach only once another Mac stopped answering; a short drop is an ordinary reconnect.
+            let unreachable = daemon.isRemote && model.store.serviceStalled
             Banner(symbol: "arrow.triangle.2.circlepath", tint: .ccxStatusNeedsInputDot,
-                   title: daemon.remoteName.map { "Can't reach \($0)" } ?? "Reconnecting…",
-                   detail: daemon.isRemote ? "Check that it's awake and that Tailscale is on." : "Claude keeps running in the background.",
+                   title: unreachable ? "Can't reach \(daemon.remoteName ?? "it")" : "Reconnecting…",
+                   detail: unreachable ? "Check that it's awake and that Tailscale is on." : "Claude keeps running in the background.",
                    compact: true) {
                 Button("Retry Now") {
                     if daemon.isRemote { Task { await model.store.checkHealth() } }
