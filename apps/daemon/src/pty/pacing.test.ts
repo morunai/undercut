@@ -97,6 +97,41 @@ describe("OutputPacer", () => {
     expect(p.stops).toBe(2);
   });
 
+  test("held: the tty stays suspended whatever the timer or typing say; what was read before still goes out", () => {
+    const clock = fakeClock();
+    const flow = fakeFlow();
+    const frames: Uint8Array[] = [];
+    const p = new OutputPacer((f) => frames.push(f), clock);
+    p.setFlow(flow);
+    for (let i = 0; i <= FLOOD_CHUNKS; i++) p.data(bytes(String(i % 10)));
+    p.hold(true); // in the middle of a flood's pause
+    p.hold(true);
+    clock.advance(STOP_MS * 10);
+    p.noteInput();
+    p.data(bytes("!"));
+    clock.advance(COALESCE_MS);
+    expect(flow.log).not.toContain("resume");
+    expect(text(frames).join("")).toBe(`${Array.from({ length: FLOOD_CHUNKS + 1 }, (_, i) => i % 10).join("")}!`);
+    p.hold(false);
+    expect(flow.log.at(-1)).toBe("resume");
+    const calls = flow.log.length;
+    clock.advance(STOP_MS * 10);
+    expect(flow.log).toHaveLength(calls);
+  });
+
+  test("held before the tty is known: suspended as soon as it is; close releases it", () => {
+    const flow = fakeFlow();
+    const p = new OutputPacer(() => {}, fakeClock());
+    p.hold(true);
+    p.setFlow(flow);
+    expect(flow.log).toEqual(["stop"]);
+    p.close();
+    expect(flow.log).toEqual(["stop", "resume", "close"]);
+    p.hold(false);
+    p.hold(true);
+    expect(flow.log).toEqual(["stop", "resume", "close"]);
+  });
+
   test("ordinary output never suspends the tty", () => {
     const clock = fakeClock();
     const flow = fakeFlow();

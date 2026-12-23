@@ -13,6 +13,9 @@
  * selects the window) takes it back, and when the last primary leaves a viewer gets it again. Changes are announced
  * with `role` frames (a client that attaches finds its role in `ready`). An explicit hand-over (giveSizeControl) is
  * never undone automatically.
+ *
+ * Slow clients (a phone on a mobile network): once HOLD_BYTES wait in a socket, its terminal is held until most of
+ * them are out. Seconds of old output in the queue would make the screen lag and Ctrl-C seem dead.
  */
 import {
   PTY_PARAMS,
@@ -44,6 +47,8 @@ export interface PtyWsData {
   session?: PtySession;
   /** @internal input that arrived before the attach finished */
   pending?: (string | Uint8Array)[];
+  /** @internal the socket is behind: its terminal is held */
+  held?: boolean;
   /** @internal */
   closed?: boolean;
 }
@@ -52,6 +57,9 @@ export const PTY_WS_CLOSE = { normal: 1000, serverError: 1011, policy: 1008 } as
 
 /** Input queued while the attach is starting (keystrokes only; larger means a misbehaving client). */
 const MAX_PENDING_BYTES = 64 * 1024;
+/** Output waiting in a socket that holds its terminal, and what may still wait when it goes on (so the line stays busy). */
+export const HOLD_BYTES = 64 * 1024;
+const RELEASE_BYTES = 16 * 1024;
 /** Text frames are small JSON control messages. */
 const MAX_TEXT_FRAME = 4096;
 
@@ -123,7 +131,7 @@ export interface PtyWsOptions {
 
 /**
  * Bun websocket handler for PTY sockets. The server either uses `handler` directly on a PTY-only server, or
- * dispatches to `open/message/close` when `isPtyWsData(ws.data)` (one Bun.serve has one websocket handler).
+ * dispatches to `open/message/drain/close` when `isPtyWsData(ws.data)` (one Bun.serve has one websocket handler).
  */
 export class PtyWsHandler {
   private readonly sockets = new Set<ServerWebSocket<PtyWsData>>();
@@ -142,6 +150,7 @@ export class PtyWsHandler {
       sendPings: true,
       open: (ws) => this.open(ws),
       message: (ws, msg) => this.message(ws, msg),
+      drain: (ws) => this.drain(ws),
       close: (ws) => this.close(ws),
     };
   }
@@ -158,7 +167,9 @@ export class PtyWsHandler {
         data.threadId,
         data.size,
         (chunk) => {
-          if (!data.closed) ws.sendBinary(chunk);
+          if (data.closed) return;
+          ws.sendBinary(chunk);
+          if (!data.held && ws.getBufferedAmount() > HOLD_BYTES) this.hold(ws, true);
         },
         { role: data.role, lineScroll: data.lineScroll },
       )
@@ -169,6 +180,7 @@ export class PtyWsHandler {
             return;
           }
           data.session = session;
+          if (data.held) session.hold(true);
           // Size control before `ready`: the client learns its (possibly automatic) role there.
           await this.balance(session.threadId, ws);
           if (data.closed) return;
@@ -237,6 +249,16 @@ export class PtyWsHandler {
       },
       (err: unknown) => send(ws, { type: "error", message: toCcxError(err).message }),
     );
+  }
+
+  /** Bun: some of what waited in the socket went out. */
+  drain(ws: ServerWebSocket<PtyWsData>): void {
+    if (ws.data.held && ws.getBufferedAmount() <= RELEASE_BYTES) this.hold(ws, false);
+  }
+
+  private hold(ws: ServerWebSocket<PtyWsData>, on: boolean): void {
+    ws.data.held = on;
+    ws.data.session?.hold(on);
   }
 
   close(ws: ServerWebSocket<PtyWsData>): void {

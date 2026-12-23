@@ -670,6 +670,11 @@ export interface PtySession {
   setRole(role: PtyRole): Promise<void>;
   /** Raw input bytes from the client. */
   write(data: Uint8Array | string): void;
+  /**
+   * The client is behind: its terminal stops producing output until `hold(false)`. What was read already still comes.
+   * Only this client's terminal: every session has its own view and tty.
+   */
+  hold(on: boolean): void;
   /** proc.terminal.resize. */
   resize(size: PtySize): void;
   /** Switch the view session to another thread's window (tab switch). */

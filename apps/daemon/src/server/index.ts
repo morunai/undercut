@@ -290,6 +290,10 @@ function combinedWebSocket(
       const { h, ws: w } = pick(ws);
       (h.message as (ws: ServerWebSocket<unknown>, m: string | Buffer) => void)(w as ServerWebSocket<unknown>, msg);
     },
+    // Only terminals wait for it (pty/ws.ts); a lagging event stream is closed instead.
+    drain(ws) {
+      if (isPtyWsData(ws.data)) pty?.drain?.(ws as ServerWebSocket<PtyWsData>);
+    },
     close(ws, code, reason) {
       const { h, ws: w } = pick(ws);
       (h.close as ((ws: ServerWebSocket<unknown>, c: number, r: string) => void) | undefined)?.(
