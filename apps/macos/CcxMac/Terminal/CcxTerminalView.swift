@@ -235,7 +235,7 @@ final class CcxTerminalView: TerminalView {
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dropOperation(sender) }
 
     private func dropOperation(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard InputCapture.shared.allowsInput(to: self),
+        guard InputCapture.shared.allowsInput(to: self), !TerminalDrop.isInternal(sender.draggingPasteboard),
               sender.draggingPasteboard.availableType(from: TerminalDrop.types) != nil else { return [] }
         return .copy
     }

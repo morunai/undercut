@@ -234,20 +234,26 @@ final class ChatEditor: NSTextView, ObservableObject {
         sender.draggingPasteboard.availableType(from: Self.fileTypes) != nil
     }
 
+    /// A tab or sidebar row let go over the composer: not text for it.
+    private func isInternal(_ sender: any NSDraggingInfo) -> Bool { TerminalDrop.isInternal(sender.draggingPasteboard) }
+
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        offersFiles(sender) ? .copy : super.draggingEntered(sender)
+        if isInternal(sender) { return [] }
+        return offersFiles(sender) ? .copy : super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        offersFiles(sender) ? .copy : super.draggingUpdated(sender)
+        if isInternal(sender) { return [] }
+        return offersFiles(sender) ? .copy : super.draggingUpdated(sender)
     }
 
     override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        offersFiles(sender) || super.prepareForDragOperation(sender)
+        !isInternal(sender) && (offersFiles(sender) || super.prepareForDragOperation(sender))
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let pasteboard = sender.draggingPasteboard
+        if isInternal(sender) { return false }
         // The floating thumbnail of a screenshot promises its file.
         return insertFiles(from: pasteboard) || PromisedDrop.receive(from: pasteboard) { [weak self] in self?.insertFiles($0) }
             || insertPicture(from: pasteboard) || super.performDragOperation(sender)
