@@ -107,7 +107,7 @@ struct ThreadBanners: View {
                 TrustBanner(thread: thread).id(thread.id)
             } else if let p = store.state.pendingPermission(forThread: thread.id) {
                 PermissionBanner(request: p).id(p.id)
-            } else if let q = thread.terminalQuestion(hasPermission: false) {
+            } else if let q = asksBehindTheChat {
                 // No card can answer it (Esc, an expired request): say what it asks and go to the terminal.
                 Banner(symbol: "terminal", tint: .ccxStatusNeedsInputDot,
                        title: "Claude is asking in the terminal", detail: q.text) {
@@ -125,7 +125,12 @@ struct ThreadBanners: View {
         (model.store.openElsewhere(thread.id) != nil && { if case .terminal = ThreadPaneContent.of(thread) { true } else { false } }())
             || (thread.awaitingTrust == true && TabExitState.of(thread) == nil)
             || model.store.state.pendingPermission(forThread: thread.id) != nil || model.exitToShow(thread) != nil
-            || thread.terminalQuestion(hasPermission: false) != nil
+            || asksBehindTheChat != nil
+    }
+
+    /// A question only the terminal can answer, while the chat covers it. In the terminal itself it is on screen.
+    private var asksBehindTheChat: PendingInput? {
+        model.showsChat(thread) ? thread.terminalQuestion(hasPermission: false) : nil
     }
 }
 
