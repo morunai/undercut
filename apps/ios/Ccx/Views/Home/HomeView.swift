@@ -224,13 +224,16 @@ struct HomeView: View {
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button("Delete", systemImage: "trash") { deleting = .thread(id: thread.id, title: thread.title) }
                 .tint(Color.ccxActionDestructiveBg)
+                .disabled(store.isOffline)
                 .accessibilityIdentifier("thread.swipe.delete")
             Button("Rename", systemImage: "pencil") { renaming = .thread(id: thread.id, title: thread.title) }
                 .tint(Color.ccxStatusIdleDot)
+                .disabled(store.isOffline)
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             Button("Group", systemImage: "folder") { regrouping = thread }
                 .tint(Color.ccxStatusIdleDot)
+                .disabled(store.isOffline)
                 .accessibilityIdentifier("thread.swipe.group")
         }
         .contextMenu {
@@ -240,6 +243,11 @@ struct HomeView: View {
                         .disabled(store.isOffline)
                         .accessibilityIdentifier("thread.markRead")
                 }
+                Button(thread.status == .done ? "Reopen" : "Mark as Done",
+                       systemImage: thread.status == .done ? "arrow.uturn.backward" : "checkmark.circle") {
+                    Task { await store.setDone(thread.id, thread.status != .done) }
+                }
+                .accessibilityIdentifier("thread.done")
                 Button("Rename…", systemImage: "pencil") { renaming = .thread(id: thread.id, title: thread.title) }
                 Button("Change Icon…", systemImage: "square.grid.3x3") { changingIcon = thread }
                 Button("Move to Group…", systemImage: "folder") { regrouping = thread }
@@ -251,6 +259,8 @@ struct HomeView: View {
                 Button("Nest Under…", systemImage: "arrow.turn.down.right") { nesting = thread }
                 Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .thread(id: thread.id, title: thread.title) }.tint(.red)
             }
+            // Like the thread's own menu: a change waits for the connection.
+            .disabled(store.isOffline)
             .menuTint()
         }
         .accessibilityIdentifier(preview ? "thread.waiting.\(thread.id)" : "thread.row.\(thread.id)")

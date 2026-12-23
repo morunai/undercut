@@ -20,6 +20,9 @@ protocol DaemonClient: Sendable {
     /// Whether the Mac answers within `timeout`. It also leaves an open connection for the request that follows.
     func isReachable(within timeout: TimeInterval) async -> Bool
 
+    /// Whether the open events socket answers a ping within `timeout`. False when there is none.
+    func eventsAnswer(within timeout: Duration) async -> Bool
+
     /// The transcripts on screen: of the others the Mac sends only that something came. It holds for every later stream too.
     func watch(_ shown: Set<TranscriptKey>)
 
@@ -150,6 +153,9 @@ protocol DaemonClient: Sendable {
     /// `PATCH /v1/threads/:id {read: true}`: the user has seen the thread (`Thread.unread` goes in every app).
     func markThreadRead(threadId: String) async throws
 
+    /// `PATCH /v1/threads/:id {done}`: mark the thread done, or reopen it.
+    func setThreadDone(threadId: String, done: Bool) async throws
+
     /// `PATCH /v1/threads/:id {parentThreadId}`: nest under that thread (same project), or `nil` = top level
     /// (persisted, so fork detection does not nest it again).
     func moveThread(threadId: String, parentThreadId: String?) async throws
@@ -196,6 +202,7 @@ extension DaemonClient {
     func watch(_ shown: Set<TranscriptKey>) {}
     var heardLately: Bool { true }
     func isReachable(within timeout: TimeInterval) async -> Bool { true }
+    func eventsAnswer(within timeout: Duration) async -> Bool { false }
     func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
         TranscriptPage(agentID: agentId, messages: cursor == nil ? try await fetchTranscript(threadId: threadId, agentId: agentId) : [],
                        nextCursor: nil, sessionID: "", threadID: threadId)
@@ -216,6 +223,7 @@ extension DaemonClient {
     func moveThread(threadId: String, parentThreadId: String?) async throws { throw DaemonClientError.unsupported }
     func setThreadIcon(threadId: String, kind: String?) async throws { throw DaemonClientError.unsupported }
     func markThreadRead(threadId: String) async throws { throw DaemonClientError.unsupported }
+    func setThreadDone(threadId: String, done: Bool) async throws { throw DaemonClientError.unsupported }
     func renameThread(threadId: String, title: String) async throws { throw DaemonClientError.unsupported }
     func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws { throw DaemonClientError.unsupported }
     func adoptCheck(threadId: String) async throws -> AdoptCheckResponse { throw DaemonClientError.unsupported }

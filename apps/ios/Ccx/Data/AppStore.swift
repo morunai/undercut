@@ -103,6 +103,7 @@ final class AppStore {
     /// Shortest time between two applied event batches (bursts: at most 20 screen updates a second).
     @ObservationIgnored var batchInterval: Duration = .milliseconds(50)
     @ObservationIgnored private let mediaCache = NSCache<NSString, NSData>()
+    @ObservationIgnored private var mediaFetches: [NSString: Task<Data?, Never>] = [:]
     @ObservationIgnored private var started = false
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var backoff: Task<Void, Never>?
@@ -255,6 +256,22 @@ final class AppStore {
     /// it missed is not known: connect afresh now, over what is shown.
     func wake() {
         wakes += 1
+        reconnect()
+    }
+
+    /// The app is back on screen. A socket that still answers has missed nothing (the Mac closes one that falls
+    /// behind), so the connection and what is shown stay; only a silent one is made again.
+    func resume() {
+        guard started, !stopped, let current = session, !isLoading, isConnected else { return wake() }
+        wakes += 1
+        Task {
+            if await client.eventsAnswer(within: .seconds(3)) { return }
+            // The stream may have ended and been made again meanwhile.
+            if session == current { reconnect() }
+        }
+    }
+
+    private func reconnect() {
         guard started, !stopped else { return }
         attempt = 0
         if let backoff {
@@ -509,6 +526,14 @@ final class AppStore {
         try? await client.markThreadRead(threadId: threadId)
     }
 
+    func setDone(_ threadId: String, _ done: Bool) async {
+        do {
+            try await client.setThreadDone(threadId: threadId, done: done)
+        } catch {
+            lastError = AppError(done ? "Couldn't mark the thread done" : "Couldn't reopen the thread", error)
+        }
+    }
+
     func feedHidden(_ key: TranscriptKey) {
         shownFeeds.remove(key)
         client.watch(shownFeeds.keys)
@@ -578,9 +603,15 @@ final class AppStore {
     func media(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async -> Data? {
         let key = "\(threadId)|\(agentId ?? "")|\(uuid)|\(index)|\(source.rawValue)" as NSString
         if let hit = mediaCache.object(forKey: key) { return hit as Data }
-        guard let data = try? await client.fetchMedia(threadId: threadId, agentId: agentId, uuid: uuid,
-                                                      index: index, source: source) else { return nil }
-        mediaCache.setObject(data as NSData, forKey: key, cost: data.count)
+        // Like `loadTranscript`, the download goes on when the view that asked goes away or reconnects, and one
+        // image is fetched once for every view that shows it.
+        let fetch = mediaFetches[key] ?? Task { [client] in
+            try? await client.fetchMedia(threadId: threadId, agentId: agentId, uuid: uuid, index: index, source: source)
+        }
+        mediaFetches[key] = fetch
+        let data = await fetch.value
+        if mediaFetches[key] == fetch { mediaFetches[key] = nil }
+        if let data { mediaCache.setObject(data as NSData, forKey: key, cost: data.count) }
         return data
     }
 

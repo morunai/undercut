@@ -22,6 +22,7 @@ struct TerminalPane: View {
     @State private var noticeClosed = false
     @State private var bridge = TerminalBridge()
     @State private var showSizeInfo = false
+    @State private var fitting = false
 
     private var hasTerminal: Bool { store.client.ptyRequest(target, cols: 80, rows: 24, role: .viewer) != nil }
     /// Without a terminal to look at (the mock), the shell counts as empty.
@@ -156,10 +157,27 @@ struct TerminalPane: View {
                         .presentationCompactAdaptation(.popover)
                 }
                 if bridge.info.role == .viewer {
-                    Button("Fit iPhone") { Task { await bridge.choose(phoneSize: true) } }
-                        .fontWeight(.semibold)
-                        .foregroundStyle(Color.ccxTextPrimary)
-                        .accessibilityIdentifier("terminal.fit")
+                    Button {
+                        fitting = true
+                        Task {
+                            if !(await bridge.choose(phoneSize: true)) {
+                                store.lastError = AppError(message: "Couldn't change the size. Try again.")
+                            }
+                            fitting = false
+                        }
+                    } label: {
+                        Text("Fit iPhone")
+                            .opacity(fitting ? 0 : 1)
+                            .overlay { if fitting { ProgressView().controlSize(.mini) } }
+                            // A full-size target in the slim bar.
+                            .frame(minHeight: Metrics.minTap)
+                            .contentShape(.rect)
+                            .padding(.vertical, (32 - Metrics.minTap) / 2)
+                    }
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Color.ccxTextPrimary)
+                    .disabled(fitting)
+                    .accessibilityIdentifier("terminal.fit")
                 }
             }
             .font(CCXFont.meta)

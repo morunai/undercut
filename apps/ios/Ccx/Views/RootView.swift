@@ -41,19 +41,25 @@ private struct ConnectedRoot: View {
                 }
         }
         .overlay(alignment: router.path.isEmpty ? .bottom : .top) {
-            if let error = store.lastError, store.sheetsShowingErrors == 0 {
-                ErrorCard(error: error) { store.lastError = nil }
-                    .padding(.horizontal, CCXSpace.s12)
-                    // Home's search and new-thread button, and a thread's composer, stay in reach.
-                    .padding(router.path.isEmpty ? .bottom : .top, CCXSize.touchTarget + CCXSpace.s16)
-                    .transition(.move(edge: router.path.isEmpty ? .bottom : .top).combined(with: .opacity))
+            // In a thread: under the navigation bar and the connection banner, the notice and then the error, so neither
+            // covers the other or the banner's Retry.
+            VStack(spacing: 0) {
+                ThreadNotice()
+                if let error = store.lastError, store.sheetsShowingErrors == 0 {
+                    ErrorCard(error: error) { store.lastError = nil }
+                        .padding(.horizontal, CCXSpace.s12)
+                        .padding(.top, CCXSpace.s8)
+                        .transition(.move(edge: router.path.isEmpty ? .bottom : .top).combined(with: .opacity))
+                }
             }
+            // Home's search and new-thread button, and a thread's composer, stay in reach.
+            .padding(router.path.isEmpty ? .bottom : .top, router.path.isEmpty ? CCXSize.touchTarget + CCXSpace.s16
+                     : CCXSize.touchTarget + CCXSpace.s8 + (store.isOffline || store.isReconnecting ? Metrics.minTap : 0))
+            .animation(.snappy, value: store.isOffline || store.isReconnecting)
         }
         .animation(.snappy, value: store.lastError)
         // What went wrong in one thread is not the next one's.
         .onChange(of: router.path) { store.lastError = nil }
-        // Under the navigation bar.
-        .overlay(alignment: .top) { ThreadNotice().padding(.top, 56) }
     }
 }
 

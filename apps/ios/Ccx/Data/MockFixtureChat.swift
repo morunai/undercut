@@ -84,7 +84,7 @@ extension MockFixture {
                 ])])])]),
             "edit": ("Edit", edit),
             "command": ("Bash", ["command": .string((1...24).map { "psql shop -c 'update carts_\($0) set total = null'" }.joined(separator: "\n")),
-                                 "description": .string("Clear the cached totals")]),
+                                 "description": .string("Clear the cached totals"), "dangerouslyDisableSandbox": .bool(true)]),
             "expired": ("Bash", ["command": .string("bun run deploy")]),
             "plan": ("ExitPlanMode", ["plan": .string(plan)]),
         ]
