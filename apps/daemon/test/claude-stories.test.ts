@@ -139,6 +139,7 @@ describe.skipIf(!claude)("a Mac and an iPhone, one daemon", () => {
           expect(await t.send(`after ${command.slice(1)}`)).toMatchObject({ httpStatus: 200, delivery: "submitted" });
           took(`${command} open -> prompt sent`, Date.now() - at);
           await on.read(`after ${command.slice(1)}`);
+          await until(() => t.statuses(at).includes("working") && t.statuses(at).at(-1) === "idle", "its turn is over");
           await t.is("idle");
           await Bun.sleep(300);
         }
@@ -207,8 +208,7 @@ describe.skipIf(!claude)("a Mac and an iPhone, one daemon", () => {
         t.key("C-u");
         await Bun.sleep(300);
 
-        await t.send("hello");
-        await t.is("idle");
+        await t.turn("hello");
         await Bun.sleep(500);
         // Now the conversation is cached for the model in use, and Claude Code asks.
         const asked = await choose({ model: "haiku" });
@@ -221,7 +221,8 @@ describe.skipIf(!claude)("a Mac and an iPhone, one daemon", () => {
         await uses("haiku", "max");
         await t.is("idle");
 
-        await t.send("do:ask");
+        // Right as the turn ends: Claude Code still runs its Stop hooks.
+        expect(await t.send("do:ask")).toMatchObject({ httpStatus: 200 });
         await t.is("needs_input");
         const asks = () => t.screen().includes("Do you want to proceed?");
         await until(asks, "the dialog");

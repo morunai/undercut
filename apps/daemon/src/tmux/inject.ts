@@ -73,6 +73,8 @@ const SUBMIT_STATES: ReadonlySet<ScreenState> = new Set(["input_pending", "ready
 /** A prompt sent this recently may not show as a running turn yet. */
 const JUST_SENT_MS = 1_000;
 const CLEAR_TRIES = 3;
+/** Looks at a thread that is idle while its screen still shows the turn: about a second. */
+const ENDING_TRIES = 10;
 const PICKER_TRIES = 30;
 /** The input box is back (also with a draft in it). */
 const AT_PROMPT: ReadonlySet<ScreenState> = new Set(["ready", "busy", "input_pending"]);
@@ -103,6 +105,11 @@ export class PromptInjector {
       throw new CcxError("conflict", `thread ${target.threadId} is waiting for a permission decision`);
     }
     let before = await this.screen.inspect(target.paneId);
+    // The turn is over, and Claude Code still runs its Stop hooks: the screen follows in a moment.
+    for (let i = 0; before === "busy" && !queueing && i < ENDING_TRIES; i++) {
+      if (this.settleMs > 0) await Bun.sleep(this.settleMs / 3);
+      before = await this.screen.inspect(target.paneId);
+    }
     const makeRoom = opts.makeRoom === true && req.submit !== false;
     if (makeRoom && before === "panel") before = await this.closePanel(target);
     const drafted = makeRoom && before === "input_pending";
@@ -236,8 +243,8 @@ export class PromptInjector {
     }
     if (after === true) return { applied: true };
     await press(want.confirm ? "Enter" : "Escape");
-    await see((c) => (modelSwitchQuestion(c) === undefined ? true : undefined));
-    // "No" goes back to the picker.
+    // "No" goes back to the picker. A screen caught half drawn is neither.
+    await see((c) => (modelSwitchQuestion(c) === undefined && classifyScreen(c) === "panel" ? true : atPrompt(c)));
     const state = classifyScreen(shown) === "panel" ? await this.closePanel(target) : classifyScreen(shown);
     if (!AT_PROMPT.has(state)) throw await this.refusal(target, state);
     return want.confirm ? { applied: true } : { applied: false, confirm: after };

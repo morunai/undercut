@@ -264,6 +264,10 @@ describe("PromptInjector (D25)", () => {
       expect(await code(new PromptInjector({ tmux, settleMs: 0 }).inject(target(), { text: "x" }))).toBe("conflict");
       expect(tmux.calls.filter((c) => !c.startsWith("capture"))).toEqual([]);
     }
+    // The turn is over and its Stop hooks still run: a moment later the box is ready.
+    const ending = fakeTmux([BUSY, BUSY, IDLE, TYPED]);
+    const sent = await new PromptInjector({ tmux: ending, settleMs: 0 }).inject(target(), { text: "x" });
+    expect(sent.delivery).toBe("submitted");
     const bang = fakeTmux([IDLE]);
     expect(await code(new PromptInjector({ tmux: bang, settleMs: 0 }).inject(target(), { text: "!rm -rf /" }))).toBe(
       "bad_request",

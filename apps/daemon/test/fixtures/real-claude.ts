@@ -152,7 +152,7 @@ export async function startRealClaude(
   writeFileSync(
     join(config, "settings.json"),
     JSON.stringify({
-      permissions: { defaultMode: "default", allow: ["Bash(sleep:*)", "Write"] },
+      permissions: { defaultMode: "default", allow: ["Bash(sleep:*)", "Bash(exit:*)", "Write"] },
       skipDangerousModePermissionPrompt: true, // its warning was accepted before
     }),
   );
@@ -244,6 +244,22 @@ export async function startRealClaude(
       now: async () => (await api<StateSnapshot>("GET", "/v1/state")).threads.find((t) => t.id === id) as Thread,
       send: (text: string, extra: Partial<PromptRequest> = {}) =>
         api("POST", `/v1/threads/${id}/prompt`, { text, ...extra }),
+      /** Sends a prompt and waits until both clients saw its turn begin and end. */
+      turn: async (text: string) => {
+        const at = Date.now();
+        const sent = await api("POST", `/v1/threads/${id}/prompt`, { text });
+        if (sent.httpStatus !== 200) throw new Error(`"${text}" refused: ${JSON.stringify(sent)}\n${screen()}`);
+        await until(
+          () =>
+            clients.every((c) => {
+              const s = c.statuses(id, at);
+              return s.includes("working") && s.at(-1) === "idle";
+            }),
+          `the turn of "${text}"`,
+        ).catch((err) => {
+          throw new Error(`${err.message}: ${clients.map((c) => c.statuses(id, at))}\n${screen()}`);
+        });
+      },
       stop: () => api("POST", `/v1/threads/${id}/interrupt`),
       patch: (body: object) => api("PATCH", `/v1/threads/${id}`, body),
       said: async () =>
