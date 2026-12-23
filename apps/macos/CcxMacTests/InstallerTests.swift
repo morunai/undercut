@@ -540,6 +540,38 @@ final class DaemonManagerTests: XCTestCase {
         own.executable = "/opt/homebrew/bin/bun"
         XCTAssertFalse(m.isManaged(own))
     }
+
+    private func tools(tmux: Bool, claudeSignedIn: Bool = true) -> PrerequisitesResponse {
+        let tmuxJSON = tmux ? #"{"name":"tmux","ok":true,"path":"/opt/local/bin/tmux","version":"3.6a"}"#
+            : #"{"name":"tmux","ok":false,"problem":"tmux is not installed."}"#
+        let json = #"{"prerequisites":{"tmux":\#(tmuxJSON),"claude":{"name":"claude","ok":true,"path":"/Users/me/.local/bin/claude","signedIn":\#(claudeSignedIn)},"git":{"name":"git","ok":true,"path":"/usr/bin/git"},"checkedAt":1},"ready":{"service":true,"claude":\#(tmux && claudeSignedIn)}}"#
+        return try! JSONDecoder().decode(PrerequisitesResponse.self, from: Data(json.utf8))
+    }
+
+    /// tmux was installed after setup, where the service's PATH does not look: Recheck asks the login shell again.
+    func testRecheckAsksTheLoginShellAgainWhileAToolIsMissing() async {
+        let api = FakeAPI()
+        let m = DaemonManager(config: DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-mgr-home", "CCX_PORT": "47902"]), api: api,
+                              bundled: nil, defaults: scratchDefaults())
+        await m.start()
+        var probes = 0
+        let inShell = LocalTools(tmux: "/opt/local/bin/tmux", git: "/usr/bin/git", claude: nil, bun: nil, path: ["/opt/local/bin", "/usr/bin"])
+        m.shellProbe = { probes += 1; return inShell }
+        api.prerequisitesResult = tools(tmux: true)
+        await m.recheckPrerequisites()
+        XCTAssertEqual(probes, 0, "nothing is missing")
+        api.prerequisitesResult = tools(tmux: false)
+        await m.recheckPrerequisites()
+        XCTAssertEqual(probes, 1)
+        XCTAssertEqual(m.prerequisites, inShell)
+        XCTAssertNil(m.lastReport)
+
+        let missing = tools(tmux: false).prerequisites
+        XCTAssertTrue(DaemonManager.shellFinds(inShell, missingFrom: missing))
+        XCTAssertFalse(DaemonManager.shellFinds(LocalTools(path: ["/usr/bin"]), missingFrom: missing), "still not installed")
+        XCTAssertFalse(DaemonManager.shellFinds(inShell, missingFrom: tools(tmux: true).prerequisites))
+        XCTAssertFalse(DaemonManager.shellFinds(inShell, missingFrom: nil))
+    }
 }
 
 @MainActor

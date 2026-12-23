@@ -81,6 +81,10 @@ final class DaemonManager {
     @ObservationIgnored var processLookup: (Int32) -> KernelProcess? = KernelProcess.of
     @ObservationIgnored var listenerCheck: (Int32, Int) -> Bool = KernelProcess.listens
     @ObservationIgnored var environmentLookup: (Int32) -> [String: String]? = KernelProcess.environment
+    /// The login-shell probe (tests replace it).
+    @ObservationIgnored var shellProbe: (() async -> LocalTools)?
+    /// The PATH the service was last set up with from here.
+    @ObservationIgnored private var installedPath: [String]?
 
     init(config: DaemonConfig, api: any DaemonAPI, bundled: BundledDaemon? = BundledDaemon.locate(),
          defaults: UserDefaults = .standard) {
@@ -180,6 +184,7 @@ final class DaemonManager {
         mark(.check)
         let prereq = await installer.prerequisites()
         prerequisites = prereq
+        installedPath = prereq.path
         mark(.install)
         do {
             let report = try await installer.setup(prerequisites: prereq, inherited: inherited)
@@ -341,16 +346,38 @@ final class DaemonManager {
         return prerequisites.map { $0.missing.isEmpty } ?? true
     }
 
-    /// Recheck: the daemon looks at tmux / claude / git again now.
+    /// Recheck: the daemon looks at tmux / claude / git again now. A tool it still misses may have been installed
+    /// since setup, in a folder its PATH does not have: the login shell is asked again, and setup writes the new PATH.
     func recheckPrerequisites() async {
         rechecking = true
         defer { rechecking = false }
+        await askDaemonTools()
+        guard !isRemote, !blockingTools.isEmpty else { return }
+        let found = await (shellProbe ?? installer.prerequisites)()
+        prerequisites = found
+        guard Self.shellFinds(found, missingFrom: daemonTools), found.path != installedPath, foreign == nil, !newerService,
+              phase == .ready || phase == .onboarding else { return }
+        installedPath = found.path
+        // This restarts only the service; tmux and claude keep running.
+        guard let report = try? await installer.setup(prerequisites: found), report.ok, report.foreignDaemon == nil,
+              await waitForHealth(seconds: 20) != nil else { return }
+        await askDaemonTools()
+    }
+
+    private func askDaemonTools() async {
         if let r = try? await api.recheckPrerequisites() {
             readiness = r.ready
             daemonTools = r.prerequisites
         } else if let h = try? await api.health() {
             note(h)
         }
+    }
+
+    /// The login shell finds a tool that the service does not.
+    nonisolated static func shellFinds(_ found: LocalTools, missingFrom tools: Prerequisites?) -> Bool {
+        guard let tools else { return false }
+        return tools.tmux.path == nil && found.tmux != nil || tools.claude.path == nil && found.claude != nil
+            || tools.git.path == nil && found.git != nil
     }
 
     /// Homebrew, if this Mac has it.
