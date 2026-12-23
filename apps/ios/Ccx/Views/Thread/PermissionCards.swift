@@ -67,8 +67,6 @@ struct PermissionCard: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(CCXSpace.s12)
-            .background(Color.ccxSurfaceSunken, in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
             .accessibilityIdentifier("permission.detail")
         }
     }
@@ -85,8 +83,8 @@ struct PermissionCard: View {
                 Spacer(minLength: 0)
                 DiffCounts(diff: diff)
             }
-            .padding(.horizontal, CCXSpace.s12)
-            .padding(.vertical, CCXSpace.s10)
+            .padding(.horizontal, CCXSpace.s16)
+            .padding(.bottom, CCXSpace.s10)
             DiffLines(rows: diff.preview(6)).lineLimit(2)
             Button { reviewing = true } label: {
                 HStack {
@@ -96,14 +94,15 @@ struct PermissionCard: View {
                 }
                 .font(ChatStyle.meta.weight(.medium))
                 .foregroundStyle(Color.ccxTextSecondary)
-                .padding(.horizontal, CCXSpace.s12)
+                .padding(.horizontal, CCXSpace.s16)
                 .frame(minHeight: Metrics.minTap)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("permission.review")
         }
-        .background(Color.ccxSurfaceSunken, in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
+        // On the card itself, its bands from edge to edge: no box in a box.
+        .padding(.horizontal, -CCXSpace.s16)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("permission.change")
     }
@@ -130,7 +129,6 @@ struct PermissionCard: View {
                         showTerminal()
                     }
                 }
-                .tint(Color.ccxAccentSolid)
                 .padding(CCXSpace.s16)
                 .background(Color.ccxSurfaceRaised)
             }
@@ -192,14 +190,13 @@ private struct Answer: View {
             Button { resolve(.deny) } label: {
                 BusyLabel(isPlan ? "Reject" : "Deny", busy: resolving == .deny)
             }
-            .buttonStyle(.bordered)
-            .tint(Color.ccxTextPrimary)
+            .buttonStyle(.quietAction)
             .accessibilityIdentifier("permission.deny")
 
             Button { resolve(.allow) } label: {
                 BusyLabel(isPlan ? "Approve" : "Allow Once", busy: resolving == .allow)
             }
-            .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
+            .buttonStyle(.primaryAction)
             .accessibilityIdentifier("permission.allow")
         }
         .controlSize(.large)
@@ -234,7 +231,7 @@ private struct ShowTerminalButton: View {
 
     var body: some View {
         Button(action: action) { BusyLabel("Show Terminal", symbol: "apple.terminal", busy: false) }
-            .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
+            .buttonStyle(.primaryAction)
             .controlSize(.large)
             .accessibilityIdentifier("permission.showTerminal")
     }
@@ -292,8 +289,7 @@ struct TrustCard: View {
                 .accessibilityIdentifier("trust.folder")
             HStack(spacing: CCXSpace.s8) {
                 Button(action: showTerminal) { BusyLabel("Show Terminal", busy: false) }
-                    .buttonStyle(.bordered)
-                    .tint(Color.ccxTextPrimary)
+                    .buttonStyle(.quietAction)
                 Button {
                     sending = true
                     Task {
@@ -303,7 +299,7 @@ struct TrustCard: View {
                 } label: {
                     BusyLabel("Trust Folder", busy: sending)
                 }
-                .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
+                .buttonStyle(.primaryAction)
                 .accessibilityIdentifier("trust.allow")
             }
             .controlSize(.large)

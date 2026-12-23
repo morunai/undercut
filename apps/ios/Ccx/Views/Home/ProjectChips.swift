@@ -54,16 +54,16 @@ private struct ProjectChip: View {
                 if let symbol {
                     Image(systemName: symbol)
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(selected ? Color.ccxAccentOnAccent : .ccxTextTertiary)
+                        .foregroundStyle(selected ? Color.ccxActionPrimaryFg : .ccxTextTertiary)
                 }
                 Text(name)
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(selected ? Color.ccxAccentOnAccent : .ccxTextSecondary)
+                    .foregroundStyle(selected ? Color.ccxActionPrimaryFg : .ccxTextSecondary)
                     .lineLimit(1)
                 if counts.input > 0 {
                     Text("\(counts.input)")
                         .font(.caption.weight(.bold).monospacedDigit())
-                        .foregroundStyle(ThreadIconPalette.phone.waitingInk)
+                        .foregroundStyle(Color.ccxActionPrimaryFg)
                         .padding(.horizontal, CCXSpace.s6)
                         .padding(.vertical, 1)
                         .background(CCXStatus.needsInput.dot, in: .capsule)
@@ -72,13 +72,13 @@ private struct ProjectChip: View {
                         Circle().frame(width: Metrics.countDot, height: Metrics.countDot)
                         Text("\(counts.working)").font(.caption.weight(.semibold).monospacedDigit())
                     }
-                    .foregroundStyle(selected ? Color.ccxAccentOnAccent : CCXStatus.working.fg)
+                    .foregroundStyle(selected ? Color.ccxActionPrimaryFg : CCXStatus.working.fg)
                 }
             }
             .padding(.horizontal, CCXSpace.s12 + 2)
             .frame(minHeight: CCXSize.controlLg)
-            .background(selected ? Color.ccxAccentSolid : .ccxSurfacePanel, in: .capsule)
-            .glossyEdge(selected ? 0.45 : 0.24)
+            .background(selected ? Color.ccxActionPrimaryBg : .ccxSurfacePanel, in: .capsule)
+            .glossyEdge(selected ? 0 : 0.2)
             .padding(.vertical, (Metrics.minTap - CCXSize.controlLg) / 2) // 44 pt to hit
             .contentShape(.rect)
         }

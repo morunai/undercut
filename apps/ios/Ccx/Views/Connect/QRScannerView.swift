@@ -64,7 +64,7 @@ struct QRScannerScreen: View {
                         Button("Open Settings") {
                             if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                         }
-                        .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
+                        .buttonStyle(.primaryAction)
                     }
                     Button {
                         dismiss()

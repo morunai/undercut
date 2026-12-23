@@ -108,7 +108,7 @@ struct TerminalPane: View {
             Text(text).lineLimit(3)
             if let reconnect {
                 Button("Reconnect", action: reconnect)
-                    .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
+                    .buttonStyle(.primaryAction)
                     .controlSize(.small)
                     .accessibilityIdentifier("terminal.reconnect")
             }
@@ -147,7 +147,7 @@ struct TerminalPane: View {
                 if bridge.info.role == .viewer {
                     Button("Fit iPhone") { Task { await bridge.choose(phoneSize: true) } }
                         .fontWeight(.semibold)
-                        .foregroundStyle(Color.ccxAccentDefault)
+                        .foregroundStyle(Color.ccxTextPrimary)
                         .accessibilityIdentifier("terminal.fit")
                 }
             }
@@ -242,7 +242,7 @@ private struct StartClaudeBar: View {
             } label: {
                 BusyLabel("Start Claude", symbol: "sparkle", busy: working).font(CCXFont.bodyStrong)
             }
-            .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
+            .buttonStyle(.primaryAction)
             .controlSize(.large)
             .disabled(working || store.isOffline)
             .padding(.horizontal, CCXSpace.s16)
@@ -288,7 +288,7 @@ private struct ExitOverTerminal: View {
             } label: {
                 Label(button, systemImage: symbol).frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
+            .buttonStyle(.primaryAction)
             .controlSize(.large)
             .disabled(working || store.isOffline)
             .accessibilityIdentifier("exit.action")

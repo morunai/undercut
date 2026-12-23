@@ -179,7 +179,7 @@ struct OfflineView: View {
                 Button { Task { await store.retry() } } label: {
                     Label(store.retrying ? "Retrying…" : "Retry", systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
+                .buttonStyle(.primaryAction)
                 .disabled(store.retrying)
             }
         }

@@ -150,6 +150,13 @@ enum ChatItem: Identifiable, Sendable {
         return activitySummary(items)
     }
 
+    /// The icon of an activity group: of the step running now, else of what mattered most in it.
+    static func activitySymbol(_ items: [ChatItem]) -> String {
+        let names = items.compactMap { if case .tool(let use, _) = $0 { use.name ?? "" } else { nil } }
+        let name = activityRunning(items) ? names.last : names.min { Kind(tool: $0).rawValue < Kind(tool: $1).rawValue }
+        return name.map(ToolSummary.symbol) ?? "lightbulb"
+    }
+
     /// "Edited 2 files, ran 5 commands and 3 more" for an activity group: files are counted once however often Claude
     /// went back to them, and of many kinds only the two that matter most are named.
     static func activitySummary(_ items: [ChatItem]) -> String {

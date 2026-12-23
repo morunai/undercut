@@ -28,7 +28,7 @@ private struct BlockView: View {
     var body: some View {
         switch block.kind {
         case .paragraph(let s):
-            InlineText.make(s).chatBody(code: InlineText.hasCode(s))
+            Text(s).chatBody()
         case .heading(let level, let s):
             Text(s)
                 .font(level <= 1 ? .title3.weight(.semibold) : level == 2 ? .headline : .body.weight(.semibold))
@@ -51,7 +51,7 @@ private struct BlockView: View {
                         .foregroundStyle(Color.ccxTextPrimary)
                         .frame(width: ChatStyle.listMarkerWidth, alignment: item.ordered ? .leading : .center)
                         .padding(.trailing, ChatStyle.listMarkerGap)
-                        InlineText.make(item.text).chatBody(code: InlineText.hasCode(item.text))
+                        Text(item.text).chatBody()
                     }
                     .padding(.leading, CGFloat(item.depth) * ChatStyle.listIndent)
                 }
@@ -140,73 +140,10 @@ struct CodeBlock: View {
     }
 }
 
-/// Prose with `inline code` drawn on rounded pills (a `TextRenderer` paints behind runs tagged as code).
-enum InlineText {
-    static func hasCode(_ s: AttributedString) -> Bool {
-        s.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true }
-    }
-
-    static func make(_ s: AttributedString) -> Text {
-        var segments: [Text] = []
-        var current = AttributedString()
-        var currentIsCode = false
-        func flush() {
-            guard !current.characters.isEmpty else { return }
-            let t = Text(current)
-            segments.append(currentIsCode ? t.customAttribute(InlineCodeAttribute()) : t)
-            current = AttributedString()
-        }
-        for run in s.runs {
-            let isCode = run.inlinePresentationIntent?.contains(.code) == true
-            if isCode != currentIsCode { flush(); currentIsCode = isCode }
-            current.append(s[run.range])
-        }
-        flush()
-        guard var text = segments.first else { return Text("") }
-        for next in segments.dropFirst() { text = Text("\(text)\(next)") }
-        return text
-    }
-}
-
-struct InlineCodeAttribute: TextAttribute {}
-
-struct InlineCodeRenderer: TextRenderer {
-    func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
-        for line in layout {
-            for run in line {
-                if run[InlineCodeAttribute.self] != nil {
-                    let rect = run.typographicBounds.rect.insetBy(dx: -3, dy: 0)
-                    ctx.fill(Path(roundedRect: rect, cornerRadius: 5, style: .continuous),
-                             with: .color(ChatStyle.inlineCodeFill))
-                }
-                ctx.draw(run)
-            }
-        }
-    }
-}
-
 extension Text {
-    /// Assistant / prompt prose: 17 pt with the Claude app's leading; `code` draws inline code on pills (a custom
-    /// renderer costs layout time, so plain prose skips it).
-    @MainActor
-    func chatBody(code: Bool = false) -> some View {
-        modifier(ChatProse(code: code))
-    }
-}
-
-private struct ChatProse: ViewModifier {
-    let code: Bool
-
-    func body(content: Content) -> some View {
-        if code {
-            styled(content.textRenderer(InlineCodeRenderer()))
-        } else {
-            styled(content)
-        }
-    }
-
-    private func styled(_ v: some View) -> some View {
-        v.font(ChatStyle.body)
+    /// Assistant / prompt prose: 17 pt with the Claude app's leading.
+    func chatBody() -> some View {
+        font(ChatStyle.body)
             .foregroundStyle(Color.ccxTextPrimary)
             .tint(Color.ccxTextLink)
             .lineSpacing(ChatStyle.lineSpacing)

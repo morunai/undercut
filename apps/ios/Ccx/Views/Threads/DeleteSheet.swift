@@ -156,7 +156,7 @@ struct DeleteSheet: View {
                 }
             }
         }
-        .tint(warn ? Color.ccxActionDestructiveBg : Color.ccxAccentDefault)
+        .tint(warn ? Color.ccxActionDestructiveBg : Color.ccxStatusDoneDot)
         .disabled(!enabled || working)
         .padding(.horizontal, CCXSpace.s16)
         .padding(.vertical, CCXSpace.s12)
@@ -206,7 +206,7 @@ struct DeleteSheet: View {
                 } label: {
                     Text("Done").font(CCXFont.bodyStrong).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
+                .buttonStyle(.primaryAction)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("delete.done")
             } else if case .failed = phase {
@@ -217,7 +217,7 @@ struct DeleteSheet: View {
                 } label: {
                     Text("Try Again").font(CCXFont.bodyStrong).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
+                .buttonStyle(.primaryAction)
                 .accessibilityIdentifier("delete.retry")
             } else {
                 // Side by side when the destructive title fits, else stacked (it is never shortened).

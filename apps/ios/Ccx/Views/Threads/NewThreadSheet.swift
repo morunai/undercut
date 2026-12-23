@@ -160,7 +160,7 @@ private struct ChoiceRow: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(primary ? Color.ccxActionPrimaryFg : Color.ccxTextPrimary)
                 .frame(width: 40, height: 40)
-                .background(primary ? Color.ccxAccentDefault : Color.ccxFillSelected,
+                .background(primary ? Color.ccxActionPrimaryBg : Color.ccxFillSelected,
                             in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
             VStack(alignment: .leading, spacing: CCXSpace.s2) {
                 Text(choice.title)
@@ -183,7 +183,7 @@ private struct ChoiceRow: View {
         .padding(CCXSpace.s12)
         .background(Color.ccxFillHover, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: CCXRadius.xl, style: .continuous)
-            .stroke(primary ? Color.ccxAccentDefault.opacity(0.6) : Color.ccxBorderSubtle, lineWidth: primary ? 1.5 : Metrics.hairline))
+            .stroke(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
         .contentShape(.rect)
     }
 }
@@ -245,7 +245,7 @@ private struct BranchPickerView: View {
                         VStack(alignment: .leading, spacing: CCXSpace.s2) {
                             Label("Create New Branch “\(typed)”", systemImage: "plus")
                                 .font(CCXFont.row)
-                                .foregroundStyle(problem == nil ? Color.ccxAccentDefault : Color.ccxTextTertiary)
+                                .foregroundStyle(problem == nil ? Color.ccxTextPrimary : Color.ccxTextTertiary)
                             if let problem {
                                 Text(problem).font(CCXFont.meta).foregroundStyle(CCXStatus.needsInput.fg)
                             }
@@ -358,7 +358,7 @@ private struct BranchPickerView: View {
                 }
                 Spacer(minLength: 0)
                 if selected == b {
-                    Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.ccxAccentDefault)
+                    Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.ccxTextPrimary)
                 }
             }
             .contentShape(.rect)
@@ -391,7 +391,7 @@ private struct CreateFromView: View {
         List {
             Section {
                 HStack(spacing: CCXSpace.s10) {
-                    Image(systemName: "plus.circle.fill").foregroundStyle(Color.ccxAccentDefault)
+                    Image(systemName: "plus.circle.fill").foregroundStyle(Color.ccxTextPrimary)
                     Text(newBranch).font(CCXFont.monoCode).foregroundStyle(Color.ccxTextPrimary)
                 }
                 .listRowBackground(Color.ccxFillHover)
@@ -401,6 +401,7 @@ private struct CreateFromView: View {
                         Text("Update remote branches before branching off.").font(CCXFont.meta).foregroundStyle(Color.ccxTextTertiary)
                     }
                 }
+                .tint(Color.ccxStatusDoneDot)
                 .listRowBackground(Color.ccxFillHover)
                 .accessibilityIdentifier("worktree.fetch")
             } header: {
@@ -426,7 +427,7 @@ private struct CreateFromView: View {
                                         .padding(.horizontal, CCXSpace.s12)
                                         .padding(.vertical, CCXSpace.s6)
                                         .foregroundStyle(base == chip ? Color.ccxActionPrimaryFg : Color.ccxTextPrimary)
-                                        .background(base == chip ? Color.ccxAccentDefault : Color.ccxFillSelected, in: .capsule)
+                                        .background(base == chip ? Color.ccxActionPrimaryBg : Color.ccxFillSelected, in: .capsule)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("base.chip.\(chip)")
@@ -454,7 +455,7 @@ private struct CreateFromView: View {
                             Spacer(minLength: 0)
                             if base == b.name {
                                 Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(Color.ccxAccentDefault)
+                                    .foregroundStyle(Color.ccxTextPrimary)
                             }
                         }
                         .contentShape(.rect)
@@ -530,7 +531,7 @@ private struct CreateBar: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
+            .buttonStyle(.primaryAction)
             .controlSize(.large)
             .disabled(!enabled || creating)
             .accessibilityIdentifier(id)

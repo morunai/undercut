@@ -35,22 +35,22 @@ struct DiffLines: View {
         case .unchanged(let n):
             Text(n == 0 ? "…" : Format.count(n, "unchanged line"))
                 .foregroundStyle(ChatStyle.muted)
-                .padding(.leading, CCXSpace.s12 + 16)
+                .padding(.leading, CCXSpace.s16 + 16)
                 .padding(.vertical, CCXSpace.s6)
         }
     }
 
     private func band(_ sign: String, _ text: String, _ color: Color, _ fill: Color) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text(sign).frame(width: 16, alignment: .leading)
+            Text(sign).foregroundStyle(color).frame(width: 16, alignment: .leading)
             Text(text.isEmpty ? " " : text).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .foregroundStyle(color)
-        .padding(.leading, CCXSpace.s12)
+        .foregroundStyle(fill == .clear ? color : Color.ccxTextPrimary)
+        .padding(.leading, CCXSpace.s16)
         .padding(.trailing, CCXSpace.s8)
         .padding(.vertical, 1)
         .background { Rectangle().fill(fill) }
-        .overlay(alignment: .leading) { if fill != .clear { Rectangle().fill(color).frame(width: 3) } }
+        .overlay(alignment: .leading) { if fill != .clear { Rectangle().fill(color).frame(width: 2) } }
         .accessibilityElement(children: .combine)
     }
 }

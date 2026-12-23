@@ -94,6 +94,8 @@ struct HomeView: View {
         let names = project == nil ? Dictionary(store.state.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a }) : [:]
         let threads = HomeFeed.search(project.map { store.state.threads(inProject: $0.id) } ?? store.state.threads,
                                       query: query, projects: names)
+        // Where each thread is listed: a change of status moves its row instead of redrawing the list.
+        let places = project == nil ? HomeFeed.sections(threads, filter: filter).map { [$0.id] + $0.threads.map(\.id) } : []
         return List {
             RecoveryBanner()
             if let project {
@@ -102,6 +104,7 @@ struct HomeView: View {
                 allSections(threads)
             }
         }
+        .animation(.smooth(duration: 0.35), value: places)
     }
 
     @ViewBuilder
@@ -111,12 +114,19 @@ struct HomeView: View {
             let collapsed = !narrowed && section.kind != .waiting && router.folded.contains(section.id)
             Section {
                 FoldHeader(title: section.title, count: section.threads.count, collapsed: collapsed,
-                           color: section.kind == .waiting ? CCXStatus.needsInput.fg : .ccxTextSecondary,
+                           color: section.kind == .waiting ? .ccxTextPrimary : .ccxTextSecondary,
+                           countColor: section.kind == .waiting ? CCXStatus.needsInput.dot : .ccxTextTertiary,
                            identifier: "section.\(section.id)",
                            toggle: section.kind == .waiting || narrowed ? nil : { toggleFold(section.id) })
                     .homeRow(top: CCXSpace.s8)
                 if !collapsed {
-                    ForEach(section.threads) { threadRow($0, showsProject: true) }
+                    ForEach(section.threads) { t in
+                        if section.kind == .waiting {
+                            threadRow(t, showsProject: true, panel: PanelEdge(first: t.id == section.threads.first?.id, last: t.id == section.threads.last?.id))
+                        } else {
+                            threadRow(t, showsProject: true)
+                        }
+                    }
                 }
             }
         }
@@ -205,11 +215,11 @@ struct HomeView: View {
         }
     }
 
-    private func threadRow(_ thread: CcxThread, depth: Int = 0, preview: Bool = false, showsProject: Bool = false) -> some View {
+    private func threadRow(_ thread: CcxThread, depth: Int = 0, preview: Bool = false, showsProject: Bool = false, panel: PanelEdge? = nil) -> some View {
         NavigationLink(value: Route.thread(thread.id)) {
             ThreadRow(id: thread.id, isFork: depth > 0, showsProject: showsProject)
         }
-        .homeRow(leading: CGFloat(depth) * Metrics.treeIndent)
+        .homeRow(leading: CGFloat(depth) * Metrics.treeIndent, panel: panel)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button("Delete", systemImage: "trash") { deleting = .thread(id: thread.id, title: thread.title) }
                 .tint(Color.ccxActionDestructiveBg)
@@ -219,7 +229,7 @@ struct HomeView: View {
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             Button("Group", systemImage: "folder") { regrouping = thread }
-                .tint(Color.ccxAccentSolid)
+                .tint(Color.ccxStatusIdleDot)
                 .accessibilityIdentifier("thread.swipe.group")
         }
         .contextMenu {
@@ -272,7 +282,7 @@ struct HomeView: View {
                 }
             } label: {
                 Image(systemName: filter == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
-                    .foregroundStyle(filter == .all ? Color.ccxTextPrimary : .ccxAccentDefault)
+                    .foregroundStyle(Color.ccxTextPrimary)
             }
             .accessibilityLabel("Filter")
             .accessibilityValue(filter.title)
@@ -290,10 +300,10 @@ struct HomeView: View {
         return Button {
             creating = NewThreadTarget(projectId: project?.id ?? (projects.count == 1 ? projects.first?.id : nil))
         } label: {
-            Image(systemName: "square.and.pencil").foregroundStyle(Color.ccxAccentOnAccent)
+            Image(systemName: "square.and.pencil").foregroundStyle(Color.ccxActionPrimaryFg)
         }
         .buttonStyle(.glassProminent)
-        .tint(Color.ccxAccentSolid)
+        .tint(Color.ccxActionPrimaryBg)
         .disabled(store.isOffline || projects.isEmpty)
         .accessibilityLabel("New thread")
         .accessibilityIdentifier("threads.new")
@@ -403,9 +413,38 @@ private struct NewThreadFlow: View {
 
 private extension View {
     /// A row on the page itself: no card, no separator.
-    func homeRow(top: CGFloat = 0, leading: CGFloat = 0) -> some View {
-        listRowBackground(Color.clear)
+    func homeRow(top: CGFloat = 0, leading: CGFloat = 0, panel: PanelEdge? = nil) -> some View {
+        let side = panel == nil ? CCXSpace.s16 : CCXSpace.s24
+        return listRowBackground(PanelBackground(edge: panel))
             .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: top, leading: CCXSpace.s16 + leading, bottom: 0, trailing: CCXSpace.s16))
+            .listRowInsets(EdgeInsets(top: top, leading: side + leading, bottom: 0, trailing: side))
+    }
+}
+
+/// Where a row is on the raised panel of the threads that wait.
+private struct PanelEdge {
+    var first: Bool
+    var last: Bool
+}
+
+private struct PanelBackground: View {
+    let edge: PanelEdge?
+
+    var body: some View {
+        if let edge {
+            let top: CGFloat = edge.first ? 20 : 0, bottom: CGFloat = edge.last ? 20 : 0
+            UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom, topTrailingRadius: top,
+                                   style: .continuous)
+                .fill(Color.ccxSurfacePanel)
+                .overlay(alignment: .bottom) {
+                    if !edge.last {
+                        Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline)
+                            .padding(.leading, CCXSpace.s12 + Metrics.threadIcon + CCXSpace.s12)
+                    }
+                }
+                .padding(.horizontal, CCXSpace.s12)
+        } else {
+            Color.clear
+        }
     }
 }

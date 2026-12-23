@@ -538,7 +538,7 @@ private struct AgentPage: View {
                     }
                     if !steps.isEmpty, let agentKey {
                         ActivityLine(title: ChatItem.activitySummary(steps.map { .tool(use: $0.use, result: $0.result) }),
-                                     running: false, sheet: .steps(agentKey, groupId: nil))
+                                     symbol: "list.bullet", running: false, sheet: .steps(agentKey, groupId: nil))
                     }
                     if live {
                         if let last = steps.last, last.result == nil {
@@ -906,7 +906,7 @@ private struct UsageBar: View {
 
     var body: some View {
         let fraction = min(max(pct / 100, 0), 1)
-        let color: Color = pct >= CCXMeter.critical ? .ccxMeterCritical : pct >= CCXMeter.warn ? .ccxMeterWarn : .ccxAccentDefault
+        let color: Color = pct >= CCXMeter.critical ? .ccxMeterCritical : pct >= CCXMeter.warn ? .ccxMeterWarn : .ccxMeterFill
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.ccxBorderDefault)

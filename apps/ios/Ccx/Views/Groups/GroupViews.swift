@@ -164,6 +164,7 @@ struct FoldHeader: View {
     let count: Int
     let collapsed: Bool
     var color: Color = .ccxTextSecondary
+    var countColor: Color = .ccxTextTertiary
     let identifier: String
     /// Nil: it doesn't fold.
     var toggle: (() -> Void)?
@@ -192,7 +193,7 @@ struct FoldHeader: View {
                 .foregroundStyle(color)
             Text("\(count)")
                 .font(.subheadline.monospacedDigit())
-                .foregroundStyle(Color.ccxTextTertiary)
+                .foregroundStyle(countColor)
             if toggle != nil { FoldChevron(collapsed: collapsed) }
             Spacer(minLength: 0)
         }
@@ -280,7 +281,7 @@ struct GroupEditorView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
+            .buttonStyle(.primaryAction)
             .controlSize(.large)
             .disabled(!typed || problem != nil || saving || store.isOffline)
             .accessibilityIdentifier("group.create")
@@ -396,7 +397,7 @@ struct MoveToGroupSheet: View {
                 Spacer()
                 if selected {
                     Image(systemName: "checkmark").font(.system(size: Metrics.glyphRegular, weight: .semibold))
-                        .foregroundStyle(Color.ccxAccentDefault)
+                        .foregroundStyle(Color.ccxTextPrimary)
                 }
             }
             .contentShape(.rect)

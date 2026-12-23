@@ -138,6 +138,6 @@ private struct LimitCard: View {
 
 private extension Color {
     static func meter(_ pct: Double) -> Color {
-        pct >= CCXMeter.critical ? .ccxMeterCritical : pct >= CCXMeter.warn ? .ccxMeterWarn : .ccxAccentDefault
+        pct >= CCXMeter.critical ? .ccxMeterCritical : pct >= CCXMeter.warn ? .ccxMeterWarn : .ccxMeterFill
     }
 }

@@ -22,7 +22,7 @@ struct ThreadRow: View {
                         .padding(.trailing, -CCXSpace.s4)
                         .accessibilityLabel("Fork")
                 }
-                ThreadMark(thread: t, activity: activity)
+                ThreadMark(thread: t)
                     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 }
                 VStack(alignment: .leading, spacing: CCXSpace.s4) {
                     // Beside each other while there is room; the largest text sizes stack them.
@@ -30,15 +30,19 @@ struct ThreadRow: View {
                         : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: CCXSpace.s8))
                     line {
                         Text(t.title)
-                            .font(.callout.weight(t.unread == nil ? .medium : .bold))
+                            .font(.callout.weight(t.unread == nil ? .medium : .semibold))
                             .foregroundStyle(t.status == .done && t.unread == nil ? Color.ccxTextSecondary : Color.ccxTextPrimary)
                             .lineLimit(2)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         RowTime(thread: t, activity: activity)
                     }
+                    if ThreadSections.needsYou(t), let asked = ThreadRequest(t, permission: store.state.pendingPermission(forThread: id)) {
+                        RequestPreview(asked: asked)
+                    }
                     line {
+                        if t.status == .working, !ThreadSections.needsYou(t), !store.isOffline { ClaudeSpark(size: 13).padding(.trailing, -CCXSpace.s2).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1.5 } }
                         caption(t, activity: activity, subagents: running.count { $0.kind == .subagent })
-                            .font(CCXFont.row)
+                            .font(.footnote)
                             .foregroundStyle(Color.ccxTextTertiary)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -54,7 +58,7 @@ struct ThreadRow: View {
             // In the margin, so that nothing moves when it is read.
             .overlay(alignment: .topLeading) {
                 if t.unread != nil {
-                    Circle().fill(Color.ccxAccentDefault)
+                    Circle().fill(Color.ccxTextPrimary)
                         .frame(width: Metrics.unreadDot, height: Metrics.unreadDot)
                         .offset(x: -(Metrics.unreadDot + CCXSpace.s4), y: CCXSpace.s10 + (Metrics.threadIcon - Metrics.unreadDot) / 2)
                         .accessibilityElement()
@@ -97,12 +101,14 @@ struct ThreadRow: View {
             part.foregroundColor = color
             out += part
         }
-        if showsProject, let project = store.state.project(t.projectID) { add(project.name, .ccxTextSecondary) }
+        if showsProject, let project = store.state.project(t.projectID) { add(project.name) }
         let parent = showsProject ? t.parentThreadID.flatMap(store.state.thread) : nil
         if let activity {
-            add("\((activity.glyph ?? "✻").asTextGlyph) \(activity.verb)…")
+            add("\(activity.verb)…", .ccxTextSecondary)
         } else if let sentence = sentence(t, subagents: subagents) {
             add(sentence.text, sentence.color)
+        } else if t.status == .working {
+            add("Working…", .ccxTextSecondary)
         } else if let parent {
             add("fork of \(parent.title)")
         } else {
@@ -117,7 +123,7 @@ struct ThreadRow: View {
     private func sentence(_ t: CcxThread, subagents: Int) -> (text: String, color: Color?)? {
         if ThreadSections.needsYou(t) {
             let wants = ThreadSections.wants(t, permission: store.state.pendingPermission(forThread: t.id))
-            return (showsProject ? wants : "Needs input · " + wants, CCXStatus.needsInput.fg)
+            return (showsProject ? wants : "Needs input · " + wants, showsProject ? nil : CCXStatus.needsInput.fg)
         }
         switch t.status {
         case .failed: return ("could not start", CCXStatus.failed.fg)
@@ -133,7 +139,7 @@ struct ThreadRow: View {
     }
 }
 
-/// "Working 3m" while a turn runs, "2m" (amber) while it waits for you, else how long ago something happened. By the
+/// "3m" of the turn that runs, else how long ago something happened. By the
 /// minute: a list at rest does no work in between.
 private struct RowTime: View {
     let thread: CcxThread
@@ -142,24 +148,23 @@ private struct RowTime: View {
     var body: some View {
         Group {
             if ThreadSections.needsYou(thread) {
-                ago.foregroundStyle(CCXStatus.needsInput.fg)
+                ago
             } else if thread.status == .working {
                 if let start = activity?.startedDate {
                     TimelineView(.aligned(every: 15)) { ctx in
                         let s = ctx.date.timeIntervalSince(start)
-                        Text(s < 60 ? "Working" : "Working \(Format.duration(s))")
+                        Text(s < 60 ? "<1m" : Format.duration(s))
+                            .accessibilityLabel(s < 60 ? "just started" : "for \(Format.duration(s))")
                     }
-                    .foregroundStyle(CCXStatus.working.fg)
-                } else {
-                    Text("Working").foregroundStyle(CCXStatus.working.fg)
                 }
             } else if thread.status == .failed {
                 Text("Failed").foregroundStyle(CCXStatus.failed.fg)
             } else {
-                ago.foregroundStyle(Color.ccxTextTertiary)
+                ago
             }
         }
-        .font(CCXFont.row.monospacedDigit())
+        .font(.footnote.monospacedDigit())
+        .foregroundStyle(Color.ccxTextTertiary)
         .fixedSize()
     }
 
@@ -173,54 +178,78 @@ private struct RowTime: View {
     }
 }
 
-/// A thread's icon with its status around it; VoiceOver says the status, and the icon only when the user picked it.
+/// A thread's icon, quiet unless something is wanted of you; what goes on is said beside it. VoiceOver says the status, and the
+/// icon only when the user picked it.
 struct ThreadMark: View {
     @Environment(AppStore.self) private var store
     var thread: CcxThread
-    /// The running turn, for the outline that fills with it (`RowActivityLine` shows the seconds).
-    var activity: ThreadActivity?
 
     var body: some View {
-        if thread.status == .working {
-            TimelineView(.periodic(from: .now, by: 5)) { ctx in tile(.working(progress: progress(at: ctx.date))) }
+        ThreadIconView(icon: store.state.icon(thread.id) ?? .of(thread), size: 17, box: Metrics.threadIcon, color: color)
+            .opacity(store.isOffline ? 0.55 : 1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityHidden(false)
+            .accessibilityLabel([thread.status.label, thread.pickedIconLabel.map { "icon: \($0)" }].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    private var color: Color {
+        switch thread.status {
+        case .needsInput: CCXStatus.needsInput.dot
+        case .failed: CCXStatus.failed.dot
+        case .working, .idle: .ccxTextSecondary
+        case .done, .exited, .dormant: .ccxTextTertiary
+        }
+    }
+}
+
+/// What a waiting thread asks, short enough for its row.
+struct ThreadRequest: Equatable {
+    var text: String
+    var isCode = false
+    var diff: LineDiff?
+
+    init?(_ t: CcxThread, permission: PermissionRequest?) {
+        if t.awaitingTrust == true {
+            guard let folder = t.workingDirectory else { return nil }
+            (text, isCode) = (Format.shortPath(folder), true)
+        } else if let permission {
+            if let question = ClaudeQuestion.all(toolName: permission.toolName, input: permission.input).first {
+                text = question.text
+            } else if permission.toolName == "ExitPlanMode" {
+                guard let plan = ToolSummary.approvalDetail(toolName: permission.toolName, input: permission.input),
+                      let first = ToolSummary.firstSentence(plan) else { return nil }
+                text = first
+            } else {
+                let detail = ToolSummary.approvalDetail(toolName: permission.toolName, input: permission.input)
+                    ?? permission.summary ?? ToolSummary.summary(toolName: permission.toolName, input: permission.input)
+                let start = String(detail.prefix(200)).split(whereSeparator: \.isNewline).joined(separator: " ")
+                guard !start.isEmpty else { return nil }
+                let isFile = permission.input["file_path"] != nil
+                text = isFile ? (start as NSString).lastPathComponent : start
+                isCode = true
+                if isFile { diff = LineDiff(toolName: permission.toolName, input: permission.input) }
+            }
         } else {
-            tile(thread.status.iconState)
-        }
-    }
-
-    private func tile(_ state: ThreadIconState) -> some View {
-        ThreadIconTile(icon: store.state.icon(thread.id) ?? .of(thread), state: state, palette: .phone,
-                       size: Metrics.threadIcon, live: !store.isOffline,
-                       label: [thread.status.label, thread.pickedIconLabel.map { "icon: \($0)" }].compactMap { $0 }.joined(separator: ", "))
-    }
-
-    /// Half at two minutes, as on the Mac.
-    private func progress(at date: Date) -> Double? {
-        guard let start = activity?.startedDate else { return nil }
-        let s = max(0, date.timeIntervalSince(start))
-        return s / (s + 120)
-    }
-}
-
-extension ThreadStatus {
-    var iconState: ThreadIconState {
-        switch self {
-        case .working: .working(progress: nil)
-        case .needsInput: .waiting
-        case .idle: .idle
-        case .exited: .exited
-        case .dormant: .dormant
-        case .done: .done
-        case .failed: .failed
+            return nil
         }
     }
 }
 
-extension ThreadIconPalette {
-    static let phone = ThreadIconPalette(
-        working: CCXStatus.working.dot, workingInk: CCXStatus.working.fg, waiting: CCXStatus.needsInput.dot, waitingInk: Color(white: 0.09),
-        failed: Color(.sRGB, red: 0.84, green: 0.247, blue: 0.235), failedInk: .white, done: CCXStatus.done.dot, doneInk: Color(white: 0.07),
-        exited: CCXStatus.interrupted.dot, quiet: Color.ccxTextTertiary)
+private struct RequestPreview: View {
+    let asked: ThreadRequest
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
+            Text(asked.text)
+                .font(asked.isCode ? .system(.footnote, design: .monospaced) : .subheadline)
+                .foregroundStyle(Color.ccxTextSecondary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            if let diff = asked.diff { DiffCounts(diff: diff) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("thread.request")
+    }
 }
 
 /// "Nest Under…": threads of the same project that can hold this one (not itself, not one of its own forks).

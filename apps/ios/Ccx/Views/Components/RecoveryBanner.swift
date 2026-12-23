@@ -75,7 +75,7 @@ struct RecoveryBanner: View {
                                 } label: {
                                     if resuming.contains(r.threadID) { ProgressView().controlSize(.small) } else { Text("Resume") }
                                 }
-                                .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
+                                .buttonStyle(.primaryAction)
                                 .controlSize(.small)
                                 .disabled(resuming.contains(r.threadID) || store.isOffline)
                                 .accessibilityIdentifier("recovery.resume.\(r.threadID)")

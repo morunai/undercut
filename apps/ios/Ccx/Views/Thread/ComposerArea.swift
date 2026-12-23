@@ -150,7 +150,8 @@ private struct Composer: View {
                     .tint(Color.ccxTextPrimary)
                     .focused($focused)
                     .disabled(readOnly)
-                    .padding(.vertical, CCXSpace.s8)
+                    .padding(.top, CCXSpace.s6)
+                    .padding(.bottom, CCXSpace.s2)
                     .padding(.horizontal, CCXSpace.s8)
                     .accessibilityIdentifier("composer.field")
                 HStack(spacing: CCXSpace.s4) {
@@ -221,9 +222,9 @@ private struct Composer: View {
                 draft.attach(Staged(file: file, name: "crash-log.txt", thumbnail: nil))
             }
         }
-        .onDisappear { store.drafts.flush() }
         .onChange(of: focused) { _, now in if now { store.warmUp() } }
         .onChange(of: draft.text) { store.warmUp() }
+        .onDisappear { store.drafts.flush() }
         .sheet(isPresented: $choosesModel) { ModelSheet(threadId: thread.id) }
     }
 
@@ -308,7 +309,7 @@ private struct Composer: View {
         .accessibilityIdentifier("composer.send")
     }
 
-    /// Red, so it is never taken for Send, which can stand beside it.
+    /// A square on a quiet ground, never taken for the ivory Send beside it.
     private var stopButton: some View {
         let stopping = store.stopping.contains(thread.id)
         return Button {
@@ -320,12 +321,12 @@ private struct Composer: View {
                     ProgressView().controlSize(.small).tint(Color.ccxTextSecondary)
                 } else {
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(Color.ccxStatusFailedFg)
-                        .frame(width: 13, height: 13)
+                        .fill(Color.ccxTextPrimary)
+                        .frame(width: 12, height: 12)
                 }
             }
             .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
-            .background(stopping ? Color.ccxChatControl : Color.ccxStatusFailedDot.opacity(0.22), in: .circle)
+            .background(Color.ccxChatControl, in: .circle)
             .contentShape(.circle)
         }
         .buttonStyle(.plain)
@@ -500,10 +501,10 @@ struct SlotCard<Content: View>: View {
             .font(.headline)
             content
         }
-        .tint(Color.ccxAccentSolid) // white on the solid accent passes AA; on the default blue it doesn't
+        .tint(Color.ccxTextPrimary)
         .padding(CCXSpace.s16)
-        .background(Color.ccxSurfaceRaised, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: CCXRadius.xl, style: .continuous).strokeBorder(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
+        .background(Color.ccxSurfaceRaised, in: .rect(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous).strokeBorder(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
     }
 }
 
@@ -540,7 +541,7 @@ private struct TakeoverCard: View {
                       systemImage: refusal?.writersUnknown == true ? "arrow.clockwise" : "arrow.down.to.line")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
+            .buttonStyle(.primaryAction)
             .controlSize(.large)
             .disabled(sending || store.isOffline || elsewhere.takeoverBlocker != nil)
             .accessibilityIdentifier("takeover.start")
@@ -604,7 +605,7 @@ private struct AdoptCard: View {
                     } label: {
                         Label("Check Again", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
+                    .buttonStyle(.primaryAction)
                     .accessibilityIdentifier("move.checkAgain")
                 } else {
                     Button {
@@ -612,10 +613,10 @@ private struct AdoptCard: View {
                     } label: {
                         Label("Move into \(Brand.name)", systemImage: "arrow.down.to.line").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
+                    .buttonStyle(.primaryAction)
                     if let refusal, refusal.message.contains("still running") {
                         Button("Move Anyway") { move(force: true) }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.quietAction)
                     }
                 }
             }
@@ -666,11 +667,11 @@ private struct ExitCard: View {
                 } label: {
                     Label(exit.buttonTitle, systemImage: exit.symbol).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
+                .buttonStyle(.primaryAction)
                 .accessibilityIdentifier("exit.action")
                 if thread.kind == .terminal {
                     Button("Terminal", systemImage: "apple.terminal", action: showTerminal)
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.quietAction)
                 }
             }
             .controlSize(.large)
@@ -696,7 +697,7 @@ private struct TerminalQuestionCard: View {
             Button(action: showTerminal) {
                 Label("Show Terminal", systemImage: "apple.terminal").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
+            .buttonStyle(.primaryAction)
             .controlSize(.large)
             .accessibilityIdentifier("pendingInput.showTerminal")
         }
@@ -729,7 +730,7 @@ private struct StartClaudeCard: View {
             Button(action: showTerminal) {
                 Label("Show Terminal", systemImage: "apple.terminal").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.quietAction)
             .controlSize(.large)
             .accessibilityIdentifier("composer.openTerminal")
         }
@@ -751,10 +752,10 @@ private struct StartClaudeCard: View {
                 } label: {
                     Label("Start Claude", systemImage: "sparkle").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).tint(Color.ccxAccentSolid)
+                .buttonStyle(.primaryAction)
                 .accessibilityIdentifier("composer.startClaude")
                 Button("Terminal", systemImage: "apple.terminal", action: showTerminal)
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.quietAction)
                     .accessibilityIdentifier("composer.openTerminal")
             }
             .controlSize(.large)

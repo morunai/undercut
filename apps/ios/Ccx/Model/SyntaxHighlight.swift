@@ -16,7 +16,7 @@ enum SyntaxHighlight {
         func flushWord() {
             guard !word.isEmpty else { return }
             var a = AttributedString(word)
-            if keywords.contains(word) { a.foregroundColor = Color.ccxTerminalAnsiMagenta }
+            if keywords.contains(word) { a.foregroundColor = Color.ccxChatCodeKeyword }
             out.append(a)
             word = ""
         }
@@ -31,7 +31,7 @@ enum SyntaxHighlight {
                 }
                 let end = j < code.endIndex ? code.index(after: j) : j
                 var a = AttributedString(String(code[i..<end]))
-                a.foregroundColor = Color.ccxTerminalAnsiBrightGreen
+                a.foregroundColor = Color.ccxChatCodeString
                 out.append(a)
                 i = end
                 continue
@@ -43,12 +43,13 @@ enum SyntaxHighlight {
                     j = code.index(after: j)
                 }
                 var a = AttributedString(String(code[i..<j]))
-                a.foregroundColor = Color.ccxTerminalAnsiYellow
+                a.foregroundColor = Color.ccxChatCodeValue
                 out.append(a)
                 i = j
                 continue
             }
-            if c == "#", word.isEmpty, i == code.startIndex || code[code.index(before: i)].isWhitespace {
+            let atWord = word.isEmpty && (i == code.startIndex || code[code.index(before: i)].isWhitespace)
+            if atWord, c == "#" || (c == "/" && code[i...].hasPrefix("//")) {
                 var j = i
                 while j < code.endIndex, code[j] != "\n" { j = code.index(after: j) }
                 var a = AttributedString(String(code[i..<j]))

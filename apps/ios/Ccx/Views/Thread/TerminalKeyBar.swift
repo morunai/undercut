@@ -191,9 +191,9 @@ final class TerminalKeyBar: UIInputView, UIInputViewAudioFeedback {
         let b = UIButton(configuration: look, primaryAction: action.map { run in UIAction { _ in run() } })
         b.configurationUpdateHandler = { b in
             let on = b.isSelected || b.isHighlighted
-            shape.backgroundColor = UIColor(b.isSelected ? Color.ccxAccentSolid : on ? .ccxSurfaceRaised : .ccxSurfacePanel)
+            shape.backgroundColor = UIColor(b.isSelected ? Color.ccxActionPrimaryBg : on ? .ccxSurfaceRaised : .ccxSurfacePanel)
             shape.edge = on ? 0.45 : 0.24
-            b.configuration?.baseForegroundColor = UIColor(b.isSelected ? Color.ccxAccentOnAccent : .ccxTextPrimary)
+            b.configuration?.baseForegroundColor = UIColor(b.isSelected ? Color.ccxActionPrimaryFg : .ccxTextPrimary)
         }
         b.accessibilityLabel = label
         b.accessibilityIdentifier = identifier

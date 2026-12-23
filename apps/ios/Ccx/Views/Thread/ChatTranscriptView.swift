@@ -322,7 +322,7 @@ private struct ChatRow: View {
         switch row.item {
         case .user(let m): UserBubble(message: m, folds: folds)
         case .assistant(let m): AssistantText(message: m)
-        case .thinking(let m): ActivityLine(title: ChatItem.thoughtTitle([row.item]) ?? "Thought", running: false,
+        case .thinking(let m): ActivityLine(title: ChatItem.thoughtTitle([row.item]) ?? "Thought", symbol: "lightbulb", running: false,
                                                 sheet: m.hasThought ? .thinking(key, uuid: m.uuid) : nil)
         case .tool(let use, let result): AgentCallRow(key: key, use: use, result: result)
         case .orphanResult(let m):
@@ -333,7 +333,7 @@ private struct ChatRow: View {
         case .boundary(let m):
             BoundaryDivider(label: m.compactionText, sheet: m.summary?.isEmpty == false ? .summary(key, uuid: m.uuid) : nil)
         case .activity(let id, let items):
-            ActivityLine(title: ChatItem.activityTitle(items), running: ChatItem.activityRunning(items), failed: ChatItem.failures(items),
+            ActivityLine(title: ChatItem.activityTitle(items), symbol: ChatItem.activitySymbol(items), running: ChatItem.activityRunning(items), failed: ChatItem.failures(items),
                          sheet: ChatSheet.forGroup(key, id: id, items: items))
                 .contextMenu { StepCopyItems(items: items) }
                 .accessibilityIdentifier("chat.activity")
@@ -499,10 +499,11 @@ private struct AssistantText: View {
     }
 }
 
-/// "Inspected the failing run and job ›": one muted line for a run of tool calls; opens its sheet.
+/// "Inspected the failing run and job ›": one small line with its tool's icon for a run of tool calls; opens its sheet.
 struct ActivityLine: View {
     @Environment(\.openChatSheet) private var open
     let title: String
+    let symbol: String
     let running: Bool
     var failed = 0
     /// Nil: nothing to open.
@@ -515,20 +516,22 @@ struct ActivityLine: View {
             if let sheet { open(sheet) }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
-                if failed > 0 {
-                    Image(systemName: "exclamationmark.circle").font(.footnote).foregroundStyle(CCXStatus.failed.fg)
-                }
+                Image(systemName: failed > 0 ? "exclamationmark.circle" : symbol)
+                    .font(.footnote)
+                    .foregroundStyle(failed > 0 ? CCXStatus.failed.fg : running ? Color.ccxChatWorking : Color.ccxTextTertiary)
+                    .frame(width: ChatStyle.activityIcon)
                 // Agent and task names can be long and meaningful: two lines before truncating (QA P2).
                 Text(title)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
+                    .foregroundStyle(Color.ccxTextSecondary)
                     .shimmering(running)
                     .contentTransition(.opacity)
                     .animation(.smooth(duration: 0.2), value: title)
                 if failed > 0 {
                     Text("· \(failed) failed").foregroundStyle(CCXStatus.failed.fg).fixedSize()
                 }
-                if sheet != nil { Image(systemName: "chevron.right").font(.system(size: 14)) }
+                if sheet != nil { Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)) }
             }
         }
         .buttonStyle(ActivityButtonStyle())
@@ -583,8 +586,9 @@ private struct FoldRow: View {
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: CCXSpace.s8) {
-                Text(fold.title)
-                Image(systemName: "chevron.right").font(.system(size: 14)).rotationEffect(.degrees(fold.isOpen ? 90 : 0))
+                Text(fold.title).fixedSize()
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).rotationEffect(.degrees(fold.isOpen ? 90 : 0))
+                Rectangle().fill(Color.ccxBorderSubtle).frame(height: Metrics.hairline)
             }
         }
         .buttonStyle(ActivityButtonStyle())
@@ -697,7 +701,7 @@ private struct AgentCallRow: View {
         let live = agent?.isLive ?? (result == nil)
         let failed = result?.isError == true || agent?.status == .failed
         let title = live ? "Running agent \(name)" : failed ? "Agent failed: \(name)" : "Ran agent \(name)"
-        ActivityLine(title: title, running: live,
+        ActivityLine(title: title, symbol: "arrow.triangle.branch", running: live,
                      sheet: use.toolUseID.map { .agent(threadId: key.threadId, toolUseId: $0) })
             .accessibilityIdentifier("chat.agent")
     }
@@ -834,7 +838,7 @@ private struct TranscriptTail: View {
                 WorkingLine(startedAt: store.turnStarted(threadId), stopping: stopping)
             }
             if running > 0 {
-                ActivityLine(title: running == 1 ? "1 task running" : "\(running) tasks running", running: false,
+                ActivityLine(title: running == 1 ? "1 task running" : "\(running) tasks running", symbol: "square.stack.3d.up", running: false,
                              sheet: .background(threadId: threadId))
                     .accessibilityIdentifier("chat.tasksRunning")
             }
@@ -863,22 +867,13 @@ extension AppStore {
 
 /// "✻ Working for 3m 22s", the glyph turning like the TUI's.
 struct WorkingLine: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let startedAt: Date?
     var stopping = false
     var font = ChatStyle.activity
 
-    private static let frames = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"].map(\.asTextGlyph)
-
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
-            TimelineView(.aligned(every: reduceMotion ? 3600 : 0.12)) { ctx in
-                Text(reduceMotion ? "✻".asTextGlyph
-                     : Self.frames[Int(ctx.date.timeIntervalSinceReferenceDate / 0.12) % Self.frames.count])
-                    .font(font.weight(.semibold))
-                    .foregroundStyle(Color.ccxChatWorking)
-                    .frame(width: 14)
-            }
+        HStack(spacing: CCXSpace.s8) {
+            ClaudeSpark(size: 16, relativeTo: .subheadline).frame(width: ChatStyle.activityIcon)
             TimelineView(.aligned(every: 1)) { ctx in
                 Text(text(now: ctx.date)).font(font).monospacedDigit().foregroundStyle(ChatStyle.muted).lineLimit(1)
             }

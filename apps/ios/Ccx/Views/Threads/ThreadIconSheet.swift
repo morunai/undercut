@@ -56,7 +56,7 @@ struct ThreadIconSheet: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, CCXSpace.s6)
             .background(chosen ? Color.ccxFillSelected : .clear, in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.ccxAccentDefault, lineWidth: chosen ? 1.5 : 0))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.ccxTextPrimary, lineWidth: chosen ? 1.5 : 0))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -88,10 +88,14 @@ struct ThreadScreen: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 1) {
                     Menu { titleMenu(thread) } label: {
-                        HStack(spacing: CCXSpace.s4) {
-                            ThreadIconView(icon: store.state.icon(thread.id) ?? .of(thread), size: 12.5, box: 18)
+                        HStack(spacing: CCXSpace.s6) {
+                            if store.isWorking(thread.id), !store.isOffline {
+                                ClaudeSpark(size: 15, relativeTo: .headline).frame(width: 18).transition(.opacity)
+                            } else {
+                                ThreadIconView(icon: store.state.icon(thread.id) ?? .of(thread), size: 13, box: 18, color: .ccxTextSecondary)
+                            }
                             Text(thread.title)
                                 .font(.headline)
                                 .foregroundStyle(Color.ccxTextPrimary)
@@ -102,7 +106,7 @@ struct ThreadScreen: View {
                                 .foregroundStyle(Color.ccxTextTertiary)
                         }
                         // Clear of the one button on its left and the two on its right.
-                        .frame(maxWidth: width.map { max(120, $0 - 196) })
+                        .frame(width: width.map { max(120, $0 - 196) }, alignment: .leading)
                         .contentShape(.rect)
                     }
                     .menuTint()
@@ -127,6 +131,7 @@ struct ThreadScreen: View {
                             }
                             PullRequestBadge(pullRequests: pullRequests, style: .plain)
                         }
+                        .padding(.leading, 18 + CCXSpace.s6)
                     }
                 }
             }
@@ -322,17 +327,20 @@ struct ContextRing: View {
     var body: some View {
         let p = percent
         let fraction = min(max(p / 100, 0), 1)
-        let color: Color = p >= CCXMeter.critical ? .ccxMeterCritical : p >= CCXMeter.warn ? .ccxMeterWarn : .ccxAccentDefault
+        let color: Color = p >= CCXMeter.critical ? .ccxMeterCritical : p >= CCXMeter.warn ? .ccxMeterWarn : .ccxMeterFill
         ZStack {
             Circle().stroke(Color.ccxBorderDefault, lineWidth: 2.5)
             Circle().trim(from: 0, to: fraction)
                 .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-            Text("\(Int(percent.rounded()))")
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.ccxTextPrimary)
+            // The number once it matters; a tap says it at all times.
+            if p >= CCXMeter.warn {
+                Text("\(Int(percent.rounded()))")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.ccxTextPrimary)
+            }
         }
-        .frame(width: 26, height: 26)
+        .frame(width: p >= CCXMeter.warn ? 26 : 18, height: p >= CCXMeter.warn ? 26 : 18)
         .animation(.snappy, value: fraction)
     }
 }

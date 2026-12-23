@@ -26,7 +26,7 @@ struct CcxApp: App {
                 .environment(model)
                 .environment(router)
                 .preferredColorScheme(.dark)
-                .tint(Color.ccxAccentDefault)
+                .tint(Color.ccxTextPrimary)
                 .task { await model.checkNotifications() }
         }
         .onChange(of: scenePhase) { _, phase in

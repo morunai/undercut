@@ -70,7 +70,7 @@ struct TerminalsSheet: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent).tint(Color.ccxAccentSolid)
+                .buttonStyle(.primaryAction)
                 .controlSize(.large)
                 .disabled(creating || store.isOffline)
                 .padding(.horizontal, CCXSpace.s16)
