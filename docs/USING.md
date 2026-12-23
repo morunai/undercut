@@ -276,9 +276,9 @@ Workspaces have a lanes menu that opens a shell in a lane.
 **Several Macs:** the laptop button above the list → **Pair Another Mac…**, then pick a Mac there. One Mac is shown at a
 time, under its name, and only that one sends notifications.
 
-- **Photos and files.** **+** in the composer offers Photos, Camera, Files and Paste Image. Each one is sent to the
+- **Photos and files.** **+** in the composer offers Photos and Videos, Camera, Files and Paste Image. Each one is sent to the
   Mac as soon as you pick it (`~/.ccx/uploads/<thread>/`, removed after 7 days), and the prompt carries its path
-  there, so Claude reads it like any file on the Mac. Photos go as JPEG (Claude can't read HEIC); up to 50 MB and 10
+  there, so Claude reads it like any file on the Mac. Photos go as JPEG (Claude can't read HEIC), videos over 10 MB are made smaller first (at most 1080p); up to 50 MB and 10
   files per message. The Mac needs Undercut 0.2.1 or later.
 - **While Claude works.** Send queues the message; hold the Send button for **Send Now**. The red button stops the turn.
 - **Model and effort.** Tap them in the composer to switch for this session only. The Mac needs the same version of

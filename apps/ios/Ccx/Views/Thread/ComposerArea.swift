@@ -245,7 +245,7 @@ private struct Composer: View {
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
         .sensoryFeedback(.error, trigger: unsent)
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: Attachments.maxCount,
-                      matching: .images)
+                      matching: .any(of: [.images, .videos]))
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
             photoItems = []
@@ -291,7 +291,7 @@ private struct Composer: View {
     private var plusMenu: some View {
         Menu {
             Section {
-                Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
+                Button("Photos and Videos", systemImage: "photo.on.rectangle") { showPhotos = true }
                     .accessibilityIdentifier("composer.photos")
                 if UIImagePickerController.isSourceTypeAvailable(.camera) {
                     Button("Camera", systemImage: "camera") { showCamera = true }
@@ -472,6 +472,15 @@ private struct AttachmentStrip: View {
                     .scaledToFill()
                     .frame(width: 56, height: 56)
                     .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        if MacFile.isVideo(a.name), a.state != .failed {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(.white)
+                                .shadow(color: .black.opacity(0.6), radius: 3)
+                                .accessibilityHidden(true)
+                        }
+                    }
             } else {
                 HStack(spacing: CCXSpace.s6) {
                     Image(systemName: "doc")

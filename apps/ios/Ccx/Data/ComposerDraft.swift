@@ -283,6 +283,19 @@ extension ComposerDraft {
         for item in items {
             if full { problems.append(fullProblem); break }
             var staged: Staged?
+            if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                var problem: String?
+                if let video = try? await item.loadTransferable(type: PickedVideo.self) {
+                    switch await Self.stageVideo(video.file) {
+                    case .ready(let ready): staged = ready
+                    case .problem(let why): problem = why
+                    }
+                }
+                guard itemDone(batch) else { staged.map { StagedFile.discard($0.file) }; return }
+                if let staged { problem = attach(staged) } else if problem == nil { problem = "Couldn't read a video." }
+                if let problem { problems.append(problem) }
+                continue
+            }
             if let data = try? await item.loadTransferable(type: Data.self) {
                 staged = await Self.stageImage(data, name: "Photo.jpg")
             }
@@ -340,9 +353,30 @@ extension ComposerDraft {
         }.value
     }
 
+    /// A staged copy of a video, made smaller when it is big.
+    private nonisolated static func stageVideo(_ copy: URL) async -> Staging {
+        do {
+            let file = try await VideoShrinker.shrink(copy)
+            return .ready(Staged(file: file, name: file.lastPathComponent, thumbnail: await VideoShrinker.thumbnail(file)))
+        } catch VideoShrinker.Failure.tooLong {
+            return .problem("Couldn't send \(copy.lastPathComponent): it's too long. Trim it and try again.")
+        } catch {
+            return .problem("Couldn't read \(copy.lastPathComponent).")
+        }
+    }
+
     /// Off the main thread: a copy of the file (streamed by the upload, never read whole), or a JPEG of an image
     /// Claude can't read.
     private nonisolated static func stageFile(_ url: URL) async -> Staging {
+        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true {
+            let copy = await Task.detached(priority: .userInitiated) { try? StagedFile.copy(url, name: url.lastPathComponent) }.value
+            guard let copy else { return .problem("Couldn't read \(url.lastPathComponent).") }
+            return await stageVideo(copy)
+        }
+        return await stageOtherFile(url)
+    }
+
+    private nonisolated static func stageOtherFile(_ url: URL) async -> Staging {
         await Task.detached(priority: .userInitiated) { () -> Staging in
             let name = url.lastPathComponent
             let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey, .isPackageKey])

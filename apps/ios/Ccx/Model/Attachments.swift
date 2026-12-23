@@ -77,7 +77,10 @@ enum Attachments {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
         ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).flatMap { jpeg($0, quality: quality) }
+    }
+
+    static func jpeg(_ image: CGImage, quality: Double) -> Data? {
         let out = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
@@ -156,6 +159,9 @@ enum StagedFile {
     static func copy(_ source: URL, name: String) throws -> URL {
         try staged(name) { try FileManager.default.copyItem(at: source, to: $0) }
     }
+
+    /// Where a file called `name` can be written.
+    static func reserve(_ name: String) throws -> URL { try staged(name) { _ in } }
 
     /// A new folder with `name` in it, made by `fill`; nothing is left behind when that throws (disk full).
     private static func staged(_ name: String, _ fill: (URL) throws -> Void) throws -> URL {
