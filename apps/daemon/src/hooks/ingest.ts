@@ -84,6 +84,11 @@ export interface HookIngestServiceDeps {
   exportsDir: string;
   /** Absent → PermissionRequest answers `{}` (no decision) at once. */
   permissions?: HookPermissionBroker;
+  /** A request answered with yes at once, without a card: the user's setting (threads/claude-settings.ts). */
+  allowsUnasked?: (
+    thread: Thread,
+    request: { toolName: string; toolInput: Payload; permissionMode?: string; cwd?: string },
+  ) => boolean;
   /** Default: HookAgentTracker over the store (agents/ DefaultAgentTracker is the intended production one). */
   agents?: AgentTracker;
   /** Hook payload → agent signals. Default: signalsForHook (./agents.ts); agents/ has agentSignalsFromHook. */
@@ -520,12 +525,19 @@ export class DaemonHookIngest implements HookIngest {
     const toolName = str(p, "tool_name", 256);
     const toolInput = obj(p, "tool_input");
     if (!toolName || !toolInput) throw new CcxError("bad_request", "PermissionRequest needs tool_name and tool_input");
+    const permissionMode = str(p, "permission_mode", 64);
+    const cwd = pathOf(p, "cwd");
+    const request = { toolName, toolInput, ...(permissionMode ? { permissionMode } : {}), ...(cwd ? { cwd } : {}) };
+    if (this.deps.allowsUnasked?.(thread, request)) {
+      this.deps.log?.(`thread ${thread.id}: ${toolName} allowed without asking (skip the last safety checks)`);
+      const decision = { behavior: "allow" as const };
+      return { ok: true, hookOutput: { hookSpecificOutput: { hookEventName: "PermissionRequest", decision } } };
+    }
     if (broker.pendingCount(thread.id) >= this.maxPending) {
       this.deps.log?.(`thread ${thread.id}: too many pending permission requests; leaving it to the TUI`);
       this.setStatus(thread.id, "needs_input");
       return { ok: true, hookOutput: {} };
     }
-    const permissionMode = str(p, "permission_mode", 64);
     const agentId = idOf(p, "agent_id");
     const record = broker.create({
       threadId: thread.id,

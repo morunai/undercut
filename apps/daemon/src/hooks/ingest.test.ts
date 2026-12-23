@@ -469,6 +469,20 @@ describe("status (ADR 0001 §3.4, Q4, Q8)", () => {
     await waiting;
   });
 
+  test("a request the user's setting answers: yes at once, no card, the thread works on", async () => {
+    const asked: unknown[] = [];
+    setup({ allowsUnasked: (t, r) => asked.push([t.id, r.toolName, r.permissionMode]) > 0 });
+    await hook("SessionStart", { source: "startup" });
+    await hook("UserPromptSubmit", { prompt: "go" });
+    const payload = { tool_name: "Bash", tool_input: { command: "rm -rf x" }, permission_mode: "bypassPermissions" };
+    expect((await hook("PermissionRequest", payload)).hookOutput).toEqual({
+      hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } },
+    });
+    expect(asked).toEqual([["thr_a", "Bash", "bypassPermissions"]]);
+    expect(store.listPermissions()).toEqual([]);
+    expect(thread().status).toBe("working");
+  });
+
   test("permission_mode is recorded on the thread (D18)", async () => {
     await hook("UserPromptSubmit", { prompt: "x", permission_mode: "auto" });
     expect(thread().permissionMode).toBe("auto");

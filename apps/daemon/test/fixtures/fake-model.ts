@@ -3,6 +3,7 @@
  *   do:slow   twelve lines, one every 300 ms        do:hang   nothing for 4 s, then a line
  *   do:long   thirty of them                        do:fail   an error that Claude Code does not try again
  *   do:sleep  the Bash tool, `sleep 4`              do:ask    a Bash command that needs permission
+ *   do:danger an `rm` Claude Code calls dangerous, which does nothing
  *   do:nap    the same, `sleep 9`                   do:write  the Write tool, `notes.md` in Claude's folder
  *   do:choose the AskUserQuestion tool, one question with one answer, one with several;
  *             the answer SQLite makes the reply a slow one
@@ -38,6 +39,7 @@ const COMMANDS: Record<string, string> = {
   sleep: "sleep 4",
   nap: "sleep 9",
   ask: "mkdir -p asked && rmdir asked",
+  danger: "false && rm -rf /ccx-nothing-here",
 };
 const QUESTIONS = [
   {
@@ -105,7 +107,7 @@ export function startFakeModel(): FakeModel {
         .join("\n");
       const n = asked.push(last);
       const what =
-        [...last.matchAll(/do:(slow|long|hang|sleep|nap|ask|write|fail|choose|plan|agent|shell|rename)/g)].at(
+        [...last.matchAll(/do:(slow|long|hang|sleep|nap|ask|write|fail|choose|plan|agent|shell|rename|danger)/g)].at(
           -1,
         )?.[1] ?? (last.includes('"SQLite"') ? "slow" : "");
       if (what === "fail") {

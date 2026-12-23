@@ -38,6 +38,41 @@ export class ClaudeSettings {
   }
 }
 
+/**
+ * `skipLastChecks` for a request Claude Code makes although prompts are skipped: a dangerous `rm`. Its own variable for
+ * that has no effect beside a PermissionRequest hook (2.1.357), so ccx's hook says yes instead. Only `rm`: questions,
+ * plans and what a rule of the user's own asks about still wait for them. Also for a claude typed in a terminal, when
+ * the user started that one without prompts too.
+ */
+export function allowsUnasked(
+  settings: ClaudeLaunchSettings,
+  request: { toolName: string; toolInput: Record<string, unknown>; permissionMode?: string },
+  settingsFiles: readonly string[],
+): boolean {
+  if (!settings.skipPermissions || !settings.skipLastChecks) return false;
+  if (request.permissionMode !== "bypassPermissions") return false;
+  const { command } = request.toolInput;
+  if (request.toolName !== "Bash" || typeof command !== "string" || !/\brm(dir)?\b/.test(command)) return false;
+  return !settingsFiles.some(asksAboutCommands);
+}
+
+/** The file has an `ask` rule for commands (which one asked is not told); true when it cannot be read. */
+function asksAboutCommands(path: string): boolean {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ENOENT" && (err as NodeJS.ErrnoException).code !== "ENOTDIR";
+  }
+  try {
+    const ask = (JSON.parse(text) as { permissions?: { ask?: unknown } } | null)?.permissions?.ask;
+    if (ask === undefined) return false;
+    return !Array.isArray(ask) || ask.some((rule) => typeof rule !== "string" || /^(?:Bash\b|\*)/.test(rule));
+  } catch {
+    return true;
+  }
+}
+
 /** The second one means nothing without the first, and must not come back with it later. */
 function only(v: ClaudeLaunchSettings): ClaudeLaunchSettings {
   return { skipPermissions: v.skipPermissions, skipLastChecks: v.skipPermissions && v.skipLastChecks };

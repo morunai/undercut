@@ -194,9 +194,12 @@ ccx thread list
   question, **Answer…** shows the choices and takes your answer, or words of your own; the terminal takes it too.
 - **Without permission prompts:** Settings → **Claude** → **Skip permission prompts** starts Claude with
   `--dangerously-skip-permissions`. **Also skip the last safety checks** sets
-  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` as well, and then nothing asks any more, not even about dangerous
-  `rm` commands or in Claude in Chrome. Both are off by default, apply to threads Undercut starts on this Mac from then on
-  (also from the iPhone), and can only be changed on the Mac itself. A `claude` you type in a terminal is left alone.
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` as well, and says yes to the dangerous `rm` commands Claude Code
+  still asks about (it prints that the variable "has no effect in this session", because Undercut answers in its place).
+  Questions, plans, and rules of your own that ask about commands still wait for you. Both are off by default, apply to
+  threads Undercut starts on this Mac from then on (also from the iPhone), and can only be changed on the Mac itself. A
+  `claude` you type in a terminal starts as you type it; with the second switch on, one you started with
+  `--dangerously-skip-permissions` is not stopped by `rm` either.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **macOS keeps asking for folders?** Settings → Background Service → **Full Disk Access** opens the switch in System
   Settings: turn on **Undercut Helper** (if it is not listed, drag it in with **Show Helper in Finder**). Updates keep
