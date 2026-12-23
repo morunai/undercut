@@ -2,7 +2,7 @@ import AppKit
 import UserNotifications
 
 /// macOS notifications for what the user can't see: a permission request (with Allow / Deny when the daemon can
-/// resolve it) and a thread waiting for input unless that thread is on screen; a finished turn and a phone asking to
+/// resolve it) and a thread waiting for input unless that thread is on screen with somebody at the Mac; a finished turn and a phone asking to
 /// pair while the window is not key (in it, the unread dot and the sheet say so). One goes away once it is dealt with.
 /// Clicking one brings the window forward on that thread.
 @MainActor
@@ -19,6 +19,8 @@ final class Notifier {
     var decide: (_ permissionId: String, _ threadId: String, _ digest: String, _ allow: Bool) async -> Void = { _, _, _, _ in }
     /// Whether the user is looking at ccx right now (no notification then).
     var isWindowKey: () -> Bool = { NSApp.isActive && NSApp.keyWindow != nil }
+    /// Nobody has touched this Mac for some minutes: a window in front is not being looked at.
+    var isUserAway: () -> Bool = { false }
     /// Whether the thread's pane is showing in that window.
     var isOnScreen: (String) -> Bool = { _ in false }
     /// The daemon says itself when a turn finished (`Thread.unread`; not for a turn the user stopped).
@@ -181,7 +183,9 @@ final class Notifier {
     private func post(_ kind: Kind, id: String, title: String, body: String, info: [String: String], category: String? = nil,
                       quiet: Bool = false) {
         if isWindowKey() {
-            guard kind == .permission || kind == .needsInput, let thread = info["threadId"], !isOnScreen(thread) else { return }
+            // What waits for an answer is told for the thread on screen too once nobody is at the Mac.
+            guard kind == .permission || kind == .needsInput, let thread = info["threadId"], !isOnScreen(thread) || isUserAway()
+            else { return }
         }
         let title = titlePrefix.map { "\($0): \(title)" } ?? title
         guard let center else { return posted.append((kind, title, body, category)) }

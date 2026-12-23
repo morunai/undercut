@@ -396,6 +396,8 @@ final class AppModel {
             return NSApp.isActive && (window.isKeyWindow || window.attachedSheet?.isKeyWindow == true)
         }
         notifier.isOnScreen = { [weak self] id in self?.isOnScreen(id) ?? false }
+        // Three minutes, not the one after which a thread stays unread: reading a long reply is not being away.
+        notifier.isUserAway = { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) >= 180 }
         notifier.tellsFinished = { [weak self] in self?.daemon.supports("thread.unread") ?? false }
         notifier.showWindow = { [weak self] in self?.window?.makeKeyAndOrderFront(nil) }
         notifier.install()

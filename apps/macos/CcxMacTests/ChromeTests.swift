@@ -155,6 +155,23 @@ final class ChromeTests: XCTestCase {
         XCTAssertEqual(n.posted.map(\.kind), [.permission])
     }
 
+    func testAQuestionInTheThreadOnScreenIsToldOnceNobodyIsAtTheMac() {
+        let store = MacStore(api: FakeAPI())
+        store.load(snapshot([t("thr_1", "working")]))
+        let n = notifier(store, key: true)
+        n.isOnScreen = { _ in true }
+        var away = false
+        n.isUserAway = { away }
+        n.handle(.daemon(.permission(Fixtures.decode(PermissionRequest.self, permission("thr_1", id: "prm_1")))), statusBefore: nil, store: store)
+        XCTAssertTrue(n.posted.isEmpty, "its banner is in front of the user")
+        away = true
+        n.handle(.daemon(.permission(Fixtures.decode(PermissionRequest.self, permission("thr_1", id: "prm_2")))), statusBefore: nil, store: store)
+        XCTAssertEqual(n.posted.map(\.kind), [.permission])
+        // A finished turn stays the unread dot's to say.
+        n.handle(.daemon(.threadUpserted(Fixtures.thread(t("thr_1", title: "Fix login", ["unread": ["at": 5, "text": "All tests pass."]])))), statusBefore: .working, store: store)
+        XCTAssertEqual(n.posted.map(\.kind), [.permission])
+    }
+
     func testDoneIsToldWhenATurnFinishedNotWhenItWasStopped() {
         let store = MacStore(api: FakeAPI())
         store.load(snapshot([t("thr_1", title: "Fix login")]))
