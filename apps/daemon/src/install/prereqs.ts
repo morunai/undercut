@@ -13,6 +13,7 @@
  * makes the answer `"unknown"`, never `false`; a completed Claude turn proves it (`signInVerified`, kept for the
  * daemon's lifetime).
  */
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Prerequisite, Prerequisites, Readiness } from "@ccx/protocol";
@@ -55,6 +56,23 @@ async function version(
     return v ? { version: v } : { failed: `\`${argv.join(" ")}\` printed no version` };
   } catch (err) {
     return { failed: `\`${argv.join(" ")}\` could not run: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/**
+ * Without Apple's developer tools, /usr/bin/git is a stub that asks to install them each time it runs (and the check
+ * repeats every minute). `xcode-select -p` never asks.
+ */
+async function isGitStub(o: PrereqOptions, gitPath: string): Promise<boolean> {
+  let real = gitPath;
+  try {
+    real = realpathSync(gitPath);
+  } catch {}
+  if (real !== "/usr/bin/git") return false;
+  try {
+    return (await o.exec(["/usr/bin/xcode-select", "-p"], { timeoutMs: o.timeoutMs ?? 5000 })).code !== 0;
+  } catch {
+    return true;
   }
 }
 
@@ -160,7 +178,9 @@ export async function claudeSignIn(
 export async function checkPrerequisites(o: PrereqOptions): Promise<Prerequisites> {
   const tmuxPath = which("tmux", o.path);
   const claudePath = which(o.claudeBin, o.path);
-  const gitPath = which("git", o.path);
+  const foundGit = which("git", o.path);
+  const gitStub = foundGit !== undefined && (await isGitStub(o, foundGit));
+  const gitPath = gitStub ? undefined : foundGit;
   const [tmuxV, claudeV, gitV] = await Promise.all([
     tmuxPath ? version(o, [tmuxPath, "-V"], /tmux (?:next-)?(\d+\.\d+[a-z]?)/) : undefined,
     claudePath ? version(o, [claudePath, "--version"], /(\d+\.\d+\.\d+)/) : undefined,
@@ -203,7 +223,9 @@ export async function checkPrerequisites(o: PrereqOptions): Promise<Prerequisite
 
   const git: Prerequisite = { name: "git", ok: false };
   if (!gitPath) {
-    git.problem = "git is not installed; worktrees and branches need it.";
+    git.problem = gitStub
+      ? "Apple's command line developer tools are not installed; worktrees and branches need their git."
+      : "git is not installed; worktrees and branches need it.";
     git.fix = "xcode-select --install";
   } else {
     git.path = gitPath;
