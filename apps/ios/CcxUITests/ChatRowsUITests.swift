@@ -51,6 +51,28 @@ final class ChatRowsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Show Less"].waitForExistence(timeout: 5))
     }
 
+    /// A button in the chat keeps the keyboard up; a tap on the text closes it.
+    @MainActor
+    func testButtonsInTheChatKeepTheKeyboard() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ccxMockScript", "none", "-ccxMockChat", "rows", "-ccxScreen", "thread", "-ccxThread", "thr_rows",
+                               "-ccxNoNotificationPrompt", "YES", "-ccxChatTop", "YES"]
+        app.launch()
+        XCTAssertTrue(app.element("composer.field").waitForExistence(timeout: 10))
+        app.element("composer.field").tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let more = app.buttons["Show Full Message"]
+        for _ in 0..<6 where !(more.exists && more.isHittable) { app.swipeUp(velocity: .slow) }
+        more.tap()
+        XCTAssertTrue(app.buttons["Show Less"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "the button kept the keyboard")
+        screenshot(app, "button-keeps-keyboard")
+        let texts = app.descendants(matching: .any).matching(identifier: "chat.user").allElementsBoundByIndex
+        guard let text = texts.first(where: \.isHittable) else { return XCTFail("no message in sight") }
+        text.tap()
+        wait(for: app.keyboards.firstMatch, "exists == false", timeout: 5)
+    }
+
     /// The first messages are jumped to; an animated scroll over rows not measured yet used to stop halfway at times.
     @MainActor
     func testAChatOpensAtItsEnd() {

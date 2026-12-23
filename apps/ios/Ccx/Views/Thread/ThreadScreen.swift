@@ -53,7 +53,11 @@ struct ThreadScreen: View {
         }
         .background(Color.ccxSurfaceBase)
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
-        .environment(\.openChatSheet, { sheet = $0 })
+        .environment(\.openChatSheet, { opened in
+            // The keyboard goes with the chat; it does not come back when the sheet closes.
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            sheet = opened
+        })
         .sheet(item: $sheet) { ChatSheetHost(root: $0) }
         .manageActions(renaming: $renaming, deleting: $deleting) { _ in
             if router.path.last == .thread(threadId) { router.path.removeLast() }

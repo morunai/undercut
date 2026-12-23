@@ -69,12 +69,13 @@ struct ChatTranscriptView: View {
                 .padding(.horizontal, ChatStyle.margin)
                 .padding(.top, CCXSpace.s12)
                 .padding(.bottom, CCXSpace.s8)
+                // Under the rows' own taps: Copy, Show More and a code block's buttons keep the keyboard.
+                .contentShape(.rect)
+                .onTapGesture {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
             }
             .scrollDismissesKeyboard(.interactively)
-            // Beside the rows' own taps.
-            .simultaneousGesture(TapGesture().onEnded {
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            })
             .scrollPosition($position)
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
