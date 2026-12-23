@@ -214,8 +214,9 @@ export const SWIFT_ENUM_FALLBACKS: Record<string, string | null> = {
   PendingInputKind: "terminal",
   TitleSource: "titleSourceDefault",
   EventType: null,
-  FolderAccessKind: "volume",
-  FolderAccessStatus: "ok",
+  // Only the Mac reads them, and leaves out a folder it does not know (FolderAccess.lenientList).
+  FolderAccessKind: null,
+  FolderAccessStatus: null,
   FullDiskAccessStatus: "granted",
   // A tool it does not know must not be shown as another one.
   Name: null,

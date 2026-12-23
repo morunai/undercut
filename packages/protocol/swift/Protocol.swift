@@ -5891,18 +5891,6 @@ extension TitleSource {
     }
 }
 
-extension FolderAccessKind {
-    public init(from decoder: Decoder) throws {
-        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .volume
-    }
-}
-
-extension FolderAccessStatus {
-    public init(from decoder: Decoder) throws {
-        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .ok
-    }
-}
-
 extension FullDiskAccessStatus {
     public init(from decoder: Decoder) throws {
         self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .granted
