@@ -106,7 +106,7 @@ Two kinds of project. Undercut detects the kind; there is no flag.
 
 | You add | Kind | What a new thread gets |
 |---|---|---|
-| a git repo (or any folder inside it) | **repo** | its own git worktree + branch, `claude` runs there |
+| a git repo (or any folder inside it) | **repo** | `claude` runs in the repo folder; **New Worktree Thread…** (⇧⌘N) or `--worktree` gives it its own git worktree + branch |
 | any other folder, with git repos inside it or none at all | **workspace** | `claude` runs at the folder root; Undercut makes **no** worktree or branch |
 
 In the app: **Add project** (sidebar, empty screen, or Cmd+K) → pick the folder. Then **+** next to the project for
@@ -116,7 +116,7 @@ a new thread. Or from a terminal:
 ccx project add ~/code/my-repo
 ccx project add ~/code/acme            # folder with api/ and web/ repos inside → workspace
 ccx project add ~/notes                # no git at all → also a workspace; add it again after `git init` → repo
-ccx thread new my-repo "fix login"     # or use the app
+ccx thread new my-repo "fix login"     # or use the app; add --worktree for its own worktree + branch
 ccx thread list
 ```
 
