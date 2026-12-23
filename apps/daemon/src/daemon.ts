@@ -23,7 +23,7 @@ import { FullDiskAccess } from "./access/helper";
 import { agentSignalsFromHook } from "./agents";
 import { systemClock } from "./clock";
 import { type Config, type EnvSource, ensureToken, type LoadConfigOptions, loadConfig } from "./config";
-import { LOOPBACK_V4, resolveBindAddresses, tailscaleFromCli } from "./config/bind";
+import { findTailscale, LOOPBACK_V4, resolveBindAddresses, tailscaleFromCli } from "./config/bind";
 import { servesDaemonPort, TailscaleWhois, tailscaleJsonRunner } from "./config/whois";
 import { CcxError } from "./errors";
 import { InMemoryEventBus } from "./events";
@@ -547,7 +547,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       reachability: () =>
         checkReachability({
           enabled: env.CCX_TAILSCALE !== "off",
-          installed: Bun.which(config.tailscale.bin) !== null,
+          installed: findTailscale(config.tailscale.bin) !== undefined,
           run: tsRun,
           listening: listening(),
         }),

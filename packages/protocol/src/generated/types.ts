@@ -3167,8 +3167,10 @@ export type PairingPayload = {
 }
 
 /**
- * Can a phone reach this daemon? `ok` when it listens on a Tailscale address. Show
- * `problems` (in order) otherwise.
+ * Can a phone reach this daemon? `ok` when it listens on a Tailscale address and a
+ * `tailscale` CLI can check the phone. Show `problems` (in order) otherwise. Not `ok` with
+ * no problem, `tailscale.installed` false and `tailscale.listening` true: Tailscale is
+ * connected but its command-line tool cannot be found, so no phone can be checked.
  */
 export type PairingReachability = {
     hosts: PairingHost[];
@@ -3213,7 +3215,7 @@ export type PairingTailscale = {
      */
     enabled: boolean;
     /**
-     * The `tailscale` CLI was found.
+     * The `tailscale` CLI was found (on PATH or inside Tailscale's app).
      */
     installed: boolean;
     /**

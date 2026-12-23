@@ -3139,8 +3139,10 @@ public struct PairingPayload: Codable {
     }
 }
 
-/// Can a phone reach this daemon? `ok` when it listens on a Tailscale address. Show
-/// `problems` (in order) otherwise.
+/// Can a phone reach this daemon? `ok` when it listens on a Tailscale address and a
+/// `tailscale` CLI can check the phone. Show `problems` (in order) otherwise. Not `ok` with
+/// no problem, `tailscale.installed` false and `tailscale.listening` true: Tailscale is
+/// connected but its command-line tool cannot be found, so no phone can be checked.
 // MARK: - PairingReachability
 public struct PairingReachability: Codable {
     public let hosts: [PairingHost]
@@ -3225,7 +3227,7 @@ public struct PairingTailscale: Codable {
     public let dnsName: String?
     /// false when the daemon runs with CCX_TAILSCALE=off.
     public let enabled: Bool
-    /// The `tailscale` CLI was found.
+    /// The `tailscale` CLI was found (on PATH or inside Tailscale's app).
     public let installed: Bool
     /// This Mac's Tailscale IPv4 addresses.
     public let ips: [String]

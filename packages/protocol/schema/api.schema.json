@@ -376,7 +376,7 @@
         },
         "installed": {
           "type": "boolean",
-          "description": "The `tailscale` CLI was found."
+          "description": "The `tailscale` CLI was found (on PATH or inside Tailscale's app)."
         },
         "running": {
           "type": "boolean",
@@ -401,7 +401,7 @@
     },
     "PairingReachability": {
       "title": "PairingReachability",
-      "description": "Can a phone reach this daemon? `ok` when it listens on a Tailscale address. Show `problems` (in order) otherwise.",
+      "description": "Can a phone reach this daemon? `ok` when it listens on a Tailscale address and a `tailscale` CLI can check the phone. Show `problems` (in order) otherwise. Not `ok` with no problem, `tailscale.installed` false and `tailscale.listening` true: Tailscale is connected but its command-line tool cannot be found, so no phone can be checked.",
       "type": "object",
       "additionalProperties": false,
       "required": ["ok", "tailscale", "listening", "hosts", "problems"],

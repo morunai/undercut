@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { chmodSync, writeFileSync } from "node:fs";
 import type { networkInterfaces } from "node:os";
+import { join } from "node:path";
+import { tempDir } from "../testing";
 import {
   assertAllowedBindAddress,
+  findTailscale,
   isAllowedBindAddress,
   isTailscaleIPv4,
   resolveBindAddresses,
@@ -53,6 +57,23 @@ describe("bind addresses", () => {
     expect(await resolveBindAddresses({ tailscale: true, interfaces: () => ({}), cli: async () => undefined })).toEqual(
       ["127.0.0.1"],
     );
+  });
+
+  test("findTailscale: PATH first, then the CLI inside Tailscale's app, only for the default name", () => {
+    const dir = tempDir();
+    const app = join(dir, "Tailscale");
+    const empty = join(dir, "empty");
+    // Not there (or not executable) yet: no CLI.
+    expect(findTailscale("tailscale", app, empty)).toBeUndefined();
+    writeFileSync(app, "#!/bin/sh\n");
+    chmodSync(app, 0o755);
+    expect(findTailscale("tailscale", app, empty)).toBe(app);
+    // A name set by CCX_TAILSCALE_BIN never falls back.
+    expect(findTailscale(join(dir, "missing"), app, empty)).toBeUndefined();
+    // On PATH wins.
+    writeFileSync(join(dir, "tailscale"), "#!/bin/sh\n");
+    chmodSync(join(dir, "tailscale"), 0o755);
+    expect(findTailscale("tailscale", app, dir)).toBe(join(dir, "tailscale"));
   });
 
   test("C2: the address must be on a utun/tailscale interface and agree with the CLI", async () => {
