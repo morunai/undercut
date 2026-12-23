@@ -143,6 +143,7 @@ private struct TabItem: View {
 
     var body: some View {
         let selected = model.selectedTab == tab && !model.inboxOpen && !model.landingShown
+        let dropAfter = dropTarget && model.draggedTab.map { model.dropsAfter(tab, dragged: $0) } == true
         HStack(spacing: 7) {
             icon
             if editing {
@@ -183,9 +184,9 @@ private struct TabItem: View {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(selected ? Color.white.opacity(0.07) : .clear)
         )
-        .overlay(alignment: .leading) {
+        .overlay(alignment: dropAfter ? .trailing : .leading) {
             if dropTarget {
-                Capsule().fill(Color.ccxAccentDefault).frame(width: 2).offset(x: -2.5)
+                Capsule().fill(Color.ccxAccentDefault).frame(width: 2).offset(x: dropAfter ? 2.5 : -2.5)
             }
         }
         .overlay(MiddleClickCatcher { model.close(tab) })
@@ -196,10 +197,11 @@ private struct TabItem: View {
         .onHover { hover = $0 }
         .draggable(TabDrag.encode(tab)) {
             Text(title).font(.system(size: 12.5)).padding(6).background(.regularMaterial, in: .rect(cornerRadius: 6))
+                .onAppear { model.draggedTab = tab }
         }
         .dropDestination(for: String.self) { items, _ in
             guard let dragged = items.first.flatMap(TabDrag.decode), dragged != tab else { return false }
-            model.moveTab(dragged, to: index)
+            model.dropTab(dragged, on: tab)
             return true
         } isTargeted: { dropTarget = $0 }
         .contextMenu {

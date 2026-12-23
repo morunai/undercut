@@ -244,6 +244,20 @@ final class TabSelectionTests: XCTestCase {
         XCTAssertNil(m.split)
     }
 
+    func testATabDroppedOnAnotherCanReachEveryPlace() {
+        let m = model()
+        m.dropTab(a, on: c)
+        XCTAssertEqual(m.tabs.tabs, [b, c, a], "from the left: after the tab it is dropped on, so also last")
+        m.dropTab(b, on: c)
+        XCTAssertEqual(m.tabs.tabs, [c, b, a], "the right neighbour: they swap")
+        m.dropTab(a, on: c)
+        XCTAssertEqual(m.tabs.tabs, [a, c, b], "from the right: before it")
+        XCTAssertTrue(m.dropsAfter(b, dragged: a))
+        XCTAssertFalse(m.dropsAfter(a, dragged: b))
+        m.dropTab(.thread("x"), on: a)
+        XCTAssertEqual(m.tabs.tabs, [a, c, b], "a tab that is not open here")
+    }
+
     func testCloseTabClosesThePaneInUse() {
         let m = model()
         m.setSplit(b)

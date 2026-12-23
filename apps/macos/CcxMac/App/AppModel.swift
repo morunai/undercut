@@ -557,6 +557,21 @@ final class AppModel {
     }
 
     func moveTab(_ tab: TabID, to index: Int) { tabs.move(tab, to: index) }
+
+    /// The tab being dragged in the tab bar: the drop mark of the tab under it is drawn on the edge it will land at.
+    var draggedTab: TabID?
+
+    /// A tab dropped on `target` lands after it when it came from its left, else before it: every place can be reached.
+    func dropsAfter(_ target: TabID, dragged: TabID) -> Bool {
+        guard let from = tabs.tabs.firstIndex(of: dragged), let to = tabs.tabs.firstIndex(of: target) else { return false }
+        return from < to
+    }
+
+    func dropTab(_ tab: TabID, on target: TabID) {
+        draggedTab = nil
+        guard let to = tabs.tabs.firstIndex(of: target) else { return }
+        tabs.move(tab, to: dropsAfter(target, dragged: tab) ? to + 1 : to)
+    }
     func selectNextTab() { select { $0.selectNext() } }
     func selectPreviousTab() { select { $0.selectPrevious() } }
     func selectTab(number: Int) { select { $0.select(number: number) } }
