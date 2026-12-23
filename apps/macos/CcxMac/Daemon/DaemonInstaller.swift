@@ -101,6 +101,8 @@ struct LocalTools: Equatable, Sendable {
     var bun: String?
     /// The user's login-shell PATH (launchd starts agents with a minimal PATH).
     var path: [String]
+    /// The shell profile sets a Claude backend (an API key, Bedrock or Vertex). Only that it does: never a value.
+    var backendInShell = false
 
     var missing: [String] {
         var m: [String] = []
@@ -369,13 +371,19 @@ struct DaemonInstaller: Sendable {
         return nil
     }
 
+    /// What makes Claude Code use an API key, Bedrock or Vertex in place of a sign-in.
+    static let backendVariables = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]
+
     /// The shell to ask for the PATH, and the question in its language; for one that speaks neither, zsh.
     static func pathProbe(shell: String?) -> (shell: String, script: String) {
         let shell = shell.flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
-        let posix = #"echo "__CCX_PATH__$PATH"; for t in tmux git claude bun; do echo "__CCX_TOOL__$t=$(command -v "$t" 2>/dev/null)"; done"#
+        // `${X:+1}` is 1 for a variable that is set: its value is never written out.
+        let backend = Self.backendVariables.map { "${\($0):+1}" }.joined()
+        let posix = #"echo "__CCX_PATH__$PATH"; [ -n "\#(backend)" ] && echo __CCX_BACKEND__; for t in tmux git claude bun; do echo "__CCX_TOOL__$t=$(command -v "$t" 2>/dev/null)"; done"#
         switch (shell as NSString).lastPathComponent {
         case "fish":
-            return (shell, "echo __CCX_PATH__(string join : $PATH); for t in tmux git claude bun; echo __CCX_TOOL__$t=(command -v $t 2>/dev/null); end")
+            let set = Self.backendVariables.map { "set -q \($0)" }.joined(separator: "; or ")
+            return (shell, "echo __CCX_PATH__(string join : $PATH); if \(set); echo __CCX_BACKEND__; end; for t in tmux git claude bun; echo __CCX_TOOL__$t=(command -v $t 2>/dev/null); end")
         case "zsh", "bash", "sh", "dash", "ksh": return (shell, posix)
         default: return ("/bin/zsh", posix)
         }
@@ -413,6 +421,7 @@ struct DaemonInstaller: Sendable {
         let merged = (dirs + path + base).filter { !$0.isEmpty && seen.insert($0).inserted }
         var result = found
         result.path = merged
+        result.backendInShell = lines.contains("__CCX_BACKEND__")
         return result
     }
 

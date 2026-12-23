@@ -289,13 +289,22 @@ struct SizeControlChip: View {
     private func loadController() async {
         guard let r = try? await model.api.sizeControl(threadId: threadId) else { return }
         if let c = r.controller {
-            if let dev = c.deviceID {
+            if let mac = model.remote {
+                controller = Self.holder(c, on: mac)
+            } else if let dev = c.deviceID {
                 if !model.pairing.devicesLoaded { await model.pairing.loadDevices() }
                 controller = model.pairing.devices.first { $0.id == dev }?.name ?? "your phone"
             } else {
                 controller = c.remote ? "another device" : "another window on this Mac"
             }
         }
+    }
+
+    /// Who holds the size of a terminal in another Mac's window. There "this Mac" would be the wrong one: a holder
+    /// that is no paired device is that Mac's own window, and its list of devices is not given to another Mac.
+    static func holder(_ c: TerminalClient, on mac: RemoteMac) -> String {
+        guard let device = c.deviceID else { return c.remote ? "another device" : "\(mac.name)'s own window" }
+        return device == mac.endpoint.deviceId ? "another window on this Mac" : "another device"
     }
 
     private func take() {

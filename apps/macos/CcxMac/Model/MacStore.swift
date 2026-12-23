@@ -99,6 +99,8 @@ final class MacStore {
     /// Called when the daemon answers 503 `unavailable` (e.g. waiting for macOS folder access), so the app can
     /// re-read health and show the folder-access step.
     @ObservationIgnored var onUnavailable: (@MainActor () -> Void)?
+    /// The daemon refused this client's key when the state was asked for (another Mac removed this one).
+    @ObservationIgnored var onUnauthorized: (@MainActor () -> Void)?
     /// The daemon has `terminals.home` (terminals of no project, moving terminals between projects).
     @ObservationIgnored var supportsHomeTerminals: @MainActor () -> Bool = { true }
 
@@ -202,6 +204,7 @@ final class MacStore {
             return true
         } catch {
             if !waking, !Task.isCancelled { connection = .offline(error.localizedDescription) }
+            if (error as? DaemonClientError)?.status == 401 { onUnauthorized?() }
             return false
         }
     }

@@ -97,6 +97,14 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(p.ungrouped[1].rows.map(\.id), ["thr_01", "thr_06", "thr_05"], "forks oldest first under their root")
     }
 
+    func testAnUnreadReplyKeepsItsDotWhenTheThreadGoesDormant() {
+        let unread: [String: Any] = ["unread": ["at": 5, "text": "All tests pass."]]
+        let p = SidebarModel.build(state: state([t("thr_1", status: "dormant", extra: unread), t("thr_2", status: "dormant")]),
+                                   groups: []).projects[0]
+        let rows = Dictionary(uniqueKeysWithValues: p.ungrouped.flatMap(\.rows).map { ($0.id, $0.unread) })
+        XCTAssertEqual(rows, ["thr_1": true, "thr_2": false], "after a restart it still says which ones were not read")
+    }
+
     func testRowsDoNotJumpWhenAThreadIsUpdated() {
         var threads = [t("thr_01", created: 1), t("thr_02", created: 2)]
         let before = SidebarModel.build(state: state(threads), groups: []).projects[0].ungrouped.map(\.id)

@@ -25,6 +25,14 @@ enum PairingFailure: Equatable, Sendable {
     case fromThisMac
     case other(String)
 
+    /// A Mac pairs with another Mac through the same flow: its messages name it, not an iPhone.
+    #if os(macOS)
+    static let onMac = true
+    #else
+    static let onMac = false
+    #endif
+    static let thisDevice = onMac ? "this Mac" : "this iPhone"
+
     var title: String {
         switch self {
         case .invalidCode: "Check the code"
@@ -36,7 +44,7 @@ enum PairingFailure: Equatable, Sendable {
         case .denied: "Your Mac said no"
         case .rateLimited: "Too many attempts"
         case .wrongMac: "That's a different Mac"
-        case .fromThisMac: "Pair from your iPhone"
+        case .fromThisMac: Self.onMac ? "That's this Mac's own link" : "Pair from your iPhone"
         case .other: "Pairing didn't work"
         }
     }
@@ -48,7 +56,7 @@ enum PairingFailure: Equatable, Sendable {
         case .noAddress:
             "Type your Mac's Tailscale name (like studio.tail1234.ts.net) or its 100.x address. \(Brand.name) on the Mac shows it under the QR code."
         case .tailscaleOff(let tried):
-            "\(Brand.name) reaches your Mac only over Tailscale, and this iPhone isn't connected to it. Open Tailscale, turn it on, then try again. (Tried \(Self.list(tried)).)"
+            "\(Brand.name) reaches your Mac only over Tailscale, and \(Self.thisDevice) isn't connected to it. Open Tailscale, turn it on, then try again. (Tried \(Self.list(tried)).)"
         case .unreachable(let tried):
             "Tried \(Self.list(tried)). Check that your Mac is awake, \(Brand.name) is running, and both devices are signed in to the same tailnet."
         case .wrongCode:
@@ -58,11 +66,12 @@ enum PairingFailure: Equatable, Sendable {
         case .denied:
             "Someone chose Don't Allow on the Mac. Start again if that was a mistake."
         case .rateLimited:
-            "Your Mac stopped answering pairing requests from this iPhone for a few minutes. Wait, then try again."
+            "Your Mac stopped answering pairing requests from \(Self.thisDevice) for a few minutes. Wait, then try again."
         case .wrongMac:
             "The Mac that answered isn't the one whose code you scanned. Check that you're on the right tailnet, then scan again."
         case .fromThisMac:
-            "This request came from the Mac itself. Pair from the iPhone over Tailscale."
+            Self.onMac ? "To work on another Mac from here, choose Pair Device… on that Mac, copy its link and paste it here."
+                : "This request came from the Mac itself. Pair from the iPhone over Tailscale."
         case .other(let why):
             why
         }
@@ -221,7 +230,8 @@ final class PairingFlow {
                 do {
                     try onApproved(endpoint)
                 } catch {
-                    return phase = .failed(.other("Paired, but this iPhone couldn't save the key in its Keychain. Pair again."))
+                    return phase = .failed(.other(PairingFailure.onMac ? "Paired, but this Mac couldn't save the key. Pair again."
+                        : "Paired, but this iPhone couldn't save the key in its Keychain. Pair again."))
                 }
                 return phase = .paired(endpoint)
             case .denied:

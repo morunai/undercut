@@ -192,7 +192,9 @@ enum WindowNotice: Hashable, CaseIterable {
         guard !daemon.showsOnboarding else { return [] }
         var out: Set<WindowNotice> = []
         if daemon.phase == .ready {
-            if store.hasLoaded, store.serviceStalled { out.insert(.stalled) } else if store.isReconnecting { out.insert(.reconnecting) }
+            // Another Mac that stops answering is asleep or out of reach: nothing says that its service hangs.
+            if store.hasLoaded, store.serviceStalled { out.insert(daemon.isRemote ? .reconnecting : .stalled) }
+            else if store.isReconnecting { out.insert(.reconnecting) }
         }
         if daemon.foreign != nil { out.insert(.foreign) }
         if daemon.newerService { out.insert(.newer) }
@@ -245,9 +247,17 @@ struct WindowNotices: View {
             }
             .accessibilityIdentifier("banner.serviceStalled")
         case .reconnecting:
-            Banner(symbol: "arrow.triangle.2.circlepath", tint: .ccxStatusNeedsInputDot, title: "Reconnecting…",
-                   detail: "Claude keeps running in the background.", compact: true) {
-                Button("Retry Now") { model.store.retryNow() }.buttonStyle(SecondaryButtonStyle())
+            // Out of reach only once another Mac stopped answering; a short drop is an ordinary reconnect.
+            let unreachable = daemon.isRemote && model.store.serviceStalled
+            Banner(symbol: "arrow.triangle.2.circlepath", tint: .ccxStatusNeedsInputDot,
+                   title: unreachable ? "Can't reach \(daemon.remoteName ?? "it")" : "Reconnecting…",
+                   detail: unreachable ? "Check that it's awake and that Tailscale is on." : "Claude keeps running in the background.",
+                   compact: true) {
+                Button("Retry Now") {
+                    if daemon.isRemote { Task { await model.store.checkHealth() } }
+                    model.store.retryNow()
+                }
+                .buttonStyle(SecondaryButtonStyle())
             }
         case .foreign:
             ForeignDaemonBanner()
@@ -268,7 +278,7 @@ struct WindowNotices: View {
             }
             .accessibilityIdentifier("banner.folderAccess")
         case .readiness:
-            if let tool = daemon.blockingTools.first { ReadinessBanner(tool: tool) }
+            if let tool = daemon.blockingTools.first { ReadinessBanner(tool: tool, backendInShell: daemon.backendOnlyInShell) }
         case .recovery:
             if let r = model.recoveryToShow { RecoveryBanner(recovery: r) }
         case .signIn:

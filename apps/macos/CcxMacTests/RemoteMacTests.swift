@@ -198,6 +198,80 @@ final class RemoteMacTests: XCTestCase {
         XCTAssertTrue(model(mac("mac-1")).chatThreads == ["thr_remote"])
     }
 
+    /// Another Mac that sleeps is out of reach: its window does not say that a background service hangs.
+    func testAnotherMacThatStopsAnsweringIsNotCalledAStalledService() async {
+        let defaults = scratchDefaults()
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47990"])
+        for remote in [nil, mac("mac-1")] {
+            let api = FakeAPI()
+            let daemon = DaemonManager(config: config, api: api, bundled: nil, defaults: defaults)
+            daemon.remoteName = remote?.name
+            let model = AppModel(config: config, api: api, daemon: daemon, defaults: defaults, remote: remote)
+            await daemon.start()
+            api.silent = true
+            let run = Task { await model.store.run() }
+            while !model.store.isConnected { try? await Task.sleep(for: .milliseconds(5)) }
+            model.store.debugMarkStalled()
+            let notices = WindowNotice.present(model)
+            XCTAssertEqual(notices.contains(.stalled), remote == nil)
+            XCTAssertEqual(notices.contains(.reconnecting), remote != nil)
+            model.store.stop()
+            run.cancel()
+            await run.value
+        }
+    }
+
+    /// Removed on the other Mac: said at the first refused request, not after the address was blocked for retrying.
+    func testAKeyTheOtherMacRefusesMeansThisMacWasRemoved() async {
+        let api = FakeAPI()
+        api.error = DaemonClientError.http(status: 401, code: nil, message: nil)
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47990"])
+        let defaults = scratchDefaults()
+        let model = AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, bundled: nil, defaults: defaults),
+                             defaults: defaults, remote: mac("mac-1"))
+        XCTAssertFalse(model.remoteRevoked)
+        await model.store.run()
+        XCTAssertTrue(model.remoteRevoked)
+        XCTAssertEqual(api.calls.filter { $0 == "state" }.count, 1, "not asked again")
+    }
+
+    /// Connect to Another Mac runs the iPhone's pairing flow: what it says must fit a Mac.
+    func testPairingProblemsNameThisMacNotAnIPhone() async {
+        let failures: [PairingFailure] = [.invalidCode, .noAddress, .tailscaleOff(tried: ["studio"]), .unreachable(tried: ["studio"]),
+                                          .wrongCode, .codeExpired, .denied, .rateLimited, .wrongMac, .fromThisMac]
+        for failure in failures {
+            XCTAssertFalse((failure.title + failure.message).contains("iPhone"), "\(failure)")
+        }
+        XCTAssertTrue(PairingFailure.tailscaleOff(tried: []).message.contains("this Mac isn't connected"))
+        XCTAssertEqual(PairingFailure.fromThisMac.title, "That's this Mac's own link")
+        XCTAssertTrue(PairingFailure.fromThisMac.message.contains("on that Mac, copy its link and paste it here"))
+
+        struct Approves: PairingAPI {
+            func claim(baseURL: URL, code: String, deviceName: String) async throws -> PairingClaimResponse {
+                Fixtures.decode(PairingClaimResponse.self, ["claimId": "c", "expiresAt": 9_999_999_999_999, "fingerprint": "f",
+                                                            "pollToken": "p", "status": "pending"])
+            }
+            func poll(baseURL: URL, pollToken: String) async throws -> PairingPollResponse {
+                Fixtures.decode(PairingPollResponse.self, ["deviceId": "dev_a", "expiresAt": 9_999_999_999_999, "fingerprint": "f",
+                                                           "status": "approved", "token": "t"])
+            }
+        }
+        let flow = PairingFlow(api: Approves(), pollInterval: .milliseconds(1))
+        flow.onApproved = { _ in throw URLError(.cannotWriteToFile) }
+        await flow.run(PairingTarget(code: "K7Q2-M9XD", hosts: ["studio.tail1234.ts.net"]), deviceName: "Laptop")
+        XCTAssertEqual(flow.phase, .failed(.other("Paired, but this Mac couldn't save the key. Pair again.")))
+    }
+
+    func testWhoHoldsATerminalsSizeInAnotherMacsWindow() {
+        let studio = mac("dev_a")
+        func client(_ device: String?, remote: Bool) -> TerminalClient {
+            TerminalClient(clientID: "c", cols: 80, deviceID: device, remote: remote, role: .primary, rows: 24)
+        }
+        XCTAssertEqual(SizeControlChip.holder(client(nil, remote: false), on: studio), "Studio's own window", "not a window on this Mac")
+        XCTAssertEqual(SizeControlChip.holder(client("dev_phone", remote: true), on: studio), "another device")
+        XCTAssertEqual(SizeControlChip.holder(client("dev_a", remote: true), on: studio), "another window on this Mac")
+    }
+
     func testLinksInAnotherMacsTerminalOpenThere() {
         let host = "studio.tail1234.ts.net"
         XCTAssertEqual(TerminalSession.linkToOpen("http://localhost:3000/a?b=1", remoteHost: host)?.absoluteString,

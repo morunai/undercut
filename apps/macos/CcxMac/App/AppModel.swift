@@ -204,6 +204,9 @@ final class AppModel {
         let manager = self.daemon
         store.supportsHomeTerminals = { manager.supports("terminals.home") }
         store.onUnavailable = { Task { await manager.refreshHealth() } }
+        // Said at the first refusal: the terminals' own retries would soon get this Mac's address blocked for minutes,
+        // and the window would call the other Mac offline.
+        if remote != nil { store.onUnauthorized = { [weak self] in self?.remoteWasRevoked() } }
         terminals.onUploadProblem = { [weak self] message in self?.store.toast = Toast(message: message) }
         terminals.onLink = { [weak self] link, target in self?.openTerminalLink(link, from: target) ?? false }
         terminals.isScrolledBack = { [weak self] target in
@@ -370,19 +373,20 @@ final class AppModel {
                 } catch {}
                 let elapsed = ContinuousClock.now - start
                 guard let self else { return }
-                if revoked {
-                    // Not worth retrying: the key is gone for good. Stop and offer pairing again.
-                    self.remoteRevoked = true
-                    self.store.stop()
-                    self.daemon.stopRemote()
-                    for s in self.terminals.all { self.terminals.close(s.target) }
-                    return
-                }
+                if revoked { return self.remoteWasRevoked() }
                 let ms = Int((Double(elapsed.components.attoseconds) / 1e15).rounded()) + Int(elapsed.components.seconds) * 1000
                 self.latencyMs = ok ? ms : nil
                 try? await Task.sleep(for: .seconds(5))
             }
         }
+    }
+
+    /// The other Mac removed this one. Not worth retrying: the key is gone for good. Stop and offer pairing again.
+    private func remoteWasRevoked() {
+        remoteRevoked = true
+        store.stop()
+        daemon.stopRemote()
+        for s in terminals.all { terminals.close(s.target) }
     }
 
     private func installNotifier() {
@@ -396,6 +400,8 @@ final class AppModel {
             return NSApp.isActive && (window.isKeyWindow || window.attachedSheet?.isKeyWindow == true)
         }
         notifier.isOnScreen = { [weak self] id in self?.isOnScreen(id) ?? false }
+        // Three minutes, not the one after which a thread stays unread: reading a long reply is not being away.
+        notifier.isUserAway = { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) >= 180 }
         notifier.tellsFinished = { [weak self] in self?.daemon.supports("thread.unread") ?? false }
         notifier.showWindow = { [weak self] in self?.window?.makeKeyAndOrderFront(nil) }
         notifier.install()
@@ -1062,7 +1068,7 @@ final class AppModel {
         if kind == .worktree, store.project(pid)?.isWorkspace == true {
             store.info(store.project(pid)?.isPlainFolder == true
                 ? "Worktrees need git. After git init, add this folder again."
-                : "In a workspace, Claude's skills create a worktree per repository when needed. Start a Claude thread instead.")
+                : "This folder holds several repositories, so its threads run in the folder itself. For a thread with its own worktree, add the repository as its own project.")
             return
         }
         if kind == .worktree, daemon.supports("branches") {

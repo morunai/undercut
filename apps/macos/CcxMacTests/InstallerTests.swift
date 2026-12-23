@@ -38,6 +38,12 @@ final class InstallerTests: XCTestCase {
         let fish = DaemonInstaller.pathProbe(shell: "/opt/homebrew/bin/fish")
         XCTAssertEqual(fish.shell, "/opt/homebrew/bin/fish")
         XCTAssertTrue(fish.script.hasSuffix("end"))
+        // Whether a backend is set is asked without its value ever being written out.
+        XCTAssertTrue(DaemonInstaller.pathProbe(shell: "/bin/zsh").script.contains(#"[ -n "${ANTHROPIC_API_KEY:+1}${ANTHROPIC_AUTH_TOKEN:+1}${CLAUDE_CODE_USE_BEDROCK:+1}${CLAUDE_CODE_USE_VERTEX:+1}" ] && echo __CCX_BACKEND__;"#))
+        XCTAssertTrue(fish.script.contains("if set -q ANTHROPIC_API_KEY; or set -q ANTHROPIC_AUTH_TOKEN; or set -q CLAUDE_CODE_USE_BEDROCK; or set -q CLAUDE_CODE_USE_VERTEX; echo __CCX_BACKEND__; end;"))
+        for script in [fish.script, DaemonInstaller.pathProbe(shell: nil).script] {
+            for name in DaemonInstaller.backendVariables { XCTAssertFalse(script.contains("$\(name)"), "never its value") }
+        }
         XCTAssertEqual(DaemonInstaller.pathProbe(shell: "/opt/homebrew/bin/nu").shell, "/bin/zsh", "it speaks neither")
     }
 
@@ -539,6 +545,55 @@ final class DaemonManagerTests: XCTestCase {
         XCTAssertTrue(m.isManaged(own))
         own.executable = "/opt/homebrew/bin/bun"
         XCTAssertFalse(m.isManaged(own))
+    }
+
+    private func tools(tmux: Bool, claudeSignedIn: Bool = true) -> PrerequisitesResponse {
+        let tmuxJSON = tmux ? #"{"name":"tmux","ok":true,"path":"/opt/local/bin/tmux","version":"3.6a"}"#
+            : #"{"name":"tmux","ok":false,"problem":"tmux is not installed."}"#
+        let json = #"{"prerequisites":{"tmux":\#(tmuxJSON),"claude":{"name":"claude","ok":true,"path":"/Users/me/.local/bin/claude","signedIn":\#(claudeSignedIn)},"git":{"name":"git","ok":true,"path":"/usr/bin/git"},"checkedAt":1},"ready":{"service":true,"claude":\#(tmux && claudeSignedIn)}}"#
+        return try! JSONDecoder().decode(PrerequisitesResponse.self, from: Data(json.utf8))
+    }
+
+    /// tmux was installed after setup, where the service's PATH does not look: Recheck asks the login shell again.
+    func testRecheckAsksTheLoginShellAgainWhileAToolIsMissing() async {
+        let api = FakeAPI()
+        let m = DaemonManager(config: DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-mgr-home", "CCX_PORT": "47902"]), api: api,
+                              bundled: nil, defaults: scratchDefaults())
+        await m.start()
+        var probes = 0
+        let inShell = LocalTools(tmux: "/opt/local/bin/tmux", git: "/usr/bin/git", claude: nil, bun: nil, path: ["/opt/local/bin", "/usr/bin"])
+        m.shellProbe = { probes += 1; return inShell }
+        api.prerequisitesResult = tools(tmux: true)
+        await m.recheckPrerequisites()
+        XCTAssertEqual(probes, 0, "nothing is missing")
+        api.prerequisitesResult = tools(tmux: false)
+        await m.recheckPrerequisites()
+        XCTAssertEqual(probes, 1)
+        XCTAssertEqual(m.prerequisites, inShell)
+        XCTAssertNil(m.lastReport)
+
+        // Signed out as the service sees it, with a key in the shell profile: said as that, not as "isn't signed in".
+        XCTAssertFalse(m.backendOnlyInShell)
+        var withKey = inShell
+        withKey.backendInShell = true
+        m.shellProbe = { withKey }
+        api.prerequisitesResult = tools(tmux: true, claudeSignedIn: false)
+        await m.recheckPrerequisites()
+        XCTAssertTrue(m.backendOnlyInShell)
+        let claude = tools(tmux: true, claudeSignedIn: false).prerequisites.claude
+        XCTAssertEqual(ToolCopy.title(claude), "Claude Code isn't signed in")
+        XCTAssertEqual(ToolCopy.title(claude, backendInShell: true), "\(Brand.name) can't see Claude Code's sign-in")
+        XCTAssertTrue(ToolCopy.detail(claude, backendInShell: true).contains("~/.claude/settings.json"))
+        XCTAssertTrue(ToolCopy.detail(claude).contains("~/.claude/settings.json"))
+        api.prerequisitesResult = tools(tmux: true)
+        await m.recheckPrerequisites()
+        XCTAssertFalse(m.backendOnlyInShell, "signed in now")
+
+        let missing = tools(tmux: false).prerequisites
+        XCTAssertTrue(DaemonManager.shellFinds(inShell, missingFrom: missing))
+        XCTAssertFalse(DaemonManager.shellFinds(LocalTools(path: ["/usr/bin"]), missingFrom: missing), "still not installed")
+        XCTAssertFalse(DaemonManager.shellFinds(inShell, missingFrom: tools(tmux: true).prerequisites))
+        XCTAssertFalse(DaemonManager.shellFinds(inShell, missingFrom: nil))
     }
 }
 

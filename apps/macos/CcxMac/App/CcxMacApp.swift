@@ -6,8 +6,16 @@ import SwiftUI
 #endif
 struct CcxMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel.live()
+    @State private var model: AppModel
     @State private var settings = TerminalSettings.shared
+
+    init() {
+        let model = AppModel.live()
+        _model = State(initialValue: model)
+        // Started here, not by its window: macOS may bring back only another Mac's window, and this Mac's
+        // notifications, Dock badge and service must not wait for its own to be opened.
+        Task { @MainActor in model.start() }
+    }
 
     var body: some Scene {
         Window(Brand.name, id: "main") {

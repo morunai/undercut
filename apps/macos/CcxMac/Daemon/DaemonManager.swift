@@ -81,6 +81,10 @@ final class DaemonManager {
     @ObservationIgnored var processLookup: (Int32) -> KernelProcess? = KernelProcess.of
     @ObservationIgnored var listenerCheck: (Int32, Int) -> Bool = KernelProcess.listens
     @ObservationIgnored var environmentLookup: (Int32) -> [String: String]? = KernelProcess.environment
+    /// The login-shell probe (tests replace it).
+    @ObservationIgnored var shellProbe: (() async -> LocalTools)?
+    /// The PATH the service was last set up with from here.
+    @ObservationIgnored private var installedPath: [String]?
 
     init(config: DaemonConfig, api: any DaemonAPI, bundled: BundledDaemon? = BundledDaemon.locate(),
          defaults: UserDefaults = .standard) {
@@ -144,6 +148,13 @@ final class DaemonManager {
         if let health, isManagedAndCurrent(health) {
             phase = .ready
             if !onboarded { defaults.set(true, forKey: "ccx.onboarded") }
+            // Signed out as the service sees it: the shell profile may hold the key. Asked beside the launch, not in it.
+            if daemonTools?.claude.signInState == .signedOut, daemonTools?.claude.ok == true {
+                Task { [weak self] in
+                    guard let self, self.prerequisites == nil else { return }
+                    self.prerequisites = await (self.shellProbe ?? self.installer.prerequisites)()
+                }
+            }
             return
         }
         if let health, isManaged(health), installer.bundled?.isOlder(than: health) == true {
@@ -180,6 +191,7 @@ final class DaemonManager {
         mark(.check)
         let prereq = await installer.prerequisites()
         prerequisites = prereq
+        installedPath = prereq.path
         mark(.install)
         do {
             let report = try await installer.setup(prerequisites: prereq, inherited: inherited)
@@ -335,22 +347,50 @@ final class DaemonManager {
     /// claude runs but the daemon could not verify its sign-in ("unknown"): a small note, never a blocking banner.
     var signInUnverified: Bool { daemonTools?.claude.signInUnverified ?? false }
 
+    /// Claude Code is not signed in for the service, and the shell profile sets an API key, Bedrock or Vertex: that is
+    /// why, since the service does not read the profile.
+    var backendOnlyInShell: Bool {
+        !isRemote && prerequisites?.backendInShell == true && daemonTools?.claude.ok == true && daemonTools?.claude.signInState == .signedOut
+    }
+
     /// Ready to start Claude: the daemon says so (older daemons: no missing local tools).
     var readyForClaude: Bool {
         if let readiness { return readiness.claude }
         return prerequisites.map { $0.missing.isEmpty } ?? true
     }
 
-    /// Recheck: the daemon looks at tmux / claude / git again now.
+    /// Recheck: the daemon looks at tmux / claude / git again now. A tool it still misses may have been installed
+    /// since setup, in a folder its PATH does not have: the login shell is asked again, and setup writes the new PATH.
     func recheckPrerequisites() async {
         rechecking = true
         defer { rechecking = false }
+        await askDaemonTools()
+        guard !isRemote, !blockingTools.isEmpty else { return }
+        let found = await (shellProbe ?? installer.prerequisites)()
+        prerequisites = found
+        guard Self.shellFinds(found, missingFrom: daemonTools), found.path != installedPath, foreign == nil, !newerService,
+              phase == .ready || phase == .onboarding else { return }
+        installedPath = found.path
+        // This restarts only the service; tmux and claude keep running.
+        guard let report = try? await installer.setup(prerequisites: found), report.ok, report.foreignDaemon == nil,
+              await waitForHealth(seconds: 20) != nil else { return }
+        await askDaemonTools()
+    }
+
+    private func askDaemonTools() async {
         if let r = try? await api.recheckPrerequisites() {
             readiness = r.ready
             daemonTools = r.prerequisites
         } else if let h = try? await api.health() {
             note(h)
         }
+    }
+
+    /// The login shell finds a tool that the service does not.
+    nonisolated static func shellFinds(_ found: LocalTools, missingFrom tools: Prerequisites?) -> Bool {
+        guard let tools else { return false }
+        return tools.tmux.path == nil && found.tmux != nil || tools.claude.path == nil && found.claude != nil
+            || tools.git.path == nil && found.git != nil
     }
 
     /// Homebrew, if this Mac has it.

@@ -372,6 +372,22 @@ final class ChatLookTests: XCTestCase {
         XCTAssertFalse(LinkRule.opens(try XCTUnwrap(URL(string: "docs/plan.md"))))
     }
 
+    func testALocalhostLinkInAnotherMacsChatMeansThatMac() throws {
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"])
+        let endpoint = DaemonEndpoint(baseURL: try XCTUnwrap(URL(string: "http://studio.example.ts.net:47800")), token: "t")
+        func model(_ remote: RemoteMac?) -> AppModel {
+            let api = FakeAPI(), defaults = scratchDefaults()
+            return AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, bundled: nil, defaults: defaults),
+                            defaults: defaults, remote: remote)
+        }
+        let remote = model(RemoteMac(id: "mac-1", name: "studio", endpoint: endpoint)), local = model(nil)
+        let link = try XCTUnwrap(URL(string: "http://localhost:5173/cart"))
+        XCTAssertEqual(remote.addressOnItsMac(link)?.absoluteString, "http://studio.example.ts.net:5173/cart")
+        XCTAssertNil(local.addressOnItsMac(link), "this Mac: as is")
+        XCTAssertNil(remote.addressOnItsMac(try XCTUnwrap(URL(string: "https://example.com/x"))), "not a local address: as is")
+        XCTAssertNil(remote.addressOnItsMac(try XCTUnwrap(URL(string: "mailto:a@example.com"))))
+    }
+
     func testAFileOfTheOtherMacIsFetchedAndShown() async throws {
         let api = FakeAPI()
         api.files = ["/srv/shop/out/clip.mp4": Data([0, 1, 2])]
