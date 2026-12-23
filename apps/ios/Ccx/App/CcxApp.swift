@@ -36,6 +36,7 @@ struct CcxApp: App {
                 wasInBackground = true
                 model.store?.drafts.flush()
             }
+            if phase == .active { model.becameActive() }
             // Allowed or not is changed in Settings.
             if phase == .active { Task { await model.checkNotifications() } }
             if phase == .active, wasInBackground {

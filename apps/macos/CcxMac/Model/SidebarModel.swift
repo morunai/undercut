@@ -193,6 +193,8 @@ struct SidebarModel: Equatable, Sendable {
         var agentsByThread: [String: [Agent]] = [:]
         for a in state.agents where a.isLive { agentsByThread[a.threadID, default: []].append(a) }
 
+        let repoPaths = Dictionary(projects.map { ($0.id, $0.repoPath) }, uniquingKeysWith: { a, _ in a })
+
         func row(_ t: CcxThread, depth: Int, rootId: String, groupId: String?) -> SidebarRow {
             let activity = state.activities[t.id]
             let plainShell = t.kind == .terminal && t.claudeRunning != true
@@ -211,7 +213,7 @@ struct SidebarModel: Equatable, Sendable {
             }
             let place: SidebarPlace? = if t.kind == .terminal {
                 plainShell ? .shell : .terminal
-            } else if t.ownsWorktree == true || (t.worktreePath.map { !$0.isEmpty } ?? false) {
+            } else if t.isApart(from: repoPaths[t.projectID]) {
                 .worktree(branch: t.branch)
             } else {
                 nil
@@ -370,7 +372,7 @@ struct SidebarModel: Equatable, Sendable {
             let repos = p.childRepoCount ?? p.childRepos?.count ?? Set(lanes.filter { $0.projectID == p.id }.map(\.repoName)).count
             return repos > 0 ? "\(repos) repo\(repos == 1 ? "" : "s")" : p.isPlainFolder ? "no git" : "workspace"
         }
-        let main = threads.filter { ($0.worktreePath ?? "").isEmpty && !($0.branch ?? "").isEmpty }
+        let main = threads.filter { !$0.isApart(from: p.repoPath) && !($0.branch ?? "").isEmpty }
             .max { $0.updatedAt < $1.updatedAt }
         return main?.branch ?? ""
     }

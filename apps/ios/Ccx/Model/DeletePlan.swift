@@ -153,7 +153,8 @@ struct DeletePlan: Equatable {
             "Keeps the worktree: \(w.sharedWith.map { "\($0.count) other thread\($0.count == 1 ? "" : "s")" } ?? "another thread") still use\((w.sharedWith?.count ?? 1) == 1 ? "s" : "") it."
         case .changed?: "Keeps the folder: it's no longer the checkout \(Brand.name) made."
         case .dirty?: "Keeps the worktree: it has uncommitted changes."
-        case .unmerged?: "Keeps the worktree: its branch isn't merged."
+        case .unmerged?: (w.looseCommits ?? 0) > 0 ? "Keeps the worktree: it has commits on no branch."
+            : "Keeps the worktree: its branch isn't merged."
         case .kept?: "Keeps the worktree folder."
         case .ignoredFiles?:
             "Keeps the worktree: it has ignored files Git can't restore (\(w.ignoredSummary ?? "local files"))."
@@ -225,9 +226,12 @@ struct DeleteChoices: Equatable {
     /// Git-ignored files Git cannot restore (`.env.local`): the folder is kept by default; removing it discards them.
     var ignoredFiles: [String] = []
     var ignoredSummary: String? = nil
+    /// Commits only this folder knows (a detached HEAD, a submodule).
+    var looseCommits = 0
 
-    /// Removing the folder loses something Git cannot bring back (uncommitted changes or unique ignored files).
-    var discardsSomething: Bool { dirty || !ignoredFiles.isEmpty || ignoredSummary != nil }
+    /// Removing the folder loses something Git cannot bring back (uncommitted changes, unique ignored files,
+    /// commits on no branch).
+    var discardsSomething: Bool { dirty || looseCommits > 0 || !ignoredFiles.isEmpty || ignoredSummary != nil }
 
     /// "Quits Claude; removes the folder; keeps branch fix-x (3 unmerged commits)" for the switches as set.
     func summary(stops: [String], removeFolder: Bool, deleteBranch: Bool) -> String {
@@ -265,16 +269,20 @@ struct DeleteChoices: Equatable {
             } else {
                 dirty = (w.dirtyFiles ?? 0) > 0 || w.reason == .dirty
                 let ignored = w.ignoredSummary
+                let loose = w.looseCommits ?? 0
                 let note: String = if dirty {
                     (w.dirtyFiles.map { "\($0) uncommitted file\($0 == 1 ? "" : "s")" } ?? "Uncommitted changes")
+                        + (loose > 0 ? " and \(loose) commit\(loose == 1 ? "" : "s") on no branch" : "")
                         + (ignored.map { " and \($0) (ignored by Git)" } ?? "") + ": removing discards them"
+                } else if loose > 0 {
+                    "\(loose) commit\(loose == 1 ? "" : "s") on no branch: removing loses \(loose == 1 ? "it" : "them")"
                 } else if let ignored {
                     "\(ignored): ignored by Git, can't be restored. Removing deletes \(w.uniqueIgnoredCount == 1 ? "it" : "them")"
                 } else {
                     Format.shortPath(w.path)
                 }
                 folder = Switch(title: "Remove worktree folder",
-                                defaultOn: w.defaultChecked ?? (w.action == .remove && !dirty && ignored == nil), note: note)
+                                defaultOn: w.defaultChecked ?? (w.action == .remove && !dirty && loose == 0 && ignored == nil), note: note)
             }
         }
         var branch: Switch?
@@ -301,7 +309,8 @@ struct DeleteChoices: Equatable {
                              dirty: dirty, isShell: isShell, branchName: p.branch?.name, aheadBy: p.branch?.aheadBy,
                              dirtyFiles: p.worktree?.dirtyFiles, branchTip: p.branch?.commit,
                              ignoredFiles: folder != nil ? p.worktree?.uniqueIgnored ?? [] : [],
-                             ignoredSummary: folder != nil ? p.worktree?.ignoredSummary : nil)
+                             ignoredSummary: folder != nil ? p.worktree?.ignoredSummary : nil,
+                             looseCommits: folder != nil ? p.worktree?.looseCommits ?? 0 : 0)
     }
 
     /// The request for the switches as set. A branch can't be deleted while its worktree stays (git refuses).
@@ -318,6 +327,7 @@ struct DeleteChoices: Equatable {
     /// The destructive button for the switches as set.
     func actionTitle(removeFolder: Bool) -> String {
         if folder != nil && removeFolder && dirty { return "Discard Changes and Delete" }
+        if folder != nil && removeFolder && looseCommits > 0 { return "Discard Commits and Delete" }
         if folder != nil && removeFolder && discardsSomething { return "Discard Files and Delete" }
         return isShell ? "End Shell" : "Delete Thread"
     }

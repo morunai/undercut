@@ -49,10 +49,11 @@ extension PairingClaimStatus: @unchecked Sendable {}
 extension DeleteWorktreePlan {
     static func make(action: DeleteWorktreePlanAction, defaultChecked: Bool?, dirtyFiles: Int?, owned: Bool?, path: String,
                      reason: DeleteWorktreePlanReason?, reasonText: String?, sharedWith: [String]?,
-                     ignoredFiles: [String]? = nil, ignoredCount: Int? = nil, buildOutput: [String]? = nil) -> DeleteWorktreePlan {
+                     ignoredFiles: [String]? = nil, ignoredCount: Int? = nil, buildOutput: [String]? = nil,
+                     looseCommits: Int? = nil) -> DeleteWorktreePlan {
         DeleteWorktreePlan(action: action, buildOutput: buildOutput, defaultChecked: defaultChecked, dirtyFiles: dirtyFiles,
-                           ignoredCount: ignoredCount, ignoredFiles: ignoredFiles, owned: owned, path: path, reason: reason,
-                           reasonText: reasonText, sharedWith: sharedWith)
+                           ignoredCount: ignoredCount, ignoredFiles: ignoredFiles, looseCommits: looseCommits, owned: owned,
+                           path: path, reason: reason, reasonText: reasonText, sharedWith: sharedWith)
     }
 
     /// Git-ignored files Git cannot restore (`.env.local`, local data): removing the folder loses them.

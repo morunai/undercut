@@ -167,6 +167,19 @@ final class DeleteChoicesPlanTests: XCTestCase {
         XCTAssertEqual(plan.stopLines.first?.text, "Quits Claude. A reply in progress is interrupted.")
     }
 
+    func testCommitsOnNoBranchNeedDiscard() {
+        let p = preview(worktree: ["path": "/wt/fix", "action": "keep", "reason": "unmerged", "owned": true, "defaultChecked": false,
+                                   "dirtyFiles": 0, "looseCommits": 2], branch: nil)
+        let plan = DeleteChoicesPlan(preview: p)
+        XCTAssertTrue(plan.worktreeChoice)
+        XCTAssertFalse(plan.discardsChanges(removeWorktree: false))
+        XCTAssertEqual(plan.choices(removeWorktree: true, deleteBranch: false).discardChanges, true)
+        XCTAssertEqual(plan.discardTitle, "Discard Commits and Delete")
+        XCTAssertEqual(plan.looseCommitsNote(2, removing: true), "2 commits are on no branch and will be lost")
+        XCTAssertEqual(plan.looseCommitsNote(1, removing: false), "1 commit is on no branch — kept unless you check this")
+        XCTAssertNil(plan.looseCommitsNote(nil, removing: true))
+    }
+
     func testDirtyWorktreeNeedsDiscard() {
         let p = preview(worktree: ["path": "/wt/fix", "action": "keep", "reason": "dirty", "owned": true, "defaultChecked": false, "dirtyFiles": 3],
                         branch: nil)

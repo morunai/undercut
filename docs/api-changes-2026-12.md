@@ -1230,6 +1230,9 @@ preview again and ask again. Project removal applies the same rule per thread.
   `worktree.buildOutput` lists the ignored entries that are likely reproducible (`node_modules/`, `dist/`, `build/`,
   `.next/`, `target/`, `.cache/`, `__pycache__/`, `coverage/`, ccx's own `.ccx/` exports, …): they never block the
   default.
+- `worktree.looseCommits` (new): commits only this folder knows: on a detached `HEAD`, or never pushed in a submodule. The
+  folder is **kept by default** (`reason: "unmerged"`), and removing it needs `discardChanges: true` (say "2 commits on no
+  branch will be lost").
 - `branch.aheadBy` / `merged`: when the user checks "Delete the branch" on an unmerged one, say "2 commits not merged"
   and send `branchTip: branch.commit`. `aheadBy` is the smallest count over the local default branch and
   `origin/<default>`; `merged: true` only when one of them contains the tip.
@@ -1578,7 +1581,11 @@ it (the newest) gets size control automatically: its `ready` frame already says 
 when it was attached before), and the window takes its size. When a primary attaches (the Mac), it takes size control
 back: the phone gets `{"type": "role", "role": "viewer"}` and the window takes the Mac's size. When the last primary
 leaves, the phone gets `role: "primary"` again. An explicit hand-over (`POST …/size-control`) is never undone
-automatically. Clients: always follow `role` frames; a phone that is primary should send its real size in `resize`.
+automatically: a Mac terminal that attaches later gets `role: "viewer"` in its `ready` frame and can take over. Clients:
+always follow `role` frames; a phone that is primary should send its real size in `resize`.
+
+A PTY ends with its window (delete, moving a worktree): the socket closes, it never shows another window. `size-control`
+lists a dead connection until its socket times out: to give the size back, choose from `clients` at that moment.
 
 ### Client checklist (Child terminals)
 

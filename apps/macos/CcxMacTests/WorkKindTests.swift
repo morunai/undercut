@@ -183,11 +183,12 @@ final class WorkKindTests: XCTestCase {
 
     func testPlainMarkPerThreadKind() {
         func plain(_ kind: String, _ extra: [String: Any] = [:]) -> WorkIcon {
-            WorkIcon.plain(for: Fixtures.thread(Fixtures.threadJSON(kind: kind, extra: extra)))
+            WorkIcon.plain(for: Fixtures.thread(Fixtures.threadJSON(kind: kind, extra: extra)), project: "/tmp/app")
         }
         XCTAssertEqual(plain("task"), .claude)
         XCTAssertEqual(plain("terminal"), .terminal)
         XCTAssertEqual(plain("task", ["worktreePath": "/tmp/app-second"]), .worktree)
+        XCTAssertEqual(plain("task", ["worktreePath": "/tmp/app"]), .claude)
         XCTAssertEqual(plain("task", ["ownsWorktree": true]), .worktree)
     }
 

@@ -52,12 +52,23 @@ final class AppModel {
                 store?.lastError = AppError(message: "Couldn't rename the thread. Your Mac didn't answer in time.",
                                             details: "The request timed out.")
             }
-        } else if let saved = configStore.load() {
-            endpoint = saved
-            macs = configStore.macs()
-            store = makeStore(client: LiveDaemonClient(endpoint: saved))
+        } else {
+            loadSaved()
         }
         wirePairing()
+    }
+
+    private func loadSaved() {
+        guard let saved = configStore.load() else { return }
+        configStore.keepReadable()
+        endpoint = saved
+        macs = configStore.macs()
+        store = makeStore(client: LiveDaemonClient(endpoint: saved))
+    }
+
+    /// On screen without a Mac: iOS may have started the app while the iPhone was locked and the key unreadable.
+    func becameActive() {
+        if store == nil, !isMock { loadSaved() }
     }
 
     var isMock: Bool { options.usesMock || options.mockPairing != nil }

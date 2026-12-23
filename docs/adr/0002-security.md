@@ -216,7 +216,7 @@ Mac: `ccx pair` or Desktop "Pair iPhone"           iPhone (in-app scanner only)
   If a desktop approve UI is ever added, it must pair as a device and keep that token in the Keychain with an app-only ACL.
 
 **D13. Rotation.** `ccx token rotate`:
-- If the daemon is running: `POST /v1/admin/rotate-token` (local token, L-local). The daemon generates a new token, writes it atomically (D9), swaps it in memory, closes the old token's sockets (`4401`), and writes the audit entry `token.rotated`.
+- If the daemon is running: `POST /v1/admin/rotate-token` (local token, L-local). The daemon generates a new token, writes it atomically (D9), swaps it in memory, closes the old token's sockets (`4401`; those of paired devices, which have their own tokens, stay open), and writes the audit entry `token.rotated`.
 - If the daemon is down: the CLI writes the file through the same library function.
 - Hooks, MCP and CLI read the file on every invocation, so they pick up the new token automatically. The desktop re-reads after `401`.
 - Device tokens are not rotated in place: revoke the device and pair again.

@@ -115,7 +115,7 @@ enum DeletePreviewText {
             case .changed: "it is no longer the checkout \(Brand.name) made"
             case .dirty: "it has uncommitted changes"
             case .ignoredFiles: "it has files Git ignores and can't restore (\(wt.ignoredSummary ?? "local files"))"
-            case .unmerged: "its branch has commits that aren't merged"
+            case .unmerged: (wt.looseCommits ?? 0) > 0 ? "it has commits on no branch" : "its branch has commits that aren't merged"
             default: wt.reasonText ?? "it is kept"
             }
             if wt.reason == .mainRepo {
@@ -369,6 +369,10 @@ struct DeleteThreadSheet: View {
                                           systemImage: "exclamationmark.triangle.fill")
                                         .font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusNeedsInputFg).padding(.leading, 20)
                                 }
+                                if let note = plan.looseCommitsNote(wt.looseCommits, removing: removeWorktree) {
+                                    Label(note, systemImage: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 11.5)).foregroundStyle(Color.ccxStatusNeedsInputFg).padding(.leading, 20)
+                                }
                                 if !wt.uniqueIgnored.isEmpty || wt.uniqueIgnoredCount > 0 {
                                     IgnoredFilesWarning(worktree: wt, removing: removeWorktree)
                                         .padding(.leading, 20)
@@ -419,7 +423,7 @@ struct DeleteThreadSheet: View {
             }
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(SecondaryButtonStyle())
-            Button(discards ? ((preview?.worktree?.dirtyFiles ?? 0) > 0 ? "Discard Changes and Delete" : "Discard Files and Delete")
+            Button(discards ? plan?.discardTitle ?? "Discard Changes and Delete"
                    : DeletePreviewText.verb(kind: verbKind), role: .destructive) { delete(plan: plan) }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(busy || t == nil || (preview == nil && failure == nil))
@@ -476,6 +480,8 @@ struct DeleteThreadSheet: View {
                 refusal = "Nothing was deleted. \(why)"
             case .failed(let why):
                 refusal = "Nothing was deleted. \(why)"
+            case .unanswered(let why):
+                refusal = why
             }
         }
     }
@@ -559,11 +565,27 @@ struct DeleteChoicesPlan {
         return b.action == .delete || b.reason == .unmerged || b.reason == .worktreeKept
     }
 
-    /// Removing the folder loses what Git can't restore: uncommitted changes or unique ignored files (`.env.local`).
+    var discardTitle: String {
+        let wt = preview.worktree
+        if (wt?.dirtyFiles ?? 0) == 0 {
+            if (wt?.looseCommits ?? 0) > 0 { return "Discard Commits and Delete" }
+            if (wt?.uniqueIgnoredCount ?? 0) > 0 { return "Discard Files and Delete" }
+        }
+        return "Discard Changes and Delete"
+    }
+
+    /// Commits only this folder knows (a detached HEAD, a submodule).
+    func looseCommitsNote(_ count: Int?, removing: Bool) -> String? {
+        guard let n = count, n > 0 else { return nil }
+        return "\(n) commit\(n == 1 ? " is" : "s are") on no branch\(removing ? " and will be lost" : " — kept unless you check this")"
+    }
+
+    /// Removing the folder loses what Git can't restore: uncommitted changes, unique ignored files (`.env.local`),
+    /// commits on no branch.
     func discardsChanges(removeWorktree: Bool, lanes: Set<String> = []) -> Bool {
         let lane = (preview.lanes ?? []).contains { lanes.contains($0.laneID) && ($0.dirtyFiles ?? 0) > 0 }
         let wt = preview.worktree
-        let loses = (wt?.dirtyFiles ?? 0) > 0 || (wt?.uniqueIgnoredCount ?? 0) > 0
+        let loses = (wt?.dirtyFiles ?? 0) > 0 || (wt?.uniqueIgnoredCount ?? 0) > 0 || (wt?.looseCommits ?? 0) > 0
         return lane || (worktreeChoice && removeWorktree && loses)
     }
 

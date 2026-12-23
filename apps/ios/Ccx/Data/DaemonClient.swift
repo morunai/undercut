@@ -504,7 +504,7 @@ struct DaemonState: Sendable {
     mutating func load(_ s: StateSnapshot) {
         projects = s.projects
         threads = s.threads
-        icons.load(threads)
+        icons.load(threads, projects: Dictionary(projects.map { ($0.id, $0.repoPath) }, uniquingKeysWith: { _, b in b }))
         sessions = s.sessions
         agents = s.agents
         statuslines = Dictionary(s.statuslines.map { ($0.threadID, $0) }, uniquingKeysWith: { _, b in b })
@@ -552,7 +552,7 @@ struct DaemonState: Sendable {
             groups.removeAll { $0.projectID == id }
         case .threadUpserted(let t):
             Self.upsert(&threads, t)
-            icons.update(t)
+            icons.update(t, project: projects.first { $0.id == t.projectID }?.repoPath)
         case .threadRemoved(let id):
             activities[id] = nil
             pullRequests[id] = nil

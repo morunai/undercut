@@ -102,6 +102,19 @@ struct DeletePlanTests {
                 == DeleteThreadRequest.make(deleteBranch: false, discardChanges: false, removeWorktree: false))
     }
 
+    @Test func commitsOnNoBranchKeepTheFolderUnlessDiscarded() {
+        let p = preview(worktree: DeleteWorktreePlan.make(action: .keep, defaultChecked: false, dirtyFiles: 0, owned: true, path: "/w",
+                                                          reason: .unmerged, reasonText: nil, sharedWith: nil, looseCommits: 2),
+                        branch: nil)
+        let c = DeleteChoices.from(p)
+        #expect(c.folder?.defaultOn == false)
+        #expect(c.folder?.note == "2 commits on no branch: removing loses them")
+        #expect(c.actionTitle(removeFolder: true) == "Discard Commits and Delete")
+        #expect(c.request(removeFolder: true, deleteBranch: false)
+                == DeleteThreadRequest.make(deleteBranch: false, discardChanges: true, removeWorktree: true))
+        #expect(c.request(removeFolder: false, deleteBranch: false).discardChanges == false)
+    }
+
     @Test func cleanMergedWorktreeDefaultsToRemovingBoth() {
         let p = preview(processes: [DeleteProcess(command: "claude", pid: 2, what: .claude)],
                         worktree: folder(.remove, nil, def: true), branch: branch(.delete, nil, merged: true, ahead: 0, def: true))

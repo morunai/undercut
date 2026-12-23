@@ -108,12 +108,22 @@ enum DaemonURLPolicy {
 }
 
 /// The Mac in use and all Macs this iPhone is paired with, as two Keychain generic-password items
-/// (`WhenUnlockedThisDeviceOnly`: never synced, never in backups restored to another device).
+/// (`AfterFirstUnlockThisDeviceOnly`: also readable
+/// while the iPhone is locked, when iOS may start the app ahead of time; never synced, never in backups restored to another device).
 struct DaemonConfigStore: Sendable {
     var service = "dev.ccx.ios.daemon"
     private let account = "default", allAccount = "macs"
 
+    private static var accessible: CFString { kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
+
     init(service: String = "dev.ccx.ios.daemon") { self.service = service }
+
+    /// Keys saved by an earlier version were readable only while the iPhone was unlocked.
+    func keepReadable() {
+        for name in [account, allAccount] {
+            SecItemUpdate(query(name) as CFDictionary, [kSecAttrAccessible as String: Self.accessible] as CFDictionary)
+        }
+    }
 
     enum StoreError: Error, Equatable {
         case keychain(OSStatus)
@@ -165,7 +175,7 @@ struct DaemonConfigStore: Sendable {
         let data = try JSONEncoder().encode(value)
         let attributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrAccessible as String: Self.accessible,
         ]
         var status = SecItemUpdate(query(account) as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {

@@ -210,7 +210,7 @@ final class SidebarModelTests: XCTestCase {
             t("thr_sh", kind: "terminal", extra: ["ports": [5173]]),
             t("thr_wt", extra: ["worktreePath": "/tmp/wt", "ownsWorktree": true]),
             t("thr_own", extra: ["worktreePath": "/tmp/own", "ownsWorktree": true, "branch": "fix/login"]),
-            t("thr_main", extra: ["branch": "main"]),
+            t("thr_main", extra: ["branch": "main", "worktreePath": "/tmp/app"]), // as the daemon sends it
         ], extra: ["permissions": [perm], "activities": [activity]])
         let rows = Dictionary(SidebarModel.build(state: s, groups: []).projects[0].ungrouped.flatMap(\.rows).map { ($0.id, $0) },
                               uniquingKeysWith: { a, _ in a })
@@ -227,6 +227,9 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(rows["thr_wt"]?.place, .worktree(branch: nil))
         XCTAssertNil(rows["thr_wt"]?.ownBranch)
         XCTAssertEqual(rows["thr_own"]?.ownBranch, "fix/login")
+        XCTAssertNil(rows["thr_main"]?.place)
+        XCTAssertEqual(SidebarModel.subtitle(s.projects[0], threads: s.threads, lanes: []), "main")
+        XCTAssertNotEqual(rows["thr_main"]?.icon, .worktree)
         XCTAssertNil(rows["thr_main"]?.ownBranch, "the project folder's branch is in the project's header")
         XCTAssertEqual(rows["thr_sh"]?.place, .shell)
         XCTAssertNil(rows["thr_work"]?.place)
