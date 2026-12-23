@@ -1,4 +1,4 @@
-import { type Event, type SnapshotEvent, WS_BEARER_PROTOCOL_PREFIX } from "@ccx/protocol";
+import { type Event, type EventPayload, type SnapshotEvent, WS_BEARER_PROTOCOL_PREFIX } from "@ccx/protocol";
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 import type { BusEvent, Clock, EventBus, ThreadService, Unsubscribe } from "../interfaces";
 
@@ -33,6 +33,8 @@ export interface WsData {
 export interface EventStreamOptions {
   bus: EventBus;
   threads: Pick<ThreadService, "snapshot">;
+  /** The replies being written, whole as far as they were sent (HookIngest.liveReplies). */
+  liveReplies?: () => EventPayload<"transcript.partial">[];
   clock: Clock;
   /** Control-frame ping interval (ms). Default 15 000. 0 disables. */
   heartbeatMs?: number;
@@ -122,6 +124,25 @@ export class EventStream {
           payload: { state: this.opts.threads.snapshot() },
         };
         if (!this.send(ws, snapshot)) return;
+      }
+      // A reply being written, whole so far, to this client only: the parts before it connected are not replayed (unless
+      // from part 0). Its next part follows on the bus.
+      for (const payload of this.opts.liveReplies?.() ?? []) {
+        const { threadId, messageId } = payload;
+        const replayed = (e: Event) =>
+          e.type === "transcript.partial" &&
+          e.payload.threadId === threadId &&
+          e.payload.messageId === messageId &&
+          e.payload.part === 0;
+        if (replay?.some(replayed)) continue;
+        const event: Event = {
+          type: "transcript.partial",
+          seq: bus.lastSeq,
+          ts: this.opts.clock.now(),
+          threadId,
+          payload,
+        };
+        if (!this.send(ws, event)) return;
       }
       this.sockets.add(ws);
       ws.data.unsubscribe = () => this.sockets.delete(ws);

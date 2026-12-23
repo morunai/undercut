@@ -24,6 +24,7 @@
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import type {
+  EventPayload,
   HookEventName,
   HookIngestRequest,
   HookIngestResponse,
@@ -276,6 +277,10 @@ export class DaemonHookIngest implements HookIngest {
   /** Resolves when every background Stop export started so far has finished (tests, shutdown). */
   async whenIdle(): Promise<void> {
     while (this.background.size > 0) await Promise.allSettled([...this.background]);
+  }
+
+  liveReplies(): EventPayload<"transcript.partial">[] {
+    return this.liveText.whole();
   }
 
   /** Shutdown: samples still held go to the store. */

@@ -367,6 +367,32 @@ struct LiveReplyTests {
         #expect(feed.live == nil)
     }
 
+    /// Back from the background: the parts before the new connection are not replayed, the daemon sends the text so far
+    /// once, whole, and the reply streams on from there.
+    @Test func aWholePartAfterAReconnectTakesTheReplyUpAgain() throws {
+        func live(_ n: Int, _ text: String, final: Bool = false, whole: Bool = false) -> LivePart {
+            LivePart(threadId: "t", sessionId: "s", messageId: "live", part: n, text: text, isFinal: final, isWhole: whole)
+        }
+        var replies = LiveReplies()
+        _ = replies.take(live(0, "One\n"))
+        replies.forgetAll()
+        let missed = replies.take(live(1, "Two\n"))
+        #expect(missed == nil)
+        let caughtUp = replies.take(live(2, "One\nTwo\nThree\n", whole: true))
+        #expect(caughtUp?.text == "One\nTwo\nThree\n")
+        let taken = replies.take(live(3, "Four", final: true))
+        let next = try #require(taken)
+        #expect(next.text == "One\nTwo\nThree\nFour")
+        #expect(next.isFinal)
+
+        let wire = try JSONDecoder().decode(Event.self, from: Data(#"""
+        {"type":"transcript.partial","seq":9,"ts":1,"threadId":"t","payload":{"threadId":"t","sessionId":"s","messageId":"live",
+         "part":2,"text":"One\n","final":false,"whole":true}}
+        """#.utf8))
+        guard case .transcriptPartial(let part)? = DaemonEvent(event: wire) else { Issue.record("not decoded"); return }
+        #expect(part.isWhole)
+    }
+
     @Test func aMessageForAChatNeverOpenedEndsItsReply() {
         let store = AppStore(client: MockDaemonClient(options: .init(script: .none)))
         store.receive(part(0, "First", final: true))

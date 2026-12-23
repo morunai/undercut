@@ -1533,7 +1533,7 @@ export type TranscriptAppendedEventPayload = {
  * Text of a reply Claude is still writing (main agent only), whole lines at a time. Shown
  * until the finished message arrives as `transcript.appended`; never stored. Best effort:
  * `part` counts up from 0 within a message, and a client that missed one waits for the
- * finished message.
+ * finished message. A client that connects gets the text so far once (`whole`).
  */
 export type TranscriptPartialEvent = {
     payload: TranscriptPartialEventPayload;
@@ -1571,6 +1571,12 @@ export type TranscriptPartialEventPayload = {
      */
     text:     string;
     threadId: string;
+    /**
+     * Sent once to a client that just connected, which missed the parts before: `text` is all
+     * of parts 0 to `part`. It replaces what the client holds; the next event is part `part` +
+     * 1.
+     */
+    whole?: boolean;
 }
 
 /**

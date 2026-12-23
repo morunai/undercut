@@ -178,7 +178,7 @@ import Foundation
 /// Text of a reply Claude is still writing (main agent only), whole lines at a time. Shown
 /// until the finished message arrives as `transcript.appended`; never stored. Best effort:
 /// `part` counts up from 0 within a message, and a client that missed one waits for the
-/// finished message.
+/// finished message. A client that connects gets the text so far once (`whole`).
 ///
 /// Claude Code is waiting on a permission decision.
 ///
@@ -289,6 +289,10 @@ public struct EventPayload: Codable {
     public let part: Int?
     /// Markdown to add to the parts before.
     public let text: String?
+    /// Sent once to a client that just connected, which missed the parts before: `text` is all
+    /// of parts 0 to `part`. It replaces what the client holds; the next event is part `part` +
+    /// 1.
+    public let whole: Bool?
     public let permission: PermissionRequest?
     public let lane: Lane?
     public let laneID: String?
@@ -326,6 +330,7 @@ public struct EventPayload: Codable {
         case messageID = "messageId"
         case part = "part"
         case text = "text"
+        case whole = "whole"
         case permission = "permission"
         case lane = "lane"
         case laneID = "laneId"
@@ -343,7 +348,7 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, whole: Bool?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -363,6 +368,7 @@ public struct EventPayload: Codable {
         self.messageID = messageID
         self.part = part
         self.text = text
+        self.whole = whole
         self.permission = permission
         self.lane = lane
         self.laneID = laneID
