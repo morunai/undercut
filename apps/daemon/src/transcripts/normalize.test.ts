@@ -128,6 +128,9 @@ describe("notifications (D22)", () => {
     });
     const shell = all.find((n) => n.taskId === "bvyysqwcd") as TaskNotification;
     expect(exitCodeFromSummary(shell.summary)).toBe(0);
+    // Claude Code 2.1.357, and a label that talks about one.
+    expect(exitCodeFromSummary('Background command "Wait" failed with exit code 3')).toBe(3);
+    expect(exitCodeFromSummary('Background command "say exit code 5" was stopped')).toBeUndefined();
     // only the user line (with a uuid) becomes a message
     const msgs = out.flatMap((o) => o.messages).filter((m) => m.kind === "task_notification");
     expect(msgs.map((m) => (m as { taskId: string }).taskId)).toEqual(["af89cd99071b6f6ab", "bvyysqwcd"]);
@@ -190,6 +193,48 @@ describe("notifications (D22)", () => {
     const n = out.flatMap((o) => o.notifications);
     expect(n.map((x) => x.status)).toEqual(["killed", "killed"]);
     expect(messages.filter((m) => m.kind === "task_notification")).toHaveLength(1);
+  });
+
+  test("a message read mid-turn (queued_command) is a user message; other queued commands are not", () => {
+    const norm = new DefaultTranscriptNormalizer();
+    const line = (attachment: object) =>
+      norm.normalizeLine(
+        {
+          type: "attachment",
+          uuid: "q1",
+          timestamp: "2026-12-22T15:10:51.755Z",
+          attachment: { type: "queued_command", ...attachment },
+        },
+        { sessionId: "s" },
+      ).messages;
+    expect(line({ commandMode: "prompt", prompt: "second", origin: { kind: "human" } })).toMatchObject([
+      { kind: "user", uuid: "q1", text: "second" },
+    ]);
+    expect(line({ commandMode: "prompt", prompt: "hi", origin: { kind: "peer" } })).toEqual([]);
+    expect(line({ commandMode: "prompt", prompt: 5 })).toEqual([]);
+  });
+
+  test("a pasted prompt is shown without Claude Code's tags, typed or read mid-turn", () => {
+    const norm = new DefaultTranscriptNormalizer();
+    const text = (line: object) => {
+      const [m] = norm.normalizeLine(
+        { uuid: "p1", timestamp: "2026-12-22T15:10:51.755Z", ...line },
+        { sessionId: "s" },
+      ).messages;
+      return m?.kind === "user" ? m.text : undefined;
+    };
+    const user = (content: string) => text({ type: "user", origin: { kind: "human" }, message: { content } });
+    const paste = '\n\n<pasted_content id="19c3">\none\ntwo\n\n/tmp/Photo.jpg\n</pasted_content id="19c3">\n';
+    expect(user(paste)).toBe("one\ntwo\n\n/tmp/Photo.jpg");
+    expect(user(`look at this:${paste}and this:${paste.replaceAll("19c3", "ab01")}`)).toBe(
+      "look at this:\n\none\ntwo\n\n/tmp/Photo.jpg\nand this:\n\none\ntwo\n\n/tmp/Photo.jpg",
+    );
+    expect(
+      text({ type: "attachment", attachment: { type: "queued_command", commandMode: "prompt", prompt: paste } }),
+    ).toBe("one\ntwo\n\n/tmp/Photo.jpg");
+    // Someone writing about the tags, not a paste.
+    const about = 'what is <pasted_content id="1"> for?';
+    expect(user(about)).toBe(about);
   });
 
   test("requires <task-id>; human prompts never parse", () => {
@@ -290,6 +335,13 @@ describe("defensive (D24)", () => {
     expect(m.input.content.length).toBe(4096);
     expect(m.input.n).toBe(1);
     expect(m.truncated).toBe(true);
+  });
+
+  test("what a command printed comes without the terminal's colours", () => {
+    const content =
+      "<local-command-stdout>\x1b[1mContext usage\x1b[22m\n\x1b[38;2;136;136;136m⛁ \x1b[39mfree</local-command-stdout>";
+    const r = norm.normalizeLine({ type: "system", subtype: "local_command", uuid: "c", content }, { sessionId: "s" });
+    expect(r.messages[0]).toMatchObject({ kind: "local_command", output: "Context usage\n⛁ free" });
   });
 
   test("compact summary is reported for folding, not as a user message", () => {

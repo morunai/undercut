@@ -216,7 +216,7 @@ Mac: `ccx pair` or Desktop "Pair iPhone"           iPhone (in-app scanner only)
   If a desktop approve UI is ever added, it must pair as a device and keep that token in the Keychain with an app-only ACL.
 
 **D13. Rotation.** `ccx token rotate`:
-- If the daemon is running: `POST /v1/admin/rotate-token` (local token, L-local). The daemon generates a new token, writes it atomically (D9), swaps it in memory, closes the old token's sockets (`4401`), and writes the audit entry `token.rotated`.
+- If the daemon is running: `POST /v1/admin/rotate-token` (local token, L-local). The daemon generates a new token, writes it atomically (D9), swaps it in memory, closes the old token's sockets (`4401`; those of paired devices, which have their own tokens, stay open), and writes the audit entry `token.rotated`.
 - If the daemon is down: the CLI writes the file through the same library function.
 - Hooks, MCP and CLI read the file on every invocation, so they pick up the new token automatically. The desktop re-reads after `401`.
 - Device tokens are not rotated in place: revoke the device and pair again.
@@ -240,6 +240,7 @@ Mac: `ccx pair` or Desktop "Pair iPhone"           iPhone (in-app scanner only)
   - **One-shot**, as an atomic compare-and-swap in SQLite: `UPDATE ... SET state='decided' WHERE id=? AND state='pending' AND expires_at > now()`. Zero rows means `409` if already decided and `410` if expired or cancelled.
   - The decision goes back to Claude Code **only** through the hook connection that is still open. If that connection closed (for example the user answered in the TUI, or Claude Code killed the hook), the record becomes `cancelled` and nothing is sent.
 - **Fail safe:** timeout, daemon error, daemon down, or a malformed response all mean the hook outputs **no decision**, so Claude Code falls back to the normal TUI prompt. No code path turns an error into `allow`. "Always allow"-style persistent rules are **never** written by ccx. Decisions are per request only.
+- **What goes back is "allow" or "deny"**, never a changed command. Two tools need their input back, or Claude Code goes on asking: `AskUserQuestion` gets the input of the call with the `answers` a person gave to its own questions (each of them, nothing else), `ExitPlanMode` gets its input unchanged. The input comes from the record, not from the client. `updatedPermissions` is never used. Answers are not logged.
 - The daemon never decides on its own: there is no auto-approve, no allowlist in ccx, and no "approve all".
 
 **D16. Audit log.** `$CCX_HOME/audit.jsonl`, mode 0600, opened `O_APPEND`, rotated at 10 MiB, keeps 5 files. `ccx audit tail` reads it. One JSON object per line:
@@ -406,7 +407,7 @@ Rows tagged [H<n>] test the proposal; until the human answers, implement and tes
 | C25 [M3] [H4] | MCP caps: live threads, children per parent, depth, rate limits | `threads/service.ts` (global), `routes/mcp.ts` | 21st thread → error; 5th child → error; depth 4 → error; 2 spawns within 20s → second denied; each denial audited |
 | C26 [M3] [H3] | MCP project scoping; never raw paths; no project creation | `routes/mcp.ts` | cross-project without `allowMcpSpawnFrom` → error; path-like project → error |
 | C27 [M3] [H5] | MCP prompt rules: ≤8 KiB, reject leading `!` `/` `#`, logged in full | `routes/mcp.ts` | each prefix → error; accepted prompt appears in audit |
-| C28 [M3] | Spawned threads launched without bypass flags; trust dialogs never auto-accepted | `tmux/launch.ts` | snapshot the launch argv: no `--dangerously-skip-permissions`, `--permission-mode`, `--allowedTools`; no write to `~/.claude.json` (temp HOME check) |
+| C28 [M3] | Spawned threads launched without bypass flags, unless the user turned them on for this Mac (`PUT /v1/settings/claude`: loopback and main token only, never a paired device or an MCP client); trust dialogs never auto-accepted | `tmux/launch.ts` | snapshot the launch argv: no `--dangerously-skip-permissions`, `--permission-mode`, `--allowedTools`; no write to `~/.claude.json` (temp HOME check) |
 | C29 [M4] | Tauri CSP (no daemon origin in `connect-src`), no raw HTML, no remote images, minimal capabilities; token not in webview | `apps/desktop/src-tauri/tauri.conf.json`, renderer | Playwright: transcript fixture with `<img src=http://…>` and `<script>` → no network request, no script; grep webview bundle/storage for `ccx_` → none |
 | C30 [M5] | iOS Keychain attrs (`AfterFirstUnlockThisDeviceOnly`, not synchronizable, shared access group) | `apps/ios/…/TokenStore.swift` | XCTest reads back the item attributes |
 | C31 [M5] | iOS markdown renderer: no HTML/JS, no remote image auto-load | `ChatView` renderer | snapshot test with a malicious fixture; URLProtocol stub records 0 image fetches |

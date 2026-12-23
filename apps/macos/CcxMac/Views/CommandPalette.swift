@@ -9,25 +9,33 @@ struct PaletteItem: Identifiable, Equatable {
     var subtitle: String
     var symbol: String
     var shortcut: String?
+    var tint: GroupColor?
     /// First in the list until something is typed.
     var leads = false
 }
 
-/// Fuzzy-ish ranking: all query words must appear (title, then subtitle); prefix and title hits rank higher.
+/// All query words must appear (title or subtitle), without case and accents; the start of the title ranks first, then the
+/// start of any of its words. Only when nothing has them all, letters in order are enough ("flr": Fix login redirect).
 enum PaletteSearch {
-    static func score(_ item: PaletteItem, query: String) -> Int? {
-        let q = query.lowercased().split(separator: " ").map(String.init)
-        guard !q.isEmpty else { return 0 }
-        let title = item.title.lowercased(), sub = item.subtitle.lowercased()
+    /// `words` are folded (`WorkKind.folded`).
+    static func score(_ item: PaletteItem, words: [String], loose: Bool) -> Int? {
+        let title = WorkKind.folded(item.title), sub = WorkKind.folded(item.subtitle)
         var score = 0
-        for word in q {
+        for word in words {
             if title.hasPrefix(word) { score += 30 }
-            else if title.contains(word) { score += 20 }
-            else if sub.contains(word) { score += 8 }
-            else if isSubsequence(word, of: title) { score += 3 }
+            else if startsWord(word, in: title) { score += 25 }
+            else if title.contains(word) || startsWord(word, in: sub) { score += 8 }
+            else if sub.contains(word) { score += 4 }
+            else if loose, isSubsequence(word, of: title) { score += 3 }
             else { return nil }
         }
         return score
+    }
+
+    private static func startsWord(_ word: String, in text: String) -> Bool {
+        text.ranges(of: word).contains { r in
+            r.lowerBound == text.startIndex || { !$0.isLetter && !$0.isNumber }(text[text.index(before: r.lowerBound)])
+        }
     }
 
     static func isSubsequence(_ needle: String, of hay: String) -> Bool {
@@ -40,13 +48,25 @@ enum PaletteSearch {
         return true
     }
 
+    /// Before anything is typed: a few actions (what leads first), then the threads used last but the open one.
+    static func start(_ items: [PaletteItem], excluding open: String?) -> (actions: [PaletteItem], threads: [PaletteItem]) {
+        let actions = items.filter { if case .action = $0.kind { true } else { false } }
+        let threads = items.filter { if case .thread(let id) = $0.kind { id != open } else { false } }
+        return (Array((actions.filter(\.leads) + actions.filter { !$0.leads }).prefix(6)), Array(threads.prefix(12)))
+    }
+
     static func rank(_ items: [PaletteItem], query: String) -> [PaletteItem] {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return items.filter(\.leads) + items.filter { !$0.leads } }
-        return items.enumerated()
-            .compactMap { i, item in score(item, query: q).map { (item, $0, i) } }
-            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.2 < $1.2 }
-            .map(\.0)
+        let words = WorkKind.folded(q).split(separator: " ").map(String.init)
+        func ranked(loose: Bool) -> [PaletteItem] {
+            items.enumerated()
+                .compactMap { i, item in score(item, words: words, loose: loose).map { (item, $0, i) } }
+                .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.2 < $1.2 }
+                .map(\.0)
+        }
+        let exact = ranked(loose: false)
+        return exact.isEmpty ? ranked(loose: true) : exact
     }
 }
 
@@ -56,10 +76,16 @@ struct CommandPalette: View {
     @Environment(\.openSettings) private var openSettings
     @State private var query = ""
     @State private var index = 0
+    /// The second step of "Color Group": the group whose color is picked.
+    @State private var coloring: String?
 
     var body: some View {
+        let typed = !query.trimmingCharacters(in: .whitespaces).isEmpty
+        let start = typed || coloring != nil ? nil : PaletteSearch.start(allItems, excluding: model.activeThread?.id)
         // The keyboard moves through these and Return runs one of them: only what is drawn.
-        let items = Array(PaletteSearch.rank(allItems, query: query).prefix(60))
+        let items = start.map { $0.actions + $0.threads }
+            ?? Array(PaletteSearch.rank(coloring.map(colorItems) ?? allItems, query: query).prefix(60))
+        let headers = start.map { [0: "Actions", $0.actions.count: "Recent Threads"].filter { $0.key < items.count } } ?? [:]
         ZStack(alignment: .top) {
             Color.black.opacity(0.25)
                 .ignoresSafeArea()
@@ -68,11 +94,11 @@ struct CommandPalette: View {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(Chrome.textTertiary)
                     // Owns the keyboard while the palette is up: nothing typed here can reach a terminal.
-                    CaptureField(captureId: "palette", placeholder: "Search threads and commands", text: $query,
+                    CaptureField(captureId: "palette", placeholder: coloring == nil ? "Search threads and commands" : "Color for the group", text: $query,
                                  font: .systemFont(ofSize: 15), textColor: NSColor(Chrome.textPrimary),
                                  accessibilityId: "palette-field",
                                  onSubmit: { _ in run(items) },
-                                 onEscape: { model.paletteOpen = false },
+                                 onEscape: { if coloring == nil { model.paletteOpen = false } else { step(nil) } },
                                  onMove: { delta in
                                      index = delta > 0 ? min(index + 1, max(items.count - 1, 0)) : max(index - 1, 0)
                                      return true
@@ -86,18 +112,25 @@ struct CommandPalette: View {
                     ScrollView {
                         LazyVStack(spacing: 1) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                                PaletteRow(item: item, selected: i == index)
+                                if let header = headers[i] {
+                                    Text(header).font(.system(size: 11, weight: .semibold)).foregroundStyle(Chrome.textTertiary)
+                                        .padding(.horizontal, 10)
+                                        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 24)
+                                        .accessibilityAddTraits(.isHeader)
+                                }
+                                PaletteRow(item: item, selected: i == index) { index = i; run(items) }
                                     .id(item.id)
-                                    .onTapGesture { index = i; run(items) }
+                                    // Only when the pointer moves: rows scrolling under it by keyboard keep the highlight.
+                                    .onContinuousHover { if case .active = $0, NSApp.currentEvent?.type == .mouseMoved { index = i } }
                             }
                             if items.isEmpty {
-                                Text("No matches").font(.system(size: 12.5)).foregroundStyle(Chrome.textTertiary)
+                                Text("No matches for “\(query)”").lineLimit(1).font(.system(size: 12.5)).foregroundStyle(Chrome.textTertiary)
                                     .frame(maxWidth: .infinity).frame(height: 33)
                             }
                         }
                         .padding(6)
                     }
-                    .frame(height: min(360, CGFloat(max(items.count, 1)) * 33 + 12))
+                    .frame(height: min(420, CGFloat(max(items.count, 1)) * 33 + CGFloat(headers.count) * 25 + 12))
                     .onChange(of: index) { _, i in
                         if i < items.count { proxy.scrollTo(items[i].id) }
                     }
@@ -128,16 +161,21 @@ struct CommandPalette: View {
             out.append(PaletteItem(id: "l-\(l.id)", kind: .lane(l.id), title: "\(l.repoName) · \(l.branch)",
                                    subtitle: "Lane · " + (store.project(l.projectID)?.name ?? ""), symbol: "arrow.triangle.branch"))
         }
-        out += groupItems
-        let actions: [(String, String, String, String?)] = [
-            ("new-terminal", "New Terminal", "terminal", "⌘T"),
-            ("new-claude", "New Claude Thread", "sparkle", "⌘N"),
-            ("new-worktree", "New Worktree Thread", "arrow.triangle.branch", "⇧⌘N"),
-            ("add-project", "Add Project…", "folder.badge.plus", "⌘O"),
-            ("fork", "Fork Current Thread", "arrow.turn.down.right", nil),
-            ("rename", "Rename Current Thread…", "pencil", nil),
-            ("panel", "Toggle Agents Panel", "sidebar.right", "⌘B"),
-            ("settings", "Settings…", "gearshape", "⌘,"),
+        let project = model.currentProjectId
+        let current = model.selectedThread
+        // Only what can run now.
+        let actions: [(id: String, title: String, symbol: String, keys: String?, can: Bool)] = [
+            ("new-terminal", "New Terminal", "terminal", "⌘T", project != nil),
+            ("new-claude", "New Claude Thread", "sparkle", "⌘N", project != nil),
+            ("new-worktree", "New Worktree Thread", "arrow.triangle.branch", "⇧⌘N", project != nil),
+            ("inbox", "Inbox", "tray", "⌘I", !model.inboxOpen),
+            ("add-project", "Add Project…", "folder.badge.plus", "⌘O", true),
+            ("settings", "Settings…", "gearshape", "⌘,", true),
+            ("fork", "Fork Current Thread", "arrow.turn.down.right", "⇧⌘F",
+             current.map { !$0.isUnmanaged && $0.canFork != false } ?? false),
+            ("rename", "Rename Current Thread…", "pencil", "⌘R", current != nil),
+            ("usage", "Usage", "gauge.with.dots.needle.33percent", "⌘U", true),
+            ("panel", "Toggle Info Panel", "sidebar.right", "⌘B", true),
         ]
         let waiting = model.waitingCount
         if waiting > 0 {
@@ -145,16 +183,17 @@ struct CommandPalette: View {
                                    subtitle: "\(waiting) waiting", symbol: "exclamationmark.circle", shortcut: "⌃⌘↓", leads: true))
         }
         let projectName = model.currentProjectId.flatMap { store.project($0)?.name } ?? ""
-        for a in actions {
-            out.append(PaletteItem(id: "a-\(a.0)", kind: .action(a.0), title: a.1,
-                                   subtitle: a.0.hasPrefix("new") ? projectName : "", symbol: a.2, shortcut: a.3))
+        for a in actions where a.can {
+            out.append(PaletteItem(id: "a-\(a.id)", kind: .action(a.id), title: a.title,
+                                   subtitle: a.id.hasPrefix("new") ? projectName : "", symbol: a.symbol, shortcut: a.keys))
         }
-        return out
+        return out + groupItems
     }
 
     private func run(_ items: [PaletteItem]) {
         guard index < items.count else { return }
         let item = items[index]
+        if case .action(let a) = item.kind, a.hasPrefix("g:colors:") { return step(String(a.dropFirst("g:colors:".count))) }
         model.paletteOpen = false
         switch item.kind {
         case .thread(let id): model.open(.thread(id))
@@ -166,6 +205,8 @@ struct CommandPalette: View {
             case "add-project": model.addProject()
             case "fork": if let t = model.selectedThread { model.fork(t.id) }
             case "rename": if let t = model.selectedThread { model.sheet = .renameThread(t.id) }
+            case "inbox": if !model.inboxOpen { model.toggleInbox() }
+            case "usage": model.toggleUsage()
             case "panel": model.toggleAgentsPanel()
             case "settings": openSettings()
             case "next-waiting": model.goToNextWaiting()
@@ -179,8 +220,22 @@ struct CommandPalette: View {
         }
     }
 
-    /// Group commands of the current project: jump, new thread in, move the thread to, rename, collapse, colour,
-    /// delete. Ids: `g:<verb>:<group id>[:<colour>]`.
+    private func step(_ group: String?) {
+        coloring = group
+        query = ""
+        index = 0
+    }
+
+    private func colorItems(_ groupId: String) -> [PaletteItem] {
+        let current = model.store.group(groupId)
+        return GroupColor.allCases.map { c in
+            PaletteItem(id: "c-\(c.rawValue)", kind: .action("g:color:\(groupId):\(c.rawValue)"), title: c.label,
+                        subtitle: c == current?.color ? "Now" : "", symbol: "circle.fill", tint: c)
+        }
+    }
+
+    /// Group commands of the current project: jump, new thread in, move the thread to, rename, collapse, color,
+    /// delete. Ids: `g:<verb>:<group id>[:<color>]`.
     private var groupItems: [PaletteItem] {
         let store = model.store
         guard let pid = model.currentProjectId else { return [] }
@@ -194,8 +249,8 @@ struct CommandPalette: View {
                                    subtitle: current?.title ?? "", symbol: "square.dashed"))
         }
         for g in store.groups(inProject: pid) {
-            func item(_ verb: String, _ title: String, _ symbol: String, extra: String = "") -> PaletteItem {
-                PaletteItem(id: "a-g:\(verb):\(g.id)\(extra)", kind: .action("g:\(verb):\(g.id)\(extra)"), title: title,
+            func item(_ verb: String, _ title: String, _ symbol: String) -> PaletteItem {
+                PaletteItem(id: "a-g:\(verb):\(g.id)", kind: .action("g:\(verb):\(g.id)"), title: title,
                             subtitle: "Group · \(project)", symbol: symbol)
             }
             out.append(item("jump", "Go to Group “\(g.name)”", "square.grid.2x2"))
@@ -209,9 +264,7 @@ struct CommandPalette: View {
             if g.order < store.groups(inProject: pid).count - 1 { out.append(item("down", "Move Group “\(g.name)” Down", "arrow.down")) }
             out.append(item("toggle", g.collapsed ? "Expand Group “\(g.name)”" : "Collapse Group “\(g.name)”",
                             g.collapsed ? "chevron.down" : "chevron.right"))
-            for c in GroupColor.allCases where c != g.color {
-                out.append(item("color", "Color Group “\(g.name)” \(c.label)", "paintpalette", extra: ":\(c.rawValue)"))
-            }
+            out.append(item("colors", "Color Group “\(g.name)”…", "paintpalette"))
             out.append(item("delete", "Delete Group “\(g.name)”…", "trash"))
         }
         if let t = model.activeThread, !t.isUnmanaged {
@@ -256,6 +309,7 @@ struct CommandPalette: View {
 private struct PaletteRow: View {
     var item: PaletteItem
     var selected: Bool
+    var run: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -263,7 +317,7 @@ private struct PaletteRow: View {
                 if case .thread(let id) = item.kind {
                     ThreadMarkView(threadId: id, size: 20)
                 } else {
-                    Image(systemName: item.symbol).font(.system(size: 12)).foregroundStyle(Chrome.textSecondary)
+                    Image(systemName: item.symbol).font(.system(size: 12)).foregroundStyle(item.tint?.base ?? Chrome.textSecondary)
                 }
             }
             .frame(width: 20)
@@ -272,13 +326,16 @@ private struct PaletteRow: View {
                 Text(item.subtitle).font(.system(size: 11.5)).foregroundStyle(selected ? Chrome.textSecondary : Chrome.textTertiary).lineLimit(1)
             }
             Spacer()
-            if let s = item.shortcut {
-                Text(s).font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
-            }
+            if let s = item.shortcut { Keycaps(s) }
         }
         .padding(.horizontal, 10)
         .frame(height: 32)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Color.white.opacity(0.1) : .clear))
         .contentShape(Rectangle())
+        .onTapGesture(perform: run)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([item.title, item.subtitle].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+        .accessibilityAction(.default, run)
     }
 }

@@ -187,6 +187,20 @@ describe("threads", () => {
     expectCcx(() => store.updateThread("thr_a", { sessionIds: [] } as never), "bad_request");
   });
 
+  test("housekeeping keeps updatedAt; anything else moves it", () => {
+    store.insertThread(makeThread());
+    clock.advance(5);
+    for (const patch of [{ pinned: true }, { title: "x" }, { ports: [3000] }, { title: "y", status: undefined }, {}]) {
+      expect(store.updateThread("thr_a", patch).updatedAt).toBe(T0);
+    }
+    expect(store.getThread("thr_a")).toMatchObject({ pinned: true, title: "y", ports: [3000] });
+    const working = store.updateThread("thr_a", { status: "working" }).updatedAt;
+    expect(working).toBeGreaterThan(T0);
+    clock.advance(5);
+    expect(store.updateThread("thr_a", { pinned: false, status: "idle" }).updatedAt).toBeGreaterThan(working);
+    expectCcx(() => store.updateThread("nope", {}), "not_found");
+  });
+
   test("filters: project, parent, status", () => {
     store.insertProject(makeProject({ id: "prj_b" }));
     store.insertThread(makeThread({ id: "thr_1", createdAt: T0 + 1 }));

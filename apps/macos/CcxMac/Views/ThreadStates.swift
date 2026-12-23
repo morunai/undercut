@@ -54,17 +54,16 @@ struct ExitBanner: View {
                        detail: "Whatever ran in it stopped. Restart opens a fresh shell in \(thread.workingDirectory.map { ($0 as NSString).lastPathComponent } ?? "the same folder").") {
                     Button("Restart Shell") { model.restartShell(thread.id) }.buttonStyle(PrimaryButtonStyle())
                         .accessibilityIdentifier("exit.restartShell")
+                    close
                 }
                 .accessibilityIdentifier("banner.exit")
             case .claudeEnded(let sid, _):
                 Banner(symbol: "sparkle", tint: .ccxStatusIdleDot,
                        title: "Claude ended",
                        detail: "The conversation is saved. Resume picks it up where it stopped.") {
-                    if thread.kind == .terminal {
-                        Button("Not Now") { model.dismissExit(thread) }.buttonStyle(SecondaryButtonStyle())
-                    }
                     Button("Resume Conversation") { model.startClaude(thread.id, resume: sid) }.buttonStyle(PrimaryButtonStyle())
                         .accessibilityIdentifier("exit.resume")
+                    close
                 }
                 .accessibilityIdentifier("banner.exit")
             case .claudeFailed(let reason):
@@ -73,16 +72,17 @@ struct ExitBanner: View {
                            ? "Claude stopped before the conversation started"
                            : "Claude failed to start",
                        detail: reason.map { "Reason: \($0). Retry starts a new conversation." } ?? "Retry starts a new conversation in this tab.") {
-                    if thread.kind == .terminal {
-                        Button("Not Now") { model.dismissExit(thread) }.buttonStyle(SecondaryButtonStyle())
-                    }
                     Button("Retry") { model.startClaude(thread.id) }.buttonStyle(PrimaryButtonStyle())
                         .accessibilityIdentifier("exit.retry")
+                    close
                 }
                 .accessibilityIdentifier("banner.exit")
             }
         }
     }
+
+    /// The thread's menu keeps the action.
+    private var close: some View { CardCloseButton { model.dismissExit(thread) } }
 }
 
 /// After tmux was lost or the Mac restarted (Q7): what stopped, said plainly, and Resume for conversations that
@@ -98,8 +98,8 @@ struct RecoveryBanner: View {
         let resumed = split.running
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "arrow.clockwise.circle").font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.ccxStatusNeedsInputDot)
+                Image(systemName: "arrow.clockwise.circle").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.ccxStatusNeedsInputDot).frame(width: 16)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(recovery.reason == .tmuxLost
                          ? "\(Brand.name)'s terminal server stopped and was restarted"
@@ -114,7 +114,7 @@ struct RecoveryBanner: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Button("Dismiss") { model.dismissRecovery() }.buttonStyle(SecondaryButtonStyle())
+                CardCloseButton { model.dismissRecovery() }
             }
             if !waiting.isEmpty {
                 HStack(spacing: 6) {
@@ -132,12 +132,12 @@ struct RecoveryBanner: View {
                         }
                     }
                 }
-                .padding(.leading, 24)
+                .padding(.leading, 26)
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.ccxStatusNeedsInputDot.opacity(0.10)))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.ccxStatusNeedsInputDot.opacity(0.28)))
+        .controlSize(.small)
+        .padding(.vertical, 2)
+        .modifier(BannerCard(tint: .ccxStatusNeedsInputDot))
         .accessibilityIdentifier("banner.recovery")
     }
 
@@ -179,7 +179,7 @@ struct ProjectLanding: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Image(systemName: project.isWorkspace ? "square.stack.3d.up" : "folder")
+            Image(systemName: project.isWorkspace && !project.isPlainFolder ? "square.stack.3d.up" : "folder")
                 .font(.system(size: 24, weight: .light)).foregroundStyle(Chrome.textTertiary)
                 .frame(width: 56, height: 56)
                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.05)))
@@ -200,7 +200,7 @@ struct ProjectLanding: View {
                 }
             }
             .padding(.top, 6)
-            if project.isWorkspace {
+            if project.isWorkspace, !project.isPlainFolder {
                 Text("A workspace holds several repositories. Claude's skills create a worktree (a lane) per repository as it needs one; they appear under the thread.")
                     .font(.system(size: 11.5)).foregroundStyle(Chrome.textTertiary).multilineTextAlignment(.center).frame(maxWidth: 440)
             }
@@ -300,30 +300,23 @@ private struct LandingChoice: View {
 }
 
 /// Claude can't start on this Mac (tmux missing, claude signed out…): said once above the tabs, with the fix.
-/// A sign-in the daemon could not verify ("unknown") is only a small, dismissible note, gone once a Claude turn ran.
 struct ReadinessBanner: View {
-    @Environment(AppModel.self) private var model
+    var tool: Prerequisite
 
     var body: some View {
-        let daemon = model.daemon
-        if model.showsSignInUnverified {
-            SignInUnverifiedNote()
-                .padding(.horizontal, 10).padding(.bottom, 4)
-        } else if !daemon.readyForClaude, let first = daemon.blockingTools.first {
-            // One slim row, and the detail only when it says more than the title (QA 2026-12-15 P2: two lines saying
-            // "isn't signed in" twice took a terminal row and a half).
-            Banner(symbol: "exclamationmark.circle", tint: .ccxStatusNeedsInputDot,
-                   title: first.name == .claude && first.ok ? "Claude Code isn't signed in" : "\(first.displayName) is needed to start Claude",
-                   detail: first.problem.map { ErrorText.humanize($0).sentence }, compact: true) {
-                PrerequisiteActions(tool: first, compact: true)
-            }
-            .padding(.horizontal, 8).padding(.bottom, 4)
-            .accessibilityIdentifier("banner.readiness")
+        // One slim row, and the detail only when it says more than the title (QA 2026-12-15 P2: two lines saying
+        // "isn't signed in" twice took a terminal row and a half).
+        Banner(symbol: "exclamationmark.circle", tint: .ccxStatusNeedsInputDot,
+               title: tool.name == .claude && tool.ok ? "Claude Code isn't signed in" : "\(tool.displayName) is needed to start Claude",
+               detail: tool.problem.map { ErrorText.humanize($0).sentence }, compact: true) {
+            PrerequisiteActions(tool: tool, compact: true)
         }
+        .accessibilityIdentifier("banner.readiness")
     }
 }
 
-/// "Sign-in unverified": one short line on the right, not a banner over every terminal.
+/// "Sign-in unverified" (the daemon could not check it): one short line on the right, not a banner over every terminal;
+/// gone once a Claude turn ran.
 struct SignInUnverifiedNote: View {
     @Environment(AppModel.self) private var model
 
@@ -337,15 +330,9 @@ struct SignInUnverifiedNote: View {
                     .help("\(Brand.name) couldn't read Claude Code's settings to confirm a sign-in or API key. If Claude answers in a terminal, everything is fine; this note goes away after the first reply.")
                 Button(model.daemon.rechecking ? "Checking…" : "Recheck") { Task { await model.daemon.recheckPrerequisites() } }
                     .buttonStyle(.link).font(.system(size: 11)).disabled(model.daemon.rechecking)
-                Button { model.dismissSignInUnverified() } label: {
-                    Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Chrome.textTertiary)
-                        .frame(width: 14, height: 14).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Dismiss")
-                .accessibilityLabel("Dismiss sign-in note")
+                TabCloseButton(help: "Dismiss", label: "Dismiss sign-in note") { model.dismissSignInUnverified() }
             }
-            .padding(.leading, 9).padding(.trailing, 5).padding(.vertical, 3)
+            .padding(.leading, 9).padding(.trailing, 3).padding(.vertical, 1)
             .background(Capsule().fill(Color.white.opacity(0.05)))
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.08)))
         }

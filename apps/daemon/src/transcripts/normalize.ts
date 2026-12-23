@@ -9,6 +9,7 @@
 
 import type { TranscriptMessageOf } from "@ccx/protocol";
 import type { LineContext, NormalizedLine, TaskNotification, TranscriptNormalizer } from "../interfaces";
+import { stripAnsi } from "../tmux/screen";
 import { imageRefs } from "./media";
 
 /** Per-message text cap (characters). Longer text is cut and the message gets `truncated: true`. */
@@ -95,7 +96,9 @@ const SHOWN_SYSTEM_SUBTYPES = new Set([
 /** `system` subtypes deliberately not shown. */
 const HIDDEN_SYSTEM_SUBTYPES = new Set(["stop_hook_summary", "bridge_status"]);
 
-function clip(text: string, max = MAX_TEXT_CHARS): { text: string; truncated: boolean } {
+/** At most `max` characters, without the colours of a terminal (output of `/context`, `!` commands and tools). */
+function clip(raw: string, max = MAX_TEXT_CHARS): { text: string; truncated: boolean } {
+  const text = raw.includes("\x1b") ? stripAnsi(raw) : raw;
   return text.length <= max ? { text, truncated: false } : { text: text.slice(0, max), truncated: true };
 }
 
@@ -120,6 +123,15 @@ function contentText(content: unknown): { text: string; images: number; blocks: 
     else if (b.type === "image") images++;
   }
   return { text: parts.join("\n"), images, blocks };
+}
+
+const PASTED_RE = /<pasted_content id="([^"\n]*)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g;
+
+/** What was typed or pasted, without the tags Claude Code puts around a paste of several lines or a long one. */
+export function withoutPasteTags(text: string): string {
+  if (!text.includes("<pasted_content id=")) return text;
+  const bare = text.replace(PASTED_RE, (_, _id, pasted: string) => pasted);
+  return bare === text ? text : bare.replace(/^\n+|\n+$/g, "");
 }
 
 /** tool_result `content`: string, or blocks (text kept, others summarised as `[type]`). */
@@ -219,10 +231,10 @@ export function notificationKey(n: TaskNotification): string {
   return `${n.taskId}|${n.status}|${u?.subagentTokens ?? ""}|${u?.toolUses ?? ""}|${u?.durationMs ?? ""}`;
 }
 
-/** `(exit code N)` in a shell notification summary. */
+/** `… completed (exit code 0)`, `… failed with exit code 3`: the end of a shell notification's summary. */
 export function exitCodeFromSummary(summary: string | undefined): number | undefined {
   if (!summary) return undefined;
-  const m = /\(exit code (-?\d+)\)/.exec(summary);
+  const m = /[( ]exit code (-?\d+)\)?\s*$/.exec(summary);
   return m ? Number(m[1]) : undefined;
 }
 
@@ -311,6 +323,8 @@ export class DefaultTranscriptNormalizer implements TranscriptNormalizer {
         const a = line.attachment;
         if (isObj(a) && a.type === "queued_command" && a.commandMode === "task-notification") {
           out.notifications.push(...parseTaskNotifications(contentText(a.prompt).text));
+        } else if (isObj(a) && a.type === "queued_command" && uuid) {
+          this.queuedPrompt(a, base, out);
         }
         return;
       }
@@ -467,11 +481,24 @@ export class DefaultTranscriptNormalizer implements TranscriptNormalizer {
     }
 
     if (rawText === "" && images === 0) return;
-    const c = clip(rawText, this.maxText);
+    const c = clip(withoutPasteTags(rawText), this.maxText);
     const msg: TranscriptMessageOf<"user"> = { kind: "user", ...base(), text: c.text };
     if (c.truncated) msg.truncated = true;
     if (images > 0) msg.imageCount = images;
     if (refs.topLevel.length > 0) msg.images = refs.topLevel;
+    out.messages.push(msg);
+  }
+
+  /** A message the user sent while Claude worked, read mid-turn: the transcript has no `user` line for it. */
+  private queuedPrompt(a: Obj, base: BaseFn, out: NormalizedLineEx): void {
+    if (a.commandMode !== "prompt" || a.isMeta === true) return;
+    if (isObj(a.origin) && a.origin.kind !== "human") return;
+    const { text, images } = contentText(a.prompt);
+    if (text === "" && images === 0) return;
+    const c = clip(withoutPasteTags(text), this.maxText);
+    const msg: TranscriptMessageOf<"user"> = { kind: "user", ...base(), text: c.text };
+    if (c.truncated) msg.truncated = true;
+    if (images > 0) msg.imageCount = images;
     out.messages.push(msg);
   }
 

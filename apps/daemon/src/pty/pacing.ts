@@ -13,6 +13,9 @@
  *   and skips redraws until the next frame: the producer finishes as fast as without a client. Typed input resumes
  *   output at once. Needs bun:ffi (libSystem's `tcflow`); where that is unavailable (a hardened runtime without
  *   the JIT, not macOS) only coalescing applies.
+ * - Holding: while the client's connection is behind (ws.ts), the tty stays suspended the same way, also for typed
+ *   input. What was read before still goes out in order; tmux drops the redraws in between and paints the current
+ *   screen once output flows again, so a slow phone sees the present, not a backlog.
  */
 
 export const COALESCE_MS = 4;
@@ -50,6 +53,7 @@ export class OutputPacer {
   private windowChunks = 0;
   private resumeTimer: unknown;
   private flow: TtyFlow | undefined;
+  private held = false;
   private closed = false;
   /** Times output was suspended (diagnostics, tests). */
   stops = 0;
@@ -67,6 +71,15 @@ export class OutputPacer {
     }
     this.flow?.close();
     this.flow = flow;
+    if (this.held) this.suspend();
+  }
+
+  /** The client's connection is behind (true) or has caught up (false). */
+  hold(on: boolean): void {
+    if (this.closed || on === this.held) return;
+    this.held = on;
+    if (on) this.suspend();
+    else this.resume();
   }
 
   data(chunk: Uint8Array): void {
@@ -88,7 +101,7 @@ export class OutputPacer {
     this.flushTimer ??= this.clock.setTimeout(() => this.flush(), Math.max(0, COALESCE_MS - (now - this.lastSent)));
   }
 
-  /** The user typed: output flows again at once (the echo must not wait for the pacing frame). */
+  /** The user typed: output flows again at once (the echo must not wait for the pacing frame), unless held. */
   noteInput(): void {
     if (this.resumeTimer !== undefined) this.resume();
   }
@@ -97,7 +110,10 @@ export class OutputPacer {
   close(): void {
     if (this.closed) return;
     this.flush();
-    if (this.resumeTimer !== undefined) this.resume();
+    if (this.held || this.resumeTimer !== undefined) {
+      this.held = false;
+      this.resume();
+    }
     this.closed = true;
     this.flow?.close();
     this.flow = undefined;
@@ -122,14 +138,20 @@ export class OutputPacer {
       this.windowChunks = 0;
     }
     this.windowChunks++;
-    if (this.windowChunks <= FLOOD_CHUNKS || this.resumeTimer !== undefined || !this.flow) return;
+    if (this.windowChunks <= FLOOD_CHUNKS || this.resumeTimer !== undefined || this.held) return;
+    if (!this.suspend()) return;
+    this.resumeTimer = this.clock.setTimeout(() => this.resume(), STOP_MS);
+  }
+
+  private suspend(): boolean {
+    if (!this.flow) return false;
     try {
       this.flow.stop();
     } catch {
-      return;
+      return false;
     }
     this.stops++;
-    this.resumeTimer = this.clock.setTimeout(() => this.resume(), STOP_MS);
+    return true;
   }
 
   private resume(): void {
@@ -139,6 +161,7 @@ export class OutputPacer {
     }
     this.windowStart = this.clock.now();
     this.windowChunks = 0;
+    if (this.held) return;
     try {
       this.flow?.resume();
     } catch {

@@ -126,6 +126,12 @@ function eventDetail(e: Event): string {
     }
     case "thread.activity":
       return e.payload.activity?.text ?? "(cleared)";
+    case "thread.pullRequests":
+      return (
+        e.payload.pullRequests
+          .map((pr) => `${pr.repository}#${pr.number} ${pr.state}${pr.checks ? ` (checks ${pr.checks})` : ""}`)
+          .join(", ") || "(no pull request)"
+      );
     case "thread.status": {
       const p = e.payload;
       return `${p.previousStatus ?? "?"} → ${p.status} ${STATUS_GLYPH[p.status] ?? ""}`.trimEnd();

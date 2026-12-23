@@ -12,6 +12,18 @@ struct ChatModelTests {
                      toolUseId: id, input: input, content: content, isError: kind == .toolResult ? false : nil)
     }
 
+    @Test func whatACommandPrintedIsLaidOutAndAModelListReadIsNotShown() {
+        func command(_ uuid: String, _ fields: [String: JSONValue]) -> TranscriptMessage { m(.localCommand, uuid, at: 1).patched(fields) }
+        let context = command("c", ["output": .string("\nContext usage\n⛁ ⛁ ⛶\n")])
+        #expect(context.printedLines == "Context usage\n⛁ ⛁ ⛶")
+        let set = command("s", ["output": .string("Set model to `Sonnet` for this session only")])
+        #expect(set.printedLines == nil)
+        #expect(set.noteText == "Set model to Sonnet for this session only")
+        let quiet = [command("m", ["command": .string("/model")]), command("k", ["output": .string("Kept model as `Opus`")])]
+        #expect(quiet.map(\.isUnseen) == [true, true])
+        #expect(!set.isUnseen && !command("h", ["command": .string("/model haiku")]).isUnseen)
+    }
+
     @Test func groupsToolsSeparatesAgentsAndAddsTimestampsAndTurnActions() {
         let items = ChatItem.grouped(from: [
             m(.user, "u1", at: 0, text: "hi"),
@@ -29,7 +41,7 @@ struct ChatModelTests {
         } else {
             Issue.record("expected an activity group")
         }
-        if case .turnActions(_, let text) = items[6] {
+        if case .turnActions(_, let text, _) = items[6] {
             #expect(text == "Done.\n\nStarted a reviewer.")
         }
     }
@@ -48,6 +60,7 @@ struct ChatModelTests {
             m(.toolUse, "t1", at: 1, tool: "Bash", id: "b1", input: ["command": .string("ls")]),
             m(.toolUse, "t2", at: 2, tool: "Bash", id: "b2", input: ["command": .string("pwd")]),
             m(.toolUse, "t3", at: 3, tool: "Read", id: "r", input: ["file_path": .string("/a/b.swift")]),
+            m(.toolResult, "r3", at: 4, id: "r", content: "ok"),
         ])
         #expect(ChatItem.activityTitle(items) == "Ran 2 commands, read 1 file")
         #expect(ToolSummary.title(toolName: "Read", input: .object(["file_path": .string("/a/b.swift")])) == "Read b.swift")
@@ -80,6 +93,91 @@ struct ChatModelTests {
             }
         }
         #expect(kinds == ["p", "list2u", "list2o", "code:sh:ls -la", "h2"])
+    }
+
+    @Test func markdownStepsWithCodeAndTasks() {
+        let blocks = MarkdownParser.parse("1. Install:\n\n   ```bash title=x\n   bun install\n     --frozen\n   ```\n\n2. Run\n\n   it\n\n3. End")
+        guard blocks.count == 3, case .code("bash", let code) = blocks[1].kind, case .list(let rest) = blocks[2].kind else {
+            Issue.record("expected list, code, list")
+            return
+        }
+        #expect(code == "bun install\n  --frozen")
+        #expect(rest.map { String($0.text.characters) } == ["Run\nit", "End"])
+        guard case .list(let tasks)? = MarkdownParser.parse("- [ ] todo\n\n- [X] done").first?.kind else {
+            Issue.record("expected a list")
+            return
+        }
+        #expect(tasks.map(\.marker) == ["☐", "☑"])
+        #expect(tasks.map { String($0.text.characters) } == ["todo", "done"])
+    }
+
+    /// All that is drawn of the blocks.
+    private func drawn(_ blocks: [MarkdownBlock]) -> [[AttributedString]] {
+        blocks.map { block in
+            switch block.kind {
+            case .paragraph(let s): [AttributedString("p\(block.id)"), s]
+            case .heading(let level, let s): [AttributedString("h\(block.id) \(level)"), s]
+            case .list(let items):
+                [AttributedString("l\(block.id)")] + items.flatMap { [AttributedString("\($0.id) \($0.marker) \($0.ordered) \($0.depth)"), $0.text] }
+            case .quote(let s, let source): [AttributedString("q\(block.id) \(source)"), s]
+            case .table(let table): [AttributedString("t\(block.id) \(table.columns)")] + table.rows.flatMap { [AttributedString("row")] + $0 }
+            case .code(let language, let code): [AttributedString("c\(block.id) \(language ?? "-") \(code)")]
+            case .rule: [AttributedString("r\(block.id)")]
+            }
+        }
+    }
+
+    /// Shown character by character, `text` looks at every point as if it was parsed as a whole.
+    private func expectGrowsLikeAWhole(_ text: String) -> GrowingMarkdown {
+        var growing = GrowingMarkdown()
+        var soFar = ""
+        for scalar in text.unicodeScalars {
+            soFar.unicodeScalars.append(scalar)
+            guard drawn(growing.parse(soFar)) == drawn(MarkdownParser.parse(soFar)) else {
+                Issue.record("differs after \(soFar.debugDescription)")
+                break
+            }
+        }
+        return growing
+    }
+
+    @Test(arguments: [
+        "Intro with **bold**\nand more.\n\n- one\n- two `x`\n\n  more of two\n\n1. first\n2. second\n\n```sh\nls -la\n\n- no item\n```\n## Head\nEnd",
+        "- a\n\n   \n\n- b\n  - nested\n\n    ```swift\n    let a = 1\n    ```\n\n- c\n\n  # Head\n- d\n  cont\n\ntext",
+        "a | b\n--- | :-:\n1 | **2**\n3 | 4\n- item | x\n\n| h |\n|---|\n| x |\n> quote | y\n\nz | w\nplain",
+        "> one\n> > two\n>\n> - three\n\n> next\nplain\n---\n***\n~~~\n```\n~~~\n````md\n```\n````\nend",
+        "One\r\n\r\n- a\r\n- b\r\n\r\nTwo\n\nThree\r\n\r\n# Four", "Chào bạn 👩‍👩‍👧\n\n- e\u{301}\n\n\u{301}x\n\ndocs/PLAN.md",
+    ])
+    func aGrowingReplyLooksLikeAWholeOne(_ text: String) { _ = expectGrowsLikeAWhole(text) }
+
+    @Test func anyTwoBlocksInARowGrowLikeAWhole() {
+        let parts = ["text", "- item", "  - in", "  more", "2) two", "```js", "~~~", "a | b", "--- | -", "> q", "> > r", "# H", "---", " "]
+        for a in parts {
+            for b in parts {
+                _ = expectGrowsLikeAWhole("\(a)\n\(b)\nx")
+                _ = expectGrowsLikeAWhole("\(a)\n\n\(b)\n\nx")
+            }
+        }
+    }
+
+    @Test func onlyWhatCanStillChangeIsParsedAgain() {
+        let text = String(repeating: "A paragraph.\n\n- one\n- two\n\n", count: 50) + "The end"
+        var growing = GrowingMarkdown()
+        _ = growing.parse(text)
+        #expect(growing.open(in: text + " of it") < 60)
+        // Not the text it knows: another reply.
+        #expect(growing.open(in: "Another reply") == 13)
+        #expect(drawn(growing.parse("Another\n\nreply")) == drawn(MarkdownParser.parse("Another\n\nreply")))
+    }
+
+    @Test func codeKeepsItsColours() {
+        let code = "for x in $LIST; do\n  echo \"a \\\" b\" # note\ndone // end\nformat 'open"
+        for cached in [false, true, true] {
+            let s = SyntaxHighlight.attributed(code, language: "sh", cached: cached)
+            #expect(String(s.characters) == code)
+            let coloured = s.runs.filter { $0.foregroundColor != nil }.map { String(s[$0.range].characters) }
+            #expect(coloured == ["for", "in", "$LIST", "do", "echo", "\"a \\\" b\"", "# note", "done", "// end", "'open"])
+        }
     }
 
     @Test func linksInYourMessagesAreDetected() {

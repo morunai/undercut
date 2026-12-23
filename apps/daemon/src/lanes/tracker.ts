@@ -153,7 +153,7 @@ export class LaneTracker {
   /** Called by hook ingest for every hook of a managed thread (cheap; schedules a scan when needed). */
   observeHook(input: LaneHookInput): void {
     const project = this.deps.store.getProject(input.projectId);
-    if (project?.kind !== "workspace") return;
+    if (project?.kind !== "workspace" || project.home) return;
     const now = this.deps.clock.now();
     const cwd = input.cwd ? canonical(input.cwd) : undefined;
     if (cwd) {
@@ -216,7 +216,7 @@ export class LaneTracker {
   }
 
   private async scanOnce(): Promise<void> {
-    const projects = this.deps.store.listProjects().filter((p) => p.kind === "workspace");
+    const projects = this.deps.store.listProjects().filter((p) => p.kind === "workspace" && !p.home);
     const owners = new Map(this.deps.store.listLaneOwners().map((o) => [o.worktreePath, o.threadId]));
     const seen = new Set<string>();
     for (const project of projects) {

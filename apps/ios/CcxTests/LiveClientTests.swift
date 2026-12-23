@@ -40,10 +40,10 @@ struct LiveClientWiringTests {
         #expect(endpoint.eventsURL.absoluteString == "ws://127.0.0.1:47800/v1/events")
         let client = LiveDaemonClient(endpoint: endpoint)
         let thread = try #require(client.ptyRequest(.thread("thr_a"), cols: 66, rows: 5000, role: .viewer))
-        #expect(thread.url?.absoluteString == "ws://127.0.0.1:47800/v1/threads/thr_a/pty?cols=66&rows=1000&role=viewer")
+        #expect(thread.url?.absoluteString == "ws://127.0.0.1:47800/v1/threads/thr_a/pty?cols=66&rows=1000&role=viewer&lineScroll=true")
         #expect(thread.value(forHTTPHeaderField: "Authorization") == "Bearer tok123")
         let lane = try #require(client.ptyRequest(.lane("lane_0123456789abcdef"), cols: 0, rows: 24, role: .primary))
-        #expect(lane.url?.absoluteString == "ws://127.0.0.1:47800/v1/lanes/lane_0123456789abcdef/pty?cols=1&rows=24&role=primary")
+        #expect(lane.url?.absoluteString == "ws://127.0.0.1:47800/v1/lanes/lane_0123456789abcdef/pty?cols=1&rows=24&role=primary&lineScroll=true")
         // Never a token in the URL (ADR 0002 C11).
         #expect(lane.url?.query?.contains("tok123") == false)
     }
@@ -82,9 +82,30 @@ struct DaemonConfigStoreTests {
         try store.save(a)
         #expect(store.load() == a)
         let b = DaemonEndpoint(baseURL: URL(string: "http://100.64.1.2:47800")!, token: "two")
-        try store.save(b) // update in place
+        try store.save(b)
         #expect(store.load() == b)
         store.delete()
+        #expect(store.load() == nil)
+        #expect(store.macs().isEmpty)
+    }
+
+    @Test func remembersEveryMac() throws {
+        let store = DaemonConfigStore(service: "dev.ccx.ios.tests.\(UUID().uuidString)")
+        defer { store.delete() }
+        func mac(_ n: Int, token: String = "t") -> DaemonEndpoint {
+            DaemonEndpoint(baseURL: URL(string: "http://100.64.0.\(n):47800")!, token: token, macName: "Mac \(n)")
+        }
+        for n in 1...3 { try store.save(mac(n)) }
+        try store.save(mac(1))
+        #expect(store.load() == mac(1))
+        #expect(store.macs() == [mac(1), mac(2), mac(3)], "choosing one moves none")
+        try store.save(mac(2, token: "new"))
+        #expect(store.macs() == [mac(1), mac(2, token: "new"), mac(3)], "paired again: the new key takes the old one's place")
+        store.remove(mac(3))
+        #expect(store.load() == mac(2, token: "new"), "the one in use stays")
+        store.remove(mac(2))
+        #expect(store.load() == mac(1))
+        store.remove(mac(1))
         #expect(store.load() == nil)
     }
 }

@@ -6,6 +6,16 @@ extension XCUIApplication {
         descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
+    /// From the chat to Claude's terminal, or back.
+    func switchView() {
+        let chat = element("thread.chat")
+        if chat.exists { return chat.tap() }
+        element("thread.terminals").tap()
+        let terminal = element("thread.toggleTerminal")
+        XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+        terminal.tap()
+    }
+
     func elements(_ identifier: String, where format: String, _ args: any CVarArg...) -> XCUIElementQuery {
         descendants(matching: .any).matching(identifier: identifier)
             .matching(NSPredicate(format: format, argumentArray: args))

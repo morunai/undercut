@@ -13,6 +13,9 @@
  * selects the window) takes it back, and when the last primary leaves a viewer gets it again. Changes are announced
  * with `role` frames (a client that attaches finds its role in `ready`). An explicit hand-over (giveSizeControl) is
  * never undone automatically.
+ *
+ * Slow clients (a phone on a mobile network): once HOLD_BYTES wait in a socket, its terminal is held until most of
+ * them are out. Seconds of old output in the queue would make the screen lag and Ctrl-C seem dead.
  */
 import {
   PTY_PARAMS,
@@ -40,10 +43,14 @@ export interface PtyWsData {
   deviceId?: string;
   /** @internal size control was given automatically (no primary showed the window); taken back by a primary */
   autoPrimary?: boolean;
+  /** @internal size control was taken by hand (giveSizeControl): a primary that attaches later does not take it */
+  explicit?: boolean;
   /** @internal */
   session?: PtySession;
   /** @internal input that arrived before the attach finished */
   pending?: (string | Uint8Array)[];
+  /** @internal the socket is behind: its terminal is held */
+  held?: boolean;
   /** @internal */
   closed?: boolean;
 }
@@ -52,6 +59,9 @@ export const PTY_WS_CLOSE = { normal: 1000, serverError: 1011, policy: 1008 } as
 
 /** Input queued while the attach is starting (keystrokes only; larger means a misbehaving client). */
 const MAX_PENDING_BYTES = 64 * 1024;
+/** Output waiting in a socket that holds its terminal, and what may still wait when it goes on (so the line stays busy). */
+export const HOLD_BYTES = 64 * 1024;
+const RELEASE_BYTES = 16 * 1024;
 /** Text frames are small JSON control messages. */
 const MAX_TEXT_FRAME = 4096;
 
@@ -123,7 +133,7 @@ export interface PtyWsOptions {
 
 /**
  * Bun websocket handler for PTY sockets. The server either uses `handler` directly on a PTY-only server, or
- * dispatches to `open/message/close` when `isPtyWsData(ws.data)` (one Bun.serve has one websocket handler).
+ * dispatches to `open/message/drain/close` when `isPtyWsData(ws.data)` (one Bun.serve has one websocket handler).
  */
 export class PtyWsHandler {
   private readonly sockets = new Set<ServerWebSocket<PtyWsData>>();
@@ -142,6 +152,7 @@ export class PtyWsHandler {
       sendPings: true,
       open: (ws) => this.open(ws),
       message: (ws, msg) => this.message(ws, msg),
+      drain: (ws) => this.drain(ws),
       close: (ws) => this.close(ws),
     };
   }
@@ -158,7 +169,9 @@ export class PtyWsHandler {
         data.threadId,
         data.size,
         (chunk) => {
-          if (!data.closed) ws.sendBinary(chunk);
+          if (data.closed) return;
+          ws.sendBinary(chunk);
+          if (!data.held && ws.getBufferedAmount() > HOLD_BYTES) this.hold(ws, true);
         },
         { role: data.role, lineScroll: data.lineScroll },
       )
@@ -169,6 +182,10 @@ export class PtyWsHandler {
             return;
           }
           data.session = session;
+          if (data.held) session.hold(true);
+          // Before anything is awaited: what is typed from here on goes straight to the program.
+          for (const input of data.pending ?? []) session.write(input);
+          data.pending = undefined;
           // Size control before `ready`: the client learns its (possibly automatic) role there.
           await this.balance(session.threadId, ws);
           if (data.closed) return;
@@ -180,8 +197,6 @@ export class PtyWsHandler {
             role: session.role,
             ...(session.lineScroll ? { lineScroll: true } : {}),
           });
-          for (const input of data.pending ?? []) session.write(input);
-          data.pending = undefined;
           void session.exited.then((code) => {
             if (data.closed) return;
             send(ws, code === null ? { type: "exit" } : { type: "exit", code });
@@ -239,6 +254,16 @@ export class PtyWsHandler {
     );
   }
 
+  /** Bun: some of what waited in the socket went out. */
+  drain(ws: ServerWebSocket<PtyWsData>): void {
+    if (ws.data.held && ws.getBufferedAmount() <= RELEASE_BYTES) this.hold(ws, false);
+  }
+
+  private hold(ws: ServerWebSocket<PtyWsData>, on: boolean): void {
+    ws.data.held = on;
+    ws.data.session?.hold(on);
+  }
+
   close(ws: ServerWebSocket<PtyWsData>): void {
     this.sockets.delete(ws);
     ws.data.closed = true;
@@ -270,9 +295,10 @@ export class PtyWsHandler {
 
   private async rebalance(threadId: string, quiet?: ServerWebSocket<PtyWsData>): Promise<void> {
     const showing = [...this.sockets].filter((ws) => !ws.data.closed && ws.data.session?.threadId === threadId);
-    const roleOf = (ws: ServerWebSocket<PtyWsData>) => (ws.data.session as PtySession).role;
+    const roleOf = (ws: ServerWebSocket<PtyWsData>) => ws.data.session?.role;
     const setRole = async (ws: ServerWebSocket<PtyWsData>, role: PtyRole, auto: boolean) => {
-      const s = ws.data.session as PtySession;
+      const s = ws.data.session;
+      if (!s) return; // it closed meanwhile
       await s.setRole(role);
       ws.data.autoPrimary = auto;
       if (ws !== quiet) send(ws, { type: "role", role, clientId: s.id, threadId });
@@ -282,6 +308,9 @@ export class PtyWsHandler {
     if (chosen.length > 0) {
       // A real primary is here: automatic ones step back.
       for (const ws of primaries) if (ws.data.autoPrimary) await setRole(ws, "viewer", false);
+      // Someone took the size by hand: one that attached since shows it, and can take over.
+      const holder = chosen.find((ws) => ws.data.explicit);
+      if (holder) for (const ws of chosen) if (ws !== holder) await setRole(ws, "viewer", false);
       return;
     }
     if (primaries.length > 0) return; // an automatic primary already sizes it
@@ -289,9 +318,13 @@ export class PtyWsHandler {
     if (viewer) await setRole(viewer, "primary", true);
   }
 
-  /** Token rotation (ADR 0002 C13): close every PTY socket with `code`; the daemon keeps serving. */
+  /**
+   * Token rotation (ADR 0002 C13): close every PTY socket opened with the token; the daemon keeps serving. A paired
+   * device has a key of its own, which still counts.
+   */
   disconnectAll(code: number, reason: string): void {
     for (const ws of [...this.sockets]) {
+      if (ws.data.deviceId !== undefined) continue;
       this.close(ws);
       ws.close(code, reason);
     }
@@ -328,15 +361,18 @@ export class PtyWsHandler {
     }
     // Take it away from the others first, so two clients never fight over the size.
     for (const ws of showing) {
-      const s = ws.data.session as PtySession;
-      if (ws === target || s.role !== "primary") continue;
+      const s = ws.data.session; // undefined: it closed meanwhile
+      if (!s || ws === target || s.role !== "primary") continue;
       await s.setRole("viewer");
       ws.data.autoPrimary = false;
+      ws.data.explicit = false;
       send(ws, { type: "role", role: "viewer", clientId: s.id, threadId });
     }
     const t = target.data.session;
+    if (!t) throw new CcxError("not_found", `terminal ${clientId} just closed`);
     // Chosen explicitly: no longer an automatic primary that a later primary would take over from.
     target.data.autoPrimary = false;
+    target.data.explicit = true;
     if (t.role !== "primary") {
       await t.setRole("primary");
       send(target, { type: "role", role: "primary", clientId: t.id, threadId });

@@ -69,7 +69,8 @@ extension MockFixture {
             thread(S.bannerOverlap, "1379 STG cookie banner overlap", .idle, updated: 3600, group: S.bug),
 
             thread(S.timezone, "TKT-1297 firestore timezone", .working, updated: 3, group: S.sprint, ports: [9099]),
-            thread(S.csvExport, "TKT-1302 orders CSV export", .idle, updated: 720, group: S.sprint),
+            thread(S.csvExport, "TKT-1302 orders CSV export", .idle, updated: 720, group: S.sprint)
+                .patched(["unread": .object(["at": .number(Double(ago(720))), "text": .string("The export is ready to review.")])]),
             thread(S.cancelCopy, "TKT-1288 cancel-flow copy", .exited, updated: 3900, group: S.sprint, exitCode: 0),
 
             terminal(thread(S.devServer, "dev server", .idle, updated: 300, group: nil, kind: .terminal, ports: [5173])),
@@ -107,6 +108,18 @@ extension MockFixture {
             activity(S.cors, "Testing", "✢", started: 41, tokens: 800),
             activity(S.timezone, "Cogitating", "✻", started: 48, tokens: 1300),
         ] { state.activities[a.threadID] = a }
+
+        func pullRequest(_ number: Int, _ repo: String, _ branch: String, _ title: String, _ prState: PullRequestState,
+                         _ checks: PullRequestChecks?) -> PullRequest {
+            PullRequest(branch: branch, checks: checks, number: number, repository: "acme/\(repo)", state: prState, title: title,
+                        url: "https://github.com/acme/\(repo)/pull/\(number)")
+        }
+        state.pullRequests = [
+            S.unifyLogin: [pullRequest(412, "web", "tkt-1280-unify-login", "One checkout login", .pullRequestStateOpen, .running),
+                           pullRequest(88, "auth-api", "tkt-1280-unify-login", "Accept the checkout session", .draft, .passed)],
+            S.csvExport: [pullRequest(407, "web", "tkt-1302-csv", "Export orders as CSV", .pullRequestStateOpen, .passed)],
+            S.bannerOverlap: [pullRequest(398, "web", "1379-banner", "Keep the cookie banner clear of the footer", .merged, .passed)],
+        ]
 
         let editInput: [String: JSONValue] = [
             "file_path": .string("\(root)/web-embed/src/components/CheckoutDialog.tsx"),

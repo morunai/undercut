@@ -2,6 +2,7 @@ import { isAbsolute } from "node:path";
 import {
   BRANCH_LIMIT_MAX,
   BRANCH_PARAMS,
+  type ClaudeLaunchSettings,
   DELETE_BRANCH_TIP_PARAM,
   DELETE_CHOICE_PARAMS,
   DELETE_FORCE_PARAM,
@@ -20,6 +21,7 @@ import {
   type Lane,
   type LaneShellResponse,
   type ListLanesResponse,
+  type ListModelsResponse,
   type OkResponse,
   type OutsideSessionsSettings,
   type Prerequisites,
@@ -54,7 +56,10 @@ import { LANE_ID_RE } from "../lanes/scan";
 import type { PairingService } from "../pairing/service";
 import { type PtyWsData, type PtyWsHandler, ptyUpgradeData } from "../pty/ws";
 import type { AuxTerminals } from "../terminals/service";
+import type { ThreadChangesReader } from "../threads/changes";
 import type { HistoryQuery, HistoryService } from "../threads/history";
+import type { ModelList } from "../threads/models";
+import type { ModelChoice } from "../tmux/inject";
 import { handleMediaRequest, handleTranscriptRequest } from "../transcripts/route";
 import { bearerFromHeader, bearerFromWsProtocol, constantTimeEqual } from "./auth";
 import { AuthFailureLimiter, hasSecretQuery, hostAllowed, originAllowed } from "./guards";
@@ -97,6 +102,10 @@ export interface HttpDeps {
   lanes?: LaneRoutes;
   /** Child terminals (terminals/service.ts AuxTerminals). Absent → the terminal routes answer 501. */
   terminals?: TerminalRoutes;
+  /** GET /v1/threads/:id/changes (threads/changes.ts). Absent → 501. */
+  changes?: Pick<ThreadChangesReader, "read">;
+  /** GET /v1/models (threads/models.ts). Absent → 501. */
+  models?: Pick<ModelList, "list">;
   /** POST /v1/threads/:id/takeover. Absent → 501. */
   takeover?: (threadId: string, confirmed: ProcessIdentity[]) => Promise<{ killedPids: number[]; thread: Thread }>;
   /**
@@ -127,6 +136,11 @@ export interface HttpDeps {
   jobSyncMs?: number;
   /** GET/POST /v1/threads/:id/size-control (PtyWsHandler). Absent → 501. */
   sizeControl?: Pick<PtyWsHandler, "sizeControl" | "giveSizeControl">;
+  /** GET/PUT /v1/settings/claude (threads/claude-settings.ts). Absent → 501. */
+  claudeSettings?: {
+    get(): ClaudeLaunchSettings;
+    set(next: ClaudeLaunchSettings): ClaudeLaunchSettings;
+  };
   /** GET/PUT /v1/settings/outside-sessions (install/outside.ts). Absent → 501. */
   outsideSessions?: {
     get(): Promise<OutsideSessionsSettings>;
@@ -185,13 +199,30 @@ interface Ctx {
   addr: string;
 }
 
-/** Silence allowed in the middle of an upload. */
-const UPLOAD_IDLE_SECONDS = 120;
+/** Silence allowed in the middle of an upload or a download. */
+const TRANSFER_IDLE_SECONDS = 120;
+/** A request without a body is silent while it is worked on: removing a large folder takes longer than Bun's 10 s. */
+const WORK_SECONDS = 240;
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 
 export function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { ...JSON_HEADERS, ...headers } });
+}
+
+/** Smaller answers fit in a packet or two as they are. */
+const GZIP_MIN_BYTES = 1400;
+
+/** JSON for a phone or another Mac: the state of many threads is hundreds of KB, most of it repeated keys. */
+async function compressed(req: Request, res: Response): Promise<Response> {
+  if (!/\bgzip\b/i.test(req.headers.get("accept-encoding") ?? "")) return res;
+  if (!res.headers.get("content-type")?.startsWith("application/json")) return res;
+  const body = new Uint8Array(await res.arrayBuffer());
+  const small = body.length < GZIP_MIN_BYTES;
+  const headers = new Headers(res.headers);
+  headers.set("vary", "accept-encoding");
+  if (!small) headers.set("content-encoding", "gzip");
+  return new Response(small ? body : Bun.gzipSync(body, { level: 5 }), { status: res.status, headers });
 }
 
 export function errorResponse(err: CcxError, headers: Record<string, string> = {}, status = err.status): Response {
@@ -416,8 +447,8 @@ export function createFetchHandler(deps: HttpDeps) {
     })
     .add("POST", ROUTES.createThread.path, async ({ req }) => {
       const input = await body(req, "CreateThreadRequest");
-      if ((input.projectId === undefined) === (input.repoPath === undefined)) {
-        throw new CcxError("bad_request", "exactly one of projectId or repoPath is required");
+      if ([input.projectId, input.repoPath, input.home].filter((v) => v !== undefined).length !== 1) {
+        throw new CcxError("bad_request", "exactly one of projectId, repoPath or home is required");
       }
       if (input.repoPath !== undefined && !isAbsolute(input.repoPath)) {
         throw new CcxError("bad_request", "repoPath must be absolute");
@@ -431,6 +462,36 @@ export function createFetchHandler(deps: HttpDeps) {
         delivery: "submitted",
       };
       return json(res);
+    })
+    .add("POST", ROUTES.interruptThread.path, async (_ctx, { id }) => {
+      await deps.threads.interruptThread(id as string);
+      const res: OkResponse = { ok: true };
+      return json(res);
+    })
+    .add("GET", ROUTES.models.path, async () => {
+      if (!deps.models) throw notImplemented("the list of models");
+      const res: ListModelsResponse = { models: await deps.models.list() };
+      return json(res);
+    })
+    .add("POST", ROUTES.setModel.path, async ({ req }, { id }) => {
+      const { model: wanted, effort, confirm } = await body(req, "SetModelRequest");
+      if (wanted === undefined && effort === undefined)
+        throw new CcxError("bad_request", "model or effort is required");
+      if (!deps.models) throw notImplemented("the list of models");
+      const models = await deps.models.list();
+      const choice: ModelChoice = confirm === undefined ? {} : { confirm };
+      const row = models.findIndex((m) => m.id === wanted);
+      if (wanted !== undefined) {
+        if (row < 0) throw new CcxError("bad_request", `Claude Code offers no model "${wanted}"`);
+        choice.model = { row: row + 1, label: models[row]?.name ?? wanted };
+      }
+      if (effort !== undefined) {
+        const levels = (row < 0 ? models : models.slice(row, row + 1)).find((m) => m.efforts.includes(effort))?.efforts;
+        if (!levels)
+          throw new CcxError("bad_request", `no effort level "${effort}"${wanted ? ` for "${wanted}"` : ""}`);
+        choice.effort = { level: effort, levels };
+      }
+      return json(await deps.threads.chooseModel(id as string, choice));
     })
     .add("POST", ROUTES.fork.path, async ({ req }, { id }) => {
       const input = await body(req, "ForkThreadRequest");
@@ -479,6 +540,17 @@ export function createFetchHandler(deps: HttpDeps) {
       }
       const input = await body(req, "OutsideSessionsRequest");
       return json(await deps.outsideSessions.set(input.enabled));
+    })
+    .add("GET", ROUTES.claudeSettings.path, async () => {
+      if (!deps.claudeSettings) throw notImplemented("claude settings");
+      return json(deps.claudeSettings.get());
+    })
+    .add("PUT", ROUTES.setClaudeSettings.path, async ({ req, cred }) => {
+      if (!deps.claudeSettings) throw notImplemented("claude settings");
+      if (!local || cred.kind !== "main") {
+        throw new CcxError("forbidden", "only the Mac itself can change what Claude may do without asking");
+      }
+      return json(deps.claudeSettings.set(await body(req, "ClaudeLaunchSettings")));
     })
     .add("POST", ROUTES.takeoverThread.path, async ({ req }, { id }) => {
       if (!deps.takeover) throw notImplemented("take over");
@@ -557,6 +629,10 @@ export function createFetchHandler(deps: HttpDeps) {
       if (!deps.history) throw notImplemented("terminal history");
       return json(await deps.history.scroll(id as string, await body(req, "ScrollRequest")));
     })
+    .add("GET", ROUTES.threadChanges.path, async (_ctx, { id }) => {
+      if (!deps.changes) throw notImplemented("changed files");
+      return json(await deps.changes.read(id as string));
+    })
     .add("GET", ROUTES.media.path, async ({ url }, { id }) => {
       if (!deps.transcripts) throw notImplemented("transcripts");
       return handleMediaRequest(deps.transcripts, id as string, new URLSearchParams(url.search));
@@ -574,14 +650,17 @@ export function createFetchHandler(deps: HttpDeps) {
       if (!deps.files) throw notImplemented("files");
       return json(await deps.files.stat(url.searchParams.get(FS_PARAMS.path)));
     })
-    .add("GET", ROUTES.fsFile.path, async ({ req, url }) => {
+    .add("GET", ROUTES.fsFile.path, async ({ req, url, server }) => {
       if (!deps.files) throw notImplemented("files");
-      return deps.files.file(url.searchParams.get(FS_PARAMS.path), req.headers.get("if-none-match"));
+      const q = url.searchParams;
+      const download = q.get(FS_PARAMS.download) === "1";
+      if (download) server.timeout?.(req, TRANSFER_IDLE_SECONDS);
+      return deps.files.file(q.get(FS_PARAMS.path), req.headers.get("if-none-match"), download);
     })
     .add("POST", ROUTES.upload.path, async ({ req, url, server }) => {
       if (!deps.files) throw notImplemented("files");
       // Bun ends a request that is silent for 10 s; an upload over a slow relay pauses longer than that.
-      server.timeout?.(req, UPLOAD_IDLE_SECONDS);
+      server.timeout?.(req, TRANSFER_IDLE_SECONDS);
       const q = url.searchParams;
       const length = req.headers.get("content-length");
       const declared = length === null ? null : Number(length);
@@ -731,7 +810,10 @@ export function createFetchHandler(deps: HttpDeps) {
     })
     .add("POST", ROUTES.pairingPoll.path, async ({ req, addr }) => {
       const input = await body(req, "PairingPollRequest");
-      return json(pairing().poll(input.pollToken, { address: addr, listener }));
+      const res = pairing().poll(input.pollToken, { address: addr, listener });
+      // Its old key may have failed here again and again before it was paired anew.
+      if (res.token !== undefined) authFailures?.clear(addr);
+      return json(res);
     });
 
   // ADR 0002 D1/D14: hook ingest and the statusline relay exist on the loopback listener only.
@@ -807,7 +889,9 @@ export function createFetchHandler(deps: HttpDeps) {
         "retry-after": "1",
       });
     }
-    return run(route.match, { req, url, server, cred, addr });
+    if (req.headers.get("upgrade") === null) server.timeout?.(req, WORK_SECONDS);
+    const res = await run(route.match, { req, url, server, cred, addr });
+    return res && !local ? compressed(req, res) : res;
   };
 
   async function run(match: Match<Ctx>, ctx: Ctx): Promise<Response | undefined> {

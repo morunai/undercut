@@ -26,13 +26,7 @@ struct RecoveryBanner: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 0)
-                        Button { dismissedAt = info.at } label: {
-                            Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color.ccxTextTertiary)
-                        .accessibilityLabel("Dismiss")
-                        .accessibilityIdentifier("recovery.dismiss")
+                        CloseButton(identifier: "recovery.dismiss") { dismissedAt = info.at }
                     }
                     if !info.stopped.isEmpty {
                         VStack(alignment: .leading, spacing: CCXSpace.s4) {
@@ -75,7 +69,7 @@ struct RecoveryBanner: View {
                                 } label: {
                                     if resuming.contains(r.threadID) { ProgressView().controlSize(.small) } else { Text("Resume") }
                                 }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(.primaryAction)
                                 .controlSize(.small)
                                 .disabled(resuming.contains(r.threadID) || store.isOffline)
                                 .accessibilityIdentifier("recovery.resume.\(r.threadID)")
@@ -84,7 +78,10 @@ struct RecoveryBanner: View {
                     }
                 }
                 .padding(.vertical, CCXSpace.s6)
-                .listRowBackground(CCXStatus.needsInput.tint)
+                .listRowBackground(RoundedRectangle(cornerRadius: CCXRadius.xl, style: .continuous)
+                    .fill(CCXStatus.needsInput.tint)
+                    .padding(.horizontal, CCXSpace.s8))
+                .listRowSeparator(.hidden)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("recovery.banner")
             }
@@ -99,7 +96,8 @@ struct RecoveryBanner: View {
     private func resume(_ threadId: String) {
         resuming.insert(threadId)
         Task {
-            if await store.resume(threadId) { open(threadId) }
+            // You may have opened another one meanwhile.
+            if await store.resume(threadId), router.path.isEmpty { open(threadId) }
             resuming.remove(threadId)
         }
     }

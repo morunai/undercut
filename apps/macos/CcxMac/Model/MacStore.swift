@@ -14,6 +14,8 @@ enum DeleteThreadResult: Equatable, Sendable {
     case needsForce(String)
     /// Anything else: nothing was deleted; retry the same (non-forced) request.
     case failed(String)
+    /// No answer: it may be deleted, or be about to.
+    case unanswered(String)
 }
 
 /// A command's outcome, shown as a toast: a failure (a sentence; ids and raw codes only under Details) or a short
@@ -26,6 +28,8 @@ struct Toast: Identifiable, Equatable {
     var kind: Kind = .error
     /// Kept work the user may want to see: the toast offers "Reveal in Finder".
     var revealPath: String?
+    /// How long it stays: long enough to read an error, or to reach its buttons.
+    var seconds: Double { kind == .error || revealPath != nil || details != nil ? 12 : 6 }
 
     init(message: String, details: String? = nil, kind: Kind = .error, revealPath: String? = nil) {
         self.message = message
@@ -68,6 +72,8 @@ final class MacStore {
     /// The sidebar as data. Rebuilt after events that can change it and only assigned when it changed, so the
     /// sidebar does not re-render for transcript, statusline or other events (hundreds of rows stay cheap).
     private(set) var sidebar = SidebarModel()
+    /// What waits for the user and what runs, across projects; kept like `sidebar`.
+    private(set) var inbox = Inbox()
     /// Thread id → what its turn is doing now ("Edit LoginStep.tsx"), from the newest tool call streamed in.
     @ObservationIgnored private var toolHints: [String: String] = [:]
     var toast: Toast?
@@ -81,14 +87,25 @@ final class MacStore {
     private(set) var worktrees: [String: [ProjectWorktree]] = [:]
     /// Every event after it was applied, with the thread's status before it (notifications).
     @ObservationIgnored var onEvent: (@MainActor (MacEvent, _ statusBefore: ThreadStatus?) -> Void)?
+    /// After a snapshot was loaded, with the state before it (nil: the first one). Events were missed in between.
+    @ObservationIgnored var onLoad: (@MainActor (DaemonState?) -> Void)?
     /// Called when the daemon answers 503 `unavailable` (e.g. waiting for macOS folder access), so the app can
     /// re-read health and show the folder-access step.
     @ObservationIgnored var onUnavailable: (@MainActor () -> Void)?
+    /// The daemon has `terminals.home` (terminals of no project, moving terminals between projects).
+    @ObservationIgnored var supportsHomeTerminals: @MainActor () -> Bool = { true }
 
     @ObservationIgnored let api: any DaemonAPI
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var loadedOnce = false
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var backoff: Task<Void, Never>?
+    /// The connection of now, and that `wake` ended it.
+    @ObservationIgnored private var link: Task<Bool, Never>?
+    @ObservationIgnored private var waking = false
+    /// The state is on its way, and `wake` has cut that short since one last came through.
+    @ObservationIgnored private var isLoading = false
+    @ObservationIgnored private var cutLoading = false
     @ObservationIgnored private let autoReconnect: Bool
     /// Chats that were opened, each observed on its own (never through `state`). They take streamed messages also while hidden,
     /// so going back to a tab shows it up to date; other transcripts are fetched when they are opened.
@@ -132,20 +149,23 @@ final class MacStore {
         var attempt = 0
         if autoReconnect { startWatchdog() }
         while !stopped && !Task.isCancelled {
-            let stream = await api.events()
-            do {
-                load(try await api.fetchState())
-                connection = .connected
-                connectionEpoch += 1
-                attempt = 0
-                Task { await refreshPairingClaims() }
-            } catch {
-                connection = .offline(error.localizedDescription)
-            }
+            let link = Task { await connectOnce() }
+            self.link = link
+            let worked = await withTaskCancellationHandler { await link.value } onCancel: { link.cancel() }
+            self.link = nil
+            if worked { attempt = 0 }
             hasLoaded = true
-            await drain(stream)
+            guard autoReconnect, !stopped, !Task.isCancelled else {
+                if case .connected = connection { connection = .offline("Lost the connection to the daemon") }
+                return
+            }
+            api.renewConnections()
+            if waking {
+                waking = false
+                attempt = 0
+                continue
+            }
             if case .connected = connection { connection = .offline("Lost the connection to the daemon") }
-            guard autoReconnect, !stopped, !Task.isCancelled else { return }
             attempt += 1
             let delay = Self.reconnectDelay(attempt: attempt)
             let sleeper = Task<Void, Never> { try? await Task.sleep(for: delay) }
@@ -153,6 +173,46 @@ final class MacStore {
             await sleeper.value
             backoff = nil
             if !stopped { connection = .connecting }
+        }
+    }
+
+    /// One connection until its stream ends; whether the state was loaded. The state comes once, over HTTP; the stream goes on
+    /// from there.
+    private func connectOnce() async -> Bool {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let snapshot = try await api.fetchState()
+            try Task.checkCancellation()
+            (isLoading, cutLoading) = (false, false)
+            let stream = await api.events(since: snapshot.seq)
+            load(snapshot)
+            connection = .connected
+            connectionEpoch += 1
+            hasLoaded = true
+            Task { await refreshPairingClaims() }
+            await drain(stream)
+            return true
+        } catch {
+            if !waking, !Task.isCancelled { connection = .offline(error.localizedDescription) }
+            return false
+        }
+    }
+
+    /// The network changed or this Mac woke up: a connection to another Mac may be dead without saying so. Connects afresh
+    /// now; the window shows it only when that fails.
+    func wake() {
+        guard started, !stopped else { return }
+        if let backoff {
+            backoff.cancel()
+        } else if let link {
+            // A load is cut once only: where a VPN keeps changing the network none would ever end. A dead one times out.
+            if isLoading {
+                guard !cutLoading else { return }
+                cutLoading = true
+            }
+            waking = true
+            link.cancel()
         }
     }
 
@@ -258,6 +318,8 @@ final class MacStore {
     // MARK: Reducer
 
     func load(_ snapshot: StateSnapshot) {
+        let before = loadedOnce ? state.current : nil
+        loadedOnce = true
         state.load(snapshot)
         forgetLiveReplies()
         if let r = snapshot.recovery, (recovery?.at ?? 0) < r.at { recovery = r }
@@ -267,6 +329,7 @@ final class MacStore {
         loadedTranscripts.removeAll()
         updateMembership()
         refreshSidebar()
+        onLoad?(before)
     }
 
     private func updateMembership() {
@@ -282,6 +345,8 @@ final class MacStore {
         if batching { sidebarStale = true; return }
         sidebarStale = false
         sidebarBuilds += 1
+        let nextInbox = Inbox.build(state.current, hints: toolHints)
+        if nextInbox != inbox { inbox = nextInbox }
         let next = SidebarModel.build(state: state.current, groups: groups, worktrees: worktrees, toolHints: toolHints)
         if next != sidebar {
             sidebar = next
@@ -362,14 +427,17 @@ final class MacStore {
             apply(.threadUpserted(t))
             return t
         } catch {
-            report(error, doing: "Couldn't open a thread in that worktree")
+            report(error, doing: "Couldn't open a thread in that worktree", unanswered: Self.newThreadLook)
             return nil
         }
     }
 
     func refreshPairingClaims() async {
         guard let claims = try? await api.pendingPairingClaims() else { return }
+        let known = Set(pairingClaims.map(\.id))
         pairingClaims = claims.filter { $0.status == .pending }
+        // They asked while this app was closed or disconnected: the same as an event now.
+        for claim in pairingClaims where !known.contains(claim.id) { onEvent?(.pairingRequested(claim), nil) }
     }
 
     /// Approve / deny a phone; the claim disappears either way (the `pairing.resolved` event confirms it).
@@ -444,7 +512,21 @@ final class MacStore {
     /// Events may have been lost on the way to this snapshot: what is being written shows again with its next message.
     private func forgetLiveReplies() {
         liveReplies.forgetAll()
-        for feed in feeds.values { feed.show(live: nil) }
+        for (key, feed) in feeds {
+            feed.show(live: nil)
+            // Its turn may have ended meanwhile, without an event.
+            if key.agentId == nil { settleQueue(key.threadId) }
+        }
+    }
+
+    /// Prompts still shown as queued once the turn is over: their messages may be on the way, then they are gone.
+    private func settleQueue(_ threadId: String) {
+        guard let feed = feeds[TranscriptKey(threadId: threadId, agentId: nil)], !feed.queued.isEmpty else { return }
+        Task { [weak self, weak feed] in
+            try? await Task.sleep(for: .seconds(3))
+            if let status = self?.state.current.thread(threadId)?.status, status == .working || status == .needsInput { return }
+            feed?.clearQueue()
+        }
     }
 
     /// Replies still being written end with their turn, their thread, or a snapshot (events before it may be lost).
@@ -452,6 +534,7 @@ final class MacStore {
         switch event {
         case .threadStatus(let id, let status) where status != .working && status != .needsInput:
             liveReplies.turnEnded(id)
+            settleQueue(id)
             if liveReplies[id] == nil { feeds[TranscriptKey(threadId: id, agentId: nil)]?.show(live: nil) }
         case .threadRemoved(let id): liveReplies.forget(id)
         case .snapshot: forgetLiveReplies()
@@ -513,9 +596,9 @@ final class MacStore {
         return WorkingIndicator.make(thread: t, activity: state.activity(t.id), local: activity.turns[t.id], now: now)
     }
 
-    /// Projects: pinned first, then by name.
+    /// Projects: pinned first, then by name. Without the terminals of no project.
     var sortedProjects: [Project] {
-        state.projects.sorted { a, b in
+        state.projects.filter { !$0.isHome }.sorted { a, b in
             if a.pinned != b.pinned { return a.pinned }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
@@ -535,15 +618,6 @@ final class MacStore {
 
     func runningAgents(threadId: String) -> [Agent] {
         state.liveAgents(forThread: threadId)
-    }
-
-    func recentAgents(threadId: String, now: Date = .now) -> [Agent] {
-        state.agents(forThread: threadId)
-            .filter { $0.isLive || ($0.endedDate.map { now.timeIntervalSince($0) < 3600 } ?? false) }
-            .sorted { a, b in
-                if a.isLive != b.isLive { return a.isLive }
-                return a.startedAt > b.startedAt
-            }
     }
 
     // MARK: Chats
@@ -653,20 +727,24 @@ final class MacStore {
     // MARK: Commands
 
     @discardableResult
-    func run(_ what: String, _ body: () async throws -> Void) async -> Bool {
+    func run(_ what: String, unanswered look: String? = nil, _ body: () async throws -> Void) async -> Bool {
         do {
             try await body()
             return true
         } catch {
-            report(error, doing: what)
+            report(error, doing: what, unanswered: look)
             return false
         }
     }
 
-    /// A failure as a sentence the user can act on; ids and status codes go under Details.
-    func report(_ error: any Error, doing what: String) {
+    /// Where a thread turns up whose request was not answered in time.
+    static let newThreadLook = "The thread appears in the sidebar when it's ready."
+
+    /// A failure as a sentence the user can act on; ids and status codes go under Details. `unanswered`: where to look
+    /// before trying again, for a request that may have worked although no answer came.
+    func report(_ error: any Error, doing what: String, unanswered look: String? = nil) {
         let human = ErrorText.humanize(error)
-        toast = Toast(message: "\(what). \(human.sentence)", details: human.details)
+        toast = Toast(message: look.flatMap { ErrorText.unanswered(error, $0) } ?? "\(what). \(human.sentence)", details: human.details)
         noteUnavailable(error)
         if Self.isOutOfTerminals(error) {
             // The daemon's own sentence says what to do; add how many shells ccx holds (health counts them).
@@ -748,7 +826,8 @@ final class MacStore {
                                           details: message))
         } catch {
             let h = ErrorText.humanize(error)
-            return .failure(DeleteFailure(sentence: h.sentence, details: h.details))
+            return .failure(DeleteFailure(sentence: ErrorText.unanswered(error, "The project leaves the sidebar when it's removed.") ?? h.sentence,
+                                          details: h.details))
         }
     }
 
@@ -761,9 +840,76 @@ final class MacStore {
         } catch let DaemonClientError.http(400, _, message?) where kind == .terminal && message.contains("kind") {
             toast = Toast(message: "This \(Brand.name) background service can't open plain terminals yet. Update it in Settings → Background Service, or start a Claude thread (⌘N).")
         } catch {
-            report(error, doing: "Couldn't create the \(kind == .terminal ? "terminal" : "thread")")
+            report(error, doing: "Couldn't create the \(kind == .terminal ? "terminal" : "thread")", unanswered: Self.newThreadLook)
         }
         return nil
+    }
+
+    /// A terminal in the home folder, in no project.
+    func newHomeTerminal() async -> CcxThread? {
+        do {
+            let t = try await api.createHomeTerminal()
+            apply(.threadUpserted(t))
+            return t
+        } catch {
+            report(error, doing: "Couldn't create the terminal", unanswered: Self.newThreadLook)
+        }
+        return nil
+    }
+
+    /// The daemon can move this terminal to `projectId` (nil: out of every project).
+    func canMoveTerminal(_ id: String, toProject projectId: String?) -> Bool {
+        guard supportsHomeTerminals(), let t = state.thread(id), TerminalMoving.canMove(t, in: state.threads) else { return false }
+        if let projectId { return projectId != t.projectID && state.project(projectId) != nil }
+        return state.project(t.projectID)?.isHome != true
+    }
+
+    @discardableResult
+    func moveTerminal(_ id: String, toProject projectId: String?, group groupId: String? = nil) async -> Bool {
+        guard canMoveTerminal(id, toProject: projectId) else { return false }
+        return await run("Couldn't move the terminal") {
+            if let t = try await api.moveTerminal(threadId: id, projectId: projectId, groupId: groupId) { apply(.threadUpserted(t)) }
+            refreshSidebar()
+        }
+    }
+
+    /// What a thread dropped on a project's header does: into the project from another one; in its own project out of
+    /// its group, or to the top level. False: nothing to do.
+    func dropThread(_ id: String, onProject projectId: String) -> Bool {
+        guard let t = state.thread(id) else { return false }
+        if t.projectID != projectId {
+            let target = state.project(projectId)?.isHome == true ? nil : projectId
+            guard canMoveTerminal(id, toProject: target) else { return false }
+            Task { await moveTerminal(id, toProject: target) }
+        } else if ThreadNesting.isNested(t, in: state.threads) {
+            Task { await moveThread(id, under: nil) }
+        } else if t.groupID != nil {
+            Task { await moveThread(id, toGroup: nil) }
+        } else {
+            return false
+        }
+        return true
+    }
+
+    func dropThread(_ id: String, onRow row: SidebarRow) -> Bool {
+        if let t = state.thread(id), t.projectID != row.projectId {
+            return dropThread(id, onGroup: row.groupId, inProject: row.projectId)
+        }
+        guard canNest(id, under: row.id) else { return false }
+        Task { await moveThread(id, under: row.id) }
+        return true
+    }
+
+    func dropThread(_ id: String, onGroup groupId: String?, inProject projectId: String) -> Bool {
+        guard let t = state.thread(id) else { return false }
+        if t.projectID == projectId {
+            Task { await moveThread(id, toGroup: groupId) }
+        } else {
+            // The place of terminals without a project is an ordinary project to the daemon, groups included.
+            guard canMoveTerminal(id, toProject: projectId) else { return false }
+            Task { await moveTerminal(id, toProject: projectId, group: groupId) }
+        }
+        return true
     }
 
     func renameThread(_ id: String, to title: String) async -> Bool {
@@ -812,6 +958,20 @@ final class MacStore {
         }
     }
 
+    /// The user has seen these threads: shown at once here, then in every app. `quiet`: not asked for (a thread came on
+    /// screen), so a failure says nothing.
+    func markRead(_ ids: [String], quiet: Bool = false) async {
+        let unread = ids.compactMap { state.current.thread($0) }.filter { $0.unread != nil }
+        guard !unread.isEmpty else { return }
+        apply(batch: unread.map { .daemon(.threadUpserted($0.patched(["unread": nil]))) })
+        do {
+            for t in unread { try await api.updateThread(id: t.id, patch: ThreadPatch(read: true)) }
+        } catch {
+            if !quiet { report(error, doing: "Couldn't mark it as read") }
+            await reconcile()
+        }
+    }
+
     /// Only the daemon's explicit `branch_unmerged` refusal may lead to a forced retry (it discards uncommitted
     /// files and an unmerged branch); any other failure (connection, 404, 500) is retried without force.
     func deleteThread(_ id: String, force: Bool) async -> DeleteThreadResult {
@@ -832,7 +992,8 @@ final class MacStore {
         } catch let DaemonClientError.http(_, code, message) where (code == "branch_unmerged" || code == "worktree_dirty") && !force {
             return (.needsForce(ErrorText.humanize(message ?? "The branch has work that is not merged.").sentence), nil)
         } catch {
-            return (.failed(ErrorText.humanize(error).sentence), nil)
+            return (ErrorText.unanswered(error, "The thread leaves the sidebar when it's deleted.").map(DeleteThreadResult.unanswered)
+                ?? .failed(ErrorText.humanize(error).sentence), nil)
         }
     }
 
@@ -841,6 +1002,20 @@ final class MacStore {
             let h = ErrorText.humanize(error)
             return .failure(DeleteFailure(sentence: h.sentence, details: h.details))
         }
+    }
+
+    /// The program that has a terminal tab's keyboard now ("vim notes.md"); nil at the shell's prompt, and from a daemon
+    /// that can't tell.
+    func foregroundJob(_ threadId: String) async -> String? {
+        var job: String?
+        // More than one look: a shell that just opened still runs its startup files.
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(400)) }
+            guard let preview = try? await api.threadDeletePreview(id: threadId, choices: .defaults) else { return nil }
+            job = preview.processes.first { $0.foreground == true }?.command
+            if job == nil { return nil }
+        }
+        return job
     }
 
     func projectDeletePreview(_ id: String) async -> Result<ProjectDeletePreview, DeleteFailure> {
@@ -852,7 +1027,7 @@ final class MacStore {
 
     func fork(_ id: String) async -> CcxThread? {
         var created: CcxThread?
-        await run("Couldn't fork the thread") {
+        await run("Couldn't fork the thread", unanswered: Self.newThreadLook) {
             let t = try await api.forkThread(id: id)
             apply(.threadUpserted(t))
             created = t
@@ -865,7 +1040,8 @@ final class MacStore {
         await run(what) { try await api.openThread(id: id) }
     }
 
-    func trust(_ id: String) async {
+    @discardableResult
+    func trust(_ id: String) async -> Bool {
         await run("Couldn't trust the folder") { try await api.trustThread(id: id) }
     }
 
@@ -938,7 +1114,7 @@ final class MacStore {
     }
 
     func recolorGroup(_ id: String, _ color: GroupColor) async {
-        await patchGroup(id, GroupPatch(color: color), optimistic: { $0.color = color }, doing: "Couldn't change the colour")
+        await patchGroup(id, GroupPatch(color: color), optimistic: { $0.color = color }, doing: "Couldn't change the color")
     }
 
     /// Collapsed is stored by the daemon (the phone shows the same); applied here at once.

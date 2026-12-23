@@ -65,10 +65,10 @@ enum Make {
                            updatedAt: Int) -> Statusline {
         // One account: every thread's sample carries the same windows (the next whole hour + 3 h, + 4 days 2 h).
         let hour = (Int(Date.now.timeIntervalSince1970) / 3600 + 1) * 3600 * 1000
-        return Statusline(contextPct: ctx, contextTokens: Int(ctx * 2000), costUsd: cost,
+        return Statusline(contextPct: ctx, contextTokens: Int(ctx * 2000), costUsd: cost, effort: "high",
                           limit5HPct: h5, limit5HResetsAt: h5 == nil ? nil : hour + 3 * 3_600_000,
                           limit7DPct: d7, limit7DResetsAt: d7 == nil ? nil : hour + 98 * 3_600_000,
-                          model: model, raw: [:], threadID: thread, updatedAt: updatedAt)
+                          model: model, modelID: "claude-" + model.lowercased().replacing(/[ .]/, with: "-"), raw: [:], threadID: thread, updatedAt: updatedAt)
     }
 
     static func permission(id: String, thread: String, tool: String, input: [String: JSONValue], summary: String,
@@ -112,6 +112,18 @@ enum Make {
 
 /// Seed data for `MockDaemonClient`. Invented content only — never real transcripts (SPEC §10).
 struct MockFixture: Sendable {
+    static let models: [ClaudeModel] = [
+        model("default", "Default (recommended)", "Use the default model", "claude-opus-5-6"),
+        model("opus", "Opus", "Opus 5.6 · For complex work", "claude-opus-5-6"),
+        model("sonnet", "Sonnet", "Sonnet 5.6 · For everyday tasks", "claude-sonnet-5-6"),
+        model("haiku", "Haiku", "Haiku 5.5 · Fastest for quick answers", "claude-haiku-5-5", efforts: []),
+    ]
+
+    private static func model(_ id: String, _ name: String, _ description: String, _ modelID: String,
+                              efforts: [String] = ["low", "medium", "high", "xhigh", "max"]) -> ClaudeModel {
+        ClaudeModel(description: description, efforts: efforts, id: id, modelID: modelID, name: name)
+    }
+
     var state: DaemonState
 
     enum IDs {
@@ -158,7 +170,7 @@ struct MockFixture: Sendable {
     }
 
     /// `longTranscript` adds a 2,000-message thread (`thr_long`) for scrolling checks.
-    static func standard(now: Date = .now, longTranscript: Bool = false) -> MockFixture {
+    static func standard(now: Date = .now, longTranscript: Bool = false, deepTurns: Bool = false) -> MockFixture {
         let nowMs = now.epochMs
         func ago(_ s: TimeInterval) -> Int { nowMs - Int(s * 1000) }
         typealias I = IDs
@@ -239,7 +251,7 @@ struct MockFixture: Sendable {
         }
 
         func line(_ thread: String, ctx: Double, h5: Double?, d7: Double?, cost: Double) -> Statusline {
-            Make.statusline(thread, model: "Opus 4.5", ctx: ctx, h5: h5, d7: d7, cost: cost, updatedAt: ago(5))
+            Make.statusline(thread, model: "Opus 5.6", ctx: ctx, h5: h5, d7: d7, cost: cost, updatedAt: ago(5))
         }
         let statuslines = [
             line(I.recovery, ctx: 42, h5: 31, d7: 12, cost: 3.84),
@@ -358,7 +370,7 @@ struct MockFixture: Sendable {
         addOpenElsewhere(to: &state, now: now)
         addTerminalThread(to: &state, project: I.undercut, now: now)
         addAuxTerminals(to: &state, now: now)
-        if longTranscript { addLongThread(to: &state, project: I.undercut, now: now) }
+        if longTranscript { addLongThread(to: &state, project: I.undercut, now: now, deepTurns: deepTurns) }
         return MockFixture(state: state)
     }
 }

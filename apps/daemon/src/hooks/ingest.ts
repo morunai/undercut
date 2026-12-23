@@ -12,7 +12,9 @@
  *
  * Status (§3.4 table, Q4, Q8): UserPromptSubmit → working; PermissionRequest → needs_input; Notification
  * permission_prompt → needs_input (backup, push only when no card is pending); PreToolUse / PostToolUse /
- * a decision / a hook disconnect leave needs_input once nothing is pending; Stop and idle_prompt → idle;
+ * a decision / a hook disconnect leave needs_input once nothing is pending; Stop and idle_prompt → idle (a Stop
+ * after a prompt sent mid-turn only once the screen agrees: a queued prompt's turn begins without a hook);
+ * /compact: PreCompact → working, PostCompact → idle;
  * SessionEnd (not /clear, not /branch) → exited. `done` is never derived and is not overwritten by the
  * passive idle/exited transitions (it is by new activity: working, needs_input).
  *
@@ -51,6 +53,7 @@ import type { HookPermissionBroker } from "../permissions/broker";
 import { inputDigest } from "../permissions/digest";
 import { firePush, noopPusher, type Pusher } from "../permissions/push";
 import { singleLine } from "../text";
+import { withoutPasteTags } from "../transcripts/normalize";
 import { createHookAgentTracker, signalsForHook } from "./agents";
 import { createStopExporter, type StopExporter } from "./exports";
 import { LiveText } from "./live-text";
@@ -81,6 +84,11 @@ export interface HookIngestServiceDeps {
   exportsDir: string;
   /** Absent → PermissionRequest answers `{}` (no decision) at once. */
   permissions?: HookPermissionBroker;
+  /** A request answered with yes at once, without a card: the user's setting (threads/claude-settings.ts). */
+  allowsUnasked?: (
+    thread: Thread,
+    request: { toolName: string; toolInput: Payload; permissionMode?: string; cwd?: string },
+  ) => boolean;
   /** Default: HookAgentTracker over the store (agents/ DefaultAgentTracker is the intended production one). */
   agents?: AgentTracker;
   /** Hook payload → agent signals. Default: signalsForHook (./agents.ts); agents/ has agentSignalsFromHook. */
@@ -112,6 +120,8 @@ export interface HookIngestServiceDeps {
   onClaudePid?: (pid: number, sessionId: string) => void;
   /** A turn finished with an assistant message (Stop): claude reached its backend (prerequisites: signed in). */
   onTurnCompleted?: (threadId: string) => void;
+  /** Let the screen tell whether Claude goes on after this (NeedsInputWatcher.recheck). False: it cannot. */
+  recheckTurn?: (threadId: string, opts: { ended: boolean }) => boolean;
   /** Pending permission cards per thread beyond which PermissionRequest answers `{}`. Default 16. */
   maxPendingPerThread?: number;
   fileExists?: (path: string) => boolean;
@@ -141,6 +151,8 @@ export class DaemonHookIngest implements HookIngest {
   private readonly background = new Set<Promise<unknown>>();
   private readonly statuslines: StatuslineRelay;
   private readonly liveText: LiveText;
+  /** Threads that got a prompt while they worked, since their last Stop. */
+  private readonly midTurn = new Set<string>();
 
   constructor(private readonly deps: HookIngestServiceDeps) {
     const rl = deps.rateLimit === undefined ? DEFAULT_HOOK_RATE_LIMIT : deps.rateLimit;
@@ -155,6 +167,8 @@ export class DaemonHookIngest implements HookIngest {
     this.liveText = new LiveText(deps.bus);
     this.exists = deps.fileExists ?? existsSync;
     this.maxPending = deps.maxPendingPerThread ?? 16;
+    // A prompt may have been queued before this daemon started, or while none ran.
+    for (const t of deps.store.listThreads({ status: ["working"] })) this.midTurn.add(t.id);
   }
 
   async ingest(req: HookIngestRequest, ctx?: HookContext): Promise<HookIngestResponse> {
@@ -249,7 +263,10 @@ export class DaemonHookIngest implements HookIngest {
         break;
       case "PreCompact":
       case "PostCompact":
-        // Optional UI marker only (§3.4); compaction keeps the session id (D9).
+        // Compaction keeps the session id (D9). /compact is no turn (no prompt hook, no Stop); `auto` happens in one.
+        if (str(p, "trigger", 32) !== "manual") break;
+        if (event === "PreCompact") this.setStatus(thread.id, "working");
+        else this.turnEnded(thread.id, true);
         break;
     }
     if (sid) this.trackTranscript(thread.id, sid, p);
@@ -508,12 +525,19 @@ export class DaemonHookIngest implements HookIngest {
     const toolName = str(p, "tool_name", 256);
     const toolInput = obj(p, "tool_input");
     if (!toolName || !toolInput) throw new CcxError("bad_request", "PermissionRequest needs tool_name and tool_input");
+    const permissionMode = str(p, "permission_mode", 64);
+    const cwd = pathOf(p, "cwd");
+    const request = { toolName, toolInput, ...(permissionMode ? { permissionMode } : {}), ...(cwd ? { cwd } : {}) };
+    if (this.deps.allowsUnasked?.(thread, request)) {
+      this.deps.log?.(`thread ${thread.id}: ${toolName} allowed without asking (skip the last safety checks)`);
+      const decision = { behavior: "allow" as const };
+      return { ok: true, hookOutput: { hookSpecificOutput: { hookEventName: "PermissionRequest", decision } } };
+    }
     if (broker.pendingCount(thread.id) >= this.maxPending) {
       this.deps.log?.(`thread ${thread.id}: too many pending permission requests; leaving it to the TUI`);
       this.setStatus(thread.id, "needs_input");
       return { ok: true, hookOutput: {} };
     }
-    const permissionMode = str(p, "permission_mode", 64);
     const agentId = idOf(p, "agent_id");
     const record = broker.create({
       threadId: thread.id,
@@ -575,9 +599,12 @@ export class DaemonHookIngest implements HookIngest {
     } else {
       // D16: a real prompt means any open card of the main agent was answered in the terminal.
       this.deps.permissions?.cancelForSession(sid, "answered_in_terminal", { agentId: null });
+      if (this.deps.store.getThread(thread.id)?.status === "working") this.midTurn.add(thread.id);
+      else this.midTurn.delete(thread.id);
       this.setStatus(thread.id, "working");
       // The first prompt titles a thread that still has its placeholder ("New thread", "Terminal").
-      if (prompt && !thread.unmanaged && !p.agent_id) this.deps.threads.promptSubmitted?.(thread.id, prompt);
+      if (prompt && !thread.unmanaged && !p.agent_id)
+        this.deps.threads.promptSubmitted?.(thread.id, withoutPasteTags(prompt));
     }
     this.applyAgents("UserPromptSubmit", thread, sid, p, now);
   }
@@ -604,7 +631,8 @@ export class DaemonHookIngest implements HookIngest {
   private onStop(thread: Thread, sid: string, p: Payload, now: number): void {
     this.deps.permissions?.cancelForSession(sid, "answered_in_terminal", { agentId: null });
     this.applyAgents("Stop", thread, sid, p, now);
-    this.setStatus(thread.id, "idle");
+    // Claude Code runs a queued prompt's hook when it is queued: nothing tells that its turn begins after this Stop.
+    this.turnEnded(thread.id, this.midTurn.delete(thread.id));
     const message = str(p, "last_assistant_message", BIG);
     if (message) this.deps.onTurnCompleted?.(thread.id);
     if (message) {
@@ -706,6 +734,13 @@ export class DaemonHookIngest implements HookIngest {
     if (!current || current.status === next) return;
     if (current.status === "done" && (next === "idle" || next === "exited")) return;
     this.deps.threads.setStatus(threadId, next);
+  }
+
+  /** `unsure`: Claude may go on with a queued prompt; the thread stays `working` until its screen has told. */
+  private turnEnded(threadId: string, unsure: boolean): void {
+    const working = this.deps.store.getThread(threadId)?.status === "working";
+    if (unsure && working && this.deps.recheckTurn?.(threadId, { ended: true })) return;
+    this.setStatus(threadId, "idle");
   }
 
   private leaveNeedsInput(threadId: string): void {

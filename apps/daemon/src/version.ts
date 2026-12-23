@@ -48,4 +48,12 @@ export const DAEMON_CAPABILITIES = [
   "jobs",
   "thread.icon",
   "transcript.partial",
+  "thread.interrupt",
+  "pullRequests",
+  "thread.unread",
+  "thread.changes",
+  "thread.model",
+  "permission.answers",
+  "settings.claude",
+  "terminals.home",
 ] as const;

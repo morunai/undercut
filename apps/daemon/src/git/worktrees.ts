@@ -103,7 +103,8 @@ class CliWorktreeManager implements WorktreeManager {
     }
   }
 
-  async remove(repo: string, path: string, opts: { force?: boolean } = {}): Promise<void> {
+  /** `submodules`: git removes a folder with submodules only by force; the caller knows that no commit is lost. */
+  async remove(repo: string, path: string, opts: { force?: boolean; submodules?: boolean } = {}): Promise<void> {
     await this.requireRepo(repo);
     const target = absolutePath(path);
     const known = (await this.list(repo)).findIndex((w) => samePath(w.path, target));
@@ -111,10 +112,19 @@ class CliWorktreeManager implements WorktreeManager {
     if (known < 0) throw new CcxError("not_found", `${target} is not a worktree of ${repo}`);
     await folderGate().require(target);
     if (existsSync(target)) {
-      const r = await this.git(repo, ["worktree", "remove", ...(opts.force ? ["--force"] : []), "--", target]);
+      let r = await this.git(repo, ["worktree", "remove", ...(opts.force ? ["--force"] : []), "--", target]);
+      if (r.code !== 0 && opts.submodules && /containing submodules/i.test(r.stderr)) {
+        const args = ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"];
+        const status = await this.git(target, args);
+        if (status.code !== 0 || status.stdout.trim() !== "") {
+          throw new CcxError("conflict", `${target} has changes in a submodule`);
+        }
+        r = await this.git(repo, ["worktree", "remove", "--force", "--", target]);
+      }
       if (r.code !== 0) {
         const msg = r.stderr.trim();
-        if (/modified or untracked|use --force|locked/i.test(msg)) throw new CcxError("conflict", msg);
+        if (/modified or untracked|use --force|locked|containing submodules/i.test(msg))
+          throw new CcxError("conflict", msg);
         throw gitError("worktree remove", r);
       }
     }
@@ -243,7 +253,7 @@ export async function runGit(
   gitBin: string,
   repo: string,
   args: readonly string[],
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; maxBytes?: number } = {},
 ): Promise<ExecResult> {
   await folderGate().require(repo);
   const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
@@ -252,6 +262,7 @@ export async function runGit(
   return exec([gitBin, "-C", repo, ...args], {
     env,
     ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+    ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
   });
 }
 

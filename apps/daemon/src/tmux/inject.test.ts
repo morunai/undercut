@@ -3,11 +3,22 @@
  * tmux, plus one end-to-end paste into a fake TUI on a private tmux socket.
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import type { ThreadStatus } from "@ccx/protocol";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { PromptRequest, ThreadStatus } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import { tempDir } from "../testing";
-import { PromptInjector, type PromptTarget } from "./inject";
-import { classifyScreen, nonDimText, stripAnsi } from "./screen";
+import { type ModelChoice, PromptInjector, type PromptTarget } from "./inject";
+import {
+  classifyScreen,
+  modelPicker,
+  modelSwitchQuestion,
+  nonDimText,
+  openTitle,
+  showsQueue,
+  showsStash,
+  stripAnsi,
+} from "./screen";
 import { createTmuxServer } from "./server";
 import { killTestServer, privateSocket, waitUntil, writeFakeTui } from "./testkit";
 import { promptText, sanitizePaste } from "./text";
@@ -33,7 +44,50 @@ const TRUST = [
 ].join("\n");
 const BUSY = ["✻ Cogitating… (esc to interrupt)", "❯ ", ""].join("\n");
 
+// As Claude Code draws them (2.1.3xx): the footer drops "esc to interrupt" while the box has text.
+const RULE = "─".repeat(40);
+const box = (text: string, footer: string) => [RULE, `❯ ${text}`, RULE, `  ⏵⏵ auto mode on ${footer}`];
+const WORKING = ["⏺ Reply line 1.", ...box("\x1b[7m \x1b[0m", "· esc to interrupt · ← fo…")].join("\n");
+const WORKING_TYPED = ["⏺ Reply line 1.", ...box("second", "(shift+tab to cycle)")].join("\n");
+const QUEUED = [
+  "⏺ Reply line 1.",
+  "❯ second",
+  "  ⎿  Queued · ctrl+x ctrl+s to send now",
+  ...box("\x1b[7mP\x1b[0;2mress up to edit queued messages\x1b[0m", "· esc to interrupt"),
+].join("\n");
+
+/** Screens of the real Claude Code 2.1.356: `=== <state> <name> <columns>`, then the screen. */
+const REAL = readFileSync(join(import.meta.dir, "../../test/fixtures/claude-screens.txt"), "utf8")
+  .split(/^=== /m)
+  .slice(1)
+  .map((part) => {
+    const [head = "", ...lines] = part.split("\n");
+    const [state, name, columns] = head.split(" ");
+    return { state, id: `${name} ${columns}`, screen: lines.join("\n") };
+  });
+const real = (id: string) => REAL.find((r) => r.id === id)?.screen as string;
+
+const NAMED = `${"─".repeat(24)} Fix the login ─`;
+
 describe("classifyScreen", () => {
+  test("a chat that quotes a dialog is not one; a dialog over a draft is", () => {
+    const chat = ["⏺ I can remove it.", "  Do you want to proceed? (esc to cancel)", "  Do you trust this folder?"];
+    expect(classifyScreen([...chat, ...box("", "")].join("\n"))).toBe("ready");
+    expect(classifyScreen([...chat, NAMED, ...box("", "· esc to interrupt").slice(1)].join("\n"))).toBe("busy");
+    const over = [...PERMISSION.split("\n").slice(0, 3), "   1. Yes", "  Send or clear your message to answer"];
+    expect(classifyScreen([...over, ...box("typed ahead", "")].join("\n"))).toBe("dialog");
+    // The last choice of a question sits below a rule of its own.
+    const question = ["Which one?", "  1. Red", RULE, "❯ 2. Chat about this", "", "Enter to select · Esc to cancel"];
+    expect(classifyScreen(question.join("\n"))).toBe("dialog");
+  });
+
+  test("a narrow pane cuts the footer", () => {
+    for (const footer of ["· esc to interrupt…", "· esc to inter…", "· esc to…"]) {
+      expect(classifyScreen(box("", footer).join("\n"))).toBe("busy");
+    }
+    expect(classifyScreen(box("", "· ← for …").join("\n"))).toBe("ready");
+  });
+
   test("states", () => {
     expect(classifyScreen(IDLE)).toBe("ready");
     expect(classifyScreen(SUGGESTION)).toBe("ready"); // dim suggestion: Enter would not submit it
@@ -41,9 +95,29 @@ describe("classifyScreen", () => {
     expect(classifyScreen(PERMISSION)).toBe("dialog");
     expect(classifyScreen(TYPEAHEAD)).toBe("dialog");
     expect(classifyScreen(TRUST)).toBe("trust");
-    expect(classifyScreen(BUSY)).toBe("unknown");
+    expect(classifyScreen(BUSY)).toBe("busy");
+    expect(classifyScreen(WORKING)).toBe("busy");
+    expect(classifyScreen(WORKING_TYPED)).toBe("input_pending");
+    expect(classifyScreen(QUEUED)).toBe("busy");
+    expect([WORKING, QUEUED].map(showsQueue)).toEqual([false, true]);
+    expect(showsStash(["  ctrl+y to… · draft stashed", ...box("", "")].join("\n"))).toBe(true);
+    // A chat about it is not it.
+    expect(showsStash(["⏺ It says draft stashed", "  above the box.", ...box("", "")].join("\n"))).toBe(false);
+    expect(classifyScreen(`press esc to interrupt it\n${"line\n".repeat(8)}${IDLE}`)).toBe("ready");
     expect(classifyScreen("ccx · thread x · waiting for tab to open")).toBe("unknown");
     expect(classifyScreen("")).toBe("unknown");
+  });
+
+  test("Claude Code's panels, pickers and dialogs, wide and narrow", () => {
+    expect(REAL.length).toBeGreaterThan(50);
+    for (const { state, id, screen } of REAL) expect(`${id}: ${classifyScreen(screen)}`).toBe(`${id}: ${state}`);
+    // Named in a chat above the box, or above a permission: not open.
+    const quoted = `${real("cost 100")}\n`;
+    expect(classifyScreen(quoted + box("", "").join("\n"))).toBe("ready");
+    expect(classifyScreen(quoted + real("permission 100"))).toBe("dialog");
+    expect(
+      ["login 40", "permission 40", "question 100", "plan 40", "cost 40"].map((id) => openTitle(real(id))),
+    ).toEqual(["Login", "Bash command", "Ask · Colour", "Ready to code?", "Settings"]);
   });
 
   test("ANSI handling", () => {
@@ -190,6 +264,10 @@ describe("PromptInjector (D25)", () => {
       expect(await code(new PromptInjector({ tmux, settleMs: 0 }).inject(target(), { text: "x" }))).toBe("conflict");
       expect(tmux.calls.filter((c) => !c.startsWith("capture"))).toEqual([]);
     }
+    // The turn is over and its Stop hooks still run: a moment later the box is ready.
+    const ending = fakeTmux([BUSY, BUSY, IDLE, TYPED]);
+    const sent = await new PromptInjector({ tmux: ending, settleMs: 0 }).inject(target(), { text: "x" });
+    expect(sent.delivery).toBe("submitted");
     const bang = fakeTmux([IDLE]);
     expect(await code(new PromptInjector({ tmux: bang, settleMs: 0 }).inject(target(), { text: "!rm -rf /" }))).toBe(
       "bad_request",
@@ -198,6 +276,246 @@ describe("PromptInjector (D25)", () => {
     const ok = fakeTmux([IDLE, TYPED]);
     await new PromptInjector({ tmux: ok, settleMs: 0 }).inject(target("done"), { text: "!ls", asCommand: true });
     expect(ok.calls).toContain('paste %4 "!ls"');
+  });
+
+  test("whileWorking: a busy claude takes the prompt into its queue", async () => {
+    const tmux = fakeTmux([WORKING, WORKING_TYPED]);
+    const inject = new PromptInjector({ tmux, settleMs: 0 });
+    expect(await inject.inject(target("working"), { text: "second", whileWorking: "queue" })).toEqual({
+      ok: true,
+      delivery: "queued",
+    });
+    expect(tmux.calls).toEqual(["capture %4", 'paste %4 "second"', "capture %4", "keys %4 Enter"]);
+    // Idle: an ordinary prompt.
+    const idle = fakeTmux([IDLE, TYPED]);
+    const res = await new PromptInjector({ tmux: idle, settleMs: 0 }).inject(target(), {
+      text: "x",
+      whileWorking: "queue",
+    });
+    expect(res.delivery).toBe("submitted");
+    // Someone is typing in the terminal, or a dialog is open: refused as ever.
+    for (const screen of [WORKING_TYPED, PERMISSION]) {
+      const t = fakeTmux([screen]);
+      const p = new PromptInjector({ tmux: t, settleMs: 0 }).inject(target("working"), {
+        text: "x",
+        whileWorking: "interrupt",
+      });
+      expect(await code(p)).toBe("conflict");
+      expect(t.calls.filter((c) => !c.startsWith("capture"))).toEqual([]);
+    }
+  });
+
+  test("makeRoom: text left in the box goes to Claude Code's stash, never into the prompt", async () => {
+    const send = async (screens: string[], status: ThreadStatus, req: Partial<PromptRequest> = {}) => {
+      const tmux = fakeTmux(screens);
+      const res = await new PromptInjector({ tmux, settleMs: 0 })
+        .inject(target(status), { text: "x", ...req }, { makeRoom: true })
+        .catch((e: CcxError) => ({ delivery: e.message }));
+      const typed = tmux.calls.filter((c) => !c.startsWith("capture")).map((c) => c.split(" ").at(-1));
+      return [res.delivery, typed];
+    };
+    const STASHED = ["        ◐ medium · /effort · draft stashed", ...box("", "")].join("\n");
+    const STASHED_BUSY = ["        ◐ medium · /effort · draft stashed", ...box("", "· esc to interrupt")].join("\n");
+    const sent = ["C-s", '"x"', "Enter"];
+    expect(await send([TYPED, TYPED, STASHED, TYPED], "idle")).toEqual(["submitted", sent]);
+    const queue = { whileWorking: "queue" } as const;
+    expect(await send([WORKING_TYPED, WORKING_TYPED, STASHED_BUSY, WORKING_TYPED], "working", queue)).toEqual([
+      "queued",
+      sent,
+    ]);
+    // Send now: the draft is back in the box when the Esc comes, and nothing clears it.
+    const queued = ["❯ x", "  ⎿  Queued · ctrl+x ctrl+s to send now", ...box("half-typed text", "")].join("\n");
+    const now = { whileWorking: "interrupt" } as const;
+    expect(await send([TYPED, TYPED, STASHED_BUSY, TYPED, queued, TYPED], "working", now)).toEqual([
+      "submitted",
+      [...sent, "Escape"],
+    ]);
+    // It would replace a draft stashed before; an older Claude Code has no stash: both refuse and say what is there.
+    const two = ["        draft stashed", ...box("half-typed text", "")].join("\n");
+    expect(await send([two], "idle")).toEqual([expect.stringMatching(/"half-typed text"\) and another draft/), []]);
+    expect(await send([TYPED], "idle")).toEqual([expect.stringMatching(/could not be set aside/), ["C-s"]]);
+    // Working after all, and nobody asked to queue: the draft goes back.
+    expect(await send([TYPED, TYPED, STASHED_BUSY], "idle")).toEqual([
+      expect.stringMatching(/is working/),
+      ["C-s", "C-s"],
+    ]);
+    expect(await send([TYPED], "idle", { submit: false })).toEqual([expect.stringMatching(/already has text/), []]);
+  });
+
+  test("makeRoom: a panel is closed with Esc, one at a time; anything else in the way refuses and is named", async () => {
+    const run = async (screens: string[], act: (i: PromptInjector) => Promise<unknown>) => {
+      const tmux = fakeTmux(screens);
+      const res = await act(new PromptInjector({ tmux, settleMs: 0 })).catch((e: CcxError) => e.message);
+      return [res, tmux.calls.filter((c) => !c.startsWith("capture")).map((c) => c.split(" ").at(-1))];
+    };
+    const send =
+      (status: ThreadStatus = "idle", req: Partial<PromptRequest> = {}, makeRoom = true) =>
+      (i: PromptInjector) =>
+        i.inject(target(status), { text: "x", ...req }, { makeRoom }).then((r) => r.delivery);
+    const [cost, config] = [real("cost 40"), real("config 100")];
+    expect(await run([cost, cost, IDLE, TYPED], send())).toEqual(["submitted", ["Escape", '"x"', "Enter"]]);
+    // Two steps; an Esc the screen has not answered is not followed by another.
+    expect(await run([config, config, cost, cost, IDLE, TYPED], send())).toEqual([
+      "submitted",
+      ["Escape", "Escape", '"x"', "Enter"],
+    ]);
+    expect(await run([cost], send())).toEqual([expect.stringMatching(/shows a panel \("Settings"\)/), ["Escape"]]);
+    // Gone by itself: no Esc for the turn below it. A draft below it is kept too.
+    expect(await run([cost, WORKING, WORKING_TYPED], send("working", { whileWorking: "queue" }))).toEqual([
+      "queued",
+      ['"x"', "Enter"],
+    ]);
+    const stashed = ["  draft stashed", ...box("", "")].join("\n");
+    expect(await run([cost, cost, TYPED, TYPED, stashed, TYPED], send())).toEqual([
+      "submitted",
+      ["Escape", "C-s", '"x"', "Enter"],
+    ]);
+    // A dialog below it, no permission to make room, and everything that is no such panel.
+    const permission = real("permission 40");
+    expect(await run([cost, cost, permission], send())).toEqual([expect.stringMatching(/"Bash command"/), ["Escape"]]);
+    expect((await run([cost], send("idle", {}, false)))[1]).toEqual([]);
+    for (const { state, id, screen } of REAL.filter((r) => r.state !== "panel")) {
+      const [message, typed] = await run([screen], send());
+      expect([id, typed]).toEqual([id, []]);
+      if (state !== "trust") expect(message).toContain(`("${openTitle(screen)}")`);
+    }
+
+    const stop = (status: ThreadStatus) => (i: PromptInjector) => i.interrupt(target(status));
+    expect(await run([cost, cost, IDLE], stop("idle"))).toEqual([false, ["Escape"]]);
+    expect(await run([cost, cost, WORKING, IDLE], stop("working"))).toEqual([true, ["Escape", "Escape"]]);
+    expect(await run([cost, cost, IDLE], stop("working"))).toEqual([true, ["Escape"]]);
+    expect((await run([real("login 100")], stop("idle")))[1]).toEqual([]);
+  });
+
+  test("chooseModel: the picker's `s`, never Enter or a number; what does not follow is closed", async () => {
+    expect(modelPicker(real("model 40"))).toEqual({ row: 1, label: "Default", current: true, effort: "medium" });
+    expect(modelPicker(real("model-notice 40"))).toEqual({ row: 4, label: "Sonnet", current: true, effort: "low" });
+    expect(modelPicker(real("model-notice 60"))).toEqual({ row: 4, label: "Sonnet", current: false, effort: "high" });
+    // Ten models and more: the numbers line up.
+    const long = real("model 40").replace(/^( {2}[❯ ] \d\.) /gm, "$1  ");
+    expect(modelPicker(long)).toEqual({ row: 1, label: "Default", current: true, effort: "medium" });
+    expect(modelPicker(real("theme 100"))).toBeUndefined();
+    const why = modelSwitchQuestion(real("switch-model 40"));
+    expect(why).toMatch(
+      /^Your next response will be slower and use more tokens\. This .* Haiku 5\.5 means .*re-read\.$/,
+    );
+    expect(modelSwitchQuestion(real("switch-model 100").replace("❯ 1.", "  1."))).toBeUndefined();
+
+    const models = ["Default (recommended)", "Opus", "Haiku"];
+    const levels = ["low", "medium", "high"];
+    const run = async (want: ModelChoice, opts: { asks?: boolean; stuck?: boolean; dialog?: boolean } = {}) => {
+      const keys: string[] = [];
+      let [open, row, effort] = ["box", 0, 1];
+      const screen = () => {
+        if (open === "box") return IDLE;
+        if (open === "asks") return real("switch-model 100");
+        if (open === "dialog") return PERMISSION;
+        const rows = models.map((m, i) => `  ${i === row ? "❯" : " "} ${i + 1}. ${m}${i === 0 ? " ✔" : ""}  About it`);
+        return ["▔".repeat(40), "  Select model", ...rows, `  ◐ ${levels[effort]} effort ←/→ to adjust`].join("\n");
+      };
+      const injector = new PromptInjector({
+        settleMs: 0,
+        tmux: {
+          capturePane: async () => screen(),
+          pasteBracketed: async (_pane, text) => void keys.push(text),
+          sendKeysToPane: async (_pane, [key = ""]) => {
+            keys.push(key);
+            if (open === "box") open = opts.dialog ? "dialog" : "picker";
+            else if (open === "asks") open = key === "Enter" ? "box" : "picker";
+            else if (key === "Escape") open = "box";
+            else if (key === "s") open = opts.asks ? "asks" : "box";
+            else if (opts.stuck) return;
+            else if (key === "Down" || key === "Up") row += key === "Down" ? 1 : -1;
+            else effort += key === "Right" ? 1 : -1;
+          },
+        },
+      });
+      const res = await injector.chooseModel(target("idle"), want).catch((e: CcxError) => e.message);
+      expect(keys.splice(0, 2)).toEqual(["/model", "Enter"]);
+      return [res, keys];
+    };
+    const haiku = { row: 3, label: "Haiku" };
+    const low = { level: "low", levels };
+    expect(await run({ model: haiku, effort: low })).toEqual([{ applied: true }, ["Down", "Down", "Left", "s"]]);
+    expect(await run({ effort: low })).toEqual([{ applied: true }, ["Left", "s"]]);
+    expect(await run({ model: haiku }, { asks: true })).toEqual([
+      { applied: false, confirm: expect.stringContaining("re-read") },
+      ["Down", "Down", "s", "Escape", "Escape"],
+    ]);
+    const yes = await run({ model: haiku, confirm: true }, { asks: true });
+    expect(yes).toEqual([{ applied: true }, ["Down", "Down", "s", "Enter"]]);
+    expect(await run({ model: { row: 3, label: "Fable" } })).toEqual([
+      expect.stringContaining("was not changed"),
+      ["Down", "Down", "Escape"],
+    ]);
+    expect(await run({ effort: { level: "max", levels: [...levels, "max"] } }, { stuck: true })).toEqual([
+      expect.stringContaining("was not changed"),
+      ["Right", "Escape"],
+    ]);
+    expect(await run({ effort: low }, { dialog: true })).toEqual([expect.stringContaining("was not changed"), []]);
+  });
+
+  test("whileWorking interrupt: Esc only once the prompt is in the queue", async () => {
+    const send = async (after: string) => {
+      const tmux = fakeTmux([WORKING, WORKING_TYPED, after]);
+      const res = await new PromptInjector({ tmux, settleMs: 0 }).inject(target("working"), {
+        text: "second",
+        whileWorking: "interrupt",
+      });
+      return [res.delivery, tmux.calls.includes("keys %4 Escape")];
+    };
+    expect(await send(QUEUED)).toEqual(["submitted", true]);
+    expect(await send(WORKING)).toEqual(["queued", false]); // read already: Esc would stop its own turn
+    expect(await send(IDLE)).toEqual(["submitted", false]);
+    expect(await send(PERMISSION)).toEqual(["submitted", false]); // Esc would answer the dialog
+  });
+
+  test("interrupt: one Esc to a working claude, nothing when idle, never to a dialog", async () => {
+    const stop = async (screen: string, t: PromptTarget) => {
+      const tmux = fakeTmux([screen]);
+      const res = await new PromptInjector({ tmux, settleMs: 0 }).interrupt(t).catch((e: CcxError) => e.code);
+      return [res, tmux.calls.filter((c) => c.startsWith("keys"))];
+    };
+    expect(await stop(WORKING, target("working"))).toEqual([true, ["keys %4 Escape"]]);
+    expect(await stop(WORKING_TYPED, target("working"))).toEqual([true, ["keys %4 Escape"]]);
+    expect(await stop(WORKING, target("idle"))).toEqual([true, ["keys %4 Escape"]]); // the status lags
+    expect(await stop(IDLE, target("idle"))).toEqual([false, []]);
+    expect(await stop(PERMISSION, target("working"))).toEqual(["conflict", []]);
+    expect(await stop(WORKING, target("working", true))).toEqual(["conflict", []]);
+    const shell = { ...target("working"), claudeOwnsPane: async () => false };
+    expect(await stop(WORKING, shell)).toEqual(["conflict", []]);
+  });
+
+  test("interrupt: a prompt Claude Code gives back leaves the box, the user's own text stays", async () => {
+    const stop = async (...screens: string[]) => {
+      const tmux = fakeTmux(screens);
+      await new PromptInjector({ tmux, settleMs: 0 }).interrupt(target("working"));
+      return tmux.calls.filter((c) => c.startsWith("keys")).map((c) => (c.includes("C-u") ? "clear" : c.slice(8)));
+    };
+    expect(await stop(WORKING, TYPED, IDLE)).toEqual(["Escape", "clear"]);
+    expect(await stop(WORKING, IDLE)).toEqual(["Escape"]);
+    expect(await stop(WORKING_TYPED, TYPED)).toEqual(["Escape"]);
+  });
+
+  test("interrupt: a menu over the box takes the first Esc, the turn the second", async () => {
+    const MENU = ["  Settings  Status  Usage", "  ←/→ to switch · esc to close"].join("\n");
+    const keys = async (...screens: string[]) => {
+      const tmux = fakeTmux(screens);
+      let pressed = 0;
+      await new PromptInjector({ tmux, settleMs: 0 }).interrupt(target("working"), () => pressed++);
+      expect(tmux.calls.filter((c) => c === "keys %4 Escape")).toHaveLength(pressed);
+      return pressed;
+    };
+    expect(await keys(MENU, WORKING, IDLE)).toBe(2);
+    expect(await keys(MENU, IDLE)).toBe(1); // the turn ended meanwhile
+  });
+
+  test("interrupt right after a prompt waits until it shows as working", async () => {
+    const tmux = fakeTmux([IDLE, TYPED, TYPED, IDLE, WORKING, IDLE]);
+    const inject = new PromptInjector({ tmux, settleMs: 0 });
+    await inject.inject(target(), { text: "x" });
+    expect(await inject.interrupt(target())).toBe(true);
+    expect(tmux.calls.at(-2)).toBe("keys %4 Escape");
   });
 
   test("Q12: trust is answered only when the dialog shows, moving to Yes first", async () => {

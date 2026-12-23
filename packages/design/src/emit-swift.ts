@@ -7,6 +7,7 @@ import {
   color,
   type Dimension,
   dimension,
+  iosColor,
   parseHex,
   pascal,
   resolve,
@@ -56,10 +57,14 @@ function doc(text: string | undefined, indent = "    "): string[] {
 
 const num = (n: number) => (Number.isInteger(n) ? `${n}` : `${Number(n.toFixed(4))}`);
 
-function swiftColor(hex: string): string {
-  const { r, g, b, a } = parseHex(hex);
-  const rgb = ((r << 16) | (g << 8) | b).toString(16).padStart(6, "0");
-  return `Color(ccxHex: 0x${rgb}${a === 1 ? "" : `, opacity: ${num(a)}`})`;
+function swiftColor(hex: string, ios = hex): string {
+  const rgb = (value: string) => {
+    const { r, g, b } = parseHex(value);
+    return `0x${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`;
+  };
+  const { a } = parseHex(hex);
+  if (parseHex(ios).a !== a) throw new Error(`${ios}: an ios colour keeps the opacity of ${hex}`);
+  return `Color(ccxHex: ${rgb(hex)}${ios === hex ? "" : `, ios: ${rgb(ios)}`}${a === 1 ? "" : `, opacity: ${num(a)}`})`;
 }
 
 function cgFloats(set: TokenSet, name: string, prefix: string, description: string, tokens?: Token[]): string[] {
@@ -108,12 +113,15 @@ export function emitSwift(set: TokenSet): string {
   out.push("// MARK: - Colours", "", "extension Color {");
   for (const t of tokensUnder(set, "color")) {
     if (SKIP_COLORS.has(t.id)) continue;
-    out.push(...doc(t.description), `    static let ccx${pascal(t.path.slice(1))} = ${swiftColor(color(set, t.id))}`);
+    out.push(...doc(t.description), `    static let ccx${pascal(t.path.slice(1))} = ${swiftColor(color(set, t.id), iosColor(set, t.id))}`);
   }
   out.push(
     "",
-    "    /// sRGB from 0xRRGGBB, as written in tokens.json.",
-    "    fileprivate init(ccxHex hex: UInt32, opacity: Double = 1) {",
+    "    /// sRGB from 0xRRGGBB, as written in tokens.json; `ios` (`$extensions.ccx.ios`) replaces it on the iPhone.",
+    "    fileprivate init(ccxHex hex: UInt32, ios: UInt32? = nil, opacity: Double = 1) {",
+    "        #if os(iOS)",
+    "        let hex = ios ?? hex",
+    "        #endif",
     "        self.init(",
     "            .sRGB,",
     "            red: Double((hex >> 16) & 0xFF) / 255,",
@@ -261,8 +269,8 @@ export function emitSwift(set: TokenSet): string {
     "    static let cursor = Color.ccxTerminalCursor",
     "    static let selection = Color.ccxTerminalSelection",
     `    static let ansi: [Color] = [${ansi.map((t) => `.ccx${pascal(t.path.slice(1))}`).join(", ")}]`,
-    "    /// Same table as 0xRRGGBB, for SwiftTerm's `installColors`.",
-    `    static let ansiHex: [UInt32] = [${ansi.map((t) => `0x${color(set, t.id).slice(1, 7)}`).join(", ")}]`,
+    "    /// The iPhone's table as 0xRRGGBB, for SwiftTerm's `installColors`.",
+    `    static let ansiHex: [UInt32] = [${ansi.map((t) => `0x${iosColor(set, t.id).slice(1, 7)}`).join(", ")}]`,
     "}",
   );
   return `${out.join("\n").trimEnd()}\n`;
@@ -270,7 +278,7 @@ export function emitSwift(set: TokenSet): string {
 
 /** `AccentColor.colorset/Contents.json`: the app tint, so `.tint` and system controls follow the one accent. */
 export function emitAccentColorset(set: TokenSet): string {
-  const { r, g, b, a } = parseHex(color(set, "color.accent.default"));
+  const { r, g, b, a } = parseHex(iosColor(set, "color.accent.default"));
   const components = {
     alpha: a.toFixed(3),
     blue: `0x${b.toString(16).toUpperCase().padStart(2, "0")}`,

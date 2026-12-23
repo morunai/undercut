@@ -21,6 +21,17 @@ extension MacDaemonClient {
         return try? Self.decodeThread(from: data)
     }
 
+    func createHomeTerminal() async throws -> CcxThread {
+        let body: [String: AnyEncodable] = ["home": AnyEncodable(true), "kind": AnyEncodable("terminal")]
+        return try Self.decodeThread(from: try await send("POST", "v1/threads", body: body, timeout: LiveDaemonClient.slowTimeout))
+    }
+
+    func moveTerminal(threadId: String, projectId: String?, groupId: String?) async throws -> CcxThread? {
+        let data = try await send("PATCH", "v1/threads/\(escape(threadId))",
+                                  body: TerminalMoveBody(projectId: projectId, groupId: groupId))
+        return try? Self.decodeThread(from: data)
+    }
+
     func createTerminal(threadId: String, cwd: String?) async throws -> AuxTerminal {
         var body: [String: AnyEncodable] = [:]
         if let cwd { body["cwd"] = AnyEncodable(cwd) }
@@ -56,6 +67,20 @@ extension MacDaemonClient {
 
 /// `PATCH /v1/threads/:id {groupId}` with an explicit `null` for "ungroup" (a synthesized encoder would omit nil,
 /// which means "unchanged").
+/// `projectId: null` is sent (out of every project); no group: the key is left out.
+struct TerminalMoveBody: Encodable, Sendable {
+    var projectId: String?
+    var groupId: String?
+
+    enum CodingKeys: String, CodingKey { case projectId, groupId }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(projectId, forKey: .projectId)
+        try c.encodeIfPresent(groupId, forKey: .groupId)
+    }
+}
+
 struct MacThreadGroupBody: Encodable, Sendable {
     var groupId: String?
 

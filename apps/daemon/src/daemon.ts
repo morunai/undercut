@@ -29,13 +29,14 @@ import { CcxError } from "./errors";
 import { InMemoryEventBus } from "./events";
 import { RemoteFiles } from "./files/service";
 import { createWorktreeManager } from "./git";
+import { createBranchGit } from "./git/branches";
 import { WorktreeWatch } from "./git/watch";
-import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
+import { createHookIngestService, createStopExporter, createUnmanagedSessions, type DaemonHookIngest } from "./hooks";
 import { createIdProvider } from "./ids";
 import { claudeConfigDir, ensureLaunchSettings, ensureMcpConfig, extractHookBins } from "./install";
 import { defaultExec } from "./install/doctor";
 import { OutsideSessions } from "./install/outside";
-import { checkPrerequisites, PrerequisiteCache } from "./install/prereqs";
+import { checkPrerequisites, MANAGED_SETTINGS, PrerequisiteCache } from "./install/prereqs";
 import type { Clock, RecoveryReport } from "./interfaces";
 import { JobService } from "./jobs/service";
 import { LANE_ID_RE, LaneTracker } from "./lanes";
@@ -43,6 +44,8 @@ import { childLinkTargets } from "./lanes/scan";
 import { checkReachability, PairingService } from "./pairing";
 import { auditPath, createFileAuditLog, createPermissionBroker, type DaemonPermissionBroker } from "./permissions";
 import { PtyWsHandler, TmuxPtyBridge } from "./pty";
+import { createGhRunner } from "./pull-requests/github";
+import { PullRequestTracker } from "./pull-requests/tracker";
 import { createRecovery, summarizeRecovery, TmuxWatchdog } from "./recovery";
 import { type RunningServer, startServer } from "./server";
 import { createStore, type SqliteStore } from "./store";
@@ -51,8 +54,11 @@ import { DaemonThreadService, type LaunchContext } from "./threads";
 import { ActivityMonitor } from "./threads/activity";
 import { createClaudeProbe } from "./threads/adopt";
 import { BranchTracker } from "./threads/branch-tracker";
+import { ThreadChangesReader } from "./threads/changes";
+import { allowsUnasked, ClaudeSettings } from "./threads/claude-settings";
 import { ElsewhereTracker } from "./threads/elsewhere";
 import { HistoryService } from "./threads/history";
+import { ModelList } from "./threads/models";
 import { PaneMonitor } from "./threads/monitor";
 import { NeedsInputWatcher } from "./threads/needs-input";
 import { ensureTerminalFiles, type TerminalPaths } from "./threads/terminal";
@@ -98,6 +104,8 @@ export interface DaemonOptions {
   laneScanMs?: number;
   /** Branch tracking HEAD read interval (default 15000; 0 disables the timer, hooks still trigger it). */
   branchScanMs?: number;
+  /** How often to look whether a repository's pull requests are due (default 30 s; 0 = off: gh is never run). */
+  pullRequestMs?: number;
   /** Tailscale re-detection period for the remote listener (ADR 0002 C3; default 30 s; 0 = off). */
   tailscalePollMs?: number;
   /** D30 trust probe after launches (default 20 × 500 ms; false = off). */
@@ -179,7 +187,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         const projects = store.listProjects();
         const paths = projects.map((p) => p.repoPath);
         // Workspace children that are symlinks (e.g. into ~/Desktop): their targets need access too.
-        for (const p of projects) if (p.kind === "workspace") paths.push(...childLinkTargets(p.repoPath));
+        for (const p of projects) if (p.kind === "workspace" && !p.home) paths.push(...childLinkTargets(p.repoPath));
         for (const t of store.listThreads({})) {
           if (t.unmanaged) continue;
           if (t.cwd) paths.push(t.cwd);
@@ -255,7 +263,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       }
       return launchContext();
     };
+    const claudeSettings = new ClaudeSettings(config.home, log);
     const launchContext = (): LaunchContext => ({
+      permissions: claudeSettings.get(),
       ...(terminal ? { terminal } : {}),
       claudeBin: config.claudeBin,
       daemonUrl: url,
@@ -268,7 +278,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     let transcripts: Transcripts | undefined;
     let broker: DaemonPermissionBroker | undefined;
     const sessionExists = async (sessionId: string) =>
-      (await transcripts?.tailer.locate(sessionId).catch(() => undefined)) !== undefined;
+      transcripts?.tailer.locate(sessionId).then(
+        (path) => path !== undefined,
+        (err) => err instanceof CcxError && err.code === "conflict", // it exists, more than once
+      ) ?? false;
 
     const worktrees = createWorktreeManager();
     // The trackers' periodic passes: git runs only when a worktree, its branch or its files may have changed.
@@ -300,7 +313,29 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     });
     cleanups.push(() => terminals.stop());
 
+    // Pull requests of the threads' branches, read with the user's gh.
+    const pullRequests =
+      opts.pullRequestMs === 0
+        ? undefined
+        : new PullRequestTracker({
+            store,
+            lanes,
+            bus,
+            clock,
+            gh: createGhRunner(env),
+            git: createBranchGit(),
+            ...(opts.pullRequestMs !== undefined ? { intervalMs: opts.pullRequestMs } : {}),
+            log,
+          });
+    if (pullRequests) cleanups.push(() => pullRequests.stop());
+
+    // What each thread's work changed (git), read only when a client asks; a turn's end makes the answer new.
+    const changes = new ThreadChangesReader({ store, clock });
+    cleanups.push(bus.on("thread.status", (e) => changes.forget(e.payload.threadId)));
+
     let activity: ActivityMonitor | undefined;
+    let turnWatcher: NeedsInputWatcher | undefined;
+    const recheckTurn = (threadId: string, opts?: { ended?: boolean }) => turnWatcher?.recheck(threadId, opts) ?? false;
     let lastRecovery: RecoveryInfo | undefined;
     // Created below (it needs `threads`); the thread service asks it about outside claude processes.
     let elsewhereTracker: ElsewhereTracker | undefined;
@@ -324,12 +359,17 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       laneScan: () => lanes.scan(),
       terminals,
       activities: () => activity?.list() ?? [],
+      pullRequests: () => {
+        pullRequests?.viewed();
+        return pullRequests?.list() ?? [];
+      },
       recovery: () => lastRecovery,
       bus,
       ids,
       clock,
       launch,
       sessionExists,
+      recheckTurn,
       pendingPermissions: (threadId) => broker?.pendingCount(threadId) ?? 0,
       claudePids: (sessionId) => elsewhereTracker?.pidsOf(sessionId) ?? [],
       // Move into ccx: claude processes in a folder, with the session their hooks reported per pid.
@@ -337,6 +377,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       refreshElsewhere: async () => (elsewhereTracker ? elsewhereTracker.scan() : true),
       audit,
       ...(opts.trustProbe !== undefined ? { trustProbe: opts.trustProbe } : {}),
+      ...(env.HOME ? { home: env.HOME } : {}),
       ...(config.worktreeRoot ? { worktreeRoot: config.worktreeRoot } : {}),
       ...(config.branchPrefix ? { branchPrefix: config.branchPrefix } : {}),
       ...(config.syncSessionTitle
@@ -386,17 +427,34 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     cleanups.push(() => elsewhere.stop());
     elsewhereTracker = elsewhere;
 
+    const exporter = createStopExporter({ fallbackDir: config.exportsDir, log });
     const hooks = createHookIngestService({
       onClaudePid: (pid, sid) => elsewhere.notePid(pid, sid),
       // A completed turn proves claude is signed in (settings-based keys, helpers, anything not readable here).
       onTurnCompleted: () => prerequisites.verifySignIn(),
+      recheckTurn,
       store,
       bus,
       threads,
       clock,
       ids,
       exportsDir: config.exportsDir,
+      // The one place a finished turn comes with its reply.
+      exporter: {
+        export: (thread, message, at) => {
+          threads.turnFinished(thread.id, message, at);
+          return exporter.export(thread, message, at);
+        },
+      },
       permissions,
+      allowsUnasked: (thread, request) => {
+        const folders = new Set([request.cwd, thread.cwd, thread.worktreePath].filter((d) => d !== undefined));
+        const own = [...folders].flatMap((d) => [
+          join(d, ".claude/settings.json"),
+          join(d, ".claude/settings.local.json"),
+        ]);
+        return allowsUnasked(claudeSettings.get(), request, [userSettingsPath, MANAGED_SETTINGS, ...own]);
+      },
       agents: tx.agents,
       agentSignals: agentSignalsFromHook,
       // D21: re-read the jsonl for terminal records first, then interrupt what is still open.
@@ -410,6 +468,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       branches: {
         observeHook: (input) => {
           branches.observeHook(input);
+          pullRequests?.observeHook(input);
           const projectId = store.getThread(input.threadId)?.projectId;
           if (projectId) worktreeTracker.observeHook({ ...input, projectId });
         },
@@ -546,6 +605,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       pty,
       lanes,
       terminals,
+      changes,
+      models: new ModelList({ claudeBin: config.claudeBin, cwd: config.home, env, now: () => clock.now() }),
       takeover: (threadId, confirmed) => elsewhere.takeover(threadId, confirmed),
       ready: () => ready,
       // C15 on any remote listener, including one bound later by the C3 re-detection below.
@@ -557,6 +618,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       folderAccess: { list: () => folderAccess.list(), refresh: () => folderAccess.refresh() },
       ...(fullDiskAccess ? { fullDiskAccess: () => fullDiskAccess.current() } : {}),
       pairing,
+      claudeSettings,
       outsideSessions: new OutsideSessions({ home: env.HOME || homedir(), ccxHome: config.home, env }),
       files: remoteFiles,
       history: new HistoryService({ store, tmux }),
@@ -611,7 +673,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       const checks = await Promise.all(
         report.resumed.map(async (id) => {
           const t = store.getThread(id);
-          const sessionId = t?.pendingSessionId ?? t?.activeSessionId;
+          const sessionId = t?.pendingSessionId ?? (t?.resumable ? t.activeSessionId : undefined);
           if (!t || !sessionId) return [id, true] as const; // a new conversation: nothing to resume
           const ok = await threads
             .verifyResumed(id, sessionId, {
@@ -675,6 +737,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         tmux,
         bus,
         clock,
+        onTurnOver: recheckTurn,
         ...(opts.activityMs !== undefined ? { intervalMs: opts.activityMs } : {}),
         log,
       });
@@ -694,6 +757,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         ...(opts.needsInputMs !== undefined ? { intervalMs: opts.needsInputMs } : {}),
         log,
       });
+      turnWatcher = needsInput;
       needsInput.start();
       cleanups.push(() => needsInput.stop());
     }
@@ -701,6 +765,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     terminals.start();
     branches.start();
     worktreeTracker.start();
+    pullRequests?.start();
     elsewhere.start();
     // Terminal tabs titled after what runs in them until the user renames them.
     if (opts.titleMs !== 0) {

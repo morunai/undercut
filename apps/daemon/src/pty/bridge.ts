@@ -261,6 +261,10 @@ class TmuxPtySession implements PtySession {
     this.proc.terminal?.write(data);
   }
 
+  hold(on: boolean): void {
+    this.pacer.hold(on);
+  }
+
   resize(size: PtySize): void {
     if (this.closing) return;
     const { cols, rows } = clampSize(size);

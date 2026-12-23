@@ -5,8 +5,9 @@ import SwiftUI
 // the daemon state (menus, drops) reads it lazily in a closure or a menu view, so a row re-renders only when its
 // own value changes.
 
-/// A thread: its icon with the status around it (`ThreadIconTile`), title, mono elapsed / ago / port / Review; a second
-/// line only while Claude works ("✻ Refactoring… Update LoginStep.tsx") or waits ("Bash · pnpm db:migrate"). Hover: fork and more.
+/// A thread: its icon with the status around it (`ThreadIconTile`), title, "Working 3m" / ago / port / Review. A second
+/// line only for what waits ("Bash · pnpm db:migrate") and for a working thread's own branch, and one for what runs in the
+/// background ("2 agents · 1 shell", unless Settings has the small count). Hover: "…" for the time.
 struct ThreadRow: View {
     @Environment(AppModel.self) private var model
     var row: SidebarRow
@@ -17,20 +18,18 @@ struct ThreadRow: View {
     var now: Date
     @State private var hover = false
     @State private var dropTarget = false
+    /// The background line is out: it waits a moment, so a quick command does not push the rows below down and up again.
+    @State private var backgroundOut = false
+    @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let live = model.store.isConnected
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Group {
-                    if row.glyph == .working {
-                        TimelineView(.aligned(every: 1)) { ctx in
-                            ThreadIconTile(icon: row.icon, state: .working(progress: progress(at: ctx.date)), palette: .mac,
-                                           size: tileSize, live: live)
-                        }
-                    } else {
-                        ThreadIconTile(icon: row.icon, state: row.glyph.iconState(), palette: .mac, size: tileSize, live: live)
-                    }
+                    let state = row.isWorking ? .working(progress: progress) : row.glyph.iconState()
+                    ThreadIconTile(icon: row.icon, state: state, palette: .mac, size: tileSize, live: live)
                 }
                 .frame(width: tileSize, height: tileSize)
                 .iconPicker(.row(row.id), threadId: row.id, edge: .trailing)
@@ -54,26 +53,22 @@ struct ThreadRow: View {
                             .help("Open in another terminal")
                     }
                 }
-                .font(.system(size: row.isFork ? 12 : 12.5, weight: row.dim ? .regular : .medium))
+                .font(.system(size: row.isFork ? 12 : 12.5, weight: row.unread ? .semibold : row.dim ? .regular : .medium))
                 .layoutPriority(1)
                 Spacer(minLength: 2)
                 if !row.lanes.isEmpty && !preview {
                     LanesButton(threadId: row.id, count: row.lanes.count, dirty: row.lanes.count(where: \.dirty), folded: lanesFolded)
                 }
+                if !preview && below != .branch { PullRequestBadge(pullRequests: row.pullRequests, style: .plain) }
                 trailing
             }
             .padding(.leading, 4)
             .padding(.trailing, 6)
             .frame(height: row.isFork && !preview ? 24 : SB.rowHeight)
-            if let l = row.live {
-                LiveLine(live: l)
-                    .padding(.leading, 4 + tileSize + 6)
-                    .padding(.trailing, 10)
-                    .frame(height: 18)
-                    .padding(.top, -3)
-                    .padding(.bottom, 2)
-            }
+            if let below { line(belowLine(below)) }
+            if hasBackgroundLine, backgroundOut { line(BackgroundCount(row: row, spelled: true)) }
         }
+        .task(id: hasBackgroundLine) { await unfoldBackground() }
         .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(rowFill))
         // A waiting row shown under its collapsed group (direction C): amber accent so it reads as "needs you".
         .overlay {
@@ -100,20 +95,20 @@ struct ThreadRow: View {
             .padding(.horizontal, 8).padding(.vertical, 5)
             .background(.regularMaterial, in: .rect(cornerRadius: 6))
         }
-        // Onto another thread: nest it there (same project, no cycles).
+        // Onto another thread: nest it there (same project, no cycles). A terminal of another project: beside it.
         .dropDestination(for: String.self) { items, _ in
-            guard let id = items.first.flatMap(ThreadDrag.threadId), model.store.canNest(id, under: row.id) else { return false }
-            Task { await model.store.moveThread(id, under: row.id) }
-            return true
+            guard let id = items.first.flatMap(ThreadDrag.threadId) else { return false }
+            return model.store.dropThread(id, onRow: row)
         } isTargeted: { dropTarget = $0 }
         .help([row.title, row.live.map { "\($0.verb) \($0.detail)" }, row.place?.text].compactMap { $0 }.joined(separator: "\n"))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(SidebarA11y.rowLabel(row, preview: preview))
         .accessibilityHint("Opens the thread")
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
         .accessibilityAction { model.open(.thread(row.id)) }
         .accessibilityAction(named: "Delete") { model.sheet = .deleteThread(row.id) }
         .accessibilityActions {
+            if let link = row.pullRequests.first?.link { Button("Open Pull Request") { openURL(link) } }
             if !row.lanes.isEmpty && !preview {
                 Button(lanesFolded ? "Show Worktrees" : "Hide Worktrees") { model.toggleLanes(row.id) }
             }
@@ -123,8 +118,8 @@ struct ThreadRow: View {
     private var tileSize: CGFloat { row.isFork && !preview ? 18 : 20 }
 
     private var titleColor: Color {
+        if selected || row.unread { return .white }
         if row.dim { return SB.muted }
-        if selected { return .white }
         return SB.text
     }
 
@@ -135,85 +130,119 @@ struct ThreadRow: View {
         return .clear
     }
 
-    /// The working outline fills as the turn runs (half at two minutes).
-    private func progress(at date: Date) -> Double {
-        guard let since = row.workingSince else { return 0.38 }
-        let s = max(0, date.timeIntervalSince1970 - Double(since) / 1000)
-        return s / (s + 120)
+    private enum Below { case waiting, agents, branch }
+
+    private var below: Below? {
+        if row.isWaiting { return .waiting }
+        guard row.isWorking else { return nil }
+        if row.awaitsAgents && model.compactBackground { return .agents }
+        return row.ownBranch != nil ? .branch : nil
     }
 
-    /// The time / ports / tag, or the ⋯ menu while hovered (Fork lives there and in the right-click menu: a hover
-    /// button for it was easy to mistake and rarely used).
+    private var hasBackgroundLine: Bool {
+        !preview && !model.compactBackground && row.runningAgents + row.runningShells > 0
+    }
+
+    private func unfoldBackground() async {
+        guard hasBackgroundLine else { return backgroundOut = false }
+        let age = row.backgroundSince.map { Date().timeIntervalSince1970 - Double($0) / 1000 } ?? 0
+        if age < 3 {
+            try? await Task.sleep(for: .seconds(3 - max(0, age)))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { backgroundOut = true }
+        } else {
+            backgroundOut = true
+        }
+    }
+
+    private func line(_ content: some View) -> some View {
+        content
+            .font(.system(size: 11))
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 4 + tileSize + 6)
+            .padding(.trailing, 10)
+            .frame(height: 18)
+            .padding(.top, -3)
+            .padding(.bottom, 2)
+    }
+
+    @ViewBuilder private func belowLine(_ kind: Below) -> some View {
+        switch kind {
+        case .waiting:
+            let live = row.live
+            Text([live?.verb, live?.detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                .foregroundStyle(SB.waitingLine)
+        case .agents:
+            Text(row.live?.verb ?? "").foregroundStyle(SB.faint)
+        case .branch:
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.branch").font(.system(size: 9, weight: .medium))
+                    Text(row.ownBranch ?? "").truncationMode(.middle)
+                }
+                .foregroundStyle(SB.faint)
+                PullRequestBadge(pullRequests: row.pullRequests, style: .plain)
+            }
+        }
+    }
+
+    /// Seconds the turn runs, by the sidebar's shared clock.
+    private var elapsed: Int? { row.workingSince.map { max(0, Int(now.timeIntervalSince1970) - $0 / 1000) } }
+
+    /// The working outline fills as the turn runs (half at two minutes).
+    private var progress: Double {
+        guard let elapsed else { return 0.38 }
+        return max(0.08, Double(elapsed) / Double(elapsed + 120))
+    }
+
+    /// Review, tag, ports, then the time. Hovering turns only the time into ⋯, in the same place: the rest stays under
+    /// the pointer and the row keeps its widths (Fork lives in ⋯ and in the right-click menu).
     private var trailing: some View {
-        // At least as wide as "000m", so the title does not change its length when the time gives way to the hover ⋯.
-        // Fixed size: a long title in a narrow sidebar must not squeeze it back to the time's own width.
-        ZStack(alignment: .trailing) {
-            Text("000m").font(SB.mono).hidden()
-            status
+        HStack(spacing: 5) {
+            if row.isWaiting {
+                ReviewButton { model.showTerminal(row.id) }
+            } else if let tag = row.exitTag {
+                Text(tag).font(.system(size: 9.5, weight: .heavy)).tracking(0.4)
+                    .foregroundStyle(SB.failedText)
+                    .padding(.horizontal, 5).frame(height: 16)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(SB.failed.opacity(0.16)))
+            }
+            if !preview, !row.ports.isEmpty { PortChip(ports: row.ports) }
+            if model.compactBackground || preview { BackgroundCount(row: row, spelled: false) }
+            if !preview {
+                ZStack(alignment: .trailing) {
+                    time.opacity(hover ? 0 : 1)
+                    if hover { more }
+                }
+                .frame(minWidth: 22, alignment: .trailing)
+            }
         }
         .fixedSize()
     }
 
-    @ViewBuilder private var status: some View {
-        if hover && !preview {
-            HStack(spacing: 1) {
-                Menu {
-                    ThreadRowMenu(threadId: row.id)
-                } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(sbHex: 0xa6a6ae))
-                        .frame(width: 20, height: 20).contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("More")
-            }
-        } else if row.isWaiting {
-            ReviewButton { model.showTerminal(row.id) }
-        } else if let tag = row.exitTag {
-            Text(tag).font(.system(size: 9.5, weight: .heavy)).tracking(0.4).fixedSize()
-                .foregroundStyle(SB.failedText)
-                .padding(.horizontal, 5).frame(height: 16)
-                .background(RoundedRectangle(cornerRadius: 4).fill(SB.failed.opacity(0.16)))
-        } else {
-            HStack(spacing: 5) {
-                if !row.ports.isEmpty { PortChip(ports: row.ports) }
-                if row.runningAgents > 0 {
-                    Text("◇\(row.runningAgents)").font(SB.mono).foregroundStyle(SB.workingFg).fixedSize()
-                        .help("\(row.runningAgents) running in the background")
-                }
-                if row.glyph == .working, let since = row.workingSince {
-                    TimelineView(.aligned(every: 1)) { ctx in
-                        Text(SidebarTime.elapsed(Int(ctx.date.timeIntervalSince1970) - since / 1000))
-                            .font(SB.mono).monospacedDigit().foregroundStyle(SB.workingText).fixedSize()
-                    }
-                } else if row.ports.isEmpty && row.glyph != .working {
-                    Text(SidebarTime.ago(row.updatedAt, now: now)).font(SB.mono).foregroundStyle(SB.faint).fixedSize()
-                }
-            }
+    private var more: some View {
+        Menu {
+            ThreadRowMenu(threadId: row.id)
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(sbHex: 0xa6a6ae))
+                .frame(width: 20, height: 20).contentShape(Rectangle())
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More")
     }
-}
 
-/// "✻ Refactoring… Update LoginStep.tsx" (terracotta verb) or the waiting request in amber.
-private struct LiveLine: View {
-    var live: SidebarLive
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if live.waiting {
-                Text(live.detail.isEmpty ? live.verb : "\(live.verb) · \(live.detail)")
-                    .foregroundStyle(SB.waitingLine)
-                    .lineLimit(1).truncationMode(.tail)
-            } else {
-                Text("✻ \(live.verb)…").foregroundStyle(SB.verb).fixedSize()
-                if !live.detail.isEmpty {
-                    Text(live.detail).foregroundStyle(SB.faint2).lineLimit(1).truncationMode(.tail)
-                }
-            }
+    @ViewBuilder private var time: some View {
+        if row.isWorking {
+            Text(SidebarTime.working(elapsed)).font(.system(size: 11, weight: .medium)).monospacedDigit()
+                .foregroundStyle(SB.workingText)
+        } else if row.unread {
+            Circle().fill(SB.working).frame(width: 7, height: 7).padding(.trailing, 2).help("Not read yet")
+        } else {
+            Text(SidebarTime.ago(row.updatedAt, now: now)).font(SB.mono).foregroundStyle(SB.faint)
         }
-        .font(SB.mono)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -237,6 +266,13 @@ private struct ReviewButton: View {
         .onHover { hover = $0 }
         .help("Open the request Claude is waiting on")
         .accessibilityLabel("Review")
+    }
+}
+
+extension View {
+    /// Buttons that come with the pointer keep their place: showing them moves nothing.
+    func shownOnHover(_ hover: Bool) -> some View {
+        opacity(hover ? 1 : 0).allowsHitTesting(hover).animation(.easeOut(duration: 0.1), value: hover)
     }
 }
 
@@ -295,6 +331,7 @@ private struct LanesButton: View {
         .buttonStyle(.plain)
         .fixedSize()
         .onHover { hover = $0 }
+        .accessibilityLabel("Worktrees, \(count), \(folded ? "hidden" : "shown")")
         .help("\(count) worktree\(count == 1 ? "" : "s") of this thread\(dirty > 0 ? ", \(dirty) with uncommitted changes" : "")"
               + "\n\(folded ? "Click to show them" : "Click to hide them")")
     }
@@ -406,10 +443,11 @@ struct WorktreeRow: View {
                 Text("●").font(.system(size: 8)).foregroundStyle(SB.waiting).help("Uncommitted changes")
             }
             Spacer(minLength: 0)
-            if hover {
+            HStack(spacing: 8) {
                 RowAction(symbol: "apple.terminal", help: "Open Terminal Here") { open(.terminal) }
                 RowAction(symbol: "sparkle", help: "Start Claude Here") { open(.claude) }
             }
+            .shownOnHover(hover)
         }
         .padding(.horizontal, 6)
         .padding(.leading, 14)
@@ -418,6 +456,12 @@ struct WorktreeRow: View {
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture { model.showWorktree(worktree.path, projectId: worktree.projectId) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Worktree \(worktree.name)\(worktree.dirty ? ", uncommitted changes" : "")")
+        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+        .accessibilityAction { model.showWorktree(worktree.path, projectId: worktree.projectId) }
+        .accessibilityAction(named: "Open Terminal Here") { open(.terminal) }
+        .accessibilityAction(named: "Start Claude Here") { open(.claude) }
         .help("\(worktree.path)\n\(worktree.owned ? "Made by \(Brand.name)" : "A worktree made outside \(Brand.name)")")
         .contextMenu {
             Button("Open Terminal Here") { open(.terminal) }
@@ -470,8 +514,11 @@ struct GroupHeader: View {
                 .onAppear { draft = g.name }
             } else {
                 GroupChipLabel(name: g.name, color: g.color)
-                    .onTapGesture(count: 2) { model.renamingGroup = g.id }
-                    .onTapGesture { model.toggleGroup(g.id) }
+                    .onTapGesture {
+                        // The first click folds at once; a second one takes that back and renames.
+                        model.toggleGroup(g.id)
+                        if Click.count == 2 { model.renamingGroup = g.id }
+                    }
                     .draggable(GroupDrag.payload(g.id)) { GroupChipLabel(name: g.name, color: g.color) }
                     .help("Double-click to rename · drag to reorder")
             }
@@ -512,7 +559,7 @@ struct GroupHeader: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .opacity(hover ? 1 : 0)
+            .shownOnHover(hover)
             .help("New thread in \(g.name)")
         }
         .padding(.leading, 2)
@@ -527,9 +574,7 @@ struct GroupHeader: View {
         .dropDestination(for: String.self) { items, _ in
             guard let payload = items.first else { return false }
             if let tid = ThreadDrag.threadId(payload) {
-                guard model.store.thread(tid)?.projectID == projectId else { return false }
-                Task { await model.store.moveThread(tid, toGroup: g.id) }
-                return true
+                return model.store.dropThread(tid, onGroup: g.id, inProject: projectId)
             }
             if let gid = GroupDrag.groupId(payload), gid != g.id, model.store.group(gid)?.projectId == projectId {
                 Task { await model.store.moveGroup(gid, to: g.order) }
@@ -554,7 +599,7 @@ struct GroupHeader: View {
     }
 }
 
-/// Rename, colour, order, new thread, delete.
+/// Rename, color, order, new thread, delete.
 struct GroupMenuItems: View {
     @Environment(AppModel.self) private var model
     var groupId: String
@@ -566,15 +611,12 @@ struct GroupMenuItems: View {
             NewThreadMenuItems(projectId: projectId, groupId: g.id)
             Divider()
             Button("Rename Group") { model.renamingGroup = g.id }
-            Menu("Color") {
+            Picker("Color", selection: Binding(get: { g.color }, set: { c in Task { await model.store.recolorGroup(g.id, c) } })) {
                 ForEach(GroupColor.allCases, id: \.self) { c in
-                    Button {
-                        Task { await model.store.recolorGroup(g.id, c) }
-                    } label: {
-                        Label { Text(c.label + (c == g.color ? "  ✓" : "")) } icon: { Image(nsImage: c.menuImage) }
-                    }
+                    Label { Text(c.label) } icon: { Image(nsImage: c.menuImage) }.tag(c)
                 }
             }
+            .pickerStyle(.menu)
             Button(g.collapsed ? "Expand" : "Collapse") { model.toggleGroup(g.id) }
             Divider()
             Button("Move Up") { Task { await model.store.moveGroup(g.id, to: g.order - 1) } }.disabled(g.order == 0)
@@ -614,9 +656,8 @@ struct NoGroupLabel: View {
             .padding(.top, 2)
             .contentShape(Rectangle())
             .dropDestination(for: String.self) { items, _ in
-                guard let tid = items.first.flatMap(ThreadDrag.threadId), model.store.thread(tid)?.projectID == projectId else { return false }
-                Task { await model.store.moveThread(tid, toGroup: nil) }
-                return true
+                guard let tid = items.first.flatMap(ThreadDrag.threadId) else { return false }
+                return model.store.dropThread(tid, onGroup: nil, inProject: projectId)
             } isTargeted: { dropTarget = $0 }
     }
 }
@@ -677,8 +718,50 @@ func confirmAlert(title: String, message: String, button: String) -> Bool {
     return alert.runModal() == .alertFirstButtonReturn
 }
 
+/// What a thread runs besides its own turn: its subagents, and its background commands (often a dev server that runs all
+/// day, so quieter). Spelled out on its own line, or as two small numbers beside the title. Beside a row that waits for its
+/// agents only the shells: the line below already tells the agents.
+private struct BackgroundCount: View {
+    let row: SidebarRow
+    let spelled: Bool
+
+    var body: some View {
+        let agents = row.awaitsAgents && !spelled ? 0 : row.runningAgents
+        if agents + row.runningShells > 0 {
+            HStack(spacing: spelled ? 9 : 6) {
+                if agents > 0 { count(agents, "agent", "person.2.fill", SB.workingFg) }
+                if row.runningShells > 0 { count(row.runningShells, "shell", "apple.terminal", SB.muted) }
+            }
+            .contentShape(Rectangle())
+            .help(help)
+        }
+    }
+
+    private func count(_ n: Int, _ word: String, _ symbol: String, _ color: Color) -> some View {
+        HStack(spacing: spelled ? 4 : 2.5) {
+            Image(systemName: symbol).font(.system(size: 9, weight: .medium))
+            if spelled { Text("\(n) \(word)\(n == 1 ? "" : "s")") } else { Text("\(n)").font(SB.mono) }
+        }
+        .foregroundStyle(color)
+    }
+
+    private var help: String {
+        let names = row.background.prefix(8).map { "• " + ($0.count > 70 ? $0.prefix(69) + "…" : $0) }
+        let more = row.background.count - names.count
+        return (["\(SidebarA11y.backgroundText(row) ?? "") running in the background"] + names + (more > 0 ? ["and \(more) more"] : []))
+            .joined(separator: "\n")
+    }
+}
+
 /// VoiceOver text of sidebar rows.
 enum SidebarA11y {
+    /// "2 agents, 1 shell", or nil when nothing runs.
+    static func backgroundText(_ row: SidebarRow) -> String? {
+        let parts = [(row.runningAgents, "agent"), (row.runningShells, "shell")].filter { $0.0 > 0 }
+            .map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
     static func rowLabel(_ row: SidebarRow, preview: Bool) -> String {
         var parts = [row.title]
         if row.isFork && !preview { parts.append("fork") }
@@ -687,7 +770,9 @@ enum SidebarA11y {
             parts.append(live.detail.isEmpty ? live.verb : "\(live.verb) \(live.detail)")
         }
         if !row.ports.isEmpty { parts.append("port\(row.ports.count == 1 ? "" : "s") \(row.ports.map(String.init).joined(separator: ", "))") }
-        if row.runningAgents > 0 { parts.append("\(row.runningAgents) running in the background") }
+        if let background = backgroundText(row) { parts.append("\(background) running in the background") }
+        if let pr = row.pullRequests.first { parts.append(pr.spoken) }
+        if row.unread { parts.append("not read yet") }
         if row.pinned { parts.append("pinned") }
         if let place = row.place, place != .shell { parts.append(place.text) }
         if let icon = row.pickedIcon { parts.append("icon: \(icon)") }

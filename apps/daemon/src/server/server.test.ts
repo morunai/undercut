@@ -75,6 +75,9 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.updateThread.method, routePath("updateThread", { id: "thr_a" }), { title: "t" }],
   [ROUTES.openThread.method, routePath("openThread", { id: "thr_a" })],
   [ROUTES.prompt.method, routePath("prompt", { id: "thr_a" }), { text: "hi" }],
+  [ROUTES.interruptThread.method, routePath("interruptThread", { id: "thr_a" })],
+  [ROUTES.models.method, ROUTES.models.path],
+  [ROUTES.setModel.method, routePath("setModel", { id: "thr_a" }), { effort: "high" }],
   [ROUTES.fork.method, routePath("fork", { id: "thr_a" }), {}],
   [ROUTES.deleteThread.method, routePath("deleteThread", { id: "thr_a" })],
   [ROUTES.threadDeletePreview.method, routePath("threadDeletePreview", { id: "thr_a" })],
@@ -93,6 +96,7 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.renameBranch.method, routePath("renameBranch", { id: "thr_a" }), { name: "x" }],
   [ROUTES.moveWorktree.method, routePath("moveWorktree", { id: "thr_a" }), {}],
   [ROUTES.trustThread.method, routePath("trustThread", { id: "thr_a" })],
+  [ROUTES.threadChanges.method, routePath("threadChanges", { id: "thr_a" })],
   [ROUTES.transcript.method, routePath("transcript", { id: "thr_a" })],
   [ROUTES.media.method, routePath("media", { id: "thr_a" })],
   [ROUTES.history.method, routePath("history", { id: "thr_a" })],
@@ -101,6 +105,8 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.adoptThread.method, routePath("adoptThread", { id: "thr_a" })],
   [ROUTES.adoptCheck.method, routePath("adoptCheck", { id: "thr_a" })],
   [ROUTES.outsideSessions.method, ROUTES.outsideSessions.path],
+  [ROUTES.claudeSettings.method, ROUTES.claudeSettings.path],
+  [ROUTES.setClaudeSettings.method, ROUTES.setClaudeSettings.path, { skipPermissions: true, skipLastChecks: false }],
   [ROUTES.setOutsideSessions.method, ROUTES.setOutsideSessions.path, { enabled: true }],
   [ROUTES.takeoverThread.method, routePath("takeoverThread", { id: "thr_a" })],
   [ROUTES.pty.method, routePath("pty", { id: "thr_a" })],
@@ -357,6 +363,13 @@ describe("routes", () => {
     });
     expect([400, 413]).toContain(big.status);
     expect(hooks.received).toEqual([]);
+  });
+
+  test("POST /v1/threads/:id/interrupt", async () => {
+    const res = await call("POST", routePath("interruptThread", { id: "thr_a" }));
+    expect([res.status, await res.json()]).toEqual([200, { ok: true }]);
+    expect(threads.calls[0]).toEqual({ method: "interruptThread", args: ["thr_a"] });
+    expect((await call("POST", routePath("interruptThread", { id: "thr_missing" }))).status).toBe(404);
   });
 
   test("POST /v1/threads/:id/prompt", async () => {
@@ -701,6 +714,71 @@ describe("listener classes (ADR 0002 D1, D14, D18)", () => {
       expect(res?.status).toBe(404);
     }
     expect((await hit("GET", ROUTES.state.path))?.status).toBe(200);
+  });
+
+  test("what Claude may do without asking is changed on the Mac itself only", async () => {
+    let held = { skipPermissions: false, skipLastChecks: false };
+    const make = (listener: "local" | "remote") =>
+      createFetchHandler({
+        token: TOKEN,
+        listener,
+        threads: new FakeThreadService(new InMemoryEventBus()),
+        hooks: new FakeHookIngest(),
+        health: { version: "x", startedAt: 0 },
+        claudeSettings: {
+          get: () => held,
+          set: (next) => {
+            held = next;
+            return held;
+          },
+        },
+      });
+    const put = async (listener: "local" | "remote", body: object) => {
+      const host = listener === "local" ? "127.0.0.1" : "100.64.0.5";
+      const res = await make(listener)(
+        new Request(`http://${host}:47800${ROUTES.setClaudeSettings.path}`, {
+          method: "PUT",
+          headers: { ...AUTH, host: `${host}:47800`, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        server,
+      );
+      return res?.status;
+    };
+    const on = { skipPermissions: true, skipLastChecks: false };
+    expect(await put("remote", on)).toBe(403);
+    expect(held.skipPermissions).toBe(false);
+    expect(await put("local", { skipPermissions: "yes" })).toBe(400);
+    expect(await put("local", on)).toBe(200);
+    expect(held).toEqual(on);
+  });
+
+  test("a long answer to another device is compressed when it can read that; short ones and loopback are not", async () => {
+    const many = new FakeThreadService(new InMemoryEventBus());
+    for (let i = 0; i < 40; i++) many.threads.set(`thr_${i}`, fakeThread(`thr_${i}`));
+    const make = (listener: "local" | "remote") =>
+      createFetchHandler({ token: TOKEN, listener, threads: many, health: { version: "x", startedAt: 0 } });
+    const get = (listener: "local" | "remote", path: string, encoding?: string) =>
+      make(listener)(
+        new Request(`http://${listener === "local" ? "127.0.0.1" : "100.64.0.5"}:47800${path}`, {
+          headers: { ...AUTH, ...(encoding ? { "accept-encoding": encoding } : {}) },
+        }),
+        server,
+      );
+    const plain = await (await get("remote", ROUTES.state.path))?.text();
+    const res = (await get("remote", ROUTES.state.path, "gzip, deflate")) as Response;
+    expect(res.headers.get("content-encoding")).toBe("gzip");
+    const packed = new Uint8Array(await res.arrayBuffer());
+    expect(packed.length * 5).toBeLessThan((plain as string).length);
+    expect(new TextDecoder().decode(Bun.gunzipSync(packed))).toBe(plain as string);
+    for (const [listener, path] of [
+      ["local", ROUTES.state.path],
+      ["remote", ROUTES.health.path],
+    ] as const) {
+      const other = (await get(listener, path, "gzip")) as Response;
+      expect(other.headers.get("content-encoding"), path).toBeNull();
+      expect(await other.json()).toBeDefined();
+    }
   });
 
   test("PTY over Tailscale (DECISIONS 2026-12-13): thread and lane PTYs upgrade on the remote listener, behind every guard", async () => {

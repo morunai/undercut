@@ -21,6 +21,7 @@ import { InMemoryEventBus } from "../events";
 import { createWorktreeManager } from "../git";
 import { createHookIngestService } from "../hooks";
 import { createIdProvider } from "../ids";
+import type { LaunchMode } from "../interfaces";
 import { createRecovery } from "../recovery";
 import { createStore, type SqliteStore } from "../store";
 import { fakeClaudeBin, tempDir } from "../testing";
@@ -82,10 +83,10 @@ describe("claude shim", () => {
       CLAUDECODE: "1",
     };
     expect(runShim(shim, ["--resume", "abc"], env)).toBe(
-      "real: --settings /h/launch-settings.json --mcp-config /h/mcp.json --resume abc hooks=1 cc=",
+      "real: --mcp-config=/h/mcp.json --settings /h/launch-settings.json --resume abc hooks=1 cc=",
     );
     // The real claude is found on PATH past the shim itself, or taken from CCX_REAL_CLAUDE.
-    expect(runShim(shim, [], { ...env, CCX_REAL_CLAUDE: real })).toContain("real: --settings");
+    expect(runShim(shim, [], { ...env, CCX_REAL_CLAUDE: real })).toContain("real: --mcp-config=");
   });
 
   test("in a ccx terminal: claude gets CLAUDE_CODE_TMUX_TRUECOLOR=1 unless the user set it", () => {
@@ -103,6 +104,7 @@ describe("claude shim", () => {
     expect(runShim(shim, ["hi"], base)).toBe("real: hi hooks= cc=");
     const env = { ...base, CCX_THREAD_ID: "thr_t", CCX_SETTINGS: "/s" };
     expect(runShim(shim, ["mcp", "list"], env)).toBe("real: mcp list hooks= cc=");
+    expect(runShim(shim, ["attach", "a1"], env)).toBe("real: attach a1 hooks= cc=");
     expect(runShim(shim, ["--version"], env)).toBe("real: --version hooks= cc=");
     expect(runShim(shim, ["-p", "2+2"], env)).toBe("real: -p 2+2 hooks= cc=");
     expect(runShim(shim, ["x", "--print"], env)).toBe("real: x --print hooks= cc=");
@@ -238,10 +240,12 @@ describe("terminal launch spec", () => {
 
   test("recovery resumes a running claude once; other kinds still launch claude", () => {
     const running = { ...thread, claudeRunning: true, activeSessionId: "sess-1" };
-    expect(
-      buildThreadLaunch(ctx, running, { kind: "new" }, undefined, { recovering: true }).env.CCX_RESUME_SESSION,
-    ).toBe("sess-1");
-    expect(buildThreadLaunch(ctx, running, { kind: "new" }).env.CCX_RESUME_SESSION).toBeUndefined();
+    const resume = { kind: "resume", sessionId: "sess-1" } as const;
+    const resumed = (mode: LaunchMode, opts = {}) =>
+      buildThreadLaunch(ctx, running, mode, undefined, opts).env.CCX_RESUME_SESSION;
+    expect(resumed(resume, { recovering: true })).toBe("sess-1");
+    expect(resumed({ kind: "new" }, { recovering: true })).toBeUndefined(); // it never had a message
+    expect(resumed(resume)).toBeUndefined();
     const claude = buildThreadLaunch(ctx, { ...thread, kind: "task" }, { kind: "new" });
     expect(claude.cmd.slice(-4)).toEqual(["--mcp-config", "/h/mcp.json", "--settings", "/h/launch-settings.json"]);
     expect(() => buildTerminalLaunch({ ...ctx, terminal: undefined }, thread)).toThrow(CcxError);
@@ -425,6 +429,21 @@ describe("terminal threads in tmux", () => {
     expect(res.stopped?.every((p) => p.what === "shell")).toBe(true);
     expect(res.keptWorktree).toBeUndefined();
     expect(existsSync(join(repo, "f"))).toBe(true);
+  });
+
+  test("the preview says which program has the tab's keyboard, and none at the prompt or for a background job", async () => {
+    const { thread } = await svc.createThread({ repoPath: repo, kind: "terminal", title: "busy" });
+    const typedTo = async () =>
+      (await svc.previewDeleteThread(thread.id, { force: false })).processes
+        .filter((p) => p.foreground)
+        .map((p) => p.command);
+    type(thread.tmuxWindow, "sleep 60 & echo ready-$((1+1))");
+    await until(thread.tmuxWindow, "ready-2");
+    expect(await typedTo()).toEqual([]);
+    type(thread.tmuxWindow, "sleep 61");
+    for (let i = 0; i < 50 && (await typedTo()).length === 0; i++) await Bun.sleep(50);
+    expect(await typedTo()).toEqual(["sleep 61"]);
+    await svc.deleteThread(thread.id, { force: true });
   });
 
   test("prompts go to claude only while it is the foreground job; a stale claudeRunning is cleared", async () => {

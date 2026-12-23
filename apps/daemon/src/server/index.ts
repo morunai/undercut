@@ -72,6 +72,9 @@ export interface ServerOptions {
   takeover?: HttpDeps["takeover"];
   /** Child terminals: /v1/threads/:id/terminals, /v1/terminals/:id[/pty]. Absent → 501. */
   terminals?: HttpDeps["terminals"];
+  /** GET /v1/threads/:id/changes. Absent → 501. */
+  changes?: HttpDeps["changes"];
+  models?: HttpDeps["models"];
   /** C15: Tailscale whois check for the remote listener (see config/whois.ts). */
   peerCheck?: (ip: string) => Promise<PeerVerdict>;
   /** Startup gate: 503 on every route but /v1/health until it returns true. */
@@ -92,6 +95,8 @@ export interface ServerOptions {
   shells?: HttpDeps["shells"];
   /** Terminal history search and scrolling. */
   history?: HttpDeps["history"];
+  /** GET/PUT /v1/settings/claude. */
+  claudeSettings?: HttpDeps["claudeSettings"];
   /** GET/PUT /v1/settings/outside-sessions. */
   outsideSessions?: HttpDeps["outsideSessions"];
   /** GET /v1/fs/*, POST /v1/uploads (files/service.ts). */
@@ -154,9 +159,12 @@ export function startServer(opts: ServerOptions): RunningServer {
       ...(opts.lanes ? { lanes: opts.lanes } : {}),
       ...(opts.takeover ? { takeover: opts.takeover } : {}),
       ...(opts.terminals ? { terminals: opts.terminals } : {}),
+      ...(opts.changes ? { changes: opts.changes } : {}),
+      ...(opts.models ? { models: opts.models } : {}),
       ...(opts.folderAccess ? { folderAccess: opts.folderAccess } : {}),
       ...(opts.fullDiskAccess ? { fullDiskAccess: opts.fullDiskAccess } : {}),
       ...(opts.pairing ? { pairing: opts.pairing } : {}),
+      ...(opts.claudeSettings ? { claudeSettings: opts.claudeSettings } : {}),
       ...(opts.outsideSessions ? { outsideSessions: opts.outsideSessions } : {}),
       ...(opts.history ? { history: opts.history } : {}),
       ...(opts.files ? { files: opts.files } : {}),
@@ -284,6 +292,10 @@ function combinedWebSocket(
     message(ws, msg) {
       const { h, ws: w } = pick(ws);
       (h.message as (ws: ServerWebSocket<unknown>, m: string | Buffer) => void)(w as ServerWebSocket<unknown>, msg);
+    },
+    // Only terminals wait for it (pty/ws.ts); a lagging event stream is closed instead.
+    drain(ws) {
+      if (isPtyWsData(ws.data)) pty?.drain?.(ws as ServerWebSocket<PtyWsData>);
     },
     close(ws, code, reason) {
       const { h, ws: w } = pick(ws);

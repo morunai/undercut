@@ -13,6 +13,7 @@ import type {
   Project,
   StateSnapshot,
   Thread,
+  ThreadChangesResponse,
   TranscriptPage,
 } from "@ccx/protocol";
 import { runCli } from "../src/cli/run";
@@ -324,6 +325,13 @@ test("ADR 0003: workspace project, claude at its root, an observed lane, its she
     thread.id,
   );
   expect(lanes).toMatchObject([{ threadId: thread.id, worktreePath: lanePath, branch: "feat/login" }]);
+  // A finished turn stays unread until an app says it showed the thread.
+  const unread = async () =>
+    (await api<StateSnapshot>("GET", "/v1/state")).body.threads.find((t) => t.id === thread.id)?.unread;
+  await hook("Stop", thread.id, { session_id: "ws-1", last_assistant_message: "Lane ready.\n\n**Merge it?**" });
+  await until(async () => (await unread())?.text === "Merge it?");
+  expect((await api("PATCH", `/v1/threads/${thread.id}`, { read: true })).status).toBe(200);
+  expect(await unread()).toBeUndefined();
   const laneId = lanes[0]?.id as string;
   expect((await api<StateSnapshot>("GET", "/v1/state")).body.lanes?.map((l) => l.id)).toEqual([laneId]);
 
@@ -433,6 +441,15 @@ test("child terminals: create over HTTP, a phone-only PTY sizes it, listed in st
   const term = made.body.terminal;
   expect(term).toMatchObject({ threadId: t.id, cwd: repo });
   expect((await api("POST", `/v1/threads/${t.id}/terminals`, { cwd: "/" })).status).toBe(400);
+
+  // The files its work changed, read on request.
+  writeFileSync(join(repo, "notes.md"), "one\ntwo\n");
+  const changed = await api<ThreadChangesResponse>("GET", `/v1/threads/${t.id}/changes`);
+  expect(changed.body.changes).toMatchObject({
+    folder: repo,
+    files: [{ path: "notes.md", added: 2, removed: 0, uncommitted: true }],
+    uncommitted: { files: 1, added: 2, removed: 0 },
+  });
 
   const ws = new WebSocket(
     `${daemon?.url.replace("http", "ws")}/v1/terminals/${term.id}/pty?cols=52&rows=19&role=viewer`,

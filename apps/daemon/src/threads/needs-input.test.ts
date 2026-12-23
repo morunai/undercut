@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { PERMISSION_EXPIRY_MS, type ThreadStatus } from "@ccx/protocol";
+import { PERMISSION_EXPIRY_MS, type ThreadStatus, type TranscriptMessage } from "@ccx/protocol";
 import { ManualClock } from "../clock";
 import { InMemoryEventBus } from "../events";
 import type { BusEvent } from "../interfaces";
@@ -35,6 +35,8 @@ let screen: string;
 const noTimers: TimerApi = { set: () => 0, clear: () => undefined };
 
 const threads = {
+  finished: [] as string[],
+  turnFinished: (id: string) => void threads.finished.push(id),
   setStatus(id: string, status: ThreadStatus) {
     const before = store.getThread(id);
     const t = store.updateThread(id, { status });
@@ -132,6 +134,46 @@ describe("needs_input watcher", () => {
     );
     expect(res.ok).toBe(true);
     expect(pasted).toEqual(["try again"]);
+  });
+
+  test("answered in the terminal: the call's result in the transcript takes its card away, and only its card", async () => {
+    const base = { uuid: "u", sessionId: "s1", ts: T0 };
+    const use = (toolUseId: string, name: string, input: Record<string, unknown>) =>
+      ({ ...base, kind: "tool_use", toolUseId, name, input }) as TranscriptMessage;
+    const result = (toolUseId: string) =>
+      ({ ...base, kind: "tool_result", toolUseId, content: "ok", isError: false }) as TranscriptMessage;
+    const append = (...messages: TranscriptMessage[]) =>
+      bus.publish("transcript.appended", { threadId: "thr_a", sessionId: "s1", messages }, "thr_a");
+    const ask = (toolName: string, toolInput: Record<string, unknown>) =>
+      broker.create({ threadId: "thr_a", sessionId: "s1", toolName, toolInput });
+    const long = "x".repeat(5000);
+    // The transcript has the input as Claude wrote it, cut where it is long; the hook the defaults too.
+    append(
+      use("t1", "Edit", { file_path: "/a", old_string: "1", new_string: `${long.slice(0, 2000)}…` }),
+      use("t2", "Edit", { file_path: "/b", old_string: "1", new_string: "2" }),
+      use("t3", "AskUserQuestion", { questions: [{ question: "Q?", options: [{ label: "A" }] }] }),
+      use("t4", "Read", { file_path: "/a" }),
+    );
+    const a = ask("Edit", { file_path: "/a", old_string: "1", new_string: long, replace_all: false });
+    const b = ask("Edit", { file_path: "/b", old_string: "1", new_string: "2", replace_all: false });
+    const q = ask("AskUserQuestion", {
+      questions: [{ question: "Q?", options: [{ label: "A" }], multiSelect: false }],
+    });
+    const open = () =>
+      store
+        .listPermissions({ threadId: "thr_a", status: ["pending"] })
+        .map((p) => p.id)
+        .sort();
+    append(result("t4"), result("t_unknown"));
+    expect(open()).toEqual([a.id, b.id, q.id].sort());
+    append(result("t2"));
+    expect(open()).toEqual([a.id, q.id].sort());
+    expect(store.getPermission(b.id)).toMatchObject({ status: "cancelled", decidedBy: "terminal" });
+    append(result("t1"));
+    expect(thread()?.status).toBe("needs_input");
+    append(result("t3"));
+    expect(open()).toEqual([]);
+    expect(thread()?.status).toBe("working");
   });
 
   test("an expired request with the dialog still up: needs_input with a terminal-only pendingInput", async () => {
@@ -243,5 +285,152 @@ describe("needs_input watcher", () => {
     store.updateThread("thr_a", { pendingInput: { kind: "terminal", text: "x", since: 1 } });
     threads.setStatus("thr_a", "working");
     expect(thread()?.pendingInput).toBeUndefined();
+  });
+});
+
+describe("turns whose end no hook tells", () => {
+  test("interrupted: at its prompt twice → idle; resumed with a queued prompt → stays working", async () => {
+    screen = PROMPT;
+    watcher.recheck("thr_a");
+    await watcher.check();
+    expect(thread()?.status).toBe("working");
+    await watcher.check();
+    expect(thread()?.status).toBe("idle");
+    expect(watcher.watching).toEqual([]);
+
+    threads.setStatus("thr_a", "working");
+    screen = BUSY;
+    watcher.recheck("thr_a");
+    await watcher.check();
+    await watcher.check();
+    expect(thread()?.status).toBe("working");
+    expect(watcher.watching).toEqual([]);
+  });
+
+  test("the previous turn's Stop came after the next prompt: still busy → working again", async () => {
+    threads.setStatus("thr_a", "idle");
+    screen = BUSY;
+    await watcher.check();
+    expect(thread()?.status).toBe("idle"); // an idle thread is not watched
+    watcher.recheck("thr_a");
+    await watcher.check();
+    await watcher.check();
+    expect(thread()?.status).toBe("working");
+  });
+
+  test("after a Stop: busy with the queued prompt → working all along, also with a draft in the box", async () => {
+    screen = BUSY.replace(" · esc to interrupt", "").replace("❯ ", "❯ next idea");
+    expect(watcher.recheck("thr_a", { ended: true })).toBe(true);
+    await watcher.check();
+    await watcher.check();
+    expect(thread()?.status).toBe("working");
+    expect(events.filter((e) => e.type === "thread.status")).toEqual([]);
+  });
+
+  test("a draft in the box hides the footer: a reply being written is not the end, a screen that rests is", async () => {
+    const reply = (n: number) => [`⏺ Line ${n}.`, "", "─".repeat(40), "❯ next idea", "─".repeat(40)].join("\n");
+    watcher.recheck("thr_a", { ended: true });
+    for (let n = 0; n < 3; n++) {
+      screen = reply(n);
+      await watcher.check();
+    }
+    expect(thread()?.status).toBe("working");
+    expect(watcher.watching).toEqual([]);
+    watcher.recheck("thr_a", { ended: true });
+    for (let n = 0; n < 3; n++) await watcher.check();
+    expect(thread()?.status).toBe("idle");
+  });
+
+  test("a daemon that starts: an idle thread whose turn began meanwhile works, one at its prompt stays", async () => {
+    threads.setStatus("thr_a", "idle");
+    store.insertThread(makeThread({ id: "thr_tab", kind: "terminal", status: "idle", tmuxPaneId: "%2" }));
+    await watcher.stop();
+    const start = async () => {
+      watcher.start();
+      expect(watcher.watching).toEqual(["thr_a"]); // a tab without claude shows nothing of claude's
+      await watcher.check();
+      await watcher.check();
+      expect(watcher.watching).toEqual([]);
+      await watcher.stop();
+      return thread()?.status;
+    };
+    screen = PROMPT;
+    expect(await start()).toBe("idle");
+    screen = BUSY;
+    expect(await start()).toBe("working");
+  });
+
+  test("a turn that ended without a Stop is reported as finished; an interrupted one, or after a Stop, is not", async () => {
+    const DONE = ["✻ Brewed for 3s · done 10:00 AM", "", "─".repeat(40), "❯ ", "─".repeat(40)].join("\n");
+    const run = async (shown: string, ended: boolean) => {
+      threads.setStatus("thr_a", "working");
+      threads.finished = [];
+      screen = shown;
+      watcher.recheck("thr_a", { ended });
+      await watcher.check();
+      await watcher.check();
+      expect(thread()?.status).toBe("idle");
+      return threads.finished;
+    };
+    expect(await run(DONE, false)).toEqual(["thr_a"]);
+    expect(await run(DONE, true)).toEqual([]);
+    expect(await run(PROMPT, false)).toEqual([]);
+  });
+
+  test("after a Stop: a screen that never tells means idle", async () => {
+    screen = "a menu";
+    watcher.recheck("thr_a", { ended: true });
+    await watcher.check();
+    await watcher.check();
+    expect(thread()?.status).toBe("working");
+    clock.advance(6_000);
+    await watcher.check();
+    expect(thread()?.status).toBe("idle");
+    expect(watcher.watching).toEqual([]);
+  });
+
+  test("a second trigger does not start the count again", async () => {
+    await watcher.stop();
+    watcher = new NeedsInputWatcher({
+      store,
+      bus,
+      threads,
+      tmux: { capturePane: async () => screen },
+      clock,
+      intervalMs: 60_000,
+      recheckDelaysMs: [5, 60],
+    });
+    watcher.start();
+    screen = PROMPT;
+    watcher.recheck("thr_a");
+    await Bun.sleep(30);
+    expect(watcher.recheck("thr_a")).toBe(true);
+    await Bun.sleep(60);
+    expect(thread()?.status).toBe("idle");
+  });
+
+  test("no pane, no answer", () => {
+    store.updateThread("thr_a", { tmuxPaneId: null });
+    expect(watcher.recheck("thr_a", { ended: true })).toBe(false);
+  });
+
+  test("Claude's own line about an interruption starts the check, an old one does not", async () => {
+    screen = PROMPT;
+    const appended = (ts: number) =>
+      bus.publish(
+        "transcript.appended",
+        {
+          threadId: "thr_a",
+          sessionId: "s1",
+          messages: [{ kind: "user", uuid: "u", sessionId: "s1", ts, text: "[Request interrupted by user]" }],
+        },
+        "thr_a",
+      );
+    appended(T0 - 3_600_000);
+    expect(watcher.watching).toEqual([]);
+    appended(clock.now());
+    await watcher.check();
+    await watcher.check();
+    expect(thread()?.status).toBe("idle");
   });
 });

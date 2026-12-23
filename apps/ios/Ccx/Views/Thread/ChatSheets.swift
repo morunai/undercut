@@ -12,20 +12,31 @@ enum ChatSheet: Hashable, Identifiable {
     /// A Task / Agent call (`Agent.id` is its tool_use id).
     case agent(threadId: String, toolUseId: String)
     case thinking(TranscriptKey, uuid: String)
+    /// What Claude Code kept of the conversation when it compacted it.
+    case summary(TranscriptKey, uuid: String)
     case background(threadId: String)
     /// Context window and plan limits ("Usage"), from the statuslines.
     case usage(threadId: String)
 
     var id: Self { self }
 
+    var threadId: String {
+        switch self {
+        case .tool(let key, _), .steps(let key, _), .thinking(let key, _), .summary(let key, _): key.threadId
+        case .agent(let id, _), .background(let id), .usage(let id): id
+        }
+    }
+
     /// One call opens its own sheet; several open the list of steps.
+    /// Nil when there is nothing to see (thoughts Claude Code left without text).
     static func forGroup(_ key: TranscriptKey, id: String, items: [ChatItem]) -> ChatSheet? {
+        guard ChatItem.hasSteps(items) else { return nil }
         let tools = items.compactMap { item -> TranscriptMessage? in
             if case .tool(let use, _) = item { return use }
             return nil
         }
         if tools.count == 1, let use = tools.first { return .tool(key, useId: use.uuid) }
-        if tools.isEmpty, case .thinking(let m)? = items.first { return .thinking(key, uuid: m.uuid) }
+        if items.count == 1, case .thinking(let m) = items[0] { return .thinking(key, uuid: m.uuid) }
         return .steps(key, groupId: "activity-\(id)")
     }
 }
@@ -62,11 +73,11 @@ struct ChatSheetHost: View {
                 .navigationDestination(for: ChatSheet.self) { ChatSheetPage(sheet: $0) }
         }
         .environment(\.openChatSheet, { path.append($0) })
+        .environment(\.wellFill, .ccxFillHover)
+        .opensLinks(threadId: root.threadId)
         .tint(Color.ccxTextPrimary)
         .presentationDetents([.medium, .large], selection: $detent)
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Color.ccxSurfaceBase)
-        .presentationCornerRadius(38)
+        .sheetSurface()
     }
 }
 
@@ -79,13 +90,14 @@ private struct ChatSheetPage: View {
             case .tool(let key, let useId): ToolDetailPage(key: key, useId: useId)
             case .steps(let key, let groupId): StepsPage(key: key, groupId: groupId)
             case .agent(let threadId, let toolUseId): AgentPage(threadId: threadId, toolUseId: toolUseId)
-            case .thinking(let key, let uuid): ThinkingPage(key: key, uuid: uuid)
+            case .thinking(let key, let uuid): MessagePage(title: "Thinking", key: key, uuid: uuid) { $0.text }
+            case .summary(let key, let uuid): MessagePage(title: "Summary", key: key, uuid: uuid) { $0.summary }
             case .background(let threadId): BackgroundTasksPage(threadId: threadId)
             case .usage(let threadId): UsagePage(threadId: threadId)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .background(Color.ccxSurfaceBase)
+        .background(Color.ccxSurfaceRaised)
     }
 }
 
@@ -95,31 +107,37 @@ extension TranscriptFeed {
     /// Every tool call in order (inside activity groups and agent rows).
     var toolCalls: [(use: TranscriptMessage, result: TranscriptMessage?)] {
         var out: [(TranscriptMessage, TranscriptMessage?)] = []
-        func walk(_ items: [ChatItem]) {
-            for item in items {
-                switch item {
-                case .tool(let use, let result): out.append((use, result))
-                case .activity(_, let inner): walk(inner)
-                default: break
-                }
-            }
+        _ = firstCall { use, result in
+            out.append((use, result))
+            return false
         }
-        walk(items)
         return out
     }
 
     func toolCall(useId: String) -> (use: TranscriptMessage, result: TranscriptMessage?)? {
-        toolCalls.first { $0.use.uuid == useId }
+        firstCall { use, _ in use.uuid == useId }
     }
 
     func toolCall(toolUseId: String) -> (use: TranscriptMessage, result: TranscriptMessage?)? {
-        toolCalls.first { $0.use.toolUseID == toolUseId }
+        firstCall { use, _ in use.toolUseID == toolUseId }
+    }
+
+    /// Sheets look their call up at every event: in the rows themselves, without a list of all calls.
+    private func firstCall(where matches: (TranscriptMessage, TranscriptMessage?) -> Bool) -> (use: TranscriptMessage, result: TranscriptMessage?)? {
+        for row in rows {
+            switch row.item {
+            case .tool(let use, let result), .plan(let use, let result):
+                if matches(use, result) { return (use, result) }
+            case .activity(_, let steps):
+                for case .tool(let use, let result) in steps where matches(use, result) { return (use, result) }
+            default: break
+            }
+        }
+        return nil
     }
 
     func group(_ id: String) -> [ChatItem]? {
-        for item in items {
-            if case .activity(_, let inner) = item, item.id == id { return inner }
-        }
+        if case .activity(_, let steps)? = rows.first(where: { $0.id == id })?.item { return steps }
         return nil
     }
 
@@ -134,25 +152,12 @@ private struct ToolDetailPage: View {
     let useId: String
 
     var body: some View {
-        let call = store.feed(threadId: key.threadId, agentId: key.agentId).toolCall(useId: useId)
+        let feed = store.feed(threadId: key.threadId, agentId: key.agentId)
+        let call = feed.toolCall(useId: useId)
         ScrollView {
             if let call {
-                let name = call.use.name ?? "Tool"
-                let input = call.use.inputValue
-                VStack(alignment: .leading, spacing: CCXSpace.s24) {
-                    Text(input?["description"]?.stringValue ?? ToolSummary.title(toolName: name, input: input))
-                        .font(ChatStyle.body)
-                        .foregroundStyle(Color.ccxTextPrimary)
-                        .lineSpacing(ChatStyle.lineSpacing)
-                        .padding(.horizontal, CCXSpace.s16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    ForEach(ToolSections.sections(name: name, input: input, result: call.result)) { section in
-                        SectionWell(section: section)
-                    }
-                }
-                .padding(.horizontal, CCXSpace.s20)
-                .padding(.top, CCXSpace.s8)
-                .padding(.bottom, CCXSpace.s32)
+                let isOver = call.result == nil && !ChatItem.unfinished(feed.rows, turnOpen: store.isTurnOpen(key)).contains(useId)
+                ToolDetail(use: call.use, result: call.result, isOver: isOver).equatable()
             } else {
                 ContentUnavailableView("Not in the transcript", systemImage: "questionmark.square.dashed")
             }
@@ -162,36 +167,128 @@ private struct ToolDetailPage: View {
     }
 }
 
+/// What one call did. Equatable: the page looks its call up again at every message of the chat, and the diff and the output
+/// are worked out only when the call itself changed.
+struct ToolDetail: View, Equatable {
+    let name: String
+    let input: JSONValue?
+    let isCut: Bool
+    let result: TranscriptMessage?
+    /// It never got a result, and none will come.
+    let isOver: Bool
+
+    init(use: TranscriptMessage, result: TranscriptMessage?, isOver: Bool) {
+        name = use.name ?? "Tool"
+        input = use.inputValue
+        isCut = use.truncated == true
+        self.result = result
+        self.isOver = isOver
+    }
+
+    nonisolated static func == (a: ToolDetail, b: ToolDetail) -> Bool {
+        a.name == b.name && a.isCut == b.isCut && a.isOver == b.isOver && a.result?.uuid == b.result?.uuid
+            && a.result?.isError == b.result?.isError && a.result?.truncated == b.result?.truncated
+            && a.result?.content == b.result?.content && a.input == b.input
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CCXSpace.s24) {
+            Text(input?["description"]?.stringValue ?? ToolSummary.title(toolName: name, input: input))
+                .font(ChatStyle.body)
+                .foregroundStyle(Color.ccxTextPrimary)
+                .lineSpacing(ChatStyle.lineSpacing)
+                .padding(.horizontal, CCXSpace.s16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(ToolSections.sections(name: name, input: input, result: result, isCut: isCut, isOver: isOver)) { section in
+                SectionWell(section: section)
+            }
+        }
+        .padding(.horizontal, CCXSpace.s20)
+        .padding(.top, CCXSpace.s8)
+        .padding(.bottom, CCXSpace.s32)
+    }
+}
+
 /// Label + copy button + well.
 private struct SectionWell: View {
     let section: ToolSections.Section
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CCXSpace.s10) {
-            HStack {
+        VStack(alignment: .leading, spacing: CCXSpace.s4) {
+            HStack(spacing: CCXSpace.s8) {
                 Text(section.label)
                     .font(ChatStyle.sectionLabel)
                     .foregroundStyle(section.isError ? CCXStatus.failed.fg : ChatStyle.muted)
+                if case .diff(let diff, _) = section.body { DiffCounts(diff: diff) }
                 Spacer()
-                if let text = section.copyText { CopyButton(text: text) }
+                switch section.body {
+                case .code(let text, _), .output(let text, _): CopyButton(text: text)
+                case .diff(let diff, let new): CopyDiffButton(diff: diff, new: new)
+                case .placeholder: EmptyView()
+                }
             }
-            .padding(.horizontal, CCXSpace.s16)
+            .frame(minHeight: Metrics.minTap)
+            .padding(.leading, CCXSpace.s16)
             switch section.body {
             case .code(let text, let language):
-                CodeBlock(code: text, language: language, maxLines: 400)
-            case .diff(let old, let new):
-                DiffWell(old: old, new: new)
+                CodeBlock(code: text, language: language)
+            case .output(let text, let fromEnd):
+                OutputWell(output: ToolOutput(text, fromEnd: fromEnd))
+            case .diff(let diff, _):
+                DiffWell(diff: diff)
             case .placeholder(let text):
                 Text(text)
                     .font(ChatStyle.body)
                     .foregroundStyle(ChatStyle.muted)
-                    .shimmering(true)
+                    .shimmering(section.isRunning)
                     .padding(CCXSpace.s16)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(ChatStyle.wellFill, in: .rect(cornerRadius: ChatStyle.wellRadius, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: ChatStyle.wellRadius, style: .continuous)
-                        .stroke(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
+                    .well()
             }
+            if let footnote = section.footnote {
+                Text(footnote)
+                    .font(ChatStyle.meta)
+                    .foregroundStyle(ChatStyle.muted)
+                    .padding(.horizontal, CCXSpace.s16)
+                    .padding(.top, CCXSpace.s4)
+            }
+        }
+    }
+}
+
+/// A tool's output: of a long one the part that matters, the rest at a tap.
+private struct OutputWell: View {
+    let output: ToolOutput
+    @State private var showsAll = false
+
+    var body: some View {
+        if let excerpt = output.excerpt {
+            VStack(alignment: .leading, spacing: 0) {
+                if !showsAll {
+                    Button("Show All \(output.lineCount) Lines") { showsAll = true }
+                        .buttonStyle(.plain)
+                        .font(ChatStyle.meta.weight(.medium))
+                        .foregroundStyle(Color.ccxTextLink)
+                        .frame(minHeight: Metrics.minTap)
+                        .contentShape(.rect)
+                        .accessibilityIdentifier("output.showAll")
+                }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array((showsAll ? output.pieces : [excerpt]).enumerated()), id: \.offset) { _, piece in
+                        Text(piece).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .font(ChatStyle.code)
+                .foregroundStyle(Color.ccxTextPrimary)
+                .textSelection(.enabled)
+            }
+            .padding(.horizontal, CCXSpace.s16)
+            .padding(.top, showsAll ? CCXSpace.s16 : 0)
+            .padding(.bottom, CCXSpace.s16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .well()
+        } else {
+            CodeBlock(code: output.text)
         }
     }
 }
@@ -213,7 +310,8 @@ struct CopyButton: View {
                 .font(.system(size: 15))
                 .foregroundStyle(ChatStyle.muted)
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: 28, height: 28)
+                .frame(width: Metrics.minTap, height: Metrics.minTap)
+                .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Copy")
@@ -221,91 +319,30 @@ struct CopyButton: View {
     }
 }
 
-private struct DiffWell: View {
-    let old: String
+/// The text as it is after the change, or the change itself.
+private struct CopyDiffButton: View {
+    let diff: LineDiff
     let new: String
+    @State private var copies = 0
 
     var body: some View {
-        let lines = old.split(separator: "\n", omittingEmptySubsequences: false).map { ("-", String($0)) }
-            + new.split(separator: "\n", omittingEmptySubsequences: false).map { ("+", String($0)) }
-        ScrollView(.horizontal, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(lines.prefix(400).enumerated()), id: \.offset) { _, line in
-                    Text("\(line.0) \(line.1)")
-                        .font(ChatStyle.code)
-                        .foregroundStyle(line.0 == "+" ? Color.ccxDiffAddedFg : Color.ccxDiffRemovedFg)
-                        .padding(.horizontal, CCXSpace.s16)
-                        .padding(.vertical, 1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(line.0 == "+" ? Color.ccxDiffAddedBg : Color.ccxDiffRemovedBg)
-                }
-            }
-            .padding(.vertical, CCXSpace.s12)
+        Menu {
+            Button("Copy New Text", systemImage: "doc.on.doc") { copy(new) }
+            Button("Copy Diff", systemImage: "plus.forwardslash.minus") { copy(diff.text) }
+        } label: {
+            Image(systemName: "square.on.square")
+                .font(.system(size: 15))
+                .foregroundStyle(ChatStyle.muted)
+                .frame(width: Metrics.minTap, height: Metrics.minTap)
+                .contentShape(.rect)
         }
-        .textSelection(.enabled)
-        .background(ChatStyle.wellFill, in: .rect(cornerRadius: ChatStyle.wellRadius, style: .continuous))
-        .clipShape(.rect(cornerRadius: ChatStyle.wellRadius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: ChatStyle.wellRadius, style: .continuous)
-            .stroke(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
-    }
-}
-
-/// What a tool sheet shows for each kind of call.
-enum ToolSections {
-    enum Body: Hashable {
-        case code(String, language: String?)
-        case diff(old: String, new: String)
-        case placeholder(String)
+        .accessibilityLabel("Copy")
+        .sensoryFeedback(.success, trigger: copies)
     }
 
-    struct Section: Identifiable, Hashable {
-        let label: String
-        let body: Body
-        var isError = false
-        var id: String { label }
-
-        var copyText: String? {
-            switch body {
-            case .code(let text, _): text
-            case .diff(_, let new): new
-            case .placeholder: nil
-            }
-        }
-    }
-
-    static func sections(name: String, input: JSONValue?, result: TranscriptMessage?) -> [Section] {
-        func s(_ k: String) -> String? { input?[k]?.stringValue }
-        var out: [Section] = []
-        switch name {
-        case "Bash":
-            out.append(Section(label: "Command", body: .code(s("command") ?? "", language: "bash")))
-        case "Read", "NotebookEdit":
-            out.append(Section(label: "File", body: .code(s("file_path") ?? s("notebook_path") ?? "", language: nil)))
-        case "Write":
-            out.append(Section(label: "File", body: .code(s("file_path") ?? "", language: nil)))
-            out.append(Section(label: "Content", body: .code(s("content") ?? "", language: nil)))
-        case "Edit":
-            out.append(Section(label: "File", body: .code(s("file_path") ?? "", language: nil)))
-            out.append(Section(label: "Changes", body: .diff(old: s("old_string") ?? "", new: s("new_string") ?? "")))
-        case "Grep", "Glob":
-            let where_ = s("path").map { " in \($0)" } ?? ""
-            out.append(Section(label: "Pattern", body: .code((s("pattern") ?? "") + where_, language: nil)))
-        case "WebFetch":
-            out.append(Section(label: "URL", body: .code(s("url") ?? "", language: nil)))
-        case "WebSearch":
-            out.append(Section(label: "Query", body: .code(s("query") ?? "", language: nil)))
-        default:
-            if let input { out.append(Section(label: "Input", body: .code(input.prettyPrinted, language: nil))) }
-        }
-        if let result {
-            let text = result.content ?? ""
-            out.append(Section(label: result.isError == true ? "Error" : "Output",
-                               body: .code(text.isEmpty ? "(no output)" : text, language: nil),
-                               isError: result.isError == true))
-        } else {
-            out.append(Section(label: "Output", body: .placeholder("Running…")))
-        }
-        return out
+    private func copy(_ text: String) {
+        UIPasteboard.general.string = text
+        copies += 1
     }
 }
 
@@ -323,16 +360,18 @@ private struct StepsPage: View {
             ?? feed.toolCalls.map { ChatItem.tool(use: $0.use, result: $0.result) }
         let steps = items.filter {
             if case .tool = $0 { return true }
-            if case .thinking = $0 { return true }
+            if case .thinking(let m) = $0 { return m.hasThought }
             return false
         }
+        let unfinished = ChatItem.unfinished(feed.rows, turnOpen: store.isTurnOpen(key))
         ScrollView {
+            if steps.isEmpty { NoSteps(load: feed.load) }
             LazyVStack(alignment: .leading, spacing: 0) {
                 if groupId == nil, feed.hasOlder {
                     LoadEarlierSteps(key: key)
                 }
                 ForEach(Array(steps.enumerated()), id: \.element.id) { index, item in
-                    StepRow(item: item, isLast: index == steps.count - 1) {
+                    StepRow(item: item, isLast: index == steps.count - 1, running: unfinished.contains(item.id)) {
                         switch item {
                         case .tool(let use, _):
                             open(ChatItem.isAgentCall(use.name) && use.toolUseID != nil
@@ -347,10 +386,28 @@ private struct StepsPage: View {
             .padding(.horizontal, CCXSpace.s20)
             .padding(.bottom, CCXSpace.s32)
         }
-        .navigationTitle(ChatItem.activitySummary(items))
-        .task(id: key) { await store.loadTranscript(threadId: key.threadId, agentId: key.agentId) }
+        .navigationTitle(steps.isEmpty ? "Steps" : ChatItem.activitySummary(items))
+        .task(id: TranscriptLoad(key: key, epoch: store.connectionEpoch)) {
+            await store.loadTranscript(threadId: key.threadId, agentId: key.agentId)
+        }
         .showsTranscript(key)
         .accessibilityIdentifier("sheet.steps")
+    }
+}
+
+/// In the place of the steps while there are none to show.
+private struct NoSteps: View {
+    let load: TranscriptFeed.Load
+
+    var body: some View {
+        Group {
+            switch load {
+            case .loading: ProgressView()
+            case .loaded: ContentUnavailableView("No steps yet", systemImage: "list.bullet")
+            case .failed: ContentUnavailableView("Couldn't load the steps", systemImage: "wifi.exclamationmark")
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 200)
     }
 }
 
@@ -386,55 +443,57 @@ private struct LoadEarlierSteps: View {
 private struct StepRow: View {
     let item: ChatItem
     let isLast: Bool
+    let running: Bool
     let action: () -> Void
+    @ScaledMetric(relativeTo: .body) private var line: CGFloat = 24
 
     var body: some View {
         Button(action: action) {
             HStack(alignment: .top, spacing: CCXSpace.s16) {
-                VStack(spacing: CCXSpace.s8) {
-                    StepIcon(item: item)
-                        .frame(height: 24)
-                    if !isLast {
-                        Rectangle()
-                            .fill(Color.ccxBorderStrong)
-                            .frame(width: Metrics.hairline)
-                            .frame(maxHeight: .infinity)
-                    }
-                }
-                .frame(width: 24)
-                HStack {
+                StepIcon(item: item).frame(width: line, height: line)
+                HStack(alignment: .firstTextBaseline, spacing: CCXSpace.s8) {
                     Text(title)
                         .font(ChatStyle.body)
                         .foregroundStyle(Color.ccxTextPrimary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                         .shimmering(running)
-                    Spacer(minLength: CCXSpace.s8)
+                    Spacer(minLength: 0)
+                    if failed { Text("Failed").font(ChatStyle.meta).foregroundStyle(CCXStatus.failed.fg) }
                     Image(systemName: "chevron.right")
                         .font(.system(size: 14, weight: .regular))
                         .foregroundStyle(Color.ccxBorderControl)
                 }
-                .frame(height: 24)
+                .frame(minHeight: line)
             }
-            .padding(.top, 18)
-            .frame(height: 60, alignment: .top)
+            .padding(.vertical, 18)
+            .background(alignment: .topLeading) {
+                // From this icon to the next one.
+                if !isLast {
+                    Rectangle()
+                        .fill(Color.ccxBorderStrong)
+                        .frame(width: Metrics.hairline)
+                        .frame(maxHeight: .infinity)
+                        .padding(.top, 18 + line + CCXSpace.s4)
+                        .padding(.bottom, CCXSpace.s4 - 18)
+                        .frame(width: line)
+                }
+            }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
-        .accessibilityValue(running ? "running" : "")
+        .accessibilityValue(running ? "running" : failed ? "failed" : "")
     }
+
+    private var failed: Bool { ChatItem.failures([item]) > 0 }
 
     private var title: String {
         switch item {
         case .tool(let use, _): ToolSummary.title(toolName: use.name ?? "Tool", input: use.inputValue)
-        case .thinking: "Thinking"
+        case .thinking: ChatItem.thoughtTitle([item]) ?? "Thought"
         default: ""
         }
-    }
-
-    private var running: Bool {
-        if case .tool(_, nil) = item { return true }
-        return false
     }
 }
 
@@ -462,24 +521,24 @@ struct StepIcon: View {
     }
 }
 
-private struct ThinkingPage: View {
+/// One long text of the transcript: a thought, the summary of a compaction.
+private struct MessagePage: View {
     @Environment(AppStore.self) private var store
+    let title: String
     let key: TranscriptKey
     let uuid: String
+    let part: (TranscriptMessage) -> String?
 
     var body: some View {
+        let text = store.feed(threadId: key.threadId, agentId: key.agentId).message(uuid).flatMap(part) ?? ""
         ScrollView {
-            Text(store.feed(threadId: key.threadId, agentId: key.agentId).message(uuid)?.text ?? "")
-                .font(ChatStyle.body)
-                .italic()
-                .foregroundStyle(Color.ccxTextSecondary)
-                .lineSpacing(ChatStyle.lineSpacing)
-                .textSelection(.enabled)
+            MarkdownText(text: text)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, CCXSpace.s24)
                 .padding(.vertical, CCXSpace.s8)
         }
-        .navigationTitle("Thinking")
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { CopyButton(text: text) } }
+        .navigationTitle(title)
     }
 }
 
@@ -493,11 +552,12 @@ private struct AgentPage: View {
 
     var body: some View {
         let agent = store.state.agent(toolUseId, forThread: threadId)
-        let call = store.feed(threadId: threadId, agentId: nil).toolCall(toolUseId: toolUseId)
+        let main = store.feed(threadId: threadId, agentId: nil)
+        let call = main.toolCall(toolUseId: toolUseId)
         let agentKey = agent?.agentID.map { TranscriptKey(threadId: threadId, agentId: $0) }
         let feed = agentKey.map { store.feed(threadId: threadId, agentId: $0.agentId) }
         let steps = feed?.toolCalls ?? []
-        let live = agent?.isLive ?? (call != nil && call?.result == nil)
+        let live = agent?.isLive ?? (call.map { ChatItem.unfinished(main.rows, turnOpen: store.isTurnOpen(threadId)).contains($0.use.uuid) } ?? false)
         let prompt = call?.use.inputValue?["prompt"]?.stringValue
             ?? feed?.messages.first { $0.kind == .user }?.text
 
@@ -518,37 +578,38 @@ private struct AgentPage: View {
                     }
                     if !steps.isEmpty, let agentKey {
                         ActivityLine(title: ChatItem.activitySummary(steps.map { .tool(use: $0.use, result: $0.result) }),
-                                     running: false, sheet: .steps(agentKey, groupId: nil))
+                                     symbol: "list.bullet", running: false, sheet: .steps(agentKey, groupId: nil))
                     }
                     if live {
                         if let last = steps.last, last.result == nil {
-                            CurrentStepRow(title: ToolSummary.title(toolName: last.use.name ?? "Tool",
-                                                                    input: last.use.inputValue),
+                            CurrentStepRow(title: ToolSummary.runningTitle(toolName: last.use.name ?? "Tool",
+                                                                           input: last.use.inputValue),
                                            sheet: agentKey.map { .tool($0, useId: last.use.uuid) })
                         }
-                        Text(agent?.status == .starting ? "Starting…" : "Running…")
+                        Text(store.isOffline ? "Was running when the connection dropped" : agent?.status == .starting ? "Starting…" : "Running…")
                             .font(ChatStyle.body)
                             .foregroundStyle(ChatStyle.muted)
-                            .shimmering(true)
+                            .shimmering(!store.isOffline)
                     }
                 }
                 .padding(.horizontal, CCXSpace.s20)
-                if !live, let output = output(call: call, feed: feed) {
-                    VStack(alignment: .leading, spacing: CCXSpace.s10) {
+                let output = live ? nil : output(call: call, feed: feed)
+                if output == nil, prompt == nil, steps.isEmpty, !live { NoSteps(load: feed?.load ?? .loaded) }
+                if let output {
+                    let failed = agent?.status == .failed || call?.result?.isError == true
+                    VStack(alignment: .leading, spacing: CCXSpace.s4) {
                         HStack {
-                            Text(agent?.status == .failed ? "Error" : "Output")
+                            Text(failed ? "Error" : "Output")
                                 .font(ChatStyle.sectionLabel)
-                                .foregroundStyle(ChatStyle.muted)
+                                .foregroundStyle(failed ? CCXStatus.failed.fg : ChatStyle.muted)
                             Spacer()
                             CopyButton(text: output)
                         }
-                        .padding(.horizontal, CCXSpace.s20)
+                        .padding(.leading, CCXSpace.s20)
                         MarkdownText(text: output)
                             .textSelection(.enabled)
                             .padding(CCXSpace.s16)
-                            .background(ChatStyle.wellFill, in: .rect(cornerRadius: ChatStyle.wellRadius, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: ChatStyle.wellRadius, style: .continuous)
-                                .stroke(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
+                            .well()
                     }
                 }
             }
@@ -559,7 +620,7 @@ private struct AgentPage: View {
         // The agent's own name ("Explore: reconcile"), as it was tapped.
         .navigationTitle([agent?.label, call?.use.inputValue?["description"]?.stringValue]
             .compactMap { $0 }.first { !$0.isEmpty } ?? "Agent")
-        .task(id: agentKey) {
+        .task(id: agentKey.map { TranscriptLoad(key: $0, epoch: store.connectionEpoch) }) {
             if let agentKey { await store.loadTranscript(threadId: threadId, agentId: agentKey.agentId) }
         }
         .showsTranscript(agentKey)
@@ -601,47 +662,16 @@ private struct CurrentStepRow: View {
     }
 }
 
-/// The prompt, clamped to about five lines that fade out, with "Show more".
+/// The prompt, its first lines.
 private struct PromptWell: View {
     let text: String
-    @State private var expanded = false
-    @State private var fullHeight: CGFloat = 0
-    private let collapsedHeight: CGFloat = 132
 
     var body: some View {
-        let clamps = fullHeight > collapsedHeight + 8
-        VStack(alignment: .leading, spacing: CCXSpace.s4) {
-            Text(LinkText.attributed(text))
-                .font(ChatStyle.body)
-                .foregroundStyle(Color.ccxTextPrimary)
-                .tint(Color.ccxTextLink)
-                .lineSpacing(ChatStyle.lineSpacing)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
-                .frame(maxHeight: expanded || !clamps ? nil : collapsedHeight, alignment: .top)
-                .clipped()
-                .mask {
-                    LinearGradient(stops: [.init(color: .black, location: 0),
-                                           .init(color: .black, location: expanded || !clamps ? 1 : 0.7),
-                                           .init(color: .black.opacity(expanded || !clamps ? 1 : 0), location: 1)],
-                                   startPoint: .top, endPoint: .bottom)
-                }
-            if clamps {
-                Button(expanded ? "Show less" : "Show more") {
-                    withAnimation(.snappy) { expanded.toggle() }
-                }
-                .font(ChatStyle.meta)
-                .foregroundStyle(ChatStyle.muted)
-                .buttonStyle(.plain)
-            }
+        SelfClamped(height: 132, isLong: text.count > 600) {
+            Text(LinkText.attributed(text)).chatBody().textSelection(.enabled)
         }
-        .padding(.horizontal, CCXSpace.s20)
-        .padding(.vertical, CCXSpace.s20)
-        .background(ChatStyle.wellFill, in: .rect(cornerRadius: 26, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
-            .stroke(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
+        .padding(CCXSpace.s20)
+        .well(radius: 26)
     }
 }
 
@@ -654,6 +684,8 @@ private struct BackgroundTasksPage: View {
     let threadId: String
     @State private var showRunning = true
     @State private var showEnded = false
+    @State private var showAllEnded = false
+    private static let firstEnded = 30
 
     var body: some View {
         let running = store.runningAgents(threadId: threadId)
@@ -661,11 +693,20 @@ private struct BackgroundTasksPage: View {
             .filter { !$0.isLive }
             .sorted { ($0.endedAt ?? $0.startedAt) > ($1.endedAt ?? $1.startedAt) }
         ScrollView {
-            VStack(alignment: .leading, spacing: CCXSpace.s12) {
+            LazyVStack(alignment: .leading, spacing: CCXSpace.s12) {
                 group(title: "Running", count: running.count, expanded: $showRunning, agents: running)
                 if !ended.isEmpty {
-                    group(title: "Finished", count: ended.count, expanded: $showEnded, agents: Array(ended.prefix(30)))
-                        .padding(.top, CCXSpace.s12)
+                    group(title: "Finished", count: ended.count, expanded: $showEnded, agents: showAllEnded ? ended : Array(ended.prefix(Self.firstEnded)))
+                        .padding(.top, CCXSpace.s4)
+                    if showEnded, !showAllEnded, ended.count > Self.firstEnded {
+                        Button("Show \(ended.count - Self.firstEnded) More") { showAllEnded = true }
+                            .buttonStyle(.plain)
+                            .font(ChatStyle.sectionLabel)
+                            .foregroundStyle(Color.ccxTextLink)
+                            .frame(maxWidth: .infinity, minHeight: Metrics.minTap)
+                            .contentShape(.rect)
+                            .accessibilityIdentifier("background.showMore")
+                    }
                 }
                 if running.isEmpty && ended.isEmpty {
                     Text("No background tasks")
@@ -676,11 +717,11 @@ private struct BackgroundTasksPage: View {
                 }
             }
             .padding(.horizontal, CCXSpace.s16)
-            .padding(.top, CCXSpace.s20)
+            .padding(.top, CCXSpace.s4)
             .padding(.bottom, CCXSpace.s32)
             .animation(.snappy, value: running.map(\.id))
         }
-        .navigationTitle("Background tasks")
+        .navigationTitle("Background Tasks")
         .accessibilityIdentifier("sheet.background")
     }
 
@@ -698,6 +739,7 @@ private struct BackgroundTasksPage: View {
             .font(ChatStyle.sectionLabel)
             .foregroundStyle(ChatStyle.muted)
             .padding(.horizontal, CCXSpace.s8)
+            .frame(maxWidth: .infinity, minHeight: Metrics.minTap, alignment: .leading)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -715,6 +757,8 @@ private struct TaskCard: View {
     let threadId: String
 
     var body: some View {
+        // Looked up in the transcript: once.
+        let destination = self.destination
         HStack(spacing: CCXSpace.s12) {
             Button {
                 if let sheet = destination { open(sheet) }
@@ -763,7 +807,7 @@ private struct TaskCard: View {
         }
         .padding(.horizontal, CCXSpace.s16)
         .padding(.vertical, CCXSpace.s12)
-        .background(ChatStyle.wellFill, in: .rect(cornerRadius: ChatStyle.cardRadius, style: .continuous))
+        .well(radius: ChatStyle.cardRadius)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("background.task")
     }
@@ -776,13 +820,15 @@ private struct TaskCard: View {
 
     @ViewBuilder private var subtitle: some View {
         let kind = agent.kind == .shell ? "Shell" : "Agent"
-        if agent.isLive {
+        if agent.isLive, store.isOffline {
+            Text("\(kind) · was running when the connection dropped")
+        } else if agent.isLive {
             TimelineView(.aligned(every: 1)) { ctx in
-                Text("\(kind) · \(Format.duration(ctx.date.timeIntervalSince(agent.startedDate)))")
+                Text("\(kind) · \(Format.elapsed(ctx.date.timeIntervalSince(agent.startedDate)))")
                     .monospacedDigit()
             }
         } else if let end = agent.endedDate {
-            Text("\(kind) · ran \(Format.duration(end.timeIntervalSince(agent.startedDate))) · \(Format.ago(end))")
+            Text("\(kind) · ran \(Format.elapsed(end.timeIntervalSince(agent.startedDate))) · \(Format.ago(end))")
         } else {
             Text(kind)
         }
@@ -808,7 +854,7 @@ private struct UsagePage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: CCXSpace.s12) {
                     if five != nil || seven != nil {
-                        label("Plan limits")
+                        label("Plan Limits")
                         if let five { meter("Current session", five.shownPct, caption: reset(five, now: now)) }
                         if let seven { meter("Weekly", seven.shownPct, caption: reset(seven, now: now)) }
                     }
@@ -866,7 +912,7 @@ private struct UsagePage: View {
             }
         }
         .padding(CCXSpace.s16)
-        .background(ChatStyle.wellFill, in: .rect(cornerRadius: ChatStyle.cardRadius, style: .continuous))
+        .well(radius: ChatStyle.cardRadius)
         .accessibilityElement(children: .combine)
     }
 
@@ -902,7 +948,7 @@ private struct UsageBar: View {
 
     var body: some View {
         let fraction = min(max(pct / 100, 0), 1)
-        let color: Color = pct >= CCXMeter.critical ? .ccxMeterCritical : pct >= CCXMeter.warn ? .ccxMeterWarn : .ccxAccentDefault
+        let color: Color = pct >= CCXMeter.critical ? .ccxMeterCritical : pct >= CCXMeter.warn ? .ccxMeterWarn : .ccxMeterFill
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.ccxBorderDefault)

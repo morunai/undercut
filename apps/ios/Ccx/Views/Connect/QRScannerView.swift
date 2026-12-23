@@ -64,7 +64,7 @@ struct QRScannerScreen: View {
                         Button("Open Settings") {
                             if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                         }
-                        .buttonStyle(.glassProminent)
+                        .buttonStyle(.primaryAction)
                     }
                     Button {
                         dismiss()
@@ -99,8 +99,8 @@ struct QRScannerScreen: View {
     private var subtitle: String {
         switch camera {
         case .denied: "Allow \(Brand.name) to use the camera in Settings, or enter the 8-character code instead."
-        case .unavailable: "This device has no camera. Enter the 8-character code shown under the QR code instead."
-        default: "In \(Brand.name) on your Mac, choose Pair iPhone. Hold this iPhone so the QR code fills the frame."
+        case .unavailable: "This device has no camera. Enter the 8-character code shown next to the QR code instead."
+        default: "In \(Brand.name) on your Mac, choose Pair Device…. Hold this iPhone so the QR code fills the frame."
         }
     }
 

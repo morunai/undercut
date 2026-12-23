@@ -56,6 +56,20 @@ final class MacDaemonClientTests: XCTestCase {
         (try? JSONSerialization.jsonObject(with: r.httpBody ?? Data())) as? [String: Any] ?? [:]
     }
 
+    /// Making or removing a worktree, or waiting for claude, can take the daemon long.
+    func testWhatTakesTheDaemonAWhileMayTakeAWhile() async throws {
+        _ = try? await client.createThread(projectId: "p", kind: .claude, title: nil, groupId: nil)
+        _ = try? await client.createThread(projectId: "p", kind: .claude, inWorktree: "/w")
+        _ = try? await client.createWorktreeThread(projectId: "p", branch: .existing("b"))
+        _ = try? await client.forkThread(id: "t")
+        _ = try? await client.moveWorktree(threadId: "t", name: nil)
+        _ = try? await client.deleteThread(id: "t", choices: .defaults)
+        _ = try? await client.deleteProject(id: "p", force: true)
+        try? await client.adoptThread(id: "t", force: false)
+        _ = try? await client.takeoverThread(id: "t", processes: [])
+        XCTAssertEqual(StubProtocol.requests.map(\.timeoutInterval), Array(repeating: LiveDaemonClient.slowTimeout, count: 9))
+    }
+
     func testCreateTerminalThreadPostsKindAndDecodesUnknownKind() async throws {
         StubProtocol.handler = { _ in
             (201, Fixtures.data(["project": Fixtures.projectJSON(), "thread": Fixtures.threadJSON(id: "thr_t", kind: "terminal")]))
@@ -71,15 +85,39 @@ final class MacDaemonClientTests: XCTestCase {
         XCTAssertEqual(body(r)["projectId"] as? String, "prj_1")
     }
 
+    func testATerminalOfNoProjectAndMovingOne() async throws {
+        StubProtocol.handler = { _ in
+            (201, Fixtures.data(["project": Fixtures.projectJSON(), "thread": Fixtures.threadJSON(id: "thr_t", kind: "terminal")]))
+        }
+        _ = try await client.createHomeTerminal()
+        let created = body(try XCTUnwrap(StubProtocol.requests.last))
+        XCTAssertEqual(created["home"] as? Bool, true)
+        XCTAssertEqual(created["kind"] as? String, "terminal")
+        XCTAssertNil(created["projectId"])
+
+        _ = try await client.moveTerminal(threadId: "thr_t", projectId: nil, groupId: nil)
+        let out = body(try XCTUnwrap(StubProtocol.requests.last))
+        XCTAssertEqual(StubProtocol.requests.last?.httpMethod, "PATCH")
+        XCTAssertTrue(out["projectId"] is NSNull) // Out of every project: an explicit null.
+        XCTAssertEqual(out.count, 1)
+
+        _ = try await client.moveTerminal(threadId: "thr_t", projectId: "prj_2", groupId: "grp_1")
+        XCTAssertEqual(body(try XCTUnwrap(StubProtocol.requests.last)) as? [String: String], ["projectId": "prj_2", "groupId": "grp_1"])
+    }
+
     func testPromptPostsOnlyTextAndDecodesDelivery() async throws {
         StubProtocol.handler = { _ in (200, Fixtures.data(["ok": true, "delivery": "pending"])) }
         let text = "/tmp/acme\nDự án mới"
-        let response = try await client.sendPrompt(threadId: "thr_1", text: text)
+        let response = try await client.sendPrompt(threadId: "thr_1", text: text, asCommand: false, whileWorking: nil)
         let request = try XCTUnwrap(StubProtocol.requests.last)
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.url?.path, "/v1/threads/thr_1/prompt")
         XCTAssertEqual(body(request) as? [String: String], ["text": text])
         XCTAssertEqual(response.delivery, .pending)
+        _ = try await client.sendPrompt(threadId: "thr_1", text: "/compact", asCommand: true, whileWorking: nil)
+        let command = body(try XCTUnwrap(StubProtocol.requests.last))
+        XCTAssertEqual(command["asCommand"] as? Bool, true)
+        XCTAssertEqual(command["text"] as? String, "/compact")
     }
 
     func testDeleteProjectUsesForceQuery() async throws {

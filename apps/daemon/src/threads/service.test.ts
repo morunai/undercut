@@ -18,7 +18,7 @@ import { createHookIngestService, createUnmanagedSessions, type DaemonHookIngest
 import { createIdProvider } from "../ids";
 import { createRecovery } from "../recovery";
 import { createStore, type SqliteStore } from "../store";
-import { makeAgent } from "../store/fixtures";
+import { makeAgent, makeThread } from "../store/fixtures";
 import { fakeClaudeBin, tempDir } from "../testing";
 import { createTmuxServer } from "../tmux";
 import { killTestServer, privateSocket } from "../tmux/testkit";
@@ -130,8 +130,6 @@ describe("projects", () => {
     expect(events.map((e) => e.type)).toEqual(["project.created"]);
     await expectCode(svc.createProject({ repoPath: "relative" }), "bad_request");
     await expectCode(svc.createProject({ repoPath: join(repo, "nope") }), "not_found");
-    const plain = realpathSync(tempDir("plain-"));
-    await expectCode(svc.createProject({ repoPath: plain }), "bad_request");
   });
 });
 
@@ -392,6 +390,19 @@ describe("fork, prompt, status, updates", () => {
     await expectCode(() => svc.updateThread("thr_missing", { title: "x" }), "not_found");
   });
 
+  test("reopening a Done thread asks the screen whether Claude still works; a tab without Claude has none", async () => {
+    const asked: string[] = [];
+    svc = makeService({ recheckTurn: (id) => asked.push(id) });
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
+    const tab = store.insertThread(makeThread({ id: "thr_tab", kind: "terminal", projectId: thread.projectId }));
+    for (const id of [thread.id, tab.id]) {
+      svc.updateThread(id, { done: true });
+      expect(asked).toEqual([]);
+      svc.updateThread(id, { done: false });
+      expect(asked.splice(0)).toEqual(id === thread.id ? [thread.id] : []);
+    }
+  });
+
   test("updateThread icon: the user's choice wins over Claude's, null brings the derived one back", async () => {
     const { thread } = await svc.createThread({ worktree: true, repoPath: repo });
     const set = (icon: string | null, by?: "user" | "claude") => svc.updateThread(thread.id, { icon }, by).icon;
@@ -443,6 +454,13 @@ describe("fork, prompt, status, updates", () => {
     });
     const { thread } = await probing.createThread({ worktree: true, repoPath: repo });
     await waitFor(() => store.getThread(thread.id)?.awaitingTrust);
+    // It waits for the user: lists, counts and notifications go by the status.
+    await waitFor(() => store.getThread(thread.id)?.status === "needs_input");
+    // Claude quit at the question: nothing is asked any more.
+    events.length = 0;
+    probing.setStatus(thread.id, "exited");
+    expect(store.getThread(thread.id)?.awaitingTrust).toBeUndefined();
+    expect(events.map((e) => e.type)).toEqual(["thread.status", "thread.updated"]);
     probing.dispose();
 
     const { thread: plain } = await svc.createThread({ worktree: true, repoPath: repo });
@@ -896,6 +914,47 @@ describe("deleteThread", () => {
     expect(git(repo, "branch", "--list", thread.branch as string)).toBe("");
   });
 
+  test("commits on no branch would go with the folder: it stays unless they are discarded", async () => {
+    const { thread } = await svc.createThread({ worktree: true, repoPath: repo, title: "detached" });
+    const path = thread.worktreePath as string;
+    git(path, "checkout", "-q", "--detach");
+    expect((await svc.previewDeleteThread(thread.id, { force: false })).worktree?.action).toBe("remove");
+    git(path, "commit", "-q", "--allow-empty", "-m", "only here");
+    const { worktree } = await svc.previewDeleteThread(thread.id, { force: false });
+    expect(worktree).toMatchObject({ action: "keep", reason: "unmerged", defaultChecked: false, looseCommits: 1 });
+    expect(worktree?.reasonText).toContain("1 commit on no branch");
+    await expectCode(svc.deleteThread(thread.id, { force: false, removeWorktree: true }), "worktree_dirty");
+    expect(await tmux.hasWindow(thread.id)).toBe(true);
+    // A branch holds them now.
+    git(path, "branch", "rescued");
+    expect((await svc.deleteThread(thread.id, { force: false })).worktreeRemoved).toBe(true);
+  });
+
+  test("a folder with submodules is removed too, but not with commits that were never pushed", async () => {
+    const lib = join(tempDir("svc-sub-"), "lib");
+    mkdirSync(lib);
+    git(lib, "init", "-q", "-b", "main");
+    git(lib, "commit", "-q", "--allow-empty", "-m", "lib");
+    const add = async (title: string) => {
+      const { thread } = await svc.createThread({ worktree: true, repoPath: repo, title });
+      const path = thread.worktreePath as string;
+      git(path, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "lib");
+      git(path, "commit", "-q", "-m", "add lib");
+      return { id: thread.id, path };
+    };
+    const clean = await add("with submodule");
+    expect((await svc.deleteThread(clean.id, { force: false })).worktreeRemoved).toBe(true);
+    expect(existsSync(clean.path)).toBe(false);
+
+    const work = await add("work in submodule");
+    git(join(work.path, "lib"), "commit", "-q", "--allow-empty", "-m", "not pushed");
+    git(work.path, "commit", "-q", "-a", "-m", "move lib");
+    expect((await svc.previewDeleteThread(work.id, { force: false })).worktree).toMatchObject({
+      action: "keep",
+      looseCommits: 1,
+    });
+  });
+
   test("defaults: a dirty worktree stays; a clean one goes and an unmerged branch stays (aheadBy)", async () => {
     const { thread: dirty } = await svc.createThread({ worktree: true, repoPath: repo, title: "dirty" });
     writeFileSync(join(dirty.worktreePath as string, "wip.txt"), "x");
@@ -1327,6 +1386,37 @@ describe("recovery (D29 lazy placeholders)", () => {
   });
 });
 
+describe("any folder is a project", () => {
+  test("a folder without git: claude runs in it, and no worktree is made", async () => {
+    const dir = realpathSync(tempDir("svc-plain-"));
+    const { project, created } = await svc.createProject({ repoPath: dir });
+    expect([created, project.kind, project.repoPath]).toEqual([true, "workspace", dir]);
+    const { thread } = await svc.createThread({ projectId: project.id, title: "notes" });
+    expect([thread.cwd, thread.worktreePath, thread.branch]).toEqual([dir, undefined, undefined]);
+    await expectCode(svc.createThread({ projectId: project.id, title: "wt", worktree: true }), "bad_request");
+    await svc.deleteThread(thread.id, { force: false });
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  test("added again after git init it is a repository; the same project", async () => {
+    const dir = realpathSync(tempDir("svc-plain-"));
+    const { project } = await svc.createProject({ repoPath: dir });
+    git(dir, "init", "-q", "-b", "main");
+    const again = await svc.createProject({ repoPath: dir });
+    expect([again.created, again.project.id, again.project.kind]).toEqual([false, project.id, "repo"]);
+    expect(store.getProject(project.id)?.kind).toBe("repo");
+  });
+
+  test("a file, the whole disk, and a repository git cannot read are refused", async () => {
+    const dir = realpathSync(tempDir("svc-plain-"));
+    writeFileSync(join(dir, "a.txt"), "x");
+    await expectCode(svc.createProject({ repoPath: join(dir, "a.txt") }), "bad_request");
+    await expectCode(svc.createProject({ repoPath: "/" }), "bad_request");
+    writeFileSync(join(dir, ".git"), "gitdir: /nowhere\n");
+    await expectCode(svc.createProject({ repoPath: dir }), "bad_request");
+  });
+});
+
 describe("folder access gate (macOS privacy folders)", () => {
   /** A gate that denies everything under `denied` (what FolderAccess does for a folder the user did not allow). */
   const denyUnder = (denied: string) =>
@@ -1486,6 +1576,22 @@ describe("project rename and delete", () => {
     expect(types.filter((t) => t === "thread.deleted")).toHaveLength(3);
     expect(types.at(-1)).toBe("project.deleted");
     expect(svc.snapshot().projects.find((p) => p.id === project.id)).toBeUndefined();
+  });
+
+  test("the state carries statuslines without all of what Claude Code said; the store keeps it", async () => {
+    const { project } = await svc.createProject({ repoPath: repo });
+    store.insertThread(makeThread({ id: "thr_line", projectId: project.id }));
+    const raw = { cwd: "/repos/a", context_window: { context_window_size: 1_000_000, used_percentage: 3 } };
+    store.upsertStatusline({ threadId: "thr_line", contextPct: 3, raw, updatedAt: 5 });
+    expect(svc.snapshot().statuslines).toEqual([
+      {
+        threadId: "thr_line",
+        contextPct: 3,
+        raw: { context_window: { context_window_size: 1_000_000 } },
+        updatedAt: 5,
+      },
+    ]);
+    expect(store.getStatusline("thr_line")?.raw).toEqual(raw);
   });
 
   test("deleteProject of an empty project needs no force", async () => {

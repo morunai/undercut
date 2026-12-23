@@ -1,6 +1,6 @@
 /**
  * Statusline relay ingest (SPEC §4.4, ADR 0001 D35): every field is optional; the last known
- * `rate_limits` are kept when a sample omits them. `raw` is the unmodified stdin JSON.
+ * `rate_limits` are kept when a sample omits them. `raw` is the unmodified stdin JSON (clients: statuslineForClients).
  */
 import type { Statusline } from "@ccx/protocol";
 import { num, obj, type Payload, str } from "./payload";
@@ -34,6 +34,22 @@ export function limitResets(raw: Payload): { limit5hResetsAt?: number; limit7dRe
   return { ...(r5 !== undefined ? { limit5hResetsAt: r5 } : {}), ...(r7 !== undefined ? { limit7dResetsAt: r7 } : {}) };
 }
 
+/** The model's id and the effort level, from `raw` for the same reason. */
+export function modelInUse(raw: Payload): { modelId?: string; effort?: string } {
+  const modelId = str(obj(raw, "model") ?? {}, "id", 200);
+  const effort = str(obj(raw, "effort") ?? {}, "level", 40);
+  return { ...(modelId !== undefined ? { modelId } : {}), ...(effort !== undefined ? { effort } : {}) };
+}
+
+/**
+ * A sample as clients get it, in events and in the state. Of `raw` (over a kilobyte, once per thread) they read only
+ * the size of the context window; the schema requires the field, so it stays, with just that. The store keeps it all.
+ */
+export function statuslineForClients(s: Statusline): Statusline {
+  const size = num(obj(s.raw, "context_window") ?? {}, "context_window_size");
+  return { ...s, raw: size === undefined ? {} : { context_window: { context_window_size: size } } };
+}
+
 export function parseStatusline(threadId: string, raw: Payload, now: number, prev?: Statusline): Statusline {
   const model = obj(raw, "model");
   const modelName = model ? (str(model, "display_name", 200) ?? str(model, "id", 200)) : str(raw, "model", 200);
@@ -63,6 +79,7 @@ export function parseStatusline(threadId: string, raw: Payload, now: number, pre
     ...(limit5h !== undefined ? { limit5hPct: limit5h } : {}),
     ...(limit7d !== undefined ? { limit7dPct: limit7d } : {}),
     ...limitResets(raw),
+    ...modelInUse(raw),
     raw,
     updatedAt: now,
   };

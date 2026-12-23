@@ -10,7 +10,7 @@ struct NewThreadChoiceTests {
     @Test func claudeComesFirstAndWorkspacesHaveNoWorktree() {
         #expect(NewThreadChoice.available(isWorkspace: false) == [.claude, .terminal, .worktree])
         #expect(NewThreadChoice.available(isWorkspace: true) == [.claude, .terminal])
-        #expect(NewThreadChoice.available(isWorkspace: false).first?.title == "New Claude thread")
+        #expect(NewThreadChoice.available(isWorkspace: false).first?.title == "New Claude Thread")
     }
 
     @Test func immediateChoicesMapToRequests() {
@@ -100,6 +100,19 @@ struct DeletePlanTests {
         #expect(plan.reassurance.contains("not touched"))
         #expect(c.request(removeFolder: true, deleteBranch: true)
                 == DeleteThreadRequest.make(deleteBranch: false, discardChanges: false, removeWorktree: false))
+    }
+
+    @Test func commitsOnNoBranchKeepTheFolderUnlessDiscarded() {
+        let p = preview(worktree: DeleteWorktreePlan.make(action: .keep, defaultChecked: false, dirtyFiles: 0, owned: true, path: "/w",
+                                                          reason: .unmerged, reasonText: nil, sharedWith: nil, looseCommits: 2),
+                        branch: nil)
+        let c = DeleteChoices.from(p)
+        #expect(c.folder?.defaultOn == false)
+        #expect(c.folder?.note == "2 commits on no branch: removing loses them")
+        #expect(c.actionTitle(removeFolder: true) == "Discard Commits and Delete")
+        #expect(c.request(removeFolder: true, deleteBranch: false)
+                == DeleteThreadRequest.make(deleteBranch: false, discardChanges: true, removeWorktree: true))
+        #expect(c.request(removeFolder: false, deleteBranch: false).discardChanges == false)
     }
 
     @Test func cleanMergedWorktreeDefaultsToRemovingBoth() {
@@ -323,13 +336,20 @@ struct AttentionTests {
         #expect(a.title == "iOS Liquid Glass shell: allow Bash?")
         #expect(a.body == "rm -rf x")
         #expect(a.identifier == "ccx.thread.\(I.iosShell)")
+        // A question says what it asks, and a plan is not called by its tool.
+        let asks = Make.permission(id: "prm_q", thread: I.iosShell, tool: "AskUserQuestion",
+                                   input: ["questions": .array([.object(["question": .string("Which one?")])])], summary: "", createdAt: 1)
+        #expect(Attention.detect(.permission(asks), in: state)?.title == "iOS Liquid Glass shell needs you")
+        #expect(Attention.detect(.permission(asks), in: state)?.body == "Which one?")
+        let plan = Make.permission(id: "prm_p", thread: I.iosShell, tool: "ExitPlanMode", input: [:], summary: "", createdAt: 1)
+        #expect(Attention.detect(.permission(plan), in: state)?.title == "iOS Liquid Glass shell: approve the plan?")
         // Already known (snapshot): no second notification.
         let known = try #require(state.permissions.first)
         #expect(Attention.detect(.permission(known), in: state) == nil)
     }
 
     @Test func needsInputNotifiesOnlyOnTheTransition() {
-        #expect(Attention.detect(.threadStatus(threadId: I.iosShell, status: .needsInput), in: state)?.kind == .question)
+        #expect(Attention.detect(.threadStatus(threadId: I.iosShell, status: .needsInput), in: state)?.kind == .question())
         #expect(Attention.detect(.threadStatus(threadId: I.cartRounding, status: .needsInput), in: state) == nil) // already
         #expect(Attention.detect(.threadStatus(threadId: I.lazyResumeFork, status: .needsInput), in: state) == nil) // permission card covers it
         #expect(Attention.detect(.threadStatus(threadId: I.iosShell, status: .idle), in: state) == nil)

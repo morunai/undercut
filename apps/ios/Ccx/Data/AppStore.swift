@@ -13,6 +13,8 @@ enum PromptOutcome: Equatable, Sendable {
     /// The daemon's gate said no (409): claude is busy, a dialog or a permission prompt is on screen, ….
     case refused(String)
     case failed(String)
+    /// The answer was lost on the way: the prompt may be there.
+    case unsure(String)
 }
 
 /// Outcome of a delete that the daemon may refuse until the user confirms a second time (unmerged branch, a
@@ -32,7 +34,14 @@ enum DeleteOutcome: Equatable, Sendable {
 final class AppStore {
     /// Observed in parts: an event re-renders only the views that read what it changed.
     let state = ObservedState()
-    private(set) var connection: ConnectionState = .connecting
+    private(set) var connection: ConnectionState = .connecting {
+        didSet { retrying = false }
+    }
+    /// Retry was tapped while offline, and the Mac has not answered yet.
+    private(set) var retrying = false
+    /// A connection that worked is gone for more than a blip and is being made again; nothing is held back yet.
+    private(set) var isReconnecting = false
+    /// A snapshot is in; until then an empty state says nothing about the Mac.
     private(set) var hasLoaded = false
     /// Bumped on every successful (re)connect; transcript views reload on change (events may have been missed).
     private(set) var connectionEpoch = 0
@@ -41,14 +50,32 @@ final class AppStore {
     /// Exit cards closed over the terminal: thread id → when that exit happened. The next exit shows its card again.
     private var closedExits = UserDefaults.standard.dictionary(forKey: "ccx.exits.closed") as? [String: Int] ?? [:]
     var lastError: AppError?
+    /// What was picked for a question that is still open, by request: it is there again after a look elsewhere.
+    var answering: [String: QuestionAnswers] = [:]
+    /// Sheets open that show `lastError` themselves (`sheetSurface`); the app's own card would lie under them.
+    var sheetsShowingErrors = 0
     /// This iPhone's device token was revoked on the Mac (4401, `device.revoked`, or a 401 for a device token).
     private(set) var revoked = false
     /// Called once when `revoked` turns true (AppModel goes back to pairing).
     @ObservationIgnored var onRevoked: (() -> Void)?
-    /// A permission request or question that needs the human (local notifications while backgrounded).
+    /// A thread that needs the human, or finished (local notifications while backgrounded).
     @ObservationIgnored var onAttention: ((Attention) -> Void)?
+    /// The same for the app itself, one per thread, newest last; each goes once it is answered or read.
+    private(set) var notices: [Attention] = []
+
+    /// The open thread whose question was just answered: its chat leads on to the next one that waits.
+    private var answeredThread: String?
+    @ObservationIgnored private var leadingOn: Task<Void, Never>?
+    /// The way on is on screen; the notice of a thread that waits would say it twice.
+    var showsNextWaiting = false
 
     @ObservationIgnored let client: any DaemonClient
+    /// What is being written in each thread's composer.
+    @ObservationIgnored let drafts: DraftStore
+    /// Threads told to stop that have not stopped yet.
+    private(set) var stopping: Set<String> = []
+    /// How long a Stop is shown as under way when nothing comes of it.
+    @ObservationIgnored var stopGrace: Duration = .seconds(5)
     @ObservationIgnored private let autoReconnect: Bool
     @ObservationIgnored private var loadedTranscripts: Set<TranscriptKey> = []
     /// Transcripts live outside `state` so a streamed message re-renders only the chat that shows it, and a
@@ -83,29 +110,45 @@ final class AppStore {
     /// The connection in use, from the subscription to the end of its stream.
     @ObservationIgnored private var session: Task<String?, Never>?
     @ObservationIgnored private var waking = false
+    /// The state is on its way, and `wake` has cut that short since one last came through.
+    @ObservationIgnored private var isLoading = false
+    @ObservationIgnored private var cutLoading = false
     @ObservationIgnored private var goingOffline: Task<Void, Never>?
     @ObservationIgnored private var offlineReason = ""
     /// How long a lost connection may take to come back before the app says "Offline".
-    @ObservationIgnored var offlineGrace: Duration = .seconds(3)
+    @ObservationIgnored var offlineGrace: Duration = .seconds(6)
+    /// How long of that nothing is said at all.
+    @ObservationIgnored var blipGrace: Duration = .seconds(2)
+    @ObservationIgnored private var checking: Task<Bool, Never>?
+    /// How long a prompt waits for a connection that is being made again.
+    @ObservationIgnored var sendPatience: Duration = .seconds(12)
 
     /// `autoReconnect: false` makes `run()` return when the stream ends (tests).
-    init(client: any DaemonClient, autoReconnect: Bool = true) {
+    init(client: any DaemonClient, drafts: DraftStore? = nil, autoReconnect: Bool = true) {
         self.client = client
+        self.drafts = drafts ?? DraftStore(client: client)
         self.autoReconnect = autoReconnect
     }
 
-    /// Reconnect delays: 1, 2, 4, 8, then every 15 s.
+    /// Reconnect delays: 1, 2, 4, then every 5 s. Only while the app is on screen: iOS stops it otherwise.
     static func reconnectDelay(attempt: Int) -> Duration {
-        .seconds(min(15, 1 << min(max(attempt - 1, 0), 4)))
+        .seconds(min(5, 1 << min(max(attempt - 1, 0), 4)))
     }
 
-    /// Subscribe first, then snapshot, then drain events until the stream ends; reconnect with backoff.
+    /// How long a try may go without an answer. Short at first: right after a change of network a connection can be
+    /// lost on the way while the next one gets through. Then longer, for a line that is only slow.
+    static func patience(attempt: Int) -> TimeInterval { attempt == 0 ? 5 : attempt == 1 ? 8 : 15 }
+
+    /// Snapshot, then the events since it until their stream ends; reconnect with backoff.
     func run() async {
         guard !started else { return }
         started = true
         defer { started = false }
         attempt = 0
+        var isFirst = true
         while !stopped && !Task.isCancelled {
+            if !isFirst { client.renewConnections(patience: Self.patience(attempt: attempt)) }
+            isFirst = false
             let session = Task { await connectOnce() }
             self.session = session
             let failure = await withTaskCancellationHandler { await session.value } onCancel: { session.cancel() }
@@ -128,42 +171,55 @@ final class AppStore {
 
     /// One connection until its stream ends; returns why the snapshot failed, nil when it was loaded.
     private func connectOnce() async -> String? {
-        let stream = await client.events()
-        var failure: String?
+        let stream: AsyncStream<DaemonEvent>
+        isLoading = true
+        defer { isLoading = false }
         do {
             let snapshot = try await client.fetchState()
             try Task.checkCancellation()
+            (isLoading, cutLoading) = (false, false)
+            client.watch(shownFeeds.keys)
+            stream = await client.events(since: snapshot.seq)
             state.load(snapshot)
-            forgetLiveReplies()
+            loaded()
             reached()
             loadedTranscripts.removeAll()
             connectionEpoch += 1
             attempt = 0
         } catch {
-            if Task.isCancelled {
-                await drain(stream) // ends at once, and closes the subscription
-                return nil
-            }
+            if Task.isCancelled { return nil }
             if Self.isRevocation(error, deviceId: client.deviceId) {
                 markRevoked()
                 return nil
             }
-            let why = HumanError.describe(error).sentence
-            lost(why)
-            failure = why
+            return HumanError.describe(error).sentence
         }
-        hasLoaded = true
         await drain(stream)
-        return failure
+        return nil
+    }
+
+    /// A snapshot replaced the state; the events before it may be lost.
+    private func loaded() {
+        hasLoaded = true
+        forgetLiveReplies()
+        for t in state.current.threads {
+            if t.status != .working && t.status != .needsInput {
+                settleQueue(t.id)
+            }
+        }
+        settleNotices()
     }
 
     private func reached() {
         goingOffline?.cancel()
         goingOffline = nil
+        isReconnecting = false
         connection = .connected(label: client.label)
+        drafts.resume()
     }
 
-    /// A blip is not worth a banner: a connection that worked gets `offlineGrace` to come back first.
+    /// A blip is not worth a word: a connection that worked gets `offlineGrace` to come back first, and after `blipGrace`
+    /// the app says that it is at it.
     private func lost(_ reason: String) {
         offlineReason = reason
         guard autoReconnect, !stopped, case .connected = connection else {
@@ -171,11 +227,27 @@ final class AppStore {
             return
         }
         guard goingOffline == nil else { return }
-        goingOffline = Task { [weak self, offlineGrace] in
-            try? await Task.sleep(for: offlineGrace)
+        goingOffline = Task { [weak self, offlineGrace, quiet = min(blipGrace, offlineGrace)] in
+            await Self.wait(quiet)
+            guard !Task.isCancelled else { return }
+            if quiet < offlineGrace {
+                self?.isReconnecting = true
+                await Self.wait(offlineGrace - quiet)
+            }
             guard !Task.isCancelled, let self else { return }
             self.goingOffline = nil
+            self.isReconnecting = false
             self.connection = .offline(reason: self.offlineReason)
+        }
+    }
+
+    /// Waits that long with the app running. iOS can hold it still for hours in between: back on screen it would be
+    /// "Offline" at once, so the wait starts over then.
+    private static func wait(_ time: Duration) async {
+        while !Task.isCancelled {
+            let start = ContinuousClock.now
+            try? await Task.sleep(for: time)
+            if ContinuousClock.now - start < time + .seconds(1) { return }
         }
     }
 
@@ -188,11 +260,47 @@ final class AppStore {
         if let backoff {
             backoff.cancel()
         } else if let session {
+            // A load is cut once only: where a VPN keeps changing the network none would ever end. A dead one times out.
+            if isLoading {
+                guard !cutLoading else { return }
+                cutLoading = true
+            }
             waking = true
             session.cancel()
             // What is shown may be old until the snapshot is in.
             if case .connected = connection { lost("Can't reach your Mac.") }
         }
+    }
+
+    /// The user is about to send something: a connection that died unnoticed is found now, not by the message.
+    func warmUp() {
+        guard !client.heardLately, checking == nil, isConnected else { return }
+        Task { await checkConnection() }
+    }
+
+    private var isConnected: Bool {
+        if case .connected = connection, goingOffline == nil { true } else { false }
+    }
+
+    /// Asks the Mac for a sign of life after a silence, and connects afresh when none comes.
+    private func checkConnection() async -> Bool {
+        if let checking { return await checking.value }
+        if client.heardLately { return true }
+        let check = Task { [client] in await client.isReachable(within: 4) }
+        checking = check
+        let alive = await check.value
+        checking = nil
+        if !alive, isConnected { wake() }
+        return alive
+    }
+
+    /// Whether something can be sent now; waits for a connection that is being made again.
+    private func readyToSend() async -> Bool {
+        guard started, hasLoaded else { return true }
+        if isConnected, await checkConnection() { return true }
+        let end = ContinuousClock.now + sendPatience
+        while !isConnected, !stopped, .now < end { try? await Task.sleep(for: .milliseconds(50)) }
+        return isConnected
     }
 
     func isExitClosed(_ thread: CcxThread) -> Bool { closedExits[thread.id] == ExitState.time(thread) }
@@ -268,13 +376,23 @@ final class AppStore {
 
     /// Reduce one event. Transcript events go to their feed only.
     func apply(_ event: DaemonEvent) {
-        if hasLoaded, let attention = Attention.detect(event, in: state.current) { onAttention?(attention) }
+        if hasLoaded, let attention = Attention.detect(event, in: state.current) {
+            onAttention?(attention)
+            notices.removeAll { $0.threadId == attention.threadId }
+            notices.append(attention)
+        }
+        defer { settleNotices() }
         followLiveReplies(event)
         switch event {
         case .transcriptPartial(let part):
             // Also for a chat that is not open: opened halfway, it shows all of the text.
             let reply = liveReplies.take(part)
             feeds[TranscriptKey(threadId: part.threadId, agentId: nil)]?.show(live: reply)
+        case .transcriptGap(let key):
+            // Sent just before the Mac heard that this chat is on screen: what was left out is on the newest page.
+            loadedTranscripts.remove(key)
+            guard isShown(key) else { return }
+            Task { await loadTranscript(threadId: key.threadId, agentId: key.agentId) }
         case .deviceRevoked(let id):
             if id.isEmpty || id == client.deviceId { markRevoked() }
         case .transcriptAppended(let threadId, let agentId, let messages, let sessionId):
@@ -304,18 +422,35 @@ final class AppStore {
             }
         case .threadRemoved(let id):
             dropFeeds { $0.threadId == id }
+            drafts.remove(id)
             state.apply(event)
         case .projectRemoved(let id):
             let gone = Set(state.current.threads(inProject: id).map(\.id))
             dropFeeds { gone.contains($0.threadId) }
+            for id in gone { drafts.remove(id) }
             state.apply(event)
         case .jobUpdated(let job):
             if let pid = job.projectID, let current = projectJobs[pid], current.id == job.id, job.updatedAt >= current.updatedAt {
                 projectJobs[pid] = job
             }
+        case .snapshot:
+            state.apply(event)
+            loaded()
         default:
             state.apply(event)
         }
+    }
+
+    private func settleNotices() {
+        guard !notices.isEmpty else { return }
+        let left = notices.filter { $0.stands(in: state.current) }
+        if left.count != notices.count { notices = left }
+    }
+
+    func dismissNotice(_ threadId: String) { notices.removeAll { $0.threadId == threadId } }
+
+    func dismissNotices() {
+        if !notices.isEmpty { notices = [] }
     }
 
     /// Events may have been lost on the way to this snapshot: what is being written shows again with its next message.
@@ -324,14 +459,25 @@ final class AppStore {
         for feed in feeds.values { feed.show(live: nil) }
     }
 
+    /// Prompts still shown as queued once the turn is over: their messages may be on the way, then they are gone.
+    private func settleQueue(_ threadId: String) {
+        guard let feed = feeds[TranscriptKey(threadId: threadId, agentId: nil)], !feed.queued.isEmpty else { return }
+        Task { [weak self, weak feed] in
+            try? await Task.sleep(for: .seconds(3))
+            if let status = self?.state.current.thread(threadId)?.status, status == .working || status == .needsInput { return }
+            feed?.clearQueue()
+        }
+    }
+
     /// Replies still being written end with their turn, their thread, or a snapshot (events before it may be lost).
     private func followLiveReplies(_ event: DaemonEvent) {
         switch event {
         case .threadStatus(let id, let status) where status != .working && status != .needsInput:
+            stopping.remove(id)
             liveReplies.turnEnded(id)
+            settleQueue(id)
             if liveReplies[id] == nil { feeds[TranscriptKey(threadId: id, agentId: nil)]?.show(live: nil) }
         case .threadRemoved(let id): liveReplies.forget(id)
-        case .snapshot: forgetLiveReplies()
         default: break
         }
     }
@@ -353,9 +499,20 @@ final class AppStore {
     var heldFeeds: Set<TranscriptKey> { Set(feeds.keys) }
 
     /// A view showing this transcript appeared / went away (`View.showsTranscript`).
-    func feedShown(_ key: TranscriptKey) { shownFeeds.add(key) }
+    func feedShown(_ key: TranscriptKey) {
+        shownFeeds.add(key)
+        client.watch(shownFeeds.keys)
+    }
 
-    func feedHidden(_ key: TranscriptKey) { shownFeeds.remove(key) }
+    /// Read in every app. The open thread is while someone looks at it (`ReadsOpenThread`).
+    func markRead(_ threadId: String) async {
+        try? await client.markThreadRead(threadId: threadId)
+    }
+
+    func feedHidden(_ key: TranscriptKey) {
+        shownFeeds.remove(key)
+        client.watch(shownFeeds.keys)
+    }
 
     func isShown(_ key: TranscriptKey) -> Bool { shownFeeds.contains(key) }
 
@@ -364,6 +521,7 @@ final class AppStore {
     private func switchSession(_ key: TranscriptKey, to session: String) {
         guard let f = feeds[key] else { return }
         f.switchSession(to: session)
+        f.load = .loading
         loadGeneration[key, default: 0] += 1
         loadedTranscripts.remove(key)
         if isShown(key) {
@@ -391,26 +549,22 @@ final class AppStore {
     /// Stop reconnecting (disconnect / switching daemons).
     func stop() {
         stopped = true
+        drafts.close()
         backoff?.cancel()
         goingOffline?.cancel()
+        isReconnecting = false
     }
 
-    /// Retry now: cut the reconnect wait short, or refetch the snapshot if the stream is still open.
+    /// Retry now, without waiting for the next try.
     func retry() async {
         guard started else { return await run() }
+        // Still offline until the Mac has answered.
+        if isOffline { retrying = backoff != nil || session != nil } else { connection = .connecting }
         if let backoff {
             backoff.cancel()
-            connection = .connecting
-            return
-        }
-        connection = .connecting
-        do {
-            state.load(try await client.fetchState())
-            forgetLiveReplies()
-            reached()
-        } catch {
-            if Self.isRevocation(error, deviceId: client.deviceId) { return markRevoked() }
-            connection = .offline(reason: HumanError.describe(error).sentence)
+        } else if let session {
+            waking = true
+            session.cancel()
         }
     }
 
@@ -430,10 +584,16 @@ final class AppStore {
         return data
     }
 
+    /// Loads the newest page. It goes on when the view that asked is closed: `.task` cancels its work, and a cancelled
+    /// request looks like a Mac that can't be reached.
+    func loadTranscript(threadId: String, agentId: String?) async {
+        await Task { await loadNewest(threadId: threadId, agentId: agentId) }.value
+    }
+
     /// The newest page, merged with what the feed holds. Only messages held when the fetch started can connect
     /// older history to the page (a message streamed in meanwhile may be on the page across a gap). A completion
     /// that a newer load, a session switch or an eviction overtook is dropped.
-    func loadTranscript(threadId: String, agentId: String?) async {
+    private func loadNewest(threadId: String, agentId: String?) async {
         let key = TranscriptKey(threadId: threadId, agentId: agentId)
         guard !loadedTranscripts.contains(key) else { return }
         loadedTranscripts.insert(key)
@@ -441,6 +601,7 @@ final class AppStore {
         loadGeneration[key, default: 0] += 1
         let generation = loadGeneration[key]
         let heldAtStart = Set(f.messages.map(\.uuid))
+        f.load = .loading
         fetching[key, default: 0] += 1
         defer {
             let n = (fetching[key] ?? 1) - 1
@@ -453,16 +614,23 @@ final class AppStore {
             flushTranscripts()
             guard loadGeneration[key] == generation else { return }
             f.merge(page: page, heldAtStart: heldAtStart)
+            f.load = .loaded
         } catch {
             guard loadGeneration[key] == generation else { return }
             loadedTranscripts.remove(key)
-            lastError = AppError("Couldn't load the conversation", error)
+            f.load = .failed
+            // An empty chat says it itself. Without anyone looking it is loaded when shown again.
+            if isShown(key), !f.rows.isEmpty { lastError = AppError("Couldn't load the conversation", error) }
         }
     }
 
     /// The page before what the feed holds (scrolling to the top). A cursor the daemon no longer accepts (the
     /// chain changed) reloads the newest page.
     func loadOlder(threadId: String, agentId: String?) async {
+        await Task { await loadPageBefore(threadId: threadId, agentId: agentId) }.value
+    }
+
+    private func loadPageBefore(threadId: String, agentId: String?) async {
         let key = TranscriptKey(threadId: threadId, agentId: agentId)
         let f = feed(threadId: threadId, agentId: agentId)
         guard let cursor = f.olderCursor, !loadingOlder.contains(key) else { return }
@@ -480,27 +648,100 @@ final class AppStore {
             loadedTranscripts.remove(key)
             await loadTranscript(threadId: threadId, agentId: agentId)
         } catch {
-            lastError = AppError("Couldn't load earlier messages", error)
+            if isShown(key) { lastError = AppError("Couldn't load earlier messages", error) }
         }
-    }
-
-    /// A photo or file for the next prompt, saved on the Mac; returns its path there.
-    func upload(fileAt file: URL, name: String, threadId: String) async throws -> String {
-        try await client.upload(fileAt: file, name: name, threadId: threadId)
     }
 
     /// Sends a composer prompt. A refusal is not an alert: the composer shows it inline and keeps the draft.
     /// `asCommand`: the user chose a slash command (menu or typed "/" into an empty composer), so `/clear` runs
     /// as a Claude command instead of reaching the model as text.
-    func sendPrompt(_ text: String, to threadId: String, asCommand: Bool = false) async -> PromptOutcome {
+    /// While Claude works the prompt waits in Claude Code's queue; `interrupting` stops the turn so Claude reads it now.
+    /// `arrivedLate`: after `.unsure`, when its message turns up in the chat after all.
+    func sendPrompt(_ text: String, to threadId: String, asCommand: Bool = false, interrupting: Bool = false,
+                    arrivedLate: @escaping @MainActor () -> Void = {}) async -> PromptOutcome {
+        let feed = feed(threadId: threadId, agentId: nil)
+        let key = TranscriptKey(threadId: threadId, agentId: nil)
+        // A command leaves no message to wait for.
+        let shown = asCommand ? nil : feed.show(outgoing: text)
+        var arrives = false
+        defer { if let shown { feed.settle(outgoing: shown, arrives: arrives) } }
+        guard await readyToSend() else { return .failed("Not sent. Can't reach your Mac.") }
+        // Before the chat is loaded an old message with the same words would pass for this prompt.
+        let known = loadedTranscripts.contains(key) && fetching[key] == nil
+        let earlier = feed.said(text)
+        feed.forgetUnsure()
+        let mode: PromptWhileWorking = interrupting ? .interrupt : .queue
+        let working = state.current.thread(threadId)?.status == .working
         do {
-            let response = try await client.sendPrompt(threadId: threadId, text: text, asCommand: asCommand)
+            let response: PromptResponse
+            do {
+                response = try await client.sendPrompt(threadId: threadId, text: text, asCommand: asCommand,
+                                                       whileWorking: working ? mode : nil)
+            } catch let error as DaemonClientError where !working && error.status == 409
+                && error.localizedDescription.contains("is working") {
+                // It began to work a moment ago.
+                response = try await client.sendPrompt(threadId: threadId, text: text, asCommand: asCommand, whileWorking: mode)
+            }
+            // It is in the terminal's input, but a dialog that opened meanwhile kept it from being sent.
+            if response.delivery == .pending {
+                return .unsure("Your message is waiting in the terminal. Check it there before sending again.")
+            }
+            if response.delivery == .queued { feed.queue(text, earlier: earlier, id: shown) }
+            arrives = response.delivery != .queued
             return .sent(response.delivery)
+        } catch let error as DaemonClientError where error.status == 400 && working
+            && !error.localizedDescription.hasPrefix("prompt ") { // about the text itself
+            return .refused("Claude is working. Update \(Brand.name) on your Mac to send meanwhile.")
         } catch let error as DaemonClientError where error.status == 409 {
             return .refused(HumanError.stripIds(Self.refusalText(error.localizedDescription, threadId: threadId)))
+        } catch where HumanError.mayHaveArrived(error) {
+            if isConnected { wake() }
+            if known {
+                guard feed.said(text).isSubset(of: earlier) else { return .sent(nil) }
+                feed.awaitUnsure(text, earlier: earlier, arrived: arrivedLate)
+            }
+            return .unsure("This may have been sent. Check the chat before sending again.")
         } catch {
             return .failed("Not sent. " + HumanError.describe(error).sentence)
         }
+    }
+
+    /// Claude is on a turn: by the thread's status, or by the terminal's own working line when the status lags behind it.
+    func isWorking(_ threadId: String) -> Bool {
+        switch state.thread(threadId)?.status {
+        case .working: true
+        case .idle, .done: activity(threadId: threadId)?.state == .working
+        default: false
+        }
+    }
+
+    /// The last turn is not over: Claude works or waits for you.
+    func isTurnOpen(_ threadId: String) -> Bool {
+        state.thread(threadId)?.status == .needsInput || isWorking(threadId)
+    }
+
+    /// Stops Claude's turn. The status follows from the daemon; until then the thread is in `stopping`.
+    @discardableResult
+    func interrupt(_ threadId: String) async -> Bool {
+        guard stopping.insert(threadId).inserted else { return false }
+        do {
+            try await client.interruptThread(threadId: threadId)
+            Task {
+                try? await Task.sleep(for: stopGrace)
+                guard stopping.remove(threadId) != nil else { return }
+                // Nothing ran after all: only a working line was left over.
+                if state.current.thread(threadId)?.status != .working { apply(.threadActivity(threadId: threadId, activity: nil)) }
+            }
+            return true
+        } catch let error as DaemonClientError where error.status == 404 {
+            lastError = AppError(message: "Update \(Brand.name) on your Mac to stop Claude from here.")
+        } catch let error as DaemonClientError where error.status == 409 {
+            lastError = AppError(message: "Couldn't stop Claude: " + HumanError.stripIds(Self.refusalText(error.localizedDescription, threadId: threadId)))
+        } catch {
+            lastError = AppError("Couldn't stop Claude", error)
+        }
+        stopping.remove(threadId)
+        return false
     }
 
     /// "thread thr_x is working; prompts are accepted when idle" → "Claude is working; prompts are accepted when idle".
@@ -525,6 +766,61 @@ final class AppStore {
             lastError = AppError("Couldn't \(decision.rawValue) the request", error)
             return false
         }
+    }
+
+    /// Answer what Claude asks. The daemon wants an answer to each question.
+    func answer(_ permissionId: String, _ answers: [String: String]) async -> Bool {
+        guard let request = state.permissions.first(where: { $0.id == permissionId }) else {
+            lastError = AppError(message: "Couldn't send the answer: the question was already answered or expired.")
+            return false
+        }
+        do {
+            try await client.answer(request, answers)
+            answering[permissionId] = nil
+            return true
+        } catch let error as DaemonClientError where error.localizedDescription.contains("unknown property \"answers\"") {
+            lastError = AppError(message: "Update \(Brand.name) on your Mac to answer from here, or answer in the terminal.")
+        } catch {
+            lastError = AppError("Couldn't send the answer", error)
+        }
+        return false
+    }
+
+    // MARK: On to the next that waits
+
+    /// Something is asked of you there: a permission, a question, a plan, the trust dialog.
+    func isWaiting(_ thread: CcxThread) -> Bool {
+        ThreadSections.needsYou(thread) || state.pendingPermission(forThread: thread.id) != nil
+    }
+
+    /// The same once Claude had a moment to ask on: requests of one turn often come in a row.
+    func answered(_ threadId: String, after pause: Duration) {
+        leadingOn?.cancel()
+        leadingOn = Task { [weak self] in
+            try? await Task.sleep(for: pause)
+            if !Task.isCancelled { self?.answered(threadId) }
+        }
+    }
+
+    /// The open thread waited and does not any more, here or in its terminal. One that ended was not answered.
+    func answered(_ threadId: String) {
+        guard let status = state.current.thread(threadId)?.status, status != .exited, status != .failed else { return }
+        answeredThread = threadId
+    }
+
+    /// It was left, or you write in it.
+    func forgetAnswer(in threadId: String) {
+        leadingOn?.cancel()
+        if answeredThread == threadId { answeredThread = nil }
+    }
+
+    /// After an answer in `threadId`: the thread that waits longest, for requests run out. Not one started outside: here
+    /// it can only be read.
+    func nextWaiting(after threadId: String) -> CcxThread? {
+        guard answeredThread == threadId, !isOffline, let open = state.thread(threadId), !isWaiting(open) else { return nil }
+        func since(_ t: CcxThread) -> Int { state.pendingPermission(forThread: t.id)?.createdAt ?? t.pendingInput?.since ?? t.updatedAt }
+        return state.threads.filter { $0.id != threadId && !$0.isUnmanaged && ThreadSections.needsYou($0) }
+            .min { (since($0), $0.id) < (since($1), $1.id) }
     }
 
     /// Resume an exited or dormant thread (`POST /v1/threads/:id/open`).
@@ -566,10 +862,18 @@ final class AppStore {
                                                        groupId: groupId)
             apply(.threadUpserted(thread))
             return thread.id
+        } catch where HumanError.mayHaveArrived(error) {
+            lastError = Self.stillWorking("The \(kind == .terminal ? "terminal" : "thread") appears in the list when it's ready.", error)
+            return nil
         } catch {
             lastError = AppError(kind == .terminal ? "Couldn't open a terminal" : "Couldn't create the thread", error)
             return nil
         }
+    }
+
+    /// No answer to something that takes the Mac a while: it may well finish.
+    private static func stillWorking(_ outcome: String, _ error: any Error) -> AppError {
+        AppError(message: "Your Mac may still be working on it. " + outcome, details: HumanError.describe(error).details)
     }
 
     /// Fork the thread's conversation into a new thread (only offered while `canFork`); returns its id.
@@ -578,6 +882,9 @@ final class AppStore {
             let thread = try await client.forkThread(threadId: threadId)
             apply(.threadUpserted(thread))
             return thread.id
+        } catch where HumanError.mayHaveArrived(error) {
+            lastError = Self.stillWorking("The fork appears in the list when it's ready.", error)
+            return nil
         } catch {
             lastError = AppError("Couldn't fork", error)
             return nil
@@ -620,7 +927,9 @@ final class AppStore {
 
     func deleteTerminal(_ terminalId: String) async {
         do {
-            try await client.deleteTerminal(terminalId: terminalId)
+            do {
+                try await client.deleteTerminal(terminalId: terminalId)
+            } catch let error as DaemonClientError where error.status == 404 {} // already gone
             apply(.terminalRemoved(terminalId: terminalId))
         } catch {
             lastError = AppError("Couldn't stop the terminal", error)
@@ -674,6 +983,8 @@ final class AppStore {
             return .deleted(.thread(response, title: title))
         } catch let error as DaemonClientError where error.status == 409 && !force && request == nil {
             return .needsForce(HumanError.sentence(HumanError.stripIds(error.localizedDescription)))
+        } catch where HumanError.mayHaveArrived(error) {
+            return .failed(Self.stillWorking("The thread leaves the list when it's deleted.", error).message)
         } catch {
             return .failed(AppError("Couldn't delete the thread", error).message)
         }
@@ -743,7 +1054,7 @@ final class AppStore {
     @discardableResult
     func setGroupColor(_ groupId: String, _ color: ThreadGroupColor) async -> Bool {
         await updateGroup(groupId, UpdateGroupRequest(collapsed: nil, color: color, name: nil, order: nil),
-                          failure: "Couldn't change the colour")
+                          failure: "Couldn't change the color")
     }
 
     /// Move the group up (-1) or down (+1) among the project's groups.
@@ -811,6 +1122,22 @@ final class AppStore {
             lastError = AppError(failure, error)
             return false
         }
+    }
+
+    func listFolder(_ path: String) async throws -> DirListResponse { try await client.listFolder(path) }
+
+    /// The project of the Mac's folder at `path`; nil: `lastError` says why not.
+    func addProject(path: String) async -> Project? {
+        do {
+            let project = try await client.addProject(path: path)
+            apply(.projectUpserted(project))
+            return project
+        } catch where HumanError.mayHaveArrived(error) {
+            lastError = Self.stillWorking("The project appears in the list when it's ready.", error)
+        } catch {
+            lastError = AppError("Couldn't add the project", error)
+        }
+        return nil
     }
 
     @discardableResult
@@ -904,28 +1231,14 @@ final class AppStore {
         ThreadTree.rows(for: state.threads(inProject: projectId))
     }
 
-    /// The project's list: groups, no group, Done (see `ThreadSections.build`).
-    func sections(projectId: String, filter: ThreadFilter, doneExpanded: Bool) -> [ThreadSection] {
-        ThreadSections.build(threads: state.threads(inProject: projectId), groups: state.groups(inProject: projectId),
-                             filter: filter, doneExpanded: doneExpanded)
-    }
-
-    /// Projects: pinned first, then those needing input, then by name.
+    /// Projects: pinned first, then by name, so a project keeps its place while its threads change. The terminals of
+    /// no project come last, while there are some.
     var sortedProjects: [Project] {
-        state.projects.sorted { a, b in
+        state.projects.filter { !$0.isHome || !state.threads(inProject: $0.id).isEmpty }.sorted { a, b in
+            if a.isHome != b.isHome { return b.isHome }
             if a.pinned != b.pinned { return a.pinned }
-            let na = needsInputCount(projectId: a.id), nb = needsInputCount(projectId: b.id)
-            if (na > 0) != (nb > 0) { return na > 0 }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
-    }
-
-    func needsInputCount(projectId: String) -> Int {
-        state.threads(inProject: projectId).filter { $0.status == .needsInput }.count
-    }
-
-    func workingCount(projectId: String) -> Int {
-        state.threads(inProject: projectId).filter { $0.status == .working }.count
     }
 
     /// Subagents for the agent strip (main is implicit): starting/running ones, plus

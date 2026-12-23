@@ -13,6 +13,10 @@ protocol DaemonAPI: Sendable {
     func fetchState() async throws -> StateSnapshot
     /// `WS /v1/events`: the shared reducer's events plus pairing / device / recovery. Finishes when the connection drops.
     func events() async -> AsyncStream<MacEvent>
+    /// The same from the state with this `seq` on; without a snapshot, unless the daemon no longer has what came since.
+    func events(since seq: Int) async -> AsyncStream<MacEvent>
+    /// Uses no connection made so far from now on: after a change of network they can look open and reach nothing.
+    func renewConnections()
 
     /// `POST /v1/projects`: register a git repository or a workspace folder (the daemon picks the kind).
     func createProject(path: String, name: String?) async throws -> Project
@@ -57,10 +61,22 @@ protocol DaemonAPI: Sendable {
     func takeoverThread(id: String, processes: [ProcessIdentity]) async throws -> CcxThread?
 
     /// `POST /v1/threads/:id/prompt`: ordinary prompt text, including a leading slash.
-    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse
+    /// `whileWorking` (capability `thread.interrupt`): `.queue` or `.interrupt` a turn; `nil` = 409 while Claude works.
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse
+    /// `POST /v1/threads/:id/interrupt`: stop the turn (Esc). 409 while a dialog is open, 404 from an older daemon.
+    func interruptThread(id: String) async throws
+    /// `GET /v1/models`, `POST /v1/threads/:id/model` (capability `thread.model`): for this session only.
+    func listModels() async throws -> [ClaudeModel]
+    func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse
     /// `GET /v1/threads/:id/transcript[?agentId][&cursor]`: the newest page (`cursor == nil`) or the page before
     /// `cursor`; `nextCursor` is absent at the start of the chain.
     func fetchTranscript(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage
+    /// `GET /v1/threads/:id/media`: an image the transcript refers to.
+    func fetchMedia(_ ref: ChatImageRef) async throws -> Data
+    /// `GET /v1/fs/stat`: whether a path is there on the daemon's Mac, and how large.
+    func statFile(_ path: String) async throws -> PathStatResponse
+    /// `GET /v1/fs/file?download=1`: saves a file of the daemon's Mac here (`MacFile`) and returns where.
+    func fetchFile(_ path: String) async throws -> URL
     /// `POST /v1/folder-access`: probe the protected folders again (this is what makes the macOS prompt appear);
     /// the answer shows up in later `GET /v1/health` responses.
     func requestFolderAccess() async throws -> [FolderAccess]
@@ -106,12 +122,18 @@ protocol DaemonAPI: Sendable {
 
     /// `POST /v1/prerequisites`: check tmux / claude / git again now.
     func recheckPrerequisites() async throws -> PrerequisitesResponse
+    /// `GET /v1/settings/claude`
+    func claudeSettings() async throws -> ClaudeLaunchSettings
+    /// `PUT /v1/settings/claude`
+    func setClaudeSettings(_ settings: ClaudeLaunchSettings) async throws -> ClaudeLaunchSettings
     /// `GET /v1/settings/outside-sessions`
     func outsideSessions() async throws -> OutsideSessionsSettings
     /// `PUT /v1/settings/outside-sessions {enabled}`
     func setOutsideSessions(enabled: Bool) async throws -> OutsideSessionsSettings
     /// `POST /v1/permissions/:id`: answer a permission request (allow / deny).
-    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool) async throws
+    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool, message: String?) async throws
+    /// The answers to what `AskUserQuestion` asks, by the text of the question (capability `permission.answers`).
+    func answerQuestion(id: String, threadId: String, inputDigest: String, answers: [String: String]) async throws
 
     // MARK: Groups (§10)
 
@@ -123,6 +145,11 @@ protocol DaemonAPI: Sendable {
     func deleteGroup(id: String) async throws
     /// `PATCH /v1/threads/:id {groupId}` (`nil` = ungroup, sent as an explicit null): moves the thread's whole tree.
     func setThreadGroup(threadId: String, groupId: String?) async throws -> CcxThread?
+    /// `POST /v1/threads {home: true, kind: "terminal"}`: a shell in the home folder, in no project (`terminals.home`).
+    func createHomeTerminal() async throws -> CcxThread
+    /// `PATCH /v1/threads/:id {projectId, groupId?}`: a plain terminal into another project (and one of its groups);
+    /// nil: out of every project (`terminals.home`).
+    func moveTerminal(threadId: String, projectId: String?, groupId: String?) async throws -> CcxThread?
 
     // MARK: Child terminals (§11)
 
@@ -132,6 +159,9 @@ protocol DaemonAPI: Sendable {
     func renameTerminal(id: String, title: String) async throws -> AuxTerminal
     /// `DELETE /v1/terminals/:id`: the window is killed, what ran in it stops.
     func deleteTerminal(id: String) async throws
+
+    /// `GET /v1/threads/:id/changes` (capability `thread.changes`); `nil`: its folder is not in a git repository.
+    func threadChanges(id: String) async throws -> ThreadChanges?
 }
 
 /// What the "+" menu creates.
@@ -175,6 +205,7 @@ struct ThreadPatch: Encodable, Equatable, Sendable {
     var title: String?
     var pinned: Bool?
     var done: Bool?
+    var read: Bool?
 }
 
 /// `GET /v1/health`, decoded leniently (older daemons answer fewer fields).
@@ -258,4 +289,11 @@ extension FolderAccess: Equatable, @unchecked Sendable {
         case .volume: (path as NSString).lastPathComponent
         }
     }
+}
+
+extension DaemonAPI {
+    func events(since seq: Int) async -> AsyncStream<MacEvent> { await events() }
+    func renewConnections() {}
+    func statFile(_ path: String) async throws -> PathStatResponse { throw MacFile.Failure.missing }
+    func fetchFile(_ path: String) async throws -> URL { throw MacFile.Failure.missing }
 }

@@ -10,8 +10,25 @@ protocol DaemonClient: Sendable {
     /// `GET /v1/state`
     func fetchState() async throws -> StateSnapshot
 
+    /// Uses no connection made so far from now on: after a change of network they can look open and reach nothing.
+    /// The next snapshot may take `patience` to begin.
+    func renewConnections(patience: TimeInterval)
+
+    /// Something came from the Mac a moment ago.
+    var heardLately: Bool { get }
+
+    /// Whether the Mac answers within `timeout`. It also leaves an open connection for the request that follows.
+    func isReachable(within timeout: TimeInterval) async -> Bool
+
+    /// The transcripts on screen: of the others the Mac sends only that something came. It holds for every later stream too.
+    func watch(_ shown: Set<TranscriptKey>)
+
     /// `WS /v1/events`, decoded. The stream finishes when the connection drops.
     func events() async -> AsyncStream<DaemonEvent>
+
+    /// The same from just after `seq` (`StateSnapshot.seq`), so the state is not sent a second time. The daemon sends a
+    /// snapshot first when it no longer has all that came since.
+    func events(since seq: Int?) async -> AsyncStream<DaemonEvent>
 
     /// `GET /v1/threads/:id/transcript[?agentId]`: main session (`agentId == nil`) or a subagent (Claude agent id).
     func fetchTranscript(threadId: String, agentId: String?) async throws -> [TranscriptMessage]
@@ -24,6 +41,12 @@ protocol DaemonClient: Sendable {
     /// (`.block`) or the `index`-th path of a `SendUserFile` call in that line (`.file`, images only).
     func fetchMedia(threadId: String, agentId: String?, uuid: String, index: Int, source: MediaSource) async throws -> Data
 
+    /// `GET /v1/fs/stat`: whether a path is there on the Mac, and how large.
+    func statFile(_ path: String) async throws -> PathStatResponse
+
+    /// `GET /v1/fs/file?download=1`: saves a file of the Mac here (`MacFile`) and returns where. `progress`: 0…1.
+    func fetchFile(_ path: String, progress: @escaping @Sendable (Double) -> Void) async throws -> URL
+
     /// `POST /v1/threads/:id/prompt` — gated bracketed paste into the TUI (ADR 0001 D25). A refusal (busy, dialog
     /// on screen, permission pending) is a `DaemonClientError.http(status: 409, …)` carrying the daemon's reason.
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse
@@ -32,12 +55,26 @@ protocol DaemonClient: Sendable {
     /// protects slash-leading text (a pasted path) by sending it as an ordinary prompt.
     func sendPrompt(threadId: String, text: String, asCommand: Bool) async throws -> PromptResponse
 
+    /// The same, also while Claude works (capability `thread.interrupt`; 400 from an older daemon): `.queue` = Claude
+    /// Code queues it, `.interrupt` = the turn is stopped and Claude reads it now. `nil` = 409 while it works.
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse
+
+    /// `POST /v1/threads/:id/interrupt`: stop the turn (Esc). Nothing to do when none runs; 409 while a dialog is open,
+    /// 404 from an older daemon.
+    func interruptThread(threadId: String) async throws
+
+    /// `GET /v1/models` and `POST /v1/threads/:id/model` (capability `thread.model`; 404 from an older daemon).
+    func listModels() async throws -> [ClaudeModel]
+    func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse
+
     /// `POST /v1/uploads?name&threadId` (capability `files`): a photo or file for the prompt, saved in a temporary
     /// folder on the Mac, streamed from `file`. Returns its path there. 404 from a daemon too old to take files.
     func upload(fileAt file: URL, name: String, threadId: String?) async throws -> String
 
     /// `POST /v1/permissions/:id`, bound to id + threadId + inputDigest (ADR 0002 D15).
     func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws
+    /// The same route: the answers to what `AskUserQuestion` asks, by the text of the question.
+    func answer(_ request: PermissionRequest, _ answers: [String: String]) async throws
 
     /// `POST /v1/threads/:id/open`: resume an exited or dormant thread.
     func openThread(threadId: String) async throws
@@ -110,6 +147,9 @@ protocol DaemonClient: Sendable {
     /// `PATCH /v1/threads/:id {icon}`: the user's choice of icon (`WorkKind`), or `nil` = automatic.
     func setThreadIcon(threadId: String, kind: String?) async throws
 
+    /// `PATCH /v1/threads/:id {read: true}`: the user has seen the thread (`Thread.unread` goes in every app).
+    func markThreadRead(threadId: String) async throws
+
     /// `PATCH /v1/threads/:id {parentThreadId}`: nest under that thread (same project), or `nil` = top level
     /// (persisted, so fork detection does not nest it again).
     func moveThread(threadId: String, parentThreadId: String?) async throws
@@ -125,6 +165,12 @@ protocol DaemonClient: Sendable {
 
     /// `PATCH /v1/projects/:id {name}`: display name only, never the folder.
     func renameProject(projectId: String, name: String) async throws
+
+    /// `GET /v1/fs/list`: a folder of the Mac (`~` is its home). 404 when it is not there.
+    func listFolder(_ path: String) async throws -> DirListResponse
+
+    /// `POST /v1/projects`: the folder at `path`, or the repository it is in. The project it is already, when it is one.
+    func addProject(path: String) async throws -> Project
 
     /// `DELETE /v1/projects/:id[?force=true]`: without `force` a project that still has threads is a 409.
     /// The project folder is never touched.
@@ -143,6 +189,13 @@ protocol DaemonClient: Sendable {
 
 /// Defaults for the management calls, so test doubles and other clients only implement what they use.
 extension DaemonClient {
+    func events(since seq: Int?) async -> AsyncStream<DaemonEvent> { await events() }
+    func renewConnections(patience: TimeInterval) {}
+    func statFile(_ path: String) async throws -> PathStatResponse { throw MacFile.Failure.missing }
+    func fetchFile(_ path: String, progress: @escaping @Sendable (Double) -> Void) async throws -> URL { throw MacFile.Failure.missing }
+    func watch(_ shown: Set<TranscriptKey>) {}
+    var heardLately: Bool { true }
+    func isReachable(within timeout: TimeInterval) async -> Bool { true }
     func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
         TranscriptPage(agentID: agentId, messages: cursor == nil ? try await fetchTranscript(threadId: threadId, agentId: agentId) : [],
                        nextCursor: nil, sessionID: "", threadID: threadId)
@@ -150,11 +203,19 @@ extension DaemonClient {
     func sendPrompt(threadId: String, text: String, asCommand: Bool) async throws -> PromptResponse {
         try await sendPrompt(threadId: threadId, text: text)
     }
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
+        try await sendPrompt(threadId: threadId, text: text, asCommand: asCommand)
+    }
+    func answer(_ request: PermissionRequest, _ answers: [String: String]) async throws { throw DaemonClientError.unsupported }
+    func interruptThread(threadId: String) async throws { throw DaemonClientError.unsupported }
+    func listModels() async throws -> [ClaudeModel] { throw DaemonClientError.unsupported }
+    func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse { throw DaemonClientError.unsupported }
     func upload(fileAt file: URL, name: String, threadId: String?) async throws -> String {
         throw DaemonClientError.unsupported
     }
     func moveThread(threadId: String, parentThreadId: String?) async throws { throw DaemonClientError.unsupported }
     func setThreadIcon(threadId: String, kind: String?) async throws { throw DaemonClientError.unsupported }
+    func markThreadRead(threadId: String) async throws { throw DaemonClientError.unsupported }
     func renameThread(threadId: String, title: String) async throws { throw DaemonClientError.unsupported }
     func takeoverThread(threadId: String, processes: [ProcessIdentity]) async throws { throw DaemonClientError.unsupported }
     func adoptCheck(threadId: String) async throws -> AdoptCheckResponse { throw DaemonClientError.unsupported }
@@ -185,6 +246,8 @@ extension DaemonClient {
         throw DaemonClientError.unsupported
     }
     func renameProject(projectId: String, name: String) async throws { throw DaemonClientError.unsupported }
+    func listFolder(_ path: String) async throws -> DirListResponse { throw DaemonClientError.unsupported }
+    func addProject(path: String) async throws -> Project { throw DaemonClientError.unsupported }
     func deleteProject(projectId: String, force: Bool) async throws -> ProjectDeleteAnswer {
         throw DaemonClientError.unsupported
     }
@@ -287,12 +350,16 @@ enum DaemonEvent: Sendable {
     case threadStatus(threadId: String, status: ThreadStatus)
     /// The TUI's working / done indicator line (`nil` = cleared).
     case threadActivity(threadId: String, activity: ThreadActivity?)
+    /// All pull requests of the thread's branches (empty: none any more).
+    case threadPullRequests(threadId: String, pullRequests: [PullRequest])
     case sessionUpserted(Session)
     case agentUpserted(Agent)
     case statusline(Statusline)
     /// `sessionId`: the session the messages belong to (a thread's earlier sessions and its active one share the
     /// thread id; nil from sources that do not say).
     case transcriptAppended(threadId: String, agentId: String?, messages: [TranscriptMessage], sessionId: String? = nil)
+    /// Something came in a transcript the Mac did not think is on screen (`DaemonClient.watch`): it is to be fetched.
+    case transcriptGap(TranscriptKey)
     /// More of the reply Claude is writing (main agent).
     case transcriptPartial(LivePart)
     /// requested / updated / resolved: the reducer keeps pending requests only.
@@ -333,6 +400,9 @@ extension DaemonEvent {
         case .threadActivity:
             guard let id = p.threadID ?? e.threadID ?? p.activity?.threadID else { return nil }
             self = .threadActivity(threadId: id, activity: p.activity)
+        case .threadPullRequests:
+            guard let id = p.threadID ?? e.threadID else { return nil }
+            self = .threadPullRequests(threadId: id, pullRequests: p.pullRequests ?? [])
         case .threadCreated, .threadUpdated:
             guard let thread = p.thread else { return nil }
             self = .threadUpserted(thread)
@@ -417,6 +487,8 @@ struct DaemonState: Sendable {
     var statuslines: [String: Statusline] = [:]
     /// Thread id → the TUI's working / done line (daemons from 2026-12).
     var activities: [String: ThreadActivity] = [:]
+    /// Thread id → the pull requests of its branches, the most relevant first (daemons with the `pullRequests` capability).
+    var pullRequests: [String: [PullRequest]] = [:]
     /// Pending requests only (like `StateSnapshot.permissions`).
     var permissions: [PermissionRequest] = []
     /// Observed worktrees of workspace projects (ADR 0003).
@@ -443,11 +515,12 @@ struct DaemonState: Sendable {
     mutating func load(_ s: StateSnapshot) {
         projects = s.projects
         threads = s.threads
-        icons.load(threads)
+        icons.load(threads, projects: Dictionary(projects.map { ($0.id, $0.repoPath) }, uniquingKeysWith: { _, b in b }))
         sessions = s.sessions
         agents = s.agents
         statuslines = Dictionary(s.statuslines.map { ($0.threadID, $0) }, uniquingKeysWith: { _, b in b })
         activities = Dictionary((s.activities ?? []).map { ($0.threadID, $0) }, uniquingKeysWith: { _, b in b })
+        pullRequests = Dictionary((s.pullRequests ?? []).map { ($0.threadID, $0.pullRequests) }, uniquingKeysWith: { _, b in b })
         permissions = s.permissions.filter { $0.status == .pending }
         lanes = s.lanes ?? []
         recovery = s.recovery
@@ -471,7 +544,9 @@ struct DaemonState: Sendable {
             statuslines: statuslines.values.sorted { $0.threadID < $1.threadID },
             threads: threads,
             terminals: terminals.isEmpty ? nil : terminals,
-            groups: groups.isEmpty ? nil : groups
+            groups: groups.isEmpty ? nil : groups,
+            pullRequests: pullRequests.isEmpty ? nil : pullRequests.sorted { $0.key < $1.key }
+                .map { ThreadPullRequests(pullRequests: $0.value, threadID: $0.key) }
         )
     }
 
@@ -488,9 +563,10 @@ struct DaemonState: Sendable {
             groups.removeAll { $0.projectID == id }
         case .threadUpserted(let t):
             Self.upsert(&threads, t)
-            icons.update(t)
+            icons.update(t, project: projects.first { $0.id == t.projectID }?.repoPath)
         case .threadRemoved(let id):
             activities[id] = nil
+            pullRequests[id] = nil
             icons.remove(id)
             threads.removeAll { $0.id == id }
             sessions.removeAll { $0.threadID == id }
@@ -505,6 +581,8 @@ struct DaemonState: Sendable {
             }
         case .threadActivity(let tid, let activity):
             activities[tid] = activity
+        case .threadPullRequests(let tid, let list):
+            pullRequests[tid] = list.isEmpty ? nil : list
         case .sessionUpserted(let s):
             Self.upsert(&sessions, s)
         case .agentUpserted(let a):
@@ -538,7 +616,7 @@ struct DaemonState: Sendable {
             Self.upsert(&groups, g)
         case .groupRemoved(let id):
             groups.removeAll { $0.id == id }
-        case .transcriptPartial, .deviceRevoked, .jobUpdated:
+        case .transcriptPartial, .transcriptGap, .deviceRevoked, .jobUpdated:
             break
         }
     }

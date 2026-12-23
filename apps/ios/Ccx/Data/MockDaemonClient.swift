@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// In-memory daemon used until the real daemon (apps/daemon) is reachable.
@@ -16,6 +17,15 @@ actor MockDaemonClient: DaemonClient {
         var offlineAfter: Duration?
         /// Serve transcripts in pages of this many messages, newest first, like the daemon (nil: all at once).
         var transcriptPageSize: Int?
+        var uploadDelay: Duration = .zero
+        /// Before a new thread or a fork is there.
+        var createDelay: Duration = .zero
+        /// New threads are refused.
+        var refusesNew = false
+        /// Before a page of a transcript is there.
+        var transcriptDelay: Duration = .zero
+        /// Each prompt starts a long turn: many steps with screens of text between them, quickly.
+        var longTurns = false
     }
 
     nonisolated let label = "Mock daemon"
@@ -65,6 +75,7 @@ actor MockDaemonClient: DaemonClient {
     /// Pages like the daemon when `options.transcriptPageSize` is set (the cursor is the index of the page's
     /// first message); otherwise the whole transcript in one page.
     func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
+        if options.transcriptDelay > .zero { try await Task.sleep(for: options.transcriptDelay) }
         let all = try await fetchTranscript(threadId: threadId, agentId: agentId)
         let session = state.thread(threadId)?.activeSessionID ?? ""
         guard let size = options.transcriptPageSize, size > 0 else {
@@ -81,6 +92,39 @@ actor MockDaemonClient: DaemonClient {
         throw MockError.unknownThread(threadId)  // the mock transcripts carry no images
     }
 
+    /// Files whose name says so are there: `chart.png`, `notes.md`; `slow.mov` takes its time.
+    func statFile(_ path: String) async throws -> PathStatResponse {
+        if path.contains("gone") { throw DaemonClientError.http(status: 404, code: "not_found", message: nil) }
+        return PathStatResponse(kind: path.hasSuffix("/") || (path as NSString).pathExtension.isEmpty ? .dir : .file, modifiedAt: 0,
+                                path: path, size: path.contains("large") ? 80_000_000 : 1_000)
+    }
+
+    func fetchFile(_ path: String, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        for step in 1...(path.contains("slow") ? 40 : 2) {
+            try await Task.sleep(for: .milliseconds(100))
+            progress(Double(step) / 40)
+        }
+        let name = (path as NSString).lastPathComponent
+        let data = name.hasSuffix(".pdf") ? Self.samplePDF() : MacFile.isMedia(name) ? await Attachments.sampleImage() : nil
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try (data ?? Data("Kept on the Mac.\n".utf8)).write(to: file)
+        return try MacFile.keep(file, name: name)
+    }
+
+    private static func samplePDF() -> Data {
+        let data = NSMutableData()
+        var page = CGRect(x: 0, y: 0, width: 420, height: 595)
+        guard let to = CGDataConsumer(data: data), let ctx = CGContext(consumer: to, mediaBox: &page, nil) else { return Data() }
+        ctx.beginPDFPage(nil)
+        for (i, width) in [260, 340, 340, 180].enumerated() {
+            ctx.setFillColor(gray: i == 0 ? 0.2 : 0.75, alpha: 1)
+            ctx.fill(CGRect(x: 40, y: 520 - i * 34, width: width, height: 14))
+        }
+        ctx.endPDFPage()
+        ctx.closePDF()
+        return data as Data
+    }
+
     /// Texts sent with `asCommand` (tests: the slash-command path).
     private(set) var sentCommands: [String] = []
 
@@ -94,9 +138,15 @@ actor MockDaemonClient: DaemonClient {
 
     /// Uploads (tests): name and size of each file sent.
     private(set) var uploads: [(name: String, bytes: Int)] = []
+    /// Errors for the next uploads, one each (tests).
+    private var uploadFailures: [any Error] = []
+
+    func failUploads(_ errors: [any Error]) { uploadFailures = errors }
 
     /// Like the daemon: a fresh folder per upload under the uploads folder, the name kept.
     func upload(fileAt file: URL, name: String, threadId: String?) async throws -> String {
+        if options.uploadDelay > .zero { try await Task.sleep(for: options.uploadDelay) }
+        if !uploadFailures.isEmpty { throw uploadFailures.removeFirst() }
         let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         uploads.append((name, size))
         return "~/.ccx/uploads/\(threadId ?? "drops")/\(uploads.count)/\(name)"
@@ -108,6 +158,11 @@ actor MockDaemonClient: DaemonClient {
         guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
         let icon = kind.map { JSONValue.object(["kind": .string($0), "setBy": .string("user")]) }
         emit(.threadUpserted(thread.patched(["icon": icon])))
+    }
+
+    func markThreadRead(threadId: String) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        emit(.threadUpserted(thread.patched(["unread": nil])))
     }
 
     func moveThread(threadId: String, parentThreadId: String?) async throws {
@@ -132,6 +187,60 @@ actor MockDaemonClient: DaemonClient {
         }
     }
 
+    /// Like Claude Code: a prompt sent while it works waits, and is read when the turn ends or is stopped.
+    private var queue: [String: [String]] = [:]
+    /// Counts the turns stopped: a reply under way ends with its own.
+    private var turns: [String: Int] = [:]
+
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
+        guard let thread = state.thread(threadId), thread.status == .working, !asCommand else {
+            return try await sendPrompt(threadId: threadId, text: text, asCommand: asCommand)
+        }
+        guard let whileWorking else {
+            throw DaemonClientError.http(status: 409, code: "conflict",
+                                         message: "thread \(threadId) is working; prompts are accepted when idle")
+        }
+        queue[threadId, default: []].append(text)
+        guard whileWorking == .interrupt else { return PromptResponse(delivery: .queued, ok: true) }
+        try await interruptThread(threadId: threadId)
+        return PromptResponse(delivery: .submitted, ok: true)
+    }
+
+    func interruptThread(threadId: String) async throws {
+        guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
+        guard thread.status == .working else { return }
+        turns[threadId, default: 0] += 1
+        emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [message(thread, .user, "[Request interrupted by user]")]))
+        emit(.threadActivity(threadId: threadId, activity: nil))
+        emit(.threadStatus(threadId: threadId, status: .idle))
+        try await readQueue(threadId)
+    }
+
+    func listModels() async throws -> [ClaudeModel] { MockFixture.models }
+
+    /// Asks before another model, as Claude Code does once there is a conversation.
+    func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse {
+        try? await Task.sleep(for: .milliseconds(300))
+        guard let line = state.statuslines[threadId] else { throw MockError.unknownThread(threadId) }
+        if request.model != nil, request.confirm != true {
+            return SetModelResponse(applied: false, confirm: "Your next response will be slower and use more tokens. This conversation is cached for the current model.")
+        }
+        var changes: [String: JSONValue?] = [:]
+        if let model = MockFixture.models.first(where: { $0.id == request.model }) {
+            changes["model"] = .string(ModelChoice.words(model).title)
+            changes["modelId"] = model.modelID.map(JSONValue.string)
+        }
+        if let effort = request.effort { changes["effort"] = .string(effort) }
+        emit(.statusline(line.patched(changes)))
+        return SetModelResponse(applied: true, confirm: nil)
+    }
+
+    private func readQueue(_ threadId: String) async throws {
+        guard let next = queue[threadId], !next.isEmpty else { return }
+        queue[threadId] = nil
+        for text in next { _ = try await sendPrompt(threadId: threadId, text: text) }
+    }
+
     func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
         guard let thread = state.thread(threadId) else { throw MockError.unknownThread(threadId) }
         if thread.isUnmanaged { throw MockError.readOnly(threadId) }
@@ -142,11 +251,16 @@ actor MockDaemonClient: DaemonClient {
         emit(.threadStatus(threadId: threadId, status: .working))
 
         let delay = options.replyDelay
+        let turn = turns[threadId, default: 0]
         Task { [weak self] in
             try? await Task.sleep(for: delay)
-            await self?.finishReply(threadId: threadId, prompt: trimmed)
+            await self?.finishReply(threadId: threadId, prompt: trimmed, turn: turn)
         }
         return PromptResponse(delivery: launched ? .launched : .submitted, ok: true)
+    }
+
+    func answer(_ request: PermissionRequest, _ answers: [String: String]) async throws {
+        try await decide(request, decision: .allow)
     }
 
     func decide(_ request: PermissionRequest, decision: PermissionDecision) async throws {
@@ -207,6 +321,10 @@ actor MockDaemonClient: DaemonClient {
     func createThread(projectId: String, kind: NewThreadKind, worktree: Bool, branch: BranchChoice?,
                       groupId: String?) async throws -> CcxThread {
         guard let project = state.project(projectId) else { throw MockError.unknownProject(projectId) }
+        try? await Task.sleep(for: options.createDelay)
+        if options.refusesNew {
+            throw DaemonClientError.http(status: 503, code: "unavailable", message: "No free terminal is left. Close one you don't use.")
+        }
         if let groupId, state.group(groupId)?.projectID != projectId {
             throw DaemonClientError.http(status: 400, code: "bad_request", message: "group \(groupId) is not in this project")
         }
@@ -272,6 +390,7 @@ actor MockDaemonClient: DaemonClient {
             throw DaemonClientError.http(status: 409, code: "conflict",
                                          message: "Nothing to fork yet: Claude has not started a conversation in this thread.")
         }
+        try? await Task.sleep(for: options.createDelay)
         let now = Date.now.epochMs
         // Forks follow their root's group (api-changes §10).
         let fork = Make.thread(id: "thr_fork_\(UUID().uuidString.prefix(6).lowercased())", project: thread.projectID,
@@ -433,6 +552,29 @@ actor MockDaemonClient: DaemonClient {
         emit(.threadUpserted(thread.patched(["openElsewhere": nil, "unmanaged": nil, "tmuxWindow": .string(threadId),
                                              "status": .string(ThreadStatus.idle.rawValue),
                                              "updatedAt": .number(Double(Date.now.epochMs))])))
+    }
+
+    /// The made-up projects' folders, and two that are none yet.
+    func listFolder(_ path: String) async throws -> DirListResponse {
+        let home = "/Users/me"
+        let path = path == "~" ? home : path
+        let known = state.projects.filter { !$0.isHome }.map { $0.repoPath.replacingOccurrences(of: "~", with: home) }
+            + ["\(home)/work/invoices", "\(home)/work/landing-page/assets", "\(home)/Downloads"]
+        let prefix = path == "/" ? "/" : path + "/"
+        let names = Set(known.filter { $0.hasPrefix(prefix) }.compactMap { $0.dropFirst(prefix.count).split(separator: "/").first.map(String.init) })
+        guard !names.isEmpty || known.contains(path) else {
+            throw DaemonClientError.http(status: 404, code: "not_found", message: "no such file or folder: \(path)")
+        }
+        return DirListResponse(entries: names.sorted().map { DirEntry(hidden: nil, kind: .dir, modifiedAt: nil, name: $0, size: nil) },
+                               home: home, parent: path == "/" ? nil : (path as NSString).deletingLastPathComponent, path: path, truncated: false)
+    }
+
+    func addProject(path: String) async throws -> Project {
+        if let project = state.projects.first(where: { $0.repoPath == path }) { return project }
+        let project = Project.make(createdAt: Date.now.epochMs, id: "prj_new_\(UUID().uuidString.prefix(6).lowercased())", kind: .repo,
+                                   name: (path as NSString).lastPathComponent, pinned: false, repoPath: path)
+        emit(.projectUpserted(project))
+        return project
     }
 
     func renameProject(projectId: String, name: String) async throws {
@@ -619,19 +761,23 @@ actor MockDaemonClient: DaemonClient {
         }
     }
 
-    private func finishReply(threadId: String, prompt: String) async {
-        guard let thread = state.thread(threadId) else { return }
+    private func finishReply(threadId: String, prompt: String, turn: Int) async {
+        guard turns[threadId, default: 0] == turn, let thread = state.thread(threadId) else { return }
         emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [
             message(thread, .thinking, "The user sent a prompt from the phone. Acknowledge it and continue the current plan."),
         ]))
+        if options.longTurns { await work(thread, turn: turn) }
+        guard turns[threadId, default: 0] == turn else { return }
         let lines = ["On it — \"\(prompt.prefix(80))\". I'll report back here when it's done.\n", "\n", "What happens next:\n", "\n",
                      "- Read the failing test\n", "- Fix the **smallest** thing that makes it pass\n", "- Run the whole suite"]
         let id = UUID().uuidString
         for (n, line) in lines.enumerated() {
+            guard turns[threadId, default: 0] == turn else { return }
             emit(.transcriptPartial(LivePart(threadId: threadId, sessionId: thread.activeSessionID ?? "ses_\(threadId)", messageId: id,
                                              part: n, text: line, isFinal: n == lines.count - 1)))
             try? await Task.sleep(for: options.lineDelay)
         }
+        guard turns[threadId, default: 0] == turn else { return }
         emit(.transcriptAppended(threadId: threadId, agentId: nil, messages: [message(thread, .assistantText, lines.joined())]))
         if let line = state.statuslines[threadId] {
             emit(.statusline(line.patched([
@@ -639,7 +785,33 @@ actor MockDaemonClient: DaemonClient {
                 "costUsd": .number((line.costUsd ?? 0) + 0.12),
             ])))
         }
+        emit(.threadActivity(threadId: threadId, activity: nil))
         emit(.threadStatus(threadId: threadId, status: .idle))
+        if let t = state.thread(threadId) {
+            emit(.threadUpserted(t.patched(["unread": .object(["at": .number(Double(Date.now.epochMs)),
+                                                               "text": .string("Run the whole suite")])])))
+        }
+        try? await readQueue(threadId)
+    }
+
+    private func work(_ thread: CcxThread, turn: Int) async {
+        for step in 1...12 {
+            guard turns[thread.id, default: 0] == turn else { return }
+            let id = "mock_step_\(UUID().uuidString)"
+            emit(.transcriptAppended(threadId: thread.id, agentId: nil, messages: [
+                Make.message(.toolUse, uuid: nextUuid(thread), session: thread.activeSessionID ?? "ses_\(thread.id)", agentId: nil,
+                             ts: Date.now.epochMs, name: "Bash", toolUseId: id,
+                             input: ["command": .string("bun test --filter step\(step)"), "description": .string("Ran the tests for step \(step)")]),
+                toolResult(thread, "42 pass\n0 fail", toolUseId: id, isError: false),
+            ]))
+            try? await Task.sleep(for: options.lineDelay)
+            guard step.isMultiple(of: 3) else { continue }
+            let paragraph = "Step \(step) is done: the socket is reused, the token is cached, and the health check is skipped while the last answer is fresh."
+            emit(.transcriptAppended(threadId: thread.id, agentId: nil, messages: [
+                message(thread, .assistantText, Array(repeating: paragraph, count: 7).joined(separator: "\n\n")),
+            ]))
+            try? await Task.sleep(for: options.lineDelay)
+        }
     }
 
     private func finishApprovedTool(threadId: String, toolUseId: String?) {

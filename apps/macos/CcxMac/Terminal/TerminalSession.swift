@@ -33,6 +33,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     /// A plain shell whose screen is (nearly) empty and nothing was typed yet: the "Start Claude" card may show.
     private(set) var screenLooksEmpty = true
     private(set) var userTyped = false
+    @ObservationIgnored private var takingSize = false
     /// tmux copy mode (scrolled back), as last reported by the find bar / scroll tracker: input jumps to live first.
     @ObservationIgnored var scrolledBack = false
     /// Jump to live before typing while scrolled back (set by the owner; returns when done).
@@ -86,6 +87,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         view.terminalDelegate = self
         view.apply(settings)
         view.onVisibilityChange = { [weak self] in self?.setShown(self?.view.isOnScreen ?? false) }
+        view.onKey = { [weak self] in self?.takeSizeBack() }
         observeSettings()
     }
 
@@ -299,14 +301,16 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     }
 
     /// Run `action` once the terminal is attached (up to 10 s), after the shell had a moment to print its prompt.
-    func whenReady(_ action: @escaping @MainActor () -> Void) async {
+    @discardableResult
+    func whenReady(_ action: @escaping @MainActor () -> Void) async -> Bool {
         for _ in 0..<100 {
             if phase == .ready { break }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        guard phase == .ready else { return }
+        guard phase == .ready else { return false }
         try? await Task.sleep(for: .milliseconds(250))
         action()
+        return true
     }
 
     /// Type text into the terminal as if the user did (Start Claude, Resume Conversation).
@@ -318,6 +322,16 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     /// A key press in this terminal (not the emulator's own replies to tmux's queries).
     func noteUserTyped() {
         if !userTyped { userTyped = true }
+    }
+
+    /// Someone types here while a phone sets the size: this Mac takes it back.
+    func takeSizeBack() {
+        guard role == .viewer, !takingSize, let id = target.sizeControlId, let clientId else { return }
+        takingSize = true
+        Task {
+            _ = try? await api.takeSizeControl(threadId: id, clientId: clientId)
+            takingSize = false
+        }
     }
 
     private func deliver(_ data: ArraySlice<UInt8>) {
@@ -368,7 +382,9 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         case .closed, .failed:
             dropTimes.removeAll()
             connect()
-        default: break
+        default:
+            // It may look open and reach nothing.
+            if let pty { Task { await pty.check() } }
         }
     }
 
@@ -524,6 +540,15 @@ final class TerminalPool {
         return { [weak self] urls in await self?.upload(urls, through: client, for: target) }
     }
 
+    /// Pictures for a chat prompt go to the daemon's uploads folder on this Mac too: a pasted one has no file of its own,
+    /// and there both apps know them for attachments.
+    func attacher(for target: PtyTarget) -> @MainActor ([URL]) async -> [String]? {
+        { [weak self] urls in
+            guard let self, let client = api as? MacDaemonClient else { return nil }
+            return await upload(urls, through: client, for: target)
+        }
+    }
+
     /// Files on their way to another Mac (`FileSendsView` shows them).
     let sends = FileSends()
 
@@ -561,8 +586,14 @@ final class TerminalPool {
         for key in sessions.keys where !targets.contains(key) { close(key) }
     }
 
+    /// The daemon is back. What ended there stays ended: attaching would start it again.
     func reconnectAll() {
-        for s in sessions.values { s.reconnectIfNeeded() }
+        for s in sessions.values {
+            switch s.phase {
+            case .closed, .failed: if s.shouldReattach?() ?? true { s.reconnectIfNeeded() }
+            default: s.reconnectIfNeeded()
+            }
+        }
     }
 
     var all: [TerminalSession] { Array(sessions.values) }

@@ -1,6 +1,7 @@
 import type {
   AdoptCheckResponse,
   AdoptRequest,
+  ClaudeLaunchSettings,
   CreateGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
@@ -29,6 +30,7 @@ import type {
   ListDevicesResponse,
   ListGroupsResponse,
   ListLanesResponse,
+  ListModelsResponse,
   ListTerminalsResponse,
   ListWorktreesResponse,
   MoveWorktreeRequest,
@@ -54,12 +56,15 @@ import type {
   RenameBranchRequest,
   ScrollPosition,
   ScrollRequest,
+  SetModelRequest,
+  SetModelResponse,
   SizeControlRequest,
   SizeControlResponse,
   StateSnapshot,
   TakeoverRequest,
   TakeoverResponse,
   TerminalResponse,
+  ThreadChangesResponse,
   ThreadDeletePreview,
   TranscriptPage,
   UpdateGroupRequest,
@@ -170,12 +175,15 @@ export const DELETE_BRANCH_TIP_PARAM = "branchTip";
  * GET /v1/fs/list, /v1/fs/stat, /v1/fs/file query parameters. `path` is absolute or starts with `~` (the daemon
  * user's home); `hidden=1` lists dot files too. These routes serve a paired device (another Mac's folder picker,
  * Markdown reader) with what its terminal could already read: they add no access.
+ * `download=1` on /v1/fs/file: the file is saved, not read into memory, so it may be large (a video).
  */
-export const FS_PARAMS = { path: "path", hidden: "hidden" } as const;
+export const FS_PARAMS = { path: "path", hidden: "hidden", download: "download" } as const;
 /** Entries of one GET /v1/fs/list answer at most (DirListResponse.truncated says when more were left out). */
 export const FS_LIST_MAX = 5000;
 /** GET /v1/fs/file serves files up to this size (413 above). */
 export const FS_FILE_MAX_BYTES = 25 * 1024 * 1024;
+/** And with `download=1` up to this one. */
+export const FS_DOWNLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 
 /** POST /v1/uploads query parameters: the file's name, and the thread it was dropped on (its own folder). */
 export const UPLOAD_PARAMS = { name: "name", threadId: "threadId" } as const;
@@ -336,9 +344,18 @@ export const ROUTES = {
   /** "Outside-session integration": ccx's hooks in Claude Code's user settings (consent in the app's Settings). */
   outsideSessions: { method: "GET", path: "/v1/settings/outside-sessions" },
   setOutsideSessions: { method: "PUT", path: "/v1/settings/outside-sessions" },
+  /** How ccx starts Claude Code (permission prompts). Changed on the Mac itself only. */
+  claudeSettings: { method: "GET", path: "/v1/settings/claude" },
+  setClaudeSettings: { method: "PUT", path: "/v1/settings/claude" },
   /** Kill the outside claude running this thread's session (Thread.openElsewhere) and resume it in ccx. */
   takeoverThread: { method: "POST", path: "/v1/threads/:id/takeover" },
   prompt: { method: "POST", path: "/v1/threads/:id/prompt" },
+  /** Stop the current turn (Esc in Claude Code). Prompts queued meanwhile are read next. 409 while a dialog is open. */
+  interruptThread: { method: "POST", path: "/v1/threads/:id/interrupt" },
+  /** The models and effort levels Claude Code offers. */
+  models: { method: "GET", path: "/v1/models" },
+  /** Model and effort of the running session. */
+  setModel: { method: "POST", path: "/v1/threads/:id/model" },
   fork: { method: "POST", path: "/v1/threads/:id/fork" },
   /** Body (optional) DeleteThreadRequest, or DELETE_CHOICE_PARAMS / ?force=true. */
   deleteThread: { method: "DELETE", path: "/v1/threads/:id" },
@@ -348,6 +365,8 @@ export const ROUTES = {
   moveWorktree: { method: "POST", path: "/v1/threads/:id/move-worktree" },
   /** Exactly what DELETE /v1/threads/:id (same ?force) would do now. */
   threadDeletePreview: { method: "GET", path: "/v1/threads/:id/delete-preview" },
+  /** Files the work in the thread's folder changed, against the default branch and uncommitted (read-only git). */
+  threadChanges: { method: "GET", path: "/v1/threads/:id/changes" },
   /** Query: TRANSCRIPT_PARAMS. */
   transcript: { method: "GET", path: "/v1/threads/:id/transcript" },
   media: { method: "GET", path: "/v1/threads/:id/media" },
@@ -384,7 +403,7 @@ export const ROUTES = {
   fsList: { method: "GET", path: "/v1/fs/list" },
   /** Whether a path exists there and what it is (404 when not). */
   fsStat: { method: "GET", path: "/v1/fs/stat" },
-  /** The bytes of a file there (at most FS_FILE_MAX_BYTES), with an ETag; If-None-Match → 304. */
+  /** The bytes of a file there (at most FS_FILE_MAX_BYTES, or FS_DOWNLOAD_MAX_BYTES with download=1), with an ETag; If-None-Match → 304. */
   fsFile: { method: "GET", path: "/v1/fs/file" },
   /** Raw bytes of a file dropped or pasted on another Mac (UPLOAD_PARAMS) → 201 UploadResponse. */
   upload: { method: "POST", path: "/v1/uploads" },
@@ -443,13 +462,19 @@ export interface RouteBodies {
   adoptCheck: { request: undefined; response: AdoptCheckResponse };
   outsideSessions: { request: undefined; response: OutsideSessionsSettings };
   setOutsideSessions: { request: OutsideSessionsRequest; response: OutsideSessionsSettings };
+  claudeSettings: { request: undefined; response: ClaudeLaunchSettings };
+  setClaudeSettings: { request: ClaudeLaunchSettings; response: ClaudeLaunchSettings };
   takeoverThread: { request: TakeoverRequest; response: TakeoverResponse };
   prompt: { request: PromptRequest; response: PromptResponse };
+  interruptThread: { request: undefined; response: OkResponse };
+  models: { request: undefined; response: ListModelsResponse };
+  setModel: { request: SetModelRequest; response: SetModelResponse };
   fork: { request: ForkThreadRequest; response: ForkThreadResponse };
   deleteThread: { request: DeleteThreadRequest | undefined; response: DeleteThreadResponse };
   renameBranch: { request: RenameBranchRequest; response: UpdateThreadResponse };
   moveWorktree: { request: MoveWorktreeRequest | undefined; response: MoveWorktreeResponse };
   threadDeletePreview: { request: undefined; response: ThreadDeletePreview };
+  threadChanges: { request: undefined; response: ThreadChangesResponse };
   transcript: { request: undefined; response: TranscriptPage };
   media: { request: undefined; response: undefined };
   history: { request: undefined; response: HistorySearchResponse };

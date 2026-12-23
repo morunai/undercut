@@ -37,6 +37,13 @@ enum Fixtures {
         return try! JSONDecoder().decode(ThreadActivity.self, from: data(a))
     }
 
+    static func pullRequestJSON(_ number: Int = 12, state: String = "open", checks: String? = "passed") -> [String: Any] {
+        var pr: [String: Any] = ["number": number, "title": "Add login", "url": "https://github.com/acme/shop/pull/\(number)",
+                                 "state": state, "repository": "acme/shop", "branch": "feature/login"]
+        pr["checks"] = checks
+        return pr
+    }
+
     static func project(_ json: [String: Any] = projectJSON()) -> Project {
         try! JSONDecoder().decode(Project.self, from: data(json))
     }
@@ -84,11 +91,21 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         if let healthDelay { try? await Task.sleep(for: healthDelay) }
         return healthResult
     }
-    func fetchState() async throws -> StateSnapshot { try record("state"); return snapshot }
+    /// A slow line.
+    var stateDelay: Duration?
+    func fetchState() async throws -> StateSnapshot {
+        try record("state")
+        if let stateDelay { try await Task.sleep(for: stateDelay) }
+        return snapshot
+    }
     /// A stream the test feeds, instead of `eventsToSend`.
     var liveEvents: AsyncStream<MacEvent>?
+    /// Every stream stays open and says nothing, as over a connection the network dropped.
+    var silent = false
+    func renewConnections() { try? record("renew") }
     func events() async -> AsyncStream<MacEvent> {
         if let liveEvents { return liveEvents }
+        if silent { return AsyncStream { $0.onTermination = { _ in } } }
         let events = eventsToSend.map { MacEvent.daemon($0) } + macEventsToSend
         return AsyncStream { c in
             for e in events { c.yield(e) }
@@ -177,6 +194,14 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         guard let outside else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
         return outside
     }
+    var claude = ClaudeLaunchSettings(skipLastChecks: false, skipPermissions: false)
+    func claudeSettings() async throws -> ClaudeLaunchSettings { claude }
+    func setClaudeSettings(_ settings: ClaudeLaunchSettings) async throws -> ClaudeLaunchSettings {
+        try record("setClaudeSettings \(settings.skipPermissions) \(settings.skipLastChecks)")
+        claude = settings
+        return claude
+    }
+
     func setOutsideSessions(enabled: Bool) async throws -> OutsideSessionsSettings {
         try record("setOutsideSessions \(enabled)")
         guard let outside else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
@@ -202,8 +227,11 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         try record("createWorktree \(projectId) \(branch)")
         return createdThread
     }
-    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool) async throws {
-        try record("permission \(id) \(allow ? "allow" : "deny")")
+    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool, message: String?) async throws {
+        try record("permission \(id) \(allow ? "allow" : "deny")" + (message.map { ": \($0)" } ?? ""))
+    }
+    func answerQuestion(id: String, threadId: String, inputDigest: String, answers: [String: String]) async throws {
+        try record("answer \(id) " + answers.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "; "))
     }
     func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread {
         try record("createThread \(projectId) \(kind.rawValue)" + (groupId.map { " group=\($0)" } ?? ""))
@@ -225,6 +253,14 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         try record("setThreadGroup \(threadId) \(groupId ?? "null")")
         return groupedThread
     }
+    func createHomeTerminal() async throws -> CcxThread {
+        try record("createHomeTerminal")
+        return createdThread
+    }
+    func moveTerminal(threadId: String, projectId: String?, groupId: String?) async throws -> CcxThread? {
+        try record("moveTerminal \(threadId) \(projectId ?? "null")" + (groupId.map { " group=\($0)" } ?? ""))
+        return groupedThread
+    }
     var terminalResult: AuxTerminal?
     func createTerminal(threadId: String, cwd: String?) async throws -> AuxTerminal {
         try record("createTerminal \(threadId)")
@@ -237,6 +273,8 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         return terminalResult
     }
     func deleteTerminal(id: String) async throws { try record("deleteTerminal \(id)") }
+    var changesResult: ThreadChanges?
+    func threadChanges(id: String) async throws -> ThreadChanges? { try record("changes \(id)"); return changesResult }
     func updateThread(id: String, patch: ThreadPatch) async throws { try record("updateThread \(id) \(patch)") }
     func setIcon(id: String, kind: String?) async throws { try record("setIcon \(id) \(kind ?? "automatic")") }
     var moveResult: CcxThread?
@@ -269,9 +307,46 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     var transcriptPages: [String?: TranscriptPage] = [:]
     /// Runs while a transcript fetch is in flight (after the page is chosen, before it is returned).
     var duringTranscriptFetch: (@MainActor () -> Void)?
+    /// Files of the other Mac by path.
+    var files: [String: Data] = [:]
+    func statFile(_ path: String) async throws -> PathStatResponse {
+        try record("stat \(path)")
+        guard let data = files[path] else { throw DaemonClientError.http(status: 404, code: "not_found", message: nil) }
+        return PathStatResponse(kind: .file, modifiedAt: 0, path: path, size: data.count)
+    }
+    func fetchFile(_ path: String) async throws -> URL {
+        try record("fetch \(path)")
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try (files[path] ?? Data()).write(to: file)
+        return try MacFile.keep(file, name: (path as NSString).lastPathComponent)
+    }
+    var media: Data?
+    func fetchMedia(_ ref: ChatImageRef) async throws -> Data {
+        try record("media \(ref.uuid) \(ref.index) \(ref.source.rawValue)")
+        guard let media else { throw DaemonClientError.http(status: 404, code: "not_found", message: nil) }
+        return media
+    }
     var promptResult = PromptResponse(delivery: .submitted, ok: true)
-    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
-        try record("prompt \(threadId) \(text)")
+    /// The next prompt alone is refused with this.
+    var promptRefusal: (any Error)?
+    /// What the daemon does once a turn is stopped (the status event).
+    var onInterrupt: (@MainActor () -> Void)?
+    func interruptThread(id: String) async throws {
+        try record("interrupt \(id)")
+        await onInterrupt?()
+    }
+    var models: [ClaudeModel] = []
+    func listModels() async throws -> [ClaudeModel] { models }
+    func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse {
+        try record("model \(threadId) \(request.model ?? "-") \(request.effort ?? "-")")
+        return SetModelResponse(applied: true, confirm: nil)
+    }
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
+        try record("prompt \(threadId) \(text)" + (asCommand ? " as command" : "") + (whileWorking.map { " (\($0.rawValue))" } ?? ""))
+        if let refusal = promptRefusal {
+            promptRefusal = nil
+            throw refusal
+        }
         return promptResult
     }
 

@@ -89,7 +89,7 @@ struct ConnectRemoteView: View {
                 progress("Reaching \(host)…")
             case .waiting(let w):
                 progress(w.reconnecting ? "Reconnecting to \(w.macName)…" : "On \(w.macName), click **Allow** for “\(w.deviceName)”.")
-                Button("Cancel") { flow.reset() }
+                Button("Cancel") { flow.reset() }.buttonStyle(SecondaryButtonStyle())
             case .paired:
                 progress("Paired. Opening…")
             }
@@ -206,14 +206,16 @@ struct RemoteFolderSheet: View {
     @State private var path = "~"
     @State private var problem: String?
     @State private var showHidden = false
-    @State private var loading = false
+    /// The newest request: the answer of an older one is late.
+    @State private var asked: UUID?
 
+    private var loading: Bool { asked != nil }
     private var client: MacDaemonClient? { model.api as? MacDaemonClient }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Add Project on \(model.remote?.name ?? "the Other Mac")").font(.system(size: 15, weight: .semibold))
-            Text("Choose a git repository, or a folder of repositories, on that Mac.")
+            Text("Choose a folder on that Mac.")
                 .font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
             HStack(spacing: 6) {
                 Button { if let parent = listing?.parent { load(parent) } } label: { Image(systemName: "chevron.left") }
@@ -250,34 +252,40 @@ struct RemoteFolderSheet: View {
             HStack {
                 Text("Double-click a folder to open it.").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(SecondaryButtonStyle())
+                // What the field says: a path typed there counts without Return.
                 Button("Add Project") {
-                    guard let folder = listing?.path else { return }
-                    dismiss()
-                    Task { await model.addProject(path: folder) }
+                    load(path) { folder in
+                        dismiss()
+                        Task { await model.addProject(path: folder) }
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(PrimaryButtonStyle())
-                .disabled(listing == nil)
+                .disabled(loading || path.isEmpty)
             }
         }
         .padding(20)
         .onAppear { load(path) }
     }
 
-    private func load(_ target: String) {
+    private func load(_ target: String, then: ((String) -> Void)? = nil) {
         guard let client else { return }
-        loading = true
+        let id = UUID()
+        asked = id
         Task {
-            defer { loading = false }
             do {
                 let res = try await client.listFolder(target, hidden: showHidden)
+                guard asked == id else { return }
                 listing = res
                 path = res.path
                 problem = nil
+                then?(res.path)
             } catch {
+                guard asked == id else { return }
                 problem = error.localizedDescription
             }
+            asked = nil
         }
     }
 }

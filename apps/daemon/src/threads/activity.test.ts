@@ -6,7 +6,14 @@ import { ManualClock } from "../clock";
 import type { BusEvent } from "../events";
 import { InMemoryEventBus } from "../events";
 import { createStore } from "../store";
-import { ActivityMonitor, parseActivity, parseActivityLine, parseDuration, parseTokenCount } from "./activity";
+import {
+  ActivityMonitor,
+  parseActivity,
+  parseActivityLine,
+  parseDuration,
+  parseTokenCount,
+  showsTurnEnd,
+} from "./activity";
 
 const pane = (name: string) => readFileSync(join(import.meta.dir, "../../test/fixtures/panes", name), "utf8");
 
@@ -109,53 +116,55 @@ describe("parseActivityLine", () => {
   });
 });
 
-describe("ActivityMonitor", () => {
-  function setup(screens: Record<string, string>) {
-    const clock = new ManualClock(1_700_000_000_000);
-    const store = createStore({ path: ":memory:", clock });
-    const bus = new InMemoryEventBus({ clock });
-    const events: BusEvent[] = [];
-    bus.subscribe((e) => {
-      if (e.type === "thread.activity") events.push(e);
-    });
-    store.insertProject({ id: "prj_1", name: "p", repoPath: "/tmp/p", createdAt: 1, pinned: false });
-    const base = {
-      projectId: "prj_1",
-      title: "t",
-      kind: "task" as const,
-      cwd: "/tmp/p",
-      status: "idle" as const,
-      sessionIds: [],
-      pinned: false,
-      createdAt: 1,
-      updatedAt: 1,
-    };
-    store.insertThread({ ...base, id: "thr_a", tmuxWindow: "thr_a", tmuxPaneId: "%1" });
-    store.insertThread({ ...base, id: "thr_b", tmuxWindow: "thr_b", tmuxPaneId: "%2" });
-    let captures = 0;
-    const monitor = new ActivityMonitor({
-      store,
-      bus,
-      clock,
-      intervalMs: 0,
-      settleDelaysMs: [1],
-      tmux: {
-        async capturePane(paneId: string) {
-          captures++;
-          const s = screens[paneId];
-          if (s === undefined) throw new Error("no pane");
-          return s;
-        },
+function setup(screens: Record<string, string>) {
+  const clock = new ManualClock(1_700_000_000_000);
+  const store = createStore({ path: ":memory:", clock });
+  const bus = new InMemoryEventBus({ clock });
+  const events: BusEvent[] = [];
+  bus.subscribe((e) => {
+    if (e.type === "thread.activity") events.push(e);
+  });
+  store.insertProject({ id: "prj_1", name: "p", repoPath: "/tmp/p", createdAt: 1, pinned: false });
+  const base = {
+    projectId: "prj_1",
+    title: "t",
+    kind: "task" as const,
+    cwd: "/tmp/p",
+    status: "idle" as const,
+    sessionIds: [],
+    pinned: false,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  store.insertThread({ ...base, id: "thr_a", tmuxWindow: "thr_a", tmuxPaneId: "%1" });
+  store.insertThread({ ...base, id: "thr_b", tmuxWindow: "thr_b", tmuxPaneId: "%2" });
+  let captures = 0;
+  const over: string[] = [];
+  const monitor = new ActivityMonitor({
+    store,
+    bus,
+    clock,
+    intervalMs: 0,
+    settleDelaysMs: [1],
+    onTurnOver: (id) => over.push(id),
+    tmux: {
+      async capturePane(paneId: string) {
+        captures++;
+        const s = screens[paneId];
+        if (s === undefined) throw new Error("no pane");
+        return s;
       },
-    });
-    const setStatus = (id: string, status: "working" | "idle" | "exited") => {
-      const before = store.getThread(id)?.status;
-      store.updateThread(id, { status });
-      bus.publish("thread.status", { threadId: id, status, ...(before ? { previousStatus: before } : {}) }, id);
-    };
-    return { monitor, events, setStatus, clock, screens, captures: () => captures };
-  }
+    },
+  });
+  const setStatus = (id: string, status: "working" | "idle" | "exited") => {
+    const before = store.getThread(id)?.status;
+    store.updateThread(id, { status });
+    bus.publish("thread.status", { threadId: id, status, ...(before ? { previousStatus: before } : {}) }, id);
+  };
+  return { monitor, bus, events, over, setStatus, clock, screens, captures: () => captures };
+}
 
+describe("ActivityMonitor", () => {
   const payloads = (events: BusEvent[]) =>
     events.map((e) => (e.payload as { activity?: ThreadActivity }).activity ?? null);
 
@@ -283,6 +292,69 @@ describe("ActivityMonitor", () => {
     expect(s.monitor.polling).toBe(1);
     await s.monitor.tick();
     expect(s.events).toHaveLength(0);
+    await s.monitor.stop();
+  });
+});
+
+test("showsTurnEnd: only as the last thing above the input box", () => {
+  const box = ["─".repeat(40), "❯ ", "─".repeat(40)];
+  const effort = `${" ".repeat(60)}◐ medium · /effort`;
+  const said = "∷ Interrupted · What should Claude do instead?";
+  expect(showsTurnEnd(["⏺ Reply", said, effort, ...box].join("\n"))).toBe(true);
+  expect(showsTurnEnd([`  ⎿  ${said.slice(2)}`, "", ...box].join("\n"))).toBe(true);
+  expect(showsTurnEnd([said, "❯ second", "⏺ Reply 2", ...box].join("\n"))).toBe(false);
+  expect(showsTurnEnd("no box")).toBe(false);
+  // A narrow pane wraps it; the box's border may carry the session's name.
+  const named = `${"─".repeat(20)} Fix the login ─`;
+  const wrapped = ["∷ Interrupted · What should Claude do", "  instead?", named, ...box.slice(1)];
+  expect(showsTurnEnd(wrapped.join("\n"))).toBe(true);
+  expect(showsTurnEnd(["✻ Brewed for 3s · done 10:00 AM", ...box].join("\n"))).toBe(true);
+  expect(showsTurnEnd(["✻ Brewed for 3s · done 10:00 AM", "❯ second", "⏺ Reply 2", ...box].join("\n"))).toBe(false);
+});
+
+test("the working line of a narrow pane wraps", () => {
+  const box = ["─".repeat(30), "❯ ", "─".repeat(30)];
+  expect(parseActivity(["✶ Pouncing… (12s · ↓", "  1.5k tokens)", ...box].join("\n"))).toMatchObject({
+    state: "working",
+    elapsedSec: 12,
+    tokens: 1500,
+  });
+});
+
+describe("turns that end without a hook", () => {
+  const RULE = "─".repeat(40);
+  const at = (above: string[], text = "", footer = "") => [...above, RULE, `❯ ${text}`, RULE, `  ${footer}`].join("\n");
+  const partial = { threadId: "thr_a", sessionId: "s", messageId: "m", part: 0, text: "Hi", final: false };
+
+  test("Esc before any output: at the prompt with nothing written is over, also with the prompt back in the box", async () => {
+    const s = setup({ "%1": at(["❯ hello", "✶ Ideating… (1s)"], "", "esc to interrupt") });
+    s.monitor.start();
+    s.setStatus("thr_a", "working");
+    await s.monitor.tick();
+    expect(s.over).toEqual([]);
+    s.screens["%1"] = at([], "hello");
+    await s.monitor.tick();
+    expect(s.over).toEqual(["thr_a"]);
+    await s.monitor.stop();
+  });
+
+  test("a draft typed while text streams is no end; an empty prompt that stands still is", async () => {
+    const s = setup({ "%1": at(["⏺ Reply line 1."], "my draft") });
+    s.monitor.start();
+    s.setStatus("thr_a", "working");
+    s.bus.publish("transcript.partial", partial, "thr_a");
+    s.over.length = 0;
+    await s.monitor.tick();
+    await s.monitor.tick();
+    expect(s.over).toEqual([]);
+    s.screens["%1"] = at(["⏺ Reply line 1."]);
+    await s.monitor.tick();
+    expect(s.over).toEqual([]);
+    s.screens["%1"] = at(["⏺ Reply line 1.", "  Line 2."]);
+    await s.monitor.tick();
+    expect(s.over).toEqual([]);
+    await s.monitor.tick();
+    expect(s.over).toEqual(["thr_a"]);
     await s.monitor.stop();
   });
 });

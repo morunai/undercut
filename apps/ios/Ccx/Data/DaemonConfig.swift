@@ -11,6 +11,9 @@ struct DaemonEndpoint: Sendable, Hashable, Codable {
     /// The Mac's name from pairing (`PairingClaimResponse.name`), for labels.
     var macName: String?
 
+    /// What to call the Mac.
+    var name: String { macName ?? baseURL.host() ?? baseURL.absoluteString }
+
     init(baseURL: URL, token: String, deviceId: String? = nil, macName: String? = nil) {
         self.baseURL = baseURL
         self.token = token
@@ -104,49 +107,95 @@ enum DaemonURLPolicy {
     }
 }
 
-/// The saved endpoint, as one Keychain generic-password item (`WhenUnlockedThisDeviceOnly`: never synced,
-/// never in backups restored to another device).
+/// The Mac in use and all Macs this iPhone is paired with, as two Keychain generic-password items
+/// (`AfterFirstUnlockThisDeviceOnly`: also readable
+/// while the iPhone is locked, when iOS may start the app ahead of time; never synced, never in backups restored to another device).
 struct DaemonConfigStore: Sendable {
     var service = "dev.ccx.ios.daemon"
-    var account = "default"
+    private let account = "default", allAccount = "macs"
+
+    private static var accessible: CFString { kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
+
+    init(service: String = "dev.ccx.ios.daemon") { self.service = service }
+
+    /// Keys saved by an earlier version were readable only while the iPhone was unlocked.
+    func keepReadable() {
+        for name in [account, allAccount] {
+            SecItemUpdate(query(name) as CFDictionary, [kSecAttrAccessible as String: Self.accessible] as CFDictionary)
+        }
+    }
 
     enum StoreError: Error, Equatable {
         case keychain(OSStatus)
     }
 
-    func load() -> DaemonEndpoint? {
-        var query = baseQuery
+    /// The Mac in use.
+    func load() -> DaemonEndpoint? { read(account) ?? macs().first }
+
+    /// Every paired Mac, in the order they were paired. A Mac is known by its address.
+    func macs() -> [DaemonEndpoint] {
+        var all: [DaemonEndpoint] = read(allAccount) ?? []
+        if let current: DaemonEndpoint = read(account) { all.put(current) }
+        return all
+    }
+
+    /// Use this Mac from now on; the others stay paired.
+    func save(_ endpoint: DaemonEndpoint) throws {
+        var all = macs()
+        all.put(endpoint)
+        // The list first: interrupted in between, no Mac is lost.
+        try write(all, allAccount)
+        try write(endpoint, account)
+    }
+
+    /// Forget this Mac. The first of the others is in use then, if there is one.
+    func remove(_ endpoint: DaemonEndpoint) {
+        let rest = macs().filter { $0.baseURL != endpoint.baseURL }
+        guard let next = rest.first else { return delete() }
+        try? write(rest, allAccount)
+        if load()?.baseURL == endpoint.baseURL { try? write(next, account) }
+    }
+
+    func delete() {
+        for name in [account, allAccount] { SecItemDelete(query(name) as CFDictionary) }
+    }
+
+    private func read<T: Decodable>(_ account: String) -> T? {
+        var query = query(account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data else {
             return nil
         }
-        return try? JSONDecoder().decode(DaemonEndpoint.self, from: data)
+        return try? JSONDecoder().decode(T.self, from: data)
     }
 
-    func save(_ endpoint: DaemonEndpoint) throws {
-        let data = try JSONEncoder().encode(endpoint)
+    private func write(_ value: some Encodable, _ account: String) throws {
+        let data = try JSONEncoder().encode(value)
         let attributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrAccessible as String: Self.accessible,
         ]
-        var status = SecItemUpdate(baseQuery as CFDictionary, attributes as CFDictionary)
+        var status = SecItemUpdate(query(account) as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
-            status = SecItemAdd(baseQuery.merging(attributes) { $1 } as CFDictionary, nil)
+            status = SecItemAdd(query(account).merging(attributes) { $1 } as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw StoreError.keychain(status) }
     }
 
-    func delete() {
-        SecItemDelete(baseQuery as CFDictionary)
-    }
-
-    private var baseQuery: [String: Any] {
+    private func query(_ account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
+    }
+}
+
+private extension [DaemonEndpoint] {
+    /// In the place of the same Mac's older key, else at the end.
+    mutating func put(_ mac: DaemonEndpoint) {
+        if let i = firstIndex(where: { $0.baseURL == mac.baseURL }) { self[i] = mac } else { append(mac) }
     }
 }

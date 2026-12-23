@@ -12,6 +12,7 @@ import { createStore, type SqliteStore } from "../store";
 import { makeAgent, makeProject, makeThread } from "../store/fixtures";
 import { tempDir } from "../testing";
 import type { LaunchContext } from "../threads/launch";
+import { terminalPaths } from "../threads/terminal";
 import { type CliTmuxServer, createTmuxServer } from "../tmux/server";
 import { killTestServer, privateSocket, tmuxRaw, waitUntil, writeFakeTui } from "../tmux/testkit";
 import { createRecovery, type RecoveryDeps } from "./reconcile";
@@ -260,6 +261,27 @@ describe("lazy recovery (D29)", () => {
       }),
     ).reconcile();
     expect(interrupted.sort()).toEqual(["thr_child", "thr_parent"]);
+  });
+
+  test("a claude that never got a message starts new, in a terminal tab as a shell; one that did resumes", async () => {
+    store.insertProject(makeProject({ id: "prj_a" }));
+    const add = (id: string, over: Parameters<typeof makeThread>[0]) =>
+      store.insertThread(makeThread({ id, worktreePath: tempDir("n-"), ...over }));
+    add("thr_empty", { activeSessionId: "empty" });
+    add("thr_used", { activeSessionId: "used" });
+    const tab = { kind: "terminal", claudeRunning: true, status: "working" } as const;
+    add("thr_tab", { ...tab, activeSessionId: "empty-tab" });
+    add("thr_tab_used", { ...tab, activeSessionId: "used-tab" });
+    ctx = { ...ctx, shell: "/bin/sh", terminal: terminalPaths(tempDir("n-home-")) };
+    await createRecovery(deps({ sessionExists: async (sid) => sid.startsWith("used") })).reconcile();
+    await tmux.release("thr_empty");
+    await tmux.release("thr_used");
+    await waitUntil(() => launches("thr_empty").length === 1 && launches("thr_used").length === 1);
+    expect(launches("thr_empty")).toEqual([""]);
+    expect(launches("thr_used")).toEqual(["--resume used"]);
+    expect(store.getThread("thr_tab")).toMatchObject({ status: "dormant" });
+    expect(store.getThread("thr_tab")?.claudeRunning).toBeFalsy();
+    expect(store.getThread("thr_tab_used")?.claudeRunning).toBe(true);
   });
 
   test("legacy path without a launch context still recreates dormant windows through ThreadService", async () => {

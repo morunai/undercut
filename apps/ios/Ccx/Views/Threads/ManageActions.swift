@@ -50,6 +50,7 @@ struct ManageActions: ViewModifier {
                     .accessibilityIdentifier("rename.field")
                 Button("Cancel", role: .cancel) {}
                 Button("Rename") { rename(object) }
+                    .disabled(newName.allSatisfy(\.isWhitespace))
                     .accessibilityIdentifier("rename.confirm")
             }
             .onChange(of: renaming) { _, object in newName = object?.name ?? "" }

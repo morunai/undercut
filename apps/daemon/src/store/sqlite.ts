@@ -99,6 +99,8 @@ export type SqliteStore = Store &
 type Param = string | number | null;
 
 const THREAD_PATCH_COLUMNS = {
+  projectId: "project_id",
+  groupId: "group_id",
   title: "title",
   status: "status",
   statusNote: "status_note",
@@ -130,6 +132,7 @@ const THREAD_PATCH_COLUMNS = {
   ports: "ports",
   pendingInput: "pending_input",
   icon: "icon",
+  unread: "unread",
 } as const satisfies Record<keyof ThreadPatch, string>;
 
 const SESSION_PATCH_COLUMNS = {
@@ -191,6 +194,22 @@ function placeholders(count: number): string {
 }
 
 /** Builds `SET a = ?, b = ?` from a patch, skipping undefined; booleans become 0/1. */
+/** Not activity: a patch of only these keeps updatedAt, so lists sorted by it keep their order. */
+const QUIET_THREAD_KEYS: ReadonlySet<string> = new Set<keyof ThreadPatch>([
+  "unread",
+  "pinned",
+  "icon",
+  "title",
+  "titleSource",
+  "ports",
+  "tmuxWindowId",
+  "tmuxPaneId",
+  "tmuxWindow",
+  "openElsewhere",
+  "userDetached",
+  "permissionMode",
+]);
+
 function setClause(patch: object, columns: Readonly<Record<string, string>>): { sql: string[]; params: Param[] } {
   const sql: string[] = [];
   const params: Param[] = [];
@@ -284,7 +303,7 @@ class SqliteStoreImpl implements SqliteStore {
   }
 
   updateProject(id: string, patch: ProjectPatch): Project {
-    const { sql, params } = setClause(patch, { name: "name", pinned: "pinned" });
+    const { sql, params } = setClause(patch, { name: "name", pinned: "pinned", kind: "kind" });
     if (sql.length > 0) {
       const res = this.db.query(`UPDATE projects SET ${sql.join(", ")} WHERE id = ?`).run(...params, id);
       if (res.changes === 0) throw new CcxError("not_found", `project ${id} not found`);
@@ -586,8 +605,11 @@ class SqliteStoreImpl implements SqliteStore {
       sql.push(patch.branch === undefined ? "owned_branch = branch" : "owned_branch = ?");
       if (patch.branch !== undefined) params.push(patch.branch);
     }
-    sql.push("updated_at = ?");
-    params.push(this.clock.now());
+    if (sql.length === 0) return this.mustGetThread(id);
+    if (Object.entries(patch).some(([key, value]) => value !== undefined && !QUIET_THREAD_KEYS.has(key))) {
+      sql.push("updated_at = ?");
+      params.push(this.clock.now());
+    }
     this.transaction(() => {
       try {
         const res = this.db.query(`UPDATE threads SET ${sql.join(", ")} WHERE id = ?`).run(...params, id);

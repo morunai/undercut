@@ -45,6 +45,7 @@ apps/daemon/src/
                             for the periodic scans only when something may have changed
   lanes/                    ADR 0003: child repos of a workspace, `git worktree list` scans, LaneTracker
                             (attribution, lane.conflict, lane shell windows)
+  pull-requests/            pull requests of the threads' branches: gh query, remotes, PullRequestTracker
   threads/                  ThreadService, launch argv/env (+ --settings hooks), PaneMonitor (D28),
                             mcp-caps.ts: MCP spawn caps / H3 project rule / H5 prompt audit (0002 D17, C25-C27),
                             activity.ts: working indicator scraped from the pane (thread.activity),
@@ -84,6 +85,7 @@ Wiring happens in one place: `daemon.ts` (`startDaemon`), run by `ccx daemon` (`
 | `ScreenInspector` | threads/ (over tmux) | `capture-pane` → `ready \| dialog \| trust \| input_pending \| unknown` |
 | `PtyBridge`, `PtySession` | pty/ | WS `/v1/threads/:id/pty` and `/v1/lanes/:id/pty` ⇄ `tmux attach` of a view session |
 | `LaneTracker` (class) | lanes/ | ADR 0003: observed lanes, `observeHook`, `openShell`, snapshots' `lanes` |
+| `PullRequestTracker` (class) | pull-requests/ | GitHub pull requests of the threads' branches through the user's `gh`: when a repository is asked, `thread.pullRequests`, snapshots' `pullRequests` |
 | `ThreadService` | threads/ | projects/threads/forks/prompts/open/trust; publishes events |
 | `HookIngest` (+ `HookContext`) | hooks/ | all hook semantics; holds PermissionRequest open |
 | `UnmanagedSessions` | hooks/ | principle 4: adopt sessions started outside ccx |
@@ -152,7 +154,7 @@ Every accepted decision and its owning module. "→" names the interface or file
 | Q6 | Unmanaged sessions shown, no phone permission cards | hooks/ (`UnmanagedSessions`, `Thread.unmanaged`), packages/hooks permission hook (exit 0 without thread id) |
 | Q7 | PreToolUse/PostToolUse matcher `Agent\|Task\|Bash`; tailer fills `toolUseId` for other tools | protocol `HOOK_REGISTRATIONS`; permissions/ + transcripts/ |
 | Q8 | `ThreadStatus` adds `exited`, `dormant`; `done` is user-set; Agent statuses enumerated; `pendingSessionId`, `tmuxPaneId`, `agentId`, `backgroundTaskId`, `parentAgentId` | protocol schemas; threads/ (`updateThread` `done`), hooks/ |
-| Q9 | Never force `--permission-mode`; show the mode | threads/launch.ts (C28), hooks/ (`permissionMode`) |
+| Q9 | Never force `--permission-mode`; show the mode; `--dangerously-skip-permissions` only by the user's setting | threads/launch.ts (C28), threads/claude-settings.ts, hooks/ (`permissionMode`) |
 | Q10 | `PromptRequest.asCommand`; without it a leading `/` gets a space; `!` per H5 baseline | threads/ (`sendPrompt`) |
 | Q11 | Dedicated `tmux -L ccx`, `ccx attach <thread>`, grouped view session per client | tmux/ (`DEFAULT_TMUX_SOCKET`), config/ (`CCX_TMUX_SOCKET` default `ccx`), cli/ (`attach`, `ssh-attach`) |
 | Q12 | Never auto-accept trust; one-click human action in the app | threads/ (`trustThread`, `POST /v1/threads/:id/trust`), apps |

@@ -7,6 +7,7 @@ struct ThreadIconSheet: View {
     @Environment(\.dismiss) private var dismiss
     let threadId: String
     @State private var query = ""
+    @State private var saving = false
 
     var body: some View {
         let icon = store.state.thread(threadId)?.icon
@@ -22,21 +23,25 @@ struct ThreadIconSheet: View {
                         .font(CCXFont.meta).foregroundStyle(Color.ccxTextTertiary).padding(CCXSpace.s12)
                 }
             }
+            .background(Color.ccxSurfaceRaised)
             .overlay { if kinds.isEmpty { ContentUnavailableView.search(text: query) } }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search icons")
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
             .navigationTitle("Icon")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Automatic") { pick(nil) }
-                        .disabled(icon == nil)
+                        .disabled(icon == nil || saving)
                         .accessibilityHint("Follows the thread's title")
                         .accessibilityIdentifier("icon.automatic")
                 }
             }
         }
         .presentationDetents([.medium, .large])
+        .sheetSurface()
     }
 
     private func cell(_ kind: WorkKind, chosen: Bool) -> some View {
@@ -51,18 +56,23 @@ struct ThreadIconSheet: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, CCXSpace.s6)
-            .background(chosen ? Color.ccxSurfacePanel : .clear, in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.ccxAccentDefault, lineWidth: chosen ? 1.5 : 0))
+            .background(chosen ? Color.ccxFillSelected : .clear, in: .rect(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.ccxTextPrimary, lineWidth: chosen ? 1.5 : 0))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(saving)
         .accessibilityLabel(kind.label)
         .accessibilityAddTraits(chosen ? .isSelected : [])
         .accessibilityIdentifier("icon.\(kind.rawValue)")
     }
 
     private func pick(_ kind: WorkKind?) {
-        dismiss()
-        Task { await store.setIcon(threadId, kind) }
+        saving = true
+        Task {
+            // Not before the answer: a sheet on its way out takes the error with it.
+            if await store.setIcon(threadId, kind) { dismiss() }
+            saving = false
+        }
     }
 }

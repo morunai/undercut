@@ -47,10 +47,12 @@ import type {
   ProcessIdentity,
   Project,
   ProjectDeletePreview,
+  ProjectKind,
   PromptRequest,
   PromptResponse,
   Session,
   SessionLineageVia,
+  SetModelResponse,
   StateSnapshot,
   Statusline,
   Thread,
@@ -60,6 +62,7 @@ import type {
   ThreadIcon,
   ThreadIconSetBy,
   ThreadStatus,
+  ThreadUnread,
   TitleSource,
   TranscriptMessage,
   TranscriptPage,
@@ -67,6 +70,7 @@ import type {
   UpdateProjectRequest,
   UpdateThreadRequest,
 } from "@ccx/protocol";
+import type { ModelChoice } from "./tmux/inject";
 
 // ---------------------------------------------------------------------------------------------
 // Providers
@@ -103,6 +107,7 @@ export interface StoreOptions {
 }
 
 export interface ProjectPatch {
+  kind?: ProjectKind;
   name?: string;
   pinned?: boolean;
 }
@@ -129,7 +134,11 @@ export interface BranchRecord {
   origin?: string;
 }
 
+/** What is no activity (title, pin, icon, ports, tmux ids, …: QUIET_THREAD_KEYS in store/sqlite.ts) keeps updatedAt. */
 export interface ThreadPatch {
+  /** Only with a project the caller checked (plain terminals; the group must change with it). */
+  projectId?: string;
+  groupId?: null;
   title?: string;
   status?: ThreadStatus;
   statusNote?: string | null;
@@ -183,6 +192,8 @@ export interface ThreadPatch {
   pendingInput?: PendingInput | null;
   /** The chosen icon; null: the apps derive one. */
   icon?: ThreadIcon | null;
+  /** What finished and was not read yet; null: read. */
+  unread?: ThreadUnread | null;
 }
 
 /** Fields a child terminal update may change. `null` clears an optional field. */
@@ -306,7 +317,8 @@ export type PermissionSettleResult =
  * - get* returns undefined when absent; update* throws CcxError("not_found").
  * - insert* throws CcxError("conflict") on a duplicate id (and duplicate Project.repoPath).
  * - Thread.sessionIds is derived from Session rows (ordered by startedAt, then id); insertThread
- *   ignores the field and updateThread cannot set it. updateThread sets updatedAt = clock.now().
+ *   ignores the field and updateThread cannot set it. updateThread sets updatedAt = clock.now(),
+ *   except for a patch of only quiet fields (see ThreadPatch).
  * - deleteThread removes the thread's sessions, agents, statusline and permissions; it does NOT
  *   touch child forks (ThreadService decides what happens to them).
  * - list* results are ordered by creation time ascending.
@@ -621,6 +633,10 @@ export type ScreenState =
   | "trust"
   /** The input line already has text. */
   | "input_pending"
+  /** Claude is working (`esc to interrupt`) and its input line is empty: a prompt would be queued. */
+  | "busy"
+  /** One of Claude Code's own panels or pickers (/cost, /model, …) in place of the input box: Esc only closes it. */
+  | "panel"
   | "unknown";
 
 export interface ScreenInspector {
@@ -659,6 +675,11 @@ export interface PtySession {
   setRole(role: PtyRole): Promise<void>;
   /** Raw input bytes from the client. */
   write(data: Uint8Array | string): void;
+  /**
+   * The client is behind: its terminal stops producing output until `hold(false)`. What was read already still comes.
+   * Only this client's terminal: every session has its own view and tty.
+   */
+  hold(on: boolean): void;
   /** proc.terminal.resize. */
   resize(size: PtySize): void;
   /** Switch the view session to another thread's window (tab switch). */
@@ -718,7 +739,7 @@ export interface WorktreeManager {
   /** `git worktree move`: a linked worktree to a new (absent) path. Never the main worktree. */
   move(repo: string, from: string, to: string): Promise<void>;
   /** `git worktree remove` (+ prune). force discards local changes. */
-  remove(repo: string, path: string, opts?: { force?: boolean }): Promise<void>;
+  remove(repo: string, path: string, opts?: { force?: boolean; submodules?: boolean }): Promise<void>;
   list(repo: string): Promise<WorktreeInfo[]>;
   /** true if `branch` is fully merged into `into` (default: defaultBranch). */
   isMerged(repo: string, branch: string, into?: string): Promise<boolean>;
@@ -788,7 +809,7 @@ export interface DeleteThreadChoices {
 }
 
 export interface ThreadService {
-  /** Register a git repository (idempotent by repoPath: `created` false returns the existing project). */
+  /** Register a folder (idempotent by repoPath: `created` false returns the existing project). */
   createProject(req: CreateProjectRequest): Promise<CreateProjectResponse & { created: boolean }>;
   /** `origin.spawnedBy`: the calling thread of an MCP spawn (ADR 0002 D17 caps apply; see threads/mcp-caps.ts). */
   createThread(req: CreateThreadRequest, origin?: SpawnOrigin): Promise<CreateThreadResponse>;
@@ -796,11 +817,19 @@ export interface ThreadService {
   forkThread(threadId: string, req: ForkThreadRequest, origin?: SpawnOrigin): Promise<ForkThreadResponse>;
   /**
    * D25/D26/Q10: gated injection. Throws CcxError("conflict") while the thread is not idle, a
-   * permission is pending, or the screen shows a dialog. A dormant/exited thread is started with the
+   * permission is pending, or the screen shows a dialog. `whileWorking` lets a working thread take it: queued by
+   * Claude Code, or read at once after the turn is interrupted. A dormant/exited thread is started with the
    * prompt as claude's argument (`launched`). Returning nothing means `submitted` (legacy).
    */
   // biome-ignore lint/suspicious/noConfusingVoidType: current implementations resolve void (= submitted).
   sendPrompt(threadId: string, req: PromptRequest): Promise<PromptResponse | void>;
+  /**
+   * POST /v1/threads/:id/interrupt: Esc to a working claude. A no-op when nothing runs; CcxError("conflict") while a
+   * dialog or permission request is open (Esc would answer it).
+   */
+  interruptThread(threadId: string): Promise<void>;
+  /** POST /v1/threads/:id/model: model and effort of a running claude, for its session only (tmux/inject.ts). */
+  chooseModel(threadId: string, choice: ModelChoice): Promise<SetModelResponse>;
   /**
    * DELETE /v1/threads/:id with the user's choices (absent = defaults: an owned clean worktree is removed, an owned
    * merged branch deleted; threads/delete-plan.ts). Removing a dirty worktree without discardChanges throws

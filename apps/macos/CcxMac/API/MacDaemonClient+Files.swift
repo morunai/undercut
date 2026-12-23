@@ -21,6 +21,15 @@ extension MacDaemonClient {
         return try JSONDecoder().decode(UploadResponse.self, from: data).path
     }
 
+    func statFile(_ path: String) async throws -> PathStatResponse {
+        try JSONDecoder().decode(PathStatResponse.self, from: try await send("GET", "v1/fs/stat", query: [URLQueryItem(name: "path", value: path)]))
+    }
+
+    func fetchFile(_ path: String) async throws -> URL {
+        let query = [URLQueryItem(name: "path", value: path), URLQueryItem(name: "download", value: "1")]
+        return try await MacFile.fetch(try makeRequest("GET", "v1/fs/file", query: query, body: nil), name: (path as NSString).lastPathComponent) { _ in }
+    }
+
     /// A folder of the daemon's Mac (`GET /v1/fs/list`): its folder picker.
     func listFolder(_ path: String, hidden: Bool = false) async throws -> DirListResponse {
         var query = [URLQueryItem(name: "path", value: path)]

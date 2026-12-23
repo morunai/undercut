@@ -181,6 +181,21 @@ final class SidebarModelTests: XCTestCase {
 
     // MARK: Rows
 
+    func testARowSaysWhatClaudeAsks() {
+        func ask(_ id: String, _ tool: String, _ input: [String: Any]) -> [String: Any] {
+            ["id": "perm_\(id)", "threadId": id, "status": "pending", "toolName": tool, "input": input, "toolInput": input,
+             "inputDigest": "d", "createdAt": 1, "expiresAt": 9_999_999_999_999]
+        }
+        let s = state([t("thr_q", status: "needs_input"), t("thr_p", status: "needs_input")], extra: ["permissions": [
+            ask("thr_q", "AskUserQuestion", ["questions": [["question": "Which database?", "options": [["label": "Postgres"]]]]]),
+            ask("thr_p", "ExitPlanMode", ["plan": "# Move the cart"]),
+        ]])
+        let rows = Dictionary(SidebarModel.build(state: s, groups: []).projects[0].ungrouped.flatMap(\.rows).map { ($0.id, $0) },
+                              uniquingKeysWith: { a, _ in a })
+        XCTAssertEqual(rows["thr_q"]?.live, SidebarLive(verb: "Question", detail: "Which database?", waiting: true))
+        XCTAssertEqual(rows["thr_p"]?.live, SidebarLive(verb: "Plan to approve", detail: "", waiting: true))
+    }
+
     func testRowGlyphsLiveLinesAndTags() {
         let perm: [String: Any] = ["id": "perm_1", "threadId": "thr_wait", "status": "pending", "toolName": "Bash",
                                    "toolInput": ["command": "pnpm db:migrate --env stg"], "inputDigest": "d",
@@ -194,6 +209,8 @@ final class SidebarModelTests: XCTestCase {
             t("thr_exit", status: "exited"),
             t("thr_sh", kind: "terminal", extra: ["ports": [5173]]),
             t("thr_wt", extra: ["worktreePath": "/tmp/wt", "ownsWorktree": true]),
+            t("thr_own", extra: ["worktreePath": "/tmp/own", "ownsWorktree": true, "branch": "fix/login"]),
+            t("thr_main", extra: ["branch": "main", "worktreePath": "/tmp/app"]), // as the daemon sends it
         ], extra: ["permissions": [perm], "activities": [activity]])
         let rows = Dictionary(SidebarModel.build(state: s, groups: []).projects[0].ungrouped.flatMap(\.rows).map { ($0.id, $0) },
                               uniquingKeysWith: { a, _ in a })
@@ -208,6 +225,12 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(rows["thr_sh"]?.glyph, .shell)
         XCTAssertEqual(rows["thr_sh"]?.ports, [5173])
         XCTAssertEqual(rows["thr_wt"]?.place, .worktree(branch: nil))
+        XCTAssertNil(rows["thr_wt"]?.ownBranch)
+        XCTAssertEqual(rows["thr_own"]?.ownBranch, "fix/login")
+        XCTAssertNil(rows["thr_main"]?.place)
+        XCTAssertEqual(SidebarModel.subtitle(s.projects[0], threads: s.threads, lanes: []), "main")
+        XCTAssertNotEqual(rows["thr_main"]?.icon, .worktree)
+        XCTAssertNil(rows["thr_main"]?.ownBranch, "the project folder's branch is in the project's header")
         XCTAssertEqual(rows["thr_sh"]?.place, .shell)
         XCTAssertNil(rows["thr_work"]?.place)
     }
@@ -247,7 +270,15 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(rows["thr_bg"]?.live, SidebarLive(verb: "2 agents running", detail: "Fix typing races", waiting: false))
         XCTAssertEqual(rows["thr_bg"]?.workingSince, 5_000, "timed from the oldest running agent")
         XCTAssertEqual(rows["thr_shell"]?.glyph, .idle)
-        XCTAssertEqual(rows["thr_shell"]?.runningAgents, 1, "the shell keeps its ◇ count")
+        XCTAssertEqual(rows["thr_shell"]?.runningShells, 1)
+        XCTAssertEqual(rows["thr_shell"]?.runningAgents, 0, "a shell is not an agent")
+        XCTAssertEqual(rows["thr_shell"]?.background, ["pnpm dev"])
+        XCTAssertEqual(rows["thr_shell"].flatMap(SidebarA11y.backgroundText), "1 shell")
+        XCTAssertEqual(rows["thr_bg"]?.background, ["Fix typing races", "Update notice handling"])
+        XCTAssertEqual(rows["thr_bg"].flatMap(SidebarA11y.backgroundText), "2 agents")
+        for id in ["thr_done", "thr_exit", "thr_esc"] {
+            XCTAssertNil(rows[id].flatMap(SidebarA11y.backgroundText), id)
+        }
         XCTAssertEqual(rows["thr_done"]?.glyph, .idle)
         XCTAssertEqual(rows["thr_exit"]?.glyph, .exited)
         XCTAssertEqual(rows["thr_esc"]?.glyph, .idle)
@@ -449,6 +480,7 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(SidebarTime.elapsed(48), "48s")
         XCTAssertEqual(SidebarTime.elapsed(134), "2m14s")
         XCTAssertEqual(SidebarTime.elapsed(3900), "1h05m")
+        XCTAssertEqual([nil, 48, 200, 3900].map(SidebarTime.working), ["Working", "Working", "Working 3m", "Working 1h 5m"])
         let now = Date(timeIntervalSince1970: 10_000)
         XCTAssertEqual(SidebarTime.ago(10_000_000 - 480_000, now: now), "8m")
         XCTAssertEqual(SidebarTime.ago(10_000_000 - 7_200_000, now: now), "2h")

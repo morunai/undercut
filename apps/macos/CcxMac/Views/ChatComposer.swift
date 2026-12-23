@@ -1,125 +1,99 @@
 import AppKit
 import SwiftUI
 
-@MainActor
-@Observable
-final class ChatDraft {
-    var text = "" {
-        didSet {
-            if oldValue != text { notice = nil }
-        }
-    }
-    private(set) var sending = false
-    private(set) var notice: String?
-    /// How many messages were delivered: the chat goes to its end after each.
-    private(set) var sent = 0
-    /// Requests to put the cursor in the composer.
-    private(set) var focusRequests = 0
-
-    let threadId: String
-
-    init(threadId: String) { self.threadId = threadId }
-
-    func focus() { focusRequests += 1 }
-
-    func canSend(in model: AppModel) -> Bool {
-        let store = model.store
-        guard !sending, let thread = store.thread(threadId), model.showsChat(thread),
-              model.chatAgent(for: thread) == nil, thread.status != .working,
-              store.state.activity(threadId)?.state != .working,
-              thread.status != .needsInput, thread.awaitingTrust != true,
-              store.state.pendingPermission(forThread: threadId) == nil else { return false }
-        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    /// Take the snapshot before yielding. Another Return cannot submit it twice, and the
-    /// response must not erase a new draft typed while the daemon was checking the terminal.
-    @discardableResult
-    func send(in model: AppModel) -> Task<Void, Never>? {
-        guard canSend(in: model) else { return nil }
-        let prompt = text
-        sending = true
-        notice = nil
-        return Task {
-            defer { sending = false }
-            do {
-                let response = try await model.api.sendPrompt(threadId: threadId, text: prompt)
-                switch response.ok ? response.delivery : nil {
-                case .submitted:
-                    sent += 1
-                    if text == prompt { text = "" }
-                case .pending:
-                    notice = "Your message is waiting in the terminal."
-                case .launched:
-                    sent += 1
-                    // Claude starts with it as its first message: keeping the draft would invite a second send.
-                    if text == prompt { text = "" }
-                    notice = "Claude started with your message."
-                case nil:
-                    notice = "Delivery unconfirmed. Check the terminal before resending."
-                }
-            } catch {
-                notice = ErrorText.humanize(error).sentence.split(whereSeparator: \.isNewline).joined(separator: " ")
-            }
-        }
-    }
-}
-
+/// One card: the pictures and the text on top; Attach, the model and Stop or Send below.
 struct ChatComposer: View {
     @Environment(AppModel.self) private var model
     let draft: ChatDraft
     @Environment(\.chatScale) private var k
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var editor = ChatEditor()
 
     var body: some View {
-        let enabled = draft.canSend(in: model)
+        let working = draft.canStop(in: model)
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .bottom, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10 * k) {
+                if !draft.pictures.isEmpty || draft.attaching > 0 { DraftPictures(draft: draft) }
                 PromptField(editor: editor, text: draft.text, fontSize: 14 * k, edit: { [draft] in draft.text = $0 },
-                            send: { [model, draft] in draft.send(in: model) })
+                            send: { [model, draft] now in draft.send(in: model, interrupting: now) },
+                            escape: { [model, draft] in draft.escape(in: model) })
                     .overlay(alignment: .topLeading) {
                         if draft.text.isEmpty {
-                            Text("Message Claude").foregroundStyle(Chrome.textTertiary).allowsHitTesting(false)
+                            Text(working ? "Queue a message · ⌘↩ sends it now" : "Message Claude").lineLimit(1)
+                                .foregroundStyle(Chrome.textTertiary).allowsHitTesting(false)
                         }
                     }
-                    .padding(.vertical, 5)
-                Button { editor.submit() } label: {
-                    Image(systemName: draft.sending ? "ellipsis" : "arrow.up")
-                        .font(.system(size: 14 * k, weight: .semibold))
-                        .foregroundStyle(enabled ? Color.ccxActionPrimaryFg : Chrome.textTertiary)
-                        .frame(width: 28 * k, height: 28 * k)
-                        .background(enabled ? Color.ccxActionPrimaryBg : Chrome.tabHover, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!enabled)
-                .accessibilityLabel("Send")
-                .help("Send (Return) · New line (Shift-Return)")
+                    .padding(.horizontal, 4)
+                bar(working: working)
             }
-            .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 8)
-            // Behind the text and Send, so only the space around them gets here.
+            .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 8)
+            // Behind the text and the buttons, so only the space around them gets here.
             .background {
-                RoundedRectangle(cornerRadius: 14).fill(Color.ccxChatWell)
+                RoundedRectangle(cornerRadius: 18).fill(Color.ccxChatComposer)
                     .onTapGesture { editor.window?.makeFirstResponder(editor) }
                     .accessibilityHidden(true)
             }
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Chrome.hairline))
+            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Chrome.hairline))
             .dropDestination(for: URL.self) { urls, _ in
                 guard urls.contains(where: \.isFileURL) else { return false }
                 editor.insertFiles(urls)
                 return true
             }
             if let notice = draft.notice {
-                Text(notice).font(.system(size: 12 * k)).foregroundStyle(Color.ccxStatusNeedsInputDot)
-                    .lineLimit(1).help(notice)
+                Text(notice).font(.system(size: 12 * k)).foregroundStyle(Color.ccxStatusNeedsInputFg)
+                    .lineLimit(2).help(notice).padding(.horizontal, 14)
             }
         }
-        .frame(maxWidth: ChatLayout.maxWidth * k)
-        .padding(.horizontal, 24).padding(.vertical, 12)
+        .chatColumn()
+        .padding(.top, 8).padding(.bottom, 12)
         .onAppear {
             editor.uploader = model.terminals.uploader(for: .thread(draft.threadId))
+            editor.uploading = { [draft] in draft.uploading($0) }
+            editor.attach = { [draft, attach = model.terminals.attacher(for: .thread(draft.threadId))] in draft.attach($0, through: attach) }
+            draft.type = { [weak editor] in editor?.type($0) ?? false }
             focusEditor()
         }
         .onChange(of: draft.focusRequests) { focusEditor() }
+        .onChange(of: draft.blockReason(in: model), initial: true) { _, reason in draft.blockChanged(to: reason) }
+    }
+
+    private func bar(working: Bool) -> some View {
+        HStack(spacing: 8) {
+            Button(action: pickFiles) {
+                Image(systemName: "plus").font(.system(size: 14 * k, weight: .medium)).foregroundStyle(Chrome.textSecondary)
+                    .frame(width: 28 * k, height: 28 * k).contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .modifier(HoverCircle())
+            .help("Attach pictures or files")
+            .accessibilityLabel("Attach")
+            .accessibilityIdentifier("chat.attach")
+            Spacer(minLength: 8)
+            ModelPill(threadId: draft.threadId)
+            // Beside Send, never in its place while there is something to send: a click cannot do the other thing.
+            if working {
+                RoundButton(symbol: "stop.fill", size: 11, prominent: draft.isEmpty, enabled: !draft.stopping, stops: true) { draft.stop(in: model) }
+                    .accessibilityLabel("Stop")
+                    .accessibilityIdentifier("chat.stop")
+                    .help("Stop Claude (Esc)")
+            }
+            if !working || !draft.isEmpty {
+                RoundButton(symbol: draft.sending ? "ellipsis" : "arrow.up", size: 14, prominent: true, enabled: draft.canSend(in: model)) { editor.submit() }
+                    .accessibilityLabel("Send")
+                    .help(draft.blockReason(in: model) ?? (working ? "Queue (Return) · Send now (Command-Return) · New line (Shift-Return)" : "Send (Return) · New line (Shift-Return)"))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: working)
+    }
+
+    private func pickFiles() {
+        guard let window = editor.window else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Attach"
+        panel.beginSheetModal(for: window) { [editor] answer in
+            if answer == .OK { editor.insertFiles(panel.urls) }
+        }
     }
 
     /// Once the editor is in its window, unless the other pane or an overlay has the keyboard by then.
@@ -132,10 +106,85 @@ struct ChatComposer: View {
     }
 }
 
+private struct RoundButton: View {
+    @Environment(\.chatScale) private var k
+    let symbol: String
+    let size: CGFloat
+    let prominent: Bool
+    let enabled: Bool
+    /// Red, so it is never taken for Send.
+    var stops = false
+    let action: () -> Void
+
+    var body: some View {
+        let filled = prominent && enabled
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size * k, weight: .semibold))
+                .foregroundStyle(stops && enabled ? Color.ccxStatusFailedFg : filled ? Color.ccxActionPrimaryFg : enabled ? Chrome.textPrimary : Chrome.textTertiary)
+                .frame(width: 28 * k, height: 28 * k)
+                .background(stops && enabled ? Color.ccxStatusFailedDot.opacity(0.22) : filled ? Color.ccxActionPrimaryBg : Color.ccxChatControl, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .transition(.opacity)
+    }
+}
+
+private struct HoverCircle: ViewModifier {
+    @State private var hover = false
+
+    func body(content: Content) -> some View {
+        content.background(hover ? Chrome.tabSelected : .clear, in: Circle()).onHover { hover = $0 }
+    }
+}
+
+private struct DraftPictures: View {
+    @Environment(\.chatScale) private var k
+    let draft: ChatDraft
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(draft.pictures) { picture in
+                    let name = (picture.path as NSString).lastPathComponent
+                    Group {
+                        if let image = picture.thumbnail {
+                            Image(nsImage: image).resizable().scaledToFill()
+                        } else {
+                            Image(systemName: "photo").foregroundStyle(Chrome.textTertiary)
+                        }
+                    }
+                    .frame(width: 56 * k, height: 56 * k)
+                    .background(Color.ccxChatWell)
+                    .clipShape(.rect(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Chrome.hairline))
+                    .overlay(alignment: .topTrailing) {
+                        Button { draft.remove(picture) } label: {
+                            Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Chrome.textPrimary)
+                                .frame(width: 16, height: 16).background(Color.ccxSurfaceBase.opacity(0.85), in: Circle())
+                                .padding(3).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(name)")
+                    }
+                    .help(name)
+                }
+                if draft.attaching > 0 { ProgressView().controlSize(.small).frame(width: 56 * k, height: 56 * k) }
+            }
+        }
+        .accessibilityIdentifier("chat.pictures")
+    }
+}
+
 /// Keep the marked word visible to the Send button without replacing the editor's composition.
 final class ChatEditor: NSTextView, ObservableObject {
     var edit: (String) -> Void = { _ in }
-    var send: () -> Void = {}
+    /// True: also stop the turn Claude is in.
+    var send: (Bool) -> Void = { _ in }
+    /// Esc; false when there was nothing to stop.
+    var escape: () -> Bool = { false }
 
     override func didChangeText() {
         super.didChangeText()
@@ -147,17 +196,30 @@ final class ChatEditor: NSTextView, ObservableObject {
         edit(self.string)
     }
 
-    func submit() {
+    func submit(now: Bool = false) {
         edit(TextComposition.commit(in: self))
-        send()
+        send(now)
+    }
+
+    /// A key pressed while the messages had the keyboard. As an event, not as text: an input method composes from it.
+    func type(_ event: NSEvent) -> Bool {
+        guard let window, window.makeFirstResponder(self) else { return false }
+        setSelectedRange(NSRange(location: (string as NSString).length, length: 0))
+        keyDown(with: event)
+        return true
     }
 
     override func keyDown(with event: NSEvent) {
+        // A word being composed takes Esc first. Held down, it stops one turn, not the next one too.
+        if event.keyCode == 53, event.modifierFlags.isDisjoint(with: [.control, .option, .command, .shift]), !hasMarkedText(),
+           event.isARepeat || escape() { return }
         guard event.keyCode == 36 || event.keyCode == 76,
-              event.modifierFlags.isDisjoint(with: [.control, .option, .command]) else {
+              event.modifierFlags.isDisjoint(with: [.control, .option]) else {
             return super.keyDown(with: event)
         }
-        if event.modifierFlags.contains(.shift) {
+        if event.modifierFlags.contains(.command) {
+            if !event.isARepeat { submit(now: true) }
+        } else if event.modifierFlags.contains(.shift) {
             TextComposition.commit(in: self)
             insertNewline(nil)
         } else if !event.isARepeat {
@@ -165,42 +227,98 @@ final class ChatEditor: NSTextView, ObservableObject {
         }
     }
 
+    /// What the composer takes in as files. Its own `readablePasteboardTypes` stay text.
+    static let fileTypes = [.fileURL, .png, .tiff] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+
+    private func offersFiles(_ sender: any NSDraggingInfo) -> Bool {
+        sender.draggingPasteboard.availableType(from: Self.fileTypes) != nil
+    }
+
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if sender.draggingPasteboard.availableType(from: [.fileURL]) != nil { return .copy }
-        return super.draggingEntered(sender)
+        offersFiles(sender) ? .copy : super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if sender.draggingPasteboard.availableType(from: [.fileURL]) != nil { return .copy }
-        return super.draggingUpdated(sender)
+        offersFiles(sender) ? .copy : super.draggingUpdated(sender)
     }
 
     override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        sender.draggingPasteboard.availableType(from: [.fileURL]) != nil || super.prepareForDragOperation(sender)
+        offersFiles(sender) || super.prepareForDragOperation(sender)
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        let files = TerminalDrop.files(from: sender.draggingPasteboard)
-        guard !files.isEmpty else { return super.performDragOperation(sender) }
+        let pasteboard = sender.draggingPasteboard
+        // The floating thumbnail of a screenshot promises its file.
+        return insertFiles(from: pasteboard) || PromisedDrop.receive(from: pasteboard) { [weak self] in self?.insertFiles($0) }
+            || insertPicture(from: pasteboard) || super.performDragOperation(sender)
+    }
+
+    var pasteboard = NSPasteboard.general
+
+    override func paste(_ sender: Any?) {
+        if insertFiles(from: pasteboard) { return }
+        // Text copied together with a picture of itself (a spreadsheet's cells) is text.
+        guard let text = pasteboard.string(forType: .string) else {
+            _ = insertPicture(from: pasteboard)
+            return
+        }
+        TextComposition.commit(in: self)
+        insertText(text, replacementRange: selectedRange())
+    }
+
+    /// A text view without pictures of its own would switch Paste off.
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), pasteboard.availableType(from: [.fileURL, .png, .tiff]) != nil { return true }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    private func insertFiles(from pasteboard: NSPasteboard) -> Bool {
+        let files = TerminalDrop.files(from: pasteboard)
         insertFiles(files)
+        return !files.isEmpty
+    }
+
+    private func insertPicture(from pasteboard: NSPasteboard) -> Bool {
+        guard let png = TerminalDrop.pastedImagePNG(pasteboard), let file = try? TerminalDrop.writePasted(png) else { return false }
+        attach([file])
         return true
     }
 
+    /// Pictures become attachments; the paths of other files go in at the cursor.
+    var attach: ([URL]) -> Void = { _ in }
+
     /// Another Mac's thread: dropped files are sent there first and their paths there inserted (TerminalPool).
     var uploader: (@MainActor ([URL]) async -> [String]?)?
+    /// Files on their way there: true at the start, false once their paths are in the text.
+    var uploading: (Bool) -> Void = { _ in }
 
-    func insertFiles(_ files: [URL]) {
+    func insertFiles(_ all: [URL]) {
+        let pictures = all.filter { SentAttachments.File(path: $0.path).isImage }
+        if !pictures.isEmpty { attach(pictures) }
+        let files = all.filter { !pictures.contains($0) }
+        guard !files.isEmpty else { return }
         if let uploader {
-            Task { @MainActor [weak self] in
+            uploading(true)
+            Task { @MainActor [weak self, uploading] in
+                defer { uploading(false) }
                 guard let self, let paths = await uploader(files), !paths.isEmpty else { return }
                 TextComposition.commit(in: self)
-                self.insertText(paths.map(TerminalDrop.shellQuoted).joined(separator: " "), replacementRange: self.selectedRange())
+                self.insertPaths(paths.map(TerminalDrop.shellQuoted).joined(separator: " "))
             }
             return
         }
         guard let paths = TerminalDrop.text(forFiles: files) else { return }
         TextComposition.commit(in: self)
-        insertText(paths, replacementRange: selectedRange())
+        insertPaths(paths)
+    }
+
+    /// At the cursor, apart from the words around it.
+    private func insertPaths(_ paths: String) {
+        let text = string as NSString, at = selectedRange()
+        func isSpace(_ i: Int) -> Bool { text.substring(with: text.rangeOfComposedCharacterSequence(at: i)).allSatisfy(\.isWhitespace) }
+        let before = at.location > 0 && !isSpace(at.location - 1) ? " " : ""
+        let after = NSMaxRange(at) < text.length && isSpace(NSMaxRange(at)) ? "" : " "
+        insertText(before + paths + after, replacementRange: at)
     }
 }
 
@@ -209,7 +327,8 @@ private struct PromptField: NSViewRepresentable {
     let text: String
     let fontSize: CGFloat
     let edit: (String) -> Void
-    let send: () -> Void
+    let send: (Bool) -> Void
+    let escape: () -> Bool
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -227,7 +346,7 @@ private struct PromptField: NSViewRepresentable {
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
         editor.textContainer?.lineFragmentPadding = 0
-        editor.registerForDraggedTypes([.fileURL])
+        editor.registerForDraggedTypes(ChatEditor.fileTypes + [.string])
         editor.setAccessibilityLabel("Message Claude")
         scroll.documentView = editor
         return scroll
@@ -236,6 +355,7 @@ private struct PromptField: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         editor.edit = edit
         editor.send = send
+        editor.escape = escape
         if editor.string != text && !editor.hasMarkedText() {
             editor.string = text
             // A programmatic change leaves typing undo pointing at the old text (⌘Z would raise a range exception).
@@ -249,7 +369,7 @@ private struct PromptField: NSViewRepresentable {
         // Include the empty line after Shift-Return.
         let sample = (text + "\u{200B}") as NSString
         let line = editor.layoutManager?.defaultLineHeight(for: font) ?? 17
-        let limit = 5 * line
+        let limit = 8 * line
         let bounds = sample.boundingRect(with: NSSize(width: width, height: limit),
                                          options: .usesLineFragmentOrigin, attributes: [.font: font])
         let height = min(limit, max(18, ceil(bounds.height) + 1))

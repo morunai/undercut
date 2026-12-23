@@ -10,21 +10,25 @@ enum AgentSelection: Hashable, Sendable {
     }
 }
 
-/// Thread screen, like the Claude app's Claude Code view: native nav bar (back, title, context ring, "…"), the chat
-/// with a floating composer; the terminal is one tap away in the "…" and "+" menus. Tool calls, agents and
-/// background tasks open bottom sheets (`ChatSheet`).
+/// Thread screen, like the Claude app's Claude Code view: native nav bar (back, title, terminals, "…"), the chat
+/// with a floating composer; the terminal button lists Claude's terminal and the others, and in Claude's terminal the same
+/// button leads back to the chat. Tool calls, agents and background tasks open bottom sheets (`ChatSheet`).
 struct ThreadScreen: View {
     @Environment(AppStore.self) private var store
     @Environment(Router.self) private var router
     let threadId: String
 
     @State private var tab: ThreadTab = .chat
+    @State private var width: CGFloat?
     @State private var sheet: ChatSheet?
     @State private var laneTerminal: Lane?
     @State private var renaming: ManagedObject?
     @State private var deleting: ManagedObject?
     @State private var defaultTabApplied = false
     @State private var showTerminals = false
+    @State private var auxTerminal: AuxTerminal?
+    @State private var openingTerminal = false
+    @State private var forking = false
 
     var body: some View {
         Group {
@@ -32,13 +36,15 @@ struct ThreadScreen: View {
                 content(thread)
             } else if store.isOffline {
                 OfflineView()
+            } else if deleting != nil {
+                Color.clear // just deleted: its receipt is up
             } else if store.hasLoaded {
                 ContentUnavailableView {
                     Label("Thread not found", systemImage: "questionmark.bubble")
                 } description: {
-                    Text("It was deleted, or the daemon no longer knows it.")
+                    Text("It was deleted on your Mac.")
                 } actions: {
-                    Button("Back to threads") { if !router.path.isEmpty { router.path.removeLast() } }
+                    Button("Back to Threads") { if !router.path.isEmpty { router.path.removeLast() } }
                         .buttonStyle(.glass)
                 }
             } else {
@@ -53,6 +59,13 @@ struct ThreadScreen: View {
             if router.path.last == .thread(threadId) { router.path.removeLast() }
         }
         .onAppear(perform: consumeDeepLink)
+        .onDisappear { store.forgetAnswer(in: threadId) }
+        // Opened from a notification while something lies over it: show what it is about.
+        .onChange(of: router.arrivals) {
+            (sheet, laneTerminal, renaming, deleting) = (nil, nil, nil, nil)
+            (showTerminals, auxTerminal) = (false, nil)
+            if let t = store.state.thread(threadId), t.status == .needsInput { tab = .chat }
+        }
     }
 
     private func content(_ thread: CcxThread) -> some View {
@@ -65,8 +78,13 @@ struct ThreadScreen: View {
                 ChatTab(thread: thread, showTerminal: { withAnimation(.snappy) { tab = .terminal } })
             case .terminal:
                 TerminalPane(target: .thread(thread.id), thread: thread,
-                             unavailableReason: thread.isUnmanaged ? "Started outside \(Brand.name): there is no tmux window to attach to." : nil)
+                             unavailableReason: thread.isUnmanaged ? "Started outside \(Brand.name), so its terminal can't be shown here." : nil)
             }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onChange(of: tab) { router.tabs[threadId] = tab }
+        .onChange(of: store.isWaiting(thread)) { _, waits in
+            if waits { store.forgetAnswer(in: threadId) } else { store.answered(threadId, after: .seconds(1.2)) }
         }
         .navigationTitle(thread.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -74,63 +92,83 @@ struct ThreadScreen: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 0) {
-                    HStack(spacing: CCXSpace.s4) {
-                        ThreadIconView(icon: store.state.icon(thread.id) ?? .of(thread), size: 12.5, box: 18)
-                        Text(thread.title)
-                            .font(.headline)
-                            .foregroundStyle(Color.ccxTextPrimary)
-                            .lineLimit(1)
-                            .accessibilityIdentifier("thread.title")
-                            .accessibilityValue(thread.status.rawValue)
-                    }
-                    // The worktree's branch, live (Claude may rename it): only for threads with a folder of their own.
-                    if let branch = ownBranch(thread) {
-                        HStack(spacing: 3) {
-                            Image(systemName: "arrow.triangle.branch")
-                            Text(branch).lineLimit(1).truncationMode(.middle)
+                VStack(alignment: .leading, spacing: 1) {
+                    Menu { titleMenu(thread) } label: {
+                        HStack(spacing: CCXSpace.s6) {
+                            if store.isWorking(thread.id), !store.isOffline {
+                                ClaudeSpark(size: 15, relativeTo: .headline).frame(width: 18).transition(.opacity)
+                            } else {
+                                ThreadIconView(icon: store.state.icon(thread.id) ?? .of(thread), size: 13, box: 18, color: .ccxTextSecondary)
+                            }
+                            Text(thread.title)
+                                .font(.headline)
+                                .foregroundStyle(Color.ccxTextPrimary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color.ccxTextTertiary)
                         }
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(Color.ccxTextTertiary)
-                        .contentTransition(.opacity)
-                        .animation(.snappy, value: branch)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("thread.branch")
+                        // Clear of the one button on its left and the two on its right.
+                        .frame(width: width.map { max(120, $0 - 196) }, alignment: .leading)
+                        .contentShape(.rect)
+                    }
+                    .menuTint()
+                    .accessibilityLabel(thread.title)
+                    .accessibilityValue(thread.status.rawValue)
+                    .accessibilityIdentifier("thread.title")
+                    let branch = ownBranch(thread), pullRequests = store.state.pullRequests(thread.id)
+                    if branch != nil || !pullRequests.isEmpty {
+                        HStack(spacing: CCXSpace.s6) {
+                            // The worktree's branch, live (Claude may rename it): only for threads with a folder of their own.
+                            if let branch {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.triangle.branch")
+                                    Text(branch).lineLimit(1).truncationMode(.middle)
+                                }
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(Color.ccxTextTertiary)
+                                .contentTransition(.opacity)
+                                .animation(.snappy, value: branch)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityIdentifier("thread.branch")
+                            }
+                            PullRequestBadge(pullRequests: pullRequests, style: .plain)
+                        }
+                        .padding(.leading, 18 + CCXSpace.s6)
                     }
                 }
-                .onTapGesture { renaming = .thread(id: thread.id, title: thread.title) }
             }
-            // The ring opens Usage. Without a figure the title gets its room; "…" has Usage too.
-            if let percent = statusline?.contextPct {
+            if tab == .terminal {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { sheet = .usage(threadId: thread.id) } label: { ContextRing(percent: percent) }
-                        .accessibilityLabel("Usage, context \(Format.pct(percent))")
-                        .accessibilityIdentifier("thread.context")
+                    Button("Chat", systemImage: "bubble.left.and.text.bubble.right") { withAnimation(.snappy) { tab = .chat } }
+                        .tint(Color.ccxTextPrimary)
+                        .accessibilityIdentifier("thread.chat")
+                }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            } else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu { terminalMenu(thread) } label: {
+                        if openingTerminal {
+                            ProgressView().accessibilityLabel("Opening a terminal")
+                        } else {
+                            Image(systemName: "apple.terminal")
+                                .foregroundStyle(Color.ccxTextPrimary)
+                                .accessibilityLabel("Terminals")
+                        }
+                    }
+                    .menuTint()
+                    .accessibilityIdentifier("thread.terminals")
                 }
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button(tab == .chat ? "Terminal" : "Chat",
-                           systemImage: tab == .chat ? "apple.terminal" : "bubble.left.and.text.bubble.right") {
-                        withAnimation(.snappy) { tab = tab == .chat ? .terminal : .chat }
-                    }
-                    .accessibilityIdentifier("thread.toggleTerminal")
                     if statusline?.contextTokens != nil || statusline?.contextPct != nil || store.state.accountLimits(now: .now) != (nil, nil) {
                         Button("Usage", systemImage: "gauge.with.dots.needle.33percent") { sheet = .usage(threadId: thread.id) }
                             .accessibilityIdentifier("thread.usage")
                     }
-                    Button("Background tasks", systemImage: "square.stack.3d.up") { sheet = .background(threadId: thread.id) }
-                    if !thread.isUnmanaged {
-                        let terminals = store.state.terminals(forThread: thread.id)
-                        let ports = terminals.flatMap(\.ports)
-                        Button(terminals.isEmpty ? "Terminals" : "Terminals (\(terminals.count))",
-                               systemImage: "apple.terminal.on.rectangle") { showTerminals = true }
-                            .accessibilityIdentifier("thread.terminals")
-                        if !ports.isEmpty {
-                            Text("Listening on \(ports.map(String.init).joined(separator: ", "))")
-                        }
-                    }
+                    Button("Background Tasks", systemImage: "gearshape.2") { sheet = .background(threadId: thread.id) }
                     if !agents.isEmpty {
                         Section("Subagents") {
                             ForEach(agents) { agent in
@@ -144,7 +182,7 @@ struct ThreadScreen: View {
                         Section("Lanes") {
                             ForEach(store.state.lanes(forThread: thread.id)) { lane in
                                 Button("\(lane.repoName) · \(lane.isDetached ? "detached" : lane.branch)",
-                                       systemImage: "arrow.triangle.branch") {
+                                       systemImage: "square.stack.3d.up") {
                                     laneTerminal = lane
                                 }
                             }
@@ -152,37 +190,92 @@ struct ThreadScreen: View {
                     }
                     if thread.canFork == true {
                         // Hidden until there is a conversation to fork (QA Q6).
-                        Button("Fork conversation", systemImage: "arrow.triangle.branch") {
+                        Button("Fork Conversation", systemImage: "arrow.turn.down.right") {
+                            forking = true
                             Task {
-                                if let id = await store.fork(thread.id) {
-                                    router.openThread(id, projectId: thread.projectID)
-                                }
+                                let id = await store.fork(thread.id)
+                                forking = false
+                                if let id, router.openThreadId == thread.id { router.openThread(id, projectId: thread.projectID) }
                             }
                         }
+                        .disabled(forking || store.isOffline)
                         .accessibilityIdentifier("thread.fork")
                     }
                     Section {
                         Button("Rename…", systemImage: "pencil") {
                             renaming = .thread(id: thread.id, title: thread.title)
                         }
+                        .disabled(store.isOffline)
                         .accessibilityIdentifier("thread.rename")
-                        Button(thread.kind == .terminal && thread.claudeRunning != true ? "End shell…" : "Delete thread…",
+                        Button(thread.kind == .terminal && thread.claudeRunning != true ? "End Shell…" : "Delete Thread…",
                                systemImage: "trash", role: .destructive) {
                             deleting = .thread(id: thread.id, title: thread.title)
                         }
+                        .tint(.red)
+                        .disabled(store.isOffline)
                         .accessibilityIdentifier("thread.delete")
                     }
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .foregroundStyle(Color.ccxTextPrimary)
+                    if forking {
+                        ProgressView().accessibilityLabel("Forking")
+                    } else {
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(Color.ccxTextPrimary)
+                            .accessibilityLabel("More")
+                    }
                 }
+                .menuTint()
                 .accessibilityIdentifier("thread.menu")
             }
         }
+        .fullScreenCover(item: $auxTerminal) { AuxTerminalScreen(terminalId: $0.id) }
         .fullScreenCover(item: $laneTerminal) { lane in
             LaneTerminalScreen(lane: lane)
         }
         .sheet(isPresented: $showTerminals) { TerminalsSheet(threadId: thread.id) }
+    }
+
+    /// Claude's own terminal first, then the shells beside it with what they do, and a new one.
+    @ViewBuilder private func terminalMenu(_ thread: CcxThread) -> some View {
+        Button { withAnimation(.snappy) { tab = .terminal } } label: {
+            Label(thread.kind == .terminal ? "Terminal" : "Claude's Terminal", systemImage: "apple.terminal")
+            if let folder = thread.workingDirectory { Text(Format.shortPath(folder)) }
+        }
+        .accessibilityIdentifier("thread.toggleTerminal")
+        if !thread.isUnmanaged {
+            let terminals = store.state.terminals(forThread: thread.id)
+            Section {
+                ForEach(terminals) { t in
+                    Button { auxTerminal = t } label: {
+                        Label(t.title, systemImage: t.exited == true ? "apple.terminal" : "apple.terminal.fill")
+                        Text(t.ports.isEmpty ? t.summary : "Port \(t.ports.map(String.init).joined(separator: ", ")) · \(t.summary)")
+                    }
+                }
+                Button("New Terminal", systemImage: "plus") {
+                    openingTerminal = true
+                    Task {
+                        auxTerminal = await store.createTerminal(threadId: thread.id)
+                        openingTerminal = false
+                    }
+                }
+                .disabled(openingTerminal || store.isOffline)
+                .accessibilityIdentifier("thread.newTerminal")
+                if !terminals.isEmpty {
+                    Button("Manage Terminals…", systemImage: "slider.horizontal.3") { showTerminals = true }
+                        .accessibilityIdentifier("thread.manageTerminals")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func titleMenu(_ thread: CcxThread) -> some View {
+        Button("Rename…", systemImage: "pencil") { renaming = .thread(id: thread.id, title: thread.title) }
+            .disabled(store.isOffline)
+        if let branch = thread.branch, !branch.isEmpty {
+            Button("Copy Branch Name", systemImage: "arrow.triangle.branch") { UIPasteboard.general.string = branch }
+        }
+        let pullRequests = store.state.pullRequests(thread.id)
+        if !pullRequests.isEmpty { Section { PullRequestMenuItems(pullRequests: pullRequests) } }
     }
 
     /// The branch of a thread that has its own worktree (not the project folder), else nil.
@@ -207,6 +300,8 @@ struct ThreadScreen: View {
             if let pending = router.pendingTab {
                 router.pendingTab = nil
                 tab = pending
+            } else if let left = router.tabs[threadId], thread.status != .needsInput {
+                tab = left
             } else if thread.kind == .terminal && thread.claudeRunning != true {
                 tab = .terminal
             }
@@ -230,23 +325,26 @@ struct ThreadScreen: View {
 }
 
 /// Small ring with the context percentage inside (amber / red at the meter thresholds).
-private struct ContextRing: View {
+struct ContextRing: View {
     let percent: Double
 
     var body: some View {
         let p = percent
         let fraction = min(max(p / 100, 0), 1)
-        let color: Color = p >= CCXMeter.critical ? .ccxMeterCritical : p >= CCXMeter.warn ? .ccxMeterWarn : .ccxAccentDefault
+        let color: Color = p >= CCXMeter.critical ? .ccxMeterCritical : p >= CCXMeter.warn ? .ccxMeterWarn : .ccxMeterFill
         ZStack {
             Circle().stroke(Color.ccxBorderDefault, lineWidth: 2.5)
             Circle().trim(from: 0, to: fraction)
                 .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-            Text("\(Int(percent.rounded()))")
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.ccxTextPrimary)
+            // The number once it matters; a tap says it at all times.
+            if p >= CCXMeter.warn {
+                Text("\(Int(percent.rounded()))")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.ccxTextPrimary)
+            }
         }
-        .frame(width: 26, height: 26)
+        .frame(width: p >= CCXMeter.warn ? 26 : 18, height: p >= CCXMeter.warn ? 26 : 18)
         .animation(.snappy, value: fraction)
     }
 }
@@ -267,6 +365,7 @@ private struct ChatTab: View {
             .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 ComposerArea(thread: thread, selection: .main, showTerminal: showTerminal, sent: { sends += 1 })
+                    .clearsKeyboard()
             }
     }
 }

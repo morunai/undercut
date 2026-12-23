@@ -57,6 +57,7 @@
 //   let updateThreadRequest = try? JSONDecoder().decode(UpdateThreadRequest.self, from: jsonData)
 //   let updateThreadResponse = try? JSONDecoder().decode(UpdateThreadResponse.self, from: jsonData)
 //   let promptRequest = try? JSONDecoder().decode(PromptRequest.self, from: jsonData)
+//   let promptWhileWorking = try? JSONDecoder().decode(PromptWhileWorking.self, from: jsonData)
 //   let forkThreadRequest = try? JSONDecoder().decode(ForkThreadRequest.self, from: jsonData)
 //   let forkThreadResponse = try? JSONDecoder().decode(ForkThreadResponse.self, from: jsonData)
 //   let deleteThreadResponse = try? JSONDecoder().decode(DeleteThreadResponse.self, from: jsonData)
@@ -73,6 +74,14 @@
 //   let moveWorktreeRequest = try? JSONDecoder().decode(MoveWorktreeRequest.self, from: jsonData)
 //   let moveWorktreeResponse = try? JSONDecoder().decode(MoveWorktreeResponse.self, from: jsonData)
 //   let listWorktreesResponse = try? JSONDecoder().decode(ListWorktreesResponse.self, from: jsonData)
+//   let claudeModel = try? JSONDecoder().decode(ClaudeModel.self, from: jsonData)
+//   let listModelsResponse = try? JSONDecoder().decode(ListModelsResponse.self, from: jsonData)
+//   let setModelRequest = try? JSONDecoder().decode(SetModelRequest.self, from: jsonData)
+//   let setModelResponse = try? JSONDecoder().decode(SetModelResponse.self, from: jsonData)
+//   let threadChangesResponse = try? JSONDecoder().decode(ThreadChangesResponse.self, from: jsonData)
+//   let threadChanges = try? JSONDecoder().decode(ThreadChanges.self, from: jsonData)
+//   let changeCount = try? JSONDecoder().decode(ChangeCount.self, from: jsonData)
+//   let changedFile = try? JSONDecoder().decode(ChangedFile.self, from: jsonData)
 //   let listTerminalsResponse = try? JSONDecoder().decode(ListTerminalsResponse.self, from: jsonData)
 //   let createTerminalRequest = try? JSONDecoder().decode(CreateTerminalRequest.self, from: jsonData)
 //   let updateTerminalRequest = try? JSONDecoder().decode(UpdateTerminalRequest.self, from: jsonData)
@@ -92,6 +101,7 @@
 //   let outsideSessionsChange = try? JSONDecoder().decode(OutsideSessionsChange.self, from: jsonData)
 //   let outsideSessionsSettings = try? JSONDecoder().decode(OutsideSessionsSettings.self, from: jsonData)
 //   let outsideSessionsRequest = try? JSONDecoder().decode(OutsideSessionsRequest.self, from: jsonData)
+//   let claudeLaunchSettings = try? JSONDecoder().decode(ClaudeLaunchSettings.self, from: jsonData)
 //   let listLanesResponse = try? JSONDecoder().decode(ListLanesResponse.self, from: jsonData)
 //   let dirEntry = try? JSONDecoder().decode(DirEntry.self, from: jsonData)
 //   let dirListResponse = try? JSONDecoder().decode(DirListResponse.self, from: jsonData)
@@ -146,6 +156,9 @@ import Foundation
 ///
 /// The TUI's working indicator of a thread changed (see ThreadActivity). Sent at most about
 /// once a second per working thread. `activity` absent = nothing to show (cleared).
+///
+/// The pull requests of a thread changed (see ThreadPullRequests): the full list, empty when
+/// it has none any more.
 ///
 /// A Claude session started in a thread (startup, resume, /clear, compaction, fork).
 ///
@@ -255,12 +268,17 @@ public struct EventPayload: Codable {
     public let previousStatus: ThreadStatus?
     public let status: ThreadStatus?
     public let activity: ThreadActivity?
+    public let pullRequests: [PullRequest]?
     public let session: Session?
     public let agent: Agent?
     public let statusline: Statusline?
     /// Set for subagent transcripts.
     public let agentID: String?
     public let messages: [TranscriptMessage]?
+    /// This client watches other transcripts (its `watch` message): only what you and Claude
+    /// wrote is in `messages`, tool calls, results and thoughts are left out. The transcript
+    /// route has everything.
+    public let omitted: Bool?
     public let sessionID: String?
     /// The message is complete.
     public let payloadFinal: Bool?
@@ -295,11 +313,13 @@ public struct EventPayload: Codable {
         case previousStatus = "previousStatus"
         case status = "status"
         case activity = "activity"
+        case pullRequests = "pullRequests"
         case session = "session"
         case agent = "agent"
         case statusline = "statusline"
         case agentID = "agentId"
         case messages = "messages"
+        case omitted = "omitted"
         case sessionID = "sessionId"
         case payloadFinal = "final"
         case messageID = "messageId"
@@ -322,7 +342,7 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -330,11 +350,13 @@ public struct EventPayload: Codable {
         self.previousStatus = previousStatus
         self.status = status
         self.activity = activity
+        self.pullRequests = pullRequests
         self.session = session
         self.agent = agent
         self.statusline = statusline
         self.agentID = agentID
         self.messages = messages
+        self.omitted = omitted
         self.sessionID = sessionID
         self.payloadFinal = payloadFinal
         self.messageID = messageID
@@ -1024,6 +1046,9 @@ public enum DeleteWorktreePlanAction: String, Codable {
 public struct DeleteProcess: Codable {
     /// e.g. `claude`, `zsh`, `npm run dev`.
     public let command: String
+    /// It has the tab's keyboard now: what is typed goes to it, not to the shell's prompt.
+    /// Absent: the shell itself, or something it keeps in the background.
+    public let foreground: Bool?
     public let pid: Int
     /// `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
     /// `program` running in it.
@@ -1031,12 +1056,14 @@ public struct DeleteProcess: Codable {
 
     public enum CodingKeys: String, CodingKey {
         case command = "command"
+        case foreground = "foreground"
         case pid = "pid"
         case what = "what"
     }
 
-    public init(command: String, pid: Int, what: What) {
+    public init(command: String, foreground: Bool?, pid: Int, what: What) {
         self.command = command
+        self.foreground = foreground
         self.pid = pid
         self.what = what
     }
@@ -1104,6 +1131,10 @@ public struct DeleteWorktreePlan: Codable {
     /// otherwise). Paths relative to the folder; a folder ends with `/`. At most 100 (see
     /// ignoredCount).
     public let ignoredFiles: [String]?
+    /// Commits that go with the folder: made on no branch (a detached HEAD), or in a submodule
+    /// and not pushed. Present → the folder is kept by default (`reason: unmerged`), and
+    /// removing it needs `discardChanges` (409 `worktree_dirty` otherwise).
+    public let looseCommits: Int?
     /// ccx created this folder for the thread: only then can it be removed (removeWorktree).
     /// Always set by daemons with the `branches` capability.
     public let owned: Bool?
@@ -1127,6 +1158,7 @@ public struct DeleteWorktreePlan: Codable {
         case dirtyFiles = "dirtyFiles"
         case ignoredCount = "ignoredCount"
         case ignoredFiles = "ignoredFiles"
+        case looseCommits = "looseCommits"
         case owned = "owned"
         case path = "path"
         case reason = "reason"
@@ -1134,13 +1166,14 @@ public struct DeleteWorktreePlan: Codable {
         case sharedWith = "sharedWith"
     }
 
-    public init(action: DeleteWorktreePlanAction, buildOutput: [String]?, defaultChecked: Bool?, dirtyFiles: Int?, ignoredCount: Int?, ignoredFiles: [String]?, owned: Bool?, path: String, reason: DeleteWorktreePlanReason?, reasonText: String?, sharedWith: [String]?) {
+    public init(action: DeleteWorktreePlanAction, buildOutput: [String]?, defaultChecked: Bool?, dirtyFiles: Int?, ignoredCount: Int?, ignoredFiles: [String]?, looseCommits: Int?, owned: Bool?, path: String, reason: DeleteWorktreePlanReason?, reasonText: String?, sharedWith: [String]?) {
         self.action = action
         self.buildOutput = buildOutput
         self.defaultChecked = defaultChecked
         self.dirtyFiles = dirtyFiles
         self.ignoredCount = ignoredCount
         self.ignoredFiles = ignoredFiles
+        self.looseCommits = looseCommits
         self.owned = owned
         self.path = path
         self.reason = reason
@@ -1525,8 +1558,8 @@ public enum ThreadStatus: String, Codable {
     case working = "working"
 }
 
-/// A registered folder: a git repository (`kind: repo`) or a workspace folder whose children
-/// are git repositories (`kind: workspace`, ADR 0003). Timestamps are Unix epoch
+/// A registered folder: a git repository (`kind: repo`) or any other folder (`kind:
+/// workspace`, ADR 0003), with git repositories in it or not. Timestamps are Unix epoch
 /// milliseconds.
 // MARK: - Project
 public struct Project: Codable {
@@ -1539,6 +1572,11 @@ public struct Project: Codable {
     /// start) and for repo projects.
     public let childRepos: [String]?
     public let createdAt: Int
+    /// true: not a project of the user but the place of terminals that belong to none
+    /// (CreateThreadRequest.home); they start in the home folder. There is at most one. Clients
+    /// call it "Terminals" and show it only while it has threads. Nothing in the home folder is
+    /// scanned, and sessions outside ccx are never listed in it.
+    public let home: Bool?
     /// Daemon-assigned id, e.g. prj_01j...
     public let id: String
     /// Absent = `repo` (daemons before ADR 0003).
@@ -1552,6 +1590,7 @@ public struct Project: Codable {
         case childRepoCount = "childRepoCount"
         case childRepos = "childRepos"
         case createdAt = "createdAt"
+        case home = "home"
         case id = "id"
         case kind = "kind"
         case name = "name"
@@ -1559,10 +1598,11 @@ public struct Project: Codable {
         case repoPath = "repoPath"
     }
 
-    public init(childRepoCount: Int?, childRepos: [String]?, createdAt: Int, id: String, kind: ProjectKind?, name: String, pinned: Bool, repoPath: String) {
+    public init(childRepoCount: Int?, childRepos: [String]?, createdAt: Int, home: Bool?, id: String, kind: ProjectKind?, name: String, pinned: Bool, repoPath: String) {
         self.childRepoCount = childRepoCount
         self.childRepos = childRepos
         self.createdAt = createdAt
+        self.home = home
         self.id = id
         self.kind = kind
         self.name = name
@@ -1573,13 +1613,65 @@ public struct Project: Codable {
 
 /// Absent = `repo` (daemons before ADR 0003).
 ///
-/// `repo`: a git repository; threads get their own worktree + branch. `workspace`: a non-git
-/// folder containing one or more git repositories; threads run claude at the workspace root
-/// with no ccx worktree, and the worktrees the session creates are observed as lanes (ADR
-/// 0003). Detected when the project is registered.
+/// `repo`: a git repository; threads get their own worktree + branch. `workspace`: a folder
+/// that is no git repository, with any number of them in it (none: a plain folder,
+/// childRepoCount 0); threads run claude at the workspace root with no ccx worktree, and the
+/// worktrees the session creates are observed as lanes (ADR 0003). Detected when the project
+/// is registered.
 public enum ProjectKind: String, Codable {
     case repo = "repo"
     case workspace = "workspace"
+}
+
+/// A GitHub pull request of a branch a thread works on, as the user's `gh` last answered.
+// MARK: - PullRequest
+public struct PullRequest: Codable {
+    /// The local branch it was found for.
+    public let branch: String
+    /// Checks and statuses of its last commit together. Absent when there are none.
+    public let checks: PullRequestChecks?
+    public let number: Int
+    /// `owner/name` of the repository it was opened in (for a fork: the repository it was forked
+    /// from).
+    public let repository: String
+    public let state: PullRequestState
+    public let title: String
+    /// Its page: always https://github.com/…
+    public let url: String
+
+    public enum CodingKeys: String, CodingKey {
+        case branch = "branch"
+        case checks = "checks"
+        case number = "number"
+        case repository = "repository"
+        case state = "state"
+        case title = "title"
+        case url = "url"
+    }
+
+    public init(branch: String, checks: PullRequestChecks?, number: Int, repository: String, state: PullRequestState, title: String, url: String) {
+        self.branch = branch
+        self.checks = checks
+        self.number = number
+        self.repository = repository
+        self.state = state
+        self.title = title
+        self.url = url
+    }
+}
+
+/// Checks and statuses of its last commit together. Absent when there are none.
+public enum PullRequestChecks: String, Codable {
+    case failed = "failed"
+    case passed = "passed"
+    case running = "running"
+}
+
+public enum PullRequestState: String, Codable {
+    case closed = "closed"
+    case draft = "draft"
+    case merged = "merged"
+    case pullRequestStateOpen = "open"
 }
 
 /// The last recovery of this daemon run (at start-up, or after the tmux server was lost):
@@ -1822,6 +1914,9 @@ public struct StateSnapshot: Codable {
     /// Pending permission requests only.
     public let permissions: [PermissionRequest]
     public let projects: [Project]
+    /// Threads whose branch has GitHub pull requests. Absent from daemons without the
+    /// `pullRequests` capability.
+    public let pullRequests: [ThreadPullRequests]?
     /// The last recovery of this daemon run (at start-up, or after the tmux server was lost):
     /// what stopped and which conversations can be resumed. Absent when nothing needed
     /// recovering.
@@ -1845,6 +1940,7 @@ public struct StateSnapshot: Codable {
         case lanes = "lanes"
         case permissions = "permissions"
         case projects = "projects"
+        case pullRequests = "pullRequests"
         case recovery = "recovery"
         case seq = "seq"
         case sessions = "sessions"
@@ -1854,13 +1950,14 @@ public struct StateSnapshot: Codable {
         case worktrees = "worktrees"
     }
 
-    public init(activities: [ThreadActivity]?, agents: [Agent], groups: [ThreadGroup]?, lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], terminals: [AuxTerminal]?, threads: [Thread], worktrees: [ProjectWorktree]?) {
+    public init(activities: [ThreadActivity]?, agents: [Agent], groups: [ThreadGroup]?, lanes: [Lane]?, permissions: [PermissionRequest], projects: [Project], pullRequests: [ThreadPullRequests]?, recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline], terminals: [AuxTerminal]?, threads: [Thread], worktrees: [ProjectWorktree]?) {
         self.activities = activities
         self.agents = agents
         self.groups = groups
         self.lanes = lanes
         self.permissions = permissions
         self.projects = projects
+        self.pullRequests = pullRequests
         self.recovery = recovery
         self.seq = seq
         self.sessions = sessions
@@ -1868,6 +1965,25 @@ public struct StateSnapshot: Codable {
         self.terminals = terminals
         self.threads = threads
         self.worktrees = worktrees
+    }
+}
+
+/// Pull requests of the branches a thread works on: the thread's own branch, or the branches
+/// of its lanes (workspace projects). The most relevant first: open, draft, merged, closed,
+/// then the newest.
+// MARK: - ThreadPullRequests
+public struct ThreadPullRequests: Codable {
+    public let pullRequests: [PullRequest]
+    public let threadID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case pullRequests = "pullRequests"
+        case threadID = "threadId"
+    }
+
+    public init(pullRequests: [PullRequest], threadID: String) {
+        self.pullRequests = pullRequests
+        self.threadID = threadID
     }
 }
 
@@ -1879,6 +1995,9 @@ public struct Statusline: Codable {
     public let contextPct: Double?
     public let contextTokens: Int?
     public let costUsd: Double?
+    /// Effort level now in use (`low`, `medium`, `high`, `xhigh`, `max`); absent when Claude
+    /// Code does not report one.
+    public let effort: String?
     /// 0..100
     public let limit5HPct: Double?
     /// Epoch ms the 5-hour window resets (rate_limits.five_hour.resets_at). Kept like limit5hPct.
@@ -1888,7 +2007,10 @@ public struct Statusline: Codable {
     /// Epoch ms the 7-day window resets (rate_limits.seven_day.resets_at). Kept like limit7dPct.
     public let limit7DResetsAt: Int?
     public let model: String?
-    /// Unmodified statusline stdin JSON.
+    /// Full id of `model`: `claude-opus-5-6`.
+    public let modelID: String?
+    /// What a client gets of the statusline JSON: context_window.context_window_size, or {} when
+    /// that is unknown. The daemon keeps all of it.
     public let raw: [String: JSONAny]
     public let threadID: String
     /// Unix epoch milliseconds.
@@ -1898,25 +2020,29 @@ public struct Statusline: Codable {
         case contextPct = "contextPct"
         case contextTokens = "contextTokens"
         case costUsd = "costUsd"
+        case effort = "effort"
         case limit5HPct = "limit5hPct"
         case limit5HResetsAt = "limit5hResetsAt"
         case limit7DPct = "limit7dPct"
         case limit7DResetsAt = "limit7dResetsAt"
         case model = "model"
+        case modelID = "modelId"
         case raw = "raw"
         case threadID = "threadId"
         case updatedAt = "updatedAt"
     }
 
-    public init(contextPct: Double?, contextTokens: Int?, costUsd: Double?, limit5HPct: Double?, limit5HResetsAt: Int?, limit7DPct: Double?, limit7DResetsAt: Int?, model: String?, raw: [String: JSONAny], threadID: String, updatedAt: Int) {
+    public init(contextPct: Double?, contextTokens: Int?, costUsd: Double?, effort: String?, limit5HPct: Double?, limit5HResetsAt: Int?, limit7DPct: Double?, limit7DResetsAt: Int?, model: String?, modelID: String?, raw: [String: JSONAny], threadID: String, updatedAt: Int) {
         self.contextPct = contextPct
         self.contextTokens = contextTokens
         self.costUsd = costUsd
+        self.effort = effort
         self.limit5HPct = limit5HPct
         self.limit5HResetsAt = limit5HResetsAt
         self.limit7DPct = limit7DPct
         self.limit7DResetsAt = limit7DResetsAt
         self.model = model
+        self.modelID = modelID
         self.raw = raw
         self.threadID = threadID
         self.updatedAt = updatedAt
@@ -2144,6 +2270,12 @@ public struct Thread: Codable {
     /// through hooks without CCX_THREAD_ID or the transcript tailer (principle 4). Read-only in
     /// the app: no tmux window, no prompts, no phone permission cards in v1 (Q6). Absent = false.
     public let unmanaged: Bool?
+    /// Claude finished a turn (or stopped by itself: `failed`, or `exited` with an exit code and
+    /// no SessionEnd reason) and nobody has looked since. Shared by all apps: cleared by PATCH
+    /// `read: true` (an app showed the thread), and when the thread works again. Never set for
+    /// unmanaged threads. Changing it does not move `updatedAt`. Daemons with the
+    /// `thread.unread` capability.
+    public let unread: ThreadUnread?
     public let updatedAt: Int
     /// The user moved this thread to the top level: fork auto-detection never nests it again.
     /// Cleared when the user nests it under a thread.
@@ -2191,12 +2323,13 @@ public struct Thread: Codable {
         case tmuxWindow = "tmuxWindow"
         case tmuxWindowID = "tmuxWindowId"
         case unmanaged = "unmanaged"
+        case unread = "unread"
         case updatedAt = "updatedAt"
         case userDetached = "userDetached"
         case worktreePath = "worktreePath"
     }
 
-    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, groupID: String?, icon: ThreadIcon?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingInput: PendingInput?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, ports: [Int]?, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
+    public init(activeSessionID: String?, awaitingTrust: Bool?, branch: String?, canFork: Bool?, claudeRunning: Bool?, createdAt: Int, cwd: String?, exitCode: Int?, forkedFromSessionID: String?, forkedFromThreadID: String?, forkPointMessageIndex: Int?, forkPointMessageUUID: String?, groupID: String?, icon: ThreadIcon?, id: String, kind: ThreadKind, lastExit: LastExit?, openElsewhere: OpenElsewhere?, ownsBranch: Bool?, ownsWorktree: Bool?, parentThreadID: String?, pendingInput: PendingInput?, pendingSessionID: String?, permissionMode: String?, pinned: Bool, ports: [Int]?, projectID: String, resumable: Bool?, sessionIDS: [String], spawnedBy: String?, status: ThreadStatus, statusNote: String?, title: String, titleSource: TitleSource?, tmuxPaneID: String?, tmuxWindow: String, tmuxWindowID: String?, unmanaged: Bool?, unread: ThreadUnread?, updatedAt: Int, userDetached: Bool?, worktreePath: String?) {
         self.activeSessionID = activeSessionID
         self.awaitingTrust = awaitingTrust
         self.branch = branch
@@ -2235,6 +2368,7 @@ public struct Thread: Codable {
         self.tmuxWindow = tmuxWindow
         self.tmuxWindowID = tmuxWindowID
         self.unmanaged = unmanaged
+        self.unread = unread
         self.updatedAt = updatedAt
         self.userDetached = userDetached
         self.worktreePath = worktreePath
@@ -2412,6 +2546,32 @@ public enum TitleSource: String, Codable {
     case user = "user"
 }
 
+/// Claude finished a turn (or stopped by itself: `failed`, or `exited` with an exit code and
+/// no SessionEnd reason) and nobody has looked since. Shared by all apps: cleared by PATCH
+/// `read: true` (an app showed the thread), and when the thread works again. Never set for
+/// unmanaged threads. Changing it does not move `updatedAt`. Daemons with the
+/// `thread.unread` capability.
+///
+/// What finished in a thread and was not read yet (Thread.unread).
+// MARK: - ThreadUnread
+public struct ThreadUnread: Codable {
+    /// When it finished (epoch ms).
+    public let at: Int
+    /// The last line of Claude's reply, without Markdown marks, at most 300 characters. Absent:
+    /// there was no reply.
+    public let text: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case at = "at"
+        case text = "text"
+    }
+
+    public init(at: Int, text: String?) {
+        self.at = at
+        self.text = text
+    }
+}
+
 /// A linked git worktree of a repo project (`git worktree list`, not the project folder
 /// itself): ccx-made thread worktrees and ones made outside ccx (`git worktree add
 /// ../repo-feature`). Observed only. Refreshed every 30 s and right after a Bash command
@@ -2485,6 +2645,7 @@ public enum EventType: String, Codable {
     case threadActivity = "thread.activity"
     case threadCreated = "thread.created"
     case threadDeleted = "thread.deleted"
+    case threadPullRequests = "thread.pullRequests"
     case threadStatus = "thread.status"
     case threadUpdated = "thread.updated"
     case transcriptAppended = "transcript.appended"
@@ -3218,15 +3379,15 @@ public struct ListDevicesResponse: Codable {
     }
 }
 
-/// POST /v1/projects. Registers a git repository or a workspace folder (a non-git folder
-/// containing git repositories, ADR 0003; detected automatically); answers 200 with the
-/// existing project if the path is already registered, else 201.
+/// POST /v1/projects. Registers a git repository or any other folder as a workspace (ADR
+/// 0003; detected automatically); a workspace that is a git repository by now becomes a
+/// `repo`; answers 200 with the existing project if the path is already registered, else 201.
 // MARK: - CreateProjectRequest
 public struct CreateProjectRequest: Codable {
     /// Display name (default: repo dir name).
     public let name: String?
-    /// Absolute path of a git repository (a subdirectory registers its repository) or of a
-    /// workspace folder.
+    /// Absolute path of a git repository (a subdirectory registers its repository) or of any
+    /// other folder.
     public let repoPath: String
 
     public enum CodingKeys: String, CodingKey {
@@ -3302,8 +3463,8 @@ public struct JobAccepted: Codable {
     }
 }
 
-/// POST /v1/threads. Exactly one of projectId / repoPath is required; repoPath registers the
-/// project if unknown.
+/// POST /v1/threads. Exactly one of projectId / repoPath / home is required; repoPath
+/// registers the project if unknown.
 // MARK: - CreateThreadRequest
 public struct CreateThreadRequest: Codable {
     /// Ref the new branch starts from (default: the project folder's HEAD; with `fetch`:
@@ -3322,6 +3483,9 @@ public struct CreateThreadRequest: Codable {
     /// Put the new thread in this ThreadGroup (must belong to the thread's project, else 400 and
     /// nothing is created). Default: ungrouped.
     public let groupID: String?
+    /// A terminal of its own, in the home folder and in no project of the user (Project.home).
+    /// Only with kind `terminal`. Daemons with the `terminals.home` capability.
+    public let home: Bool?
     /// Default `task`.
     public let kind: NewThreadKind?
     public let projectID: String?
@@ -3357,6 +3521,7 @@ public struct CreateThreadRequest: Codable {
         case branch = "branch"
         case fetch = "fetch"
         case groupID = "groupId"
+        case home = "home"
         case kind = "kind"
         case projectID = "projectId"
         case projectName = "projectName"
@@ -3368,11 +3533,12 @@ public struct CreateThreadRequest: Codable {
         case worktreePath = "worktreePath"
     }
 
-    public init(baseRef: String?, branch: String?, fetch: Bool?, groupID: String?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, title: String?, useExistingBranch: Bool?, worktree: Bool?, worktreePath: String?) {
+    public init(baseRef: String?, branch: String?, fetch: Bool?, groupID: String?, home: Bool?, kind: NewThreadKind?, projectID: String?, projectName: String?, prompt: String?, repoPath: String?, title: String?, useExistingBranch: Bool?, worktree: Bool?, worktreePath: String?) {
         self.baseRef = baseRef
         self.branch = branch
         self.fetch = fetch
         self.groupID = groupID
+        self.home = home
         self.kind = kind
         self.projectID = projectID
         self.projectName = projectName
@@ -3435,6 +3601,14 @@ public struct UpdateThreadRequest: Codable {
     public let parentThreadID: String?
     /// Pinned threads are resumed eagerly on recovery (SPEC §4.6).
     public let pinned: Bool?
+    /// Move a plain terminal to another project; null: out of every project (Project.home). It
+    /// becomes ungrouped and top-level unless groupId says otherwise; its shell goes on in the
+    /// folder it is in. 409 for any other thread, for one with a worktree of its own and for one
+    /// with threads below it. Daemons with the `terminals.home` capability.
+    public let projectID: String?
+    /// The user has seen the thread: clears Thread.unread in every app. Daemons with the
+    /// `thread.unread` capability.
+    public let read: Bool?
     public let statusNote: String?
     public let title: String?
 
@@ -3444,16 +3618,20 @@ public struct UpdateThreadRequest: Codable {
         case icon = "icon"
         case parentThreadID = "parentThreadId"
         case pinned = "pinned"
+        case projectID = "projectId"
+        case read = "read"
         case statusNote = "statusNote"
         case title = "title"
     }
 
-    public init(done: Bool?, groupID: String?, icon: String?, parentThreadID: String?, pinned: Bool?, statusNote: String?, title: String?) {
+    public init(done: Bool?, groupID: String?, icon: String?, parentThreadID: String?, pinned: Bool?, projectID: String?, read: Bool?, statusNote: String?, title: String?) {
         self.done = done
         self.groupID = groupID
         self.icon = icon
         self.parentThreadID = parentThreadID
         self.pinned = pinned
+        self.projectID = projectID
+        self.read = read
         self.statusNote = statusNote
         self.title = title
     }
@@ -3472,10 +3650,10 @@ public struct UpdateThreadResponse: Codable {
     }
 }
 
-/// POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while the
-/// thread is busy or a dialog is on screen; delivered as a bracketed paste, then Enter after
-/// a second screen check. A dormant/exited thread is started with the prompt as claude's
-/// argument.
+/// POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while a
+/// dialog is on screen, or while the thread is busy unless `whileWorking` is set; delivered
+/// as a bracketed paste, then Enter after a second screen check. A dormant/exited thread is
+/// started with the prompt as claude's argument.
 // MARK: - PromptRequest
 public struct PromptRequest: Codable {
     /// Send text starting with `/` or `!` as a TUI command (Q10). Default false: a leading `/`
@@ -3484,18 +3662,30 @@ public struct PromptRequest: Codable {
     /// Press Enter after pasting (default true).
     public let submit: Bool?
     public let text: String
+    public let whileWorking: PromptWhileWorking?
 
     public enum CodingKeys: String, CodingKey {
         case asCommand = "asCommand"
         case submit = "submit"
         case text = "text"
+        case whileWorking = "whileWorking"
     }
 
-    public init(asCommand: Bool?, submit: Bool?, text: String) {
+    public init(asCommand: Bool?, submit: Bool?, text: String, whileWorking: PromptWhileWorking?) {
         self.asCommand = asCommand
         self.submit = submit
         self.text = text
+        self.whileWorking = whileWorking
     }
+}
+
+/// What to do when Claude is in the middle of a turn (absent: refuse with 409). `queue` =
+/// Claude Code queues the prompt and reads it at its next step or when the turn ends;
+/// `interrupt` = the turn is stopped and Claude reads it now. No effect when Claude is idle.
+/// Daemons with the capability `thread.interrupt`.
+public enum PromptWhileWorking: String, Codable {
+    case interrupt = "interrupt"
+    case queue = "queue"
 }
 
 /// POST /v1/threads/:id/fork. Runs `claude --resume <activeSessionId> --fork-session` in a
@@ -3890,6 +4080,214 @@ public struct ListWorktreesResponse: Codable {
     public init(projectID: String, worktrees: [ProjectWorktree]) {
         self.projectID = projectID
         self.worktrees = worktrees
+    }
+}
+
+/// GET /v1/models (capability `thread.model`): the models Claude Code offers this account,
+/// in its order.
+// MARK: - ListModelsResponse
+public struct ListModelsResponse: Codable {
+    public let models: [ClaudeModel]
+
+    public enum CodingKeys: String, CodingKey {
+        case models = "models"
+    }
+
+    public init(models: [ClaudeModel]) {
+        self.models = models
+    }
+}
+
+/// One model Claude Code offers, as a row of its own picker.
+// MARK: - ClaudeModel
+public struct ClaudeModel: Codable {
+    /// `Opus 5.6 · For complex work and everyday tasks · …`
+    public let description: String?
+    /// Effort levels it has, lowest first; empty when it has none.
+    public let efforts: [String]
+    /// What SetModelRequest.model takes: `default`, `opus`.
+    public let id: String
+    /// The model it stands for now; compare with Statusline.modelId.
+    public let modelID: String?
+    /// `Default (recommended)`, `Opus`.
+    public let name: String
+
+    public enum CodingKeys: String, CodingKey {
+        case description = "description"
+        case efforts = "efforts"
+        case id = "id"
+        case modelID = "modelId"
+        case name = "name"
+    }
+
+    public init(description: String?, efforts: [String], id: String, modelID: String?, name: String) {
+        self.description = description
+        self.efforts = efforts
+        self.id = id
+        self.modelID = modelID
+        self.name = name
+    }
+}
+
+/// POST /v1/threads/:id/model. `model`, `effort` or both, for this session only.
+// MARK: - SetModelRequest
+public struct SetModelRequest: Codable {
+    /// Answer yes when Claude Code asks whether to switch (see SetModelResponse.confirm).
+    /// Default false.
+    public let confirm: Bool?
+    /// One of the model's ClaudeModel.efforts. Absent: left to Claude Code.
+    public let effort: String?
+    /// ClaudeModel.id. Absent: the model stays.
+    public let model: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case confirm = "confirm"
+        case effort = "effort"
+        case model = "model"
+    }
+
+    public init(confirm: Bool?, effort: String?, model: String?) {
+        self.confirm = confirm
+        self.effort = effort
+        self.model = model
+    }
+}
+
+// MARK: - SetModelResponse
+public struct SetModelResponse: Codable {
+    /// false: nothing was changed, see `confirm`.
+    public let applied: Bool
+    /// What Claude Code asks before it switches (the conversation is read again without its
+    /// cache). Show it, and send the request again with `confirm: true`.
+    public let confirm: String?
+
+    public enum CodingKeys: String, CodingKey {
+        case applied = "applied"
+        case confirm = "confirm"
+    }
+
+    public init(applied: Bool, confirm: String?) {
+        self.applied = applied
+        self.confirm = confirm
+    }
+}
+
+/// GET /v1/threads/:id/changes (capability `thread.changes`).
+// MARK: - ThreadChangesResponse
+public struct ThreadChangesResponse: Codable {
+    /// Absent: the thread's folder is not in a git repository (a workspace's root).
+    public let changes: ThreadChanges?
+    public let threadID: String
+
+    public enum CodingKeys: String, CodingKey {
+        case changes = "changes"
+        case threadID = "threadId"
+    }
+
+    public init(changes: ThreadChanges?, threadID: String) {
+        self.changes = changes
+        self.threadID = threadID
+    }
+}
+
+/// Absent: the thread's folder is not in a git repository (a workspace's root).
+///
+/// What the work in a thread's folder changed, read with git. `fileCount` / `added` /
+/// `removed` compare the files as they are now (commits, uncommitted and untracked work)
+/// with the point where the branch left `base`; without a `base` they are the uncommitted
+/// work.
+// MARK: - ThreadChanges
+public struct ThreadChanges: Codable {
+    public let added: Int
+    /// What it is compared with: the default branch (`main`), or its remote copy (`origin/main`)
+    /// when the default branch itself is checked out. Absent when there is neither, or nothing
+    /// in common.
+    public let base: String?
+    /// Branch checked out there; absent when detached.
+    public let branch: String?
+    public let fileCount: Int
+    /// By path, at most 500: `fileCount` counts all.
+    public let files: [ChangedFile]
+    /// Top level of the checkout; `files` paths are relative to it.
+    public let folder: String
+    /// Too much to read all of it: the counts are at least this much. Absent = false.
+    public let partial: Bool?
+    /// Unix epoch ms of the read (answers may be a few seconds old).
+    public let readAt: Int
+    public let removed: Int
+    /// Of that, what no commit holds yet (untracked files included, git-ignored ones not).
+    public let uncommitted: ChangeCount
+
+    public enum CodingKeys: String, CodingKey {
+        case added = "added"
+        case base = "base"
+        case branch = "branch"
+        case fileCount = "fileCount"
+        case files = "files"
+        case folder = "folder"
+        case partial = "partial"
+        case readAt = "readAt"
+        case removed = "removed"
+        case uncommitted = "uncommitted"
+    }
+
+    public init(added: Int, base: String?, branch: String?, fileCount: Int, files: [ChangedFile], folder: String, partial: Bool?, readAt: Int, removed: Int, uncommitted: ChangeCount) {
+        self.added = added
+        self.base = base
+        self.branch = branch
+        self.fileCount = fileCount
+        self.files = files
+        self.folder = folder
+        self.partial = partial
+        self.readAt = readAt
+        self.removed = removed
+        self.uncommitted = uncommitted
+    }
+}
+
+// MARK: - ChangedFile
+public struct ChangedFile: Codable {
+    /// Lines added; absent (with `removed`) for a binary file or an untracked one too large to
+    /// count.
+    public let added: Int?
+    /// Relative to `ThreadChanges.folder`; a renamed file's new path.
+    public let path: String
+    public let removed: Int?
+    /// Has work no commit holds yet. Absent = false.
+    public let uncommitted: Bool?
+
+    public enum CodingKeys: String, CodingKey {
+        case added = "added"
+        case path = "path"
+        case removed = "removed"
+        case uncommitted = "uncommitted"
+    }
+
+    public init(added: Int?, path: String, removed: Int?, uncommitted: Bool?) {
+        self.added = added
+        self.path = path
+        self.removed = removed
+        self.uncommitted = uncommitted
+    }
+}
+
+/// Of that, what no commit holds yet (untracked files included, git-ignored ones not).
+// MARK: - ChangeCount
+public struct ChangeCount: Codable {
+    public let added: Int
+    public let files: Int
+    public let removed: Int
+
+    public enum CodingKeys: String, CodingKey {
+        case added = "added"
+        case files = "files"
+        case removed = "removed"
+    }
+
+    public init(added: Int, files: Int, removed: Int) {
+        self.added = added
+        self.files = files
+        self.removed = removed
     }
 }
 
@@ -4332,6 +4730,29 @@ public struct OutsideSessionsRequest: Codable {
     }
 }
 
+/// GET/PUT /v1/settings/claude (capability `settings.claude`): how ccx starts Claude Code in
+/// its threads. Both are off by default. Changed on the Mac itself only, and used from the
+/// next start of a thread's claude on.
+// MARK: - ClaudeLaunchSettings
+public struct ClaudeLaunchSettings: Codable {
+    /// `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`: also what Claude Code still asks
+    /// about then (dangerous rm commands, Claude in Chrome). Only with `skipPermissions`; false
+    /// in the answer without it.
+    public let skipLastChecks: Bool
+    /// `--dangerously-skip-permissions`: Claude does everything without asking.
+    public let skipPermissions: Bool
+
+    public enum CodingKeys: String, CodingKey {
+        case skipLastChecks = "skipLastChecks"
+        case skipPermissions = "skipPermissions"
+    }
+
+    public init(skipLastChecks: Bool, skipPermissions: Bool) {
+        self.skipLastChecks = skipLastChecks
+        self.skipPermissions = skipPermissions
+    }
+}
+
 /// GET /v1/lanes[?threadId=&projectId=]. Lanes of workspace projects (ADR 0003), oldest
 /// first.
 // MARK: - ListLanesResponse
@@ -4497,6 +4918,11 @@ public struct LaneShellResponse: Codable {
 /// decided, 410 if expired or cancelled); one-shot compare-and-swap, audited (ADR 0002 D15).
 // MARK: - PermissionDecisionRequest
 public struct PermissionDecisionRequest: Codable {
+    /// The answers to an AskUserQuestion request, by the text of the question: the label of the
+    /// chosen option, several joined with `, `, or words of one's own. Allowing such a request
+    /// needs one for each of its questions (400 otherwise, and for any other tool). Capability
+    /// `permission.answers`.
+    public let answers: [String: String]?
     public let decision: PermissionDecision
     public let inputDigest: String
     /// Deny reason shown to Claude (ignored for allow).
@@ -4504,13 +4930,15 @@ public struct PermissionDecisionRequest: Codable {
     public let threadID: String
 
     public enum CodingKeys: String, CodingKey {
+        case answers = "answers"
         case decision = "decision"
         case inputDigest = "inputDigest"
         case message = "message"
         case threadID = "threadId"
     }
 
-    public init(decision: PermissionDecision, inputDigest: String, message: String?, threadID: String) {
+    public init(answers: [String: String]?, decision: PermissionDecision, inputDigest: String, message: String?, threadID: String) {
+        self.answers = answers
         self.decision = decision
         self.inputDigest = inputDigest
         self.message = message
@@ -4612,8 +5040,8 @@ public struct HookIngestResponse: Codable {
 }
 
 /// What the PermissionRequest hook prints on stdout, verbatim (ADR 0001 D13). `{}` = no
-/// decision: Claude Code keeps its TUI prompt. Never `updatedInput`/`updatedPermissions`
-/// (ADR 0002 D15).
+/// decision: Claude Code keeps its TUI prompt. Never `updatedPermissions`; `updatedInput`
+/// only for a question or a plan (ADR 0002 D15).
 // MARK: - PermissionHookOutput
 public struct PermissionHookOutput: Codable {
     public let hookSpecificOutput: PermissionHookSpecificOutput?
@@ -4648,17 +5076,23 @@ public struct PermissionHookDecision: Codable {
     public let behavior: PermissionDecision
     public let interrupt: Bool?
     public let message: String?
+    /// Only with `allow`, for the two tools Claude Code goes on asking about without it:
+    /// AskUserQuestion (the input of the call with the `answers` of a person) and ExitPlanMode
+    /// (the input of the call, unchanged).
+    public let updatedInput: [String: JSONAny]?
 
     public enum CodingKeys: String, CodingKey {
         case behavior = "behavior"
         case interrupt = "interrupt"
         case message = "message"
+        case updatedInput = "updatedInput"
     }
 
-    public init(behavior: PermissionDecision, interrupt: Bool?, message: String?) {
+    public init(behavior: PermissionDecision, interrupt: Bool?, message: String?, updatedInput: [String: JSONAny]?) {
         self.behavior = behavior
         self.interrupt = interrupt
         self.message = message
+        self.updatedInput = updatedInput
     }
 }
 
@@ -4684,10 +5118,12 @@ public struct PromptResponse: Codable {
 
 /// `submitted` = pasted and Enter sent (confirmed later by UserPromptSubmit); `pending` = a
 /// dialog appeared after pasting, the text waits in the input box without Enter; `launched`
-/// = passed as the initial prompt of a newly started claude.
+/// = passed as the initial prompt of a newly started claude; `queued` = sent while Claude
+/// works, it waits in Claude Code's queue (only with `whileWorking`).
 public enum PromptDelivery: String, Codable {
     case launched = "launched"
     case pending = "pending"
+    case queued = "queued"
     case submitted = "submitted"
 }
 

@@ -10,6 +10,10 @@ extension MacDaemonClient {
         try decode(ThreadDeletePreview.self, try await send("GET", "v1/threads/\(escape(id))/delete-preview", query: choices.items))
     }
 
+    func threadChanges(id: String) async throws -> ThreadChanges? {
+        try decode(ThreadChangesResponse.self, try await send("GET", "v1/threads/\(escape(id))/changes")).changes
+    }
+
     func listBranches(projectId: String, query: String?, title: String?) async throws -> ListBranchesResponse {
         var q = [URLQueryItem(name: "limit", value: "200")]
         if let query, !query.isEmpty { q.append(URLQueryItem(name: "q", value: query)) }
@@ -18,7 +22,8 @@ extension MacDaemonClient {
     }
 
     func moveWorktree(threadId: String, name: String?) async throws -> MoveWorktreeResponse {
-        let data = try await send("POST", "v1/threads/\(escape(threadId))/move-worktree", body: MoveWorktreeRequest(name: name))
+        let data = try await send("POST", "v1/threads/\(escape(threadId))/move-worktree", body: MoveWorktreeRequest(name: name),
+                                  timeout: LiveDaemonClient.slowTimeout)
         // Through the wire shim (unknown thread kinds / statuses from a newer daemon).
         guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return try decode(MoveWorktreeResponse.self, data)
@@ -32,7 +37,7 @@ extension MacDaemonClient {
 
     func createThread(projectId: String, kind: NewThreadChoice, inWorktree path: String) async throws -> CcxThread {
         let body = Self.createRequest(projectId: projectId, choice: kind == .worktree ? .claude : kind, title: nil, worktreePath: path)
-        return try Self.decodeThread(from: try await send("POST", "v1/threads", body: body))
+        return try Self.decodeThread(from: try await send("POST", "v1/threads", body: body, timeout: LiveDaemonClient.slowTimeout))
     }
 
     func createWorktreeThread(projectId: String, branch: BranchPick) async throws -> CcxThread {
@@ -42,7 +47,7 @@ extension MacDaemonClient {
         if let base = r.baseRef { body["baseRef"] = AnyEncodable(base) }
         if r.fetch == true { body["fetch"] = AnyEncodable(true) }
         if r.useExisting == true { body["useExistingBranch"] = AnyEncodable(true) }
-        return try Self.decodeThread(from: try await send("POST", "v1/threads", body: body))
+        return try Self.decodeThread(from: try await send("POST", "v1/threads", body: body, timeout: LiveDaemonClient.slowTimeout))
     }
 
     func projectDeletePreview(id: String) async throws -> ProjectDeletePreview {
@@ -99,6 +104,16 @@ extension MacDaemonClient {
         try decode(PrerequisitesResponse.self, try await send("POST", "v1/prerequisites"))
     }
 
+    func claudeSettings() async throws -> ClaudeLaunchSettings {
+        try decode(ClaudeLaunchSettings.self, try await send("GET", "v1/settings/claude"))
+    }
+
+    func setClaudeSettings(_ settings: ClaudeLaunchSettings) async throws -> ClaudeLaunchSettings {
+        try decode(ClaudeLaunchSettings.self, try await send("PUT", "v1/settings/claude", body: [
+            "skipPermissions": settings.skipPermissions, "skipLastChecks": settings.skipLastChecks,
+        ]))
+    }
+
     func outsideSessions() async throws -> OutsideSessionsSettings {
         try decode(OutsideSessionsSettings.self, try await send("GET", "v1/settings/outside-sessions"))
     }
@@ -107,9 +122,14 @@ extension MacDaemonClient {
         try decode(OutsideSessionsSettings.self, try await send("PUT", "v1/settings/outside-sessions", body: ["enabled": enabled]))
     }
 
-    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool) async throws {
-        let body = PermissionDecisionRequest(decision: allow ? .allow : .deny, inputDigest: inputDigest,
-                                             message: allow ? nil : "Denied from the \(Brand.name) notification.", threadID: threadId)
+    func decidePermission(id: String, threadId: String, inputDigest: String, allow: Bool, message: String?) async throws {
+        let body = PermissionDecisionRequest(answers: nil, decision: allow ? .allow : .deny, inputDigest: inputDigest,
+                                             message: message, threadID: threadId)
+        _ = try await send("POST", "v1/permissions/\(escape(id))", body: body)
+    }
+
+    func answerQuestion(id: String, threadId: String, inputDigest: String, answers: [String: String]) async throws {
+        let body = PermissionDecisionRequest(answers: answers, decision: .allow, inputDigest: inputDigest, message: nil, threadID: threadId)
         _ = try await send("POST", "v1/permissions/\(escape(id))", body: body)
     }
 }

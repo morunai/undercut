@@ -263,6 +263,8 @@ enum Automation {
         case "lower": DebugLaunch.setRaised(false)
         case "rename-tab": model.renamingTab = model.selectedTab
         case "icon-picker": if parts.count > 1 { model.iconPicker = parts.contains("tab") ? .tab(parts[1]) : .row(parts[1]) }
+        case "inbox": model.toggleInbox()
+        case "usage": model.toggleUsage()
         case "landing": if parts.count > 1 { model.projectLanding = parts[1] }
         case "add-project": if parts.count > 1 { Task { await model.addProject(path: String(command.dropFirst("add-project:".count))) } }
         case "selection-hint": model.selectionHintVisible = true
@@ -455,6 +457,13 @@ enum Automation {
             // `dump:<path>`: focus and screen state as JSON (the focus-leak UI test reads it).
             guard parts.count > 1 else { return }
             dump(model: model, to: String(command.dropFirst("dump:".count)))
+        case "picture":
+            // `picture:<path>`: this app's own window drawn into a PNG, without the right to record the screen (what only
+            // the window server composes, like glass and blur, is missing).
+            guard model.config.isIsolated, parts.count > 1, let view = mainWindow?.contentView,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(filePath: String(command.dropFirst("picture:".count))))
         case "stats":
             for s in model.terminals.all {
                 let t = s.view.getTerminal()

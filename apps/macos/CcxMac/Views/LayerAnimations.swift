@@ -128,7 +128,7 @@ struct SpinnerGlyph: View {
         let images = WorkingIndicator.spinnerFrames.compactMap { glyph -> CGImage? in
             // Placed in the line's box as in the line, with room at the sides: centred as a whole, every frame then sits on the
             // same pixels the text would (glyphs differ in width, and half a pixel blurs on a 1x screen).
-            let renderer = ImageRenderer(content: Text(glyph).font(.system(size: size)).foregroundStyle(Chrome.working)
+            let renderer = ImageRenderer(content: Text(glyph).font(.system(size: size)).foregroundStyle(Color.ccxChatWorking)
                 .fixedSize().frame(width: 10).padding(.horizontal, ceil(size / 2)))
             renderer.scale = scale
             return renderer.cgImage

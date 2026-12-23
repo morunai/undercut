@@ -22,6 +22,11 @@ Feature detection: `GET /v1/health` now lists `capabilities`; a daemon that lack
 | `thread.pendingInput` | `Thread.pendingInput`, needs_input recomputed from the screen (§12) |
 | `files` | `GET /v1/fs/list`, `/v1/fs/stat`, `/v1/fs/file`, `POST /v1/uploads` (§13) |
 | `transcript.partial` | a reply's text while Claude writes it (§14) |
+| `thread.unread` | what finished and was not read yet, shared by all apps (§15) |
+| `pullRequests` | `thread.pullRequests` event, `StateSnapshot.pullRequests` (§16) |
+| `thread.interrupt` | prompts while Claude works, `POST /v1/threads/:id/interrupt` ("Prompts while Claude works") |
+| `thread.changes` | `GET /v1/threads/:id/changes` (§17) |
+| `thread.model` | `GET /v1/models`, `POST /v1/threads/:id/model`, `Statusline.modelId` and `effort` ("Model and effort") |
 
 ---
 
@@ -1225,6 +1230,9 @@ preview again and ask again. Project removal applies the same rule per thread.
   `worktree.buildOutput` lists the ignored entries that are likely reproducible (`node_modules/`, `dist/`, `build/`,
   `.next/`, `target/`, `.cache/`, `__pycache__/`, `coverage/`, ccx's own `.ccx/` exports, …): they never block the
   default.
+- `worktree.looseCommits` (new): commits only this folder knows: on a detached `HEAD`, or never pushed in a submodule. The
+  folder is **kept by default** (`reason: "unmerged"`), and removing it needs `discardChanges: true` (say "2 commits on no
+  branch will be lost").
 - `branch.aheadBy` / `merged`: when the user checks "Delete the branch" on an unmerged one, say "2 commits not merged"
   and send `branchTip: branch.commit`. `aheadBy` is the smallest count over the local default branch and
   `origin/<default>`; `merged: true` only when one of them contains the tip.
@@ -1327,6 +1335,7 @@ with `~` (the daemon user's home); relative paths are 400.
   ⌘-clicked relative link by trying each candidate folder).
 - `GET /v1/fs/file?path=` → the bytes (`application/octet-stream`) with an `ETag` from the file's date, size and inode;
   `If-None-Match` with that tag → 304, so a reader can poll every second cheaply. 413 above `FS_FILE_MAX_BYTES` (25 MB).
+  With `download=1` it is sent from the disk as the client takes it, up to `FS_DOWNLOAD_MAX_BYTES` (2 GB): a video.
 - `POST /v1/uploads?name=&threadId=` with the raw bytes as the body → 201 `UploadResponse {path, name, size}`. Saved as
   `$CCX_HOME/uploads/<threadId or drops>/<ms>-<random>/<name>` (the name made safe: last component, no control
   characters, no leading dot), mode 0600 in 0700 folders. Streams to disk; 413 above `UPLOAD_MAX_BYTES` (50 MB), the
@@ -1354,6 +1363,65 @@ the main agent's text on the way there:
 - Source: Claude Code's `MessageDisplay` hook, 2.1.152 or newer, in threads Undercut launched (`launch-settings.json`
   only, never the global hooks). Other threads keep getting whole messages. Text comes in finished lines, at most
   about 12 events a second for each thread, and is not stored.
+
+## 15. Read state (`thread.unread`)
+
+`Thread.unread` `{at, text?}` is there while nobody has looked at the thread since Claude last finished a turn (`text`:
+the last line of its reply) or stopped by itself (no `text`; nor is there one when no hook told of the turn's end: an API
+error, or the daemon was not running). It is stored, and the same for every app.
+
+- `PATCH /v1/threads/:id {"read": true}` clears it; so do a new turn and `done: true`. Send it when the thread is on
+  screen in the window in use. Setting or clearing it sends `thread.updated` and does not move `updatedAt`.
+- Threads Undercut did not start never get it, nor do turns that ended before this version.
+- Other housekeeping does not move `updatedAt` either: title, pin, icon, ports, tmux ids, `openElsewhere` and
+  `permissionMode`. A status, a note, a new session or a moved branch does.
+
+## 16. Pull requests of a thread's branches (`pullRequests`)
+
+`StateSnapshot.pullRequests` lists the threads that have any; `thread.pullRequests` brings one thread's full list when it
+changed (empty: none any more). Both are absent from older daemons, and older clients skip the event.
+
+```json
+{"type": "thread.pullRequests", "threadId": "thr_…", "payload": {"threadId": "thr_…", "pullRequests": [
+ {"number": 128, "title": "Add login", "url": "https://github.com/acme/shop/pull/128", "state": "open",
+  "checks": "running", "repository": "acme/shop", "branch": "feature/login"}]}}
+```
+
+- `state`: `open`, `draft`, `merged`, `closed`. `checks`: `running`, `passed`, `failed`; absent when there are none.
+- The most relevant first: open, draft, merged, closed, then the newest. A repo thread has at most one (of
+  `Thread.branch`); a workspace thread one for each of its lanes that has one.
+- A pull request belongs to a branch when its head is that branch in the repository the branch is pushed to (for a fork,
+  it is looked for in the repository it was forked from too). Never for the default branch, never another fork's branch of
+  the same name, and not one that was merged or closed before the thread began, unless its last commit is the branch's.
+- Source: one `gh api graphql` query for each repository, read-only, with the user's own sign-in and a 15 s limit. Asked
+  for a new branch, after a push or `gh pr …` (3 s and 30 s later), at a turn's end (once a minute at most), every 5
+  minutes (1 minute while checks run) while a thread of the repository worked within the last 2 hours, and when an app
+  connects and an open one was last read over 30 minutes ago. Not stored.
+- Without `gh`, signed out, offline, or a remote that is not on github.com: no error, nothing to show.
+- Swift: `EventType.threadPullRequests`; the memberwise initializers of `EventPayload` and `StateSnapshot` gained
+  `pullRequests:`.
+
+## 17. Files a thread changed (`thread.changes`)
+
+`GET /v1/threads/:id/changes` → `ThreadChangesResponse {threadId, changes?}`; no `changes` when the thread's folder is not
+in a git repository (a workspace's root).
+
+```json
+{"threadId": "thr_…", "changes": {"folder": "/Users/me/work/shop", "branch": "feature/login", "base": "main",
+ "files": [{"path": "src/login.ts", "added": 40, "removed": 3, "uncommitted": true}, {"path": "logo.png"}],
+ "fileCount": 2, "added": 40, "removed": 3, "uncommitted": {"files": 1, "added": 12, "removed": 0}, "readAt": 1766400000000}}
+```
+
+- `fileCount`, `added`, `removed` and `files` compare the files as they are now (commits, uncommitted and untracked work)
+  with the point where the branch left `base`. `base` is the default branch; of its local copy and `origin/`'s, whichever is
+  nearer counts, so a local `main` that is behind adds nobody else's work. On the default branch itself it is
+  `origin/<name>`, and without that copy the numbers are the uncommitted work alone.
+- `files`: by path, at most 500 (`fileCount` counts all). A binary file has no counts. `partial`: git answered more than
+  4 MB, or an untracked file is over 1 MB: the counts are at least this much.
+- Read-only git (no index refresh, no external diff, no fsmonitor), at most 10 s a command. Nothing runs until a client
+  asks. Requests at the same time share a read; an answer is kept for 3 s, or until the thread's status changes. Ask when
+  the numbers come on screen and when a turn ends; there is no event.
+- Swift: new types only (`ThreadChangesResponse`, `ThreadChanges`, `ChangeCount`, `ChangedFile`).
 
 ## Client checklist (Branches, Workspaces)
 
@@ -1513,7 +1581,11 @@ it (the newest) gets size control automatically: its `ready` frame already says 
 when it was attached before), and the window takes its size. When a primary attaches (the Mac), it takes size control
 back: the phone gets `{"type": "role", "role": "viewer"}` and the window takes the Mac's size. When the last primary
 leaves, the phone gets `role: "primary"` again. An explicit hand-over (`POST …/size-control`) is never undone
-automatically. Clients: always follow `role` frames; a phone that is primary should send its real size in `resize`.
+automatically: a Mac terminal that attaches later gets `role: "viewer"` in its `ready` frame and can take over. Clients:
+always follow `role` frames; a phone that is primary should send its real size in `resize`.
+
+A PTY ends with its window (delete, moving a worktree): the socket closes, it never shows another window. `size-control`
+lists a dead connection until its socket times out: to give the size back, choose from `clients` at that moment.
 
 ### Client checklist (Child terminals)
 
@@ -1558,7 +1630,111 @@ thread has no pending permission.
 
 ---
 
+## Prompts while Claude works
+
+Capability `thread.interrupt`. An older daemon answers 400 to `whileWorking` (unknown property) and 404 to the route.
+
+### `POST /v1/threads/:id/prompt` — `PromptRequest.whileWorking` (new, optional)
+
+| `whileWorking` | While Claude works |
+|---|---|
+| absent | 409 `conflict` ("… is working; prompts are accepted when idle"), as before |
+| `"queue"` | Claude Code queues the prompt and reads it at its next step, or when the turn ends |
+| `"interrupt"` | the turn is stopped (Esc) once the prompt is in the queue, and Claude reads it now |
+
+It changes nothing when Claude is idle. An open dialog, a pending permission and the trust question still answer 409.
+Send it only when the thread works, so that older daemons keep taking prompts; when
+a thread that looked idle answers 409 "is working", send once more with it.
+
+A panel or picker that a slash command left open (`/cost`, `/model`, `/status`, `/help`, `/config` and the like) no
+longer refuses a prompt: it is closed with Esc first. `…/interrupt` closes one too, also when Claude is idle. Everything
+else that covers the input box still answers 409, and the message names it: a permission, a question, a plan, the trust
+question, `/login`, `/add-dir`, a panel's own sub-page, and any panel the daemon does not know.
+
+Text somebody left in the terminal's input box no longer refuses a prompt (with or without `whileWorking`): it goes to
+Claude Code's own stash (ctrl+s) first, and Claude Code puts it back in the box as soon as the prompt is sent. Still 409,
+with the first 60 characters of the text in the message: when another draft is stashed already (it would be replaced),
+when Claude Code has no stash, and with `submit: false`.
+
+`PromptResponse.delivery` gained `"queued"`: the prompt waits in Claude Code's queue. `"interrupt"` answers
+`"submitted"`, or `"queued"` when the prompt was not seen in the queue: then nothing was stopped.
+
+Show a queued prompt as waiting until a `user` message with its text arrives in `transcript.appended`; the daemon
+keeps no list of them. Drop what is left a few seconds after the turn ended (it was taken back in the terminal).
+
+### `POST /v1/threads/:id/interrupt` (new, no body) → `{"ok": true}`
+
+Stops the turn: one Esc in the thread's terminal. 200 also when nothing runs; 409 while a dialog, a permission or the
+trust question is open, because Esc would answer it. Text in the input box stays. Prompts queued meanwhile are read at
+once, so this is also "send the queue now".
+
+### Statuses after an interruption
+
+Claude Code sends no `Stop` hook for an interrupted turn, so the daemon reads the screen: within about a second the
+thread is `idle`, or still `working` when it went on with a queued prompt. That holds for Esc in the terminal too. The
+same check settles a turn that ended with an API error, and turns that began or ended while the daemon was not running
+(within a few seconds of its start); Claude killed in a terminal tab makes it `idle` too. After an interruption the
+transcript gets a `user` message starting with `[Request interrupted by user`: show it as a note ("Stopped"), not as
+something the user said.
+
+## Model and effort
+
+Capability `thread.model`. Models of Claude Code only.
+
+**What a thread uses now** is in its statusline (`StateSnapshot.statuslines`, `statusline` event): `model` (name), and new
+`modelId` (`claude-opus-5-6`) and `effort` (`low` … `max`). Each is absent until Claude Code reports it.
+
+### `GET /v1/models` (new)
+
+What Claude Code offers this account, in the order of its own picker. Claude Code is asked for it (about half a second,
+kept for ten minutes, nothing is sent to a model). 503 when it does not say.
+
+```json
+{"models": [
+  {"id": "default", "name": "Default (recommended)", "description": "Use the default model (currently Opus 5.6) · …",
+   "modelId": "claude-opus-5-6", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+  {"id": "sonnet", "name": "Sonnet", "description": "Sonnet 5.6 · Most efficient for simpler tasks · …",
+   "modelId": "claude-sonnet-5-6", "efforts": ["low", "medium", "high", "xhigh", "max"]}]}
+```
+
+`default` and another entry can have the same `modelId`: mark one of them as current, not both.
+
+### `POST /v1/threads/:id/model` (new) — `SetModelRequest`
+
+`{"model": "sonnet", "effort": "high"}`, or one of the two. It takes about half a second, while Claude is idle or in a
+turn (the turn goes on). It holds for this session only: the user's default for new sessions does not change (typing
+`/model sonnet` or `/effort high` in Claude Code does change it). After Claude Code is started again for the thread the
+model stays, but the effort is the default one again. It never shows as a message of the user; the transcript has a
+`local_command` for it. The new values arrive with the next `statusline` event.
+
+When the conversation is cached for the model in use, Claude Code asks first, because the next reply reads all of it
+again. Then nothing is changed and the answer says why:
+
+```json
+{"applied": false, "confirm": "Your next response will be slower and use more tokens. This conversation is cached …"}
+```
+
+Show the text, and send the same request with `"confirm": true` to switch. Otherwise the answer is `{"applied": true}`.
+
+Errors: 400 for a model or effort that is not offered; 409 as for a prompt (a permission, question or trust question is
+open), when Claude does not run in the thread (open it first), and when Claude Code's picker did not do what was asked:
+then it is closed. A draft in the terminal's input box and an open panel are no obstacle, as for a prompt.
+
+## Smaller answers for other devices
+
+- Over Tailscale, JSON answers of 1.4 KB and more are gzipped when the request says `Accept-Encoding: gzip` (URLSession
+  does, and unpacks them itself). Loopback is unchanged.
+- Take `GET /v1/state` first, then `WS /v1/events?since=<state.seq>`: the events in between are replayed and the state is
+  not sent a second time as a `snapshot` event.
+- A client may say which transcripts it shows, on the events socket: `{"watch":[{"threadId":"thr_…","agentId":"…"}]}` (no
+  `agentId`: the thread's own; at most 64, each message replaces the one before). Of every other transcript its
+  `transcript.appended` events then carry only `user` and `assistant_text` messages and `omitted: true`; the rest is on the
+  transcript route. Send it before you fetch the page, and fetch the page again when an `omitted` event comes for a
+  transcript you show. Clients that never send it get everything, as before.
+
 ## Client checklist
+
+- Swift: `Statusline(…)` has two new arguments, `effort:` and `modelID:`.
 
 - **Swift exhaustive switches**: `EventType` gained `.projectDeleted` and `.threadActivity`; `ThreadKind` gained
   `.terminal`. `apps/ios/Ccx/Data/DaemonClient.swift` (`DaemonEvent.init(event:)`) switches over every
@@ -1618,3 +1794,57 @@ thread has no pending permission.
   hidden unless `canFork` (§Q6), a recovery notice from the `recovery` event (§Q7), onboarding checks from
   `health.ready` / `prerequisites` with Recheck (§Q9).
 
+
+## Answers to a question (capability `permission.answers`)
+
+`POST /v1/permissions/:id` takes `answers` when it allows an `AskUserQuestion` request: an object from the text of each
+question to its answer, which is the label of the chosen option, several joined with `, `, or words of one's own (up to
+4000 characters each).
+
+```json
+{ "decision": "allow", "threadId": "thr_…", "inputDigest": "…", "answers": { "Which database?": "Postgres" } }
+```
+
+- Every question of the request needs an answer. A missing one, one for a question that was not asked, `answers` for any
+  other tool or with `deny`, and an input too long for the hook (60 KiB with the answers) are a 400, and the request stays
+  open.
+- Allowing `AskUserQuestion` **without** `answers` is now a 400: it settled the request while Claude went on waiting in
+  the terminal.
+- A daemon without the capability refuses the field (`unknown property "answers"`), and nothing changes there.
+- Fixed with it: allowing `ExitPlanMode` had no effect in Claude Code. The plan is now approved.
+- A request answered in the terminal is now `cancelled` as soon as the transcript has the result of its call, for every
+  tool. Before, only Bash and agents had that; an edit or a question stayed `pending` until Claude's next command or the
+  end of its turn.
+
+## Permission prompts (capability `settings.claude`)
+
+`GET /v1/settings/claude` and `PUT /v1/settings/claude` read and replace how ccx starts Claude Code:
+
+```json
+{ "skipPermissions": true, "skipLastChecks": false }
+```
+
+- `skipPermissions`: `--dangerously-skip-permissions`. `skipLastChecks`: also
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`; without `skipPermissions` it is stored and answered as `false`.
+- Claude Code ignores that variable for `rm` where a PermissionRequest hook is installed. With `skipLastChecks` the daemon
+  answers `allow` itself, at once and without a card, for a `Bash` command with `rm` in a thread whose mode is
+  `bypassPermissions`, also one that runs already or was typed in a terminal. Not when a settings file has an `ask` rule
+  for commands.
+- `PUT` works only on the Mac itself with the main token (403 for a paired device and on the Tailscale listener).
+- Used from the next start of a thread's claude on: new threads, forks, resumes. Terminal threads are not changed.
+
+## Pasted prompts
+
+- The text of a `user` message no longer has the `<pasted_content id="…">` tags Claude Code puts around a paste of several
+  lines or a long one, and neither has a thread's title made from it.
+
+## Terminals of no project, and moving terminals (capability `terminals.home`)
+
+- `POST /v1/threads { "home": true, "kind": "terminal" }` instead of `projectId` or `repoPath`: a shell in the home folder.
+  Its project is one with `home: true`, named "Terminals" and made on first use (`project.created`). When the home folder
+  is a project already, that one is used.
+- Clients show it apart from the user's projects, and only while it has threads. The daemon scans nothing in the home
+  folder, and sessions outside ccx are never listed there.
+- `PATCH /v1/threads/:id { "projectId": "prj_…" | null }` moves a terminal to another project, or out of every project
+  (`null`). With `groupId`: into that group of the new project; otherwise it is ungrouped. The shell goes on in the folder
+  it is in. 409 for any other kind of thread, a thread with its own worktree, and one with threads below it.

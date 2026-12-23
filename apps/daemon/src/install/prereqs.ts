@@ -108,7 +108,7 @@ export interface SignInSources {
   managedSettings?: string;
 }
 
-const MANAGED_SETTINGS = "/Library/Application Support/ClaudeCode/managed-settings.json";
+export const MANAGED_SETTINGS = "/Library/Application Support/ClaudeCode/managed-settings.json";
 
 /**
  * How claude authenticates, from the environment, Claude Code's settings files and `~/.claude.json` (never the
@@ -203,7 +203,7 @@ export async function checkPrerequisites(o: PrereqOptions): Promise<Prerequisite
 
   const git: Prerequisite = { name: "git", ok: false };
   if (!gitPath) {
-    git.problem = "git is not installed; projects are git repositories.";
+    git.problem = "git is not installed; worktrees and branches need it.";
     git.fix = "xcode-select --install";
   } else {
     git.path = gitPath;

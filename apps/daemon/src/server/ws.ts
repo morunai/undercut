@@ -26,6 +26,8 @@ export interface WsData {
   unsubscribe?: Unsubscribe;
   /** Set when the client authenticated with a paired device's token (revocation closes it). */
   deviceId?: string;
+  /** The transcripts the client shows (`watchKey`), once it has said so; undefined: it gets everything. */
+  watch?: Set<string>;
 }
 
 export interface EventStreamOptions {
@@ -60,8 +62,10 @@ export class EventStream {
       idleTimeout: 60,
       sendPings: true,
       open: (ws) => this.open(ws),
-      message: () => {
-        // The stream is server → client only; client messages are ignored.
+      message: (ws, message) => {
+        // All a client can say is which transcripts it shows; anything else is ignored.
+        const watch = parseWatch(message);
+        if (watch) ws.data.watch = watch;
       },
       close: (ws) => this.close(ws),
     };
@@ -76,9 +80,10 @@ export class EventStream {
     return this.sockets.size;
   }
 
-  /** Close every client but keep serving (token rotation, C13). */
+  /** Close every client but paired devices, whose own keys still count, and keep serving (token rotation, C13). */
   disconnectAll(code: number, reason: string): void {
     for (const ws of [...this.sockets]) {
+      if (ws.data.deviceId !== undefined) continue;
       this.close(ws);
       ws.close(code, reason);
     }
@@ -140,7 +145,13 @@ export class EventStream {
   private broadcast(event: Event): void {
     if (this.sockets.size === 0) return;
     const text = JSON.stringify(event);
-    for (const ws of [...this.sockets]) this.sendText(ws, text);
+    let brief: string | undefined;
+    for (const ws of [...this.sockets]) {
+      if (event.type === "transcript.appended" && ws.data.watch && !ws.data.watch.has(watchKey(event.payload))) {
+        brief ??= JSON.stringify(withoutWork(event));
+        this.sendText(ws, brief);
+      } else this.sendText(ws, text);
+    }
   }
 
   /** false when the socket dropped the message; it is then closed so the client re-syncs. */
@@ -161,6 +172,37 @@ export class EventStream {
   private ping(): void {
     for (const ws of this.sockets) ws.ping();
   }
+}
+
+const watchKey = (t: { threadId: string; agentId?: string }) => `${t.threadId}/${t.agentId ?? ""}`;
+
+/** Most transcripts one client can show at a time. */
+const MAX_WATCHED = 64;
+
+/** `{"watch":[{"threadId":"…","agentId":"…"}]}`; undefined for anything else. */
+export function parseWatch(message: string | Buffer): Set<string> | undefined {
+  if (typeof message !== "string" || message.length > 32_768) return undefined;
+  try {
+    const list = (JSON.parse(message) as { watch?: unknown } | null)?.watch;
+    if (!Array.isArray(list) || list.length > MAX_WATCHED) return undefined;
+    const keys = new Set<string>();
+    for (const t of list as { threadId?: unknown; agentId?: unknown }[]) {
+      if (typeof t?.threadId !== "string" || (t.agentId != null && typeof t.agentId !== "string")) return undefined;
+      keys.add(watchKey({ threadId: t.threadId, agentId: t.agentId ?? undefined }));
+    }
+    return keys;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A transcript nobody looks at: that something came, and what was said (it ends a live reply), but no tool calls and
+ * results. They are most of the bytes, and are fetched when the transcript is opened.
+ */
+function withoutWork(event: Extract<Event, { type: "transcript.appended" }>): Event {
+  const messages = event.payload.messages.filter((m) => m.kind === "user" || m.kind === "assistant_text");
+  return { ...event, payload: { ...event.payload, messages, omitted: true } };
 }
 
 /** Parse `?since=<seq>`: a non-negative safe integer, else undefined (→ snapshot). */

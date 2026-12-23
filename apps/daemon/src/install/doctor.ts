@@ -10,8 +10,8 @@ import { type EnvSource, parsePort, resolvePaths } from "../config";
 import { tailscaleFromCli, tailscaleFromInterfaces } from "../config/bind";
 import { type CcxInstallOptions, claudeConfigDir, defaultHookBins, installStatus } from "./installer";
 
-/** Versions ADR 0001 was verified against. */
-export const TESTED_CLAUDE_VERSION = "2.1.346";
+/** The Claude Code docs/architecture/claude-code.md was last checked with, and the tmux ADR 0001 was. */
+export const TESTED_CLAUDE_VERSION = "2.1.357";
 export const TESTED_TMUX_VERSION = "3.6a";
 /** Oldest tmux with everything ccx uses (wait-for latch, set-hook -g pane-died, grouped sessions, -L). */
 export const MIN_TMUX_VERSION = "3.2";

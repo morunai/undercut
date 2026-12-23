@@ -167,6 +167,19 @@ final class DeleteChoicesPlanTests: XCTestCase {
         XCTAssertEqual(plan.stopLines.first?.text, "Quits Claude. A reply in progress is interrupted.")
     }
 
+    func testCommitsOnNoBranchNeedDiscard() {
+        let p = preview(worktree: ["path": "/wt/fix", "action": "keep", "reason": "unmerged", "owned": true, "defaultChecked": false,
+                                   "dirtyFiles": 0, "looseCommits": 2], branch: nil)
+        let plan = DeleteChoicesPlan(preview: p)
+        XCTAssertTrue(plan.worktreeChoice)
+        XCTAssertFalse(plan.discardsChanges(removeWorktree: false))
+        XCTAssertEqual(plan.choices(removeWorktree: true, deleteBranch: false).discardChanges, true)
+        XCTAssertEqual(plan.discardTitle, "Discard Commits and Delete")
+        XCTAssertEqual(plan.looseCommitsNote(2, removing: true), "2 commits are on no branch and will be lost")
+        XCTAssertEqual(plan.looseCommitsNote(1, removing: false), "1 commit is on no branch — kept unless you check this")
+        XCTAssertNil(plan.looseCommitsNote(nil, removing: true))
+    }
+
     func testDirtyWorktreeNeedsDiscard() {
         let p = preview(worktree: ["path": "/wt/fix", "action": "keep", "reason": "dirty", "owned": true, "defaultChecked": false, "dirtyFiles": 3],
                         branch: nil)
@@ -428,10 +441,19 @@ final class QAClientRequestTests: XCTestCase {
         XCTAssertEqual(StubProtocol.requests.last?.url?.path, "/v1/devices/dev_1")
         try await client.cancelPairing()
         XCTAssertEqual(StubProtocol.requests.last?.url?.path, "/v1/pairing")
-        try await client.decidePermission(id: "prm_1", threadId: "t", inputDigest: "d", allow: true)
+        try await client.decidePermission(id: "prm_1", threadId: "t", inputDigest: "d", allow: true, message: nil)
         let b = body(StubProtocol.requests.last!)
         XCTAssertEqual(b["decision"] as? String, "allow")
         XCTAssertEqual(b["inputDigest"] as? String, "d")
+        try await client.decidePermission(id: "prm_1", threadId: "t", inputDigest: "d", allow: false, message: nil)
+        XCTAssertNil(body(StubProtocol.requests.last!)["message"], "Deny in a banner is not from a notification")
+        try await client.decidePermission(id: "prm_1", threadId: "t", inputDigest: "d", allow: false, message: "No.")
+        XCTAssertEqual(body(StubProtocol.requests.last!)["message"] as? String, "No.")
+        XCTAssertNil(body(StubProtocol.requests.last!)["answers"], "an older daemon refuses what it does not know")
+        try await client.answerQuestion(id: "prm_1", threadId: "t", inputDigest: "d", answers: ["Which database?": "Postgres"])
+        let answer = body(StubProtocol.requests.last!)
+        XCTAssertEqual(answer["decision"] as? String, "allow")
+        XCTAssertEqual(answer["answers"] as? [String: String], ["Which database?": "Postgres"])
     }
 }
 
@@ -519,8 +541,9 @@ final class NotifierTests: XCTestCase {
         let n = Notifier()
         var key = true
         n.isWindowKey = { key }
+        n.isOnScreen = { _ in true }
         n.handle(.daemon(.threadStatus(threadId: "thr_1", status: .needsInput)), statusBefore: .working, store: store)
-        XCTAssertTrue(n.posted.isEmpty, "the window is key")
+        XCTAssertTrue(n.posted.isEmpty, "the window is key and shows the thread")
         key = false
         n.handle(.daemon(.threadStatus(threadId: "thr_1", status: .idle)), statusBefore: .working, store: store)
         XCTAssertEqual(n.posted.last?.kind, .finished)
@@ -530,5 +553,16 @@ final class NotifierTests: XCTestCase {
         n.handle(.daemon(.permission(perm)), statusBefore: nil, store: store)
         XCTAssertEqual(n.posted.filter { $0.kind == .permission }.count, 1)
         XCTAssertEqual(n.posted.last?.title, "Claude wants to use Bash")
+        func ask(_ id: String, _ tool: String, _ input: [String: Any]) {
+            let p = Fixtures.decode(PermissionRequest.self, ["id": id, "threadId": "thr_1", "toolName": tool, "toolInput": input,
+                                                             "summary": tool, "inputDigest": "d", "status": "pending", "createdAt": 1, "expiresAt": 2])
+            n.handle(.daemon(.permission(p)), statusBefore: nil, store: store)
+        }
+        ask("prm_2", "AskUserQuestion", ["questions": [["question": "Which database?", "options": [["label": "Postgres"]]]]])
+        XCTAssertEqual(n.posted.last?.title, "Claude has a question")
+        XCTAssertEqual(n.posted.last?.body, "Fix login — Which database?")
+        ask("prm_3", "ExitPlanMode", ["plan": "# Move the cart"])
+        XCTAssertEqual(n.posted.last?.title, "Claude proposes a plan")
+        XCTAssertEqual(n.posted.last?.body, "Fix login")
     }
 }

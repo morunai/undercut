@@ -1,5 +1,33 @@
 import Foundation
 
+/// What a pending request is about: a question and a plan are not "Allow <tool>?".
+enum PermissionAsk: Equatable {
+    case question([ClaudeQuestion])
+    case plan
+    case tool(String)
+
+    init(_ request: PermissionRequest) {
+        let questions = ClaudeQuestion.all(toolName: request.toolName, input: request.input)
+        self = !questions.isEmpty ? .question(questions) : request.toolName == "ExitPlanMode" ? .plan : .tool(request.toolName)
+    }
+
+    var title: String {
+        switch self {
+        case .question: "Claude has a question"
+        case .plan: "Approve this plan?"
+        case .tool(let name): "Allow \(name)?"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .question: "questionmark.bubble"
+        case .plan: "list.bullet.clipboard"
+        case .tool: "shield.lefthalf.filled"
+        }
+    }
+}
+
 /// Everything a permission request asks for, and whether the banner's one line says all of it. The daemon's summary is
 /// at most 200 characters with the spacing collapsed, and only the name of a tool it does not know.
 struct PermissionDetail: Equatable {
@@ -28,7 +56,7 @@ struct PermissionDetail: Equatable {
     }
 
     /// The inputs `ToolSummary.approvalDetail` reads.
-    private static let subjectKeys = ["command", "file_path", "url"]
+    private static let subjectKeys = ["command", "file_path", "url", "plan"]
 
     /// A command that runs outside the sandbox or in the background is not what its text alone says; a time limit, or a
     /// flag that is off, is.

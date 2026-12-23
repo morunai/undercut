@@ -3,6 +3,8 @@ import Observation
 
 /// Another Mac this one is paired with: its daemon over Tailscale, and this Mac's own device key there.
 struct RemoteMac: Codable, Hashable, Identifiable, Sendable {
+    static let slowHint = "This is taking long. If another VPN runs beside Tailscale, try without it."
+
     /// The other Mac (`mac-` + its pairing fingerprint, the same at every pairing), so pairing again keeps its window
     /// and tabs. This Mac's own device id there is `endpoint.deviceId`.
     var id: String

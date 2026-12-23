@@ -148,6 +148,18 @@ export function color(set: TokenSet, id: string): string {
   return v;
 }
 
+/** The colour on the iPhone: `$extensions.ccx.ios` where a token (or the one it aliases) has it, else `color`. */
+export function iosColor(set: TokenSet, id: string): string {
+  const token = set.byId.get(id);
+  const own = (token?.extensions?.ccx as { ios?: string } | undefined)?.ios;
+  if (own !== undefined) {
+    if (!/^#[0-9a-f]{6}([0-9a-f]{2})?$/.test(own)) throw new Error(`${id}: ios is not a lowercase hex colour`);
+    return own;
+  }
+  const target = aliasTarget(token?.raw);
+  return target ? iosColor(set, target) : color(set, id);
+}
+
 export function dimension(set: TokenSet, id: string): Dimension {
   return resolve(set, id) as Dimension;
 }

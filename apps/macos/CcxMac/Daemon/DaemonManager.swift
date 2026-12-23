@@ -54,6 +54,7 @@ final class DaemonManager {
     private(set) var runningBuild: String?
     private(set) var capabilities: [String] = []
     private(set) var foreign: ForeignDaemon?
+    private(set) var switchingOver = false
     /// Protected folders holding projects (health `folderAccess`); the onboarding step / banner shows those not `ok`.
     private(set) var folderAccess: [FolderAccess] = []
     /// Full Disk Access of this Mac's helper app (health `fullDiskAccess`); nil: nothing to turn on.
@@ -97,20 +98,33 @@ final class DaemonManager {
     @ObservationIgnored var remoteName: String?
     @ObservationIgnored private var remoteRetry: Task<Void, Never>?
 
-    /// Another Mac's window closed.
-    func stopRemote() { remoteRetry?.cancel() }
+    /// Try Again is asking the other Mac.
+    private(set) var retrying = false
+    @ObservationIgnored private var remoteStopped = false
+
+    /// Another Mac's window closed, or that Mac removed this one.
+    func stopRemote() {
+        remoteStopped = true
+        remoteRetry?.cancel()
+    }
     var isRemote: Bool { remoteName != nil }
 
     func start() async {
         if let remoteName {
-            phase = .checking
+            guard !retrying else { return }
+            remoteStopped = false
+            // The page that says why stays up while it is asked again.
+            if case .unavailable = phase {} else { phase = .checking }
+            retrying = true
+            defer { retrying = false }
             if let health = await probe(attempts: 2) {
                 note(health)
                 phase = .ready
             } else {
-                phase = .unavailable("\(remoteName) doesn't answer. Check that it's awake, that \(Brand.name) runs on it, and that Tailscale is on on both Macs.")
+                phase = .unavailable("\(remoteName) doesn't answer. Check that it's awake, that \(Brand.name) runs on it, and that Tailscale is on on both Macs. Another VPN beside Tailscale can block it.")
                 // Asleep or offline now: ready as soon as it answers (the store reconnects by itself).
                 remoteRetry?.cancel()
+                guard !remoteStopped else { return }
                 remoteRetry = Task { [weak self] in
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .seconds(5))
@@ -182,7 +196,9 @@ final class DaemonManager {
 
     /// Stop the foreign daemon (tmux and claude keep running) and let setup start the managed one.
     func switchOver() async {
-        guard let f = foreign else { return }
+        guard let f = foreign, !switchingOver else { return }
+        switchingOver = true
+        defer { switchingOver = false }
         installError = nil
         // Re-probe now: the notice may have been up for a while, and its pid may since belong to something else.
         let health = try? await api.health()
@@ -204,7 +220,7 @@ final class DaemonManager {
         let inherited = ForeignDaemonCheck.inheritedSettings(environment: environmentLookup(pid))
         let stopped = await installer.stopForeignDaemon(pid: pid)
         guard stopped else {
-            installError = "Couldn't stop the other \(Brand.name) daemon (pid \(f.pid)). Quit it, then try again."
+            installError = "Couldn't stop the other copy (process \(f.pid)). Quit it, then try again."
             return
         }
         await runSetup(showOnboarding: phase == .onboarding, inherited: inherited)

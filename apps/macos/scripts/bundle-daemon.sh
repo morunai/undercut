@@ -61,7 +61,8 @@ if [ "$identity" = "-" ]; then codesign --force -s - "$app"
 else codesign --force -s "$identity" -o runtime --timestamp "$app"; fi
 codesign --verify --strict "$app"
 "$app/Contents/MacOS/ccx-helper" version > "$OUT/helper.version"
-tar --no-xattrs -cf "$OUT/helper.tar" -C "$helper" "Undercut Helper.app"
+# Owned by root in the archive: it ships, and need not say who built it.
+tar --no-xattrs --uid 0 --gid 0 --uname root --gname wheel -cf "$OUT/helper.tar" -C "$helper" "Undercut Helper.app"
 
 "$OUT/ccxd" version --json > "$OUT/ccxd.version.json"
 rm -rf "$OUT/bin" "$OUT/VERSION" "$OUT/KIND" "$OUT/SOURCE"

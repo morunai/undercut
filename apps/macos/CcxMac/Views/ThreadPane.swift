@@ -50,13 +50,11 @@ extension CcxThread {
         return true
     }
 
-    func chatWaitingMessage(hasPermission: Bool) -> String? {
-        guard TabExitState.of(self) == nil else { return nil }
-        if awaitingTrust == true { return "Claude is asking whether to trust this folder" }
-        if hasPermission { return "Claude is waiting for permission" }
-        if terminalQuestion(hasPermission: false) != nil { return "Claude has a question for you" }
-        // A permission notification can arrive before the dialog details.
-        return status == .needsInput ? "Claude is waiting for you" : nil
+    /// Claude waits for something no banner says yet (`ThreadBanners`): a permission notification can arrive before the
+    /// dialog's details.
+    func waitsInTerminal(hasPermission: Bool) -> Bool {
+        status == .needsInput && !hasPermission && awaitingTrust != true && terminalQuestion(hasPermission: false) == nil
+            && TabExitState.of(self) == nil
     }
 }
 
@@ -68,7 +66,7 @@ struct ThreadPane: View {
         VStack(spacing: 0) {
             ThreadHeader(thread: thread)
             if !model.showsChat(thread) {
-                banners
+                ThreadBanners(thread: thread)
             }
 
             switch ThreadPaneContent.of(thread) {
@@ -82,8 +80,14 @@ struct ThreadPane: View {
             }
         }
     }
+}
 
-    private var banners: some View {
+/// What needs an answer in this thread: above its terminal, or above its chat's composer.
+struct ThreadBanners: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+
+    var body: some View {
         let store = model.store
         return VStack(spacing: 6) {
             // Only while the terminal is attached; otherwise OpenElsewhereNotice says it in the pane itself.
@@ -100,13 +104,7 @@ struct ThreadPane: View {
                 }
             }
             if thread.awaitingTrust == true, TabExitState.of(thread) == nil {
-                Banner(symbol: "lock.shield", tint: .ccxStatusNeedsInputDot,
-                       title: "Claude asks whether to trust this folder",
-                       detail: thread.workingDirectory.map(Format.shortPath)) {
-                    Text("or answer in the terminal").font(.system(size: 11)).foregroundStyle(Chrome.textTertiary)
-                    Button("Trust Folder") { Task { await store.trust(thread.id) } }
-                        .buttonStyle(PrimaryButtonStyle())
-                }
+                TrustBanner(thread: thread).id(thread.id)
             } else if let p = store.state.pendingPermission(forThread: thread.id) {
                 PermissionBanner(request: p).id(p.id)
             } else if let q = thread.terminalQuestion(hasPermission: false) {
@@ -128,6 +126,61 @@ struct ThreadPane: View {
             || (thread.awaitingTrust == true && TabExitState.of(thread) == nil)
             || model.store.state.pendingPermission(forThread: thread.id) != nil || model.exitToShow(thread) != nil
             || thread.terminalQuestion(hasPermission: false) != nil
+    }
+}
+
+/// Claude's folder question. It stays until Claude goes on: after a click its buttons wait with it.
+private struct TrustBanner: View {
+    @Environment(AppModel.self) private var model
+    var thread: CcxThread
+    @State private var answer: Bool?
+
+    var body: some View {
+        Banner(symbol: "lock.shield", tint: .ccxStatusNeedsInputDot, title: "Trust this folder?",
+               detail: thread.workingDirectory.map(Format.shortPath)) {
+            Button { reply(false) } label: { BusyLabel("Don't Trust", busy: answer == false) }
+                .buttonStyle(SecondaryButtonStyle())
+                .help("Claude quits; nothing in the folder is read or run")
+            Button { reply(true) } label: { BusyLabel("Trust Folder", busy: answer == true) }
+                .buttonStyle(PrimaryButtonStyle())
+                .help("Claude can read, edit and run files here")
+        }
+        .disabled(answer != nil)
+        .accessibilityIdentifier("banner.trust")
+    }
+
+    private func reply(_ trust: Bool) {
+        answer = trust
+        Task {
+            if trust {
+                guard await model.store.trust(thread.id) else { return answer = nil }
+            } else {
+                model.declineTrust(thread.id)
+            }
+            // Still asking after a while: it did not get through.
+            try? await Task.sleep(for: .seconds(10))
+            answer = nil
+        }
+    }
+}
+
+/// How the thread's permission mode reads in its header.
+struct PermissionModeLabel: Equatable {
+    var title: String
+    var help: String
+    var warns = false
+
+    /// nil: Claude asks as usual, nothing to say.
+    static func of(_ mode: String?) -> PermissionModeLabel? {
+        switch mode {
+        case nil, "", "default": nil
+        case "acceptEdits": .init(title: "Accept edits", help: "Claude edits files without asking. It still asks before other commands.")
+        case "plan": .init(title: "Plan", help: "Claude reads and plans, and changes nothing until you approve the plan.")
+        case "auto": .init(title: "Auto", help: "Claude decides itself which steps are safe to run without asking.")
+        case "dontAsk": .init(title: "Don't ask", help: "Claude runs only what is already allowed and skips the rest without asking.")
+        case "bypassPermissions": .init(title: "Bypass permissions", help: "Claude runs everything without asking.", warns: true)
+        case let other?: .init(title: other, help: "Permission mode")
+        }
     }
 }
 
@@ -170,6 +223,8 @@ struct PaneHeader<Leading: View, Trailing: View>: View {
 private struct ThreadHeader: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
+    /// Too little room for everything (a split pane): the account's limits, Fork and Find leave the row.
+    @State private var narrow = false
 
     var body: some View {
         let store = model.store
@@ -193,8 +248,10 @@ private struct ThreadHeader: View {
             }
             HeaderStatus(thread: thread, working: true)
         } trailing: {
-            if let mode = thread.permissionMode, mode != "default" {
-                Chip(text: mode, symbol: "shield.lefthalf.filled")
+            if let mode = PermissionModeLabel.of(thread.permissionMode) {
+                Chip(text: mode.title, symbol: "shield.lefthalf.filled", tint: mode.warns ? .ccxStatusNeedsInputFg : Chrome.textSecondary)
+                    .fixedSize()
+                    .help(mode.help)
             }
             if let branch = thread.branch, !branch.isEmpty {
                 Menu {
@@ -206,24 +263,26 @@ private struct ThreadHeader: View {
                     }
                 } label: {
                     Chip(text: branch, symbol: "arrow.triangle.branch",
-                         tint: WorktreeFolder.mismatched(thread) ? Color.ccxStatusNeedsInputFg : Chrome.textSecondary)
+                         tint: WorktreeFolder.mismatched(thread) ? Color.ccxStatusNeedsInputFg : Chrome.textSecondary,
+                         maxWidth: narrow ? 110 : 180)
                 }
                 // Not borderlessButton: that keeps only the label's icon and text, in its own size and colour.
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help(WorktreeFolder.mismatched(thread)
+                .help(branch + "\n" + (WorktreeFolder.mismatched(thread)
                       ? "The folder “\(((thread.worktreePath ?? "") as NSString).lastPathComponent)” doesn't match the branch name"
-                      : thread.worktreePath ?? "")
+                      : thread.workingDirectory ?? ""))
             } else if let cwd = thread.workingDirectory {
                 Chip(text: (cwd as NSString).lastPathComponent, symbol: "folder").help(cwd)
             }
+            PullRequestBadge(pullRequests: store.state.pullRequests(thread.id))
             // A Claude thread always has its meters, `ctx –` until it reports, so the header does not jump.
             if !store.isPlainShell(thread) || store.state.statusline(thread.id) != nil || store.state.accountLimits(now: .now) != (nil, nil) {
-                ThreadMeters(thread: thread)
+                ThreadMeters(thread: thread, showsLimits: !narrow)
             }
-            if model.store.isPlainShell(thread) && TabExitState.of(thread) == nil {
+            if model.store.isPlainShell(thread), TabExitState.of(thread) == nil, !model.offersClaude(in: thread) {
                 Button { model.startClaude(thread.id) } label: {
                     Label("Start Claude", systemImage: "sparkle").font(.system(size: 11.5, weight: .semibold))
                 }
@@ -231,7 +290,7 @@ private struct ThreadHeader: View {
                 .controlSize(.small)
                 .help("Run claude in this shell")
             }
-            if !thread.isUnmanaged && thread.canFork != false {
+            if !thread.isUnmanaged && thread.canFork != false && !narrow {
                 BarButton(symbol: "arrow.turn.down.right", help: "Fork into a new tab") { model.fork(thread.id) }
             }
             if !thread.isUnmanaged {
@@ -257,9 +316,14 @@ private struct ThreadHeader: View {
                 }
                 .accessibilityIdentifier("thread.toggleChat")
             }
-            BarButton(symbol: "magnifyingglass", help: "Find in History (⌘F)") { model.history(thread.id).open() }
-                .disabled(thread.isUnmanaged || model.showsChat(thread))
+            if canFind && !narrow {
+                BarButton(symbol: "magnifyingglass", help: "Find in History (⌘F)") { model.history(thread.id).open() }
+            }
             Menu {
+                if canFind && narrow {
+                    Button("Find in History") { model.history(thread.id).open() }
+                    Divider()
+                }
                 ThreadMenuItems(thread: thread)
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Chrome.textSecondary)
@@ -272,6 +336,21 @@ private struct ThreadHeader: View {
             .modifier(BarHighlight())
             .help("More")
         }
+        // The pane's width, not the row's: a row that does not fit is wider.
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 520 } action: { narrow = $0 }
+    }
+
+    /// The history is the terminal's; the chat has no search.
+    private var canFind: Bool { !thread.isUnmanaged && !model.showsChat(thread) }
+}
+
+extension AppModel {
+    /// The Start Claude card lies over a fresh, empty shell.
+    func offersClaude(in thread: CcxThread) -> Bool {
+        guard store.isPlainShell(thread), thread.status != .exited, thread.lastExit == nil else { return false }
+        let session = terminalSession(.thread(thread.id))
+        return session.screenLooksEmpty && !session.userTyped && session.phase == .ready
     }
 }
 
@@ -307,6 +386,7 @@ private struct HeaderStatus: View {
 private struct ThreadMeters: View {
     @Environment(AppModel.self) private var model
     var thread: CcxThread
+    var showsLimits = true
 
     var body: some View {
         let store = model.store
@@ -317,7 +397,8 @@ private struct ThreadMeters: View {
             // threads report. Before its first reply it can't tell: the account's limits show.
             let ownsLimits = s.map { $0.limit5HPct != nil || $0.limit7DPct != nil || $0.contextPct == nil } ?? true
             let limits: (fiveHour: LimitWindow?, sevenDay: LimitWindow?) = ownsLimits ? store.state.accountLimits(now: now) : (nil, nil)
-            Meters(statusline: s, fiveHour: limits.fiveHour, sevenDay: limits.sevenDay, now: now, claude: !store.isPlainShell(thread))
+            Meters(statusline: s, fiveHour: limits.fiveHour, sevenDay: limits.sevenDay, now: now, claude: !store.isPlainShell(thread),
+                   showsLimits: showsLimits)
         }
     }
 }
@@ -331,12 +412,13 @@ private struct Meters: View {
     var sevenDay: LimitWindow?
     var now: Date
     var claude = true
+    var showsLimits = true
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            row(model: true, bars: true, limits: true)
-            row(model: false, bars: true, limits: true)
-            row(model: false, bars: false, limits: true)
+            row(model: showsLimits, bars: true, limits: showsLimits)
+            row(model: false, bars: true, limits: showsLimits)
+            row(model: false, bars: false, limits: showsLimits)
             row(model: false, bars: false, limits: false)
         }
     }
@@ -386,7 +468,7 @@ private struct UnknownMeter: View {
     }
 }
 
-private struct MeterBar: View {
+struct MeterBar: View {
     var label: String
     var pct: Double
     var bar = true
@@ -438,8 +520,7 @@ struct TerminalWell: View {
             }
             if let thread, let history {
                 ScrollPositionOverlay(history: history)
-                if model.store.isPlainShell(thread), session.screenLooksEmpty, !session.userTyped, session.phase == .ready,
-                   thread.status != .exited, thread.lastExit == nil {
+                if model.offersClaude(in: thread) {
                     StartClaudeCard(thread: thread)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .padding(.bottom, 40)
@@ -475,19 +556,40 @@ struct TerminalWell: View {
 private struct TerminalOverlay: View {
     @Environment(AppModel.self) private var model
     var session: TerminalSession
+    /// It has been connecting for long.
+    @State private var slow = false
+    @State private var tries = 0
 
     var body: some View {
         switch session.phase {
         case .ready, .waitingForLayout:
             EmptyView()
         case .connecting:
-            ProgressView().controlSize(.small)
-                .padding(10)
-                .background(.ultraThinMaterial, in: .rect(cornerRadius: 8))
+            VStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                if slow {
+                    Text(model.isRemote ? RemoteMac.slowHint : "The terminal is slow to open.")
+                        .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 300)
+                    Button("Reconnect") {
+                        tries += 1
+                        session.connect()
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                }
+            }
+            .padding(slow ? 18 : 10)
+            .background(.ultraThinMaterial, in: .rect(cornerRadius: slow ? 12 : 8))
+            .task(id: tries) {
+                slow = false
+                try? await Task.sleep(for: .seconds(8))
+                if !Task.isCancelled { slow = true }
+            }
         case .closed(let why), .failed(let why):
             VStack(spacing: 10) {
                 Image(systemName: "bolt.horizontal.circle").font(.system(size: 22)).foregroundStyle(Chrome.textTertiary)
-                Text(model.store.isConnected ? why : "Waiting for the daemon…")
+                Text(model.store.isConnected ? why : "Reconnecting…")
                     .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
                     .multilineTextAlignment(.center)
                 Button("Reconnect") { session.connect() }.buttonStyle(SecondaryButtonStyle())

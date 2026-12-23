@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Bottom overlay of the chat: the card that takes the composer slot (permission, trust dialog, resume)
-/// above a floating glass composer. Both are system Liquid Glass and morph into each other via `glassEffectID`.
+/// above a floating glass composer.
 struct ComposerArea: View {
     @Environment(AppStore.self) private var store
     let thread: CcxThread
@@ -11,45 +11,48 @@ struct ComposerArea: View {
     var showTerminal: () -> Void = {}
     /// A prompt was delivered.
     var sent: () -> Void = {}
-    @Namespace private var glass
+    /// Felt once the Mac has the answer, not on the tap. Here, because the card can be gone by then.
+    @State private var answer: GivenAnswer?
+    /// Words of one's own are typed for a question: the keyboard leaves no room for a second field.
+    @State private var writesAnswer = false
 
     var body: some View {
         let permission = store.state.pendingPermission(forThread: thread.id)
+        let next = selection == .main ? store.nextWaiting(after: thread.id) : nil
         GlassEffectContainer(spacing: CCXSpace.s12) {
             VStack(spacing: CCXSpace.s8) {
                 if thread.awaitingTrust == true {
-                    TrustCard(thread: thread)
-                        .glassEffectID("card", in: glass)
+                    TrustCard(thread: thread, showTerminal: showTerminal) { answer = $0 }
                         .transition(.blurReplace)
                 } else if let permission, !thread.isUnmanaged {
-                    PermissionCard(request: permission)
-                        .glassEffectID("card", in: glass)
+                    PermissionCard(request: permission, writes: $writesAnswer, showTerminal: showTerminal) { answer = $0 }
+                        .id(permission.id)
                         .transition(.blurReplace)
                 } else if let question = thread.terminalQuestion(hasPermission: false) {
                     TerminalQuestionCard(question: question, showTerminal: showTerminal)
-                        .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 } else if let elsewhere = thread.openElsewhere, selection == .main {
                     TakeoverCard(thread: thread, elsewhere: elsewhere)
-                        .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 } else if thread.isUnmanaged && selection == .main {
                     AdoptCard(thread: thread)
-                        .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 } else if let exit = ExitState.of(thread), selection == .main {
                     ExitCard(thread: thread, exit: exit, showTerminal: showTerminal)
-                        .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 } else if isShellOnly {
                     StartClaudeCard(thread: thread, showTerminal: showTerminal)
-                        .glassEffectID("card", in: glass)
                         .transition(.blurReplace)
                 }
+                if let next {
+                    NextWaitingButton(next: next)
+                        .transition(.opacity)
+                }
                 // A plain shell has nothing to chat with: the card above offers Start Claude instead of a dead field.
-                if !(isShellOnly && selection == .main) {
+                if !(isShellOnly && selection == .main), !(writesAnswer && permission != nil) {
                     Composer(thread: thread, readOnlyReason: readOnlyReason, blocked: blocked(permission: permission),
                              showTerminal: showTerminal, sent: sent)
+                        .id(thread.id)
                 }
             }
         }
@@ -64,7 +67,9 @@ struct ComposerArea: View {
                 .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(false)
         }
+        .sensoryFeedback(trigger: answer) { _, new in new?.feedback }
         .animation(.smooth, value: permission?.id)
+        .animation(.smooth, value: next?.id)
         .animation(.smooth, value: thread.awaitingTrust)
         .animation(.smooth, value: thread.claudeRunning)
     }
@@ -84,21 +89,54 @@ struct ComposerArea: View {
     }
 }
 
-/// Why a prompt can't go out right now (the daemon would refuse it), or nil. It can still be written.
+/// Why a prompt can't go out right now (the daemon would refuse it), or nil. It can still be written. While Claude works it can go
+/// out: it waits in the queue.
 enum SendBlock {
     static func reason(_ thread: CcxThread, offline: Bool, permission: Bool) -> String? {
         if offline { return "Offline. You can send this once your Mac is back." }
         if permission || thread.awaitingTrust == true { return "Answer the card above first." }
         if thread.terminalQuestion(hasPermission: false) != nil { return "Claude is waiting for an answer in the terminal." }
-        if thread.status == .working { return "Claude is working. You can send this when it's done." }
         return nil
+    }
+}
+
+/// After an answer: one tap to the thread that waits next. It goes once you write here instead.
+private struct NextWaitingButton: View {
+    @Environment(AppStore.self) private var store
+    @Environment(Router.self) private var router
+    let next: CcxThread
+
+    var body: some View {
+        Button { router.openThread(next.id, projectId: next.projectID) } label: {
+            HStack(spacing: CCXSpace.s6) {
+                Text("Next: \(next.title)")
+                    .foregroundStyle(Color.ccxTextSecondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .imageScale(.small)
+                    .foregroundStyle(Color.ccxTextTertiary)
+            }
+            .font(ChatStyle.meta.weight(.medium))
+            .padding(.horizontal, CCXSpace.s16)
+            .frame(minHeight: ChatStyle.composerButton)
+            .background(Color.ccxSurfaceRaised, in: .capsule)
+            .overlay(Capsule().strokeBorder(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
+            .frame(minHeight: Metrics.minTap)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Next: \(next.title)")
+        .accessibilityHint("Opens the next thread that waits for you")
+        .accessibilityIdentifier("composer.next")
+        .onAppear { store.showsNextWaiting = true }
+        .onDisappear { store.showsNextWaiting = false }
     }
 }
 
 // MARK: - Composer
 
-/// The Claude app's composer: a dark capsule with "+" on the left, the field, and a round send button that
-/// lights up when there is something to send.
+/// The Claude app's composer: the text on top; below it "+", the model, how full the context is, and a round button that
+/// sends. Stop comes and goes in the free room before them.
 private struct Composer: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openChatSheet) private var openSheet
@@ -108,45 +146,35 @@ private struct Composer: View {
     let showTerminal: () -> Void
     let sent: () -> Void
 
-    @State private var text = ""
-    /// The user asked for a slash command (menu, or typed "/" into an empty field): sent with `asCommand`.
-    @State private var commandMode = false
-    @State private var sending = false
-    /// Prompts sent, for the tap under the finger.
-    @State private var sends = 0
-    /// Why the daemon refused the last send (gate: busy, dialog, permission) or an upload failed; cleared on the
-    /// next edit.
-    @State private var refusal: String?
+    /// Taps on Send and Stop, felt under the finger.
+    @State private var taps = 0
+    /// Prompts that came back.
+    @State private var unsent = 0
     @FocusState private var focused: Bool
-    /// Photos and files for the next prompt, each sent to the Mac as soon as it is picked.
-    @State private var attachments: [ComposerAttachment] = []
     @State private var showPhotos = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showCamera = false
     @State private var showFiles = false
-    /// Picks still being read or converted (a photo loading from iCloud), items left per batch: Send waits for
-    /// them too, and a batch can be cancelled from its chip.
-    @State private var picking: [UUID: Int] = [:]
-    @State private var pickTasks: [UUID: Task<Void, Never>] = [:]
-    /// Each chip's upload, cancelled when the chip is removed.
-    @State private var uploads: [UUID: Task<Void, Never>] = [:]
+    @State private var choosesModel = false
+
+    private var draft: ComposerDraft { store.drafts[thread.id] }
 
     var body: some View {
+        let draft = draft
         let readOnly = readOnlyReason != nil
-        let uploading = !picking.isEmpty || attachments.contains { $0.path == nil }
-        let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasDraft = hasText || !attachments.isEmpty || !picking.isEmpty
-        let canSend = !readOnly && blocked == nil && !sending && !uploading && (hasText || !attachments.isEmpty)
+        let hasChips = !draft.attachments.isEmpty || !draft.picking.isEmpty
+        let working = store.isWorking(thread.id) && !readOnly && blocked == nil
+        let line = store.state.statusline(thread.id)
         VStack(alignment: .leading, spacing: CCXSpace.s6) {
-            if let refusal {
-                Label(refusal, systemImage: "hand.raised")
+            if let problem = draft.problem ?? unsentFiles(draft) {
+                Label(problem, systemImage: "hand.raised")
                     .font(CCXFont.meta)
                     .foregroundStyle(CCXStatus.needsInput.fg)
                     .padding(.horizontal, CCXSpace.s16)
                     .transition(.opacity)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("composer.refusal")
-            } else if let blocked, !readOnly, hasDraft || focused {
+            } else if let blocked, !readOnly, !draft.isEmpty || focused {
                 // Only with something to send: the banner, the card or the working line already say it.
                 Text(blocked)
                     .font(CCXFont.meta)
@@ -155,74 +183,115 @@ private struct Composer: View {
                     .transition(.opacity)
                     .accessibilityIdentifier("composer.blocked")
             }
-            VStack(alignment: .leading, spacing: CCXSpace.s8) {
-            if !attachments.isEmpty || !picking.isEmpty {
-                AttachmentStrip(attachments: attachments, pending: picking.keys.sorted { $0.uuidString < $1.uuidString },
-                                cancelPending: cancelBatch) { id in
-                    uploads[id]?.cancel()
-                    withAnimation(.snappy) { attachments.removeAll { $0.id == id } }
+            VStack(alignment: .leading, spacing: CCXSpace.s4) {
+                if hasChips {
+                    AttachmentStrip(draft: draft)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-            HStack(alignment: .bottom, spacing: CCXSpace.s10) {
-                plusMenu
-                TextField(readOnlyReason ?? "Type / for commands", text: $text, axis: .vertical)
+                TextField(readOnlyReason ?? (working ? "Queue another message" : "Message Claude"),
+                          text: Binding(get: { draft.text }, set: { draft.edit($0) }), axis: .vertical)
                     .lineLimit(1...6)
                     .font(ChatStyle.body)
                     .foregroundStyle(Color.ccxTextPrimary)
                     .tint(Color.ccxTextPrimary)
                     .focused($focused)
                     .disabled(readOnly)
-                    .padding(.vertical, 9)
+                    .padding(.top, CCXSpace.s6)
+                    .padding(.bottom, CCXSpace.s2)
+                    .padding(.horizontal, CCXSpace.s8)
                     .accessibilityIdentifier("composer.field")
-                sendButton(canSend: canSend)
-            }
+                HStack(spacing: 0) {
+                    plusMenu
+                    if let line, !readOnly {
+                        ModelPill(line: line) { choosesModel = true }
+                            .disabled(store.isOffline)
+                    }
+                    Spacer(minLength: 0)
+                    // Nothing makes room for it: a tap on Send as Claude starts, or on Stop as it ends, never meets the other.
+                    if working { stopButton }
+                    if let percent = line?.contextPct {
+                        Button { openSheet(.usage(threadId: thread.id)) } label: {
+                            ContextRing(percent: percent)
+                                .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
+                                .composerTarget()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Context, \(Int(percent.rounded())) percent used")
+                        .accessibilityShowsLargeContentViewer { Label("Context \(Format.pct(percent)) used", systemImage: "gauge.with.dots.needle.33percent") }
+                        .accessibilityIdentifier("thread.context")
+                    } else if working {
+                        // The ring comes during a first turn: its place is kept, or it would come up where Stop was.
+                        Color.clear.frame(width: Metrics.minTap, height: Metrics.minTap).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    sendButton(enabled: draft.isReady && !readOnly && blocked == nil, queues: working)
+                }
+                // The outer buttons keep their distance to the edge.
+                .padding(.horizontal, (ChatStyle.composerButton - Metrics.minTap) / 2)
             }
             .padding(CCXSpace.s8)
-            .background(Color.ccxChatComposer, in: .rect(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous)
-                .stroke(Color.ccxBorderDefault, lineWidth: Metrics.hairline))
+            .background {
+                // The room around the field and between the buttons writes too.
+                shape.fill(Color.ccxChatComposer).onTapGesture { focused = !readOnly }
+            }
+            .overlay(shape.stroke(Color.ccxBorderDefault, lineWidth: Metrics.hairline).allowsHitTesting(false))
         }
-        .animation(.snappy, value: refusal)
+        .animation(.snappy, value: draft.problem)
         .animation(.snappy, value: blocked)
-        .sensoryFeedback(.impact(weight: .light), trigger: sends)
-        .animation(.snappy, value: attachments)
-        .animation(.snappy(duration: 0.18), value: canSend)
+        .animation(.snappy, value: draft.attachments)
+        .animation(.snappy, value: draft.picking.count)
+        .animation(.snappy(duration: 0.18), value: draft.isReady)
+        .animation(.snappy(duration: 0.18), value: draft.isEmpty)
+        .animation(.snappy(duration: 0.18), value: working)
+        .sensoryFeedback(.impact(weight: .light), trigger: taps)
+        .sensoryFeedback(.error, trigger: unsent)
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: Attachments.maxCount,
-                      matching: .images)
+                      matching: .any(of: [.images, .videos]))
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
             photoItems = []
-            startBatch(items.count) { await addPhotos(items, batch: $0) }
+            draft.startBatch(items.count) { await draft.addPhotos(items, batch: $0) }
         }
         .fullScreenCover(isPresented: $showCamera) {
-            CameraPicker { image in startBatch(1) { await addImage(image, name: "Photo.jpg", batch: $0) } }
+            CameraPicker { image in draft.startBatch(1) { await draft.addImage(image, name: "Photo.jpg", batch: $0) } }
                 .ignoresSafeArea()
         }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { startBatch(urls.count) { await addFiles(urls, batch: $0) } }
+            if case .success(let urls) = result { draft.startBatch(urls.count) { await draft.addFiles(urls, batch: $0) } }
         }
         .task {
             // Screenshots: a sample photo and file in the draft (`-ccxDraftAttachments`, mock daemon only).
             guard store.client is MockDaemonClient, UserDefaults.standard.bool(forKey: "ccxDraftAttachments"),
-                  attachments.isEmpty else { return }
-            if let photo = Attachments.sampleImage(), let staged = await Self.stageImage(photo, name: "Photo.jpg") as Staged? {
-                _ = attach(staged)
+                  !store.drafts.sampled else { return }
+            store.drafts.sampled = true
+            if let photo = Attachments.sampleImage(), let staged = await ComposerDraft.stageImage(photo, name: "Photo.jpg") {
+                draft.attach(staged)
             }
             if let file = try? StagedFile.write(Data("sample".utf8), name: "crash-log.txt") {
-                _ = attach(Staged(file: file, name: "crash-log.txt", thumbnail: nil))
+                draft.attach(Staged(file: file, name: "crash-log.txt", thumbnail: nil))
             }
         }
-        .onChange(of: text) { old, new in
-            refusal = nil
-            commandMode = SlashCommandIntent.after(edit: old, to: new, wasCommand: commandMode)
+        .onChange(of: focused) { _, now in if now { store.warmUp() } }
+        .onChange(of: draft.text) {
+            store.warmUp()
+            store.forgetAnswer(in: thread.id)
         }
+        .onDisappear { store.drafts.flush() }
+        .sheet(isPresented: $choosesModel) { ModelSheet(threadId: thread.id) }
+    }
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous) }
+
+    private func unsentFiles(_ draft: ComposerDraft) -> String? {
+        let names = draft.attachments.filter { $0.state == .failed }.map(\.name)
+        guard !names.isEmpty else { return nil }
+        return names.count == 1 ? "\(names[0]) hasn't reached your Mac. Tap it to try again."
+            : "\(names.count) files haven't reached your Mac. Tap them to try again."
     }
 
     private var plusMenu: some View {
         Menu {
             Section {
-                Button("Photos", systemImage: "photo.on.rectangle") { showPhotos = true }
+                Button("Photos and Videos", systemImage: "photo.on.rectangle") { showPhotos = true }
                     .accessibilityIdentifier("composer.photos")
                 if UIImagePickerController.isSourceTypeAvailable(.camera) {
                     Button("Camera", systemImage: "camera") { showCamera = true }
@@ -232,15 +301,14 @@ private struct Composer: View {
                 Button("Paste Image", systemImage: "doc.on.clipboard") { pasteImage() }
             }
             .disabled(readOnlyReason != nil || store.isOffline) // they go to the Mac as soon as they are picked
-            Button("Slash command", systemImage: "slash.circle") {
-                if !text.hasPrefix("/") { text = "/" + text }
-                commandMode = true
+            Button("Slash Command", systemImage: "slash.circle") {
+                draft.startCommand()
                 focused = true
             }
             .disabled(readOnlyReason != nil)
             Button("Terminal", systemImage: "apple.terminal") { showTerminal() }
                 .accessibilityIdentifier("composer.terminal")
-            Button("Background tasks", systemImage: "square.stack.3d.up") {
+            Button("Background Tasks", systemImage: "square.stack.3d.up") {
                 openSheet(.background(threadId: thread.id))
             }
         } label: {
@@ -248,256 +316,126 @@ private struct Composer: View {
                 .font(.system(size: 19, weight: .regular))
                 .foregroundStyle(Color.ccxTextPrimary)
                 .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
-                .background(Color.ccxChatControl, in: .circle)
+                .composerTarget()
         }
         .accessibilityLabel("More")
         .accessibilityIdentifier("composer.plus")
     }
 
-    private func sendButton(canSend: Bool) -> some View {
-        Button {
-            send()
-        } label: {
-            Image(systemName: sending ? "ellipsis" : "arrow.up")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(canSend ? Color.ccxActionPrimaryFg : Color.ccxTextTertiary)
-                .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
-                .background(canSend ? Color.ccxActionPrimaryBg : Color.ccxChatControl, in: .circle)
-                .symbolEffect(.variableColor.iterative, isActive: sending)
+    /// While Claude works a tap queues the prompt, and a long press offers to send it now.
+    @ViewBuilder
+    private func sendButton(enabled: Bool, queues: Bool) -> some View {
+        let sending = draft.sending
+        let label = Image(systemName: sending ? "ellipsis" : "arrow.up")
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(enabled ? Color.ccxActionPrimaryFg : Color.ccxTextTertiary)
+            .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
+            .background(enabled ? Color.ccxActionPrimaryBg : Color.ccxChatControl, in: .circle)
+            .symbolEffect(.variableColor.iterative, isActive: sending)
+            .composerTarget()
+        Group {
+            if queues {
+                Menu {
+                    Button { send(interrupting: true) } label: {
+                        Label("Send Now", systemImage: "arrow.up")
+                        Text("Stops the current reply")
+                    }
+                    .accessibilityIdentifier("composer.sendNow")
+                    Button { send() } label: {
+                        Label("Queue", systemImage: "clock")
+                        Text("Claude reads it next")
+                    }
+                } label: {
+                    label
+                } primaryAction: {
+                    send()
+                }
+            } else {
+                Button { send() } label: { label }
+            }
         }
         .buttonStyle(.plain)
-        .disabled(!canSend)
-        .accessibilityLabel("Send")
+        .disabled(!enabled)
+        .accessibilityLabel(queues ? "Queue message" : "Send")
         .accessibilityHint(blocked ?? "")
         .accessibilityIdentifier("composer.send")
     }
 
-    private func send() {
-        let paths = attachments.compactMap(\.path)
-        guard paths.count == attachments.count, picking.isEmpty else { return }
-        let sentIds = Set(attachments.map(\.id))
-        let sentText = text
-        let prompt = Attachments.prompt(text: text, paths: paths)
-        guard !prompt.isEmpty, readOnlyReason == nil, blocked == nil else { return }
-        sending = true
-        sends += 1
-        refusal = nil
-        let asCommand = commandMode && paths.isEmpty && prompt.hasPrefix("/")
-        Task {
-            // Keep the draft unless it was delivered.
-            switch await store.sendPrompt(prompt, to: thread.id, asCommand: asCommand) {
-            case .sent:
-                if text == sentText { text = "" } // what was typed during the send stays
-                // Only what went out: a photo that arrived during the send stays for the next prompt.
-                attachments.removeAll { sentIds.contains($0.id) }
-                commandMode = false
-                sent()
-                focused = false // a prompt starts a turn: get the keyboard out of the way of the reply
-            case .refused(let why):
-                refusal = "Not sent: \(why)"
-            case .failed(let why):
-                refusal = why
+    /// A square on a quiet ground, never taken for the ivory Send beside it.
+    private var stopButton: some View {
+        let stopping = store.stopping.contains(thread.id)
+        return Button {
+            taps += 1
+            Task { await store.interrupt(thread.id) }
+        } label: {
+            Group {
+                if stopping {
+                    ProgressView().controlSize(.small).tint(Color.ccxTextSecondary)
+                } else {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Color.ccxTextPrimary)
+                        .frame(width: 12, height: 12)
+                }
             }
-            sending = false
+            .frame(width: ChatStyle.composerButton, height: ChatStyle.composerButton)
+            .background(Color.ccxChatControl, in: .circle)
+            .composerTarget()
         }
+        .buttonStyle(.plain)
+        .disabled(stopping)
+        .accessibilityLabel(stopping ? "Stopping" : "Stop")
+        .accessibilityIdentifier("composer.stop")
+    }
+
+    private func pasteImage() {
+        guard let image = UIPasteboard.general.image else { return draft.report(["There's no image on the clipboard."]) }
+        draft.startBatch(1) { await draft.addImage(image, name: "Pasted Image.jpg", batch: $0) }
+    }
+
+    private func send(interrupting: Bool = false) {
+        let draft = draft
+        guard readOnlyReason == nil, blocked == nil else { return }
+        taps += 1
+        // A prompt starts a turn: get the keyboard out of the way of the reply. After one for the queue, more may follow.
+        if interrupting || !store.isWorking(thread.id) { focused = false }
+        Task {
+            switch await draft.send(through: store, interrupting: interrupting) {
+            case .sent?, nil: break
+            case .refused?, .failed?, .unsure?: unsent += 1
+            }
+        }
+        // The chat shows it at once.
+        Task { sent() }
+    }
+}
+
+private extension View {
+    /// 44 pt to hit around a button's 36: neighbours touch, and the row keeps its height.
+    func composerTarget() -> some View {
+        frame(width: Metrics.minTap, height: Metrics.minTap)
+            .contentShape(.rect)
+            .padding(.vertical, (ChatStyle.composerButton - Metrics.minTap) / 2)
     }
 }
 
 // MARK: - Attachments
 
-/// A copy of a pick, ready to upload (`StagedFile`), with the chip's thumbnail.
-private struct Staged: Sendable {
-    let file: URL
-    let name: String
-    let thumbnail: Data?
-}
-
-private enum Staging: Sendable {
-    case ready(Staged)
-    case problem(String)
-}
-
-extension Composer {
-    /// Adds the chip and streams the copy to the Mac; the copy is deleted when that ends. Returns why it could not be
-    /// added. A failed upload removes its chip and says why above the field (unless the chip was removed first).
-    fileprivate func attach(_ staged: Staged) -> String? {
-        guard attachments.count < Attachments.maxCount else {
-            StagedFile.discard(staged.file)
-            return "Up to \(Attachments.maxCount) photos or files per message."
-        }
-        let item = ComposerAttachment(name: Attachments.uniqueName(staged.name, taken: attachments.map(\.name)),
-                                      thumbnail: staged.thumbnail)
-        attachments.append(item)
-        uploads[item.id] = Task {
-            defer {
-                StagedFile.discard(staged.file)
-                uploads[item.id] = nil
-            }
-            do {
-                let path = try await store.upload(fileAt: staged.file, name: item.name, threadId: thread.id)
-                if let i = attachments.firstIndex(where: { $0.id == item.id }) { attachments[i].state = .ready(path: path) }
-            } catch {
-                guard !Task.isCancelled, attachments.contains(where: { $0.id == item.id }) else { return }
-                attachments.removeAll { $0.id == item.id }
-                refusal = Attachments.failure(item.name, error)
-            }
-        }
-        return nil
-    }
-
-    /// Problems are added to what the line already says, each once (a later add never hides an earlier one).
-    fileprivate func report(_ problems: [String]) {
-        var all = refusal.map { [$0] } ?? []
-        for p in problems where !all.contains(where: { $0.contains(p) }) { all.append(p) }
-        if !all.isEmpty { refusal = all.joined(separator: " ") }
-    }
-
-    /// Runs one pick (photos, files, camera, paste) as a batch of `count` items that its chip can cancel.
-    fileprivate func startBatch(_ count: Int, _ work: @escaping @MainActor (UUID) async -> Void) {
-        guard count > 0 else { return }
-        let id = UUID()
-        picking[id] = count
-        pickTasks[id] = Task {
-            await work(id)
-            picking[id] = nil
-            pickTasks[id] = nil
-        }
-    }
-
-    /// Stops waiting for a batch at once (Send is free again); what it still produces is thrown away.
-    fileprivate func cancelBatch(_ id: UUID) {
-        pickTasks[id]?.cancel()
-        pickTasks[id] = nil
-        withAnimation(.snappy) { picking[id] = nil }
-    }
-
-    /// One item of a batch is done. False when the batch was cancelled: drop the item.
-    private func itemDone(_ batch: UUID) -> Bool {
-        guard let left = picking[batch], !Task.isCancelled else { return false }
-        picking[batch] = left - 1
-        return true
-    }
-
-    private var full: Bool { attachments.count >= Attachments.maxCount }
-    private var fullProblem: String { "Up to \(Attachments.maxCount) photos or files per message." }
-
-    fileprivate func addPhotos(_ items: [PhotosPickerItem], batch: UUID) async {
-        var problems: [String] = []
-        for item in items {
-            if full { problems.append(fullProblem); break }
-            var staged: Staged?
-            if let data = try? await item.loadTransferable(type: Data.self) {
-                staged = await Self.stageImage(data, name: "Photo.jpg")
-            }
-            guard itemDone(batch) else { staged.map { StagedFile.discard($0.file) }; return }
-            guard let staged else { problems.append("Couldn't read a photo."); continue }
-            if let problem = attach(staged) { problems.append(problem) }
-        }
-        report(problems)
-    }
-
-    fileprivate func pasteImage() {
-        guard let image = UIPasteboard.general.image else {
-            report(["There's no image on the clipboard."])
-            return
-        }
-        startBatch(1) { await addImage(image, name: "Pasted Image.jpg", batch: $0) }
-    }
-
-    /// A photo from the camera or the clipboard, encoded off the main thread (JPEG keeps its orientation, which
-    /// the conversion applies).
-    fileprivate func addImage(_ image: UIImage, name: String, batch: UUID) async {
-        if full { return report([fullProblem]) }
-        let staged = await Self.stageImage(image, name: name)
-        guard itemDone(batch) else { staged.map { StagedFile.discard($0.file) }; return }
-        guard let staged else { return report(["Couldn't read that image."]) }
-        report([attach(staged)].compactMap { $0 })
-    }
-
-    /// Files from the Files app (iCloud Drive, On My iPhone, other apps' providers): sent as they are, except
-    /// images Claude can't read (HEIC…), which go as JPEG.
-    fileprivate func addFiles(_ urls: [URL], batch: UUID) async {
-        var problems: [String] = []
-        for url in urls {
-            if full { problems.append(fullProblem); break }
-            let scoped = url.startAccessingSecurityScopedResource()
-            let result = await Self.stageFile(url)
-            if scoped { url.stopAccessingSecurityScopedResource() }
-            guard itemDone(batch) else {
-                if case .ready(let staged) = result { StagedFile.discard(staged.file) }
-                return
-            }
-            switch result {
-            case .ready(let staged): if let problem = attach(staged) { problems.append(problem) }
-            case .problem(let problem): problems.append(problem)
-            }
-        }
-        report(problems)
-    }
-
-    /// Off the main thread: an upright JPEG of at most 2048 px, written to a staged file, and its thumbnail.
-    fileprivate nonisolated static func stageImage(_ data: Data, name: String) async -> Staged? {
-        await Task.detached(priority: .userInitiated) { () -> Staged? in
-            guard let jpeg = Attachments.jpeg(from: data), let file = try? StagedFile.write(jpeg, name: name) else { return nil }
-            return Staged(file: file, name: name, thumbnail: Attachments.jpeg(from: jpeg, maxPixel: 168, quality: 0.7))
-        }.value
-    }
-
-    fileprivate nonisolated static func stageImage(_ image: UIImage, name: String) async -> Staged? {
-        await Task.detached(priority: .userInitiated) { () -> Staged? in
-            guard let data = image.jpegData(compressionQuality: 0.95) else { return nil }
-            guard let jpeg = Attachments.jpeg(from: data), let file = try? StagedFile.write(jpeg, name: name) else { return nil }
-            return Staged(file: file, name: name, thumbnail: Attachments.jpeg(from: jpeg, maxPixel: 168, quality: 0.7))
-        }.value
-    }
-
-    /// Off the main thread: a copy of the file (streamed by the upload, never read whole), or a JPEG of an image
-    /// Claude can't read.
-    private nonisolated static func stageFile(_ url: URL) async -> Staging {
-        await Task.detached(priority: .userInitiated) { () -> Staging in
-            let name = url.lastPathComponent
-            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey, .isPackageKey])
-            if values?.isDirectory == true || values?.isPackage == true {
-                return .problem("Couldn't send \(name): folders can't be sent, zip it first.")
-            }
-            if let size = values?.fileSize, size > Attachments.maxBytes {
-                return .problem("Couldn't send \(name): it's over 50 MB.")
-            }
-            let type = UTType(filenameExtension: url.pathExtension)
-            // An image Claude can't read goes as JPEG; one ImageIO can't decode either (SVG) goes as it is.
-            if let type, type.conforms(to: .image), !Attachments.claudeReads(type), let jpeg = Attachments.jpeg(fromFile: url) {
-                let jpegName = Attachments.jpegName(name)
-                guard let file = try? StagedFile.write(jpeg, name: jpegName) else { return .problem("Couldn't read \(name).") }
-                return .ready(Staged(file: file, name: jpegName,
-                                     thumbnail: Attachments.jpeg(from: jpeg, maxPixel: 168, quality: 0.7)))
-            }
-            guard let file = try? StagedFile.copy(url, name: name) else { return .problem("Couldn't read \(name).") }
-            let thumbnail = type?.conforms(to: .image) == true
-                ? Attachments.jpeg(fromFile: file, maxPixel: 168, quality: 0.7) : nil
-            return .ready(Staged(file: file, name: name, thumbnail: thumbnail))
-        }.value
-    }
-}
-
 /// The chips above the field: a thumbnail for a photo, an icon and the name for a file, a spinner while it is
 /// on its way to the Mac, and a remove button.
 private struct AttachmentStrip: View {
-    let attachments: [ComposerAttachment]
-    /// Batches of picks still being read or converted, drawn as a spinner chip each, cancelled with its x.
-    var pending: [UUID] = []
-    var cancelPending: (UUID) -> Void = { _ in }
-    let remove: (UUID) -> Void
+    let draft: ComposerDraft
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: CCXSpace.s8) {
-                ForEach(attachments) { chip($0) }
-                ForEach(pending, id: \.self) { id in
+                ForEach(draft.attachments) { chip($0) }
+                // Batches of picks still being read or converted, a spinner chip each, cancelled with its x.
+                ForEach(draft.picking.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
                     ProgressView()
                         .controlSize(.small)
                         .frame(width: 56, height: 56)
                         .background(Color.ccxChatControl, in: .rect(cornerRadius: 12, style: .continuous))
-                        .overlay(alignment: .topTrailing) { removeButton("Stop preparing") { cancelPending(id) } }
+                        .overlay(alignment: .topTrailing) { removeButton("Stop preparing") { draft.cancelBatch(id) } }
                         .padding(.trailing, CCXSpace.s4)
                         .accessibilityLabel("Preparing")
                 }
@@ -534,6 +472,15 @@ private struct AttachmentStrip: View {
                     .scaledToFill()
                     .frame(width: 56, height: 56)
                     .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        if MacFile.isVideo(a.name), a.state != .failed {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(.white)
+                                .shadow(color: .black.opacity(0.6), radius: 3)
+                                .accessibilityHidden(true)
+                        }
+                    }
             } else {
                 HStack(spacing: CCXSpace.s6) {
                     Image(systemName: "doc")
@@ -552,7 +499,17 @@ private struct AttachmentStrip: View {
             }
         }
         .overlay {
-            if a.path == nil {
+            if a.state == .failed {
+                Button { draft.upload(a.id) } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.black.opacity(0.5), in: .rect(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Send \(a.name) again")
+            } else if a.path == nil {
                 ProgressView()
                     .controlSize(.small)
                     .tint(.white)
@@ -560,10 +517,10 @@ private struct AttachmentStrip: View {
                     .background(.black.opacity(0.35), in: .rect(cornerRadius: 12, style: .continuous))
             }
         }
-        .overlay(alignment: .topTrailing) { removeButton("Remove \(a.name)") { remove(a.id) } }
+        .overlay(alignment: .topTrailing) { removeButton("Remove \(a.name)") { draft.remove(a.id) } }
         .padding(.trailing, CCXSpace.s4)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(a.path == nil ? "\(a.name), sending" : a.name)
+        .accessibilityLabel(a.state == .failed ? "\(a.name), not sent" : a.path == nil ? "\(a.name), sending" : a.name)
     }
 }
 
@@ -597,21 +554,10 @@ private struct CameraPicker: UIViewControllerRepresentable {
     }
 }
 
-/// When composer text is a slash command. Typing "/" into an empty field (one keystroke) or picking "Slash command"
-/// is the user asking for one; pasted text that happens to start with "/" (a path) is not, and the daemon then
-/// sends it as an ordinary prompt. Removing the leading "/" ends command mode.
-enum SlashCommandIntent {
-    static func after(edit old: String, to new: String, wasCommand: Bool) -> Bool {
-        guard new.hasPrefix("/") else { return false }
-        if wasCommand { return true }
-        return old.isEmpty && new == "/"
-    }
-}
-
 // MARK: - Cards
 
 /// Glass card that takes the composer slot. Buttons inside use bordered styles, never glass on glass (§17).
-private struct SlotCard<Content: View>: View {
+struct SlotCard<Content: View>: View {
     let status: CCXStatus
     let symbol: String
     let title: String
@@ -630,114 +576,10 @@ private struct SlotCard<Content: View>: View {
             .font(.headline)
             content
         }
-        .tint(Color.ccxAccentSolid) // white on the solid accent passes AA; on the default blue it doesn't
+        .tint(Color.ccxTextPrimary)
         .padding(CCXSpace.s16)
-        .glassEffect(.regular, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
-    }
-}
-
-/// In-app permission prompt (SPEC §6, patterns §24). The decision is bound to id + threadId + inputDigest
-/// (ADR 0002 D15); the TUI can answer too, first answer wins. The same decision can come from the push actions.
-struct PermissionCard: View {
-    @Environment(AppStore.self) private var store
-    let request: PermissionRequest
-
-    @State private var resolving: PermissionDecision?
-
-    var body: some View {
-        let input = request.input
-        let summary = ToolSummary.approvalDetail(toolName: request.toolName, input: input)
-            ?? request.summary ?? ToolSummary.summary(toolName: request.toolName, input: input)
-        let description = input["description"]?.stringValue
-
-        SlotCard(status: .needsInput, symbol: "shield.lefthalf.filled", title: "Allow \(request.toolName)?") {
-            if let description {
-                Text(description)
-                    .font(CCXFont.row)
-                    .foregroundStyle(Color.ccxTextSecondary)
-                    .lineLimit(2)
-            }
-
-            ScrollView {
-                Text(summary)
-                    .font(CCXFont.monoCode)
-                    .foregroundStyle(Color.ccxTextPrimary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: 6 * 18)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(CCXSpace.s12)
-            .background(Color.ccxSurfaceSunken, in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
-
-            HStack(spacing: CCXSpace.s8) {
-                Button { resolve(.deny) } label: {
-                    Text("Deny").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .tint(Color.ccxTextPrimary)
-                .accessibilityIdentifier("permission.deny")
-
-                Button { resolve(.allow) } label: {
-                    Text("Allow once").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("permission.allow")
-            }
-            .controlSize(.large)
-            .disabled(resolving != nil || store.isOffline)
-
-            TimelineView(.aligned(every: 1)) { ctx in
-                let left = max(0, request.expiresDate.timeIntervalSince(ctx.date))
-                Text("\(Format.countdown(left)) left to answer here. The terminal can answer too.")
-                    .font(CCXFont.meta)
-                    .foregroundStyle(Color.ccxTextTertiary)
-                    .monospacedDigit()
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Permission request for \(request.toolName)")
-        .sensoryFeedback(.impact(weight: .light), trigger: resolving) { _, new in new != nil }
-    }
-
-    private func resolve(_ decision: PermissionDecision) {
-        resolving = decision
-        Task {
-            await store.resolve(request.id, decision)
-            resolving = nil
-        }
-    }
-}
-
-/// Folder-trust dialog on screen (ADR 0001 D30). Never auto-accepted: one tap is the human answer (Q12).
-private struct TrustCard: View {
-    @Environment(AppStore.self) private var store
-    let thread: CcxThread
-    @State private var sending = false
-
-    var body: some View {
-        SlotCard(status: .needsInput, symbol: "folder.badge.questionmark", title: "Trust this folder?") {
-            Text("Claude Code asks whether it may work in")
-                .font(CCXFont.row)
-                .foregroundStyle(Color.ccxTextSecondary)
-            Text(Format.shortPath(thread.workingDirectory ?? ""))
-                .font(CCXFont.monoCode)
-                .foregroundStyle(Color.ccxTextPrimary)
-                .lineLimit(2)
-                .truncationMode(.middle)
-            Button {
-                sending = true
-                Task {
-                    await store.trust(thread.id)
-                    sending = false
-                }
-            } label: {
-                Label("Trust folder", systemImage: "checkmark.shield").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(sending || store.isOffline)
-        }
+        .background(Color.ccxSurfaceRaised, in: .rect(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: ChatStyle.composerHeight / 2, style: .continuous).strokeBorder(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
     }
 }
 
@@ -770,18 +612,18 @@ private struct TakeoverCard: View {
                     confirming = true
                 }
             } label: {
-                Label(refusal?.writersUnknown == true ? "Retry" : "Take over",
+                Label(refusal?.writersUnknown == true ? "Retry" : "Take Over",
                       systemImage: refusal?.writersUnknown == true ? "arrow.clockwise" : "arrow.down.to.line")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.primaryAction)
             .controlSize(.large)
             .disabled(sending || store.isOffline || elsewhere.takeoverBlocker != nil)
             .accessibilityIdentifier("takeover.start")
         }
         .confirmationDialog("Close claude in \(elsewhere.app ?? "the other terminal")?", isPresented: $confirming,
                             titleVisibility: .visible) {
-            Button("Close it and take over", role: .destructive) { takeOver() }
+            Button("Close It and Take Over", role: .destructive) { takeOver() }
                 .accessibilityIdentifier("takeover.confirm")
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -838,7 +680,7 @@ private struct AdoptCard: View {
                     } label: {
                         Label("Check Again", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.primaryAction)
                     .accessibilityIdentifier("move.checkAgain")
                 } else {
                     Button {
@@ -846,10 +688,10 @@ private struct AdoptCard: View {
                     } label: {
                         Label("Move into \(Brand.name)", systemImage: "arrow.down.to.line").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.primaryAction)
                     if let refusal, refusal.message.contains("still running") {
-                        Button("Move anyway") { move(force: true) }
-                            .buttonStyle(.bordered)
+                        Button("Move Anyway") { move(force: true) }
+                            .buttonStyle(.quietAction)
                     }
                 }
             }
@@ -900,11 +742,11 @@ private struct ExitCard: View {
                 } label: {
                     Label(exit.buttonTitle, systemImage: exit.symbol).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.primaryAction)
                 .accessibilityIdentifier("exit.action")
                 if thread.kind == .terminal {
                     Button("Terminal", systemImage: "apple.terminal", action: showTerminal)
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.quietAction)
                 }
             }
             .controlSize(.large)
@@ -928,9 +770,9 @@ private struct TerminalQuestionCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("pendingInput.text")
             Button(action: showTerminal) {
-                Label("Show terminal", systemImage: "apple.terminal").frame(maxWidth: .infinity)
+                Label("Show Terminal", systemImage: "apple.terminal").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.primaryAction)
             .controlSize(.large)
             .accessibilityIdentifier("pendingInput.showTerminal")
         }
@@ -961,9 +803,9 @@ private struct StartClaudeCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("composer.program")
             Button(action: showTerminal) {
-                Label("Show terminal", systemImage: "apple.terminal").frame(maxWidth: .infinity)
+                Label("Show Terminal", systemImage: "apple.terminal").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.quietAction)
             .controlSize(.large)
             .accessibilityIdentifier("composer.openTerminal")
         }
@@ -985,10 +827,10 @@ private struct StartClaudeCard: View {
                 } label: {
                     Label("Start Claude", systemImage: "sparkle").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.primaryAction)
                 .accessibilityIdentifier("composer.startClaude")
                 Button("Terminal", systemImage: "apple.terminal", action: showTerminal)
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.quietAction)
                     .accessibilityIdentifier("composer.openTerminal")
             }
             .controlSize(.large)

@@ -387,6 +387,14 @@ CREATE INDEX jobs_updated ON jobs (updated_at);
 ALTER TABLE threads ADD COLUMN icon TEXT;
 `,
   },
+  {
+    version: 20,
+    name: "thread-unread",
+    // Thread.unread (JSON): what finished in the thread and no app has shown since. NULL: nothing new.
+    sql: `
+ALTER TABLE threads ADD COLUMN unread TEXT;
+`,
+  },
 ];
 
 const BOOKKEEPING = `

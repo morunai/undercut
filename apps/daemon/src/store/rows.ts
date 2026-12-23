@@ -23,10 +23,11 @@ import type {
   ThreadIcon,
   ThreadKind,
   ThreadStatus,
+  ThreadUnread,
   TitleSource,
 } from "@ccx/protocol";
 import { CcxError } from "../errors";
-import { limitResets } from "../hooks/statusline";
+import { limitResets, modelInUse } from "../hooks/statusline";
 
 export interface ProjectRow {
   id: string;
@@ -78,6 +79,7 @@ export interface ThreadRow {
   ports: string | null;
   pending_input: string | null;
   icon: string | null;
+  unread: string | null;
 }
 
 export interface TerminalRow {
@@ -240,6 +242,9 @@ export function toDevice(r: DeviceRow): Device {
   return d;
 }
 
+/** The one row of Project.home: a fixed id, so nothing else has to be stored about it. */
+export const HOME_PROJECT_ID = "prj_home";
+
 export function toProject(r: ProjectRow): Project {
   return {
     id: r.id,
@@ -248,6 +253,7 @@ export function toProject(r: ProjectRow): Project {
     kind: (r.kind || "repo") as ProjectKind,
     pinned: bool(r.pinned),
     createdAt: r.created_at,
+    ...(r.id === HOME_PROJECT_ID ? { home: true } : {}),
   };
 }
 
@@ -311,6 +317,13 @@ export function toThread(r: ThreadRow, sessionIds: string[], activeHasMessages =
       t.icon = JSON.parse(r.icon) as ThreadIcon;
     } catch {
       // A corrupt value is dropped: the apps derive an icon.
+    }
+  }
+  if (r.unread) {
+    try {
+      t.unread = JSON.parse(r.unread) as ThreadUnread;
+    } catch {
+      // A corrupt value is dropped: read.
     }
   }
   opt(t, "spawnedBy", r.spawned_by);
@@ -402,7 +415,7 @@ export function toStatusline(r: StatuslineRow): Statusline {
   opt(s, "contextTokens", r.context_tokens);
   opt(s, "limit5hPct", r.limit_5h_pct);
   opt(s, "limit7dPct", r.limit_7d_pct);
-  Object.assign(s, limitResets(s.raw));
+  Object.assign(s, limitResets(s.raw), modelInUse(s.raw));
   return s;
 }
 

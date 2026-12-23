@@ -19,6 +19,7 @@ extension Prerequisites: @unchecked Sendable {}
 extension Prerequisite: @unchecked Sendable {}
 extension Readiness: @unchecked Sendable {}
 extension OutsideSessionsSettings: @unchecked Sendable {}
+extension ClaudeLaunchSettings: @unchecked Sendable {}
 extension ListBranchesResponse: @unchecked Sendable {}
 extension BranchInfo: @unchecked Sendable {}
 extension MoveWorktreeResponse: @unchecked Sendable {}

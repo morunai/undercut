@@ -86,6 +86,55 @@ final class MacStoreTests: XCTestCase {
         XCTAssertLessThan(store.sidebarBuilds, 20, "one rebuild per batch, not per event")
     }
 
+    /// After a change of network the old stream looks open: it is not waited for, and the window shows no loss.
+    func testWakingConnectsAfreshAtOnce() async throws {
+        let api = FakeAPI()
+        api.silent = true
+        let store = MacStore(api: api)
+        let run = Task { await store.run() }
+        func until(_ done: () -> Bool) async throws {
+            let end = ContinuousClock.now + .seconds(3)
+            while !done(), .now < end { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        try await until { store.connectionEpoch == 1 }
+        store.wake()
+        let start = ContinuousClock.now
+        var lost = false
+        try await until {
+            if store.connection != .connected { lost = true }
+            return store.connectionEpoch == 2
+        }
+        XCTAssertEqual(store.connectionEpoch, 2)
+        XCTAssertLessThan(ContinuousClock.now - start, .milliseconds(900), "without the wait between two tries")
+        XCTAssertFalse(lost)
+        XCTAssertEqual(api.calls.filter { ["state", "renew"].contains($0) }, ["state", "renew", "state"])
+        store.stop()
+        run.cancel()
+        await run.value
+    }
+
+    /// A VPN that keeps changing the network must not cut every load before it is done.
+    func testALoadGetsThroughWhileTheNetworkKeepsChanging() async throws {
+        let api = FakeAPI()
+        api.silent = true
+        api.stateDelay = .milliseconds(300)
+        let store = MacStore(api: api)
+        let run = Task { await store.run() }
+        let end = ContinuousClock.now + .seconds(3)
+        while store.connectionEpoch == 0, .now < end {
+            try await Task.sleep(for: .milliseconds(50))
+            if store.connectionEpoch == 0 { store.wake() }
+        }
+        XCTAssertEqual(store.connectionEpoch, 1)
+        XCTAssertEqual(api.calls.filter { $0 == "state" }.count, 2, "cut once, for a connection that may be dead")
+        store.wake()
+        while store.connectionEpoch == 1, .now < end { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(store.connectionEpoch, 2, "once it is up, a change connects afresh again")
+        store.stop()
+        run.cancel()
+        await run.value
+    }
+
     func testInboxWakesOnlyWhenEmpty() {
         let inbox = EventInbox()
         XCTAssertTrue(inbox.push(.deviceRevoked("a")))
@@ -141,8 +190,9 @@ final class MacStoreTests: XCTestCase {
                                  DaemonClientError.http(status: 500, code: "internal", message: "boom"),
                                  DaemonClientError.http(status: 409, code: "conflict", message: "busy")] {
             api.error = error
-            guard case .failed = await store.deleteThread("thr_1", force: false) else {
-                return XCTFail("\(error) must not offer force")
+            switch await store.deleteThread("thr_1", force: false) {
+            case .failed where !(error is URLError), .unanswered where error is URLError: break
+            default: return XCTFail("\(error) must not offer force")
             }
         }
         XCTAssertNotNil(store.thread("thr_1"))
@@ -480,5 +530,68 @@ final class ThreadNestingTests: XCTestCase {
     func testDragPayloadIsPrefixed() {
         XCTAssertEqual(ThreadDrag.threadId(ThreadDrag.payload("thr_1")), "thr_1")
         XCTAssertNil(ThreadDrag.threadId("thr_1"), "plain text is not a thread")
+    }
+}
+
+/// Terminals of no project, and dragging terminals in and out of projects.
+@MainActor
+final class HomeTerminalTests: XCTestCase {
+    private func store(_ threads: [[String: Any]], supported: Bool = true) -> (MacStore, FakeAPI) {
+        let api = FakeAPI()
+        let s = MacStore(api: api)
+        s.supportsHomeTerminals = { supported }
+        var home = Fixtures.projectJSON(id: "prj_home", name: "Terminals")
+        home["home"] = true
+        home["kind"] = "workspace"
+        s.apply(.projectUpserted(Fixtures.project(home)))
+        s.apply(.projectUpserted(Fixtures.project()))
+        s.apply(.projectUpserted(Fixtures.project(Fixtures.projectJSON(id: "prj_2", name: "api"))))
+        for t in threads { s.apply(.threadUpserted(Fixtures.thread(t))) }
+        s.refreshSidebar()
+        return (s, api)
+    }
+
+    private func calls(_ api: FakeAPI, _ count: Int) async -> [String] {
+        for _ in 0..<200 where api.calls.count < count { try? await Task.sleep(for: .milliseconds(5)) }
+        return api.calls
+    }
+
+    func testTheSectionIsFirstAndOnlyThereWithTerminals() {
+        XCTAssertEqual(store([]).0.sidebar.projects.map(\.id), ["prj_2", "prj_1"])
+        let (s, _) = store([Fixtures.threadJSON(id: "t", project: "prj_home", kind: "terminal")])
+        XCTAssertEqual(s.sidebar.projects.map(\.id), ["prj_home", "prj_2", "prj_1"])
+        XCTAssertEqual(s.sidebar.projects.first?.isHome, true)
+        XCTAssertEqual(s.sortedProjects.map(\.id), ["prj_2", "prj_1"], "not a project to pick")
+    }
+
+    func testDroppingATerminalMovesItBetweenProjects() async {
+        let (s, api) = store([Fixtures.threadJSON(id: "t", kind: "terminal"),
+                              Fixtures.threadJSON(id: "h", project: "prj_home", kind: "terminal")])
+        XCTAssertTrue(s.dropThread("t", onProject: "prj_2"))
+        XCTAssertTrue(s.dropThread("t", onProject: "prj_home"))
+        XCTAssertTrue(s.dropThread("h", onGroup: nil, inProject: "prj_2"))
+        let made = await calls(api, 3)
+        XCTAssertEqual(Set(made), ["moveTerminal t prj_2", "moveTerminal t null", "moveTerminal h prj_2"])
+        XCTAssertFalse(s.canMoveTerminal("h", toProject: nil), "already in none")
+        XCTAssertFalse(s.dropThread("t", onProject: "prj_1"), "already there")
+    }
+
+    func testOnlyPlainTerminalsMove() {
+        let (s, api) = store([Fixtures.threadJSON(id: "claude"), Fixtures.threadJSON(id: "parent", kind: "terminal"),
+                              Fixtures.threadJSON(id: "child", kind: "fork", extra: ["parentThreadId": "parent"])])
+        for id in ["claude", "parent", "child"] {
+            XCTAssertFalse(s.dropThread(id, onProject: "prj_2"), id)
+            XCTAssertFalse(s.canMoveTerminal(id, toProject: nil), id)
+        }
+        let old = store([Fixtures.threadJSON(id: "t", kind: "terminal")], supported: false).0
+        XCTAssertFalse(old.dropThread("t", onProject: "prj_2"), "an older daemon cannot")
+        XCTAssertTrue(api.calls.isEmpty)
+    }
+
+    func testDroppingAGroupedThreadOnItsProjectUngroupsIt() async {
+        let (s, api) = store([Fixtures.threadJSON(id: "g", extra: ["groupId": "grp_1"])])
+        XCTAssertTrue(s.dropThread("g", onProject: "prj_1"))
+        let made = await calls(api, 1)
+        XCTAssertEqual(made, ["setThreadGroup g null"])
     }
 }

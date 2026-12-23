@@ -2,11 +2,16 @@ import Foundation
 import UIKit
 import UserNotifications
 
-/// Something that needs the human: a permission request, or Claude asking a question (`needs_input`).
+/// Something the human wants to know: a permission request, Claude asking a question (`needs_input`), or a turn that ended.
 struct Attention: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         case permission(tool: String, summary: String)
-        case question
+        /// `text`: what Claude asks, when it is known.
+        case question(text: String? = nil)
+        /// `text`: the last line of the reply.
+        case finished(text: String)
+        /// Claude could not start, or stopped by itself.
+        case stopped
     }
 
     var threadId: String
@@ -19,16 +24,36 @@ struct Attention: Equatable, Sendable {
 
     var title: String {
         switch kind {
+        case .permission("ExitPlanMode", _): "\(threadTitle): approve the plan?"
         case .permission(let tool, _): "\(threadTitle): allow \(tool)?"
         case .question: "\(threadTitle) needs you"
+        case .finished: "\(threadTitle) finished"
+        case .stopped: "\(threadTitle) stopped"
         }
     }
 
     var body: String {
         switch kind {
+        case .permission("ExitPlanMode", _): "Claude is waiting for your answer."
         case .permission(_, let summary): summary
-        case .question: "Claude is waiting for your answer."
+        case .question(let text): text ?? "Claude is waiting for your answer."
+        case .finished(let text): text
+        case .stopped: "Claude stopped by itself."
         }
+    }
+
+    /// Waits for an answer, in contrast to news.
+    var isWaiting: Bool {
+        switch kind {
+        case .permission, .question: true
+        case .finished, .stopped: false
+        }
+    }
+
+    /// Not answered, not read since.
+    func stands(in state: DaemonState) -> Bool {
+        guard let t = state.thread(threadId) else { return false }
+        return isWaiting ? t.status == .needsInput || state.pendingPermission(forThread: threadId) != nil : t.unread != nil
     }
 
     /// What `event` asks of the human, judged against the state before it is applied (so a request seen in the
@@ -38,17 +63,27 @@ struct Attention: Equatable, Sendable {
         case .permission(let p):
             guard p.status == .pending, !state.permissions.contains(where: { $0.id == p.id }),
                   let t = state.thread(p.threadID) else { return nil }
+            if let question = ClaudeQuestion.all(toolName: p.toolName, input: p.input).first {
+                return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: .question(text: question.text))
+            }
             let summary = p.summary ?? ToolSummary.summary(toolName: p.toolName, input: p.input)
             return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title,
                              kind: .permission(tool: p.toolName, summary: summary))
         case .threadStatus(let id, let status):
             guard status == .needsInput, let t = state.thread(id), t.status != .needsInput,
                   state.pendingPermission(forThread: id) == nil else { return nil }
-            return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: .question)
+            return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: .question())
         case .threadUpserted(let t):
+            if let unread = t.unread, let before = state.thread(t.id), before.unread?.at != unread.at {
+                // Its background agents still run: it goes on when they report.
+                guard !state.agents.contains(where: { $0.threadID == t.id && $0.keepsThreadWorking }) else { return nil }
+                let failed = (t.status == .failed || t.status == .exited) && unread.text == nil
+                return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title,
+                                 kind: failed ? .stopped : .finished(text: unread.text ?? ""))
+            }
             guard t.status == .needsInput, let before = state.thread(t.id), before.status != .needsInput,
                   state.pendingPermission(forThread: t.id) == nil else { return nil }
-            return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: .question)
+            return Attention(threadId: t.id, projectId: t.projectID, threadTitle: t.title, kind: .question())
         default:
             return nil
         }
@@ -57,7 +92,7 @@ struct Attention: Equatable, Sendable {
 
 /// Local notifications for `Attention` while the app is in the background (there is no push: iOS suspends the app
 /// soon after it leaves the screen, so these arrive only while it is open or was just backgrounded). Tapping one opens
-/// the thread. In the foreground the in-app cards are enough, so nothing is posted.
+/// the thread. In the foreground the app says it itself (`ThreadNotice`), so nothing is posted.
 @MainActor
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Notifier()
@@ -77,6 +112,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
     }
 
+    func isDenied() async -> Bool {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+    }
+
     func post(_ attention: Attention) {
         guard !isActive else { return }
         let content = UNMutableNotificationContent()
@@ -85,7 +124,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         content.sound = .default
         content.threadIdentifier = attention.threadId
         content.userInfo = ["threadId": attention.threadId, "projectId": attention.projectId]
-        content.interruptionLevel = .timeSensitive
+        content.interruptionLevel = attention.isWaiting ? .timeSensitive : .active
         let request = UNNotificationRequest(identifier: attention.identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }

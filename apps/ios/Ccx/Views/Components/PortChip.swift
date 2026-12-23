@@ -18,9 +18,9 @@ struct PortChip: View {
             .font(compact ? CCXFont.meta.monospacedDigit().weight(.medium) : CCXFont.label.monospacedDigit())
             .padding(.horizontal, compact ? CCXSpace.s6 : CCXSpace.s8)
             .padding(.vertical, compact ? CCXSpace.s2 : CCXSpace.s2 + 1)
-            .foregroundStyle(CCXStatus.done.fg)
-            .background(CCXStatus.done.tint, in: .capsule)
-            .overlay(Capsule().stroke(CCXStatus.done.border, lineWidth: Metrics.hairline))
+            .foregroundStyle(Color.ccxTextSecondary)
+            .background(Color.ccxFillHover, in: .capsule)
+            .overlay(Capsule().stroke(Color.ccxBorderDefault, lineWidth: Metrics.hairline))
         }
         .buttonStyle(.borderless)
         .accessibilityLabel("Port \(port)")

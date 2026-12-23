@@ -39,6 +39,11 @@ enum ErrorText {
         }
     }
 
+    /// No answer came to a request that may have reached the daemon: it may be done, or on its way. nil: it failed.
+    static func unanswered(_ error: any Error, _ look: String) -> String? {
+        HumanError.mayHaveArrived(error) ? "No answer yet, so it may still be under way. \(look)" : nil
+    }
+
     /// A daemon message without its ids: "thread thr_01J… not found" → "This thread no longer exists."
     static func humanize(_ message: String) -> Human {
         let stripped = strippingIdentifiers(message)

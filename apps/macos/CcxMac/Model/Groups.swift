@@ -119,3 +119,12 @@ enum ThreadGroupingRules {
         return cur
     }
 }
+
+/// Terminals of no project (`Project.home`, shown as "Terminals") and moving terminals in and out of projects: the
+/// daemon's rules, checked before asking it.
+enum TerminalMoving {
+    /// A plain terminal without a worktree of its own and without threads under it.
+    static func canMove(_ t: CcxThread, in threads: [CcxThread]) -> Bool {
+        t.kind == .terminal && !t.isUnmanaged && t.ownsWorktree != true && !threads.contains { $0.parentThreadID == t.id }
+    }
+}

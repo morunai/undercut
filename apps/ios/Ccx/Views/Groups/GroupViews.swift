@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A group's name on its tinted chip, led by its colour square (sidebar mockup B).
+/// A group's name on its tinted chip, led by its color square (sidebar mockup B).
 struct GroupChip: View {
     let name: String
     let color: ThreadGroupColor
@@ -21,50 +21,6 @@ struct GroupChip: View {
     }
 }
 
-/// Input · Working · All above a project's threads: what waits for you, what runs, everything.
-struct TriageBar: View {
-    @Binding var filter: ThreadFilter
-    let counts: ThreadSections.Counts
-
-    var body: some View {
-        HStack(spacing: CCXSpace.s4) {
-            ForEach(ThreadFilter.allCases) { f in
-                let selected = filter == f
-                let status: CCXStatus? = switch f {
-                case .input: counts.input > 0 ? .needsInput : nil
-                case .working: counts.working > 0 ? .working : nil
-                case .all: nil
-                }
-                Button {
-                    withAnimation(.snappy) { filter = selected && f != .all ? .all : f }
-                } label: {
-                    HStack(spacing: CCXSpace.s6) {
-                        if f != .all {
-                            Circle().fill(status?.dot ?? Color.ccxTextDisabled).frame(width: 6, height: 6)
-                        }
-                        Text(f.title)
-                        Text("\(counts.count(f))").foregroundStyle(Color.ccxTextTertiary).monospacedDigit()
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(selected ? Color.ccxTextPrimary : Color.ccxTextSecondary)
-                    .padding(.horizontal, CCXSpace.s12)
-                    .frame(minHeight: CCXSize.controlMd)
-                    .background(selected ? Color.ccxFillPressed : .clear, in: .capsule)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(f.title), \(counts.count(f))")
-                .accessibilityValue(selected ? "selected" : "")
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier("triage.\(f.rawValue)")
-            }
-            Spacer(minLength: 0)
-        }
-        // The first pill's text or dot, not its fill, stands on the list's edge until it is picked.
-        .padding(.leading, filter == ThreadFilter.allCases.first ? 0 : -CCXSpace.s12)
-    }
-}
-
 /// Points right while folded, down while open.
 private struct FoldChevron: View {
     let collapsed: Bool
@@ -77,14 +33,15 @@ private struct FoldChevron: View {
     }
 }
 
-/// A group's section header: colour, name, count, what runs inside while folded, and "…" (a new thread is first there).
+/// A group's section header: color, name, count, what runs inside while folded, and "…" (a new thread is first there).
 struct GroupHeader: View {
     let section: ThreadSection
     let group: ThreadGroup
     let isFirst: Bool
     let isLast: Bool
     let offline: Bool
-    var toggle: () -> Void
+    /// Nil: it doesn't fold.
+    var toggle: (() -> Void)?
     var newThread: () -> Void
     var action: (GroupAction) -> Void
 
@@ -92,55 +49,68 @@ struct GroupHeader: View {
         case rename, color(ThreadGroupColor), moveUp, moveDown, newGroup, delete
     }
 
+    private var label: some View {
+        HStack(spacing: CCXSpace.s8) {
+            Circle().fill(group.color.swatch).frame(width: 8, height: 8)
+            Text(group.name)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.ccxTextSecondary)
+                .lineLimit(1)
+            Text("\(section.count)")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(Color.ccxTextTertiary)
+            if toggle != nil { FoldChevron(collapsed: section.collapsed) }
+            Spacer(minLength: CCXSpace.s4)
+            if section.collapsed && section.working > 0 {
+                Badge(status: .working, count: section.working)
+            }
+        }
+        .frame(minHeight: CCXSize.controlMd)
+        .contentShape(.rect)
+    }
+
     var body: some View {
         HStack(spacing: CCXSpace.s8) {
-            Button(action: toggle) {
-                HStack(spacing: CCXSpace.s8) {
-                    Circle().fill(group.color.swatch).frame(width: 8, height: 8)
-                    Text(group.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.ccxTextSecondary)
-                        .lineLimit(1)
-                    Text("\(section.count)")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(Color.ccxTextTertiary)
-                    FoldChevron(collapsed: section.collapsed)
-                    Spacer(minLength: CCXSpace.s4)
-                    if section.collapsed && section.working > 0 {
-                        Badge(status: .working, count: section.working)
-                    }
-                }
-                .frame(minHeight: CCXSize.controlMd)
-                .contentShape(.rect)
+            if let toggle {
+                Button(action: toggle) { label }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(group.name), \(Format.count(section.count, "thread"))")
+                    .accessibilityValue(section.collapsed ? "collapsed" : "expanded")
+                    .accessibilityHint(section.collapsed ? "Expands the group" : "Collapses the group")
+                    .accessibilityIdentifier("group.toggle.\(group.name)")
+            } else {
+                label
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(group.name), \(Format.count(section.count, "thread"))")
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("group.toggle.\(group.name)")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(group.name), \(Format.count(section.count, "thread"))")
-            .accessibilityValue(section.collapsed ? "collapsed" : "expanded")
-            .accessibilityHint(section.collapsed ? "Expands the group" : "Collapses the group")
-            .accessibilityIdentifier("group.toggle.\(group.name)")
 
             Menu {
-                Button("New Thread Here", systemImage: "plus", action: newThread)
-                Button("Rename…", systemImage: "pencil") { action(.rename) }
-                Menu {
-                    ForEach(ThreadGroupColor.allCases, id: \.self) { c in
-                        Button { action(.color(c)) } label: {
-                            Label {
-                                Text(c.title)
-                            } icon: {
-                                Image(systemName: c == group.color ? "checkmark.circle.fill" : "circle.fill")
-                                    .foregroundStyle(c.swatch)
+                Group {
+                    Button("New Thread Here", systemImage: "plus", action: newThread)
+                    Button("Rename…", systemImage: "pencil") { action(.rename) }
+                    Menu {
+                        ForEach(ThreadGroupColor.allCases, id: \.self) { c in
+                            Button { action(.color(c)) } label: {
+                                Label {
+                                    Text(c.title)
+                                } icon: {
+                                    Image(systemName: c == group.color ? "checkmark.circle.fill" : "circle.fill")
+                                        .foregroundStyle(c.swatch)
+                                }
                             }
                         }
+                    } label: {
+                        Label("Color", systemImage: "paintpalette")
                     }
-                } label: {
-                    Label("Colour", systemImage: "paintpalette")
+                    Button("Move Up", systemImage: "arrow.up") { action(.moveUp) }.disabled(isFirst)
+                    Button("Move Down", systemImage: "arrow.down") { action(.moveDown) }.disabled(isLast)
+                    Divider()
+                    Button("New Group…", systemImage: "folder.badge.plus") { action(.newGroup) }
+                    Button("Delete Group…", systemImage: "trash", role: .destructive) { action(.delete) }.tint(.red)
                 }
-                Button("Move Up", systemImage: "arrow.up") { action(.moveUp) }.disabled(isFirst)
-                Button("Move Down", systemImage: "arrow.down") { action(.moveDown) }.disabled(isLast)
-                Divider()
-                Button("New Group…", systemImage: "folder.badge.plus") { action(.newGroup) }
-                Button("Delete Group…", systemImage: "trash", role: .destructive) { action(.delete) }
+                .menuTint()
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: Metrics.glyphMedium, weight: .semibold))
@@ -188,38 +158,53 @@ struct UngroupedHeader: View {
     }
 }
 
-/// "Done 6": the derived bucket of finished threads, folded by default.
-struct DoneHeader: View {
+/// "Working 3 ›": a section of the home list that is no group; what waits for you never folds.
+struct FoldHeader: View {
+    let title: String
     let count: Int
     let collapsed: Bool
-    var toggle: () -> Void
+    var color: Color = .ccxTextSecondary
+    var countColor: Color = .ccxTextTertiary
+    let identifier: String
+    /// Nil: it doesn't fold.
+    var toggle: (() -> Void)?
 
     var body: some View {
-        Button(action: toggle) {
-            HStack(spacing: CCXSpace.s8) {
-                Text("Done")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.ccxTextSecondary)
-                Text("\(count)")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(Color.ccxTextTertiary)
-                FoldChevron(collapsed: collapsed)
-                Spacer(minLength: 0)
-            }
-            .frame(minHeight: CCXSize.controlMd)
-            .contentShape(.rect)
+        if let toggle {
+            Button(action: toggle) { label }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(title), \(Format.count(count, "thread"))")
+                .accessibilityValue(collapsed ? "collapsed" : "expanded")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier(identifier)
+        } else {
+            label
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(title), \(Format.count(count, "thread"))")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier(identifier)
         }
-        .buttonStyle(.plain)
-        .textCase(nil)
-        .accessibilityLabel("Done, \(count) threads")
-        .accessibilityValue(collapsed ? "collapsed" : "expanded")
-        .accessibilityIdentifier("section.done")
+    }
+
+    private var label: some View {
+        HStack(spacing: CCXSpace.s8) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(color)
+            Text("\(count)")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(countColor)
+            if toggle != nil { FoldChevron(collapsed: collapsed) }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: CCXSize.controlMd)
+        .contentShape(.rect)
     }
 }
 
 // MARK: - New group
 
-/// Name + colour for a new group. Used from the "+" sheet, a group's "…" menu and "Move to Group…".
+/// Name + color for a new group. Used from the "+" sheet, a group's "…" menu and "Move to Group…".
 struct GroupEditorView: View {
     @Environment(AppStore.self) private var store
     let projectId: String
@@ -245,7 +230,7 @@ struct GroupEditorView: View {
                     .onSubmit(create)
                     .padding(.horizontal, CCXSpace.s12)
                     .frame(minHeight: CCXSize.touchTarget)
-                    .background(Color.ccxSurfacePanel, in: .rect(cornerRadius: CCXRadius.lg, style: .continuous))
+                    .background(Color.ccxFillHover, in: .rect(cornerRadius: CCXRadius.lg, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: CCXRadius.lg, style: .continuous)
                         .stroke(focused ? Color.ccxBorderFocus.opacity(0.6) : Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
                     .accessibilityIdentifier("group.name")
@@ -258,7 +243,7 @@ struct GroupEditorView: View {
             }
 
             VStack(alignment: .leading, spacing: CCXSpace.s8) {
-                Text("Colour")
+                Text("Color")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.ccxTextSecondary)
                 HStack(spacing: 0) {
@@ -296,7 +281,7 @@ struct GroupEditorView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.primaryAction)
             .controlSize(.large)
             .disabled(!typed || problem != nil || saving || store.isOffline)
             .accessibilityIdentifier("group.create")
@@ -304,7 +289,7 @@ struct GroupEditorView: View {
         }
         .padding(.horizontal, CCXSpace.s16)
         .padding(.top, CCXSpace.s8)
-        .background(Color.ccxSurfaceBase)
+        .background(Color.ccxSurfaceRaised)
         .navigationTitle("New Group")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { focused = true }
@@ -340,7 +325,7 @@ struct NewGroupSheet: View {
             }
         }
         .presentationDetents([.height(360), .large])
-        .presentationDragIndicator(.visible)
+        .sheetSurface()
     }
 }
 
@@ -383,13 +368,14 @@ struct MoveToGroupSheet: View {
                     Button { path.append("new") } label: {
                         Label("New Group…", systemImage: "folder.badge.plus")
                     }
+                    .listRowBackground(Color.ccxFillHover)
                     .disabled(store.isOffline)
                     .accessibilityIdentifier("moveGroup.new")
                 }
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(Color.ccxSurfaceBase)
+            .background(Color.ccxSurfaceRaised)
             .navigationTitle("Move to Group")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -400,7 +386,7 @@ struct MoveToGroupSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .sheetSurface()
         .accessibilityIdentifier("moveGroup.sheet")
     }
 
@@ -411,13 +397,13 @@ struct MoveToGroupSheet: View {
                 Spacer()
                 if selected {
                     Image(systemName: "checkmark").font(.system(size: Metrics.glyphRegular, weight: .semibold))
-                        .foregroundStyle(Color.ccxAccentDefault)
+                        .foregroundStyle(Color.ccxTextPrimary)
                 }
             }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .listRowBackground(Color.ccxSurfacePanel)
+        .listRowBackground(Color.ccxFillHover)
         .disabled(store.isOffline)
     }
 

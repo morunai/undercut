@@ -163,6 +163,26 @@ describe("pairing over HTTP", () => {
   });
 });
 
+test("a new token for the Mac's own clients leaves paired devices connected", async () => {
+  const { token } = await pairDevice("Kept");
+  const open = async (key: string) => {
+    const ws = new WebSocket(`${base.replace("http", "ws")}${ROUTES.events.path}`, {
+      headers: { authorization: `Bearer ${key}` },
+    } as never);
+    const closed: number[] = [];
+    ws.addEventListener("close", (e) => closed.push(e.code));
+    await new Promise((resolve) => ws.addEventListener("message", resolve, { once: true }));
+    return { ws, closed };
+  };
+  const [own, device] = [await open(TOKEN), await open(token)];
+  srv.setToken("n".repeat(43));
+  while (own.closed.length === 0) await Bun.sleep(5);
+  await Bun.sleep(50);
+  expect([own.closed, device.closed]).toEqual([[4401], []]);
+  srv.setToken(TOKEN);
+  device.ws.close();
+});
+
 describe("pairing on the Tailscale listener", () => {
   test("claim works without auth; administration does not exist there (404)", async () => {
     const p = makePairing();
@@ -198,6 +218,14 @@ describe("pairing on the Tailscale listener", () => {
     const res = await hit("POST", ROUTES.pairingClaim.path, {}, { code: offer.code, deviceName: "Phone" });
     expect(res?.status).toBe(202);
     expect(p.pending()[0]?.peer).toMatchObject({ address: "100.70.1.2", local: false });
+    // Paired anew, it is let in although its old key failed here again and again.
+    const health = (token: string) => hit("GET", ROUTES.health.path, { authorization: `Bearer ${token}` });
+    for (let i = 0; i < 11; i++) await health("old key");
+    expect((await health("old key"))?.status).toBe(429);
+    const { claimId, pollToken } = (await (res as Response).json()) as PairingClaimResponse;
+    p.approve(claimId);
+    const poll = (await (await hit("POST", ROUTES.pairingPoll.path, {}, { pollToken }))?.json()) as PairingPollResponse;
+    expect((await health(poll.token as string))?.status).toBe(200);
     p.dispose();
   });
 });

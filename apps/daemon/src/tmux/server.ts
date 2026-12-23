@@ -136,6 +136,15 @@ const LIVE_MOUSE: readonly (readonly [string, string])[] = [
   ["TripleClick1Pane", "select-line"],
 ];
 
+/**
+ * tmux's own middle click without its `paste -p`: what the mouse selected last (a tmux buffer) must not end up in a
+ * shell or in Claude by a stray click. A program that takes the mouse still gets it.
+ */
+const LIVE_MIDDLE_CLICK = [
+  ...["bind-key", "-T", "root", "MouseDown2Pane", "select-pane", "-t", "=", "\\;"],
+  ...["if-shell", "-F", "#{||:#{pane_in_mode},#{mouse_any_flag}}", "send-keys -M"],
+];
+
 /** The words of a binding as one command string (an if-shell branch). */
 function commandString(words: readonly string[]): string {
   return words.map((w) => (w === "\\;" ? ";" : /^[\w.-]+$/.test(w) ? w : `"${w}"`)).join(" ");
@@ -153,6 +162,7 @@ export function copyModeArgs(): string[] {
     args.push("if-shell", "-F", "#{||:#{pane_in_mode},#{mouse_any_flag}}", "send-keys -M");
     args.push(`copy-mode ; send-keys -X ${select} ; ${commandString(COPY)}`, ";");
   }
+  args.push(...LIVE_MIDDLE_CLICK, ";");
   for (const [key, otherwise] of LIVE_WHEEL) {
     args.push("bind-key", "-T", "root", key, "if-shell", "-F", COARSE_PROGRAM, ONE_IN_THREE, otherwise, ";");
   }
@@ -217,6 +227,8 @@ export class CliTmuxServer extends CliTmux implements TmuxServer {
       ...["set-option", "-s", "set-clipboard", "on", ";"],
       ...["set-option", "-g", "-w", "remain-on-exit", "on", ";"],
       ...["set-option", "-g", "history-limit", HISTORY_LIMIT, ";"],
+      // Around a window fitted to a smaller screen (the phone's): empty, not dots (tmux 3.3; -q for older ones).
+      ...["set-option", "-g", "-w", "-q", "fill-character", " ", ";"],
       ...["set-hook", "-g", "session-window-changed", RELEASE_HOOK, ";"],
       ...["set-hook", "-g", "client-attached", RELEASE_HOOK],
     ];

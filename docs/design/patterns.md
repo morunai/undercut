@@ -414,7 +414,7 @@ The real TUI shows the permission prompt in the terminal at the same moment the 
 - If the thread is not focused, a sticky toast with **Go to thread** appears (§12).
 - The user answers in the TUI.
 
-AskUserQuestion works the same way: the user answers in the TUI.
+AskUserQuestion works the same way in the terminal. The banner above the thread also has **Answer…**: a popover with every question, its options, a line for words of one's own and **Send Answer** (⌘↩). With a daemon that takes no answers (another Mac's, not updated) the popover only shows the choices and the button is **Show Terminal**.
 
 ## 12. Toasts
 
@@ -713,8 +713,10 @@ Only ⌘ chords are captured by the app, before xterm. Plain keys, ⌃ chords an
 - The body shows the tool and a short, truncated target.
 
 **Questions (AskUserQuestion):**
-- Show a read-only card with the question and **Open terminal**.
-- An interactive answer card comes later, only if M2 proves that answering through send-keys is reliable.
+- The card shows one question at a time ("Question 1 of 2", **Back**): options as rows with a radio button, or a checkbox when several may be chosen, then a line for words of one's own.
+- **Next**, on the last one **Send Answer**, once there is an answer. **Show Terminal** stands beside it.
+- What was picked stays until it is sent, also after a look at another thread.
+- The answer travels through the permission hook, never as keys sent to the terminal (ADR 0002 D15).
 
 ## 25. Background sheet
 
@@ -778,6 +780,6 @@ Only ⌘ chords are captured by the app, before xterm. Plain keys, ⌃ chords an
 1. **Interrupted hue.** We chose a muted warm grey with a stop glyph, so it reads as neither an error nor needs-input. Is that the right signal after recovery?
 2. **`msg #N` counting.** The fork breadcrumb needs a rule for N. The options are the ordinal of user turns before the fork point, or of all normalized messages. We propose user turns, because they are what the user remembers. M2 should decide when it implements the fork-point UUID (SPEC §4.3).
 3. **Controls without an API.** SPEC's layout shows `[■]` on shells, and the iOS composer needs Stop (interrupt), but SPEC §4.7 has no endpoint for either. Opening a dormant thread on iOS (§19) also needs a way to ask the daemon to resume it. Should these be hidden until endpoints exist, or should M2 add them?
-4. **iOS AskUserQuestion.** The interactive answer card depends on whether send-keys answering proves reliable in M2. Until then the card is read-only.
+4. **iOS AskUserQuestion.** Settled: the permission hook takes the answers, so the card is interactive (§24).
 5. **Agent strip with only main.** It can either collapse to zero height (more terminal) or always show the main chip (a stable layout). We lean towards collapsing on iOS and always showing it on desktop.
 6. **"Always allow" from the phone.** Claude Code supports a session-scoped `updatedPermissions` rule, but SPEC M6 asks only for Allow/Deny and ADR 0001 (S13) flags it as a policy choice. Should the iOS card offer it (never from the notification itself)?

@@ -51,6 +51,8 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Data/LiveDaemonClient.swift
         group: Shared
+      - path: ../ios/Ccx/Data/MacFile.swift
+        group: Shared
       - path: ../ios/Ccx/Data/DaemonConfig.swift
         group: Shared
       - path: ../ios/Ccx/Data/PtyConnection.swift
@@ -67,6 +69,22 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Model/ChatItems.swift
         group: Shared
+      - path: ../ios/Ccx/Model/TurnFolds.swift
+        group: Shared
+      - path: ../ios/Ccx/Model/SentAttachments.swift
+        group: Shared
+      - path: ../ios/Ccx/Model/SlashCommandIntent.swift
+        group: Shared
+      - path: ../ios/Ccx/Model/ClaudeQuestion.swift
+        group: Shared
+      - path: ../ios/Ccx/Model/ToolSections.swift
+        group: Shared
+      - path: ../ios/Ccx/Model/LineDiff.swift
+        group: Shared
+      - path: ../ios/Ccx/Model/ModelChoice.swift
+        group: Shared
+      - path: ../ios/Ccx/Model/SyntaxHighlight.swift
+        group: Shared
       - path: ../ios/Ccx/Views/Thread/MarkdownBlocks.swift
         group: Shared
       - path: ../ios/Ccx/Design/DesignTokens.swift
@@ -81,11 +99,19 @@ targets:
         group: Shared
       - path: ../ios/Ccx/Model/UsageMeters.swift
         group: Shared
+      - path: ../ios/Ccx/Model/UsagePace.swift
+        group: Shared
+      - path: ../ios/Ccx/Model/Inbox.swift
+        group: Shared
       - path: ../ios/Ccx/Model/ShellQuote.swift
         group: Shared
       - path: ../ios/Ccx/Model/WorkKind.swift
         group: Shared
       - path: ../ios/Ccx/Views/Components/ThreadIconTile.swift
+        group: Shared
+      - path: ../ios/Ccx/Views/Components/PullRequestBadge.swift
+        group: Shared
+      - path: ../ios/Ccx/Support/NetworkWatcher.swift
         group: Shared
       # The daemon the app installs (scripts/bundle-daemon.sh fills it before the build; folder reference).
       - path: CcxMac/Resources/daemon

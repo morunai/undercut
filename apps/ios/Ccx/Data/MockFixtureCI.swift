@@ -34,7 +34,7 @@ extension MockFixture {
         state.threads.append(Make.thread(
             id: CI.thread, project: project, title: "Spawn a subagent to review the CI failures", kind: .issue,
             status: .idle, createdAt: ago(3 * 3600), updatedAt: ago(30), branch: "main", cwd: "/Users/me/code/undercut"))
-        state.statuslines[CI.thread] = Make.statusline(CI.thread, model: "Opus 4.5", ctx: 52, h5: 31, d7: 12,
+        state.statuslines[CI.thread] = Make.statusline(CI.thread, model: "Opus 5.6", ctx: 52, h5: 31, d7: 12,
                                                         cost: 4.12, updatedAt: ago(5))
         state.agents.append(Make.agent(id: CI.agent, thread: CI.thread, kind: .subagent,
                                        label: "Fix emulation tests on Brave/arm64", status: .running,
@@ -199,7 +199,7 @@ extension MockFixture {
     }
 
     /// 2,000 messages (prose, tool runs, your prompts) for scrolling checks.
-    static func addLongThread(to state: inout DaemonState, project: String, now: Date, count: Int = 2000) {
+    static func addLongThread(to state: inout DaemonState, project: String, now: Date, count: Int = 2000, deepTurns: Bool = false) {
         let nowMs = now.epochMs
         let session = "ses_\(CI.longThread)"
         state.threads.append(Make.thread(
@@ -212,6 +212,25 @@ extension MockFixture {
             "The hook posts within **40 ms** on a warm daemon; the slow path is the first `bun` start after login.\n\n- cache the token\n- reuse the socket\n- skip the health check when the pid file is fresh",
             "Done. The fork tree survives `tmux kill-server`, and opening each tab resumes its latest session.",
         ]
+        // As in real work: a page holds a turn or two, folded into a few rows.
+        var turn = 0
+        while deepTurns, list.count < count {
+            let ts = nowMs - (count - list.count) * 20_000
+            func add(_ kind: TranscriptMessageKind, _ text: String) {
+                list.append(Make.message(kind, uuid: "long_\(list.count)", session: session, agentId: nil, ts: ts, text: text))
+            }
+            add(.user, turn.isMultiple(of: 3) ? String(repeating: "Look at this again, it is still not what I meant. ", count: 14) : "go on \(turn)")
+            for step in 0..<(20 + turn * 7 % 40) {
+                let id = "long_tool_\(list.count)"
+                if step.isMultiple(of: 6) { add(.assistantText, paragraphs[step % paragraphs.count]) }
+                list.append(Make.message(.toolUse, uuid: "long_\(list.count)", session: session, agentId: nil, ts: ts, name: "Bash", toolUseId: id,
+                                         input: ["command": .string("bun test --filter step\(step)")]))
+                list.append(Make.message(.toolResult, uuid: "long_\(list.count)", session: session, agentId: nil, ts: ts + 1000,
+                                         toolUseId: id, content: "42 pass", isError: false))
+            }
+            add(.assistantText, Array(repeating: paragraphs, count: count - list.count < 130 ? 1 : [30, 1, 60, 1][turn % 4]).joined().joined(separator: "\n\n"))
+            turn += 1
+        }
         var i = 0
         while list.count < count {
             let ts = nowMs - (count - list.count) * 20_000

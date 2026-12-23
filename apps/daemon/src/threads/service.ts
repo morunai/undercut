@@ -18,8 +18,9 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
-import { basename, isAbsolute } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type {
   AdoptCheckResponse,
   CreateGroupRequest,
@@ -48,12 +49,14 @@ import type {
   PromptResponse,
   RecoveryInfo,
   Session,
+  SetModelResponse,
   StateSnapshot,
   Thread,
   ThreadActivity,
   ThreadDeletePreview,
   ThreadGroup,
   ThreadIconSetBy,
+  ThreadPullRequests,
   ThreadStatus,
   TitleSource,
   UpdateGroupRequest,
@@ -66,6 +69,7 @@ import { type BranchGit, createBranchGit } from "../git/branches";
 import { checkoutOf } from "../git/common-dir";
 import { headBranch } from "../git/head";
 import { folderNameForBranch, isFolderName } from "../git/worktrees";
+import { statuslineForClients } from "../hooks/statusline";
 import type {
   Clock,
   DeleteThreadChoices,
@@ -85,12 +89,12 @@ import type {
   TmuxWindowInfo,
   WorktreeManager,
 } from "../interfaces";
-import { listChildRepos } from "../lanes/scan";
 import type { AuditLog } from "../permissions/audit";
+import { HOME_PROJECT_ID } from "../store/rows";
 import type { ThreadQueries } from "../store/sqlite";
 import { singleLine } from "../text";
 import { isThreadWindow } from "../tmux/adapter";
-import { PromptInjector } from "../tmux/inject";
+import { type ModelChoice, PromptInjector, type PromptTarget } from "../tmux/inject";
 import { createScreenInspector } from "../tmux/screen";
 import { createStoreForkSink, type DetectedFork, type ForkThreadSink } from "../transcripts/fork-sink";
 import {
@@ -122,9 +126,11 @@ import { ThreadGroups } from "./groups";
 import { forkSourceSession, type LaunchContext, threadCwd } from "./launch";
 import { KeyedLock } from "./lock";
 import { McpSpawnGuard, type McpSpawnLimits } from "./mcp-caps";
+import { claudeGone } from "./monitor";
 import { type IngestedTitle, SessionTitleSync, type TitleDelivery } from "./session-title";
 import { buildTerminalLaunch, buildThreadLaunch } from "./terminal";
 import { isPlaceholderTitle, projectTitles, promptTitle, uniqueTitle } from "./titles";
+import { lastLine, unreadAfter } from "./unread";
 
 /** What ThreadService needs from tmux: window ops plus pane-level control on the dedicated server. */
 export type ThreadTmux = TmuxAdapter &
@@ -143,14 +149,18 @@ export interface ThreadServiceDeps {
   bus: EventBus;
   ids: IdProvider;
   clock: Clock;
+  /** The user's home folder, where terminals of no project start. */
+  home?: string;
   /** A function when the daemon URL is only known after the server binds (ephemeral ports). */
   launch: LaunchContext | (() => LaunchContext);
   /** Worktrees go to `<root>/<repo-name>/<slug>`; default `<repo>/../.ccx-worktrees/...` (git/worktrees.ts). */
   worktreeRoot?: string;
   /** D25 gated injection. Default: PromptInjector over deps.tmux. */
-  injector?: Pick<PromptInjector, "inject" | "answerTrust">;
+  injector?: Pick<PromptInjector, "inject" | "answerTrust" | "interrupt" | "chooseModel">;
   /** D25.1: pending PermissionRequest cards of a thread (PermissionBroker). Default: none. */
   pendingPermissions?: (threadId: string) => number;
+  /** The turn may have ended without a Stop (NeedsInputWatcher.recheck). */
+  recheckTurn?: (threadId: string) => unknown;
   /** D4.5: whether a session's transcript exists (TranscriptTailer.locate). Default: assume it does. */
   sessionExists?: (sessionId: string) => Promise<boolean>;
   /** D30 probe after each launch: attempts × intervalMs of capture-pane. false disables. Default 20 × 500 ms. */
@@ -167,6 +177,8 @@ export interface ThreadServiceDeps {
   laneScan?: () => Promise<void>;
   /** Working indicators (ActivityMonitor.list) for snapshots. Absent → snapshots carry no `activities`. */
   activities?: () => ThreadActivity[];
+  /** Pull requests by thread (PullRequestTracker.list) for snapshots. */
+  pullRequests?: () => ThreadPullRequests[];
   /** The last recovery of this daemon run (StateSnapshot.recovery). */
   recovery?: () => RecoveryInfo | undefined;
   log?: (message: string, err?: unknown) => void;
@@ -230,7 +242,7 @@ type WindowState =
 
 export class DaemonThreadService implements ThreadService, ForkThreadSink {
   private readonly locks = new KeyedLock();
-  private readonly injector: Pick<PromptInjector, "inject" | "answerTrust">;
+  private readonly injector: Pick<PromptInjector, "inject" | "answerTrust" | "interrupt" | "chooseModel">;
   private readonly screen: ScreenInspector;
   private readonly forkSink: ForkThreadSink;
   private readonly probes = new Map<string, AbortController>();
@@ -280,7 +292,14 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   async createProject(req: CreateProjectRequest): Promise<CreateProjectResponse & { created: boolean }> {
     const { path: repoPath, kind } = await this.classify(req.repoPath);
     const existing = this.deps.store.getProjectByRepoPath(repoPath);
-    if (existing) return { project: existing, created: false };
+    if (existing) {
+      // A folder that became a repository since (`git init`): its next threads can have worktrees.
+      if (existing.home || kind !== "repo" || existing.kind !== "workspace")
+        return { project: existing, created: false };
+      const project = this.deps.store.updateProject(existing.id, { kind });
+      this.deps.bus.publish("project.updated", { project });
+      return { project, created: false };
+    }
     const project: Project = {
       id: this.deps.ids.newId("project"),
       name: label(req.name) || basename(repoPath),
@@ -372,7 +391,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   /**
    * ADR 0003 detection. Inside a git work tree → `repo`, registered at its canonical top level (a subdirectory
    * registers its repository: otherwise worktrees `<repo>/../.ccx-worktrees` would land inside the checkout).
-   * Else a folder with at least one child git repository → `workspace` at the folder's realpath.
+   * Any other folder → `workspace` at its realpath: claude runs there, with the git repositories inside it, if any.
    */
   private async classify(path: string): Promise<{ path: string; kind: ProjectKind }> {
     if (!isAbsolute(path)) throw new CcxError("bad_request", `repoPath must be absolute: ${path}`);
@@ -383,8 +402,52 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     // A linked worktree (made outside ccx, e.g. `git worktree add ../repo-feature`) registers its main repository:
     // one project per repository; open the worktree itself with CreateThreadRequest.worktreePath.
     if (top) return { path: checkoutOf(top)?.main ?? top, kind: "repo" };
-    if (listChildRepos(real).length > 0) return { path: real, kind: "workspace" };
-    throw new CcxError("bad_request", `${path} is neither a git repository nor a folder of git repositories`);
+    if (!statSync(real).isDirectory()) throw new CcxError("bad_request", `${path} is not a folder`);
+    if (dirname(real) === real) throw new CcxError("bad_request", "the whole disk cannot be a project");
+    // git is missing, or refuses this repository: as a plain folder its threads would all share one checkout.
+    if (existsSync(join(real, ".git"))) {
+      throw new CcxError("bad_request", `${path} is a git repository that git cannot read; try \`git status\` there`);
+    }
+    return { path: real, kind: "workspace" };
+  }
+
+  /** Project.home, made on first use. When the user has the home folder as a project already, that is it. */
+  private homeProject(): Project {
+    const repoPath = realpathSync(this.deps.home ?? homedir());
+    const existing = this.deps.store.getProject(HOME_PROJECT_ID) ?? this.deps.store.getProjectByRepoPath(repoPath);
+    if (existing) return existing;
+    this.deps.store.insertProject({
+      id: HOME_PROJECT_ID,
+      name: "Terminals",
+      repoPath,
+      kind: "workspace",
+      createdAt: this.deps.clock.now(),
+      pinned: false,
+    });
+    const project = this.requireProject(HOME_PROJECT_ID);
+    this.deps.bus.publish("project.created", { project });
+    return project;
+  }
+
+  /** A plain terminal belongs to no checkout, so it can change projects; what runs in it goes on where it is. */
+  private projectPatch(thread: Thread, projectId: string | null): ThreadPatch {
+    const project = projectId === null ? this.homeProject() : this.requireProject(projectId);
+    if (project.id === thread.projectId) return {};
+    if (thread.kind !== "terminal" || thread.unmanaged || thread.ownsWorktree) {
+      throw new CcxError("conflict", "only a plain terminal can move to another project");
+    }
+    if (this.deps.store.listThreads({ projectId: thread.projectId }).some((t) => t.parentThreadId === thread.id)) {
+      throw new CcxError("conflict", "this terminal has threads below it; move them to the top level first");
+    }
+    // Like a new terminal there: no worktree or branch of its own. Its folder (cwd) stays.
+    return {
+      projectId: project.id,
+      groupId: null,
+      parentThreadId: null,
+      worktreePath: "",
+      branch: "",
+      cwd: threadCwd(thread),
+    };
   }
 
   private async resolveProject(req: CreateThreadRequest): Promise<{ project: Project; created: boolean }> {
@@ -393,7 +456,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       if (!project) throw new CcxError("not_found", `project ${req.projectId} not found`);
       return { project, created: false };
     }
-    if (req.repoPath === undefined) throw new CcxError("bad_request", "projectId or repoPath is required");
+    if (req.home) return { project: this.homeProject(), created: false };
+    if (req.repoPath === undefined) throw new CcxError("bad_request", "projectId, repoPath or home is required");
     const name = req.projectName;
     return this.createProject(name === undefined ? { repoPath: req.repoPath } : { repoPath: req.repoPath, name });
   }
@@ -402,6 +466,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
 
   async createThread(req: CreateThreadRequest, origin: SpawnOrigin = {}): Promise<CreateThreadResponse> {
     const spawnedBy = origin.spawnedBy;
+    if (spawnedBy !== undefined && req.home) throw new CcxError("bad_request", "MCP spawns name a registered project");
     const release =
       spawnedBy === undefined
         ? undefined
@@ -423,6 +488,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     req: CreateThreadRequest,
     spawnedBy: string | undefined,
   ): Promise<CreateThreadResponse> {
+    if (req.home && req.kind !== "terminal") throw new CcxError("bad_request", "home is for terminals");
     if (req.kind === "terminal" && req.prompt !== undefined) {
       throw new CcxError("bad_request", "terminal threads take no prompt (type `claude` in the terminal)");
     }
@@ -787,39 +853,9 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return this.locks.run(threadId, async () => {
       const thread = this.requireManaged(threadId, "prompts");
       const win = await this.window(thread);
-      let claudeOwnsPane: (() => Promise<boolean>) | undefined;
-      if (thread.kind === "terminal") {
-        // Never type into a bare shell (the text would run as a command) or another program. The flag alone is not
-        // proof (a crashed claude sends no SessionEnd): the thread's own claude (the pid its hooks reported for the
-        // active session, else the only claude there) must be the terminal's foreground job, checked again right
-        // before the paste and before Enter.
-        const inspect = this.deps.paneInspector ?? systemPaneInspector;
-        const pid = win.kind === "running" ? win.panePid : undefined;
-        const snap = thread.claudeRunning && pid !== undefined ? await inspect(pid).catch(() => undefined) : undefined;
-        const expected = thread.activeSessionId ? this.deps.claudePids?.(thread.activeSessionId) : undefined;
-        const bound = snap ? boundClaude(snap, expected) : undefined;
-        if (!thread.claudeRunning || pid === undefined || bound === undefined) {
-          // Only a confirmed death clears the flag (the terminal was inspected: no claude on it at all). A claude
-          // that is suspended or behind another job, or a failed inspection, keeps it: the next prompt re-checks.
-          if (thread.claudeRunning && snap && terminalClaudes(snap).length === 0) this.clearClaudeRunning(threadId);
-          throw new CcxError("conflict", promptRefusal(threadId, thread.claudeRunning === true, snap));
-        }
-        claudeOwnsPane = async () => {
-          const now = await inspect(pid).catch(() => undefined);
-          return now !== undefined && foregroundClaudes(now).includes(bound);
-        };
-      }
+      const claudeOwnsPane = await this.claudeGuard(thread, win);
       if (win.kind === "running") {
-        return this.injector.inject(
-          {
-            threadId,
-            paneId: win.paneId,
-            status: thread.status,
-            permissionPending: (this.deps.pendingPermissions?.(threadId) ?? 0) > 0,
-            ...(claudeOwnsPane ? { claudeOwnsPane } : {}),
-          },
-          req,
-        );
+        return this.injector.inject(this.promptTarget(thread, win.paneId, claudeOwnsPane), req, { makeRoom: true });
       }
       if (req.submit === false) {
         throw new CcxError("conflict", `thread ${threadId} is not running; open it before pasting without submit`);
@@ -829,6 +865,65 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       // into a TUI that may still show the trust dialog).
       await this.start(thread, win, req.text, req.asCommand === true);
       return { ok: true, delivery: "launched" };
+    });
+  }
+
+  private promptTarget(thread: Thread, paneId: string, claudeOwnsPane?: () => Promise<boolean>): PromptTarget {
+    return {
+      threadId: thread.id,
+      paneId,
+      status: thread.status,
+      permissionPending: (this.deps.pendingPermissions?.(thread.id) ?? 0) > 0,
+      ...(claudeOwnsPane ? { claudeOwnsPane } : {}),
+    };
+  }
+
+  /** Terminal threads: refuses unless the thread's own claude is the foreground job; the result checks it again. */
+  private async claudeGuard(thread: Thread, win: WindowState): Promise<(() => Promise<boolean>) | undefined> {
+    if (thread.kind !== "terminal") return undefined;
+    // Never type into a bare shell (the text would run as a command) or another program. The flag alone is not
+    // proof (a crashed claude sends no SessionEnd): the thread's own claude (the pid its hooks reported for the
+    // active session, else the only claude there) must be the terminal's foreground job, checked again right
+    // before the paste and before Enter.
+    const inspect = this.deps.paneInspector ?? systemPaneInspector;
+    const pid = win.kind === "running" ? win.panePid : undefined;
+    const snap = thread.claudeRunning && pid !== undefined ? await inspect(pid).catch(() => undefined) : undefined;
+    const expected = thread.activeSessionId ? this.deps.claudePids?.(thread.activeSessionId) : undefined;
+    const bound = snap ? boundClaude(snap, expected) : undefined;
+    if (!thread.claudeRunning || pid === undefined || bound === undefined) {
+      // Only a confirmed death clears the flag (the terminal was inspected: no claude on it at all). A claude
+      // that is suspended or behind another job, or a failed inspection, keeps it: the next prompt re-checks.
+      if (thread.claudeRunning && snap && terminalClaudes(snap).length === 0) this.clearClaudeRunning(thread.id);
+      throw new CcxError("conflict", promptRefusal(thread.id, thread.claudeRunning === true, snap));
+    }
+    return async () => {
+      const now = await inspect(pid).catch(() => undefined);
+      return now !== undefined && foregroundClaudes(now).includes(bound);
+    };
+  }
+
+  async chooseModel(threadId: string, choice: ModelChoice): Promise<SetModelResponse> {
+    return this.locks.run(threadId, async () => {
+      const thread = this.requireManaged(threadId, "choosing a model");
+      const win = await this.window(thread);
+      if (win.kind !== "running") throw new CcxError("conflict", `thread ${threadId} is not running; open it first`);
+      const claudeOwnsPane = await this.claudeGuard(thread, win);
+      return this.injector.chooseModel(this.promptTarget(thread, win.paneId, claudeOwnsPane), choice);
+    });
+  }
+
+  async interruptThread(threadId: string): Promise<void> {
+    await this.locks.run(threadId, async () => {
+      const thread = this.requireManaged(threadId, "interrupt");
+      const win = await this.window(thread);
+      if (win.kind !== "running") return;
+      if (thread.kind === "terminal" && !thread.claudeRunning) return;
+      const claudeOwnsPane = await this.claudeGuard(thread, win);
+      await this.injector.interrupt(
+        this.promptTarget(thread, win.paneId, claudeOwnsPane),
+        // An interrupted turn sends no Stop.
+        () => this.deps.recheckTurn?.(threadId),
+      );
     });
   }
 
@@ -1049,8 +1144,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
 
   /** A terminal's claude is gone without a SessionEnd (crash, kill): drop the stale flag. */
   private clearClaudeRunning(threadId: string): void {
-    const updated = this.deps.store.updateThread(threadId, { claudeRunning: false });
-    this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+    claudeGone({ store: this.deps.store, bus: this.deps.bus, threads: this }, threadId);
   }
 
   /**
@@ -1181,6 +1275,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       if (current.awaitingTrust) {
         const updated = this.deps.store.updateThread(threadId, { awaitingTrust: false });
         this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+        if (updated.status === "needs_input") this.setStatus(threadId, "idle");
       }
     });
   }
@@ -1204,7 +1299,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       recovering,
       ...(name ? { name } : {}),
     });
-    if (thread.kind === "terminal" && thread.claudeRunning && !recovering) {
+    if (thread.kind === "terminal" && thread.claudeRunning && !(recovering && mode.kind === "resume")) {
       const cleared = this.deps.store.updateThread(thread.id, { claudeRunning: false });
       this.deps.bus.publish("thread.updated", { thread: cleared }, thread.id);
     }
@@ -1312,6 +1407,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
           if (!thread.awaitingTrust) {
             const updated = this.deps.store.updateThread(threadId, { awaitingTrust: true });
             this.deps.bus.publish("thread.updated", { thread: updated }, threadId);
+            // It waits for the user like any other question: lists, counts and notifications go by the status.
+            this.setStatus(threadId, "needs_input");
           }
           return;
         }
@@ -1360,7 +1457,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       const worktree = plan.worktree;
       if (worktree?.action === "remove") {
         worktreeRemoved = await this.ignoreNotFound(() =>
-          wm.remove(project.repoPath, worktree.path, { force: plan.discard }),
+          wm.remove(project.repoPath, worktree.path, { force: plan.discard, submodules: true }),
         );
         const planned = plan.branch;
         if (planned?.action === "delete") {
@@ -1538,6 +1635,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     if (win.kind !== "running" || win.panePid === undefined) return [];
     const snap = await (this.deps.paneInspector ?? systemPaneInspector)(win.panePid).catch(() => undefined);
     if (!snap) return [];
+    const idle = shellIdle(snap);
     return snap.processes
       .filter((p) => p.pid === snap.leader.pid || p.pgid === snap.leader.tpgid || isClaudeCommand(p.comm, p.args))
       .map((p) => {
@@ -1547,7 +1645,8 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
             ? "shell"
             : "program";
         const command = what === "claude" ? "claude" : (p.args || p.comm).replace(/^-/, "").slice(0, 120);
-        return { pid: p.pid, what, command };
+        const foreground = !idle && p.pgid === snap.leader.tpgid;
+        return { pid: p.pid, what, command, ...(foreground ? { foreground } : {}) };
       });
   }
 
@@ -1788,17 +1887,20 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       patch.icon = req.icon === null ? null : { kind: req.icon, setBy: by };
     }
     if (req.pinned !== undefined) patch.pinned = req.pinned;
+    if ((req.read || req.done) && before.unread) patch.unread = null;
     if (req.done === true && before.status !== "done") patch.status = "done";
     // Q8: `done` is user-set; clearing it falls back to idle (or exited after a recorded exit). The pane
     // monitor corrects dormant/exited from tmux within seconds.
     if (req.done === false && before.status === "done")
       patch.status = before.exitCode !== undefined ? "exited" : "idle";
     if (req.parentThreadId !== undefined) Object.assign(patch, this.movePatch(before, req.parentThreadId));
+    if (req.projectId !== undefined) Object.assign(patch, this.projectPatch(before, req.projectId));
     // Checked before anything changes: a group of the same project (null: ungrouped).
-    if (req.groupId !== undefined && req.groupId !== null) this.groups.check(req.groupId, before.projectId);
+    if (req.groupId) this.groups.check(req.groupId, patch.projectId ?? before.projectId);
     const patched = Object.keys(patch).length > 0;
     if (!patched && req.groupId === undefined) {
-      if (req.done !== undefined || req.icon !== undefined) return before;
+      const alreadySo = [req.done, req.icon, req.read, req.projectId].some((v) => v !== undefined);
+      if (alreadySo) return before;
       throw new CcxError("bad_request", "nothing to update");
     }
     // A move in the tree or to a group changes the group of other threads too (forks follow their root).
@@ -1820,6 +1922,10 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
       );
     }
     this.deps.bus.publish("thread.updated", { thread }, thread.id);
+    // Reopened in the middle of a turn: the screen tells.
+    if (patch.status === "idle" && (thread.kind !== "terminal" || thread.claudeRunning)) {
+      this.deps.recheckTurn?.(threadId);
+    }
     if (groupsBefore) {
       for (const other of this.deps.store.listThreads({ projectId: before.projectId })) {
         if (other.id !== threadId && groupsBefore.get(other.id) !== other.groupId) {
@@ -1955,9 +2061,27 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
   setStatus(threadId: string, status: ThreadStatus): Thread {
     const before = this.requireThread(threadId);
     if (before.status === status) return before;
-    const thread = this.deps.store.updateThread(threadId, { status });
+    const unread = unreadAfter(before, status, this.deps.clock.now());
+    // Claude quit at the question whether to trust the folder.
+    const asked = before.awaitingTrust === true && (status === "exited" || status === "dormant");
+    const thread = this.deps.store.updateThread(threadId, {
+      status,
+      ...(unread !== undefined ? { unread } : {}),
+      ...(asked ? { awaitingTrust: false } : {}),
+    });
     this.deps.bus.publish("thread.status", { threadId, status, previousStatus: before.status }, threadId);
+    if (unread !== undefined || asked) this.deps.bus.publish("thread.updated", { thread }, threadId);
     return thread;
+  }
+
+  /** Claude finished a turn with this reply: unread until an app shows the thread (Thread.unread). */
+  turnFinished(threadId: string, reply: string, at: number): void {
+    const before = this.deps.store.getThread(threadId);
+    // An outside session is read in its own terminal.
+    if (!before || before.unmanaged || before.status === "done") return;
+    const text = lastLine(reply);
+    const thread = this.deps.store.updateThread(threadId, { unread: { at, ...(text ? { text } : {}) } });
+    this.deps.bus.publish("thread.updated", { thread }, threadId);
   }
 
   sessionStarted(session: Session): Thread {
@@ -2040,9 +2164,11 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return {
       ...state,
       projects,
+      statuslines: state.statuslines.map(statuslineForClients),
       ...(this.deps.lanes ? { lanes: this.deps.lanes() } : {}),
       ...(this.deps.projectWorktrees ? { worktrees: this.deps.projectWorktrees.list() } : {}),
       ...(this.deps.activities ? { activities: this.deps.activities() } : {}),
+      ...(this.deps.pullRequests ? { pullRequests: this.deps.pullRequests() } : {}),
       ...(this.deps.recovery?.() ? { recovery: this.deps.recovery() as RecoveryInfo } : {}),
     };
   }

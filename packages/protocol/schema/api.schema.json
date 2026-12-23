@@ -629,14 +629,14 @@
     },
     "CreateProjectRequest": {
       "title": "CreateProjectRequest",
-      "description": "POST /v1/projects. Registers a git repository or a workspace folder (a non-git folder containing git repositories, ADR 0003; detected automatically); answers 200 with the existing project if the path is already registered, else 201.",
+      "description": "POST /v1/projects. Registers a git repository or any other folder as a workspace (ADR 0003; detected automatically); a workspace that is a git repository by now becomes a `repo`; answers 200 with the existing project if the path is already registered, else 201.",
       "type": "object",
       "additionalProperties": false,
       "required": ["repoPath"],
       "properties": {
         "repoPath": {
           "type": "string",
-          "description": "Absolute path of a git repository (a subdirectory registers its repository) or of a workspace folder."
+          "description": "Absolute path of a git repository (a subdirectory registers its repository) or of any other folder."
         },
         "name": {
           "type": "string",
@@ -807,7 +807,7 @@
     },
     "CreateThreadRequest": {
       "title": "CreateThreadRequest",
-      "description": "POST /v1/threads. Exactly one of projectId / repoPath is required; repoPath registers the project if unknown.",
+      "description": "POST /v1/threads. Exactly one of projectId / repoPath / home is required; repoPath registers the project if unknown.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -817,6 +817,11 @@
         "repoPath": {
           "type": "string",
           "description": "Absolute path of a git repository or workspace folder."
+        },
+        "home": {
+          "type": "boolean",
+          "enum": [true],
+          "description": "A terminal of its own, in the home folder and in no project of the user (Project.home). Only with kind `terminal`. Daemons with the `terminals.home` capability."
         },
         "projectName": {
           "type": "string",
@@ -914,9 +919,18 @@
           "type": "boolean",
           "description": "true marks the thread `done` (user-set only, Q8); false reopens it (status recomputed: idle, exited or dormant)."
         },
+        "read": {
+          "type": "boolean",
+          "enum": [true],
+          "description": "The user has seen the thread: clears Thread.unread in every app. Daemons with the `thread.unread` capability."
+        },
         "parentThreadId": {
           "type": ["string", "null"],
           "description": "Move the thread in the tree. null: to the top level (sets `userDetached`, so fork auto-detection never nests it again). A thread id: nest under that thread (same project, not itself, not one of its own descendants; else 400 `bad_request`); clears `userDetached`. kind and fork point are unchanged."
+        },
+        "projectId": {
+          "type": ["string", "null"],
+          "description": "Move a plain terminal to another project; null: out of every project (Project.home). It becomes ungrouped and top-level unless groupId says otherwise; its shell goes on in the folder it is in. 409 for any other thread, for one with a worktree of its own and for one with threads below it. Daemons with the `terminals.home` capability."
         },
         "groupId": {
           "type": ["string", "null"],
@@ -937,7 +951,7 @@
     },
     "PromptRequest": {
       "title": "PromptRequest",
-      "description": "POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while the thread is busy or a dialog is on screen; delivered as a bracketed paste, then Enter after a second screen check. A dormant/exited thread is started with the prompt as claude's argument.",
+      "description": "POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while a dialog is on screen, or while the thread is busy unless `whileWorking` is set; delivered as a bracketed paste, then Enter after a second screen check. A dormant/exited thread is started with the prompt as claude's argument.",
       "type": "object",
       "additionalProperties": false,
       "required": ["text"],
@@ -952,8 +966,17 @@
         "asCommand": {
           "type": "boolean",
           "description": "Send text starting with `/` or `!` as a TUI command (Q10). Default false: a leading `/` is prefixed with a space so it reaches the model as a prompt."
+        },
+        "whileWorking": {
+          "$ref": "#/$defs/PromptWhileWorking"
         }
       }
+    },
+    "PromptWhileWorking": {
+      "title": "PromptWhileWorking",
+      "description": "What to do when Claude is in the middle of a turn (absent: refuse with 409). `queue` = Claude Code queues the prompt and reads it at its next step or when the turn ends; `interrupt` = the turn is stopped and Claude reads it now. No effect when Claude is idle. Daemons with the capability `thread.interrupt`.",
+      "type": "string",
+      "enum": ["queue", "interrupt"]
     },
     "ForkThreadRequest": {
       "title": "ForkThreadRequest",
@@ -1104,6 +1127,10 @@
         "command": {
           "type": "string",
           "description": "e.g. `claude`, `zsh`, `npm run dev`."
+        },
+        "foreground": {
+          "type": "boolean",
+          "description": "It has the tab's keyboard now: what is typed goes to it, not to the shell's prompt. Absent: the shell itself, or something it keeps in the background."
         }
       }
     },
@@ -1139,6 +1166,11 @@
         "defaultChecked": {
           "type": "boolean",
           "description": "Default of the \"Remove the folder\" checkbox: owned, clean, no git-ignored files Git cannot restore (ignoredFiles; build output does not count), not shared, still the checkout ccx made."
+        },
+        "looseCommits": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Commits that go with the folder: made on no branch (a detached HEAD), or in a submodule and not pushed. Present → the folder is kept by default (`reason: unmerged`), and removing it needs `discardChanges` (409 `worktree_dirty` otherwise)."
         },
         "dirtyFiles": {
           "type": "integer",
@@ -1584,6 +1616,204 @@
         }
       }
     },
+    "ClaudeModel": {
+      "title": "ClaudeModel",
+      "description": "One model Claude Code offers, as a row of its own picker.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "efforts"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "What SetModelRequest.model takes: `default`, `opus`."
+        },
+        "name": {
+          "type": "string",
+          "description": "`Default (recommended)`, `Opus`."
+        },
+        "description": {
+          "type": "string",
+          "description": "`Opus 5.6 · For complex work and everyday tasks · …`"
+        },
+        "modelId": {
+          "type": "string",
+          "description": "The model it stands for now; compare with Statusline.modelId."
+        },
+        "efforts": {
+          "type": "array",
+          "description": "Effort levels it has, lowest first; empty when it has none.",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ListModelsResponse": {
+      "title": "ListModelsResponse",
+      "description": "GET /v1/models (capability `thread.model`): the models Claude Code offers this account, in its order.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["models"],
+      "properties": {
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClaudeModel"
+          }
+        }
+      }
+    },
+    "SetModelRequest": {
+      "title": "SetModelRequest",
+      "description": "POST /v1/threads/:id/model. `model`, `effort` or both, for this session only.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "ClaudeModel.id. Absent: the model stays."
+        },
+        "effort": {
+          "type": "string",
+          "pattern": "^[a-z]{1,20}$",
+          "description": "One of the model's ClaudeModel.efforts. Absent: left to Claude Code."
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Answer yes when Claude Code asks whether to switch (see SetModelResponse.confirm). Default false."
+        }
+      }
+    },
+    "SetModelResponse": {
+      "title": "SetModelResponse",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["applied"],
+      "properties": {
+        "applied": {
+          "type": "boolean",
+          "description": "false: nothing was changed, see `confirm`."
+        },
+        "confirm": {
+          "type": "string",
+          "description": "What Claude Code asks before it switches (the conversation is read again without its cache). Show it, and send the request again with `confirm: true`."
+        }
+      }
+    },
+    "ThreadChangesResponse": {
+      "title": "ThreadChangesResponse",
+      "description": "GET /v1/threads/:id/changes (capability `thread.changes`).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId"],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "changes": {
+          "$ref": "#/$defs/ThreadChanges",
+          "description": "Absent: the thread's folder is not in a git repository (a workspace's root)."
+        }
+      }
+    },
+    "ThreadChanges": {
+      "title": "ThreadChanges",
+      "description": "What the work in a thread's folder changed, read with git. `fileCount` / `added` / `removed` compare the files as they are now (commits, uncommitted and untracked work) with the point where the branch left `base`; without a `base` they are the uncommitted work.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["folder", "files", "fileCount", "added", "removed", "uncommitted", "readAt"],
+      "properties": {
+        "folder": {
+          "type": "string",
+          "description": "Top level of the checkout; `files` paths are relative to it."
+        },
+        "branch": {
+          "type": "string",
+          "description": "Branch checked out there; absent when detached."
+        },
+        "base": {
+          "type": "string",
+          "description": "What it is compared with: the default branch (`main`), or its remote copy (`origin/main`) when the default branch itself is checked out. Absent when there is neither, or nothing in common."
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangedFile"
+          },
+          "description": "By path, at most 500: `fileCount` counts all."
+        },
+        "fileCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "added": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uncommitted": {
+          "$ref": "#/$defs/ChangeCount",
+          "description": "Of that, what no commit holds yet (untracked files included, git-ignored ones not)."
+        },
+        "partial": {
+          "type": "boolean",
+          "description": "Too much to read all of it: the counts are at least this much. Absent = false."
+        },
+        "readAt": {
+          "type": "integer",
+          "description": "Unix epoch ms of the read (answers may be a few seconds old)."
+        }
+      }
+    },
+    "ChangeCount": {
+      "title": "ChangeCount",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["files", "added", "removed"],
+      "properties": {
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "added": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "ChangedFile": {
+      "title": "ChangedFile",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Relative to `ThreadChanges.folder`; a renamed file's new path."
+        },
+        "added": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Lines added; absent (with `removed`) for a binary file or an untracked one too large to count."
+        },
+        "removed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uncommitted": {
+          "type": "boolean",
+          "description": "Has work no commit holds yet. Absent = false."
+        }
+      }
+    },
     "ListTerminalsResponse": {
       "title": "ListTerminalsResponse",
       "description": "GET /v1/threads/:id/terminals: the thread's child terminals, oldest first.",
@@ -1993,6 +2223,23 @@
         }
       }
     },
+    "ClaudeLaunchSettings": {
+      "title": "ClaudeLaunchSettings",
+      "description": "GET/PUT /v1/settings/claude (capability `settings.claude`): how ccx starts Claude Code in its threads. Both are off by default. Changed on the Mac itself only, and used from the next start of a thread's claude on.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skipPermissions", "skipLastChecks"],
+      "properties": {
+        "skipPermissions": {
+          "type": "boolean",
+          "description": "`--dangerously-skip-permissions`: Claude does everything without asking."
+        },
+        "skipLastChecks": {
+          "type": "boolean",
+          "description": "`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`: also what Claude Code still asks about then (dangerous rm commands, Claude in Chrome). Only with `skipPermissions`; false in the answer without it."
+        }
+      }
+    },
     "ListLanesResponse": {
       "title": "ListLanesResponse",
       "description": "GET /v1/lanes[?threadId=&projectId=]. Lanes of workspace projects (ADR 0003), oldest first.",
@@ -2110,6 +2357,16 @@
           "type": "string",
           "maxLength": 2000,
           "description": "Deny reason shown to Claude (ignored for allow)."
+        },
+        "answers": {
+          "type": "object",
+          "maxProperties": 16,
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "description": "The answers to an AskUserQuestion request, by the text of the question: the label of the chosen option, several joined with `, `, or words of one's own. Allowing such a request needs one for each of its questions (400 otherwise, and for any other tool). Capability `permission.answers`."
         }
       }
     },
@@ -2193,9 +2450,9 @@
     },
     "PromptDelivery": {
       "title": "PromptDelivery",
-      "description": "`submitted` = pasted and Enter sent (confirmed later by UserPromptSubmit); `pending` = a dialog appeared after pasting, the text waits in the input box without Enter; `launched` = passed as the initial prompt of a newly started claude.",
+      "description": "`submitted` = pasted and Enter sent (confirmed later by UserPromptSubmit); `pending` = a dialog appeared after pasting, the text waits in the input box without Enter; `launched` = passed as the initial prompt of a newly started claude; `queued` = sent while Claude works, it waits in Claude Code's queue (only with `whileWorking`).",
       "type": "string",
-      "enum": ["submitted", "pending", "launched"]
+      "enum": ["submitted", "pending", "launched", "queued"]
     },
     "PromptResponse": {
       "title": "PromptResponse",
@@ -2225,6 +2482,11 @@
         },
         "interrupt": {
           "type": "boolean"
+        },
+        "updatedInput": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Only with `allow`, for the two tools Claude Code goes on asking about without it: AskUserQuestion (the input of the call with the `answers` of a person) and ExitPlanMode (the input of the call, unchanged)."
         }
       }
     },
@@ -2244,7 +2506,7 @@
     },
     "PermissionHookOutput": {
       "title": "PermissionHookOutput",
-      "description": "What the PermissionRequest hook prints on stdout, verbatim (ADR 0001 D13). `{}` = no decision: Claude Code keeps its TUI prompt. Never `updatedInput`/`updatedPermissions` (ADR 0002 D15).",
+      "description": "What the PermissionRequest hook prints on stdout, verbatim (ADR 0001 D13). `{}` = no decision: Claude Code keeps its TUI prompt. Never `updatedPermissions`; `updatedInput` only for a question or a plan (ADR 0002 D15).",
       "type": "object",
       "additionalProperties": false,
       "properties": {

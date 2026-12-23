@@ -39,10 +39,10 @@ enum HumanError {
             case 401:
                 return .init(sentence: "Your Mac no longer accepts this iPhone's key. Pair again.", details: details)
             case 404:
-                return .init(sentence: "It no longer exists on your Mac (deleted, or the daemon restarted without it).",
+                return .init(sentence: "It no longer exists on your Mac.",
                              details: details)
-            case 409, 400:
-                // The daemon's 409/400 messages are sentences meant for people; only the ids go.
+            case 409, 400, 410:
+                // The daemon's messages for these are sentences meant for people; only the ids go.
                 return .init(sentence: sentence(stripIds(fromDaemonMessage(e) ?? raw)), details: details)
             case 429:
                 return .init(sentence: "Too many attempts. Wait a few minutes, then try again.", details: details)
@@ -80,6 +80,11 @@ enum HumanError {
                          details: String(describing: error))
         }
         return .init(sentence: sentence(stripIds(error.localizedDescription)), details: String(describing: error))
+    }
+
+    /// The answer was lost, not the request: what was asked for may have happened.
+    static func mayHaveArrived(_ error: any Error) -> Bool {
+        [.timedOut, .networkConnectionLost].contains((error as? URLError)?.code)
     }
 
     /// Removes ccx ids (`thr_01…`, `prj_…`, `ses_…`, `pcl_…`, `dev_…`, `pty-…`) and tidies what is left:

@@ -18,12 +18,14 @@ extension Project: Identifiable, @unchecked Sendable {}
 extension Thread: Identifiable, @unchecked Sendable {}
 extension Session: Identifiable, @unchecked Sendable {}
 extension RecoveryInfo: @unchecked Sendable {}
+extension DirListResponse: @unchecked Sendable {}
 extension Agent: Identifiable, @unchecked Sendable {}
 extension Statusline: @unchecked Sendable {}
 extension PermissionRequest: Identifiable, @unchecked Sendable {}
 extension Lane: Identifiable, @unchecked Sendable {}
 extension ThreadActivity: @unchecked Sendable {}
 extension ThreadActivityState: @unchecked Sendable {}
+extension PromptWhileWorking: @unchecked Sendable {}
 extension PtyServerMessage: @unchecked Sendable {}
 extension PtyClientMessage: @unchecked Sendable {}
 extension StateSnapshot: @unchecked Sendable {}
@@ -32,6 +34,9 @@ extension TranscriptMessage: Identifiable, @unchecked Sendable {
 }
 extension TranscriptPage: @unchecked Sendable {}
 extension PromptResponse: @unchecked Sendable {}
+extension ClaudeModel: @unchecked Sendable {}
+extension SetModelRequest: @unchecked Sendable {}
+extension SetModelResponse: @unchecked Sendable {}
 extension PromptDelivery: @unchecked Sendable {}
 extension Event: @unchecked Sendable {}
 extension PairingPayload: @unchecked Sendable, Equatable {
@@ -45,10 +50,11 @@ extension PairingClaimStatus: @unchecked Sendable {}
 extension DeleteWorktreePlan {
     static func make(action: DeleteWorktreePlanAction, defaultChecked: Bool?, dirtyFiles: Int?, owned: Bool?, path: String,
                      reason: DeleteWorktreePlanReason?, reasonText: String?, sharedWith: [String]?,
-                     ignoredFiles: [String]? = nil, ignoredCount: Int? = nil, buildOutput: [String]? = nil) -> DeleteWorktreePlan {
+                     ignoredFiles: [String]? = nil, ignoredCount: Int? = nil, buildOutput: [String]? = nil,
+                     looseCommits: Int? = nil) -> DeleteWorktreePlan {
         DeleteWorktreePlan(action: action, buildOutput: buildOutput, defaultChecked: defaultChecked, dirtyFiles: dirtyFiles,
-                           ignoredCount: ignoredCount, ignoredFiles: ignoredFiles, owned: owned, path: path, reason: reason,
-                           reasonText: reasonText, sharedWith: sharedWith)
+                           ignoredCount: ignoredCount, ignoredFiles: ignoredFiles, looseCommits: looseCommits, owned: owned,
+                           path: path, reason: reason, reasonText: reasonText, sharedWith: sharedWith)
     }
 
     /// Git-ignored files Git cannot restore (`.env.local`, local data): removing the folder loses them.
@@ -152,6 +158,8 @@ extension TranscriptMessageKind: @unchecked Sendable {}
 extension SessionSource: @unchecked Sendable {}
 extension EventType: @unchecked Sendable {}
 extension ProjectKind: @unchecked Sendable {}
+extension PathStatResponse: @unchecked Sendable {}
+extension DirEntryKind: @unchecked Sendable {}
 
 // MARK: - Dates (the protocol uses Unix epoch milliseconds)
 
@@ -175,6 +183,8 @@ extension Thread {
 
 extension Project {
     var isWorkspace: Bool { kind == .workspace }
+    /// No git here: neither a repository nor any inside it.
+    var isPlainFolder: Bool { isWorkspace && childRepoCount == 0 }
 }
 
 extension Lane {
@@ -346,6 +356,10 @@ extension DeleteBranchPlan {
     }
 }
 
+extension DeleteProcess {
+    init(command: String, pid: Int, what: What) { self.init(command: command, foreground: nil, pid: pid, what: what) }
+}
+
 extension ThreadDeletePreview {
     static func make(blocked: String?, branch: DeleteBranchPlan?, childrenMovedToTopLevel: [String], closesTab: Bool,
                      conversationKept: Bool, kind: ThreadKind, mainRepoTouched: Bool, newWorktreeOwner: String?,
@@ -371,9 +385,10 @@ extension StateSnapshot {
     /// The fields the app uses; newer optional fields (worktrees, …) stay absent.
     static func make(activities: [ThreadActivity]?, agents: [Agent], lanes: [Lane]?, permissions: [PermissionRequest],
                      projects: [Project], recovery: RecoveryInfo?, seq: Int, sessions: [Session], statuslines: [Statusline],
-                     threads: [Thread], terminals: [AuxTerminal]? = nil, groups: [ThreadGroup]? = nil) -> StateSnapshot {
+                     threads: [Thread], terminals: [AuxTerminal]? = nil, groups: [ThreadGroup]? = nil,
+                     pullRequests: [ThreadPullRequests]? = nil) -> StateSnapshot {
         StateSnapshot(activities: activities, agents: agents, groups: groups, lanes: lanes, permissions: permissions,
-                      projects: projects, recovery: recovery, seq: seq, sessions: sessions, statuslines: statuslines,
+                      projects: projects, pullRequests: pullRequests, recovery: recovery, seq: seq, sessions: sessions, statuslines: statuslines,
                       terminals: terminals, threads: threads, worktrees: nil)
     }
 }
@@ -407,10 +422,13 @@ extension RecoveryInfo {
 
 extension Project {
     static func make(createdAt: Int, id: String, kind: ProjectKind?, name: String, pinned: Bool, repoPath: String,
-                     childRepos: [String]? = nil, childRepoCount: Int? = nil) -> Project {
-        Project(childRepoCount: childRepoCount, childRepos: childRepos, createdAt: createdAt, id: id, kind: kind, name: name,
+                     childRepos: [String]? = nil, childRepoCount: Int? = nil, home: Bool? = nil) -> Project {
+        Project(childRepoCount: childRepoCount, childRepos: childRepos, createdAt: createdAt, home: home, id: id, kind: kind, name: name,
                 pinned: pinned, repoPath: repoPath)
     }
+
+    /// The place of terminals that belong to no project ("Terminals").
+    var isHome: Bool { home == true }
 
     /// "3 repos · 1 lane": the git repositories in the workspace folder (`childRepoCount`, whether or not a lane
     /// exists in them) and its lanes. Older daemons: the repos its lanes span. "workspace" when nothing is known.
@@ -420,7 +438,7 @@ extension Project {
         var parts: [String] = []
         if repos > 0 { parts.append("\(repos) repo\(repos == 1 ? "" : "s")") }
         if !own.isEmpty { parts.append("\(own.count) lane\(own.count == 1 ? "" : "s")") }
-        return parts.isEmpty ? "workspace" : parts.joined(separator: " · ")
+        return parts.isEmpty ? (isPlainFolder ? "no git" : "workspace") : parts.joined(separator: " · ")
     }
 }
 

@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 
 /// The main window: translucent sidebar, tab bar in the title-bar row, the selected tab, optional inspector.
@@ -24,31 +25,7 @@ struct MainView: View {
                 }
                 VStack(spacing: 0) {
                     TabBarView()
-                    if let f = model.daemon.foreign, !model.daemon.showsOnboarding {
-                        Banner(symbol: "arrow.triangle.2.circlepath", tint: .ccxStatusWorkingDot,
-                               title: "Another \(Brand.name) daemon is running (pid \(String(f.pid))\(f.version.map { ", version \($0)" } ?? ""))",
-                               detail: "It was started outside the app, so \(Brand.name) can't keep it updated or restart it after a crash. Switching over stops it; your Claude sessions keep running.") {
-                            Button("Not Now") { model.daemon.dismissForeign() }.buttonStyle(SecondaryButtonStyle())
-                            Button("Switch Over") { Task { await model.daemon.switchOver() } }.buttonStyle(PrimaryButtonStyle())
-                        }
-                        .padding(.horizontal, 10).padding(.bottom, 6)
-                    }
-                    let folders = model.daemon.foldersNeedingAccess
-                    if !folders.isEmpty, !model.daemon.showsOnboarding {
-                        Banner(symbol: "folder.badge.questionmark", tint: .ccxStatusNeedsInputDot,
-                               title: FolderAccessCopy.title(folders), detail: FolderAccessCopy.detail(folders)) {
-                            FolderAccessButton(folders: folders)
-                        }
-                        .padding(.horizontal, 10).padding(.bottom, 6)
-                        .accessibilityIdentifier("banner.folderAccess")
-                    }
-                    ConnectionBanner()
-                    if model.daemon.installComplete || model.daemon.phase == .ready, !model.daemon.showsOnboarding {
-                        ReadinessBanner()
-                    }
-                    if let r = model.recoveryToShow, !model.daemon.showsOnboarding {
-                        RecoveryBanner(recovery: r).padding(.horizontal, 10).padding(.bottom, 6)
-                    }
+                    WindowNotices()
                     DetailBody()
                 }
                 .background(Color.ccxSurfaceBase)
@@ -81,6 +58,8 @@ struct MainView: View {
         .frame(minWidth: 820, minHeight: 480)
         .focusedSceneValue(\.appModel, model)
         .background(WindowReader { model.window = $0 })
+        .quickLookPreview(Bindable(model).shownRemoteFile)
+        .onChange(of: model.shownRemoteFile) { old, new in if new != old, let old { MacFile.discard(old) } }
         .onAppear {
             if !widthLoaded { sidebarWidth = model.initialSidebarWidth; widthLoaded = true }
             model.start()
@@ -89,29 +68,56 @@ struct MainView: View {
     }
 }
 
+/// What may be wrong when another Mac takes long.
+private struct SlowRemoteHint: View {
+    @State private var shows = false
+
+    var body: some View {
+        Text(RemoteMac.slowHint)
+            .font(.system(size: 12)).foregroundStyle(Chrome.textTertiary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 300)
+            .opacity(shows ? 1 : 0)
+            .accessibilityHidden(!shows)
+            .task {
+                try? await Task.sleep(for: .seconds(8))
+                if !Task.isCancelled { shows = true }
+            }
+    }
+}
+
 private struct DetailBody: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let store = model.store
-        if !store.hasLoaded && !model.daemon.showsOnboarding {
-            VStack(spacing: 10) {
-                ProgressView().controlSize(.small)
-                Text(model.daemon.phase == .upgrading ? "Updating \(Brand.name)'s background service…" : "Starting \(Brand.name)…")
-                    .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if case .unavailable(let why) = model.daemon.phase, !store.isConnected {
+        if case .unavailable(let why) = model.daemon.phase, !store.isConnected {
             EmptyState(symbol: "bolt.horizontal.circle",
                        title: model.remote.map { "Can't reach \($0.name)" } ?? "\(Brand.name)'s background service isn't running",
                        text: why) {
-                Button("Try Again") { Task { await model.daemon.start() } }.buttonStyle(PrimaryButtonStyle())
+                Button(model.daemon.retrying ? "Trying…" : "Try Again") {
+                    store.retryNow()
+                    Task { await model.daemon.start() }
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(model.daemon.retrying)
             }
+        } else if !store.hasLoaded && !model.daemon.showsOnboarding {
+            VStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(model.remote.map { "Connecting to \($0.name)…" }
+                     ?? (model.daemon.phase == .upgrading ? "Updating \(Brand.name)'s background service…" : "Starting \(Brand.name)…"))
+                    .font(.system(size: 12.5)).foregroundStyle(Chrome.textSecondary)
+                if model.isRemote { SlowRemoteHint() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if store.state.projects.isEmpty && store.isConnected {
             EmptyState(symbol: "folder.badge.plus", title: "Add your first project",
-                       text: "Pick a git repository, or a folder of repositories. Threads you start there — and claude sessions in any terminal — show up here.") {
+                       text: "Pick any folder; in a git repository, threads can have a worktree each. Threads you start there — and claude sessions in any terminal — show up here.") {
                 Button("Add Project…") { model.addProject() }.buttonStyle(PrimaryButtonStyle())
             }
+        } else if model.inboxOpen {
+            InboxView()
         } else if let pid = model.projectLanding, let project = store.project(pid) {
             ProjectLanding(project: project)
         } else if let path = model.worktreeLanding, let worktree = store.worktree(at: path) {
@@ -172,38 +178,113 @@ struct EmptyState<Actions: View>: View {
     }
 }
 
-private struct ConnectionBanner: View {
+/// What the window itself has to say above the tab, the most urgent first.
+enum WindowNotice: Hashable, CaseIterable {
+    case stalled, reconnecting, foreign, folders, readiness, recovery, signIn
+
+    /// `present`, in order. While the open thread waits for a permission, only the connection matters more than that.
+    static func shown(_ present: Set<WindowNotice>, permissionWaits: Bool) -> [WindowNotice] {
+        allCases.filter { present.contains($0) && (!permissionWaits || $0 == .stalled || $0 == .reconnecting) }
+    }
+
+    @MainActor static func present(_ model: AppModel) -> Set<WindowNotice> {
+        let daemon = model.daemon, store = model.store
+        guard !daemon.showsOnboarding else { return [] }
+        var out: Set<WindowNotice> = []
+        if daemon.phase == .ready {
+            if store.hasLoaded, store.serviceStalled { out.insert(.stalled) } else if store.isReconnecting { out.insert(.reconnecting) }
+        }
+        if daemon.foreign != nil { out.insert(.foreign) }
+        if !daemon.foldersNeedingAccess.isEmpty { out.insert(.folders) }
+        if daemon.installComplete || daemon.phase == .ready {
+            if model.showsSignInUnverified { out.insert(.signIn) }
+            else if !daemon.readyForClaude, !daemon.blockingTools.isEmpty { out.insert(.readiness) }
+        }
+        if model.recoveryToShow != nil { out.insert(.recovery) }
+        return out
+    }
+}
+
+/// The most urgent notice; "+2" shows the others too.
+struct WindowNotices: View {
     @Environment(AppModel.self) private var model
+    @State private var all = false
 
     var body: some View {
-        if model.store.hasLoaded, model.store.serviceStalled, model.daemon.phase == .ready {
-            HStack(spacing: 8) {
-                Image(systemName: "hourglass").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.ccxStatusNeedsInputDot)
-                Text("\(Brand.name)'s background service isn't responding. What you see may be out of date; Claude and your shells keep running in tmux.")
-                    .font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
-                Spacer()
+        let waits = model.activeThread.map { model.store.state.pendingPermission(forThread: $0.id) != nil } ?? false
+        let notices = WindowNotice.shown(WindowNotice.present(model), permissionWaits: waits)
+        if let first = notices.first {
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    notice(first).frame(maxWidth: .infinity)
+                    if notices.count > 1 {
+                        Button(all ? "Less" : "+\(notices.count - 1)") { all.toggle() }
+                            .buttonStyle(SecondaryButtonStyle()).controlSize(.small)
+                            .help(all ? "Show only the first" : "Show \(notices.count - 1) more")
+                            .accessibilityLabel(all ? "Show only the first notice" : "\(notices.count - 1) more notices")
+                    }
+                }
+                if all { ForEach(notices.dropFirst(), id: \.self) { notice($0) } }
+            }
+            .padding(.horizontal, 10).padding(.bottom, 6)
+        }
+    }
+
+    @ViewBuilder private func notice(_ kind: WindowNotice) -> some View {
+        let daemon = model.daemon
+        switch kind {
+        case .stalled:
+            Banner(symbol: "hourglass", tint: .ccxStatusNeedsInputDot, title: "\(Brand.name)'s background service isn't responding",
+                   detail: "What you see may be out of date. Claude and your shells keep running.", compact: true) {
                 Button("Check Again") {
-                    Task { await model.store.checkHealth(); await model.daemon.refreshHealth() }
+                    Task { await model.store.checkHealth(); await daemon.refreshHealth() }
                     model.store.retryNow()
                 }
                 .buttonStyle(SecondaryButtonStyle())
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 5)
-            .background(Color.ccxStatusNeedsInputTint)
             .accessibilityIdentifier("banner.serviceStalled")
-        } else if model.store.isReconnecting, model.daemon.phase == .ready {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.mini)
-                Text("Reconnecting to the daemon… Claude keeps running in the background.")
-                    .font(.system(size: 11.5)).foregroundStyle(Chrome.textSecondary)
-                Spacer()
+        case .reconnecting:
+            Banner(symbol: "arrow.triangle.2.circlepath", tint: .ccxStatusNeedsInputDot, title: "Reconnecting…",
+                   detail: "Claude keeps running in the background.", compact: true) {
                 Button("Retry Now") { model.store.retryNow() }.buttonStyle(SecondaryButtonStyle())
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 5)
-            .background(Color.ccxStatusFailedTint)
+        case .foreign:
+            ForeignDaemonBanner()
+        case .folders:
+            let folders = daemon.foldersNeedingAccess
+            Banner(symbol: "folder.badge.questionmark", tint: .ccxStatusNeedsInputDot,
+                   title: FolderAccessCopy.title(folders), detail: FolderAccessCopy.detail(folders)) {
+                FolderAccessButton(folders: folders)
+            }
+            .accessibilityIdentifier("banner.folderAccess")
+        case .readiness:
+            if let tool = daemon.blockingTools.first { ReadinessBanner(tool: tool) }
+        case .recovery:
+            if let r = model.recoveryToShow { RecoveryBanner(recovery: r) }
+        case .signIn:
+            SignInUnverifiedNote()
         }
+    }
+}
+
+/// A background service started outside the app: offer to replace it with the app's own, and say when that failed.
+private struct ForeignDaemonBanner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let daemon = model.daemon
+        Banner(symbol: "arrow.triangle.2.circlepath", tint: daemon.installError == nil ? .ccxStatusWorkingDot : .ccxStatusFailedDot,
+               title: daemon.installError == nil ? "Another copy of \(Brand.name)'s background service is running" : "Couldn't switch over",
+               detail: daemon.installError ?? "It was started outside the app, which can't update or restart it. Switching over keeps your Claude sessions running.") {
+            Button("Not Now") { daemon.dismissForeign() }.buttonStyle(SecondaryButtonStyle())
+            Button { Task { await daemon.switchOver() } } label: {
+                BusyLabel(daemon.installError == nil ? "Switch Over" : "Try Again", busy: daemon.switchingOver)
+            }
+            .buttonStyle(PrimaryButtonStyle())
+        }
+        .disabled(daemon.switchingOver)
+        .help(daemon.foreign.map { "Process \($0.pid)\($0.version.map { v in ", version \(v)" } ?? "")" } ?? "")
+        .accessibilityIdentifier("banner.foreign")
     }
 }
 
@@ -231,9 +312,21 @@ private struct ToastView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showDetails = false
+    @State private var hover = false
+
+    /// A new toast, or the pointer came or went: the time starts again.
+    private struct Timer: Equatable {
+        var toast: UUID
+        var paused: Bool
+    }
 
     var body: some View {
         ZStack { card }
+            .onChange(of: model.store.toast?.id) {
+                showDetails = false
+                hover = false
+                if let toast = model.store.toast { AccessibilityNotification.Announcement(toast.message).post() }
+            }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: model.store.toast?.id)
     }
 
@@ -248,6 +341,10 @@ private struct ToastView: View {
                     HStack(spacing: 12) {
                         if let path = toast.revealPath {
                             Button("Reveal in Finder") { model.revealInFinder(path) }.disabled(!model.canRevealInFinder).buttonStyle(.link).font(.system(size: 11.5))
+                        }
+                        if toast.kind == .error {
+                            Button("Copy") { copy([toast.message, toast.details].compactMap { $0 }.joined(separator: "\n")) }
+                                .buttonStyle(.link).font(.system(size: 11.5))
                         }
                         if toast.details != nil {
                             Button(showDetails ? "Hide Details" : "Details") { showDetails.toggle() }
@@ -269,10 +366,11 @@ private struct ToastView: View {
             .padding(.bottom, 22)
             .frame(maxWidth: 520)
             .transition(.opacity)
-            .task(id: toast.id) {
-                showDetails = false
-                try? await Task.sleep(for: .seconds(toast.revealPath != nil || toast.details != nil ? 12 : 6))
-                if model.store.toast?.id == toast.id, !showDetails { model.store.toast = nil }
+            .onHover { hover = $0 }
+            .task(id: Timer(toast: toast.id, paused: hover || showDetails)) {
+                guard !hover, !showDetails else { return }
+                try? await Task.sleep(for: .seconds(toast.seconds))
+                if !Task.isCancelled, model.store.toast?.id == toast.id { model.store.toast = nil }
             }
         }
     }

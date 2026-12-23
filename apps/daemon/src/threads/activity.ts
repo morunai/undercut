@@ -9,12 +9,15 @@
  * per tick (default 1 s), one timer for all threads, nothing at all while no thread is working. When a thread
  * leaves `working`, one or two follow-up captures pick up the done line; then polling stops for it.
  *
+ * The same captures tell when a `working` thread's turn is over although no hook said so (Esc typed in the terminal, a
+ * lost Stop): `onTurnOver`.
+ *
  * Only the lines just above the input box are searched (the spinner sits there), so assistant text that happens
  * to look like a spinner line further up the transcript is never matched.
  */
 import type { Thread, ThreadActivity, ThreadStatus } from "@ccx/protocol";
 import type { BusEvent, Clock, EventBus, Store, Unsubscribe } from "../interfaces";
-import { stripAnsi } from "../tmux/screen";
+import { BOX_RULE, classifyScreen, stripAnsi } from "../tmux/screen";
 
 export interface ParsedActivity {
   state: ThreadActivity["state"];
@@ -38,8 +41,21 @@ const DONE = new RegExp(
 );
 const DURATION = /^(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)(?:\.\d+)?s)?$/;
 const TOKENS = /([↑↓])\s*([\d.,]+)\s*([kKmM])?\s*tokens?/;
-const BORDER = /^[\s─━═╌┄-]{10,}/;
 const PROMPT_LINE = /^[\s│┃|]*❯/;
+
+const INTERRUPTED = /^[\s⎿]*(?:\S\s+)?Interrupted\s*·/;
+
+/** The last thing above the input box says the turn is over: `Interrupted · …`, or the done line. */
+export function showsTurnEnd(capture: string): boolean {
+  const lines = stripAnsi(capture).split("\n");
+  const box = lines.findLastIndex((l) => PROMPT_LINE.test(l));
+  if (box < 0) return false;
+  // Between the two: the box's border and hints on the right (`◐ medium · /effort`).
+  const above = lines.slice(0, box).filter((l) => l.trim() !== "" && !BOX_RULE.test(l) && !/^\s{15,}\S/.test(l));
+  const last = above.at(-1) ?? "";
+  // A narrow pane wraps the sentence.
+  return [last, above.at(-2) ?? ""].some((l) => INTERRUPTED.test(l)) || parseActivityLine(last)?.state === "done";
+}
 
 /** Seconds of a `1h 2m 3s` / `36s` / `2m` duration; undefined when not a duration. */
 export function parseDuration(raw: string): number | undefined {
@@ -107,13 +123,22 @@ export function parseActivity(capture: string): ParsedActivity | undefined {
     }
   }
   // Skip the box's top border.
-  while (end > 0 && (BORDER.test(lines[end - 1] ?? "") || (lines[end - 1] ?? "").trim() === "")) end--;
+  while (end > 0 && (BOX_RULE.test(lines[end - 1] ?? "") || (lines[end - 1] ?? "").trim() === "")) end--;
   let seen = 0;
   for (let i = end - 1; i >= 0 && seen < SEARCH_LINES; i--) {
     const line = lines[i] ?? "";
     if (line.trim() === "") continue;
     seen++;
-    const hit = parseActivityLine(line);
+    // A narrow pane wraps `(12s · ↓ 1.5k tokens)`.
+    const wrapped = /…\s*\([^)]*$/.test(line);
+    const hit = parseActivityLine(
+      wrapped
+        ? lines
+            .slice(i, Math.min(i + 3, end))
+            .map((l) => l.trim())
+            .join(" ")
+        : line,
+    );
     if (hit) return hit;
   }
   return undefined;
@@ -128,6 +153,8 @@ export interface ActivityMonitorDeps {
   };
   bus: Pick<EventBus, "publish" | "subscribe">;
   clock: Clock;
+  /** A working thread's screen looks as if its turn is over (NeedsInputWatcher.recheck settles it). */
+  onTurnOver?: (threadId: string) => void;
   /** Poll period while a thread is working. Default 1000 ms; 0 = no timer (call tick() yourself). */
   intervalMs?: number;
   /** Delays of the captures after a thread leaves `working` (done line). Default [300, 1200] ms. */
@@ -139,6 +166,10 @@ export interface ActivityMonitorDeps {
 export class ActivityMonitor {
   private readonly current = new Map<string, ThreadActivity>();
   private readonly working = new Set<string>();
+  /** Working threads whose turn has written nothing yet. */
+  private readonly unanswered = new Set<string>();
+  /** The last capture of a working thread, when it was at an empty prompt. */
+  private readonly atRest = new Map<string, string>();
   private readonly settling = new Map<string, ReturnType<typeof setTimeout>[]>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private inFlight: Promise<void> | undefined;
@@ -212,7 +243,13 @@ export class ActivityMonitor {
 
   private onEvent(e: BusEvent): void {
     if (e.type === "thread.status") this.statusChanged(e.payload.threadId, e.payload.status);
-    else if (e.type === "thread.deleted") this.forget(e.payload.threadId, false);
+    else if (e.type === "transcript.partial") this.unanswered.delete(e.payload.threadId);
+    else if (e.type === "transcript.appended") {
+      const { threadId, agentId, messages } = e.payload;
+      if (agentId || messages.length === 0) return;
+      if (messages.at(-1)?.kind !== "user") this.unanswered.delete(threadId);
+      else if (this.working.has(threadId)) this.unanswered.add(threadId); // a queued prompt begins its own turn
+    } else if (e.type === "thread.deleted") this.forget(e.payload.threadId, false);
   }
 
   private statusChanged(threadId: string, status: ThreadStatus): void {
@@ -220,6 +257,7 @@ export class ActivityMonitor {
       this.cancelSettle(threadId);
       if (!this.working.has(threadId)) {
         this.working.add(threadId);
+        this.unanswered.add(threadId);
         // A done line from the previous turn no longer applies.
         if (this.current.get(threadId)?.state === "done") this.clear(threadId);
         this.arm();
@@ -227,6 +265,8 @@ export class ActivityMonitor {
       }
       return;
     }
+    this.unanswered.delete(threadId);
+    this.atRest.delete(threadId);
     if (!this.working.delete(threadId)) return;
     if (this.working.size === 0) this.disarm();
     if (status === "needs_input" || status === "idle") this.settle(threadId);
@@ -241,9 +281,7 @@ export class ActivityMonitor {
       setTimeout(() => {
         void this.sample(threadId, "done").then((found) => {
           if (found || i === delays.length - 1) this.cancelSettle(threadId);
-          if (!found && i === delays.length - 1 && this.current.get(threadId)?.state === "working") {
-            this.clear(threadId);
-          }
+          if (!found && this.current.get(threadId)?.state === "working") this.clear(threadId);
         });
       }, ms),
     );
@@ -277,9 +315,24 @@ export class ActivityMonitor {
     const thread = this.deps.store.getThread(threadId);
     if (!thread) return false;
     const parsed = parseActivity(capture);
+    if (want === "working" && this.looksOver(threadId, capture, parsed)) this.deps.onTurnOver?.(threadId);
     if (!parsed || parsed.state !== want) return false;
     this.publish(thread, parsed);
     return true;
+  }
+
+  /** Claude is at its prompt, and that is no pause in a reply (which may show no working line while text streams). */
+  private looksOver(threadId: string, capture: string, parsed: ParsedActivity | undefined): boolean {
+    const before = this.atRest.get(threadId);
+    this.atRest.delete(threadId);
+    if (parsed?.state === "working") return false;
+    const screen = classifyScreen(capture);
+    if (screen !== "ready" && screen !== "input_pending") return false;
+    // Stopped before it wrote anything, Claude Code takes the prompt back without a word.
+    if (showsTurnEnd(capture) || this.unanswered.has(threadId)) return true;
+    if (screen === "input_pending") return false;
+    this.atRest.set(threadId, capture);
+    return before === capture;
   }
 
   private publish(thread: Thread, p: ParsedActivity): void {
@@ -325,6 +378,8 @@ export class ActivityMonitor {
 
   private forget(threadId: string, publish: boolean): void {
     this.working.delete(threadId);
+    this.unanswered.delete(threadId);
+    this.atRest.delete(threadId);
     this.cancelSettle(threadId);
     if (publish) this.clear(threadId);
     else this.current.delete(threadId);

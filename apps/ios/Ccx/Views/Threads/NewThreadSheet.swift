@@ -8,9 +8,9 @@ enum NewThreadChoice: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .claude: "New Claude thread"
-        case .terminal: "New terminal"
-        case .worktree: "New worktree…"
+        case .claude: "New Claude Thread"
+        case .terminal: "New Terminal"
+        case .worktree: "New Worktree…"
         }
     }
 
@@ -51,7 +51,7 @@ struct NewThreadSheet: View {
     let projectId: String
     /// "+" on a group's header: the new thread goes into that group (api-changes §10).
     var groupId: String? = nil
-    /// Called with the new thread's id (the list opens it).
+    /// Called with the new thread's id: the list closes the sheet and opens it.
     let created: (String) -> Void
 
     @State private var path: [Step] = []
@@ -77,13 +77,13 @@ struct NewThreadSheet: View {
                 }
                 if group == nil {
                     Button { path.append(.newGroup) } label: {
-                        Label("New group…", systemImage: "folder.badge.plus")
+                        Label("New Group…", systemImage: "folder.badge.plus")
                             .font(CCXFont.bodyStrong)
                             .frame(maxWidth: .infinity, minHeight: CCXSize.touchTarget)
                             .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(Color.ccxTextLink)
+                    .foregroundStyle(Color.ccxTextPrimary)
                     .disabled(creating != nil || store.isOffline)
                     .accessibilityIdentifier("new.group")
                 }
@@ -98,7 +98,7 @@ struct NewThreadSheet: View {
                     Button("Cancel") { dismiss() }
                 }
             }
-            .background(Color.ccxSurfaceBase)
+            .background(Color.ccxSurfaceRaised)
             .navigationDestination(for: Step.self) { step in
                 switch step {
                 case .branches:
@@ -111,7 +111,7 @@ struct NewThreadSheet: View {
             }
         }
         .presentationDetents(detents(isWorkspace: isWorkspace))
-        .presentationDragIndicator(.visible)
+        .sheetSurface()
         .accessibilityIdentifier("new.sheet")
     }
 
@@ -136,10 +136,7 @@ struct NewThreadSheet: View {
             let id = await store.createThread(projectId: projectId, kind: request.kind, worktree: request.worktree,
                                               groupId: groupId)
             creating = nil
-            if let id {
-                dismiss()
-                created(id)
-            }
+            if let id { created(id) }
         }
     }
 
@@ -147,7 +144,6 @@ struct NewThreadSheet: View {
     private func create(_ kind: NewThreadKind, _ branch: BranchChoice) async {
         if let id = await store.createThread(projectId: projectId, kind: kind, worktree: true, branch: branch,
                                              groupId: groupId) {
-            dismiss()
             created(id)
         }
     }
@@ -164,7 +160,7 @@ private struct ChoiceRow: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(primary ? Color.ccxActionPrimaryFg : Color.ccxTextPrimary)
                 .frame(width: 40, height: 40)
-                .background(primary ? Color.ccxAccentDefault : Color.ccxFillSelected,
+                .background(primary ? Color.ccxActionPrimaryBg : Color.ccxFillSelected,
                             in: .rect(cornerRadius: CCXRadius.md, style: .continuous))
             VStack(alignment: .leading, spacing: CCXSpace.s2) {
                 Text(choice.title)
@@ -185,9 +181,9 @@ private struct ChoiceRow: View {
             }
         }
         .padding(CCXSpace.s12)
-        .background(Color.ccxSurfacePanel, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
+        .background(Color.ccxFillHover, in: .rect(cornerRadius: CCXRadius.xl, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: CCXRadius.xl, style: .continuous)
-            .stroke(primary ? Color.ccxAccentDefault.opacity(0.6) : Color.ccxBorderSubtle, lineWidth: primary ? 1.5 : Metrics.hairline))
+            .stroke(Color.ccxBorderSubtle, lineWidth: Metrics.hairline))
         .contentShape(.rect)
     }
 }
@@ -217,8 +213,7 @@ private struct BranchPickerView: View {
         let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let exists = list?.contains(typed) ?? false
         let existingNames = Set((list?.branches ?? []).flatMap { [$0.name, $0.shortName] })
-        let _ = existingNames
-        List {
+                List {
             Section {
                 Picker("Start", selection: $kind) {
                     Text("Claude").tag(NewThreadKind.task)
@@ -233,7 +228,7 @@ private struct BranchPickerView: View {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(CCXFont.meta)
                     .foregroundStyle(CCXStatus.failed.fg)
-                    .listRowBackground(Color.ccxSurfacePanel)
+                    .listRowBackground(Color.ccxFillHover)
             }
             let local = branches.filter { !$0.isRemote }
             let remote = branches.filter(\.isRemote)
@@ -248,27 +243,29 @@ private struct BranchPickerView: View {
                 Section {
                     Button { createNew(typed) } label: {
                         VStack(alignment: .leading, spacing: CCXSpace.s2) {
-                            Label("Create new branch “\(typed)”", systemImage: "plus")
+                            Label("Create New Branch “\(typed)”", systemImage: "plus")
                                 .font(CCXFont.row)
-                                .foregroundStyle(problem == nil ? Color.ccxAccentDefault : Color.ccxTextTertiary)
+                                .foregroundStyle(problem == nil ? Color.ccxTextPrimary : Color.ccxTextTertiary)
                             if let problem {
                                 Text(problem).font(CCXFont.meta).foregroundStyle(CCXStatus.needsInput.fg)
                             }
                         }
                     }
                     .disabled(problem != nil)
-                    .listRowBackground(Color.ccxSurfacePanel)
+                    .listRowBackground(Color.ccxFillHover)
                     .accessibilityIdentifier("worktree.createNew")
                 }
             }
             if list != nil && branches.isEmpty && typed.isEmpty {
                 Text("No branches found.").foregroundStyle(Color.ccxTextTertiary)
-                    .listRowBackground(Color.ccxSurfacePanel)
+                    .listRowBackground(Color.ccxFillHover)
             }
         }
         .listStyle(.insetGrouped)
+        .listSectionSpacing(.compact)
+        .contentMargins(.top, CCXSpace.s8, for: .scrollContent)
         .scrollContentBackground(.hidden)
-        .background(Color.ccxSurfaceBase)
+        .background(Color.ccxSurfaceRaised)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search or name a new branch")
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
@@ -297,6 +294,7 @@ private struct BranchPickerView: View {
                 answered = (query, fresh.branches)
                 error = nil
             } catch {
+                if Task.isCancelled { return } // typed on
                 self.error = AppError("Couldn't list branches", error).message
                 if list == nil { list = .empty(projectId) }
             }
@@ -360,14 +358,14 @@ private struct BranchPickerView: View {
                 }
                 Spacer(minLength: 0)
                 if selected == b {
-                    Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.ccxAccentDefault)
+                    Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.ccxTextPrimary)
                 }
             }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .disabled(b.isUnavailable)
-        .listRowBackground(Color.ccxSurfacePanel)
+        .listRowBackground(Color.ccxFillHover)
         .accessibilityIdentifier("branch.\(b.name)")
     }
 }
@@ -393,17 +391,18 @@ private struct CreateFromView: View {
         List {
             Section {
                 HStack(spacing: CCXSpace.s10) {
-                    Image(systemName: "plus.circle.fill").foregroundStyle(Color.ccxAccentDefault)
+                    Image(systemName: "plus.circle.fill").foregroundStyle(Color.ccxTextPrimary)
                     Text(newBranch).font(CCXFont.monoCode).foregroundStyle(Color.ccxTextPrimary)
                 }
-                .listRowBackground(Color.ccxSurfacePanel)
+                .listRowBackground(Color.ccxFillHover)
                 Toggle(isOn: $fetchFirst) {
                     VStack(alignment: .leading, spacing: CCXSpace.s2) {
                         Text("Fetch latest first").font(CCXFont.row)
                         Text("Update remote branches before branching off.").font(CCXFont.meta).foregroundStyle(Color.ccxTextTertiary)
                     }
                 }
-                .listRowBackground(Color.ccxSurfacePanel)
+                .tint(Color.ccxStatusDoneDot)
+                .listRowBackground(Color.ccxFillHover)
                 .accessibilityIdentifier("worktree.fetch")
             } header: {
                 SectionLabel(text: "New branch")
@@ -428,9 +427,12 @@ private struct CreateFromView: View {
                                         .padding(.horizontal, CCXSpace.s12)
                                         .padding(.vertical, CCXSpace.s6)
                                         .foregroundStyle(base == chip ? Color.ccxActionPrimaryFg : Color.ccxTextPrimary)
-                                        .background(base == chip ? Color.ccxAccentDefault : Color.ccxFillSelected, in: .capsule)
+                                        .background(base == chip ? Color.ccxActionPrimaryBg : Color.ccxFillSelected, in: .capsule)
+                                        .frame(minHeight: Metrics.minTap)
+                                        .contentShape(.rect)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(base == chip ? .isSelected : [])
                                 .accessibilityIdentifier("base.chip.\(chip)")
                             }
                         }
@@ -456,13 +458,13 @@ private struct CreateFromView: View {
                             Spacer(minLength: 0)
                             if base == b.name {
                                 Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(Color.ccxAccentDefault)
+                                    .foregroundStyle(Color.ccxTextPrimary)
                             }
                         }
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .listRowBackground(Color.ccxSurfacePanel)
+                    .listRowBackground(Color.ccxFillHover)
                     .accessibilityIdentifier("base.\(b.name)")
                 }
             } header: {
@@ -472,12 +474,12 @@ private struct CreateFromView: View {
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(CCXFont.meta).foregroundStyle(CCXStatus.failed.fg)
-                    .listRowBackground(Color.ccxSurfacePanel)
+                    .listRowBackground(Color.ccxFillHover)
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Color.ccxSurfaceBase)
+        .background(Color.ccxSurfaceRaised)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search branches")
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
@@ -532,7 +534,7 @@ private struct CreateBar: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(.primaryAction)
             .controlSize(.large)
             .disabled(!enabled || creating)
             .accessibilityIdentifier(id)
@@ -540,7 +542,7 @@ private struct CreateBar: View {
         .padding(.horizontal, CCXSpace.s16)
         .padding(.top, CCXSpace.s8)
         .padding(.bottom, CCXSpace.s8)
-        .background(Color.ccxSurfaceBase)
+        .background(Color.ccxSurfaceRaised)
     }
 }
 

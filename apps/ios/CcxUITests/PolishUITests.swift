@@ -35,8 +35,7 @@ final class PolishUITests: XCTestCase {
         wait(for: app.element("terminal.exit"), "exists == false", timeout: 3)
         // To the chat, which still offers the restart, and back.
         for card in ["exit.card", "No terminal"] {
-            app.element("thread.menu").tap()
-            app.element("thread.toggleTerminal").tap()
+            app.switchView()
             XCTAssertTrue(app.descendants(matching: .any)[card].firstMatch.waitForExistence(timeout: 5), card)
         }
         XCTAssertFalse(app.element("terminal.exit").exists)
@@ -57,13 +56,6 @@ final class PolishUITests: XCTestCase {
         let app = launch(["-ccxMockScript", "offline", "-ccxScreen", "thread", "-ccxThread", "thr_ios_shell"])
         XCTAssertTrue(app.element("banner.offline").waitForExistence(timeout: 15))
         draft(app, "for later", blocked: "Offline")
-    }
-
-    @MainActor
-    func testComposerTakesADraftWhileClaudeWorks() {
-        let app = launch(["-ccxMockScript", "none", "-ccxScreen", "thread", "-ccxThread", "thr_ios_shell"])
-        XCTAssertTrue(app.element("composer.field").waitForExistence(timeout: 10))
-        draft(app, "next, the icon", blocked: "Claude is working")
     }
 
     @MainActor
@@ -91,8 +83,7 @@ final class PolishUITests: XCTestCase {
                           "-ccxProject", "prj_acme", "-ccxThread", "thr_sk_dev"])
         XCTAssertTrue(app.element("thread.menu").waitForExistence(timeout: 10))
         XCTAssertFalse(app.element("terminal.startClaude").exists)
-        app.element("thread.menu").tap()
-        app.element("thread.toggleTerminal").tap()
+        app.switchView()
         let program = app.element("composer.program")
         XCTAssertTrue(program.waitForExistence(timeout: 5))
         XCTAssertTrue(program.label.contains("dev server"), program.label)

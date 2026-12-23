@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { Event } from "@ccx/protocol";
+import type { Event, TranscriptMessage } from "@ccx/protocol";
 import { InMemoryEventBus } from "../events";
 import { FakeThreadService, fakeThread } from "./fake";
 import { parseSince, type RunningServer, selectSubprotocol, startServer, WS_APP_PROTOCOL } from "./index";
@@ -147,6 +147,43 @@ describe("WS /v1/events", () => {
     stale.ws.close();
     bogus.ws.close();
     await Promise.all([c.closed, stale.closed, bogus.closed]);
+  });
+
+  test("a client that says what it shows gets the other transcripts without tool calls and results", async () => {
+    const at = { sessionId: "s", ts: 1 };
+    const messages = [
+      { kind: "user", uuid: "1", text: "go", ...at },
+      { kind: "tool_result", uuid: "2", toolUseId: "t", content: "x".repeat(20_000), isError: false, ...at },
+      { kind: "assistant_text", uuid: "3", text: "done", ...at },
+    ] as TranscriptMessage[];
+    const say = (threadId: string, agentId?: string) =>
+      bus.publish("transcript.appended", { threadId, sessionId: "s", agentId, messages }, threadId);
+    const [all, some] = [authed(), authed()];
+    await Promise.all([all.next(), some.next()]);
+    some.ws.send("not json");
+    some.ws.send(JSON.stringify({ watch: [{ threadId: "thr_a" }, { threadId: "thr_b", agentId: "a1" }] }));
+    await Bun.sleep(50);
+    say("thr_a");
+    say("thr_b");
+    say("thr_b", "a1");
+    const kinds = async (c: Client) => {
+      const e = await c.next();
+      if (e.type !== "transcript.appended") throw new Error(e.type);
+      return [e.payload.messages.length, e.payload.omitted];
+    };
+    expect([await kinds(some), await kinds(some), await kinds(some)]).toEqual([
+      [3, undefined],
+      [2, true],
+      [3, undefined],
+    ]);
+    expect([await kinds(all), await kinds(all), await kinds(all)]).toEqual([
+      [3, undefined],
+      [3, undefined],
+      [3, undefined],
+    ]);
+    all.ws.close();
+    some.ws.close();
+    await Promise.all([all.closed, some.closed]);
   });
 
   test("heartbeat pings connected clients", async () => {

@@ -72,6 +72,28 @@ final class PromisedDrop {
         self.done = done
     }
 
+    /// Has the promised files of a drop written to a fresh temporary folder and hands them over. False: it promises none.
+    static func receive(from pasteboard: NSPasteboard, done: @escaping @MainActor ([URL]) -> Void) -> Bool {
+        guard let promises = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver],
+              !promises.isEmpty else { return false }
+        guard let destination = try? TerminalDrop.promiseDestination() else { return true }
+        let drop = PromisedDrop(expected: promises.reduce(0) { $0 + max($1.fileTypes.count, 1) }, done: done)
+        for (index, promise) in promises.enumerated() {
+            promise.receivePromisedFiles(atDestination: destination, options: [:], operationQueue: queue) { url, error in
+                let file: URL? = error == nil ? url : nil
+                Task { @MainActor in drop.deliver(index, file) }
+            }
+        }
+        return true
+    }
+
+    private static let queue: OperationQueue = {
+        let q = OperationQueue()
+        q.qualityOfService = .userInitiated
+        q.name = "dev.ccx.mac.terminal-drop"
+        return q
+    }()
+
     /// One promised file arrived (nil: it failed). The last one types them all.
     func deliver(_ index: Int, _ url: URL?) {
         if let url { received.append((index, url)) }

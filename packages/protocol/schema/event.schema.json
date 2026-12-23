@@ -28,6 +28,9 @@
       "$ref": "#/$defs/ThreadActivityEvent"
     },
     {
+      "$ref": "#/$defs/ThreadPullRequestsEvent"
+    },
+    {
       "$ref": "#/$defs/SessionStartedEvent"
     },
     {
@@ -391,6 +394,46 @@
         }
       }
     },
+    "ThreadPullRequestsEvent": {
+      "title": "ThreadPullRequestsEvent",
+      "description": "The pull requests of a thread changed (see ThreadPullRequests): the full list, empty when it has none any more.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "ts", "payload"],
+      "properties": {
+        "type": {
+          "const": "thread.pullRequests"
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonic per daemon process; starts at 1."
+        },
+        "ts": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread the event concerns, if any."
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["threadId", "pullRequests"],
+          "properties": {
+            "threadId": {
+              "type": "string"
+            },
+            "pullRequests": {
+              "type": "array",
+              "items": {
+                "$ref": "thread.schema.json#/$defs/PullRequest"
+              }
+            }
+          }
+        }
+      }
+    },
     "SessionStartedEvent": {
       "title": "SessionStartedEvent",
       "description": "A Claude session started in a thread (startup, resume, /clear, compaction, fork).",
@@ -631,6 +674,10 @@
             "agentId": {
               "type": "string",
               "description": "Set for subagent transcripts."
+            },
+            "omitted": {
+              "type": "boolean",
+              "description": "This client watches other transcripts (its `watch` message): only what you and Claude wrote is in `messages`, tool calls, results and thoughts are left out. The transcript route has everything."
             },
             "messages": {
               "type": "array",

@@ -70,7 +70,9 @@ differences:
   timeout 0.3 s. Claude Code's own hook `timeout` is 600 s.
 - The response body is printed on stdout **verbatim** when the status is 2xx and the body is a decision
   (`PermissionHookOutput` with `hookSpecificOutput.decision.behavior`):
-  `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"|"deny","message"?}}}`.
+  `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"|"deny","message"?,"updatedInput"?}}}`.
+  `updatedInput` comes only with `allow` for `AskUserQuestion` (its input and the `answers`) and `ExitPlanMode` (its
+  input, unchanged): without it Claude Code goes on asking.
   `{}` (no decision), 204, any 4xx/5xx, a body over 64 KiB, a timeout or a connection error print **nothing**, so
   Claude Code keeps its TUI prompt (S4). The exit code is always 0 (D13: exit codes never decide).
 - When Claude Code SIGTERMs the hook (terminal No/Esc, or its 600 s timeout), curl is killed at once and the

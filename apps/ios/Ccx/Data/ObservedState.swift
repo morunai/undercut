@@ -14,7 +14,7 @@ final class ObservedState {
 
     enum Part: CaseIterable, Sendable {
         case projects, threads, sessions, agents, statuslines, limits, activities, permissions, lanes, laneConflicts, recovery,
-             terminals, groups
+             terminals, groups, pullRequests
     }
 
     /// `scope`: a thread or project id, nil for the whole part.
@@ -67,7 +67,7 @@ final class ObservedState {
 
     func apply(_ event: DaemonEvent, now: Date = .now) {
         switch event {
-        case .transcriptAppended, .transcriptPartial, .deviceRevoked, .jobUpdated:
+        case .transcriptAppended, .transcriptPartial, .transcriptGap, .deviceRevoked, .jobUpdated:
             return
         case .snapshot, .projectRemoved, .threadRemoved:
             current.apply(event, now: now)
@@ -89,6 +89,7 @@ final class ObservedState {
         case .threadUpserted(let t): changed(.threads, t.id, t.projectID)
         case .threadStatus(let id, _): changed(.threads, id, current.thread(id)?.projectID)
         case .threadActivity(let id, _): changed(.activities, id)
+        case .threadPullRequests(let id, _): changed(.pullRequests, id)
         case .sessionUpserted: changed(.sessions)
         case .agentUpserted(let a):
             liveAgents = nil
@@ -141,6 +142,8 @@ final class ObservedState {
         return current.pendingPermission(forThread: threadId)
     }
     func activity(_ threadId: String) -> ThreadActivity? { read(.activities, threadId); return current.activities[threadId] }
+    /// Pull requests of a thread's branches, the most relevant first.
+    func pullRequests(_ threadId: String) -> [PullRequest] { read(.pullRequests, threadId); return current.pullRequests[threadId] ?? [] }
     func statusline(_ threadId: String) -> Statusline? { read(.statuslines, threadId); return current.statuslines[threadId] }
     /// The icon worked out for a thread; it changes only with the thread itself.
     func icon(_ threadId: String) -> WorkIcon? { read(.threads, threadId); return current.icons[threadId] }

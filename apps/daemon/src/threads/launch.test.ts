@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { LAUNCH_HOOKS_ENV } from "@ccx/protocol";
+import type { LaunchMode } from "../interfaces";
 import {
   buildLaunch,
   dormantCommand,
@@ -164,6 +165,20 @@ describe("launch", () => {
       const cmd = buildLaunch(ctx, thread, mode, "go").cmd;
       for (const flag of FORBIDDEN_CLAUDE_FLAGS) expect(cmd).not.toContain(flag);
     }
+  });
+
+  test("permission prompts are skipped only as the user's setting says", () => {
+    const words = (skipPermissions: boolean, skipLastChecks: boolean, mode: LaunchMode = { kind: "new" }) =>
+      buildLaunch({ ...ctx, permissions: { skipPermissions, skipLastChecks } }, thread, mode, "go").cmd;
+    const env = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1";
+    for (const mode of [{ kind: "new" } as const, { kind: "resume", sessionId: "s" } as const]) {
+      const cmd = words(true, true, mode);
+      expect(cmd.indexOf("--dangerously-skip-permissions")).toBe(cmd.indexOf("/fake/claude") + 1);
+      expect(cmd.indexOf(env)).toBeLessThan(cmd.indexOf("/fake/claude"));
+      expect(cmd).toContain(env);
+    }
+    expect(words(true, false)).not.toContain(env);
+    expect(words(false, true)).toEqual(buildLaunch(ctx, thread, { kind: "new" }, "go").cmd);
   });
 
   test("a claude path containing '=' is refused (env would read it as an assignment)", () => {

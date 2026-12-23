@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Project",
-  "description": "A registered folder: a git repository (`kind: repo`) or a workspace folder whose children are git repositories (`kind: workspace`, ADR 0003). Timestamps are Unix epoch milliseconds.",
+  "description": "A registered folder: a git repository (`kind: repo`) or any other folder (`kind: workspace`, ADR 0003), with git repositories in it or not. Timestamps are Unix epoch milliseconds.",
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "name", "repoPath", "createdAt", "pinned"],
@@ -24,6 +24,10 @@
     "createdAt": {
       "type": "integer"
     },
+    "home": {
+      "type": "boolean",
+      "description": "true: not a project of the user but the place of terminals that belong to none (CreateThreadRequest.home); they start in the home folder. There is at most one. Clients call it \"Terminals\" and show it only while it has threads. Nothing in the home folder is scanned, and sessions outside ccx are never listed in it."
+    },
     "pinned": {
       "type": "boolean"
     },
@@ -43,7 +47,7 @@
   "$defs": {
     "ProjectKind": {
       "title": "ProjectKind",
-      "description": "`repo`: a git repository; threads get their own worktree + branch. `workspace`: a non-git folder containing one or more git repositories; threads run claude at the workspace root with no ccx worktree, and the worktrees the session creates are observed as lanes (ADR 0003). Detected when the project is registered.",
+      "description": "`repo`: a git repository; threads get their own worktree + branch. `workspace`: a folder that is no git repository, with any number of them in it (none: a plain folder, childRepoCount 0); threads run claude at the workspace root with no ccx worktree, and the worktrees the session creates are observed as lanes (ADR 0003). Detected when the project is registered.",
       "type": "string",
       "enum": ["repo", "workspace"]
     },

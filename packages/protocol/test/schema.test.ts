@@ -181,6 +181,26 @@ describe("events", () => {
       },
     },
     { type: "thread.activity", seq: 5, ts: 5, payload: { threadId: fx.thread.id } },
+    {
+      type: "thread.pullRequests",
+      seq: 5,
+      ts: 5,
+      threadId: fx.thread.id,
+      payload: {
+        threadId: fx.thread.id,
+        pullRequests: [
+          {
+            number: 12,
+            title: "Add login",
+            url: "https://github.com/acme/shop/pull/12",
+            state: "open",
+            checks: "running",
+            repository: "acme/shop",
+            branch: "feature/login",
+          },
+        ],
+      },
+    },
     { type: "session.started", seq: 6, ts: 6, threadId: fx.thread.id, payload: { session: fx.session } },
     { type: "session.updated", seq: 6, ts: 6, threadId: fx.fork.id, payload: { session: fx.forkSession } },
     { type: "agent.started", seq: 7, ts: 7, threadId: fx.thread.id, payload: { agent: fx.shell } },
@@ -321,6 +341,7 @@ describe("events", () => {
         "thread.deleted",
         "thread.status",
         "thread.activity",
+        "thread.pullRequests",
         "thread.updated",
       ].sort(),
     );
@@ -400,8 +421,21 @@ describe("api bodies", () => {
     ).toBe(true);
     expect(validate(def("UpdateThreadRequest"), { groupId: null })).toBe(true);
     expect(validate(def("UpdateThreadRequest"), { icon: null })).toBe(true);
+    expect(validate(def("UpdateThreadRequest"), { read: true })).toBe(true);
     for (const icon of THREAD_ICON_KINDS) expect(validate(def("UpdateThreadRequest"), { icon }), icon).toBe(true);
     expect(validate(def("ListTerminalsResponse"), { threadId: "t", terminals: [fx.auxTerminal] })).toBe(true);
+    const none = { files: 0, added: 0, removed: 0 };
+    const counts = {
+      folder: "/w",
+      files: [{ path: "a.ts", added: 1, removed: 0 }],
+      fileCount: 1,
+      added: 1,
+      removed: 0,
+    };
+    const changes = { ...counts, uncommitted: none, readAt: 1 };
+    expect(validate(def("ThreadChangesResponse"), { threadId: "t", changes })).toBe(true);
+    expect(validate(def("ThreadChangesResponse"), { threadId: "t" })).toBe(true);
+    expect(validate(def("ThreadChangesResponse"), { threadId: "t", changes: counts })).toBe(false);
     expect(validate(def("CreateTerminalRequest"), {})).toBe(true);
     expect(validate(def("CreateTerminalRequest"), { title: "dev", cwd: "lane_0123456789abcdef" })).toBe(true);
     expect(validate(def("UpdateTerminalRequest"), { title: "server" })).toBe(true);
@@ -431,11 +465,15 @@ describe("api bodies", () => {
     expect(validate(def("HookIngestRequest"), { hookEvent: "Bogus", payload: {} })).toBe(false);
     expect(
       validate(def("PermissionHookOutput"), {
-        hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow", updatedInput: {} } },
+        hookSpecificOutput: {
+          hookEventName: "PermissionRequest",
+          decision: { behavior: "allow", updatedPermissions: [] },
+        },
       }),
     ).toBe(false);
     expect(validate(def("UpdateThreadRequest"), {})).toBe(false);
     expect(validate(def("UpdateThreadRequest"), { icon: "key.fill" })).toBe(false);
+    expect(validate(def("UpdateThreadRequest"), { read: false })).toBe(false);
     expect(validate(def("CreateGroupRequest"), { name: "" })).toBe(false);
     expect(validate(def("CreateGroupRequest"), { name: "a\nb" })).toBe(false);
     expect(validate(def("CreateGroupRequest"), { name: "x", color: "red" })).toBe(false);

@@ -29,7 +29,8 @@ final class ChatFeedTests: XCTestCase {
         Fixtures.decode(TranscriptMessage.self, ["kind": kind, "uuid": "m\(n)", "sessionId": session, "ts": n * 1_000, "text": text ?? "Reply \(n)"])
     }
 
-    private func msgs(_ r: ClosedRange<Int>) -> [TranscriptMessage] { r.map { msg($0) } }
+    /// Short turns, so nothing folds.
+    private func msgs(_ r: ClosedRange<Int>) -> [TranscriptMessage] { r.map { msg($0, $0 % 3 == 0 ? "user" : "assistant_text") } }
 
     private func page(_ r: ClosedRange<Int>, next: String? = nil) -> TranscriptPage {
         TranscriptPage(agentID: nil, messages: msgs(r), nextCursor: next, sessionID: "s", threadID: "thr_1")
@@ -166,15 +167,15 @@ final class ChatFeedTests: XCTestCase {
     // MARK: On screen
 
     /// The chat in a window that is never shown.
-    private func chat(_ api: FakeAPI) async -> (AppModel, NSWindow, () -> NSScrollView?) {
+    private func chat(_ api: FakeAPI, height: CGFloat = 500) async -> (AppModel, NSWindow, () -> NSScrollView?) {
         let defaults = scratchDefaults()
         let model = AppModel(config: DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47998"]), api: api, defaults: defaults)
         model.store.load(api.snapshot)
         model.open(.thread("thr_1"))
         model.showChat(model.store.thread("thr_1")!)
         let host = NSHostingView(rootView: ThreadChat(thread: model.store.thread("thr_1")!)
-            .environment(model).environment(TerminalSettings(defaults: defaults)).frame(width: 700, height: 500))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+            .environment(model).environment(TerminalSettings(defaults: defaults)).frame(width: 700, height: height))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: height), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         func find(_ view: NSView) -> NSScrollView? {
@@ -193,8 +194,125 @@ final class ChatFeedTests: XCTestCase {
         }
     }
 
+    private func loadEarlierButton(_ window: NSWindow) -> NSObject? {
+        let children = Selector(("accessibilityChildren")), press = Selector(("accessibilityPerformPress"))
+        var queue: [NSObject] = [window.contentView!]
+        while !queue.isEmpty {
+            let e = queue.removeFirst()
+            if e.responds(to: press), !(e is NSView), e.value(forKey: "accessibilityLabel") as? String == "Load earlier messages" { return e }
+            if e.responds(to: children) { queue += e.perform(children)?.takeUnretainedValue() as? [NSObject] ?? [] }
+        }
+        return nil
+    }
+
     private func distanceToEnd(_ scroll: NSScrollView) -> CGFloat {
         (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.maxY
+    }
+
+    /// Every kind of row in one chat; `CCX_TEST_RENDER_DIR` keeps a picture.
+    func testAFinishedTurnFolds() async throws {
+        let api = FakeAPI()
+        func m(_ n: Int, _ kind: String, _ more: [String: Any]) -> TranscriptMessage {
+            Fixtures.decode(TranscriptMessage.self, ["kind": kind, "uuid": "m\(n)", "sessionId": "s", "ts": n * 1_000].merging(more) { $1 })
+        }
+        func step(_ n: Int, _ tool: String, _ input: [String: Any], failed: Bool = false) -> [TranscriptMessage] {
+            [m(n, "tool_use", ["name": tool, "toolUseId": "c\(n)", "input": input]),
+             m(n + 1, "tool_result", ["toolUseId": "c\(n)", "content": "x", "isError": failed])]
+        }
+        let work = [m(1, "user", ["text": "Fix the cart\n\n/Users/me/.ccx/uploads/thr_1/1-ab/Photo\\ 2.jpg"]), msg(2, text: "Let me look.")]
+            + step(3, "Bash", ["command": "bun test"], failed: true) + [msg(5, text: "Now the fix.")] + step(6, "Edit", ["file_path": "/src/Cart.swift"])
+        api.transcriptPages = [nil: TranscriptPage(agentID: nil, messages: work + [msg(8, text: "The cart is **fixed**."),
+            m(9, "user", ["text": "Plan the next part"])] + step(10, "ExitPlanMode", ["plan": "# Move the cart\n\n1. Read it\n2. Move it"])
+            + [m(12, "compact_boundary", ["preTokens": 162_000, "postTokens": 18_000]),
+               m(13, "system", ["subtype": "api_error", "text": "5-hour limit reached · resets 3pm"])] + step(14, "Bash", ["command": "bun test"], failed: true),
+            nextCursor: nil, sessionID: "s", threadID: "thr_1")]
+        let (model, window, _) = await chat(api, height: 900)
+        defer { window.close() }
+        window.appearance = NSAppearance(named: .darkAqua)
+        await settle(window)
+        if let dir = ProcessInfo.processInfo.environment["CCX_TEST_RENDER_DIR"] {
+            let host = window.contentView!
+            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appending(path: "mac-chat-rows.png"))
+        }
+        let feed = model.store.feed(main)
+        XCTAssertEqual(TurnFold.rows(feed.rows, working: false).filter { $0.role != .other }.map(\.id), ["m1", "m8", "m9", "m13", "activity-m14"])
+    }
+
+    /// Return, Command-Return and Esc reach the composer, a queued prompt shows under the working line.
+    func testKeysAndQueueInAWorkingChat() async throws {
+        let api = FakeAPI()
+        api.transcriptPages = [nil: page(1...3)]
+        api.promptResult = PromptResponse(delivery: .queued, ok: true)
+        let (model, window, scroll) = await chat(api)
+        defer { window.close() }
+        let draft = model.chatDraft(for: "thr_1")
+        func press(_ code: UInt16, _ c: String, _ flags: NSEvent.ModifierFlags = []) throws {
+            window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code)))
+        }
+        model.store.apply(.threadStatus(threadId: "thr_1", status: .working))
+        await settle(window)
+        XCTAssertTrue(window.firstResponder is ChatEditor)
+        let height = try XCTUnwrap(scroll()?.documentView?.frame.height)
+        draft.text = "Then run the tests"
+        await settle(window)
+        try press(36, "\r")
+        await settle(window)
+        XCTAssertGreaterThan(try XCTUnwrap(scroll()?.documentView?.frame.height), height + 30, "the queued prompt shows")
+        draft.text = "Use the other branch"
+        await settle(window)
+        try press(36, "\r", .command)
+        await settle(window)
+        try press(53, "\u{1b}")
+        await settle(window)
+        XCTAssertEqual(api.calls.filter { $0.hasPrefix("prompt") || $0.hasPrefix("interrupt") },
+                       ["prompt thr_1 Then run the tests (queue)", "prompt thr_1 Use the other branch (interrupt)", "interrupt thr_1"])
+    }
+
+    /// The turn ended while the connection was away: nothing says so but the snapshot.
+    func testASnapshotEndsAQueueWhoseTurnIsOver() async throws {
+        let api = FakeAPI(), store = MacStore(api: api)
+        store.load(api.snapshot)
+        store.feed(main).queue("Next", earlier: [])
+        store.load(api.snapshot)
+        XCTAssertEqual(store.feed(main).queued.count, 1, "its message may be on the way")
+        try await Task.sleep(for: .seconds(3.5))
+        XCTAssertTrue(store.feed(main).queued.isEmpty)
+    }
+
+    /// Rows above are let go and new ones arrive between two steps of a glide: that is not the reader scrolling up.
+    func testAGlideGoesOnWhenTheRowsChangeUnderIt() async throws {
+        final class Rows: NSView { override var isFlipped: Bool { true } }
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 400))
+        let rows = Rows(frame: NSRect(x: 0, y: 0, width: 300, height: 3_000)), glide = ChatGlide()
+        scroll.documentView = rows
+        glide.view = scroll
+        func place(_ y: CGFloat) {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        place(2_400)
+        glide.isHeading = true
+        XCTAssertTrue(glide.start())
+        try await Task.sleep(for: .milliseconds(60))
+        rows.setFrameSize(NSSize(width: 300, height: 1_500))
+        place(1_100)
+        rows.setFrameSize(NSSize(width: 300, height: 2_000))
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(glide.isRunning)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 1_600, accuracy: 1, "at the new end")
+
+        // The reader, over the same rows: the chat is theirs.
+        place(1_300)
+        glide.isHeading = true
+        XCTAssertTrue(glide.start())
+        try await Task.sleep(for: .milliseconds(60))
+        place(1_000)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(scroll.contentView.bounds.minY, 1_000, accuracy: 1)
+        XCTAssertFalse(glide.isRunning || glide.isHeading)
     }
 
     /// Following the end across many messages (rows above are let go meanwhile); a reader further up is not moved.
@@ -336,18 +454,9 @@ final class ChatFeedTests: XCTestCase {
         defer { window.close() }
         let scroll = try XCTUnwrap(find())
         // SwiftUI builds its accessibility tree (the way to press a button in a window nobody sees) only for who asks for it.
-        let enhanced = "accessibilityEnhancedUserInterface", children = Selector(("accessibilityChildren")), press = Selector(("accessibilityPerformPress"))
+        let enhanced = "accessibilityEnhancedUserInterface", press = Selector(("accessibilityPerformPress"))
         NSApp.setValue(true, forKey: enhanced)
         defer { NSApp.setValue(false, forKey: enhanced) }
-        func button() -> NSObject? {
-            var queue: [NSObject] = [window.contentView!]
-            while !queue.isEmpty {
-                let e = queue.removeFirst()
-                if e.responds(to: press), !(e is NSView), e.value(forKey: "accessibilityLabel") as? String == "Load earlier messages" { return e }
-                if e.responds(to: children) { queue += e.perform(children)?.takeUnretainedValue() as? [NSObject] ?? [] }
-            }
-            return nil
-        }
         var shown = [scroll.documentView!.frame.height]
         // 60 rows are shown: the 40 before them are held, then a page of 100 is fetched, 60 rows at a time.
         for step in 1...3 {
@@ -355,7 +464,7 @@ final class ChatFeedTests: XCTestCase {
             scroll.reflectScrolledClipView(scroll.contentView)
             await settle(window)
             let before = distanceToEnd(scroll)
-            _ = try XCTUnwrap(button(), "step \(step)").perform(press)
+            _ = try XCTUnwrap(loadEarlierButton(window), "step \(step)").perform(press)
             await settle(window)
             await settle(window)
             XCTAssertEqual(distanceToEnd(scroll), before, accuracy: 60, "step \(step): the first row stays at the top")
@@ -364,7 +473,28 @@ final class ChatFeedTests: XCTestCase {
         }
         XCTAssertEqual(api.calls.filter { $0.hasPrefix("transcript") }, ["transcript -", "transcript c100"])
         XCTAssertEqual(model.store.transcript(threadId: "thr_1", agentId: nil).count, 200)
-        XCTAssertNil(button(), "the start is shown")
+        XCTAssertNil(loadEarlierButton(window), "the start is shown")
+    }
+
+    /// The pages before a long turn's answer hold only its work: one press goes on to your message.
+    func testLoadEarlierPassesPagesThatFoldAway() async throws {
+        let api = FakeAPI()
+        func work(_ r: ClosedRange<Int>, next: String?) -> TranscriptPage {
+            TranscriptPage(agentID: nil, messages: r.map { msg($0) }, nextCursor: next, sessionID: "s", threadID: "thr_1")
+        }
+        api.transcriptPages = [nil: work(200...300, next: "b"), "b": work(100...199, next: "a"),
+                               "a": TranscriptPage(agentID: nil, messages: [msg(1, "user")] + work(2...99, next: nil).messages, nextCursor: "0", sessionID: "s", threadID: "thr_1")]
+        let (model, window, _) = await chat(api)
+        defer { window.close() }
+        let enhanced = "accessibilityEnhancedUserInterface"
+        NSApp.setValue(true, forKey: enhanced)
+        defer { NSApp.setValue(false, forKey: enhanced) }
+        await settle(window)
+        _ = try XCTUnwrap(loadEarlierButton(window)).perform(Selector(("accessibilityPerformPress")))
+        await settle(window)
+        await settle(window)
+        XCTAssertEqual(api.calls.filter { $0.hasPrefix("transcript") }, ["transcript -", "transcript b", "transcript a"])
+        XCTAssertEqual(TurnFold.rows(model.store.feed(main).rows, working: false).map(\.id), ["time-m1", "m1", "fold-m300", "m300"])
     }
 
     // MARK: Live replies

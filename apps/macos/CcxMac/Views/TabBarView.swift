@@ -13,6 +13,28 @@ struct TabBarView: View {
         }
     }
 
+    private static let fade: CGFloat = 16
+
+    /// Every tab by name: some are scrolled out of sight.
+    private var allTabs: some View {
+        Menu {
+            Picker("Tabs", selection: Binding(get: { model.selectedTab }, set: { if let tab = $0 { model.select(tab) } })) {
+                ForEach(model.tabs.tabs, id: \.self) { Text(model.title(of: $0)).tag(Optional($0)) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(Chrome.textSecondary)
+                .modifier(BarHighlight())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("All Tabs")
+        .accessibilityLabel("All Tabs")
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             if model.columnVisibility == .detailOnly {
@@ -28,15 +50,23 @@ struct TabBarView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        tabStrip.padding(.vertical, 5)
+                        tabStrip.padding(.vertical, 5).padding(.horizontal, Self.fade)
                     }
+                    // Tabs go under a soft edge, not a cut.
+                    .mask(HStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: Self.fade)
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: Self.fade)
+                    })
+                    .onAppear { if let t = model.selectedTab { proxy.scrollTo(t) } }
                     .onChange(of: model.selectedTab) { if let t = model.selectedTab { withAnimation { proxy.scrollTo(t) } } }
                 }
                 .layoutPriority(1)
+                allTabs
             }
             PlusMenuButton()
             WindowDragArea().frame(minWidth: 24, maxWidth: .infinity, maxHeight: .infinity)
-            BarButton(symbol: "sidebar.right", help: "Agents Panel (⌘B)", active: model.agentsPanelOpen) {
+            BarButton(symbol: "sidebar.right", help: "Info Panel (⌘B)", active: model.agentsPanelOpen) {
                 model.toggleAgentsPanel()
             }
             .padding(.trailing, 8)
@@ -54,7 +84,7 @@ struct PlusMenuButton: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Button { model.newThread(.terminal) } label: {
+            Button { model.newHomeTerminal() } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Chrome.textSecondary)
@@ -62,7 +92,14 @@ struct PlusMenuButton: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("New Terminal (⌘T)")
+            .help(model.daemon.supports("terminals.home") ? "New Terminal in your home folder" : "New Terminal (⌘T)")
+            // A terminal dragged here leaves its project.
+            .dropDestination(for: String.self) { items, _ in
+                guard let id = items.first.flatMap(ThreadDrag.threadId),
+                      model.store.canMoveTerminal(id, toProject: nil) else { return false }
+                Task { await model.store.moveTerminal(id, toProject: nil) }
+                return true
+            }
             .accessibilityLabel("New Terminal")
             .accessibilityIdentifier("plus-button")
             Menu {
@@ -105,7 +142,7 @@ private struct TabItem: View {
     @State private var draft = ""
 
     var body: some View {
-        let selected = model.selectedTab == tab
+        let selected = model.selectedTab == tab && !model.inboxOpen
         HStack(spacing: 7) {
             icon
             if editing {
@@ -132,20 +169,11 @@ private struct TabItem: View {
                         .help("Shown side by side")
                 }
             }
-            Button { model.close(tab) } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(Chrome.textSecondary)
-                    .frame(width: 15, height: 15)
-                    .background(Circle().fill(Color.white.opacity(hover ? 0.10 : 0)))
-            }
-            .buttonStyle(.plain)
-            .opacity(hover || selected ? 1 : 0)
-            .help("Close Tab (⌘W)")
-            .accessibilityLabel("Close \(title)")
+            TabCloseButton(help: "Close Tab (⌘W)", label: "Close tab") { model.close(tab) }
+                .opacity(hover || selected ? 1 : 0)
         }
         .padding(.leading, 10)
-        .padding(.trailing, 6)
+        .padding(.trailing, 3)
         .frame(height: 28)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -182,8 +210,12 @@ private struct TabItem: View {
                 ThreadMenuItems(thread: t, rename: beginRename)
             }
         }
-        .accessibilityElement(children: .contain)
+        .accessibilityElement(children: editing ? .contain : .combine)
+        .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+        .accessibilityAction { model.select(tab) }
+        .accessibilityAction(named: "Close tab") { model.close(tab) }
+        .accessibilityAction(named: "Rename") { beginRename() }
         .onChange(of: model.renamingTab) {
             if model.renamingTab == tab {
                 model.renamingTab = nil
@@ -206,12 +238,12 @@ private struct TabItem: View {
         if !name.isEmpty, name != model.store.thread(id)?.title {
             Task { await model.store.renameThread(id, to: name) }
         }
-        tab.ptyTarget.flatMap(model.terminals.existing)?.focus()
+        model.focusMain(tab)
     }
 
     private func cancelRename() {
         editing = false
-        tab.ptyTarget.flatMap(model.terminals.existing)?.focus()
+        model.focusMain(tab)
     }
 
     @ViewBuilder private var icon: some View {
@@ -231,11 +263,15 @@ private struct TabItem: View {
         }
     }
 
-    private var title: String {
+    private var title: String { model.title(of: tab) }
+}
+
+extension AppModel {
+    func title(of tab: TabID) -> String {
         switch tab {
-        case .thread(let id): return model.store.thread(id)?.title ?? "Thread"
+        case .thread(let id): return store.thread(id)?.title ?? "Thread"
         case .lane(let id):
-            guard let lane = model.store.state.lanes.first(where: { $0.id == id }) else { return "Lane" }
+            guard let lane = store.state.lanes.first(where: { $0.id == id }) else { return "Lane" }
             return "\(lane.repoName) · \(lane.branch)"
         case .file(let path): return (path as NSString).lastPathComponent
         }

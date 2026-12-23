@@ -3,6 +3,27 @@ import XCTest
 
 @MainActor
 final class TerminalSessionTests: XCTestCase {
+    /// The daemon came back: what the user ended must not start again.
+    func testOnlyWhatDidNotEndAttachesAgain() async throws {
+        let api = FakeAPI()
+        api.ptyURL = deadEnd
+        let pool = TerminalPool(api: api)
+        let (ended, running) = (pool.session(for: .thread("ended")), pool.session(for: .thread("running")))
+        ended.shouldReattach = { false }
+        defer { for s in pool.all { pool.close(s.target) } }
+        for s in [ended, running] {
+            s.connect()
+            for _ in 0..<200 {
+                if case .failed = s.phase { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let before = ended.pty
+        pool.reconnectAll()
+        XCTAssertTrue(ended.pty === before)
+        XCTAssertEqual(running.phase, .connecting)
+    }
+
     /// Nothing listens on port 9: connections fail fast and are never ready.
     let deadEnd = URL(string: "ws://127.0.0.1:9/v1/threads/t/pty")!
 

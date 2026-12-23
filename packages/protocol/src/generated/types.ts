@@ -400,8 +400,8 @@ export type ProjectCreatedEventPayload = {
 }
 
 /**
- * A registered folder: a git repository (`kind: repo`) or a workspace folder whose children
- * are git repositories (`kind: workspace`, ADR 0003). Timestamps are Unix epoch
+ * A registered folder: a git repository (`kind: repo`) or any other folder (`kind:
+ * workspace`, ADR 0003), with git repositories in it or not. Timestamps are Unix epoch
  * milliseconds.
  */
 export type Project = {
@@ -418,6 +418,13 @@ export type Project = {
      */
     childRepos?: string[];
     createdAt:   number;
+    /**
+     * true: not a project of the user but the place of terminals that belong to none
+     * (CreateThreadRequest.home); they start in the home folder. There is at most one. Clients
+     * call it "Terminals" and show it only while it has threads. Nothing in the home folder is
+     * scanned, and sessions outside ccx are never listed in it.
+     */
+    home?: boolean;
     /**
      * Daemon-assigned id, e.g. prj_01j...
      */
@@ -437,10 +444,11 @@ export type Project = {
 /**
  * Absent = `repo` (daemons before ADR 0003).
  *
- * `repo`: a git repository; threads get their own worktree + branch. `workspace`: a non-git
- * folder containing one or more git repositories; threads run claude at the workspace root
- * with no ccx worktree, and the worktrees the session creates are observed as lanes (ADR
- * 0003). Detected when the project is registered.
+ * `repo`: a git repository; threads get their own worktree + branch. `workspace`: a folder
+ * that is no git repository, with any number of them in it (none: a plain folder,
+ * childRepoCount 0); threads run claude at the workspace root with no ccx worktree, and the
+ * worktrees the session creates are observed as lanes (ADR 0003). Detected when the project
+ * is registered.
  */
 export type ProjectKind = "repo" | "workspace";
 
@@ -710,7 +718,15 @@ export type Thread = {
      * the app: no tmux window, no prompts, no phone permission cards in v1 (Q6). Absent = false.
      */
     unmanaged?: boolean;
-    updatedAt:  number;
+    /**
+     * Claude finished a turn (or stopped by itself: `failed`, or `exited` with an exit code and
+     * no SessionEnd reason) and nobody has looked since. Shared by all apps: cleared by PATCH
+     * `read: true` (an app showed the thread), and when the thread works again. Never set for
+     * unmanaged threads. Changing it does not move `updatedAt`. Daemons with the
+     * `thread.unread` capability.
+     */
+    unread?:   ThreadUnread;
+    updatedAt: number;
     /**
      * The user moved this thread to the top level: fork auto-detection never nests it again.
      * Cleared when the user nests it under a thread.
@@ -905,6 +921,27 @@ export type ThreadStatus = "working" | "needs_input" | "idle" | "exited" | "dorm
 export type TitleSource = "default" | "prompt" | "job" | "user";
 
 /**
+ * Claude finished a turn (or stopped by itself: `failed`, or `exited` with an exit code and
+ * no SessionEnd reason) and nobody has looked since. Shared by all apps: cleared by PATCH
+ * `read: true` (an app showed the thread), and when the thread works again. Never set for
+ * unmanaged threads. Changing it does not move `updatedAt`. Daemons with the
+ * `thread.unread` capability.
+ *
+ * What finished in a thread and was not read yet (Thread.unread).
+ */
+export type ThreadUnread = {
+    /**
+     * When it finished (epoch ms).
+     */
+    at: number;
+    /**
+     * The last line of Claude's reply, without Markdown marks, at most 300 characters. Absent:
+     * there was no reply.
+     */
+    text?: string;
+}
+
+/**
  * Any thread field changed (title, activeSessionId, statusNote, ...).
  */
 export type ThreadUpdatedEvent = {
@@ -1056,6 +1093,65 @@ export type ThreadActivityState = "working" | "done";
  * `down` = ↓ (received), `up` = ↑ (sent).
  */
 export type TokensDirection = "up" | "down";
+
+/**
+ * The pull requests of a thread changed (see ThreadPullRequests): the full list, empty when
+ * it has none any more.
+ */
+export type ThreadPullRequestsEvent = {
+    payload: ThreadPullRequestsEventPayload;
+    /**
+     * Monotonic per daemon process; starts at 1.
+     */
+    seq: number;
+    /**
+     * Thread the event concerns, if any.
+     */
+    threadId?: string;
+    /**
+     * Unix epoch milliseconds.
+     */
+    ts:   number;
+    type: "thread.pullRequests";
+}
+
+export type ThreadPullRequestsEventPayload = {
+    pullRequests: PullRequest[];
+    threadId:     string;
+}
+
+/**
+ * A GitHub pull request of a branch a thread works on, as the user's `gh` last answered.
+ */
+export type PullRequest = {
+    /**
+     * The local branch it was found for.
+     */
+    branch: string;
+    /**
+     * Checks and statuses of its last commit together. Absent when there are none.
+     */
+    checks?: PullRequestChecks;
+    number:  number;
+    /**
+     * `owner/name` of the repository it was opened in (for a fork: the repository it was forked
+     * from).
+     */
+    repository: string;
+    state:      PullRequestState;
+    title:      string;
+    /**
+     * Its page: always https://github.com/…
+     */
+    url: string;
+}
+
+/**
+ * Checks and statuses of its last commit together. Absent when there are none.
+ */
+export type PullRequestChecks = "running" | "passed" | "failed";
+
+export type PullRequestState = "open" | "draft" | "merged" | "closed";
 
 /**
  * A Claude session started in a thread (startup, resume, /clear, compaction, fork).
@@ -1359,6 +1455,11 @@ export type Statusline = {
     contextTokens?: number;
     costUsd?:       number;
     /**
+     * Effort level now in use (`low`, `medium`, `high`, `xhigh`, `max`); absent when Claude
+     * Code does not report one.
+     */
+    effort?: string;
+    /**
      * 0..100
      */
     limit5hPct?: number;
@@ -1376,7 +1477,12 @@ export type Statusline = {
     limit7dResetsAt?: number;
     model?:           string;
     /**
-     * Unmodified statusline stdin JSON.
+     * Full id of `model`: `claude-opus-5-6`.
+     */
+    modelId?: string;
+    /**
+     * What a client gets of the statusline JSON: context_window.context_window_size, or {} when
+     * that is unknown. The daemon keeps all of it.
      */
     raw:      { [key: string]: unknown };
     threadId: string;
@@ -1410,8 +1516,14 @@ export type TranscriptAppendedEventPayload = {
     /**
      * Set for subagent transcripts.
      */
-    agentId?:  string;
-    messages:  TranscriptMessage[];
+    agentId?: string;
+    messages: TranscriptMessage[];
+    /**
+     * This client watches other transcripts (its `watch` message): only what you and Claude
+     * wrote is in `messages`, tool calls, results and thoughts are left out. The transcript
+     * route has everything.
+     */
+    omitted?:  boolean;
     sessionId: string;
     threadId:  string;
 }
@@ -2541,7 +2653,12 @@ export type DeleteProcess = {
      * e.g. `claude`, `zsh`, `npm run dev`.
      */
     command: string;
-    pid:     number;
+    /**
+     * It has the tab's keyboard now: what is typed goes to it, not to the shell's prompt.
+     * Absent: the shell itself, or something it keeps in the background.
+     */
+    foreground?: boolean;
+    pid:         number;
     /**
      * `claude` (a conversation in progress is interrupted), the tab's `shell`, or another
      * `program` running in it.
@@ -2611,6 +2728,12 @@ export type DeleteWorktreePlan = {
      * ignoredCount).
      */
     ignoredFiles?: string[];
+    /**
+     * Commits that go with the folder: made on no branch (a detached HEAD), or in a submodule
+     * and not pushed. Present → the folder is kept by default (`reason: unmerged`), and
+     * removing it needs `discardChanges` (409 `worktree_dirty` otherwise).
+     */
+    looseCommits?: number;
     /**
      * ccx created this folder for the thread: only then can it be removed (removeWorktree).
      * Always set by daemons with the `branches` capability.
@@ -2698,6 +2821,11 @@ export type StateSnapshot = {
     permissions: PermissionRequest[];
     projects:    Project[];
     /**
+     * Threads whose branch has GitHub pull requests. Absent from daemons without the
+     * `pullRequests` capability.
+     */
+    pullRequests?: ThreadPullRequests[];
+    /**
      * The last recovery of this daemon run (at start-up, or after the tmux server was lost):
      * what stopped and which conversations can be resumed. Absent when nothing needed
      * recovering.
@@ -2720,6 +2848,16 @@ export type StateSnapshot = {
      * the `worktrees` capability.
      */
     worktrees?: ProjectWorktree[];
+}
+
+/**
+ * Pull requests of the branches a thread works on: the thread's own branch, or the branches
+ * of its lanes (workspace projects). The most relevant first: open, draft, merged, closed,
+ * then the newest.
+ */
+export type ThreadPullRequests = {
+    pullRequests: PullRequest[];
+    threadId:     string;
 }
 
 /**
@@ -3154,9 +3292,9 @@ export type ListDevicesResponse = {
 }
 
 /**
- * POST /v1/projects. Registers a git repository or a workspace folder (a non-git folder
- * containing git repositories, ADR 0003; detected automatically); answers 200 with the
- * existing project if the path is already registered, else 201.
+ * POST /v1/projects. Registers a git repository or any other folder as a workspace (ADR
+ * 0003; detected automatically); a workspace that is a git repository by now becomes a
+ * `repo`; answers 200 with the existing project if the path is already registered, else 201.
  */
 export type CreateProjectRequest = {
     /**
@@ -3164,8 +3302,8 @@ export type CreateProjectRequest = {
      */
     name?: string;
     /**
-     * Absolute path of a git repository (a subdirectory registers its repository) or of a
-     * workspace folder.
+     * Absolute path of a git repository (a subdirectory registers its repository) or of any
+     * other folder.
      */
     repoPath: string;
 }
@@ -3197,8 +3335,8 @@ export type JobAccepted = {
 }
 
 /**
- * POST /v1/threads. Exactly one of projectId / repoPath is required; repoPath registers the
- * project if unknown.
+ * POST /v1/threads. Exactly one of projectId / repoPath / home is required; repoPath
+ * registers the project if unknown.
  */
 export type CreateThreadRequest = {
     /**
@@ -3225,6 +3363,11 @@ export type CreateThreadRequest = {
      * nothing is created). Default: ungrouped.
      */
     groupId?: string;
+    /**
+     * A terminal of its own, in the home folder and in no project of the user (Project.home).
+     * Only with kind `terminal`. Daemons with the `terminals.home` capability.
+     */
+    home?: boolean;
     /**
      * Default `task`.
      */
@@ -3319,7 +3462,19 @@ export type UpdateThreadRequest = {
     /**
      * Pinned threads are resumed eagerly on recovery (SPEC §4.6).
      */
-    pinned?:     boolean;
+    pinned?: boolean;
+    /**
+     * Move a plain terminal to another project; null: out of every project (Project.home). It
+     * becomes ungrouped and top-level unless groupId says otherwise; its shell goes on in the
+     * folder it is in. 409 for any other thread, for one with a worktree of its own and for one
+     * with threads below it. Daemons with the `terminals.home` capability.
+     */
+    projectId?: null | string;
+    /**
+     * The user has seen the thread: clears Thread.unread in every app. Daemons with the
+     * `thread.unread` capability.
+     */
+    read?:       boolean;
     statusNote?: null | string;
     title?:      string;
 }
@@ -3329,10 +3484,10 @@ export type UpdateThreadResponse = {
 }
 
 /**
- * POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while the
- * thread is busy or a dialog is on screen; delivered as a bracketed paste, then Enter after
- * a second screen check. A dormant/exited thread is started with the prompt as claude's
- * argument.
+ * POST /v1/threads/:id/prompt. Gated injection (ADR 0001 D25): refused with 409 while a
+ * dialog is on screen, or while the thread is busy unless `whileWorking` is set; delivered
+ * as a bracketed paste, then Enter after a second screen check. A dormant/exited thread is
+ * started with the prompt as claude's argument.
  */
 export type PromptRequest = {
     /**
@@ -3343,9 +3498,18 @@ export type PromptRequest = {
     /**
      * Press Enter after pasting (default true).
      */
-    submit?: boolean;
-    text:    string;
+    submit?:       boolean;
+    text:          string;
+    whileWorking?: PromptWhileWorking;
 }
+
+/**
+ * What to do when Claude is in the middle of a turn (absent: refuse with 409). `queue` =
+ * Claude Code queues the prompt and reads it at its next step or when the turn ends;
+ * `interrupt` = the turn is stopped and Claude reads it now. No effect when Claude is idle.
+ * Daemons with the capability `thread.interrupt`.
+ */
+export type PromptWhileWorking = "queue" | "interrupt";
 
 /**
  * POST /v1/threads/:id/fork. Runs `claude --resume <activeSessionId> --fork-session` in a
@@ -3638,6 +3802,152 @@ export type ListWorktreesResponse = {
 }
 
 /**
+ * GET /v1/models (capability `thread.model`): the models Claude Code offers this account,
+ * in its order.
+ */
+export type ListModelsResponse = {
+    models: ClaudeModel[];
+}
+
+/**
+ * One model Claude Code offers, as a row of its own picker.
+ */
+export type ClaudeModel = {
+    /**
+     * `Opus 5.6 · For complex work and everyday tasks · …`
+     */
+    description?: string;
+    /**
+     * Effort levels it has, lowest first; empty when it has none.
+     */
+    efforts: string[];
+    /**
+     * What SetModelRequest.model takes: `default`, `opus`.
+     */
+    id: string;
+    /**
+     * The model it stands for now; compare with Statusline.modelId.
+     */
+    modelId?: string;
+    /**
+     * `Default (recommended)`, `Opus`.
+     */
+    name: string;
+}
+
+/**
+ * POST /v1/threads/:id/model. `model`, `effort` or both, for this session only.
+ */
+export type SetModelRequest = {
+    /**
+     * Answer yes when Claude Code asks whether to switch (see SetModelResponse.confirm).
+     * Default false.
+     */
+    confirm?: boolean;
+    /**
+     * One of the model's ClaudeModel.efforts. Absent: left to Claude Code.
+     */
+    effort?: string;
+    /**
+     * ClaudeModel.id. Absent: the model stays.
+     */
+    model?: string;
+}
+
+export type SetModelResponse = {
+    /**
+     * false: nothing was changed, see `confirm`.
+     */
+    applied: boolean;
+    /**
+     * What Claude Code asks before it switches (the conversation is read again without its
+     * cache). Show it, and send the request again with `confirm: true`.
+     */
+    confirm?: string;
+}
+
+/**
+ * GET /v1/threads/:id/changes (capability `thread.changes`).
+ */
+export type ThreadChangesResponse = {
+    /**
+     * Absent: the thread's folder is not in a git repository (a workspace's root).
+     */
+    changes?: ThreadChanges;
+    threadId: string;
+}
+
+/**
+ * Absent: the thread's folder is not in a git repository (a workspace's root).
+ *
+ * What the work in a thread's folder changed, read with git. `fileCount` / `added` /
+ * `removed` compare the files as they are now (commits, uncommitted and untracked work)
+ * with the point where the branch left `base`; without a `base` they are the uncommitted
+ * work.
+ */
+export type ThreadChanges = {
+    added: number;
+    /**
+     * What it is compared with: the default branch (`main`), or its remote copy (`origin/main`)
+     * when the default branch itself is checked out. Absent when there is neither, or nothing
+     * in common.
+     */
+    base?: string;
+    /**
+     * Branch checked out there; absent when detached.
+     */
+    branch?:   string;
+    fileCount: number;
+    /**
+     * By path, at most 500: `fileCount` counts all.
+     */
+    files: ChangedFile[];
+    /**
+     * Top level of the checkout; `files` paths are relative to it.
+     */
+    folder: string;
+    /**
+     * Too much to read all of it: the counts are at least this much. Absent = false.
+     */
+    partial?: boolean;
+    /**
+     * Unix epoch ms of the read (answers may be a few seconds old).
+     */
+    readAt:  number;
+    removed: number;
+    /**
+     * Of that, what no commit holds yet (untracked files included, git-ignored ones not).
+     */
+    uncommitted: ChangeCount;
+}
+
+export type ChangedFile = {
+    /**
+     * Lines added; absent (with `removed`) for a binary file or an untracked one too large to
+     * count.
+     */
+    added?: number;
+    /**
+     * Relative to `ThreadChanges.folder`; a renamed file's new path.
+     */
+    path:     string;
+    removed?: number;
+    /**
+     * Has work no commit holds yet. Absent = false.
+     */
+    uncommitted?: boolean;
+}
+
+/**
+ * Of that, what no commit holds yet (untracked files included, git-ignored ones not).
+ */
+export type ChangeCount = {
+    added:   number;
+    files:   number;
+    removed: number;
+}
+
+/**
  * GET /v1/threads/:id/terminals: the thread's child terminals, oldest first.
  */
 export type ListTerminalsResponse = {
@@ -3918,6 +4228,24 @@ export type OutsideSessionsRequest = {
 }
 
 /**
+ * GET/PUT /v1/settings/claude (capability `settings.claude`): how ccx starts Claude Code in
+ * its threads. Both are off by default. Changed on the Mac itself only, and used from the
+ * next start of a thread's claude on.
+ */
+export type ClaudeLaunchSettings = {
+    /**
+     * `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`: also what Claude Code still asks
+     * about then (dangerous rm commands, Claude in Chrome). Only with `skipPermissions`; false
+     * in the answer without it.
+     */
+    skipLastChecks: boolean;
+    /**
+     * `--dangerously-skip-permissions`: Claude does everything without asking.
+     */
+    skipPermissions: boolean;
+}
+
+/**
  * GET /v1/lanes[?threadId=&projectId=]. Lanes of workspace projects (ADR 0003), oldest
  * first.
  */
@@ -4032,6 +4360,13 @@ export type LaneShellResponse = {
  * decided, 410 if expired or cancelled); one-shot compare-and-swap, audited (ADR 0002 D15).
  */
 export type PermissionDecisionRequest = {
+    /**
+     * The answers to an AskUserQuestion request, by the text of the question: the label of the
+     * chosen option, several joined with `, `, or words of one's own. Allowing such a request
+     * needs one for each of its questions (400 otherwise, and for any other tool). Capability
+     * `permission.answers`.
+     */
+    answers?:    { [key: string]: string };
     decision:    PermissionDecision;
     inputDigest: string;
     /**
@@ -4093,8 +4428,8 @@ export type HookIngestResponse = {
 
 /**
  * What the PermissionRequest hook prints on stdout, verbatim (ADR 0001 D13). `{}` = no
- * decision: Claude Code keeps its TUI prompt. Never `updatedInput`/`updatedPermissions`
- * (ADR 0002 D15).
+ * decision: Claude Code keeps its TUI prompt. Never `updatedPermissions`; `updatedInput`
+ * only for a question or a plan (ADR 0002 D15).
  */
 export type PermissionHookOutput = {
     hookSpecificOutput?: PermissionHookSpecificOutput;
@@ -4109,6 +4444,12 @@ export type PermissionHookDecision = {
     behavior:   PermissionDecision;
     interrupt?: boolean;
     message?:   string;
+    /**
+     * Only with `allow`, for the two tools Claude Code goes on asking about without it:
+     * AskUserQuestion (the input of the call with the `answers` of a person) and ExitPlanMode
+     * (the input of the call, unchanged).
+     */
+    updatedInput?: { [key: string]: unknown };
 }
 
 export type PromptResponse = {
@@ -4119,9 +4460,10 @@ export type PromptResponse = {
 /**
  * `submitted` = pasted and Enter sent (confirmed later by UserPromptSubmit); `pending` = a
  * dialog appeared after pasting, the text waits in the input box without Enter; `launched`
- * = passed as the initial prompt of a newly started claude.
+ * = passed as the initial prompt of a newly started claude; `queued` = sent while Claude
+ * works, it waits in Claude Code's queue (only with `whileWorking`).
  */
-export type PromptDelivery = "submitted" | "pending" | "launched";
+export type PromptDelivery = "submitted" | "pending" | "launched" | "queued";
 
 /**
  * GET /v1/threads/:id/transcript[?sessionId][&agentId][&cursor][&limit]. Messages of one
@@ -4356,6 +4698,7 @@ export type Event =
   | ThreadDeletedEvent
   | ThreadStatusEvent
   | ThreadActivityEvent
+  | ThreadPullRequestsEvent
   | SessionStartedEvent
   | SessionUpdatedEvent
   | AgentStartedEvent
@@ -4399,6 +4742,7 @@ export const EVENT_TYPES = [
   "thread.deleted",
   "thread.status",
   "thread.activity",
+  "thread.pullRequests",
   "session.started",
   "session.updated",
   "agent.started",

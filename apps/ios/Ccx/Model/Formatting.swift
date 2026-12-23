@@ -1,7 +1,7 @@
 import Foundation
 
 enum Format {
-    /// "Opus 4.5 · ctx 42% · 5h 31% · 7d 12% · $3.84" (SPEC §5 header order).
+    /// "Opus 5.6 · ctx 42% · 5h 31% · 7d 12% · $3.84" (SPEC §5 header order).
     /// Fields Claude Code did not report are left out, never shown as 0 (patterns §6).
     static func statusline(_ s: Statusline) -> String {
         [s.model, s.contextPct.map { "ctx \(pct($0))" }, s.limit5HPct.map { "5h \(pct($0))" },
@@ -40,6 +40,15 @@ enum Format {
         return duration(seconds)
     }
 
+    /// 980 → "980", 1532 → "1.5k", 18_200 → "18k", 1_260_000 → "1.3M".
+    static func tokens(_ n: Int) -> String {
+        switch n {
+        case ..<1000: "\(n)"
+        case ..<1_000_000: String(format: n < 10_000 ? "%.1fk" : "%.0fk", Double(n) / 1000)
+        default: String(format: "%.1fM", Double(n) / 1_000_000)
+        }
+    }
+
     /// "9:41" (minutes:seconds) for the permission countdown.
     static func countdown(_ seconds: TimeInterval) -> String {
         let s = max(0, Int(seconds))
@@ -49,6 +58,12 @@ enum Format {
     static func ago(_ date: Date, now: Date = .now) -> String {
         let d = now.timeIntervalSince(date)
         return d < 10 ? "now" : duration(d) + " ago"
+    }
+
+    /// "src/cart.ts" for a file in `folder`, else the path without the home folder.
+    static func relativePath(_ path: String, to folder: String?) -> String {
+        guard let folder, !folder.isEmpty, path.hasPrefix(folder + "/") else { return shortPath(path) }
+        return String(path.dropFirst(folder.count + 1))
     }
 
     static func shortPath(_ path: String) -> String {

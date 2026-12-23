@@ -83,21 +83,27 @@ struct PerformanceTests {
     }
 
     @Test func sections() {
-        for threads in [20, 100] {
+        for threads in [20, 100, 200] {
             let state = DaemonState(snapshot: snapshot(threads: threads, agents: 0))
+            measure("home sections of \(threads) threads", n: 60) { _ in _ = HomeFeed.sections(state.threads) }
             measure("sections of \(threads) threads", n: 60) { _ in _ = ThreadSections.build(threads: state.threads, groups: []) }
         }
     }
 
-    @Test func threadList() async throws {
+    /// Narrowed to the one project, and all threads in one list.
+    @Test(arguments: [("prj", 100), (nil, 200)]) func threadList(project: String?, threads: Int) async throws {
         let store = AppStore(client: MockDaemonClient(options: .init(script: .none)))
-        store.apply(.snapshot(snapshot(threads: 100, agents: 2_000)))
-        let (window, settle) = stage(NavigationStack { ThreadListView(projectId: "prj") }.environment(store).environment(Router(options: LaunchOptions())).environment(app))
+        store.apply(.snapshot(snapshot(threads: threads, agents: 2_000)))
+        var options = LaunchOptions()
+        options.screen = .home
+        options.projectId = project
+        let (window, settle) = stage(NavigationStack { HomeView() }.environment(store).environment(Router(options: options)).environment(app))
         for _ in 0..<20 { settle(); try await Task.sleep(for: .milliseconds(20)) }
-        measure("list of 100 threads: idle turn", n: 60) { _ in settle() }
-        measure("list of 100 threads: statusline", n: 60) { i in store.apply(self.statusline(i)); settle() }
-        measure("list of 100 threads: activity of a thread below the screen", n: 60) { i in store.apply(self.activity("thr_10", i)); settle() }
-        measure("list of 100 threads: status change", n: 60) { i in
+        let name = "\(project == nil ? "home" : "project") of \(threads) threads"
+        measure("\(name): idle turn", n: 60) { _ in settle() }
+        measure("\(name): statusline", n: 60) { i in store.apply(self.statusline(i)); settle() }
+        measure("\(name): activity of a thread below the screen", n: 60) { i in store.apply(self.activity("thr_10", i)); settle() }
+        measure("\(name): status change", n: 60) { i in
             store.apply(.threadStatus(threadId: "thr_9", status: i.isMultiple(of: 2) ? .working : .idle))
             settle()
         }

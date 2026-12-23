@@ -35,7 +35,7 @@ struct ThreadMark: Equatable, Sendable {
     var glyph: SidebarGlyph
 }
 
-/// Second line of a working or waiting row: "✻ Refactoring… Update LoginStep.tsx" / "Bash · pnpm db:migrate".
+/// What a working or waiting thread does now: "Refactoring", "Update LoginStep.tsx" / "Bash", "pnpm db:migrate".
 struct SidebarLive: Equatable, Sendable {
     var verb: String
     var detail: String
@@ -84,15 +84,30 @@ struct SidebarRow: Identifiable, Equatable, Sendable {
     var exitTag: String?
     var ports: [Int]
     var lanes: [SidebarLane]
+    /// Subagents and background commands that run right now, and what each is called.
     var runningAgents: Int
+    var runningShells: Int
+    var background: [String] = []
+    /// Epoch ms the oldest of them started.
+    var backgroundSince: Int?
+    /// Claude's own turn is over; what still works are the agents it started.
+    var awaitsAgents = false
     var pinned: Bool
+    /// Its last turn finished and nobody has looked since.
+    var unread: Bool
     var unmanaged: Bool
     var openElsewhere: Bool
     var canFork: Bool
     var branch: String?
+    var pullRequests: [PullRequest] = []
     var isWorking: Bool { glyph == .working }
     var isWaiting: Bool { glyph == .waiting }
     var isFork: Bool { depth > 0 }
+    /// The branch of the thread's own worktree. Threads in the project folder share the one in the project's header.
+    var ownBranch: String? {
+        guard case .worktree(let branch) = place, let branch, !branch.isEmpty else { return nil }
+        return branch
+    }
     var dim: Bool { glyph == .exited || glyph == .done || glyph == .dormant }
 }
 
@@ -130,6 +145,8 @@ struct SidebarProject: Identifiable, Equatable, Sendable {
     var name: String
     var monogram: String
     var isWorkspace: Bool
+    /// The terminals of no project.
+    var isHome = false
     var repoPath: String
     /// "8 repos" / "main".
     var subtitle: String
@@ -171,7 +188,10 @@ struct SidebarModel: Equatable, Sendable {
     static func build(state: DaemonState, groups: [GroupInfo], worktrees: [String: [ProjectWorktree]] = [:],
                       toolHints: [String: String] = [:]) -> SidebarModel {
         var model = SidebarModel()
-        let projects = state.projects.sorted { a, b in
+        // Terminals of no project: first, and only while there are some.
+        let used = Set(state.threads.map(\.projectID)).union(groups.map(\.projectId))
+        let projects = state.projects.filter { !$0.isHome || used.contains($0.id) }.sorted { a, b in
+            if a.isHome != b.isHome { return a.isHome }
             if a.pinned != b.pinned { return a.pinned }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
@@ -183,18 +203,14 @@ struct SidebarModel: Equatable, Sendable {
         var agentsByThread: [String: [Agent]] = [:]
         for a in state.agents where a.isLive { agentsByThread[a.threadID, default: []].append(a) }
 
+        let repoPaths = Dictionary(projects.map { ($0.id, $0.repoPath) }, uniquingKeysWith: { a, _ in a })
+
         func row(_ t: CcxThread, depth: Int, rootId: String, groupId: String?) -> SidebarRow {
             let activity = state.activities[t.id]
             let plainShell = t.kind == .terminal && t.claudeRunning != true
-            let activelyWorking = t.status == .working || (activity?.state == .working && t.status != .needsInput
-                && t.status != .exited && t.status != .failed && t.status != .done)
-            // Claude ended its turn but subagents it started still run: it picks up again when they report, so the
-            // row stays working. Background shells don't count (a dev server can run for days); they keep the ◇ count.
-            // Only a background agent counts: it has its id and runs on. A foreground one that was interrupted or
-            // denied can stay open without an id until the session ends, and must not keep the row working.
-            let subagents = (agentsByThread[t.id] ?? [])
-                .filter { $0.kind == .subagent && $0.status == .running && $0.agentID?.isEmpty == false }
-                .sorted { $0.startedAt < $1.startedAt }
+            let activelyWorking = t.isWorking(activity)
+            // Background shells don't keep a row working; they have their own count.
+            let subagents = (agentsByThread[t.id] ?? []).filter(\.keepsThreadWorking).sorted { $0.startedAt < $1.startedAt }
             let awaitingAgents = !activelyWorking && t.status == .idle && !subagents.isEmpty
             let glyph: SidebarGlyph
             switch t.status {
@@ -207,7 +223,7 @@ struct SidebarModel: Equatable, Sendable {
             }
             let place: SidebarPlace? = if t.kind == .terminal {
                 plainShell ? .shell : .terminal
-            } else if t.ownsWorktree == true || (t.worktreePath.map { !$0.isEmpty } ?? false) {
+            } else if t.isApart(from: repoPaths[t.projectID]) {
                 .worktree(branch: t.branch)
             } else {
                 nil
@@ -223,9 +239,15 @@ struct SidebarModel: Equatable, Sendable {
                 live = SidebarLive(verb: verb.isEmpty ? "Working" : verb, detail: detail, waiting: false)
             } else if glyph == .waiting {
                 if let p = permissionByThread[t.id] {
-                    let summary = ToolSummary.summary(toolName: p.toolName, input: p.input)
-                    let detail = summary.isEmpty ? (p.summary ?? "") : summary
-                    live = SidebarLive(verb: p.toolName, detail: firstLine(detail), waiting: true)
+                    switch PermissionAsk(p) {
+                    case .question(let questions):
+                        live = SidebarLive(verb: "Question", detail: firstLine(questions[0].text), waiting: true)
+                    case .plan:
+                        live = SidebarLive(verb: "Plan to approve", detail: "", waiting: true)
+                    case .tool(let name):
+                        let summary = ToolSummary.summary(toolName: name, input: p.input)
+                        live = SidebarLive(verb: name, detail: firstLine(summary.isEmpty ? p.summary ?? "" : summary), waiting: true)
+                    }
                 } else if let q = t.terminalQuestion(hasPermission: false) {
                     // Answerable only in the terminal (§12): what it asks, Review opens the terminal on it.
                     live = SidebarLive(verb: "In the terminal", detail: q.rowText, waiting: true)
@@ -242,14 +264,22 @@ struct SidebarModel: Equatable, Sendable {
             }
             let since: Int? = awaitingAgents ? subagents[0].startedAt
                 : glyph == .working && activity?.state == .working ? activity?.startedAt : nil
+            // An agent stopped with Esc can stay open in the records of a thread that rests; nothing of an ended one runs.
+            let background = (t.status == .exited || t.status == .failed ? [] : agentsByThread[t.id] ?? [])
+                .filter { $0.kind == .shell || activelyWorking || $0.keepsThreadWorking }
+                .sorted { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
+            let shells = background.count { $0.kind == .shell }
             let lanes = (lanesByThread[t.id] ?? []).sorted { $0.repoName < $1.repoName }.map(SidebarLane.init)
             return SidebarRow(id: t.id, projectId: t.projectID, groupId: groupId, rootId: rootId, title: t.title,
                               status: t.status, glyph: glyph, icon: state.icons[t.id] ?? .of(t), pickedIcon: t.pickedIconLabel, place: place,
                               depth: depth, isTerminal: t.kind == .terminal,
                               workingSince: since, updatedAt: t.updatedAt, live: live, exitTag: exitTag, ports: userPorts(t.ports),
-                              lanes: lanes, runningAgents: agentsByThread[t.id]?.count ?? 0, pinned: t.pinned,
+                              lanes: lanes, runningAgents: background.count - shells, runningShells: shells,
+                              background: background.map { firstLine($0.label) }, backgroundSince: background.first?.startedAt,
+                              awaitsAgents: awaitingAgents, pinned: t.pinned,
+                              unread: t.unread != nil && [.idle, .shell, .exited, .failed].contains(glyph),
                               unmanaged: t.isUnmanaged, openElsewhere: t.openElsewhere != nil, canFork: !t.isUnmanaged && t.canFork != false,
-                              branch: t.branch)
+                              branch: t.branch, pullRequests: state.pullRequests[t.id] ?? [])
         }
 
         for p in projects {
@@ -319,7 +349,7 @@ struct SidebarModel: Equatable, Sendable {
                 SidebarWorktree(path: $0.path, projectId: $0.projectID, branch: $0.branch, dirty: $0.dirty == true, owned: $0.ownedByCcx)
             }
             model.projects.append(SidebarProject(
-                id: p.id, name: p.name, monogram: monogram(p.name), isWorkspace: p.isWorkspace, repoPath: p.repoPath,
+                id: p.id, name: p.name, monogram: monogram(p.name), isWorkspace: p.isWorkspace, isHome: p.isHome, repoPath: p.repoPath,
                 subtitle: subtitle(p, threads: threads, lanes: state.lanes), distribution: dist, groups: sections,
                 ungrouped: ungrouped, done: done, lanes: freeLanes, worktrees: idle, hasNoThreads: threads.isEmpty))
         }
@@ -355,11 +385,12 @@ struct SidebarModel: Equatable, Sendable {
     /// Workspace: "3 repos" (its lanes are counted on the header's ⎇ button); repo: the branch of the main checkout
     /// (from a thread working there), else nothing.
     static func subtitle(_ p: Project, threads: [CcxThread], lanes: [Lane]) -> String {
+        if p.isHome { return "" }
         if p.isWorkspace {
             let repos = p.childRepoCount ?? p.childRepos?.count ?? Set(lanes.filter { $0.projectID == p.id }.map(\.repoName)).count
-            return repos > 0 ? "\(repos) repo\(repos == 1 ? "" : "s")" : "workspace"
+            return repos > 0 ? "\(repos) repo\(repos == 1 ? "" : "s")" : p.isPlainFolder ? "no git" : "workspace"
         }
-        let main = threads.filter { ($0.worktreePath ?? "").isEmpty && !($0.branch ?? "").isEmpty }
+        let main = threads.filter { !$0.isApart(from: p.repoPath) && !($0.branch ?? "").isEmpty }
             .max { $0.updatedAt < $1.updatedAt }
         return main?.branch ?? ""
     }

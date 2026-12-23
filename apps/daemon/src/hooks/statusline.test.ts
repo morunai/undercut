@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseStatusline } from "./statusline";
+import { parseStatusline, statuslineForClients } from "./statusline";
 
 const FIXTURES = join(import.meta.dir, "../../../../fixtures/poc");
 const fixture = (name: string) => JSON.parse(readFileSync(join(FIXTURES, name), "utf8")) as Record<string, unknown>;
@@ -13,12 +13,33 @@ function clean(value: unknown): boolean {
   return !json.includes('"BAD"');
 }
 
+test("clients get the window size of `raw` and nothing else of it; the figures are untouched", () => {
+  const raw = fixture("statusline-stdin.json");
+  const s = parseStatusline("thr_a", raw, 5);
+  const size = (raw.context_window as Record<string, unknown>).context_window_size as number;
+  expect(size).toBeGreaterThan(0);
+  expect(statuslineForClients(s)).toEqual({ ...s, raw: { context_window: { context_window_size: size } } });
+  expect(s.raw).toBe(raw);
+  const bare = parseStatusline("thr_a", { context_window: null, cwd: "/repos/a" }, 5);
+  expect(statuslineForClients(bare)).toEqual({ ...bare, raw: {} });
+});
+
 describe("parseStatusline", () => {
   test("API-key / Bedrock / GLM shape: no rate_limits, no cost, null usage → only what is known", () => {
     const raw = fixture("statusline-stdin.api-backend.json");
     const s = parseStatusline("thr_a", raw, 5);
-    expect(s).toEqual({ threadId: "thr_a", model: "example-backend-model", contextTokens: 0, raw, updatedAt: 5 });
+    const model = "example-backend-model";
+    expect(s).toEqual({ threadId: "thr_a", model, modelId: model, contextTokens: 0, raw, updatedAt: 5 });
     expect(clean(s)).toBe(true);
+  });
+
+  test("model id and effort", () => {
+    const raw = { model: { id: "claude-opus-5-6", display_name: "Opus 5.6" }, effort: { level: "xhigh" } };
+    expect(parseStatusline("thr_a", raw, 1)).toMatchObject({
+      model: "Opus 5.6",
+      modelId: "claude-opus-5-6",
+      effort: "xhigh",
+    });
   });
 
   test("an empty object is a valid sample", () => {

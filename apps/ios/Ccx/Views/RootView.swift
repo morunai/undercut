@@ -1,16 +1,25 @@
 import SwiftUI
 
-/// Pairing until a daemon is configured, then the project → thread navigation for that daemon.
+/// Pairing until a daemon is configured, then the threads of that daemon.
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(Router.self) private var router
 
     var body: some View {
-        if let store = model.store {
-            ConnectedRoot()
-                .environment(store)
-                .task(id: ObjectIdentifier(store)) { await store.run() }
-        } else {
-            PairingView()
+        Group {
+            if let store = model.store {
+                ConnectedRoot()
+                    .environment(store)
+                    .task { await store.run() }
+                    // Nothing on screen (a search, a sheet) is about another Mac's threads.
+                    .id(ObjectIdentifier(store))
+            } else {
+                PairingView()
+            }
+        }
+        .onChange(of: model.endpoint?.baseURL) { router.macChanged() }
+        .fullScreenCover(isPresented: Binding(get: { model.isAddingMac }, set: { if !$0 { model.stopAddingMac() } })) {
+            PairingView(close: model.stopAddingMac)
         }
     }
 }
@@ -22,23 +31,29 @@ private struct ConnectedRoot: View {
     var body: some View {
         @Bindable var router = router
         NavigationStack(path: $router.path) {
-            ProjectsView()
+            HomeView()
                 .navigationDestination(for: Route.self) { route in
                     switch route {
-                    case .project(let id): ThreadListView(projectId: id)
                     case .thread(let id): ThreadScreen(threadId: id)
+                            // From one thread straight to another nothing of the first is kept: its sheets, chat or terminal.
+                            .id(id)
                     }
                 }
         }
-        .overlay(alignment: .bottom) {
-            if let error = store.lastError {
+        .overlay(alignment: router.path.isEmpty ? .bottom : .top) {
+            if let error = store.lastError, store.sheetsShowingErrors == 0 {
                 ErrorCard(error: error) { store.lastError = nil }
                     .padding(.horizontal, CCXSpace.s12)
-                    .padding(.bottom, CCXSpace.s8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    // Home's search and new-thread button, and a thread's composer, stay in reach.
+                    .padding(router.path.isEmpty ? .bottom : .top, CCXSize.touchTarget + CCXSpace.s16)
+                    .transition(.move(edge: router.path.isEmpty ? .bottom : .top).combined(with: .opacity))
             }
         }
         .animation(.snappy, value: store.lastError)
+        // What went wrong in one thread is not the next one's.
+        .onChange(of: router.path) { store.lastError = nil }
+        // Under the navigation bar.
+        .overlay(alignment: .top) { ThreadNotice().padding(.top, 56) }
     }
 }
 
@@ -83,8 +98,8 @@ struct ErrorCard: View {
         .contentShape(.rect(cornerRadius: CCXRadius.xl, style: .continuous))
         .offset(y: drag)
         .gesture(DragGesture(minimumDistance: 10)
-            .updating($drag) { value, offset, _ in offset = max(0, value.translation.height) }
-            .onEnded { if $0.translation.height > 40 || $0.predictedEndTranslation.height > 120 { dismiss() } })
+            .updating($drag) { value, offset, _ in offset = value.translation.height }
+            .onEnded { if abs($0.translation.height) > 40 || abs($0.predictedEndTranslation.height) > 120 { dismiss() } })
         .animation(.snappy, value: drag)
         .accessibilityElement(children: .contain)
         .accessibilityAction(.escape, dismiss)

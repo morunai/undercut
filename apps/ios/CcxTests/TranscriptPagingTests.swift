@@ -104,6 +104,25 @@ struct TranscriptPagingTests {
         #expect(!store.heldFeeds.contains(TranscriptKey(threadId: MockFixture.IDs.hookLatency, agentId: nil)))
     }
 
+    /// What the Mac left out, thinking the chat is not on screen, is fetched; for one that is not, when it is shown.
+    @Test func aGapInTheChatOnScreenIsFetched() async throws {
+        let store = AppStore(client: MockDaemonClient(fixture: .standard(longTranscript: true), options: .init(script: .none)))
+        let key = TranscriptKey(threadId: MockFixture.CI.longThread, agentId: nil)
+        await store.loadTranscript(threadId: key.threadId, agentId: nil)
+        let feed = store.feed(threadId: key.threadId, agentId: nil)
+        let held = feed.messages.map(\.uuid)
+        #expect(!held.isEmpty)
+        feed.reset()
+        store.apply(.transcriptGap(key))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(feed.messages.isEmpty)
+        store.feedShown(key)
+        store.apply(.transcriptGap(key))
+        let end = ContinuousClock.now + .seconds(5)
+        while feed.messages.isEmpty, .now < end { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(feed.messages.map(\.uuid) == held)
+    }
+
     /// H6: a message streamed in during the reconnect fetch is on the newest page, but the held history (1…200)
     /// ends before a gap: it must not pass for history that connects to the page.
     @Test func streamedMessageDoesNotBridgeAGap() {
@@ -236,11 +255,11 @@ struct TranscriptPagingTests {
                 case 1, 2: all.append(Make.message(.assistantText, uuid: "x\(n)", session: "s", agentId: nil, ts: ts, text: "a\(n)"))
                 case 3: all.append(Make.message(.thinking, uuid: "x\(n)", session: "s", agentId: nil, ts: ts, text: "t"))
                 case 4, 5, 6:
-                    let names = ["Bash", "Read", "Agent", "SendUserFile", "Task", "Edit"]
+                    let names = ["Bash", "Read", "Agent", "SendUserFile", "Task", "Edit", "ExitPlanMode"]
                     let tool = "tu\(Int.random(in: 0..<(n + 2), using: &rng))"
                     open.append(tool)
                     all.append(Make.message(.toolUse, uuid: "x\(n)", session: "s", agentId: nil, ts: ts,
-                                            name: names.randomElement(using: &rng), toolUseId: tool, input: [:]))
+                                            name: names.randomElement(using: &rng), toolUseId: tool, input: ["plan": .string("p")]))
                 case 7, 8, 9:
                     let tool = Bool.random(using: &rng) || open.isEmpty ? "tu\(Int.random(in: 0..<(n + 2), using: &rng))"
                         : open.randomElement(using: &rng)!
@@ -248,7 +267,7 @@ struct TranscriptPagingTests {
                                             content: "r\(n)", isError: false))
                 case 10:
                     all.append(Make.message(.system, uuid: "x\(n)", session: "s", agentId: nil, ts: ts, text: "n")
-                        .patched(["subtype": Bool.random(using: &rng) ? .string("turn_duration") : nil]))
+                        .patched(["subtype": ["turn_duration", "api_error", nil].randomElement(using: &rng)!.map(JSONValue.string)]))
                 default:
                     all.append(Make.message(.compactBoundary, uuid: "x\(n)", session: "s", agentId: nil, ts: ts))
                 }
@@ -341,7 +360,7 @@ struct ComposerIntentTests {
     }
 
     @Test func liveClientSendsAsCommandAndExplicitNullParent() throws {
-        let body = PromptRequest(asCommand: true, submit: nil, text: "/clear")
+        let body = PromptRequest(asCommand: true, submit: nil, text: "/clear", whileWorking: nil)
         let json = String(data: try JSONEncoder().encode(body), encoding: .utf8) ?? ""
         #expect(json.contains("\"asCommand\":true"))
         let top = String(data: try JSONEncoder().encode(ThreadMoveBody(parentThreadId: nil)), encoding: .utf8)

@@ -8,12 +8,21 @@ Bedrock, GLM, …): it only talks to the Undercut daemon, never to Anthropic, an
   transcript (`GET /v1/threads/:id/transcript` + `transcript.appended` events) as prose, your messages in a bubble,
   each run of tool calls as one line that opens a bottom sheet (Command / Output, a step list, an Agent page),
   the TUI's working line (`thread.activity`), "N tasks running" → Background tasks sheet, permission / trust /
-  take-over cards, and the composer (`POST /v1/threads/:id/prompt`). When the daemon's gate refuses a prompt
-  (claude busy, a dialog or a permission prompt on screen) the composer keeps the draft and shows the reason; a draft
-  can be written at any time, only Send waits. The
+  take-over cards, and the composer (`POST /v1/threads/:id/prompt`). While Claude works Send queues the
+  prompt (shown dimmed at the end of the chat until Claude reads it, with "Send now"), a long press on Send offers to
+  stop the reply and send at once, and Stop ends the turn (`POST /v1/threads/:id/interrupt`). When the daemon's gate
+  refuses a prompt (a dialog or a permission prompt on screen) the composer keeps the draft and shows the reason.
+  Drafts, with their photos and files, are kept per thread, also across launches (`DraftStore`). The
   context ring and statusline popover show only the fields the backend reported. Rename / delete are in the "…"
   menu and on the lists (swipe or long press). "Fork conversation" shows only while `Thread.canFork`. Errors are one
   plain sentence (no ids) with the daemon's raw answer behind "Details".
+- **Home**: every thread of every project in one list: Waiting for you, Working, Recent, Done (folded; folds are
+  remembered). Chips on top narrow it to one project (amber number: threads that wait for you; blue: working); the picked
+  one again, or All, shows everything. The choice is remembered. With a project picked the list is its groups with forks
+  under their threads, and its "…" menu has New Group, Lanes, Rename and Remove (also on the chip: hold it). At the bottom:
+  a filter (all, waiting, working), search (title, branch, project) and the new-thread button, which asks for the project
+  when all are shown. On top: the 5-hour limit as a ring, which opens the limits with their reset times and whether use is
+  ahead of the clock, and the Mac with its connection.
 - **"+" on a project** (QA P1 #3): a labeled sheet, Claude first: New Claude thread, New terminal, New worktree…. The
   worktree step is one searchable branch list (`GET /v1/projects/:id/branches?q=`; local first, remote tagged, branches
   checked out elsewhere disabled, a worktree made outside Undercut opens in place via `worktreePath`); a name that doesn't
@@ -33,12 +42,12 @@ Bedrock, GLM, …): it only talks to the Undercut daemon, never to Anthropic, an
   their ports (`StateSnapshot.terminals`, `terminal.*` events); New Terminal, open one full screen (`WS
   /v1/terminals/:id/pty`, same viewer / automatic size control), rename, stop. A port chip opens
   `http://<Mac>:<port>` only when it answers over Tailscale; otherwise it says the server listens on the Mac only.
-- **Groups** (api-changes §10): a project's threads under an **Input · Working · All** triage bar, then its groups as
-  sections (coloured chip, count, + for a new thread in the group, "…" for rename, colour, move up/down, new group,
+- **Groups** (api-changes §10): a picked project's list is its groups as
+  sections (coloured dot, count, "…" for a new thread in the group, rename, colour, move up/down, new group,
   delete: its threads go to No group, never deleted). Collapsing is `PATCH /v1/groups/:id {collapsed}`, so the Mac
   shows the same; it shows at once and is put back if the daemon refuses. A collapsed group still lists the threads
-  that wait for you (amber, "wants Edit") with **Review**, which opens the thread on its permission card; its header
-  counts what is working. Working rows show the TUI's verb and elapsed time (`thread.activity`). Then "No group" and a
+  that wait for you (amber, "wants Edit"), which open on their permission card; its header
+  counts what is working. Working rows show the TUI's verb and, by the minute, the elapsed time (`thread.activity`). Then "No group" and a
   collapsed **Done** (threads with status `done`; they keep their group). "New group…" (name + one of the 8 palette
   colours) is in the + sheet and the group menu; "Move to Group…" is in a thread's long-press menu and its leading
   swipe (`PATCH /v1/threads/:id {groupId}`, `null` to ungroup; the whole tree moves: forks follow their root). Rows
@@ -51,25 +60,27 @@ Bedrock, GLM, …): it only talks to the Undercut daemon, never to Anthropic, an
   ways, `resize` text frames. No SSH. It is the same tmux window as on the Mac, in a view session with the status bar
   off. The phone attaches as a **viewer** (QA Q3): it never resizes the Mac's window. It renders the window at the
   controller's columns × rows (`GET …/size-control`, polled every 3 s and on `role` frames), fitted to the phone's
-  width; pinch to zoom, drag to pan. The chip "Mac size · 120×36" explains this and offers "Use This iPhone's Size"
+  width; pinch to zoom, then drag to pan. Otherwise a drag scrolls: it goes out as mouse wheel reports, one per line
+  (`?lineScroll=true`). Taps are never reported to the program. The chip "Mac size · 120×36" explains this and offers "Use This iPhone's Size"
   (`POST …/size-control` with its own `clientId`) and "Give the Size Back". Lane shells attach as `primary`.
 - **Workspace lanes** (ADR 0003): the thread header's branch menu lists the git worktrees the session created;
   tapping one opens a shell in it (`POST /v1/lanes/:id/shell` + `WS /v1/lanes/:id/pty`).
-- **Pairing** (QA P0 #1, api-changes §Q1): no commands. On the Mac, Undercut → Pair iPhone shows a QR code and an
+- **Pairing** (QA P0 #1, api-changes §Q1): no commands. On the Mac, Undercut → Pair Device… shows a QR code and an
   8-character code. The phone scans it (AVFoundation) or takes the typed code plus the Mac's address, sends `POST
   /v1/pairing/claim` (no Authorization) to the payload's hosts in order, shows "Approve on your Mac" with the Mac's
   name and fingerprint, and polls until the Mac allows it. The per-device token (`ccxd_…`) goes into the Keychain
   (`WhenUnlockedThisDeviceOnly`). Failures say what to do: Tailscale off on the phone (checked by its 100.64/10
   address, only to explain a failure), Mac unreachable (addresses tried), wrong code, code expired, denied, a
   different Mac (fingerprint). A revoked device (`device.revoked`, a 4401 close, or a 401 to the device token) goes
-  back to pairing with the reason. "Connect with a token instead" keeps the old URL + `ccx token` form.
+  back to pairing with the reason. "Connect with a Token" keeps the old URL + `ccx token` form.
   The event stream reconnects by itself (1, 2, 4, 8, then every 15 s), and transcripts reload after a reconnect.
-  Coming back to the app or another network reconnects at once; "Offline" shows only after 3 s. An open terminal
+  Coming back to the app or another network reconnects at once; "Offline" shows only after 3 s, and says when it is this iPhone that has no network. An open terminal
   whose connection was lost attaches again by itself (5 tries), then offers Reconnect.
 - **Notifications**: local ones (UNUserNotificationCenter) for a new permission request or `needs_input` while the
   app is in the background, one per thread; tapping opens the thread. There is no push/APNs: iOS suspends the app
   about half a minute after it leaves the screen (the app asks for that background time), so alerts arrive only while
-  it is open or just closed. Pairing says so.
+  it is open or just closed. Pairing says so. Refused in iOS, the connection menu says "Notifications Are Off" and opens
+  Settings.
 
 ## Build
 
@@ -128,8 +139,9 @@ access.
 These are for screenshots, UI tests and debugging (see `Ccx/App/LaunchOptions.swift`):
 
 - `-ccxMockScript demo|none|offline`: use the in-memory mock daemon instead of a real one. `none` freezes it,
-  `offline` drops it a second after launch (offline banner).
-- `-ccxScreen projects|threads|thread|background|permission|terminal`, `-ccxProject <id>`, `-ccxThread <id>`,
+  `offline` drops it a second after launch (offline banner; with `-ccxPhoneOffline YES` as if this iPhone had no network).
+- `-ccxNotificationsDenied YES`: as if notifications were refused.
+- `-ccxScreen home|threads|thread|background|permission|terminal`, `-ccxProject <id>`, `-ccxThread <id>`,
   `-ccxAgent <id>`: deep links.
 - `-ccxResetConfig YES`: forget the saved daemon.
 - `-ccxMockPairing approve|deny|expire|wait`: the pairing screen against a mock Mac (code `K7Q2-M9XD`), then the
@@ -164,7 +176,7 @@ IOS_E2E_ROOT=/path/to/scratch IOS_E2E_SIMULATOR_ID=<udid> bun apps/ios/e2e/run-p
 
 Starts an isolated daemon (temp `CCX_HOME`, tmux `-L ccx-ios-pair`, port 47891, `CCX_TAILSCALE=off`,
 `CCX_PAIRING_ALLOW_LOOPBACK=1` so the simulator may claim), opens the pairing window, approves the phone's claim through
-the loopback API, plays the Mac's terminal at 120×36, waits until the phone takes size control, revokes the device, and
+the loopback API, plays the Mac's terminal at 120×36, waits until the phone takes size control and has scrolled and tapped in the terminal, revokes the device, and
 runs `LivePairingE2ETests` for the phone side. Screenshots: `screenshots/final/live-*.png`.
 
 ## End to end against a real daemon and real claude

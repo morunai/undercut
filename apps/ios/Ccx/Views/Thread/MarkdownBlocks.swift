@@ -23,18 +23,45 @@ struct MarkdownBlock: Identifiable, Sendable {
     let kind: Kind
 }
 
-/// The blocks of a text that grows (`LiveReply`). A long one is parsed off the main actor, one version at a time, and
-/// versions that came meanwhile are skipped; nothing is cached, as no version is shown twice.
+/// The blocks of a text that grows at its end. The ones no later text can change are kept, and only what follows them is
+/// parsed again: always the same blocks as `MarkdownParser.parse` of the whole text.
+struct GrowingMarkdown: Sendable {
+    /// The start of the text, up to the last place where a block had ended for good.
+    private(set) var settled = ""
+    private var blocks: [MarkdownBlock] = []
+
+    private func continues(_ text: String) -> Bool { text.utf8.starts(with: settled.utf8) }
+
+    /// Bytes `parse(text)` has to go through.
+    func open(in text: String) -> Int { text.utf8.count - (continues(text) ? settled.utf8.count : 0) }
+
+    mutating func parse(_ text: String) -> [MarkdownBlock] {
+        if !continues(text) { self = GrowingMarkdown() }
+        let rest = String(text[text.utf8.index(text.startIndex, offsetBy: settled.utf8.count)...])
+        let parsed = MarkdownParser.parse(rest, firstId: blocks.count)
+        let all = blocks + parsed.blocks
+        // The parser takes "\r\n" as "\n", so its count is only that of a text without.
+        if parsed.settledBytes > 0, !rest.utf8.contains(UInt8(ascii: "\r")) {
+            settled += rest[..<rest.utf8.index(rest.startIndex, offsetBy: parsed.settledBytes)]
+            blocks += parsed.blocks.prefix(parsed.settledBlocks)
+        }
+        return all
+    }
+}
+
+/// The blocks of a text that grows (`LiveReply`). Where much of it is still open it is parsed off the main actor, one
+/// version at a time, and versions that came meanwhile are skipped; nothing is cached, as no version is shown twice.
 @MainActor
 @Observable
 final class LiveMarkdown {
     private(set) var blocks: [MarkdownBlock] = []
+    @ObservationIgnored private var growing = GrowingMarkdown()
     @ObservationIgnored private var newest: String?
     @ObservationIgnored private var parsing = false
 
     func show(_ text: String) {
-        if !parsing, text.utf8.count < MarkdownCache.prepareFrom {
-            blocks = MarkdownParser.parse(text)
+        if !parsing, growing.open(in: text) < MarkdownCache.prepareFrom {
+            blocks = growing.parse(text)
             return
         }
         newest = text
@@ -43,7 +70,11 @@ final class LiveMarkdown {
         Task {
             while let text = newest {
                 newest = nil
-                blocks = await Task.detached { MarkdownParser.parse(text) }.value
+                (growing, blocks) = await Task.detached { [held = growing] in
+                    var growing = held
+                    let blocks = growing.parse(text)
+                    return (growing, blocks)
+                }.value
             }
             parsing = false
         }
@@ -90,24 +121,42 @@ enum MarkdownCache {
     /// Parse the long replies among `messages` now, so the view that shows them finds them ready. Call it off the main
     /// actor, before the messages are published: the chat then never shows a reply without its layout.
     static func prepare(_ messages: [TranscriptMessage]) {
-        for text in long(messages) { _ = blocks(for: text) }
+        for text in long(messages) { colourCode(in: blocks(for: text)) }
     }
 
     /// The same for a fetched page or rows about to be revealed: the newest replies, as many as a chat shows at once.
     nonisolated static func prepareOffMain(_ messages: [TranscriptMessage]) async {
-        for text in long(messages).suffix(60) { _ = blocks(for: text) }
+        let texts = long(messages).suffix(60)
+        for text in texts { _ = blocks(for: text) }
+        // Colours take longer: only for what the end of the chat shows.
+        for text in texts.suffix(10) { colourCode(in: blocks(for: text)) }
+    }
+
+    /// Its code is in the highlighter's cache then.
+    private static func colourCode(in blocks: [MarkdownBlock]) {
+        for block in blocks {
+            if case .code(let language, let code) = block.kind { _ = SyntaxHighlight.attributed(code, language: language) }
+        }
     }
 }
 
 enum MarkdownParser {
-    static func parse(_ text: String) -> [MarkdownBlock] {
+    static func parse(_ text: String) -> [MarkdownBlock] { parse(text, firstId: 0).blocks }
+
+    /// `settledBlocks`: the leading blocks that stay as they are whatever is added to `text`, and `settledBytes` how much of
+    /// the text (with "\n" line ends) they take: up to the start of a line with nothing open before it. The line itself has
+    /// to be complete, as the blocks before it can end because of what it says.
+    static func parse(_ text: String, firstId: Int) -> (blocks: [MarkdownBlock], settledBlocks: Int, settledBytes: Int) {
         var blocks: [MarkdownBlock] = []
         var paragraph: [String] = []
         var listItems: [MarkdownBlock.ListItem] = []
+        var afterBlank = false
         var quote: [String] = []
         var lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")[...]
+        let all = lines
+        var settled = (blocks: 0, line: all.startIndex)
 
-        func add(_ kind: MarkdownBlock.Kind) { blocks.append(MarkdownBlock(id: blocks.count, kind: kind)) }
+        func add(_ kind: MarkdownBlock.Kind) { blocks.append(MarkdownBlock(id: firstId + blocks.count, kind: kind)) }
         func flushParagraph() {
             guard !paragraph.isEmpty else { return }
             add(.paragraph(inline(paragraph.joined(separator: "\n"))))
@@ -124,26 +173,44 @@ enum MarkdownParser {
             add(.quote(inline(source), source: source))
             quote = []
         }
+        /// Whether the list goes on with `next`, the first line after a blank one: an item of the same kind or a nested
+        /// one, or more text of the last item. Code stays a block of its own.
+        func listContinues(_ next: String) -> Bool {
+            if let item = listItem(next) {
+                guard let peer = listItems.last(where: { $0.depth <= item.depth }) else { return true }
+                return peer.depth < item.depth || peer.ordered == item.ordered
+            }
+            return next.hasPrefix("  ") && !isFence(next.trimmingCharacters(in: .whitespaces))
+        }
         func flushAll() { flushParagraph(); flushList(); flushQuote() }
 
-        while let raw = lines.popFirst() {
+        while true {
+            if lines.count > 1, paragraph.isEmpty, listItems.isEmpty, quote.isEmpty { settled = (blocks.count, lines.startIndex) }
+            guard let raw = lines.popFirst() else { break }
             let line = raw
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+            if isFence(trimmed) {
                 flushAll()
                 let fence = trimmed.prefix { $0 == trimmed.first }
-                let language = String(trimmed.dropFirst(fence.count)).trimmingCharacters(in: .whitespaces)
+                let language = trimmed.dropFirst(fence.count).split(whereSeparator: \.isWhitespace).first.map(String.init)
+                let indent = line.prefix { $0 == " " }.count
                 var code: [String] = []
                 while let next = lines.popFirst() {
                     let end = next.trimmingCharacters(in: .whitespaces)
                     if end.hasPrefix(fence), end.allSatisfy({ $0 == fence.first }) { break }
-                    code.append(next)
+                    // The fence's own indentation (it sits under a list item) is not part of the code.
+                    code.append(String(next.dropFirst(next.prefix(indent).prefix { $0 == " " }.count)))
                 }
-                add(.code(language.isEmpty ? nil : language, code.joined(separator: "\n")))
+                add(.code(language, code.joined(separator: "\n")))
                 continue
             }
             if trimmed.isEmpty {
-                flushAll()
+                while let next = lines.first, next.allSatisfy(\.isWhitespace) { lines.removeFirst() }
+                if !listItems.isEmpty, let next = lines.first, listContinues(next) {
+                    afterBlank = true
+                } else {
+                    flushAll()
+                }
                 continue
             }
             if let heading = headingLevel(trimmed) {
@@ -165,6 +232,7 @@ enum MarkdownParser {
             }
             if let item = listItem(line) {
                 flushParagraph(); flushQuote()
+                afterBlank = false
                 listItems.append(MarkdownBlock.ListItem(id: listItems.count, marker: item.marker, ordered: item.ordered,
                                                         depth: item.depth, text: inline(item.text)))
                 continue
@@ -188,7 +256,8 @@ enum MarkdownParser {
                 // Continuation of the previous list item.
                 let last = listItems.removeLast()
                 var text = last.text
-                text.append(AttributedString(" "))
+                text.append(AttributedString(afterBlank ? "\n" : " "))
+                afterBlank = false
                 text.append(inline(trimmed))
                 listItems.append(MarkdownBlock.ListItem(id: last.id, marker: last.marker, ordered: last.ordered,
                                                         depth: last.depth, text: text))
@@ -198,8 +267,10 @@ enum MarkdownParser {
             paragraph.append(line)
         }
         flushAll()
-        return blocks
+        return (blocks, settled.blocks, all[..<settled.line].reduce(0) { $0 + $1.utf8.count + 1 })
     }
+
+    private static func isFence(_ trimmed: String) -> Bool { trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") }
 
     private static func headingLevel(_ line: String) -> (level: Int, text: String)? {
         let hashes = line.prefix { $0 == "#" }.count
@@ -212,7 +283,10 @@ enum MarkdownParser {
         let body = line.dropFirst(indent)
         let depth = min(indent / 2, 3)
         if let first = body.first, "-*+".contains(first), body.dropFirst().first == " " {
-            return ("•", false, depth, String(body.dropFirst(2)))
+            let text = body.dropFirst(2)
+            if text.hasPrefix("[ ] ") { return ("☐", false, depth, String(text.dropFirst(4))) }
+            if text.hasPrefix("[x] ") || text.hasPrefix("[X] ") { return ("☑", false, depth, String(text.dropFirst(4))) }
+            return ("•", false, depth, String(text))
         }
         let digits = body.prefix { $0.isNumber }
         if !digits.isEmpty, digits.count <= 3 {
@@ -243,11 +317,37 @@ enum MarkdownParser {
         return true
     }
 
+    /// A file named in the text by its path: absolute or from home, or a Markdown file from the working folder
+    /// (`docs/PLAN.md`), with a line after it or not. What ends the sentence is not part of it.
+    private static let filePath = {
+        let part = #"[^\s()\[\]{}<>"'`“”‘’,;:|*…]"#
+        return try! NSRegularExpression(pattern: #"(?<![\p{L}\p{N}_/.~:\\-])(?:(?:~|\.{1,2})?/"# + part + #"*\.[A-Za-z][A-Za-z0-9]{0,9}|[\p{L}\p{N}_.-]+/"#
+            + part + #"*\.(?:md|markdown))(?::\d+(?::\d+)?)?(?![\p{L}\p{N}_/-])"#)
+    }()
+
+    /// Such paths become links, as in a terminal.
+    private static func linkFiles(in s: inout AttributedString, text: String) {
+        guard text.utf8.contains(UInt8(ascii: "/")), text.utf8.contains(UInt8(ascii: ".")) else { return }
+        let shown = String(s.characters)
+        for match in filePath.matches(in: shown, range: NSRange(shown.startIndex..., in: shown)) {
+            guard let path = Range(match.range, in: shown), let range = Range(match.range, in: s),
+                  !s[range].runs.contains(where: { $0.link != nil }),
+                  let address = shown[path].addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { continue }
+            s[range].link = URL(string: address)
+        }
+    }
+
     /// Inline markdown (bold, italic, `code`, links); keeps line breaks.
     static func inline(_ text: String) -> AttributedString {
-        if isPlain(text) { return AttributedString(text) }
+        if isPlain(text) {
+            var s = AttributedString(text)
+            linkFiles(in: &s, text: text)
+            showLinks(in: &s)
+            return s
+        }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         var s = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        linkFiles(in: &s, text: text)
         for run in s.runs {
             if run.inlinePresentationIntent?.contains(.code) == true {
                 #if os(macOS)
@@ -257,12 +357,16 @@ enum MarkdownParser {
                 s[run.range].font = ChatStyle.inlineCode
                 #endif
             }
-            if run.link != nil {
-                s[run.range].foregroundColor = Color.ccxTextLink
-                s[run.range].underlineStyle = .single
-            }
         }
+        showLinks(in: &s)
         return s
+    }
+
+    private static func showLinks(in s: inout AttributedString) {
+        for run in s.runs where run.link != nil {
+            s[run.range].foregroundColor = Color.ccxTextLink
+            s[run.range].underlineStyle = .single
+        }
     }
 }
 

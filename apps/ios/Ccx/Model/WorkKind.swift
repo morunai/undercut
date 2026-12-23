@@ -65,10 +65,11 @@ enum WorkIcon: Hashable, Sendable {
     }
 
     /// The icon of a thread (derives: keep it, see `ThreadIcons`).
-    static func of(_ thread: CcxThread) -> WorkIcon {
+    /// `project`: its project's folder.
+    static func of(_ thread: CcxThread, project: String? = nil) -> WorkIcon {
         let shell = isShell(thread)
         return resolve(chosen: thread.icon?.kind, title: shell ? "" : thread.title, branch: shell ? nil : thread.branch,
-                       plain: plain(for: thread))
+                       plain: plain(for: thread, project: project))
     }
 
     /// A terminal that keeps the terminal mark unless an icon was chosen: no claude ran in it ("Dev server" is a shell
@@ -79,13 +80,20 @@ enum WorkIcon: Hashable, Sendable {
     }
 
     /// The plain mark of a thread: a terminal, a worktree of its own, or Claude in the project folder.
-    static func plain(for thread: CcxThread) -> WorkIcon {
+    static func plain(for thread: CcxThread, project: String? = nil) -> WorkIcon {
         if thread.kind == .terminal { return .terminal }
-        return thread.ownsWorktree == true || !(thread.worktreePath ?? "").isEmpty ? .worktree : .claude
+        return thread.isApart(from: project) ? .worktree : .claude
     }
 }
 
 extension CcxThread {
+    /// Works in a folder other than the project's: the daemon names that one for a thread that has no worktree.
+    func isApart(from project: String?) -> Bool {
+        if ownsWorktree == true { return true }
+        guard let worktreePath, !worktreePath.isEmpty else { return false }
+        return worktreePath != project
+    }
+
     /// The icon the user picked for this thread, in words; nil when it is derived, Claude's or unknown here. The only
     /// case in which VoiceOver says it: otherwise the icon repeats the title.
     var pickedIconLabel: String? { icon?.setBy == .user ? icon.flatMap { WorkKind(rawValue: $0.kind) }?.label : nil }
@@ -101,12 +109,12 @@ struct ThreadIcons: Sendable {
         var shell: Bool
         var plain: WorkIcon
 
-        init(_ t: CcxThread) {
+        init(_ t: CcxThread, _ project: String?) {
             title = t.title
             branch = t.branch
             chosen = t.icon?.kind
             shell = WorkIcon.isShell(t)
-            plain = .plain(for: t)
+            plain = .plain(for: t, project: project)
         }
     }
 
@@ -114,15 +122,16 @@ struct ThreadIcons: Sendable {
 
     subscript(threadId: String) -> WorkIcon? { held[threadId]?.icon }
 
-    mutating func load(_ threads: [CcxThread]) {
+    /// `projects`: their folders, by id.
+    mutating func load(_ threads: [CcxThread], projects: [String: String]) {
         let ids = Set(threads.map(\.id))
         held = held.filter { ids.contains($0.key) }
-        for t in threads { update(t) }
+        for t in threads { update(t, project: projects[t.projectID]) }
     }
 
-    mutating func update(_ thread: CcxThread) {
-        let source = Source(thread)
-        if held[thread.id]?.source != source { held[thread.id] = (source, .of(thread)) }
+    mutating func update(_ thread: CcxThread, project: String?) {
+        let source = Source(thread, project)
+        if held[thread.id]?.source != source { held[thread.id] = (source, .of(thread, project: project)) }
     }
 
     mutating func remove(_ threadId: String) { held[threadId] = nil }
@@ -239,17 +248,20 @@ extension WorkKind {
         s.folding(options: .diacriticInsensitive, locale: nil).replacingOccurrences(of: "đ", with: "d")
     }
 
+    /// What search compares: no case, no accents ("sua loi" finds "Sửa lỗi"). Lowercase first: Đ has no plain form.
+    static func folded(_ s: String) -> String { unaccented(s.lowercased()) }
+
     /// The kinds the icon picker shows for what is typed: every typed word starts one of the kind's words, with or
     /// without accents. Kinds whose name starts with it come first.
     static func matching(_ query: String) -> [WorkKind] {
-        let typed = unaccented(query.lowercased()).split(separator: " ")
+        let typed = folded(query).split(separator: " ")
         guard !typed.isEmpty else { return allCases }
         let hits = allCases.filter { kind in
             let words = kind.searchTerms.flatMap { $0.split(separator: " ") }
             return typed.allSatisfy { t in words.contains { $0.hasPrefix(t) } }
         }
         func named(_ kind: WorkKind) -> Bool {
-            unaccented(kind.label.lowercased()).hasPrefix(typed[0]) || kind.rawValue.hasPrefix(typed[0])
+            folded(kind.label).hasPrefix(typed[0]) || kind.rawValue.hasPrefix(typed[0])
         }
         return hits.filter(named) + hits.filter { !named($0) }
     }

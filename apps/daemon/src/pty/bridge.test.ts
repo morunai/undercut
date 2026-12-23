@@ -3,17 +3,18 @@
  * `tmux attach` running in a Bun PTY (D31) through grouped view sessions (D32). Fake TUI, never claude.
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PtyServerMessage } from "@ccx/protocol";
+import type { ServerWebSocket } from "bun";
 import { CcxError } from "../errors";
-import { tempDir } from "../testing";
+import { slowWsClient, tempDir } from "../testing";
 import { wrapLaunchCommand } from "../threads/launch";
 import { type CliTmuxServer, createTmuxServer } from "../tmux/server";
 import { killTestServer, privateSocket, tmuxRaw, waitUntil, writeFakeTui } from "../tmux/testkit";
 import { TmuxPtyBridge } from "./bridge";
 import { ttyFlow } from "./pacing";
-import { type PtyWsData, PtyWsHandler, parsePtyClientMessage, parsePtySize, ptyUpgradeData } from "./ws";
+import { HOLD_BYTES, type PtyWsData, PtyWsHandler, parsePtyClientMessage, parsePtySize, ptyUpgradeData } from "./ws";
 
 setDefaultTimeout(30_000);
 
@@ -182,6 +183,71 @@ describe("output pacing (QA 2026-12-15 P1)", () => {
   });
 });
 
+// Needs tcflow (pacing.ts): elsewhere a slow client is only cut off at the backpressure limit.
+describe.skipIf(process.platform !== "darwin")("slow clients", () => {
+  test("output waits in tmux, not in the socket: another client is not held, and the slow one ends on the final screen", async () => {
+    // Full-width lines that all differ: every redraw is a whole screen. Until told to stop.
+    const stop = join(cwd, "stop-flood");
+    const program = `$| = 1; print $i++, chr(97 + $i % 26) x 180, "\\n" until !($i % 1000) && -e "${stop}"; print "SLOW-DONE\\n"; sleep 600`;
+    writeFileSync(join(cwd, "flood.pl"), program);
+    tmuxRaw(socket, "new-window", "-d", "-t", "=ccx:", "-n", "thr_slow", `perl ${join(cwd, "flood.pl")}`);
+    const ws = new PtyWsHandler(new TmuxPtyBridge({ tmux, resolveWindow: (id) => id }));
+    const sockets: ServerWebSocket<PtyWsData>[] = [];
+    const server = Bun.serve<PtyWsData>({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req, srv) {
+        if (srv.upgrade(req, { data: ptyUpgradeData("thr_slow", new URL(req.url)) })) return undefined;
+        return new Response("upgrade failed", { status: 400 });
+      },
+      websocket: {
+        ...ws.handler,
+        open(s) {
+          sockets.push(s);
+          ws.open(s);
+        },
+      },
+    });
+    try {
+      const port = server.port as number;
+      const slow = await slowWsClient(port, "/?cols=200&rows=60");
+      await waitUntil(() => sockets[0]?.data.session);
+      const fast = await slowWsClient(port, "/?cols=200&rows=60");
+      await waitUntil(() => sockets[1]?.data.session);
+      const text = (c: typeof slow) =>
+        Buffer.concat(c.frames.filter((f) => !f.text).map((f) => f.data)).toString("utf8");
+      slow.pause();
+      await waitUntil(() => sockets[0]?.data.held, 20_000);
+      let most = 0;
+      const until = Date.now() + 1000;
+      await waitUntil(() => {
+        most = Math.max(most, sockets[0]?.getBufferedAmount() ?? 0);
+        return Date.now() > until;
+      });
+      const before = text(fast).length;
+      await waitUntil(() => text(fast).length > before + 64 * 1024);
+      writeFileSync(stop, "");
+      await waitUntil(() => text(fast).includes("SLOW-DONE"), 10_000);
+      expect(most).toBeGreaterThan(HOLD_BYTES);
+      expect(most).toBeLessThan(HOLD_BYTES * 4);
+      expect(sockets[1]?.data.held ?? false).toBe(false);
+      expect(text(slow)).not.toContain("SLOW-DONE");
+      slow.resume();
+      await waitUntil(() => text(slow).includes("SLOW-DONE"));
+      expect(sockets[0]?.data.held).toBe(false);
+
+      // Gone while it is behind: nothing stays behind.
+      slow.socket.destroy();
+      fast.socket.destroy();
+      await waitUntil(async () => (await tmux.listViews()).length === 0);
+    } finally {
+      await ws.closeAll();
+      server.stop(true);
+      tmuxRaw(socket, "kill-window", "-t", "=ccx:=thr_slow");
+    }
+  });
+});
+
 describe("PTY WS protocol", () => {
   test("query and control message parsing", () => {
     expect(parsePtySize(new URL("http://x/?cols=120&rows=40"))).toEqual({ cols: 120, rows: 40 });
@@ -328,6 +394,13 @@ describe("PTY WS protocol", () => {
       await waitUntil(() => mac.control.find((m) => m.type === "role" && m.role === "viewer"));
       await waitUntil(() => phone.control.find((m) => m.type === "role" && m.role === "primary"));
 
+      // Taken by hand, it is not lost to a Mac terminal that attaches later: that one can take over.
+      const later = await connect("cols=100&rows=30");
+      expect(later.ready.role).toBe("viewer");
+      expect(windowSize()).toBe("44x19");
+      expect(phone.control.filter((m) => m.type === "role")).toHaveLength(1);
+      later.c.close();
+
       await ws.giveSizeControl("thr_p2", mac.ready.clientId as string);
       await waitUntil(() => windowSize() === "119x35");
       await expect(ws.giveSizeControl("thr_p2", "pty-nope")).rejects.toMatchObject({ code: "not_found" });
@@ -337,6 +410,22 @@ describe("PTY WS protocol", () => {
       await ws.closeAll();
       server.stop(true);
     }
+  });
+
+  test("a terminal ends with its window: what is typed there reaches no other one", async () => {
+    await tmux.newWindow("thr_gone", cwd, {}, ["cat"]);
+    let out = "";
+    const session = await bridge().open("thr_gone", { cols: 60, rows: 20 }, (chunk) => {
+      out += new TextDecoder().decode(chunk);
+    });
+    session.write("here\r");
+    await waitUntil(() => out.includes("here"));
+    expect(await tmux.killWindow("thr_gone")).toBe(true);
+    await session.exited;
+    expect(await tmux.listViews()).not.toContain(session.viewSession);
+    // The next one shows the new window.
+    await tmux.newWindow("thr_gone", cwd, {}, ["cat"]);
+    await tmux.killWindow("thr_gone");
   });
 
   test("automatic size control: a phone alone sizes the window; a Mac that attaches takes over and hands it back", async () => {

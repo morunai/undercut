@@ -57,6 +57,40 @@ final class RemoteMacTests: XCTestCase {
         XCTAssertEqual(domains["ts.net"]?["NSIncludesSubdomains"] as? Bool, true)
     }
 
+    /// Try Again keeps the page that says why, until the other Mac answers.
+    func testTryingAgainKeepsTheReasonOnScreen() async {
+        let api = FakeAPI()
+        api.error = URLError(.timedOut)
+        let daemon = DaemonManager(config: DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47992"]), api: api,
+                                   bundled: nil, defaults: scratchDefaults())
+        daemon.remoteName = "Studio"
+        await daemon.start()
+        guard case .unavailable = daemon.phase else { return XCTFail("\(daemon.phase)") }
+        XCTAssertFalse(daemon.retrying)
+        api.error = nil
+        api.healthDelay = .milliseconds(200)
+        let again = Task { await daemon.start() }
+        while !daemon.retrying { await Task.yield() }
+        guard case .unavailable = daemon.phase else { return XCTFail("\(daemon.phase)") }
+        await again.value
+        XCTAssertEqual(daemon.phase, .ready)
+        XCTAssertFalse(daemon.retrying)
+    }
+
+    func testNoAnswerIsNoFailure() async throws {
+        let api = FakeAPI()
+        api.error = URLError(.timedOut)
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        guard case .unanswered(let why) = await store.deleteThreadWithReceipt("thr_1", choices: .defaults).result else { return XCTFail() }
+        XCTAssertEqual(why, "No answer yet, so it may still be under way. The thread leaves the sidebar when it's deleted.")
+        let thread = await store.newThread(projectId: "prj_1", kind: .claude)
+        XCTAssertNil(thread)
+        XCTAssertEqual(store.toast?.message, "No answer yet, so it may still be under way. The thread appears in the sidebar when it's ready.")
+        api.error = URLError(.cannotConnectToHost)
+        guard case .failed = await store.deleteThreadWithReceipt("thr_1", choices: .defaults).result else { return XCTFail() }
+    }
+
     func testRemoteClientUsesItsDeviceKeyAndAddress() async throws {
         let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test-nonexistent", "CCX_PORT": "47993"])
         let remote = mac("dev_a").endpoint

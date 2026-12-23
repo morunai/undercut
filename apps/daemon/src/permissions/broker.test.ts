@@ -194,6 +194,60 @@ describe("decide (H2 baseline: any client, bound to id + threadId + inputDigest,
     expect(JSON.stringify(audit.entries)).not.toContain("way");
   });
 
+  test("a question: allowed only with an answer to each; its own input goes back with them, nothing is logged", async () => {
+    const toolInput = {
+      questions: [
+        { question: "Which one?", options: [{ label: "A" }, { label: "B" }] },
+        { question: "Which ones?", multiSelect: true, options: [{ label: "C" }, { label: "D" }] },
+      ],
+      metadata: { source: "x" },
+    };
+    const p = request({ toolName: "AskUserQuestion", toolInput });
+    const waiting = broker.awaitOutcome(p.id);
+    const answer = (answers?: Record<string, string>) =>
+      broker.decide(p.id, { ...decision(p, "allow"), ...(answers ? { answers } : {}) });
+    const incomplete: (Record<string, string> | undefined)[] = [
+      undefined,
+      {},
+      { "Which one?": "A" },
+      { "Which one?": "A", "Which ones?": " \u0007 " },
+      { "Which one?": "A", "Which ones?": "C", "Another?": "x" },
+    ];
+    for (const answers of incomplete) expectCcx(() => answer(answers), "bad_request");
+    expect(store.getPermission(p.id)?.status).toBe("pending");
+    const secret = "my own words";
+    expect(answer({ "Which one?": secret, "Which ones?": "C, D" }).status).toBe("allowed");
+    expect((await waiting).output.hookSpecificOutput?.decision).toEqual({
+      behavior: "allow",
+      updatedInput: { ...toolInput, answers: { "Which one?": secret, "Which ones?": "C, D" } },
+    });
+    expect(JSON.stringify(audit.entries)).not.toContain(secret);
+  });
+
+  test("a question whose answer would not fit through the hook stays open for the terminal; deny needs none", async () => {
+    const big = { questions: [{ question: "Q?", options: [{ label: "A", preview: "x".repeat(61 * 1024) }] }] };
+    const p = request({ toolName: "AskUserQuestion", toolInput: big });
+    const waiting = broker.awaitOutcome(p.id);
+    expectCcx(() => broker.decide(p.id, { ...decision(p, "allow"), answers: { "Q?": "A" } }), "bad_request");
+    expect(store.getPermission(p.id)?.status).toBe("pending");
+    broker.decide(p.id, decision(p, "deny"));
+    expect((await waiting).output.hookSpecificOutput?.decision).toEqual({ behavior: "deny" });
+  });
+
+  test("a plan goes back as it came; no other tool's input does, and none takes answers", async () => {
+    const plan = { plan: "# One step", planFilePath: "/Users/me/plan.md" };
+    const p = request({ toolName: "ExitPlanMode", toolInput: plan });
+    const waiting = broker.awaitOutcome(p.id);
+    expectCcx(() => broker.decide(p.id, { ...decision(p, "allow"), answers: { x: "y" } }), "bad_request");
+    broker.decide(p.id, decision(p, "allow"));
+    expect((await waiting).output.hookSpecificOutput?.decision).toEqual({ behavior: "allow", updatedInput: plan });
+    const b = request();
+    const bash = broker.awaitOutcome(b.id);
+    expectCcx(() => broker.decide(b.id, { ...decision(b, "allow"), answers: { x: "y" } }), "bad_request");
+    broker.decide(b.id, decision(b, "allow"));
+    expect((await bash).output.hookSpecificOutput?.decision).toEqual({ behavior: "allow" });
+  });
+
   test("threadId or digest mismatch → 409 and the request stays pending", async () => {
     const p = request();
     const waiting = broker.awaitOutcome(p.id);

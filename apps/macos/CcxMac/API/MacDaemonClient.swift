@@ -7,16 +7,31 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
     let config: DaemonConfig
     /// Another Mac's daemon and this Mac's key there; nil: this Mac's own daemon.
     let remote: DaemonEndpoint?
-    private let session: URLSession
+    private var current: URLSession
+    private let makeSession: @Sendable () -> URLSession
     private let lock = NSLock()
     private var cachedToken: String?
 
     static let pingInterval: Duration = .seconds(20)
 
-    init(config: DaemonConfig, remote: DaemonEndpoint? = nil, session: URLSession = MacDaemonClient.makeSession()) {
+    init(config: DaemonConfig, remote: DaemonEndpoint? = nil, session: @escaping @autoclosure @Sendable () -> URLSession = MacDaemonClient.makeSession()) {
         self.config = config
         self.remote = remote
-        self.session = session
+        makeSession = session
+        current = session()
+    }
+
+    private var session: URLSession { lock.withLock { current } }
+
+    /// Only over the network; what is under way ends by itself on the old session.
+    func renewConnections() {
+        guard remote != nil else { return }
+        let new = makeSession()
+        let old = lock.withLock {
+            defer { current = new }
+            return current
+        }
+        if old !== new { old.finishTasksAndInvalidate() }
     }
 
     static func makeSession() -> URLSession {
@@ -64,8 +79,14 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         try WireCompat.decodeSnapshot(try await send("GET", "v1/state"))
     }
 
-    func events() async -> AsyncStream<MacEvent> {
-        var req = URLRequest(url: endpoint.eventsURL)
+    func events() async -> AsyncStream<MacEvent> { events(at: endpoint.eventsURL) }
+
+    func events(since seq: Int) async -> AsyncStream<MacEvent> {
+        events(at: endpoint.webSocketURL(path: "v1/events", query: [URLQueryItem(name: "since", value: String(seq))]))
+    }
+
+    private func events(at url: URL) -> AsyncStream<MacEvent> {
+        var req = URLRequest(url: url)
         authorize(&req)
         let socket = session.webSocketTask(with: req)
         socket.maximumMessageSize = 64 * 1024 * 1024
@@ -116,7 +137,8 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
 
     func deleteProject(id: String, force: Bool) async throws -> ProjectDeleteAnswer {
         let (data, status) = try await sendWithStatus("DELETE", "v1/projects/\(escape(id))",
-                                                      query: force ? [URLQueryItem(name: "force", value: "true")] : [])
+                                                      query: force ? [URLQueryItem(name: "force", value: "true")] : [],
+                                                      timeout: LiveDaemonClient.slowTimeout)
         return ProjectDeleteAnswer.decode(status: status, data: data)
     }
 
@@ -126,7 +148,8 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
 
     func createThread(projectId: String, kind: NewThreadChoice, title: String?, groupId: String?) async throws -> CcxThread {
         let data = try await send("POST", "v1/threads", body: Self.createRequest(projectId: projectId, choice: kind, title: title,
-                                                                                  groupId: groupId))
+                                                                                  groupId: groupId),
+                                  timeout: LiveDaemonClient.slowTimeout)
         return try Self.decodeThread(from: data)
     }
 
@@ -158,12 +181,13 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
 
     func deleteThread(id: String, choices: DeleteRequestChoices) async throws -> DeleteThreadResponse {
         // Choices go as query parameters (older daemons read those) and, with lanes, as the JSON body.
-        let data = try await send("DELETE", "v1/threads/\(escape(id))", query: choices.items, body: choices.removeLanes.isEmpty ? nil : choices.body)
+        let data = try await send("DELETE", "v1/threads/\(escape(id))", query: choices.items,
+                                  body: choices.removeLanes.isEmpty ? nil : choices.body, timeout: LiveDaemonClient.slowTimeout)
         return try JSONDecoder().decode(DeleteThreadResponse.self, from: data)
     }
 
     func forkThread(id: String) async throws -> CcxThread {
-        let data = try await send("POST", "v1/threads/\(escape(id))/fork", body: [String: String]())
+        let data = try await send("POST", "v1/threads/\(escape(id))/fork", body: [String: String](), timeout: LiveDaemonClient.slowTimeout)
         return try Self.decodeThread(from: data)
     }
 
@@ -181,16 +205,29 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
 
     func adoptThread(id: String, force: Bool) async throws {
         _ = try await send("POST", "v1/threads/\(escape(id))/adopt",
-                           query: force ? [URLQueryItem(name: "force", value: "true")] : [])
+                           query: force ? [URLQueryItem(name: "force", value: "true")] : [], timeout: LiveDaemonClient.slowTimeout)
     }
 
     func takeoverThread(id: String, processes: [ProcessIdentity]) async throws -> CcxThread? {
-        let data = try await send("POST", "v1/threads/\(escape(id))/takeover", body: TakeoverRequest(processes: processes))
+        let data = try await send("POST", "v1/threads/\(escape(id))/takeover", body: TakeoverRequest(processes: processes),
+                                  timeout: LiveDaemonClient.slowTimeout)
         return try? Self.decodeThread(from: data)
     }
 
-    func sendPrompt(threadId: String, text: String) async throws -> PromptResponse {
-        let body = PromptRequest(asCommand: nil, submit: nil, text: text)
+    func interruptThread(id: String) async throws {
+        _ = try await send("POST", "v1/threads/\(escape(id))/interrupt")
+    }
+
+    func listModels() async throws -> [ClaudeModel] {
+        try JSONDecoder().decode(ListModelsResponse.self, from: await send("GET", "v1/models")).models
+    }
+
+    func setModel(threadId: String, _ request: SetModelRequest) async throws -> SetModelResponse {
+        try JSONDecoder().decode(SetModelResponse.self, from: await send("POST", "v1/threads/\(escape(threadId))/model", body: request))
+    }
+
+    func sendPrompt(threadId: String, text: String, asCommand: Bool, whileWorking: PromptWhileWorking?) async throws -> PromptResponse {
+        let body = PromptRequest(asCommand: asCommand ? true : nil, submit: nil, text: text, whileWorking: whileWorking)
         let data = try await send("POST", "v1/threads/\(escape(threadId))/prompt", body: body)
         return try JSONDecoder().decode(PromptResponse.self, from: data)
     }
@@ -199,6 +236,13 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         let data = try await send("GET", "v1/threads/\(escape(threadId))/transcript",
                                   query: LiveDaemonClient.transcriptQuery(agentId: agentId, cursor: cursor))
         return try JSONDecoder().decode(TranscriptPage.self, from: data)
+    }
+
+    func fetchMedia(_ ref: ChatImageRef) async throws -> Data {
+        var query = [URLQueryItem(name: "uuid", value: ref.uuid), URLQueryItem(name: "index", value: String(ref.index)),
+                     URLQueryItem(name: "source", value: ref.source.rawValue)]
+        if let agentId = ref.key.agentId { query.append(URLQueryItem(name: "agentId", value: agentId)) }
+        return try await send("GET", "v1/threads/\(escape(ref.key.threadId))/media", query: query)
     }
 
     func requestFolderAccess() async throws -> [FolderAccess] {
@@ -278,9 +322,13 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         return URLSession(configuration: c)
     }
 
-    private func makeRequest(_ method: String, _ path: String, query: [URLQueryItem], body: (any Encodable)?) throws -> URLRequest {
+    /// What can take the daemon a while (it makes or removes a worktree, waits for claude) gets
+    /// `LiveDaemonClient.slowTimeout`.
+    func makeRequest(_ method: String, _ path: String, query: [URLQueryItem], body: (any Encodable)?,
+                     timeout: TimeInterval? = nil) throws -> URLRequest {
         var req = URLRequest(url: endpoint.httpURL(path: path, query: query))
         req.httpMethod = method
+        if let timeout { req.timeoutInterval = timeout }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         authorize(&req)
         if let body {
@@ -291,18 +339,18 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
     }
 
     func send(_ method: String, _ path: String, query: [URLQueryItem] = [], body: (any Encodable)? = nil,
-                      retryOn401: Bool = true) async throws -> Data {
-        try await sendWithStatus(method, path, query: query, body: body, retryOn401: retryOn401).data
+              timeout: TimeInterval? = nil, retryOn401: Bool = true) async throws -> Data {
+        try await sendWithStatus(method, path, query: query, body: body, timeout: timeout, retryOn401: retryOn401).data
     }
 
     func sendWithStatus(_ method: String, _ path: String, query: [URLQueryItem] = [], body: (any Encodable)? = nil,
-                        retryOn401: Bool = true) async throws -> (data: Data, status: Int) {
-        let req = try makeRequest(method, path, query: query, body: body)
+                        timeout: TimeInterval? = nil, retryOn401: Bool = true) async throws -> (data: Data, status: Int) {
+        let req = try makeRequest(method, path, query: query, body: body, timeout: timeout)
         let (data, response) = try await session.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401, retryOn401, remote == nil {
             reloadToken()
-            return try await sendWithStatus(method, path, query: query, body: body, retryOn401: false)
+            return try await sendWithStatus(method, path, query: query, body: body, timeout: timeout, retryOn401: false)
         }
         guard (200..<300).contains(status) else {
             // Lenient: an error code newer than the generated `ErrorCode` must not hide the message.

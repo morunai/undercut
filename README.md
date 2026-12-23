@@ -8,7 +8,7 @@ or crashing a window never kills them.
 > Personal tool, shared as-is. Unofficial, and not affiliated with or endorsed by Anthropic.
 
 <p align="center">
-  <img src="docs/media/hero.png" width="100%" alt="Undercut main window. The sidebar lists projects, threads and a violet “Checkout v2” group. One thread is waiting for review, two are working, and the open tab shows Claude Code editing a file and running tests.">
+  <img src="docs/media/hero.png" width="100%" alt="Undercut main window. The sidebar lists projects, threads and a violet “Checkout v2” group. One thread is waiting for review and two are working, one of them with two agents and a shell in the background. The open tab shows Claude Code editing a file and running tests, over the blurred desktop.">
 </p>
 
 ### Quit the app. Claude keeps working.
@@ -56,7 +56,7 @@ experimental iPhone app.
 
 ### Jump anywhere with ⌘K
 
-<img src="docs/media/palette.png" width="100%" alt="The command palette lists threads with their status, project, group and branch, followed by workspace lanes and commands.">
+<img src="docs/media/palette.png" width="100%" alt="The command palette lists commands with their shortcuts, then recent threads with their icon, project, group and branch.">
 
 ### On your iPhone (experimental)
 
@@ -64,10 +64,10 @@ The iPhone app works, but it is no longer actively developed: you build and side
 notifications.
 
 <p>
-<img src="docs/media/ios-threads.png" width="24%" alt="The iPhone app lists a workspace’s threads in coloured groups. Two need input, several are working, and a folded group still shows its waiting thread.">
-<img src="docs/media/ios-chat.png" width="24%" alt="A thread’s chat on the iPhone: Claude’s reply with grouped tool activity, two agents running, and a photo and a log file attached in the composer.">
-<img src="docs/media/ios-permission.png" width="24%" alt="A permission card on the iPhone shows the whole Bash command with Deny and Allow once, and how long is left to answer.">
-<img src="docs/media/ios-usage.png" width="24%" alt="The Usage sheet on the iPhone: current session and weekly limits with reset times, and the thread’s context window in tokens.">
+<img src="docs/media/ios-threads.png" width="24%" alt="The iPhone app lists a workspace’s threads in coloured groups. Two need input, those Claude works in have a terracotta tile around their icon, and a folded group still shows its waiting thread.">
+<img src="docs/media/ios-chat.png" width="24%" alt="A thread’s chat on the iPhone: Claude’s reply with grouped tool activity, two agents running, and a photo and a log file attached in the composer, which also holds the model, the context ring and Stop.">
+<img src="docs/media/ios-permission.png" width="24%" alt="A permission card on the iPhone shows the change Claude wants to make, with Deny and Allow Once, and how long is left to answer.">
+<img src="docs/media/ios-usage.png" width="24%" alt="The Usage sheet on the iPhone: the 5-hour and weekly limits with reset times, and whether use is ahead of an even pace.">
 </p>
 
 ## Features
@@ -85,7 +85,7 @@ notifications.
   rate-limit meters come from the statusline. Subagents and background tasks get their own views.
 - **Phone access over Tailscale (experimental).** Pair with a QR code and approve on the Mac. Each phone gets its own revocable
   key. On the phone you get a chat view of the transcript, permission cards (Allow / Deny), photos and files sent
-  straight to the Mac, usage limits, and the real TUI in a terminal tab.
+  straight to the Mac, usage limits, and the real TUI.
 - **Deletes keep your work.** A preview says exactly what will be removed. Dirty worktrees and unmerged branches
   stay unless you say otherwise.
 - **Works with any Claude Code backend**: subscription, API key, Bedrock, Vertex, or another compatible endpoint.
@@ -113,7 +113,7 @@ Undercut makes these choices:
 | What runs the session | The real `claude` CLI and its own TUI, unmodified. Every flag, slash command, hook and plugin works as it does in a terminal | Some tools drive the Agent SDK or a `stream-json` process and draw their own chat UI. Those UIs can lag behind new CLI features |
 | UI technology | Native SwiftUI and AppKit, with a native terminal view (SwiftTerm) | An Electron or Tauri shell with xterm.js, or a web page |
 | Crash survival | Sessions live in a private tmux server (`tmux -L ccx`), supervised by a launchd daemon. If the app, the terminal or the daemon dies, the sessions keep running. After a reboot they resume with `--resume` | When the app or terminal process owns the session, the session usually ends with it |
-| Phone | A native iPhone app over your own Tailscale network: chat view, Allow / Deny cards, and the real TUI in a terminal tab. It works with any backend (API key, Bedrock, Vertex, compatible endpoints) | A responsive web page, a hosted relay, or the official Remote Control (subscription accounts only) |
+| Phone | A native iPhone app over your own Tailscale network: chat view, Allow / Deny cards, and the real TUI. It works with any backend (API key, Bedrock, Vertex, compatible endpoints) | A responsive web page, a hosted relay, or the official Remote Control (subscription accounts only) |
 | Sessions started elsewhere | Sees `claude` sessions started in any terminal, and can take one over into a tab after it confirms which process writes the transcript | Usually only the sessions the tool started itself |
 | Multi-repo work | A folder of repos is a *workspace*. The `git worktree`s that sessions create there show up as *lanes* you can open a shell in | Usually one repo per project, with one worktree per session |
 
@@ -213,7 +213,7 @@ scripts/build-daemon-binary.sh             # or a single self-contained binary a
 
 **iPhone app.** Open `apps/ios/Ccx.xcodeproj` (or run `xcodegen generate` in `apps/ios` first). To build for a
 device, create `apps/ios/Config/Local.xcconfig` with your `DEVELOPMENT_TEAM` and a unique `CCX_BUNDLE_ID_PREFIX`.
-A free Personal Team works. Then on the Mac, choose **Pair iPhone…** (⇧⌘P), scan the code, and approve.
+A free Personal Team works. Then on the Mac, choose **Pair Device…** (⇧⌘P), scan the code, and approve.
 
 [`docs/USING.md`](docs/USING.md) has everything else: hooks for sessions started elsewhere (`ccx install`), launchd,
 backend settings, lanes, and what survives what.

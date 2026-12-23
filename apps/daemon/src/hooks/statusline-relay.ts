@@ -7,7 +7,7 @@
 import type { Statusline } from "@ccx/protocol";
 import type { EventBus, Store } from "../interfaces";
 import { obj, type Payload } from "./payload";
-import { parseStatusline } from "./statusline";
+import { parseStatusline, statuslineForClients } from "./statusline";
 
 export const REPEAT_MS = 10_000;
 
@@ -73,7 +73,7 @@ export class StatuslineRelay {
 
   private publish(s: Statusline): void {
     const statusline = this.deps.store.upsertStatusline(s);
-    this.deps.bus.publish("statusline", { statusline }, s.threadId);
+    this.deps.bus.publish("statusline", { statusline: statuslineForClients(statusline) }, s.threadId);
   }
 
   private arm(): void {

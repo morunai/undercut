@@ -107,7 +107,7 @@ Two kinds of project. Undercut detects the kind; there is no flag.
 | You add | Kind | What a new thread gets |
 |---|---|---|
 | a git repo (or any folder inside it) | **repo** | its own git worktree + branch, `claude` runs there |
-| a plain folder whose sub-folders are git repos | **workspace** | `claude` runs at the folder root; Undercut makes **no** worktree or branch |
+| any other folder, with git repos inside it or none at all | **workspace** | `claude` runs at the folder root; Undercut makes **no** worktree or branch |
 
 In the app: **Add project** (sidebar, empty screen, or Cmd+K) → pick the folder. Then **+** next to the project for
 a new thread. Or from a terminal:
@@ -115,6 +115,7 @@ a new thread. Or from a terminal:
 ```sh
 ccx project add ~/code/my-repo
 ccx project add ~/code/acme            # folder with api/ and web/ repos inside → workspace
+ccx project add ~/notes                # no git at all → also a workspace; add it again after `git init` → repo
 ccx thread new my-repo "fix login"     # or use the app
 ccx thread list
 ```
@@ -125,6 +126,10 @@ ccx thread list
   its status around it: solid amber with **!** waits for you, solid red with **×** failed, a blue outline fills while
   Claude works. To choose another one, right-click a thread (on iPhone hold it) → **Change Icon…**. Claude can choose one too
   (`set_icon`) but never replaces yours; **Automatic** goes back to the title's.
+- **Terminals of no project:** the **+** at the end of the tabs opens a terminal in your home folder. It is listed under
+  **Terminals**, above the projects. ⌘T and a project's own **+** open one in that project. Drag a terminal onto a
+  project, a group or a thread there to move it in; drag it onto **Terminals**, the tabs' **+** or the empty room under the
+  list to take it out (or right-click → **Move to Project**). What runs in it goes on, in the folder it is in.
 - **Worktrees no thread works in** (Claude's own, a tool's, made by hand) are hidden by default: the **⎇ N** button
   at the right of the project header counts them (an amber dot: some have uncommitted changes) and lists them right
   under the header (or Show Worktrees in the project's right-click menu). Click one to see it and start Claude or a
@@ -147,18 +152,54 @@ ccx thread list
   Replies appear line by line while Claude writes them (Claude Code 2.1.152 or newer; sessions started before
   updating Undercut do so once reopened).
   In Main, Return sends, Shift-Return adds a line, and dropping files inserts their quoted paths.
-  Answer questions and permissions in the terminal. Each thread remembers its view. In **Agents** (⌘B), select a
+  You can send while Claude works: Return queues the message (it shows dimmed until Claude reads it, at its next step
+  or when the turn ends), ⌘Return stops the turn so Claude reads it now, and **Send now** does that for messages
+  already queued. **Stop** or Esc ends the turn; queued messages are read next.
+  A slash command you type (`/compact`) runs; a pasted path that starts with `/` is sent as text. Typing after a click
+  in the messages goes to the composer.
+  **Model and effort** stand beside Send: click them to switch for this session only; new sessions start with your
+  default. When the switch costs something (the conversation is read again without its cache), Claude Code's own question
+  is shown first.
+  Questions and permissions are answered above the chat, or in the terminal. Each thread remembers its view. In the **Info Panel** (⌘B), select a
   subagent to read its chat or **Main** to return to the session. ⌘+ / ⌘− size the chat's text (its own size, apart
   from the terminal's).
-- **Markdown files:** ⌘-click a `.md` path in a terminal (`docs/PLAN.md`, `~/notes/todo.md:12`) to read it in a card
+- **Info Panel** (⌘B, or the button at the right of the tab bar) shows the thread in front at a glance. A part with
+  nothing to say is not shown:
+  - its folder (**Copy Path**, **Reveal in Finder**) and branch;
+  - **Changes**: how many files and lines its work changed since the branch left the default branch, committed or not, and
+    how much of it is not committed yet. Click it for the list of files; an amber dot marks the uncommitted ones. The
+    numbers are read again when a turn ends and when you open the list, not while Claude works;
+  - **Servers**: the ports its terminals listen on, with the command when it runs in a drawer terminal. Click one to open
+    it in the browser, right-click for **Copy URL**;
+  - **Agents**: the running ones with their time, the finished ones under **Previous agents**.
+- **Markdown files:** click a `.md` path in a chat, or ⌘-click it in a terminal (`docs/PLAN.md`, `~/notes/todo.md:12`) to read it in a card
   over the right of the terminal; the terminal keeps its size and the keyboard. Click the terminal and it comes to the
   front, leaving a handle at the edge that brings the card back. The file also gets its own tab:
   **Open as Tab** (or its tab) shows it full size. It follows the file as it changes, so a plan Claude is writing
   stays current.
+- **Inbox** (⌘I, or **Inbox** at the top of the sidebar) lists every project's threads that wait for an answer or a
+  permission, that stopped by themselves, or that finished since you last looked, newest first, with what is asked or
+  the last line of the reply. Click one to open it (or ↑ ↓ and Return; Escape goes back). Permission requests can be
+  allowed or denied right there. Below them is what runs now and for how long, with the threads Claude started under the
+  one that started them. The chips narrow it to one project. A thread is read once you have it in front of you, or with
+  **Mark as Read** / **Mark All as Read**; reading it on one Mac or phone reads it on all.
+- **Usage** (⌘U, or the figures at the foot of the sidebar) shows your account's 5-hour and weekly limits: how much is
+  used, when each resets, and whether you are ahead of pace. The mark on the bar is where the clock stands: a bar past
+  it uses the limit up faster than time passes. The figures come with Claude's replies, so the panel says how old they
+  are, and gives no pace when they are more than 30 minutes old.
 - **Threads waiting for you:** ⌃⌘↓ (**Go to Next Waiting Thread**) opens the next one, in any project
   (in another Mac's window: that Mac's). The Dock icon shows how many are waiting on this Mac.
-- **Permission requests** show above the terminal with **Allow** and **Deny**. When the line there is shortened, **Review…**
-  shows the whole command or path first, with its other inputs; a click on the line does too.
+- **Permission requests** show above the terminal with **Allow Once** and **Deny**. When the line there is shortened, **Review…**
+  shows the whole command or path first, with its other inputs; a click on the line does too. When Claude asks a
+  question, **Answer…** shows the choices and takes your answer, or words of your own; the terminal takes it too.
+- **Without permission prompts:** Settings → **Claude** → **Skip permission prompts** starts Claude with
+  `--dangerously-skip-permissions`. **Also skip the last safety checks** sets
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` as well, and says yes to the dangerous `rm` commands Claude Code
+  still asks about (it prints that the variable "has no effect in this session", because Undercut answers in its place).
+  Questions, plans, and rules of your own that ask about commands still wait for you. Both are off by default, apply to
+  threads Undercut starts on this Mac from then on (also from the iPhone), and can only be changed on the Mac itself. A
+  `claude` you type in a terminal starts as you type it; with the second switch on, one you started with
+  `--dangerously-skip-permissions` is not stopped by `rm` either.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **macOS keeps asking for folders?** Settings → Background Service → **Full Disk Access** opens the switch in System
   Settings: turn on **Undercut Helper** (if it is not listed, drag it in with **Show Helper in Finder**). Updates keep
@@ -169,6 +210,16 @@ ccx thread list
   coloured cells stay opaque.
 - **Fork:** "Fork thread" in the thread header, Fork in a row's right-click or ⋯ menu, `/branch` in the TUI, or
   `ccx thread fork <thread>`. The fork opens in a new tab.
+- **Agents and shells:** what Claude left running in the background shows on a line under its thread ("2 agents", "1
+  shell"); rest the pointer on it for their names. Settings → Terminal → **Sidebar** turns the line into two small counts
+  beside the title.
+- **Pull requests:** a thread whose branch has a pull request on GitHub shows its number in the sidebar and in the
+  thread's header: green is open, grey a draft, purple merged, red closed. While it is open, a mark tells its checks: ✓
+  passed, × failed, a dotted circle still running. Click it to open the page; right-click for **Open** and **Copy Link**
+  (also in the thread's own menu). A workspace thread shows the most relevant one of its lanes and **+2** for the others.
+  Undercut reads them with your own `gh`, so install the GitHub CLI and sign in once (`gh auth login`); without it nothing shows.
+  They are read again after a push or `gh pr …`, when Claude ends a turn, and every few minutes in repositories you
+  work in. The default branch never shows one, and only github.com is supported.
 - **Lanes** (workspaces only): when a session runs `git worktree add` in a child repo, the worktree shows up under
   that thread as a lane; lanes no thread claimed are behind the workspace header's **⎇ N** button. Click a lane to open
   a shell in it; the **⎇ N** in the thread's row folds its lanes to that count and back (←/→ with the keyboard). Undercut only watches lanes; it never creates or deletes them. If two live threads use the same lane, you get a warning (nothing is blocked). `ccx lanes` lists them.
@@ -227,14 +278,29 @@ Each paired device has its own key. **Revoke…** one in the Mac's Settings (pai
 open screens and terminals disconnect; the other devices and the Mac are not affected. Pair it again to reconnect.
 A paired phone can see and use your threads but cannot pair or revoke devices.
 
-What you get: thread list with live status, chat view with a composer, permission cards (Allow / Deny), and a
-**Terminal** tab with the real TUI. Workspaces have a lanes menu that opens a shell in a lane.
+What you get: the threads of all projects in one list (what waits for you first, then what finished and you have not
+read yet; the chips on top narrow it to a project), chat view with a composer, permission cards (Allow / Deny), and the real TUI: the terminal button at the top
+right lists Claude's terminal and the thread's other terminals, and opens new ones; the chat button there goes back.
+Workspaces have a lanes menu that opens a shell in a lane.
 
-- **Photos and files.** **+** in the composer offers Photos, Camera, Files and Paste Image. Each one is sent to the
+**Add a project:** **+** at the end of the project chips (or the folder button where a new thread asks for its project)
+walks through the Mac's folders. Open the one you want and tap **Add This Folder**; it does not have to be a git repository.
+
+**Several Macs:** the laptop button above the list → **Pair Another Mac…**, then pick a Mac there. One Mac is shown at a
+time, under its name, and only that one sends notifications.
+
+- **Photos and files.** **+** in the composer offers Photos and Videos, Camera, Files and Paste Image. Each one is sent to the
   Mac as soon as you pick it (`~/.ccx/uploads/<thread>/`, removed after 7 days), and the prompt carries its path
-  there, so Claude reads it like any file on the Mac. Photos go as JPEG (Claude can't read HEIC); up to 50 MB and 10
+  there, so Claude reads it like any file on the Mac. Photos go as JPEG (Claude can't read HEIC), videos over 10 MB are made smaller first (at most 1080p); up to 50 MB and 10
   files per message. The Mac needs Undercut 0.2.1 or later.
-- **Usage.** Tap the context ring in a thread's title bar: the 5-hour and weekly limits with their reset times, and
+- **While Claude works.** Send queues the message; hold the Send button for **Send Now**. The red button stops the turn.
+- **Model and effort.** Tap them in the composer to switch for this session only. The Mac needs the same version of
+  Undercut as the phone's app for this.
+- **Terminal size.** A terminal opened on the phone is fitted to its screen. The Mac then shows **Take Over**; that
+  button, or typing there, fits it to the Mac's window again. Drag to scroll; the row above the keyboard has Esc, Tab,
+  Control, arrows and Paste.
+- **Usage.** Tap the ring above the thread list for the 5-hour and weekly limits, their reset times, and whether you use
+  them faster than they last. Or tap the context ring in the composer: the 5-hour and weekly limits with their reset times, and
   the thread's context window. The figures are what Claude Code's statusline last reported.
 
 Plain `http://` is accepted only for loopback, `100.64.0.0/10` and full `*.ts.net` names (not a short name like
@@ -283,7 +349,7 @@ Links clicked in its terminals open there: `localhost` becomes that Mac's addres
 |---|---|
 | Warp / your terminal | Nothing is lost. `ccx attach` again. |
 | The Mac app | Nothing is lost. Reopen it; tabs reattach. |
-| The iPhone app / network | Nothing is lost. It reconnects by itself (backoff up to 15 s). |
+| The iPhone app / network | Nothing is lost. It reconnects by itself, also when the phone changes between Wi-Fi and cellular. |
 | The daemon | `claude` keeps running in tmux. launchd restarts the daemon; it re-reads tmux and catches up. |
 | The tmux server, or a reboot | Threads come back **dormant**. Opening one (tab, phone, `ccx attach`) resumes its Claude session with `--resume`. Pinned threads restart by themselves, one by one. |
 | A shell you opened yourself inside tmux session `ccx` | Undercut never touches it (no recovery, no kill). |

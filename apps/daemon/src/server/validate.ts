@@ -1,5 +1,6 @@
 import type {
   AdoptRequest,
+  ClaudeLaunchSettings,
   CreateGroupRequest,
   CreateProjectRequest,
   CreateTerminalRequest,
@@ -15,6 +16,7 @@ import type {
   PromptRequest,
   RenameBranchRequest,
   ScrollRequest,
+  SetModelRequest,
   SizeControlRequest,
   TakeoverRequest,
   UpdateGroupRequest,
@@ -37,6 +39,7 @@ export interface RequestBodies {
   UpdateProjectRequest: UpdateProjectRequest;
   UpdateThreadRequest: UpdateThreadRequest;
   PromptRequest: PromptRequest;
+  SetModelRequest: SetModelRequest;
   ForkThreadRequest: ForkThreadRequest;
   PermissionDecisionRequest: PermissionDecisionRequest;
   HookIngestRequest: HookIngestRequest;
@@ -44,6 +47,7 @@ export interface RequestBodies {
   PairingClaimRequest: PairingClaimRequest;
   PairingPollRequest: PairingPollRequest;
   AdoptRequest: AdoptRequest;
+  ClaudeLaunchSettings: ClaudeLaunchSettings;
   OutsideSessionsRequest: OutsideSessionsRequest;
   SizeControlRequest: SizeControlRequest;
   ScrollRequest: ScrollRequest;
@@ -107,6 +111,7 @@ export function warmValidators(): void {
     "CreateThreadRequest",
     "UpdateThreadRequest",
     "PromptRequest",
+    "SetModelRequest",
     "ForkThreadRequest",
     "PermissionDecisionRequest",
     "HookIngestRequest",
@@ -114,6 +119,7 @@ export function warmValidators(): void {
     "PairingClaimRequest",
     "PairingPollRequest",
     "AdoptRequest",
+    "ClaudeLaunchSettings",
     "OutsideSessionsRequest",
     "SizeControlRequest",
     "ScrollRequest",

@@ -130,8 +130,8 @@ struct ChatItemTests {
 @Suite("Formatting")
 struct FormatTests {
     @Test func statuslineOrderMatchesSpec() {
-        let s = Make.statusline("t", model: "Opus 4.5", ctx: 42, h5: 31, d7: 12.4, cost: 3.84, updatedAt: 0)
-        #expect(Format.statusline(s) == "Opus 4.5 · ctx 42% · 5h 31% · 7d 12% · $3.84")
+        let s = Make.statusline("t", model: "Opus 5.6", ctx: 42, h5: 31, d7: 12.4, cost: 3.84, updatedAt: 0)
+        #expect(Format.statusline(s) == "Opus 5.6 · ctx 42% · 5h 31% · 7d 12% · $3.84")
         // Fields Claude Code did not report are left out, never shown as 0.
         let partial = Make.statusline("t", model: "Sonnet", ctx: 10, h5: nil, d7: nil, cost: 0.5, updatedAt: 0)
         #expect(Format.statusline(partial) == "Sonnet · ctx 10% · $0.50")

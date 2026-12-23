@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { HookEventName, HookIngestResponse, Thread } from "@ccx/protocol";
+import type { HookEventName, HookIngestResponse, Statusline, Thread } from "@ccx/protocol";
 import { ManualClock } from "../clock";
 import { CcxError } from "../errors";
 import { InMemoryEventBus } from "../events";
@@ -347,6 +347,58 @@ describe("status (ADR 0001 §3.4, Q4, Q8)", () => {
     expect(store.getSession("s1")).toMatchObject({ endReason: "prompt_input_exit", endedAt: T0 });
   });
 
+  test("a Stop after a prompt sent mid-turn: the screen tells whether Claude goes on", async () => {
+    const asked: [string, unknown][] = [];
+    let hasScreen = true;
+    setup({ recheckTurn: (id, opts) => asked.push([id, opts]) > 0 && hasScreen });
+    await hook("SessionStart", { source: "startup" });
+    await hook("UserPromptSubmit", { prompt: "first" });
+    await hook("Stop");
+    expect(thread().status).toBe("idle"); // nothing queued: no doubt
+    expect(asked).toEqual([]);
+
+    await hook("UserPromptSubmit", { prompt: "first" });
+    clock.advance(60_000);
+    await hook("UserPromptSubmit", { prompt: "second" }); // queued now, read after the Stop
+    clock.advance(60_000);
+    await hook("Stop");
+    expect(thread().status).toBe("working");
+    expect(asked).toEqual([["thr_a", { ended: true }]]);
+    await hook("Stop");
+    expect(thread().status).toBe("idle");
+
+    hasScreen = false;
+    await hook("UserPromptSubmit", { prompt: "first" });
+    await hook("UserPromptSubmit", { prompt: "second" });
+    await hook("Stop");
+    expect(thread().status).toBe("idle");
+  });
+
+  test("a daemon started in the middle of a turn: its Stop is in doubt, a prompt may have been queued before", async () => {
+    await hook("SessionStart", { source: "startup" });
+    await hook("UserPromptSubmit", { prompt: "first" });
+    const asked: string[] = [];
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    ingest = new DaemonHookIngest({ ...ingest["deps"], recheckTurn: (id) => asked.push(id) > 0 });
+    await hook("Stop");
+    expect([thread().status, asked]).toEqual(["working", ["thr_a"]]);
+    await hook("Stop");
+    expect(thread().status).toBe("idle");
+  });
+
+  test("/compact: working until it is done; in the middle of a turn it changes nothing", async () => {
+    await hook("SessionStart", { source: "startup" });
+    await hook("PreCompact", { trigger: "manual" });
+    expect(thread().status).toBe("working");
+    await hook("PostCompact", { trigger: "manual" });
+    expect(thread().status).toBe("idle");
+
+    await hook("UserPromptSubmit", { prompt: "first" });
+    await hook("PreCompact", { trigger: "auto" });
+    await hook("PostCompact", { trigger: "auto" });
+    expect(thread().status).toBe("working");
+  });
+
   test("a Stop with an assistant message reports a completed turn (sign-in proof); an empty one does not", async () => {
     const turns: string[] = [];
     setup({ onTurnCompleted: (id) => turns.push(id) });
@@ -415,6 +467,20 @@ describe("status (ADR 0001 §3.4, Q4, Q8)", () => {
     expect(pusher.calls.filter((c) => c.kind === "needs_input")).toHaveLength(1);
     await hook("Stop", {});
     await waiting;
+  });
+
+  test("a request the user's setting answers: yes at once, no card, the thread works on", async () => {
+    const asked: unknown[] = [];
+    setup({ allowsUnasked: (t, r) => asked.push([t.id, r.toolName, r.permissionMode]) > 0 });
+    await hook("SessionStart", { source: "startup" });
+    await hook("UserPromptSubmit", { prompt: "go" });
+    const payload = { tool_name: "Bash", tool_input: { command: "rm -rf x" }, permission_mode: "bypassPermissions" };
+    expect((await hook("PermissionRequest", payload)).hookOutput).toEqual({
+      hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } },
+    });
+    expect(asked).toEqual([["thr_a", "Bash", "bypassPermissions"]]);
+    expect(store.listPermissions()).toEqual([]);
+    expect(thread().status).toBe("working");
   });
 
   test("permission_mode is recorded on the thread (D18)", async () => {
@@ -723,6 +789,13 @@ describe("statusline (D35)", () => {
       limit5hPct: 79,
       limit7dPct: 10,
       updatedAt: T0,
+      raw: { cwd: raw.cwd },
+    });
+    // The event carries the figures, not all of what Claude Code said.
+    const [event] = events.filter((e) => e.type === "statusline");
+    expect(event?.payload.statusline).toEqual({
+      ...(store.getStatusline("thr_a") as Statusline),
+      raw: { context_window: { context_window_size: raw.context_window.context_window_size } },
     });
     clock.advance(1000);
     await hook("Statusline", { session_id: "s1", cost: { total_cost_usd: 0.02 } });

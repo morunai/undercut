@@ -28,8 +28,14 @@ final class TranscriptFeed {
     private(set) var live: LiveReply?
     /// The message that took the place of `live` last: it is on screen already, so its row does not fade in.
     @ObservationIgnored private(set) var settledLive: String?
+    /// Prompts sent while Claude works that it has not read yet, oldest first.
+    private(set) var queued: [QueuedPrompt] = []
+    /// Prompts on their way to the Mac, and those it took whose message is not here yet.
+    private(set) var outgoing: [QueuedPrompt] = []
     /// `live`, as the store handed it over.
     @ObservationIgnored private var liveHeld: LiveReply?
+    /// A prompt that may have been sent (`awaitUnsure`).
+    @ObservationIgnored private var unsure: (prompt: QueuedPrompt, arrived: @MainActor () -> Void)?
     @ObservationIgnored private var index: [String: Int] = [:]
     @ObservationIgnored private var grouper: ChatGrouper
     /// Messages the last update ran through the grouper (tests, signposts).
@@ -64,6 +70,9 @@ final class TranscriptFeed {
             }
         }
         messages.append(contentsOf: fresh)
+        // A chat opened before its session began learns it here: a later session (`/clear`) is told by it.
+        if sessionId == nil, let session = fresh.first(where: { $0.agentID == nil })?.sessionID, !session.isEmpty { sessionId = session }
+        settleQueue()
         let state = Self.signposter.beginInterval("group", "\(self.messages.count) messages")
         if let firstChanged { grouper.replace(at: firstChanged, in: messages) } else { grouper.append(messages) }
         Self.signposter.endInterval("group", state)
@@ -71,6 +80,67 @@ final class TranscriptFeed {
         if new.contains(where: { $0.kind == .user }) { liveHeld = nil }
         settleLive()
         sync()
+    }
+
+    /// The user messages held that say `text`. Taken before a prompt is sent: they are not that prompt.
+    func said(_ text: String) -> Set<String> {
+        Set(messages.lazy.filter { QueuedPrompt.matches($0, text) }.map(\.uuid))
+    }
+
+    /// `text` was delivered into Claude Code's queue. `earlier`: `said(text)` from before it was sent (its message can
+    /// be here before the daemon's answer).
+    /// `id`: it was shown as `outgoing` under this one.
+    func queue(_ text: String, earlier: Set<String>, id: UUID? = nil) {
+        queued.append(QueuedPrompt(id: id ?? UUID(), text: text, earlier: earlier))
+        settleQueue()
+    }
+
+    /// Shows `text` at the end of the chat from the tap on Send.
+    func show(outgoing text: String) -> UUID {
+        let prompt = QueuedPrompt(text: text, earlier: said(text))
+        outgoing.append(prompt)
+        return prompt.id
+    }
+
+    /// The Mac has answered. `arrives`: its message is about to come and takes its place; else it goes now.
+    func settle(outgoing id: UUID, arrives: Bool, within limit: Duration = .seconds(10)) {
+        guard arrives else { return outgoing.removeAll { $0.id == id } }
+        Task { [weak self] in
+            try? await Task.sleep(for: limit)
+            self?.outgoing.removeAll { $0.id == id }
+        }
+    }
+
+    /// The turn is over: what still waits was taken back in the terminal, or read without a trace.
+    func clearQueue() {
+        if !queued.isEmpty { queued = [] }
+    }
+
+    /// `text` was sent and the answer lost: `arrived` is called when its message turns up.
+    func awaitUnsure(_ text: String, earlier: Set<String>, arrived: @escaping @MainActor () -> Void) {
+        unsure = (QueuedPrompt(text: text, earlier: earlier), arrived)
+    }
+
+    func forgetUnsure() { unsure = nil }
+
+    /// Prompts leave the queue when their message is in the transcript, each its own.
+    private func settleQueue() {
+        if let (prompt, arrived) = unsure, !said(prompt.text).isSubset(of: prompt.earlier) {
+            unsure = nil
+            arrived()
+        }
+        if !outgoing.isEmpty { outgoing.removeAll { !said($0.text).isSubset(of: $0.earlier) } }
+        guard !queued.isEmpty else { return }
+        var used: Set<String> = []
+        let left = queued.filter { prompt in
+            guard let m = messages.first(where: {
+                !prompt.earlier.contains($0.uuid) && !used.contains($0.uuid) && QueuedPrompt.matches($0, prompt.text)
+            }) else { return true }
+            used.insert(m.uuid)
+            return false
+        }
+        guard left.count != queued.count else { return }
+        queued = left.map { QueuedPrompt(id: $0.id, text: $0.text, earlier: $0.earlier.union(used), sentAt: $0.sentAt) }
     }
 
     /// The reply being written now; nil when it stopped without a finished message (interrupted, connection lost).
@@ -115,6 +185,8 @@ final class TranscriptFeed {
                                             fetched: page.messages)
         if !merged.keptOlder { olderCursor = page.nextCursor }
         if let session { sessionId = session }
+        // Said before a prompt that was sent while this page was on its way: not that prompt.
+        predates(page.messages)
         set(merged.messages)
     }
 
@@ -130,7 +202,24 @@ final class TranscriptFeed {
     /// A fetched older page (`olderCursor`) goes in front.
     func prepend(page: TranscriptPage) {
         olderCursor = page.nextCursor
+        // Said long ago: none of these is a prompt sent just now.
+        let old = page.messages.map(\.uuid)
+        for i in queued.indices { queued[i].earlier.formUnion(old) }
+        for i in outgoing.indices { outgoing[i].earlier.formUnion(old) }
+        unsure?.prompt.earlier.formUnion(old)
         set(TranscriptMerge.older(page.messages, before: messages))
+    }
+
+    /// Messages clearly older than a waiting prompt are not its own. The Mac's clock and this one can differ a little; a
+    /// message as new as the prompt may be it.
+    private func predates(_ page: [TranscriptMessage]) {
+        func mark(_ prompt: inout QueuedPrompt) {
+            let limit = prompt.sentAt - QueuedPrompt.clockSlack
+            prompt.earlier.formUnion(page.lazy.filter { $0.ts < limit }.map(\.uuid))
+        }
+        for i in queued.indices { mark(&queued[i]) }
+        for i in outgoing.indices { mark(&outgoing[i]) }
+        if unsure != nil { mark(&unsure!.prompt) }
     }
 
     /// Back to empty (the cursor is no longer valid, the transcript is evicted).
@@ -148,6 +237,7 @@ final class TranscriptFeed {
 
     private func set(_ list: [TranscriptMessage]) {
         messages = list
+        settleQueue()
         index = Dictionary(list.enumerated().map { ($1.uuid, $0) }, uniquingKeysWith: { _, b in b })
         let state = Self.signposter.beginInterval("group", "\(self.messages.count) messages")
         grouper.rebuild(list)
@@ -167,6 +257,25 @@ final class TranscriptFeed {
         rows.replaceSubrange(stable..., with: fresh.map(ChatRowBox.init))
         grouper.markSynced()
         lastRegroupCount = grouper.lastProcessed
+    }
+}
+
+/// A prompt in Claude Code's queue.
+struct QueuedPrompt: Identifiable, Equatable, Sendable {
+    var id = UUID()
+    let text: String
+    fileprivate var earlier: Set<String>
+    /// Epoch milliseconds, by this device's clock.
+    var sentAt = Date.now.epochMs
+    static let clockSlack = 60_000
+
+    fileprivate static func matches(_ m: TranscriptMessage, _ text: String) -> Bool {
+        guard m.kind == .user, m.agentID == nil, let said = m.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !said.isEmpty else { return false }
+        let mine = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The transcript has the pictures themselves where the prompt had their paths.
+        if (m.imageCount ?? 0) > 0, SentAttachments.withoutImageMarks(said) == SentAttachments(mine).text { return true }
+        return said == mine || (m.truncated == true && mine.hasPrefix(said))
     }
 }
 
@@ -242,9 +351,11 @@ struct LiveReplies {
 final class ChatRowBox: Identifiable, Sendable {
     let id: String
     let item: ChatItem
+    let role: TurnFold.Role
 
     init(_ item: ChatItem) {
         id = item.id
+        role = item.role
         self.item = item
     }
 }
@@ -264,4 +375,6 @@ final class ShownTranscripts: @unchecked Sendable {
     }
 
     func contains(_ key: TranscriptKey) -> Bool { lock.withLock { counts[key] != nil } }
+
+    var keys: Set<TranscriptKey> { lock.withLock { Set(counts.keys) } }
 }
