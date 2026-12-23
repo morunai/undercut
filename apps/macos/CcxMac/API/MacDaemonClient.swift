@@ -7,16 +7,31 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
     let config: DaemonConfig
     /// Another Mac's daemon and this Mac's key there; nil: this Mac's own daemon.
     let remote: DaemonEndpoint?
-    private let session: URLSession
+    private var current: URLSession
+    private let makeSession: @Sendable () -> URLSession
     private let lock = NSLock()
     private var cachedToken: String?
 
     static let pingInterval: Duration = .seconds(20)
 
-    init(config: DaemonConfig, remote: DaemonEndpoint? = nil, session: URLSession = MacDaemonClient.makeSession()) {
+    init(config: DaemonConfig, remote: DaemonEndpoint? = nil, session: @escaping @autoclosure @Sendable () -> URLSession = MacDaemonClient.makeSession()) {
         self.config = config
         self.remote = remote
-        self.session = session
+        makeSession = session
+        current = session()
+    }
+
+    private var session: URLSession { lock.withLock { current } }
+
+    /// Only over the network; what is under way ends by itself on the old session.
+    func renewConnections() {
+        guard remote != nil else { return }
+        let new = makeSession()
+        let old = lock.withLock {
+            defer { current = new }
+            return current
+        }
+        if old !== new { old.finishTasksAndInvalidate() }
     }
 
     static func makeSession() -> URLSession {
@@ -64,8 +79,14 @@ final class MacDaemonClient: DaemonAPI, @unchecked Sendable {
         try WireCompat.decodeSnapshot(try await send("GET", "v1/state"))
     }
 
-    func events() async -> AsyncStream<MacEvent> {
-        var req = URLRequest(url: endpoint.eventsURL)
+    func events() async -> AsyncStream<MacEvent> { events(at: endpoint.eventsURL) }
+
+    func events(since seq: Int) async -> AsyncStream<MacEvent> {
+        events(at: endpoint.webSocketURL(path: "v1/events", query: [URLQueryItem(name: "since", value: String(seq))]))
+    }
+
+    private func events(at url: URL) -> AsyncStream<MacEvent> {
+        var req = URLRequest(url: url)
         authorize(&req)
         let socket = session.webSocketTask(with: req)
         socket.maximumMessageSize = 64 * 1024 * 1024

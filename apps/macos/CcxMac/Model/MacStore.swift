@@ -96,6 +96,9 @@ final class MacStore {
     @ObservationIgnored private var loadedOnce = false
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var backoff: Task<Void, Never>?
+    /// The connection of now, and that `wake` ended it.
+    @ObservationIgnored private var link: Task<Bool, Never>?
+    @ObservationIgnored private var waking = false
     @ObservationIgnored private let autoReconnect: Bool
     /// Chats that were opened, each observed on its own (never through `state`). They take streamed messages also while hidden,
     /// so going back to a tab shows it up to date; other transcripts are fetched when they are opened.
@@ -139,20 +142,23 @@ final class MacStore {
         var attempt = 0
         if autoReconnect { startWatchdog() }
         while !stopped && !Task.isCancelled {
-            let stream = await api.events()
-            do {
-                load(try await api.fetchState())
-                connection = .connected
-                connectionEpoch += 1
-                attempt = 0
-                Task { await refreshPairingClaims() }
-            } catch {
-                connection = .offline(error.localizedDescription)
-            }
+            let link = Task { await connectOnce() }
+            self.link = link
+            let worked = await withTaskCancellationHandler { await link.value } onCancel: { link.cancel() }
+            self.link = nil
+            if worked { attempt = 0 }
             hasLoaded = true
-            await drain(stream)
+            guard autoReconnect, !stopped, !Task.isCancelled else {
+                if case .connected = connection { connection = .offline("Lost the connection to the daemon") }
+                return
+            }
+            api.renewConnections()
+            if waking {
+                waking = false
+                attempt = 0
+                continue
+            }
             if case .connected = connection { connection = .offline("Lost the connection to the daemon") }
-            guard autoReconnect, !stopped, !Task.isCancelled else { return }
             attempt += 1
             let delay = Self.reconnectDelay(attempt: attempt)
             let sleeper = Task<Void, Never> { try? await Task.sleep(for: delay) }
@@ -160,6 +166,38 @@ final class MacStore {
             await sleeper.value
             backoff = nil
             if !stopped { connection = .connecting }
+        }
+    }
+
+    /// One connection until its stream ends; whether the state was loaded. The state comes once, over HTTP; the stream goes on
+    /// from there.
+    private func connectOnce() async -> Bool {
+        do {
+            let snapshot = try await api.fetchState()
+            try Task.checkCancellation()
+            let stream = await api.events(since: snapshot.seq)
+            load(snapshot)
+            connection = .connected
+            connectionEpoch += 1
+            hasLoaded = true
+            Task { await refreshPairingClaims() }
+            await drain(stream)
+            return true
+        } catch {
+            if !waking, !Task.isCancelled { connection = .offline(error.localizedDescription) }
+            return false
+        }
+    }
+
+    /// The network changed or this Mac woke up: a connection to another Mac may be dead without saying so. Connects afresh
+    /// now; the window shows it only when that fails.
+    func wake() {
+        guard started, !stopped else { return }
+        if let backoff {
+            backoff.cancel()
+        } else if let link {
+            waking = true
+            link.cancel()
         }
     }
 

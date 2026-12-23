@@ -382,7 +382,9 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         case .closed, .failed:
             dropTimes.removeAll()
             connect()
-        default: break
+        default:
+            // It may look open and reach nothing.
+            if let pty { Task { await pty.check() } }
         }
     }
 

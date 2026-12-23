@@ -43,6 +43,7 @@
 		2FAC83A036855B0B0AACBD5E /* PairingModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF7B67DE4587A34E655E3412 /* PairingModel.swift */; };
 		3177450F93223A51D9CE49CC /* TabBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38DD783C02E7A5CABF5928EC /* TabBarView.swift */; };
 		326BD9DA133E9D30D3FF1E9D /* PullRequestBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AECE139B4F38C506182722F /* PullRequestBadge.swift */; };
+		3461E125404AEF0125ECA09E /* NetworkWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2965937067EA24AD761E914B /* NetworkWatcher.swift */; };
 		35DD57D7A475DD7C357664D5 /* ChromeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 457249D8B4D9E3C52FCF9B69 /* ChromeTests.swift */; };
 		35DE0A0D7F4907B2A1622135 /* MarkdownLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = B236A72F7E7EE409A7947151 /* MarkdownLink.swift */; };
 		360196F454963B96DA915CD2 /* MarkdownFileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8149BBCB85E0ED452F32277B /* MarkdownFileView.swift */; };
@@ -209,6 +210,7 @@
 		268590EF94CDA3F185F87203 /* Groups.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Groups.swift; sourceTree = "<group>"; };
 		274578D4896B4C1A09DFF6D4 /* MacDaemonClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDaemonClient.swift; sourceTree = "<group>"; };
 		295BDA4CCA82A0D248CC3042 /* TerminalPerfTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPerfTests.swift; sourceTree = "<group>"; };
+		2965937067EA24AD761E914B /* NetworkWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NetworkWatcher.swift; path = ../ios/Ccx/Support/NetworkWatcher.swift; sourceTree = "<group>"; };
 		296AC57FA7CD2149FC39A000 /* WorkKind.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkKind.swift; path = ../ios/Ccx/Model/WorkKind.swift; sourceTree = "<group>"; };
 		29F47F88E147B56722509170 /* Tabs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tabs.swift; sourceTree = "<group>"; };
 		2A759E2A65FBD176265FF29D /* ObservedStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObservedStateTests.swift; sourceTree = "<group>"; };
@@ -523,6 +525,7 @@
 				1FCD89C304A99B8EB1A2E731 /* LiveDaemonClient.swift */,
 				FAE4A66286E817080C77B1B4 /* MarkdownBlocks.swift */,
 				CE4FD4282EEC8E8A4AD1FF17 /* ModelChoice.swift */,
+				2965937067EA24AD761E914B /* NetworkWatcher.swift */,
 				4ECEF9773C5CDFA9EBA11835 /* ObservedState.swift */,
 				6E51936CDF954803FB784873 /* Pairing.swift */,
 				CE1F82AE7E499FDB6EA38B47 /* PairingFlow.swift */,
@@ -831,6 +834,7 @@
 				35DE0A0D7F4907B2A1622135 /* MarkdownLink.swift in Sources */,
 				7922AD9288A9A867B72EE230 /* ModelChoice.swift in Sources */,
 				4F2EADAFE5D99392B449708E /* ModelMenu.swift in Sources */,
+				3461E125404AEF0125ECA09E /* NetworkWatcher.swift in Sources */,
 				EBA050086B970C09A51E4556 /* Notifier.swift in Sources */,
 				3AA4479B84EA3A643122DAE2 /* ObservedState.swift in Sources */,
 				173837609E5139D959A6CE9C /* OnboardingView.swift in Sources */,

@@ -306,10 +306,20 @@ final class AppModel {
         }
         observeStore()
         if Self.ownsDockBadge(config, remote) { observeDockBadge() }
-        if isRemote { measureLatency() }
+        if isRemote {
+            measureLatency()
+            let store = store
+            network = NetworkWatcher(online: { _ in }, changed: { store.wake() })
+            wakes = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { store.wake() }
+            }
+        }
     }
 
     @ObservationIgnored private var runTask: Task<Void, Never>?
+    /// A window on another Mac: what may have cut its connections.
+    @ObservationIgnored private var network: NetworkWatcher?
+    @ObservationIgnored private var wakes: (any NSObjectProtocol)?
     @ObservationIgnored private var latencyTask: Task<Void, Never>?
     @ObservationIgnored private var keyObserver: (any NSObjectProtocol)?
 

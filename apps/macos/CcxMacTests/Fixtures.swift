@@ -94,8 +94,12 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
     func fetchState() async throws -> StateSnapshot { try record("state"); return snapshot }
     /// A stream the test feeds, instead of `eventsToSend`.
     var liveEvents: AsyncStream<MacEvent>?
+    /// Every stream stays open and says nothing, as over a connection the network dropped.
+    var silent = false
+    func renewConnections() { try? record("renew") }
     func events() async -> AsyncStream<MacEvent> {
         if let liveEvents { return liveEvents }
+        if silent { return AsyncStream { $0.onTermination = { _ in } } }
         let events = eventsToSend.map { MacEvent.daemon($0) } + macEventsToSend
         return AsyncStream { c in
             for e in events { c.yield(e) }

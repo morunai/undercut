@@ -13,6 +13,10 @@ protocol DaemonAPI: Sendable {
     func fetchState() async throws -> StateSnapshot
     /// `WS /v1/events`: the shared reducer's events plus pairing / device / recovery. Finishes when the connection drops.
     func events() async -> AsyncStream<MacEvent>
+    /// The same from the state with this `seq` on; without a snapshot, unless the daemon no longer has what came since.
+    func events(since seq: Int) async -> AsyncStream<MacEvent>
+    /// Uses no connection made so far from now on: after a change of network they can look open and reach nothing.
+    func renewConnections()
 
     /// `POST /v1/projects`: register a git repository or a workspace folder (the daemon picks the kind).
     func createProject(path: String, name: String?) async throws -> Project
@@ -270,4 +274,9 @@ extension FolderAccess: Equatable, @unchecked Sendable {
         case .volume: (path as NSString).lastPathComponent
         }
     }
+}
+
+extension DaemonAPI {
+    func events(since seq: Int) async -> AsyncStream<MacEvent> { await events() }
+    func renewConnections() {}
 }

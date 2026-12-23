@@ -86,6 +86,33 @@ final class MacStoreTests: XCTestCase {
         XCTAssertLessThan(store.sidebarBuilds, 20, "one rebuild per batch, not per event")
     }
 
+    /// After a change of network the old stream looks open: it is not waited for, and the window shows no loss.
+    func testWakingConnectsAfreshAtOnce() async throws {
+        let api = FakeAPI()
+        api.silent = true
+        let store = MacStore(api: api)
+        let run = Task { await store.run() }
+        func until(_ done: () -> Bool) async throws {
+            let end = ContinuousClock.now + .seconds(3)
+            while !done(), .now < end { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        try await until { store.connectionEpoch == 1 }
+        store.wake()
+        let start = ContinuousClock.now
+        var lost = false
+        try await until {
+            if store.connection != .connected { lost = true }
+            return store.connectionEpoch == 2
+        }
+        XCTAssertEqual(store.connectionEpoch, 2)
+        XCTAssertLessThan(ContinuousClock.now - start, .milliseconds(900), "without the wait between two tries")
+        XCTAssertFalse(lost)
+        XCTAssertEqual(api.calls.filter { ["state", "renew"].contains($0) }, ["state", "renew", "state"])
+        store.stop()
+        run.cancel()
+        await run.value
+    }
+
     func testInboxWakesOnlyWhenEmpty() {
         let inbox = EventInbox()
         XCTAssertTrue(inbox.push(.deviceRevoked("a")))

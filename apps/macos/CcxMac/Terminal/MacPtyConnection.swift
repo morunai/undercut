@@ -33,6 +33,7 @@ final class MacPtyConnection: @unchecked Sendable {
     private var hidden = false
     private var socket: URLSessionWebSocketTask?
     private var receiver: Task<Void, Never>?
+    private var pinger: Task<Void, Never>?
     private var pendingSize: (cols: Int, rows: Int)?
     private var lastSentSize: (cols: Int, rows: Int)?
     private var isReady = false
@@ -70,6 +71,25 @@ final class MacPtyConnection: @unchecked Sendable {
                 }
             }
         }
+        // To this Mac's own daemon a socket does not die in silence.
+        guard isRemote else { return }
+        pinger = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: MacDaemonClient.pingInterval)
+                guard !Task.isCancelled, let self else { return }
+                await self.check()
+            }
+        }
+    }
+
+    private var isRemote: Bool { !["127.0.0.1", "localhost", "::1"].contains(request.url?.host() ?? "localhost") }
+
+    /// Ends a socket to another Mac that no longer answers, so the terminal attaches again.
+    @MainActor
+    func check() async {
+        guard isRemote, let socket, await !SocketPing.ping(socket) else { return }
+        socket.cancel(with: .goingAway, reason: nil)
+        if self.socket === socket { finish(.failed("The connection was lost")) }
     }
 
     /// Everything received since the last drain (main thread).
@@ -161,6 +181,8 @@ final class MacPtyConnection: @unchecked Sendable {
         lock.unlock()
         receiver?.cancel()
         receiver = nil
+        pinger?.cancel()
+        pinger = nil
         socket?.cancel(with: .normalClosure, reason: nil)
         if !wasFinished { onState(.closed("Closed")) }
         onOutputAvailable = { _ in }
