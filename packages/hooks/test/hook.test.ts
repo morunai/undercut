@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HOOK_REGISTRATIONS, LIVE_TEXT_HOOK } from "@ccx/protocol";
+import { HOOK_REGISTRATIONS, LIVE_TEXT_HOOK, TURN_FAILED_HOOK } from "@ccx/protocol";
 import {
   BIN,
   basePath,
@@ -283,7 +283,7 @@ for (const sh of SHELLS) {
   });
 }
 
-test("the script's event allowlist is exactly the non-blocking HOOK_REGISTRATIONS and LIVE_TEXT_HOOK (ADR 0002 D14)", () => {
+test("the script's event allowlist is exactly the non-blocking HOOK_REGISTRATIONS, LIVE_TEXT_HOOK and TURN_FAILED_HOOK (ADR 0002 D14)", () => {
   const text = readFileSync(HOOK, "utf8");
   const block = /case \$event in\n([\s\S]*?)\) ;;\n/.exec(text)?.[1] ?? "";
   const names = block
@@ -292,7 +292,7 @@ test("the script's event allowlist is exactly the non-blocking HOOK_REGISTRATION
     .map((n) => n.trim())
     .filter(Boolean);
   expect(names.sort()).toEqual(
-    [...HOOK_REGISTRATIONS, LIVE_TEXT_HOOK]
+    [...HOOK_REGISTRATIONS, LIVE_TEXT_HOOK, TURN_FAILED_HOOK]
       .filter((r) => !r.blocking)
       .map((r) => r.event)
       .sort(),

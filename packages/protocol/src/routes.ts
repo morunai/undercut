@@ -222,6 +222,7 @@ export const HOOK_EVENT_NAMES = [
   "UserPromptSubmit",
   "Notification",
   "Stop",
+  "StopFailure",
   "PreToolUse",
   "PostToolUse",
   "SubagentStart",
@@ -273,6 +274,12 @@ export const HOOK_REGISTRATIONS: readonly HookRegistration[] = [
  */
 export const LIVE_TEXT_HOOK: HookRegistration = { event: "MessageDisplay", timeoutSec: 2, blocking: false };
 export const LIVE_TEXT_MIN_CLAUDE_VERSION = "2.1.152";
+
+/**
+ * A turn that ended with an API error or a usage limit, for which Claude Code sends no Stop. Launch settings only, and
+ * only together with LIVE_TEXT_HOOK: a claude that old may not know the event (see there).
+ */
+export const TURN_FAILED_HOOK: HookRegistration = { event: "StopFailure", blocking: false };
 
 /**
  * Hooks for daemon-launched claude (docs/architecture/daemon.md "Hooks for managed threads"). The daemon

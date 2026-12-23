@@ -36,7 +36,12 @@ const noTimers: TimerApi = { set: () => 0, clear: () => undefined };
 
 const threads = {
   finished: [] as string[],
-  turnFinished: (id: string) => void threads.finished.push(id),
+  /** The errors of turns reported as failed. */
+  failed: [] as string[],
+  turnFinished: (id: string, reply: string, _at: number, failed?: boolean) => {
+    threads.finished.push(id);
+    if (failed) threads.failed.push(reply);
+  },
   setStatus(id: string, status: ThreadStatus) {
     const before = store.getThread(id);
     const t = store.updateThread(id, { status });
@@ -375,6 +380,75 @@ describe("turns whose end no hook tells", () => {
     expect(await run(DONE, false)).toEqual(["thr_a"]);
     expect(await run(DONE, true)).toEqual([]);
     expect(await run(PROMPT, false)).toEqual([]);
+  });
+
+  test("a turn that an API error or a usage limit ended is reported as failed, with the error's words", async () => {
+    const LIMIT = "You've hit your limit · resets 3pm";
+    const said = (...messages: object[]) =>
+      bus.publish("transcript.appended", { threadId: "thr_a", sessionId: "s1", messages } as never, "thr_a");
+    const error = { kind: "system", subtype: "api_error", uuid: "e", sessionId: "s1", text: LIMIT };
+    const reset = () => {
+      threads.setStatus("thr_a", "working");
+      threads.finished = [];
+      threads.failed = [];
+    };
+    const settle = async () => {
+      await watcher.check();
+      await watcher.check();
+      return thread()?.status;
+    };
+
+    // No Stop comes: the error starts the check, and the screen at rest confirms it.
+    reset();
+    screen = PROMPT;
+    said({ ...error, ts: clock.now() });
+    expect(await settle()).toBe("idle");
+    expect(threads.failed).toEqual([LIMIT]);
+    expect(threads.finished).toEqual(["thr_a"]);
+
+    // Claude tries again after the error: nothing failed.
+    reset();
+    screen = BUSY;
+    said({ ...error, ts: clock.now() });
+    expect(await settle()).toBe("working");
+    screen = PROMPT;
+    watcher.recheck("thr_a");
+    expect(await settle()).toBe("idle");
+    expect(threads.failed).toEqual([]);
+
+    // The user's own interrupt after it is no error.
+    reset();
+    said(
+      { ...error, ts: clock.now() },
+      { kind: "user", uuid: "u", sessionId: "s1", ts: clock.now(), text: "[Request interrupted by user]" },
+    );
+    expect(await settle()).toBe("idle");
+    expect(threads.finished).toEqual([]);
+
+    // Neither is an old error, nor one of an agent.
+    reset();
+    said({ ...error, ts: T0 - 3_600_000 });
+    bus.publish(
+      "transcript.appended",
+      { threadId: "thr_a", sessionId: "s1", agentId: "a1", messages: [{ ...error, ts: clock.now() }] } as never,
+      "thr_a",
+    );
+    watcher.recheck("thr_a");
+    expect(await settle()).toBe("idle");
+    expect(threads.failed).toEqual([]);
+
+    // The screen was read before the transcript: the error that comes right after still counts, a late one does not.
+    reset();
+    watcher.recheck("thr_a");
+    expect(await settle()).toBe("idle");
+    said({ ...error, ts: clock.now() });
+    expect(threads.failed).toEqual([LIMIT]);
+    reset();
+    watcher.recheck("thr_a");
+    expect(await settle()).toBe("idle");
+    clock.advance(6_000);
+    said({ ...error, ts: clock.now() });
+    expect(threads.failed).toEqual([]);
   });
 
   test("after a Stop: a screen that never tells means idle", async () => {

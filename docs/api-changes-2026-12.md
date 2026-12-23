@@ -1855,3 +1855,14 @@ question to its answer, which is the label of the chosen option, several joined 
 - `WS …/pty?open=false` only attaches: a thread whose Claude or shell ended is not started again, and its last screen
   stays readable. `POST /v1/threads/:id/open` starts it, and the attached terminal shows it. An older daemon ignores the
   parameter and starts it as before.
+
+## Turns that an API error or a usage limit ended (`Thread.unread.failed`)
+
+- Such a turn gets no `Stop` from Claude Code. The daemon now marks its thread unread too, with `unread.failed: true` and
+  the error's last line as `unread.text` ("You've hit your limit · resets 3pm"). It learns of it from Claude Code's
+  `StopFailure` hook (threads Undercut launched, Claude Code 2.1.152 or newer), and otherwise from the `api_error` line
+  of the transcript once the screen shows Claude at its prompt. An error Claude Code tries again after, and a turn the
+  user stopped, are not marked.
+- Clients say "stopped", never "done": for a usage limit "Usage limit reached" with the reset time when the text has
+  one, else the error's own words. `failed` is optional: an older daemon leaves such a turn unmarked, and an older
+  client shows the text as a finished turn's.

@@ -2383,7 +2383,7 @@
     },
     "HookEventName": {
       "title": "HookEventName",
-      "description": "Hook events the daemon ingests (allowlist shared with packages/hooks, ADR 0002 D14 + S10), plus `Statusline` for the statusline relay.",
+      "description": "Hook events the daemon ingests (allowlist shared with packages/hooks, ADR 0002 D14 + S10), plus `Statusline` for the statusline relay. `StopFailure`: a turn ended with an API error instead of `Stop`.",
       "type": "string",
       "enum": [
         "SessionStart",
@@ -2391,6 +2391,7 @@
         "UserPromptSubmit",
         "Notification",
         "Stop",
+        "StopFailure",
         "PreToolUse",
         "PostToolUse",
         "SubagentStart",

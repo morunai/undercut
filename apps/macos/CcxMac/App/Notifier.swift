@@ -127,6 +127,11 @@ final class Notifier {
         // Not recorded: told once that is over.
         guard !goesOn(t, store: store) else { return }
         guard finishes.updateValue(unread.at, forKey: t.id) != unread.at else { return }
+        if unread.failed == true {
+            // An API error or a usage limit ended the turn: not done.
+            post(.finished, id: "done-\(t.id)", title: "\(t.title) stopped", body: ChatError.notice(unread.text), info: ["threadId": t.id])
+            return
+        }
         let failed = unread.text == nil && (t.status == .failed || t.status == .exited)
         post(.finished, id: "done-\(t.id)", title: failed ? "\(t.title) stopped" : "\(t.title) is done",
              body: failed ? "Claude ended with an error." : unread.text ?? "Claude finished its turn.", info: ["threadId": t.id])

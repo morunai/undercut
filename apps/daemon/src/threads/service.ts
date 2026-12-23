@@ -2081,13 +2081,20 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return thread;
   }
 
-  /** Claude finished a turn with this reply: unread until an app shows the thread (Thread.unread). */
-  turnFinished(threadId: string, reply: string, at: number): void {
+  /**
+   * Claude finished a turn with this reply: unread until an app shows the thread (Thread.unread). `failed`: the turn
+   * stopped at an API error or a usage limit, and `reply` is that error.
+   */
+  turnFinished(threadId: string, reply: string, at: number, failed = false): void {
     const before = this.deps.store.getThread(threadId);
     // An outside session is read in its own terminal.
     if (!before || before.unmanaged || before.status === "done") return;
+    // The hook and the transcript both tell of one failure: once is enough.
+    if (failed && before.unread?.failed) return;
     const text = lastLine(reply);
-    const thread = this.deps.store.updateThread(threadId, { unread: { at, ...(text ? { text } : {}) } });
+    const thread = this.deps.store.updateThread(threadId, {
+      unread: { at, ...(text ? { text } : {}), ...(failed ? { failed: true } : {}) },
+    });
     this.deps.bus.publish("thread.updated", { thread }, threadId);
   }
 

@@ -684,9 +684,22 @@ struct ChatError: Equatable, Sendable {
     init?(_ m: TranscriptMessage) {
         guard m.kind == .system, m.subtype == "api_error", let text = m.text, !text.isEmpty else { return nil }
         self.text = text
+        isUsageLimit = Self.isUsageLimit(text)
+    }
+
+    static func isUsageLimit(_ text: String) -> Bool {
         let lower = text.lowercased()
-        isUsageLimit = lower.contains("limit") && ["usage", "reached", "hit your"].contains(where: lower.contains)
+        return lower.contains("limit") && ["usage", "reached", "hit your"].contains(where: lower.contains)
             && !lower.contains("rate limit") && !lower.contains("context")
+    }
+
+    /// A turn that failed, in one line, from the error's text (`Thread.unread` with `failed`): "Usage limit reached.
+    /// Resets 3pm" when it says when, else the error's own words.
+    static func notice(_ text: String?) -> String {
+        guard let text, !text.isEmpty else { return "Claude hit an error." }
+        guard isUsageLimit(text) else { return text }
+        guard let when = text.firstMatch(of: #/(?i)\bresets?\s+(.+?)[.\s]*$/#)?.1 else { return "Usage limit reached." }
+        return "Usage limit reached. Resets \(when)."
     }
 }
 

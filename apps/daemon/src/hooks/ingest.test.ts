@@ -409,6 +409,21 @@ describe("status (ADR 0001 §3.4, Q4, Q8)", () => {
     expect(turns).toEqual(["thr_a"]);
   });
 
+  test("StopFailure: the turn is over and told as failed with Claude Code's words; an interrupt is no failure", async () => {
+    const failed: string[] = [];
+    setup({ onTurnFailed: (id, text) => failed.push(`${id}: ${text}`) });
+    await hook("SessionStart", { source: "startup" });
+    await hook("UserPromptSubmit", { prompt: "go" });
+    await hook("StopFailure", { error: "rate_limit", last_assistant_message: "You've hit your limit · resets 3pm" });
+    expect(thread().status).toBe("idle");
+    await hook("UserPromptSubmit", { prompt: "go" });
+    await hook("StopFailure", { error: "server_error" });
+    await hook("UserPromptSubmit", { prompt: "go" });
+    await hook("StopFailure", { error: "user_interrupt" });
+    expect(thread().status).toBe("idle");
+    expect(failed).toEqual(["thr_a: You've hit your limit · resets 3pm", "thr_a: server error"]);
+  });
+
   test("what ended: SessionEnd records claude (with its reason); the next SessionStart clears it", async () => {
     await hook("SessionStart", { source: "startup" });
     expect(thread()).toMatchObject({ resumable: false, canFork: false });

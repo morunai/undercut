@@ -120,6 +120,8 @@ export interface HookIngestServiceDeps {
   onClaudePid?: (pid: number, sessionId: string) => void;
   /** A turn finished with an assistant message (Stop): claude reached its backend (prerequisites: signed in). */
   onTurnCompleted?: (threadId: string) => void;
+  /** A turn stopped at an API error or a usage limit (StopFailure); `text`: what Claude Code says about it. */
+  onTurnFailed?: (threadId: string, text: string, at: number) => void;
   /** Let the screen tell whether Claude goes on after this (NeedsInputWatcher.recheck). False: it cannot. */
   recheckTurn?: (threadId: string, opts: { ended: boolean }) => boolean;
   /** Pending permission cards per thread beyond which PermissionRequest answers `{}`. Default 16. */
@@ -250,6 +252,10 @@ export class DaemonHookIngest implements HookIngest {
       case "Stop":
         this.liveText.drop(thread.id);
         this.onStop(thread, sid as string, p, now);
+        break;
+      case "StopFailure":
+        this.liveText.drop(thread.id);
+        this.onStopFailure(thread, sid as string, p, now);
         break;
       case "PreToolUse":
         this.onPreToolUse(thread, sid as string, p, now);
@@ -643,6 +649,17 @@ export class DaemonHookIngest implements HookIngest {
       this.background.add(job);
       void job.finally(() => this.background.delete(job));
     }
+  }
+
+  /** The turn ended with an API error (a usage limit, an overloaded or unreachable API): no Stop follows. */
+  private onStopFailure(thread: Thread, sid: string, p: Payload, now: number): void {
+    this.deps.permissions?.cancelForSession(sid, "answered_in_terminal", { agentId: null });
+    this.turnEnded(thread.id, this.midTurn.delete(thread.id));
+    const error = str(p, "error", 256) ?? "";
+    // Not the user's own Esc, should a version of Claude Code report that here.
+    if (/abort|interrupt|cancel/i.test(error)) return;
+    const text = str(p, "last_assistant_message", BIG) ?? str(p, "error_details", BIG) ?? error.replaceAll("_", " ");
+    this.deps.onTurnFailed?.(thread.id, text, now);
   }
 
   private onPreToolUse(thread: Thread, sid: string, p: Payload, now: number): void {

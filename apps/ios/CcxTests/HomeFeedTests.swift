@@ -36,6 +36,18 @@ struct HomeFeedTests {
         #expect(sections.map { $0.threads.map(\.id) } == [["asks"], ["newDone", "new"], ["busy"], ["read"]])
     }
 
+    @Test func aTurnThatAnErrorEndedWaitsAndSaysWhy() {
+        func failed(_ text: String) -> [String: JSONValue?] {
+            ["unread": .object(["at": .number(1), "text": .string(text), "failed": .bool(true)])]
+        }
+        let limit = thread("limit", .idle).patched(failed("Claude usage limit reached. Your limit will reset at 3pm."))
+        #expect(HomeFeed.sections([limit, thread("read", .idle)]).map(\.kind) == [.waiting, .recent])
+        #expect(ThreadRow.news(limit) == "Usage limit reached. Resets at 3pm.")
+        #expect(ThreadRow.news(thread("1", .idle).patched(failed("You've hit your session limit"))) == "Usage limit reached.")
+        #expect(ThreadRow.news(thread("1", .idle).patched(failed("API Error: 529 Overloaded"))) == "API Error: 529 Overloaded")
+        #expect(ChatError.notice(nil) == "Claude hit an error.")
+    }
+
     @Test func aThreadAtRestSaysItsLastUnreadLine() {
         let said: [String: JSONValue?] = ["unread": .object(["at": .number(1), "text": .string("The export is ready.")])]
         #expect(ThreadRow.news(thread("1", .idle).patched(said)) == "The export is ready.")

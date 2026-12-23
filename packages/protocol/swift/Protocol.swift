@@ -2557,17 +2557,23 @@ public enum TitleSource: String, Codable {
 public struct ThreadUnread: Codable {
     /// When it finished (epoch ms).
     public let at: Int
+    /// true: the turn did not finish, it stopped at an API error or a usage limit, and `text` is
+    /// the error's last line ("You've hit your limit · resets 3pm"). Say "stopped", not "done".
+    /// Absent on older daemons, which leave such a turn unmarked.
+    public let failed: Bool?
     /// The last line of Claude's reply, without Markdown marks, at most 300 characters. Absent:
     /// there was no reply.
     public let text: String?
 
     public enum CodingKeys: String, CodingKey {
         case at = "at"
+        case failed = "failed"
         case text = "text"
     }
 
-    public init(at: Int, text: String?) {
+    public init(at: Int, failed: Bool?, text: String?) {
         self.at = at
+        self.failed = failed
         self.text = text
     }
 }
@@ -4998,7 +5004,8 @@ public struct HookIngestRequest: Codable {
 }
 
 /// Hook events the daemon ingests (allowlist shared with packages/hooks, ADR 0002 D14 +
-/// S10), plus `Statusline` for the statusline relay.
+/// S10), plus `Statusline` for the statusline relay. `StopFailure`: a turn ended with an API
+/// error instead of `Stop`.
 public enum HookEventName: String, Codable {
     case messageDisplay = "MessageDisplay"
     case notification = "Notification"
@@ -5011,6 +5018,7 @@ public enum HookEventName: String, Codable {
     case sessionStart = "SessionStart"
     case statusline = "Statusline"
     case stop = "Stop"
+    case stopFailure = "StopFailure"
     case subagentStart = "SubagentStart"
     case subagentStop = "SubagentStop"
     case userPromptSubmit = "UserPromptSubmit"

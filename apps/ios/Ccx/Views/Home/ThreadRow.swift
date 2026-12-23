@@ -134,7 +134,7 @@ struct ThreadRow: View {
     /// The last line of a reply nobody read yet, of a thread at rest.
     static func news(_ t: CcxThread) -> String? {
         guard [.idle, .done, .dormant].contains(t.status), let text = t.unread?.text, !text.isEmpty else { return nil }
-        return text
+        return t.unread?.failed == true ? ChatError.notice(text) : text
     }
 
     /// What needs saying about its status (patterns §1.2); nil at rest: the branch says more.

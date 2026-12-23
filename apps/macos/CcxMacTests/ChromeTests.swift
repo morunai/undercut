@@ -106,6 +106,20 @@ final class ChromeTests: XCTestCase {
         XCTAssertEqual(n.withdrawn, ["done-thr_1"], "read: the notification goes too")
     }
 
+    func testATurnThatAUsageLimitEndedIsToldAsStoppedNotDone() {
+        let store = MacStore(api: FakeAPI())
+        store.load(snapshot([t("thr_1", "working", title: "Fix login")]))
+        let n = notifier(store)
+        store.onEvent = { n.handle($0, statusBefore: $1, store: store) }
+        let limit: [String: Any] = ["unread": ["at": 5, "text": "You've hit your limit · resets 3pm", "failed": true]]
+        store.apply(.daemon(.threadUpserted(Fixtures.thread(t("thr_1", "working", title: "Fix login", limit)))))
+        store.apply(.daemon(.threadStatus(threadId: "thr_1", status: .idle)))
+        store.apply(.daemon(.threadUpserted(Fixtures.thread(t("thr_1", title: "Fix login", limit)))))
+        XCTAssertEqual(n.posted.map(\.title), ["Fix login stopped"])
+        XCTAssertEqual(n.posted.map(\.body), ["Usage limit reached. Resets 3pm."])
+        XCTAssertEqual(Inbox.build(store.state.current).needsYou.map(\.text), ["Usage limit reached. Resets 3pm."])
+    }
+
     func testNothingIsDoneWhileItsAgentsStillRun() {
         for tellsFinished in [true, false] {
             let store = MacStore(api: FakeAPI())
