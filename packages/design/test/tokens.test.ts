@@ -101,9 +101,14 @@ describe("the iPhone palette", () => {
     expect(low).toEqual([]);
   });
 
+  test("working is Claude's terracotta, and a link does not look like it", () => {
+    expect(iosColor(set, "color.status.working.dot")).toBe(iosColor(set, "color.chat.working"));
+    expect(iosColor(set, "color.text.link")).not.toBe(iosColor(set, "color.accent.default"));
+  });
+
   test("an alias follows its target's iPhone colour", () => {
-    expect(iosColor(set, "color.text.link")).toBe(iosColor(set, "color.accent.default"));
-    expect(iosColor(set, "color.status.working.dot")).toBe(iosColor(set, "color.accent.default"));
+    expect(iosColor(set, "color.border.focus")).toBe(iosColor(set, "color.accent.default"));
+    expect(iosColor(set, "color.meter.critical")).toBe(iosColor(set, "color.status.failed.dot"));
     expect(iosColor(set, "color.surface.sunken")).toBe(iosColor(set, "color.surface.terminal"));
   });
 });
