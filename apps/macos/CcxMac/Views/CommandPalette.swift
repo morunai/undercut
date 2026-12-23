@@ -86,11 +86,7 @@ struct CommandPalette: View {
     @State private var coloring: String?
 
     var body: some View {
-        let typed = !query.trimmingCharacters(in: .whitespaces).isEmpty
-        let start = typed || coloring != nil ? nil : PaletteSearch.start(allItems, excluding: model.activeThread?.id)
-        // The keyboard moves through these and Return runs one of them: only what is drawn.
-        let items = start.map { $0.actions + $0.threads }
-            ?? Array(PaletteSearch.rank(coloring.map(colorItems) ?? allItems, query: query).prefix(60))
+        let (start, items) = shown
         let headers = start.map { [0: "Actions", $0.actions.count: "Recent Threads"].filter { $0.key < items.count } } ?? [:]
         let index = PaletteSearch.index(of: selected, in: items)
         ZStack(alignment: .top) {
@@ -154,8 +150,19 @@ struct CommandPalette: View {
             .shadow(color: .black.opacity(0.4), radius: 30, y: 10)
             .padding(.top, 80)
         }
-        .onAppear { selected = nil }
-        .onChange(of: query) { selected = nil }
+        // On the first item, by id: it stays there when another item comes before it.
+        .onAppear { selected = shown.items.first?.id }
+        .onChange(of: query) { selected = shown.items.first?.id }
+    }
+
+    /// What is drawn: the start lists until something is typed, else the matches. The keyboard moves through
+    /// `items` and Return runs one of them.
+    private var shown: (start: (actions: [PaletteItem], threads: [PaletteItem])?, items: [PaletteItem]) {
+        let typed = !query.trimmingCharacters(in: .whitespaces).isEmpty
+        let start = typed || coloring != nil ? nil : PaletteSearch.start(allItems, excluding: model.activeThread?.id)
+        let items = start.map { $0.actions + $0.threads }
+            ?? Array(PaletteSearch.rank(coloring.map(colorItems) ?? allItems, query: query).prefix(60))
+        return (start, items)
     }
 
     private var allItems: [PaletteItem] {
@@ -233,7 +240,7 @@ struct CommandPalette: View {
     private func step(_ group: String?) {
         coloring = group
         query = ""
-        selected = nil
+        selected = shown.items.first?.id
     }
 
     private func colorItems(_ groupId: String) -> [PaletteItem] {
