@@ -309,7 +309,8 @@ struct ReadinessBanner: View {
         // One slim row, and the detail only when it says more than the title (QA 2026-12-15 P2: two lines saying
         // "isn't signed in" twice took a terminal row and a half).
         Banner(symbol: "exclamationmark.circle", tint: .ccxStatusNeedsInputDot,
-               title: tool.name == .claude && tool.ok ? "Claude Code isn't signed in" : "\(tool.displayName) is needed to start Claude",
+               title: backendInShell && tool.name == .claude ? ToolCopy.title(tool, backendInShell: true)
+                   : tool.name == .claude && tool.ok ? "Claude Code isn't signed in" : "\(tool.displayName) is needed to start Claude",
                detail: backendInShell && tool.name == .claude ? ToolCopy.shellBackend : tool.problem.map { ErrorText.humanize($0).sentence },
                compact: true) {
             PrerequisiteActions(tool: tool, compact: true)
