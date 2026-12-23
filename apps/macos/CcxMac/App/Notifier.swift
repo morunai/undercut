@@ -37,7 +37,8 @@ final class Notifier {
     private static var byScope: [String: Weak] = [:]
     private static let router = Router()
 
-    private var notifiedPermissions: Set<String> = []
+    /// Permission id → its thread, for each request that was told.
+    private var notifiedPermissions: [String: String] = [:]
     /// Thread id → the finish (`unread.at`) that was already told.
     private var finishes: [String: Int] = [:]
     private var center: UNUserNotificationCenter? {
@@ -67,8 +68,8 @@ final class Notifier {
         switch event {
         case .daemon(.permission(let p)):
             if p.status == .pending {
-                guard !notifiedPermissions.contains(p.id) else { return }
-                notifiedPermissions.insert(p.id)
+                guard notifiedPermissions[p.id] == nil else { return }
+                notifiedPermissions[p.id] = p.threadID
                 let thread = store.thread(p.threadID)?.title ?? "Claude"
                 // A question is answered in the terminal and a plan is read first: those only open the thread. So does
                 // a request the one line does not say whole: its banner offers Review.
@@ -81,7 +82,7 @@ final class Notifier {
                 post(.permission, id: "perm-\(p.id)", title: title, body: [thread, said].compactMap { $0 }.joined(separator: " — "),
                      info: ["threadId": p.threadID, "permissionId": p.id, "digest": p.inputDigest], category: category)
             } else {
-                notifiedPermissions.remove(p.id)
+                notifiedPermissions[p.id] = nil
                 withdraw("perm-\(p.id)")
                 if p.status == .expired { stillWaits(p.threadID, store: store) }
             }
@@ -92,6 +93,15 @@ final class Notifier {
         case .daemon(.threadUpserted(let t)):
             statusChanged(t.id, from: statusBefore, to: t.status, store: store)
             noteFinish(t, store: store)
+        case .daemon(.threadRemoved(let id)):
+            // Its notifications could only fail now: nothing is left to answer or to open.
+            for (permission, thread) in notifiedPermissions where thread == id {
+                notifiedPermissions[permission] = nil
+                withdraw("perm-\(permission)")
+            }
+            finishes[id] = nil
+            withdraw("input-\(id)")
+            withdraw("done-\(id)")
         case .pairingRequested(let claim):
             post(.pairing, id: "pair-\(claim.id)", title: "Allow “\(claim.deviceName)” to control \(Brand.name)?",
                  body: "A phone is asking to pair with this Mac. Open \(Brand.name) to allow or deny it.", info: ["pairing": claim.id])
@@ -107,14 +117,13 @@ final class Notifier {
     func reloaded(from before: DaemonState?, store: MacStore) {
         let now = store.state.current
         let pending = now.permissions.filter { $0.status == .pending }
-        for id in notifiedPermissions.subtracting(pending.map(\.id)) {
+        for id in Set(notifiedPermissions.keys).subtracting(pending.map(\.id)) {
             withdraw("perm-\(id)")
             if let p = now.permissions.first(where: { $0.id == id }), p.status == .expired { stillWaits(p.threadID, store: store) }
+            notifiedPermissions[id] = nil
         }
-        // Answered: forgotten, so the next reload does not withdraw it again.
-        notifiedPermissions.formIntersection(pending.map(\.id))
         guard let before else {
-            notifiedPermissions.formUnion(pending.map(\.id))
+            for p in pending { notifiedPermissions[p.id] = p.threadID }
             for t in now.threads { finishes[t.id] = t.unread?.at }
             return
         }

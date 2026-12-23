@@ -630,6 +630,24 @@ final class NotifierTests: XCTestCase {
         XCTAssertEqual(n.posted.filter { $0.kind == .needsInput }.count, 1)
     }
 
+    func testADeletedThreadTakesItsNotificationsWithIt() {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(api.snapshot)
+        let n = Notifier()
+        n.isWindowKey = { false }
+        func permission(_ id: String, _ thread: String) -> PermissionRequest {
+            Fixtures.decode(PermissionRequest.self, ["id": id, "threadId": thread, "toolName": "Bash", "toolInput": [:],
+                                                     "inputDigest": "d", "status": "pending", "createdAt": 1, "expiresAt": 2])
+        }
+        n.handle(.daemon(.permission(permission("prm_1", "thr_1"))), statusBefore: nil, store: store)
+        n.handle(.daemon(.permission(permission("prm_2", "thr_2"))), statusBefore: nil, store: store)
+        n.handle(.daemon(.threadRemoved(id: "thr_1")), statusBefore: nil, store: store)
+        XCTAssertEqual(n.withdrawn, ["perm-prm_1", "input-thr_1", "done-thr_1"])
+        n.reloaded(from: store.state.current, store: store)
+        XCTAssertEqual(n.withdrawn.filter { $0.hasPrefix("perm-") }, ["perm-prm_1", "perm-prm_2"], "the other thread's only when it is answered")
+    }
+
     func testAnAnsweredPermissionIsWithdrawnOnceNotAtEveryReload() {
         let api = FakeAPI()
         let store = MacStore(api: api)
