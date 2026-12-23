@@ -221,6 +221,20 @@ final class RemoteMacTests: XCTestCase {
         }
     }
 
+    /// Removed on the other Mac: said at the first refused request, not after the address was blocked for retrying.
+    func testAKeyTheOtherMacRefusesMeansThisMacWasRemoved() async {
+        let api = FakeAPI()
+        api.error = DaemonClientError.http(status: 401, code: nil, message: nil)
+        let config = DaemonConfig.fromEnvironment(["CCX_HOME": "/tmp/ccx-test", "CCX_PORT": "47990"])
+        let defaults = scratchDefaults()
+        let model = AppModel(config: config, api: api, daemon: DaemonManager(config: config, api: api, bundled: nil, defaults: defaults),
+                             defaults: defaults, remote: mac("mac-1"))
+        XCTAssertFalse(model.remoteRevoked)
+        await model.store.run()
+        XCTAssertTrue(model.remoteRevoked)
+        XCTAssertEqual(api.calls.filter { $0 == "state" }.count, 1, "not asked again")
+    }
+
     func testLinksInAnotherMacsTerminalOpenThere() {
         let host = "studio.tail1234.ts.net"
         XCTAssertEqual(TerminalSession.linkToOpen("http://localhost:3000/a?b=1", remoteHost: host)?.absoluteString,
