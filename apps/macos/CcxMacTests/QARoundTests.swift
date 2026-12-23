@@ -606,6 +606,30 @@ final class NotifierTests: XCTestCase {
         XCTAssertEqual(n.posted.count, 5)
     }
 
+    func testARequestThatRanOutWhileClaudeStillWaitsLeavesAPlainNotification() {
+        let api = FakeAPI()
+        let store = MacStore(api: api)
+        store.load(try! WireCompat.decodeSnapshot(Fixtures.data(Fixtures.stateJSON(threads: [
+            Fixtures.threadJSON(status: "needs_input"), Fixtures.threadJSON(id: "thr_2", title: "Docs")]))))
+        let n = Notifier()
+        n.isWindowKey = { false }
+        func permission(_ id: String, _ thread: String, _ status: String) -> PermissionRequest {
+            Fixtures.decode(PermissionRequest.self, ["id": id, "threadId": thread, "toolName": "Bash", "toolInput": [:],
+                                                     "inputDigest": "d", "status": status, "createdAt": 1, "expiresAt": 2])
+        }
+        n.handle(.daemon(.permission(permission("prm_1", "thr_1", "pending"))), statusBefore: nil, store: store)
+        n.handle(.daemon(.permission(permission("prm_1", "thr_1", "expired"))), statusBefore: nil, store: store)
+        XCTAssertEqual(n.withdrawn, ["perm-prm_1"], "Allow and Deny could only fail now")
+        XCTAssertEqual(n.posted.map(\.title), ["Claude wants to use Bash", "Fix login needs your input"])
+        XCTAssertNil(n.posted.last?.category)
+        // Answered in the terminal, or its thread went on: nothing takes its place.
+        n.handle(.daemon(.permission(permission("prm_2", "thr_1", "pending"))), statusBefore: nil, store: store)
+        n.handle(.daemon(.permission(permission("prm_2", "thr_1", "cancelled"))), statusBefore: nil, store: store)
+        n.handle(.daemon(.permission(permission("prm_3", "thr_2", "pending"))), statusBefore: nil, store: store)
+        n.handle(.daemon(.permission(permission("prm_3", "thr_2", "expired"))), statusBefore: nil, store: store)
+        XCTAssertEqual(n.posted.filter { $0.kind == .needsInput }.count, 1)
+    }
+
     func testAnAnsweredPermissionIsWithdrawnOnceNotAtEveryReload() {
         let api = FakeAPI()
         let store = MacStore(api: api)

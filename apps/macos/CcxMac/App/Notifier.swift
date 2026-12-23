@@ -83,6 +83,7 @@ final class Notifier {
             } else {
                 notifiedPermissions.remove(p.id)
                 withdraw("perm-\(p.id)")
+                if p.status == .expired { stillWaits(p.threadID, store: store) }
             }
         case .daemon(.threadStatus(let id, let status)):
             statusChanged(id, from: statusBefore, to: status, store: store)
@@ -106,7 +107,10 @@ final class Notifier {
     func reloaded(from before: DaemonState?, store: MacStore) {
         let now = store.state.current
         let pending = now.permissions.filter { $0.status == .pending }
-        for id in notifiedPermissions.subtracting(pending.map(\.id)) { withdraw("perm-\(id)") }
+        for id in notifiedPermissions.subtracting(pending.map(\.id)) {
+            withdraw("perm-\(id)")
+            if let p = now.permissions.first(where: { $0.id == id }), p.status == .expired { stillWaits(p.threadID, store: store) }
+        }
         // Answered: forgotten, so the next reload does not withdraw it again.
         notifiedPermissions.formIntersection(pending.map(\.id))
         guard let before else {
@@ -116,6 +120,13 @@ final class Notifier {
         }
         for p in pending { handle(.daemon(.permission(p)), statusBefore: nil, store: store) }
         for t in now.threads { handle(.daemon(.threadUpserted(t)), statusBefore: before.thread(t.id)?.status, store: store) }
+    }
+
+    /// A request ran out while Claude still asks in its terminal: said plainly, and without a sound (it was told once).
+    private func stillWaits(_ id: String, store: MacStore) {
+        guard let t = store.thread(id), t.status == .needsInput, store.state.pendingPermission(forThread: id) == nil else { return }
+        post(.needsInput, id: "input-\(id)", title: "\(t.title) needs your input", body: "Claude is waiting for an answer in its terminal.",
+             info: ["threadId": id], quiet: true)
     }
 
     /// Its turn is not the end: it works, or it goes on when its background agents report.
@@ -158,7 +169,8 @@ final class Notifier {
         }
     }
 
-    private func post(_ kind: Kind, id: String, title: String, body: String, info: [String: String], category: String? = nil) {
+    private func post(_ kind: Kind, id: String, title: String, body: String, info: [String: String], category: String? = nil,
+                      quiet: Bool = false) {
         if isWindowKey() {
             guard kind == .permission || kind == .needsInput, let thread = info["threadId"], !isOnScreen(thread) else { return }
         }
@@ -168,7 +180,7 @@ final class Notifier {
         content.title = title
         content.body = body
         content.userInfo = info.merging(["scope": scope]) { a, _ in a }
-        content.sound = kind == .finished ? nil : .default
+        content.sound = kind == .finished || quiet ? nil : .default
         if let category { content.categoryIdentifier = category }
         content.threadIdentifier = info["threadId"] ?? kind.rawValue
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
