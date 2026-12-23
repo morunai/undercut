@@ -85,6 +85,21 @@ final class AroundTheChatUITests: XCTestCase {
         wait(for: row, "NOT label CONTAINS %@", "Unread", timeout: 5)
     }
 
+    /// Offline, a row's menu offers no change the Mac cannot take, as the thread's own menu.
+    @MainActor
+    func testOfflineARowCannotBeChanged() {
+        let app = launch(["-ccxScreen", "threads", "-ccxProject", "prj_acme"], script: "offline")
+        let row = app.element("thread.row.thr_sk_1302")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        wait(for: app.element("connection.pill"), "value CONTAINS[c] %@", "offline", timeout: 15)
+        row.press(forDuration: 1)
+        let rename = app.buttons["Rename…"].firstMatch
+        XCTAssertTrue(rename.waitForExistence(timeout: 5))
+        screenshot(app, "around-11-offline-menu")
+        XCTAssertFalse(rename.isEnabled)
+        XCTAssertFalse(app.buttons["Mark as Done"].firstMatch.isEnabled)
+    }
+
     @MainActor
     func testARefusedNewThreadIsSaidInTheSheet() {
         let app = launch(["-ccxScreen", "threads", "-ccxMockNew", "refused"])

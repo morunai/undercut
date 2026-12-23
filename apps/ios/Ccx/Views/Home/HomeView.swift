@@ -224,13 +224,16 @@ struct HomeView: View {
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button("Delete", systemImage: "trash") { deleting = .thread(id: thread.id, title: thread.title) }
                 .tint(Color.ccxActionDestructiveBg)
+                .disabled(store.isOffline)
                 .accessibilityIdentifier("thread.swipe.delete")
             Button("Rename", systemImage: "pencil") { renaming = .thread(id: thread.id, title: thread.title) }
                 .tint(Color.ccxStatusIdleDot)
+                .disabled(store.isOffline)
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             Button("Group", systemImage: "folder") { regrouping = thread }
                 .tint(Color.ccxStatusIdleDot)
+                .disabled(store.isOffline)
                 .accessibilityIdentifier("thread.swipe.group")
         }
         .contextMenu {
@@ -257,6 +260,8 @@ struct HomeView: View {
                 Button("Nest Under…", systemImage: "arrow.turn.down.right") { nesting = thread }
                 Button("Delete…", systemImage: "trash", role: .destructive) { deleting = .thread(id: thread.id, title: thread.title) }.tint(.red)
             }
+            // Like the thread's own menu: a change waits for the connection.
+            .disabled(store.isOffline)
             .menuTint()
         }
         .accessibilityIdentifier(preview ? "thread.waiting.\(thread.id)" : "thread.row.\(thread.id)")
