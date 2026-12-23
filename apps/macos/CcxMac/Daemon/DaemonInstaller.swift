@@ -310,11 +310,22 @@ struct DaemonInstaller: Sendable {
         return nil
     }
 
+    /// The shell to ask for the PATH, and the question in its language; for one that speaks neither, zsh.
+    static func pathProbe(shell: String?) -> (shell: String, script: String) {
+        let shell = shell.flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
+        let posix = #"echo "__CCX_PATH__$PATH"; for t in tmux git claude bun; do echo "__CCX_TOOL__$t=$(command -v "$t" 2>/dev/null)"; done"#
+        switch (shell as NSString).lastPathComponent {
+        case "fish":
+            return (shell, "echo __CCX_PATH__(string join : $PATH); for t in tmux git claude bun; echo __CCX_TOOL__$t=(command -v $t 2>/dev/null); end")
+        case "zsh", "bash", "sh", "dash", "ksh": return (shell, posix)
+        default: return ("/bin/zsh", posix)
+        }
+    }
+
     /// The user's login-shell PATH and where tmux / git / claude / bun live.
     func prerequisites() async -> LocalTools {
-        let shell = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
-        let script = #"echo "__CCX_PATH__$PATH"; for t in tmux git claude bun; do echo "__CCX_TOOL__$t=$(command -v "$t" 2>/dev/null)"; done"#
-        let r = await runner.run(shell, ["-ilc", script], timeout: 8)
+        let probe = Self.pathProbe(shell: ProcessInfo.processInfo.environment["SHELL"])
+        let r = await runner.run(probe.shell, ["-ilc", probe.script], timeout: 8)
         let lines = r.stdout.split(separator: "\n").map(String.init)
         let base = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
         let path = lines.first { $0.hasPrefix("__CCX_PATH__") }

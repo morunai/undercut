@@ -19,6 +19,16 @@ final class InstallerTests: XCTestCase {
         return DaemonConfig.fromEnvironment(env, userHome: dir)
     }
 
+    func testThePathIsAskedInTheShellsOwnLanguage() {
+        XCTAssertEqual(DaemonInstaller.pathProbe(shell: nil).shell, "/bin/zsh")
+        XCTAssertEqual(DaemonInstaller.pathProbe(shell: "/bin/bash").shell, "/bin/bash")
+        XCTAssertTrue(DaemonInstaller.pathProbe(shell: "/bin/bash").script.hasSuffix("done"))
+        let fish = DaemonInstaller.pathProbe(shell: "/opt/homebrew/bin/fish")
+        XCTAssertEqual(fish.shell, "/opt/homebrew/bin/fish")
+        XCTAssertTrue(fish.script.hasSuffix("end"))
+        XCTAssertEqual(DaemonInstaller.pathProbe(shell: "/opt/homebrew/bin/nu").shell, "/bin/zsh", "it speaks neither")
+    }
+
     func testConfigDefaultsAndOverrides() {
         let d = DaemonConfig.fromEnvironment([:], userHome: URL(fileURLWithPath: "/Users/me"))
         XCTAssertEqual(d.home.path, "/Users/me/.ccx")
