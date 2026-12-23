@@ -115,7 +115,7 @@ export class EventStream {
     try {
       const replay = ws.data.since === undefined ? undefined : bus.since(ws.data.since);
       if (replay) {
-        for (const event of replay) if (!this.send(ws, event)) return;
+        for (const event of replay) if (forClient(event, ws.data) && !this.send(ws, event)) return;
       } else {
         const snapshot: SnapshotEvent = {
           type: "snapshot",
@@ -149,6 +149,7 @@ export class EventStream {
     const text = JSON.stringify(event);
     let brief: string | undefined;
     for (const ws of [...this.sockets]) {
+      if (!forClient(event, ws.data)) continue;
       if (event.type === "transcript.appended" && ws.data.watch && !ws.data.watch.has(watchKey(event.payload))) {
         brief ??= JSON.stringify(withoutWork(event));
         this.sendText(ws, brief);
@@ -177,6 +178,13 @@ export class EventStream {
 }
 
 const watchKey = (t: { threadId: string; agentId?: string }) => `${t.threadId}/${t.agentId ?? ""}`;
+
+/** Pairing is this Mac's own business: a paired device hears of no claim, and of no revocation but its own. */
+function forClient(event: Event, data: WsData): boolean {
+  if (data.deviceId === undefined) return true;
+  if (event.type === "pairing.requested" || event.type === "pairing.resolved") return false;
+  return event.type !== "device.revoked" || event.payload.deviceId === data.deviceId;
+}
 
 /** Most transcripts one client can show at a time. */
 const MAX_WATCHED = 64;
