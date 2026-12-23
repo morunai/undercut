@@ -235,6 +235,32 @@ final class RemoteMacTests: XCTestCase {
         XCTAssertEqual(api.calls.filter { $0 == "state" }.count, 1, "not asked again")
     }
 
+    /// Connect to Another Mac runs the iPhone's pairing flow: what it says must fit a Mac.
+    func testPairingProblemsNameThisMacNotAnIPhone() async {
+        let failures: [PairingFailure] = [.invalidCode, .noAddress, .tailscaleOff(tried: ["studio"]), .unreachable(tried: ["studio"]),
+                                          .wrongCode, .codeExpired, .denied, .rateLimited, .wrongMac, .fromThisMac]
+        for failure in failures {
+            XCTAssertFalse((failure.title + failure.message).contains("iPhone"), "\(failure)")
+        }
+        XCTAssertTrue(PairingFailure.tailscaleOff(tried: []).message.contains("this Mac isn't connected"))
+        XCTAssertEqual(PairingFailure.fromThisMac.title, "That's this Mac's own link")
+
+        struct Approves: PairingAPI {
+            func claim(baseURL: URL, code: String, deviceName: String) async throws -> PairingClaimResponse {
+                Fixtures.decode(PairingClaimResponse.self, ["claimId": "c", "expiresAt": 9_999_999_999_999, "fingerprint": "f",
+                                                            "pollToken": "p", "status": "pending"])
+            }
+            func poll(baseURL: URL, pollToken: String) async throws -> PairingPollResponse {
+                Fixtures.decode(PairingPollResponse.self, ["deviceId": "dev_a", "expiresAt": 9_999_999_999_999, "fingerprint": "f",
+                                                           "status": "approved", "token": "t"])
+            }
+        }
+        let flow = PairingFlow(api: Approves(), pollInterval: .milliseconds(1))
+        flow.onApproved = { _ in throw URLError(.cannotWriteToFile) }
+        await flow.run(PairingTarget(code: "K7Q2-M9XD", hosts: ["studio.tail1234.ts.net"]), deviceName: "Laptop")
+        XCTAssertEqual(flow.phase, .failed(.other("Paired, but this Mac couldn't save the key. Pair again.")))
+    }
+
     func testLinksInAnotherMacsTerminalOpenThere() {
         let host = "studio.tail1234.ts.net"
         XCTAssertEqual(TerminalSession.linkToOpen("http://localhost:3000/a?b=1", remoteHost: host)?.absoluteString,
