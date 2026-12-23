@@ -249,6 +249,8 @@ private struct ServicePane: View {
                     }
                 }
                 LabeledContent("Data folder", value: Format.shortPath(model.config.home.path))
+                // Known once setup has run (an install, an update, Reinstall).
+                if let cli = daemon.lastReport?.cli?.line { LabeledContent("ccx command", value: cli) }
                 LabeledContent("Port", value: "127.0.0.1:\(model.config.port)")
             } footer: {
                 Text("The background service keeps your Claude sessions running in a private tmux server, even when this window is closed. Restarting or removing it never stops a running claude.")
