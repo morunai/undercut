@@ -15,6 +15,9 @@ final class LiveDaemonClient: DaemonClient {
         var session: URLSession
         var patience: TimeInterval = 15
         var heard: ContinuousClock.Instant?
+        /// Nil: never said, so the Mac sends everything (the Mac app, which follows more than it shows).
+        var watched: String?
+        var socket: URLSessionWebSocketTask?
     }
 
     /// Ping interval on the events socket: a dead socket (Wi-Fi switch, Mac asleep) ends the stream instead of
@@ -31,10 +34,21 @@ final class LiveDaemonClient: DaemonClient {
     func renewConnections(patience: TimeInterval) {
         let new = makeSession()
         let old = link.withLock { link in
-            defer { link = Link(session: new, patience: patience) }
+            defer { link = Link(session: new, patience: patience, watched: link.watched) }
             return link.session
         }
         if old !== new { old.finishTasksAndInvalidate() }
+    }
+
+    func watch(_ shown: Set<TranscriptKey>) {
+        let list = shown.map { key in ["threadId": key.threadId].merging(key.agentId.map { ["agentId": $0] } ?? [:]) { a, _ in a } }
+        guard let data = try? JSONSerialization.data(withJSONObject: ["watch": list]) else { return }
+        let text = String(decoding: data, as: UTF8.self)
+        let socket = link.withLock { link in
+            link.watched = text
+            return link.socket
+        }
+        socket?.send(.string(text)) { _ in } // a dead socket ends the stream, and the next one starts with it
     }
 
     /// Silence for longer than this is checked before something is sent.
@@ -91,6 +105,11 @@ final class LiveDaemonClient: DaemonClient {
 
         let pump = Task {
             socket.resume()
+            let watched = link.withLock { link in
+                link.socket = socket
+                return link.watched
+            }
+            if let watched { socket.send(.string(watched)) { _ in } }
             defer { continuation.finish() }
             while !Task.isCancelled {
                 let message: URLSessionWebSocketTask.Message
@@ -113,6 +132,9 @@ final class LiveDaemonClient: DaemonClient {
                 guard let wire = try? JSONDecoder().decode(Event.self, from: data),
                       let event = DaemonEvent(event: wire) else { continue }
                 continuation.yield(event)
+                if wire.payload.omitted == true, case .transcriptAppended(let threadId, let agentId, _, _) = event {
+                    continuation.yield(.transcriptGap(TranscriptKey(threadId: threadId, agentId: agentId)))
+                }
             }
         }
         let pinger = Task {

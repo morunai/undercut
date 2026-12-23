@@ -20,6 +20,9 @@ protocol DaemonClient: Sendable {
     /// Whether the Mac answers within `timeout`. It also leaves an open connection for the request that follows.
     func isReachable(within timeout: TimeInterval) async -> Bool
 
+    /// The transcripts on screen: of the others the Mac sends only that something came. It holds for every later stream too.
+    func watch(_ shown: Set<TranscriptKey>)
+
     /// `WS /v1/events`, decoded. The stream finishes when the connection drops.
     func events() async -> AsyncStream<DaemonEvent>
 
@@ -174,6 +177,7 @@ protocol DaemonClient: Sendable {
 extension DaemonClient {
     func events(since seq: Int?) async -> AsyncStream<DaemonEvent> { await events() }
     func renewConnections(patience: TimeInterval) {}
+    func watch(_ shown: Set<TranscriptKey>) {}
     var heardLately: Bool { true }
     func isReachable(within timeout: TimeInterval) async -> Bool { true }
     func fetchTranscriptPage(threadId: String, agentId: String?, cursor: String?) async throws -> TranscriptPage {
@@ -335,6 +339,8 @@ enum DaemonEvent: Sendable {
     /// `sessionId`: the session the messages belong to (a thread's earlier sessions and its active one share the
     /// thread id; nil from sources that do not say).
     case transcriptAppended(threadId: String, agentId: String?, messages: [TranscriptMessage], sessionId: String? = nil)
+    /// Something came in a transcript the Mac did not think is on screen (`DaemonClient.watch`): it is to be fetched.
+    case transcriptGap(TranscriptKey)
     /// More of the reply Claude is writing (main agent).
     case transcriptPartial(LivePart)
     /// requested / updated / resolved: the reducer keeps pending requests only.
@@ -591,7 +597,7 @@ struct DaemonState: Sendable {
             Self.upsert(&groups, g)
         case .groupRemoved(let id):
             groups.removeAll { $0.id == id }
-        case .transcriptPartial, .deviceRevoked, .jobUpdated:
+        case .transcriptPartial, .transcriptGap, .deviceRevoked, .jobUpdated:
             break
         }
     }

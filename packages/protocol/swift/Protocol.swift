@@ -274,6 +274,10 @@ public struct EventPayload: Codable {
     /// Set for subagent transcripts.
     public let agentID: String?
     public let messages: [TranscriptMessage]?
+    /// This client watches other transcripts (its `watch` message): only what you and Claude
+    /// wrote is in `messages`, tool calls, results and thoughts are left out. The transcript
+    /// route has everything.
+    public let omitted: Bool?
     public let sessionID: String?
     /// The message is complete.
     public let payloadFinal: Bool?
@@ -314,6 +318,7 @@ public struct EventPayload: Codable {
         case statusline = "statusline"
         case agentID = "agentId"
         case messages = "messages"
+        case omitted = "omitted"
         case sessionID = "sessionId"
         case payloadFinal = "final"
         case messageID = "messageId"
@@ -336,7 +341,7 @@ public struct EventPayload: Codable {
         case state = "state"
     }
 
-    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
+    public init(project: Project?, projectID: String?, thread: Thread?, threadID: String?, previousStatus: ThreadStatus?, status: ThreadStatus?, activity: ThreadActivity?, pullRequests: [PullRequest]?, session: Session?, agent: Agent?, statusline: Statusline?, agentID: String?, messages: [TranscriptMessage]?, omitted: Bool?, sessionID: String?, payloadFinal: Bool?, messageID: String?, part: Int?, text: String?, permission: PermissionRequest?, lane: Lane?, laneID: String?, threadIDS: [String]?, worktrees: [ProjectWorktree]?, group: ThreadGroup?, groupID: String?, terminal: AuxTerminal?, terminalID: String?, claim: PairingClaim?, device: Device?, deviceID: String?, recovery: RecoveryInfo?, job: Job?, state: StateSnapshot?) {
         self.project = project
         self.projectID = projectID
         self.thread = thread
@@ -350,6 +355,7 @@ public struct EventPayload: Codable {
         self.statusline = statusline
         self.agentID = agentID
         self.messages = messages
+        self.omitted = omitted
         self.sessionID = sessionID
         self.payloadFinal = payloadFinal
         self.messageID = messageID

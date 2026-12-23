@@ -160,6 +160,7 @@ final class AppStore {
         do {
             let snapshot = try await client.fetchState()
             try Task.checkCancellation()
+            client.watch(shownFeeds.keys)
             stream = await client.events(since: snapshot.seq)
             state.load(snapshot)
             loaded()
@@ -347,6 +348,11 @@ final class AppStore {
             // Also for a chat that is not open: opened halfway, it shows all of the text.
             let reply = liveReplies.take(part)
             feeds[TranscriptKey(threadId: part.threadId, agentId: nil)]?.show(live: reply)
+        case .transcriptGap(let key):
+            // Sent just before the Mac heard that this chat is on screen: what was left out is on the newest page.
+            loadedTranscripts.remove(key)
+            guard isShown(key) else { return }
+            Task { await loadTranscript(threadId: key.threadId, agentId: key.agentId) }
         case .deviceRevoked(let id):
             if id.isEmpty || id == client.deviceId { markRevoked() }
         case .transcriptAppended(let threadId, let agentId, let messages, let sessionId):
@@ -456,6 +462,7 @@ final class AppStore {
     /// A view showing this transcript appeared / went away (`View.showsTranscript`).
     func feedShown(_ key: TranscriptKey) {
         shownFeeds.add(key)
+        client.watch(shownFeeds.keys)
         readIfShown(key.threadId)
     }
 
@@ -469,7 +476,10 @@ final class AppStore {
         try? await client.markThreadRead(threadId: threadId)
     }
 
-    func feedHidden(_ key: TranscriptKey) { shownFeeds.remove(key) }
+    func feedHidden(_ key: TranscriptKey) {
+        shownFeeds.remove(key)
+        client.watch(shownFeeds.keys)
+    }
 
     func isShown(_ key: TranscriptKey) -> Bool { shownFeeds.contains(key) }
 

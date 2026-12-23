@@ -1718,6 +1718,11 @@ then it is closed. A draft in the terminal's input box and an open panel are no 
   does, and unpacks them itself). Loopback is unchanged.
 - Take `GET /v1/state` first, then `WS /v1/events?since=<state.seq>`: the events in between are replayed and the state is
   not sent a second time as a `snapshot` event.
+- A client may say which transcripts it shows, on the events socket: `{"watch":[{"threadId":"thr_…","agentId":"…"}]}` (no
+  `agentId`: the thread's own; at most 64, each message replaces the one before). Of every other transcript its
+  `transcript.appended` events then carry only `user` and `assistant_text` messages and `omitted: true`; the rest is on the
+  transcript route. Send it before you fetch the page, and fetch the page again when an `omitted` event comes for a
+  transcript you show. Clients that never send it get everything, as before.
 
 ## Client checklist
 

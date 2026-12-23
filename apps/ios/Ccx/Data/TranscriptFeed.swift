@@ -356,4 +356,6 @@ final class ShownTranscripts: @unchecked Sendable {
     }
 
     func contains(_ key: TranscriptKey) -> Bool { lock.withLock { counts[key] != nil } }
+
+    var keys: Set<TranscriptKey> { lock.withLock { Set(counts.keys) } }
 }

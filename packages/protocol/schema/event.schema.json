@@ -675,6 +675,10 @@
               "type": "string",
               "description": "Set for subagent transcripts."
             },
+            "omitted": {
+              "type": "boolean",
+              "description": "This client watches other transcripts (its `watch` message): only what you and Claude wrote is in `messages`, tool calls, results and thoughts are left out. The transcript route has everything."
+            },
             "messages": {
               "type": "array",
               "items": {

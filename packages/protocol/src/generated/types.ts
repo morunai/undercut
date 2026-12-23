@@ -1507,8 +1507,14 @@ export type TranscriptAppendedEventPayload = {
     /**
      * Set for subagent transcripts.
      */
-    agentId?:  string;
-    messages:  TranscriptMessage[];
+    agentId?: string;
+    messages: TranscriptMessage[];
+    /**
+     * This client watches other transcripts (its `watch` message): only what you and Claude
+     * wrote is in `messages`, tool calls, results and thoughts are left out. The transcript
+     * route has everything.
+     */
+    omitted?:  boolean;
     sessionId: string;
     threadId:  string;
 }

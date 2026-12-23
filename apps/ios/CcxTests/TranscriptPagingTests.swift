@@ -104,6 +104,25 @@ struct TranscriptPagingTests {
         #expect(!store.heldFeeds.contains(TranscriptKey(threadId: MockFixture.IDs.hookLatency, agentId: nil)))
     }
 
+    /// What the Mac left out, thinking the chat is not on screen, is fetched; for one that is not, when it is shown.
+    @Test func aGapInTheChatOnScreenIsFetched() async throws {
+        let store = AppStore(client: MockDaemonClient(options: .init(script: .none)))
+        let key = TranscriptKey(threadId: MockFixture.IDs.hookLatency, agentId: nil)
+        await store.loadTranscript(threadId: key.threadId, agentId: nil)
+        let feed = store.feed(threadId: key.threadId, agentId: nil)
+        let held = feed.messages.map(\.uuid)
+        #expect(!held.isEmpty)
+        feed.reset()
+        store.apply(.transcriptGap(key))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(feed.messages.isEmpty)
+        store.feedShown(key)
+        store.apply(.transcriptGap(key))
+        let end = ContinuousClock.now + .seconds(5)
+        while feed.messages.isEmpty, .now < end { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(feed.messages.map(\.uuid) == held)
+    }
+
     /// H6: a message streamed in during the reconnect fetch is on the newest page, but the held history (1…200)
     /// ends before a gap: it must not pass for history that connects to the page.
     @Test func streamedMessageDoesNotBridgeAGap() {
