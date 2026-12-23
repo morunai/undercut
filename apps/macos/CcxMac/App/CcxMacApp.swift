@@ -183,7 +183,8 @@ struct AppCommands: Commands {
             Divider()
             Button(t?.kind == .terminal ? "End Shell…" : "Delete Thread…") {
                 // In a text field or a terminal ⌘⌫ deletes to the start of the line, as everywhere on the Mac.
-                if TextEditing.deleteToLineStart() { return }
+                // Chosen from the menu with the mouse, the item means the thread.
+                if NSApp.currentEvent?.type == .keyDown, TextEditing.deleteToLineStart() { return }
                 if let t { here?.sheet = .deleteThread(t.id) }
             }
                 .keyboardShortcut(.delete, modifiers: [.command])
