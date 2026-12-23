@@ -64,6 +64,7 @@ async function version(
  * repeats every minute). `xcode-select -p` never asks.
  */
 async function isGitStub(o: PrereqOptions, gitPath: string): Promise<boolean> {
+  if (process.platform !== "darwin") return false;
   let real = gitPath;
   try {
     real = realpathSync(gitPath);

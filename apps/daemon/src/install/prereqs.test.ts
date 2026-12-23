@@ -47,7 +47,7 @@ describe("checkPrerequisites", () => {
   });
 
   test("Apple's git stub without the developer tools is never run (it would ask to install them)", async () => {
-    if (!existsSync("/usr/bin/git")) return;
+    if (process.platform !== "darwin" || !existsSync("/usr/bin/git")) return;
     const ran: string[] = [];
     const exec: ExecLike = async (argv, opts) => {
       ran.push(argv.join(" "));
