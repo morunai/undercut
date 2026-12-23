@@ -261,6 +261,16 @@ final class RemoteMacTests: XCTestCase {
         XCTAssertEqual(flow.phase, .failed(.other("Paired, but this Mac couldn't save the key. Pair again.")))
     }
 
+    func testWhoHoldsATerminalsSizeInAnotherMacsWindow() {
+        let studio = mac("dev_a")
+        func client(_ device: String?, remote: Bool) -> TerminalClient {
+            TerminalClient(clientID: "c", cols: 80, deviceID: device, remote: remote, role: .primary, rows: 24)
+        }
+        XCTAssertEqual(SizeControlChip.holder(client(nil, remote: false), on: studio), "Studio's own window", "not a window on this Mac")
+        XCTAssertEqual(SizeControlChip.holder(client("dev_phone", remote: true), on: studio), "another device")
+        XCTAssertEqual(SizeControlChip.holder(client("dev_a", remote: true), on: studio), "another window on this Mac")
+    }
+
     func testLinksInAnotherMacsTerminalOpenThere() {
         let host = "studio.tail1234.ts.net"
         XCTAssertEqual(TerminalSession.linkToOpen("http://localhost:3000/a?b=1", remoteHost: host)?.absoluteString,
