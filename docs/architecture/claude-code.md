@@ -40,6 +40,7 @@ server of its own. It needs no sign-in, uses no tokens and takes about two minut
 | ExitPlanMode has the plan as text | `permissions/returned-input.ts` | An empty plan is approved | `answers` (the text: by hand) |
 | `--dangerously-skip-permissions` | `threads/launch.ts` | Claude does not start | `permissions` |
 | A dangerous `rm` asks also then; our `allow` settles it. Its own variable has no effect beside our hook | `threads/claude-settings.ts` | Claude waits though both switches are on | `permissions` |
+| An MCP server's question mid-turn sends Notification `elicitation_dialog` | `hooks/ingest.ts`, `threads/needs-input.ts` | The thread looks working while Claude asks | **by hand** |
 | A prompt after the turn, "blocked by auto mode" (2.1.347) | not read | The thread looks idle while Claude asks | **by hand**; a known gap |
 | Prompts of Claude Code's sandbox (2.1.349, 2.1.354) | not read | The same | **by hand**; a known gap |
 
