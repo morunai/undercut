@@ -6,6 +6,19 @@ import XCTest
 /// The window around the terminal and the chat: menu commands, notifications, notices, header, tabs, palette, sheets.
 @MainActor
 final class ChromeTests: XCTestCase {
+    func testTabsScrollWhereTheyDoNotFit() {
+        XCTAssertFalse(TabBarView.scrolls(tabs: 6, width: 956), "the default window")
+        XCTAssertTrue(TabBarView.scrolls(tabs: 6, width: 636), "with the Info panel open")
+        XCTAssertFalse(TabBarView.scrolls(tabs: 4, width: 636))
+        XCTAssertTrue(TabBarView.scrolls(tabs: 5, width: 600), "the smallest window")
+        XCTAssertTrue(TabBarView.scrolls(tabs: 5, width: 700, sidebarHidden: true))
+        XCTAssertTrue(TabBarView.scrolls(tabs: 7, width: 3000), "past a handful, as before")
+        XCTAssertFalse(TabBarView.scrolls(tabs: 6, width: 0), "not measured yet")
+        XCTAssertFalse(TabBarView.scrolls(tabs: 0, width: 100))
+        // Before the tabs' own least width (about 103 pt each) could push the window wider.
+        for n in 1...6 { XCTAssertTrue(TabBarView.scrolls(tabs: n, width: CGFloat(n) * 103 + 138)) }
+    }
+
     func testTheTerminalDrawerLeavesRoomForTheMainTerminal() {
         // A split pane of the default window, the drawer on the right at its 420 pt.
         XCTAssertEqual(min(420, ThreadTerminalArea.mostDrawer(of: 477, main: 240, upTo: 1200)), 238.5)
