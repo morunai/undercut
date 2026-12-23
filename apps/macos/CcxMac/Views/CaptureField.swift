@@ -12,6 +12,8 @@ final class CaptureTextField: NSTextField {
     /// Select the whole text when it first takes the keyboard (renames, the find query). Taking the keyboard back
     /// from a terminal later always puts the caret at the end, so the next keystroke appends.
     var selectsAllInitially = false
+    /// The one terminal this field takes the keyboard from (the find bar: its own). nil: every terminal of the window.
+    var scope: (() -> NSView?)?
     private var focusRetries = 0
     private var initialFocusPending = true
 
@@ -79,6 +81,8 @@ struct CaptureField: NSViewRepresentable {
     var textColor: NSColor = .labelColor
     /// Select the whole text when focused (renames).
     var selectAll = false
+    /// See `CaptureTextField.scope`.
+    var scope: (() -> NSView?)?
     /// Bump to focus the field again (⌘F while the bar is already open).
     var focusRequest = 0
     var accessibilityId: String?
@@ -97,6 +101,7 @@ struct CaptureField: NSViewRepresentable {
     func makeNSView(context: Context) -> CaptureTextField {
         let field = CaptureTextField()
         field.captureId = captureId
+        field.scope = scope
         field.isBordered = false
         field.isBezeled = false
         field.drawsBackground = false
@@ -118,6 +123,7 @@ struct CaptureField: NSViewRepresentable {
 
     func updateNSView(_ field: CaptureTextField, context: Context) {
         context.coordinator.parent = self
+        field.scope = scope
         if field.stringValue != text {
             field.stringValue = text
         }

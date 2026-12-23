@@ -15,8 +15,18 @@ enum TerminalDrop {
         return (pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL]) ?? []
     }
 
+    /// One of the app's own drags (a tab, a sidebar row or group): they reorder, they are never text to type.
+    static func isInternal(_ string: String) -> Bool {
+        [TabDrag.prefix, ThreadDrag.prefix, GroupDrag.prefix].contains { string.hasPrefix($0) }
+    }
+
+    static func isInternal(_ pasteboard: NSPasteboard) -> Bool {
+        pasteboard.string(forType: .string).map { isInternal($0) } ?? false
+    }
+
     /// A dropped link or text, when the drag carries no files.
     static func text(from pasteboard: NSPasteboard) -> String? {
+        if isInternal(pasteboard) { return nil }
         if pasteboard.availableType(from: [.URL]) != nil,
            let url = (pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL])?.first {
             return url.isFileURL ? shellQuoted(url.path) : url.absoluteString

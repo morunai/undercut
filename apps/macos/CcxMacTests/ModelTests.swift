@@ -244,6 +244,71 @@ final class TabSelectionTests: XCTestCase {
         XCTAssertNil(m.split)
     }
 
+    func testATabDroppedOnAnotherCanReachEveryPlace() {
+        let m = model()
+        m.dropTab(a, on: c)
+        XCTAssertEqual(m.tabs.tabs, [b, c, a], "from the left: after the tab it is dropped on, so also last")
+        m.dropTab(b, on: c)
+        XCTAssertEqual(m.tabs.tabs, [c, b, a], "the right neighbour: they swap")
+        m.dropTab(a, on: c)
+        XCTAssertEqual(m.tabs.tabs, [a, c, b], "from the right: before it")
+        XCTAssertTrue(m.dropsAfter(b, dragged: a))
+        XCTAssertFalse(m.dropsAfter(a, dragged: b))
+        m.dropTab(.thread("x"), on: a)
+        XCTAssertEqual(m.tabs.tabs, [a, c, b], "a tab that is not open here")
+    }
+
+    /// A drawer terminal nobody can see would stay attached and fed until the app quits.
+    func testClosingAThreadsTabLetsGoOfItsDrawerTerminals() {
+        let m = model()
+        func drawer(_ id: String, of thread: String) -> PtyTarget {
+            m.store.apply(.terminalUpserted(Fixtures.decode(AuxTerminal.self, ["id": id, "threadId": thread, "title": "zsh", "cwd": "/tmp",
+                                                                                "order": 0, "createdAt": 1, "ports": []])))
+            _ = m.terminals.session(for: .terminal(id))
+            return .terminal(id)
+        }
+        let ofA = drawer("trm_a", of: "a"), ofB = drawer("trm_b", of: "b"), ofC = drawer("trm_c", of: "c")
+        m.drawerOpen.insert("a")
+        m.close(a)
+        XCTAssertNil(m.terminals.existing(ofA))
+        XCTAssertNotNil(m.terminals.existing(ofB), "another thread's stays")
+        XCTAssertTrue(m.drawerOpen.contains("a"), "it is there again when the tab comes back")
+        m.open(a)
+        XCTAssertNotNil(m.terminalSession(ofA))
+        m.closeOtherTabs(b)
+        XCTAssertNil(m.terminals.existing(ofA))
+        XCTAssertNil(m.terminals.existing(ofC))
+        XCTAssertNotNil(m.terminals.existing(ofB))
+        m.close(b)
+    }
+
+    func testCloseTabClosesThePaneInUse() {
+        let m = model()
+        m.setSplit(b)
+        m.splitFocused = true
+        m.closeSelectedTab()
+        XCTAssertEqual(m.tabs.tabs, [a, c], "the right pane had the keyboard")
+        XCTAssertEqual(m.selectedTab, a)
+        XCTAssertNil(m.split)
+        XCTAssertFalse(m.splitFocused)
+        m.closeSelectedTab()
+        XCTAssertEqual(m.tabs.tabs, [c])
+    }
+
+    func testCloseTabLeavesALandingPageAndKeepsTheTabUnderIt() {
+        let m = model()
+        m.worktreeLanding = "/tmp/app/wt"
+        XCTAssertNil(m.activeTab, "shortcuts do not act on a tab that is not on screen")
+        m.closeSelectedTab()
+        XCTAssertNil(m.worktreeLanding)
+        XCTAssertEqual(m.tabs.tabs, [a, b, c])
+        XCTAssertEqual(m.activeTab, a)
+        m.projectLanding = "prj_1"
+        m.closeSelectedTab()
+        XCTAssertNil(m.projectLanding)
+        XCTAssertEqual(m.tabs.tabs, [a, b, c])
+    }
+
     func testOpenSideBySideAddsTheTabAndLeavesTheInbox() {
         let m = model()
         m.toggleInbox()

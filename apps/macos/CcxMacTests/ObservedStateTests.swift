@@ -101,6 +101,26 @@ final class ObservedStateTests: XCTestCase {
         XCTAssertTrue(s.runningAgents(threadId: "b").isEmpty)
     }
 
+    /// The tab bar (marks, group colors) and the menu bar (how many wait) read their own parts of the sidebar: what a
+    /// working thread does now changes the sidebar, not them.
+    func testTabMarksAndTheWaitingCountDoNotHearOfEveryToolCall() {
+        let s = store()
+        s.apply(.threadStatus(threadId: "a", status: .working))
+        s.apply(.threadActivity(threadId: "a", activity: Fixtures.activity("a", verb: "Ideating")))
+        XCTAssertEqual(s.marks, s.sidebar.marks)
+        let parts = { _ = s.marks; _ = s.threadColors; _ = s.waitingInput }
+        let brewing = { s.apply(.threadActivity(threadId: "a", activity: Fixtures.activity("a", verb: "Brewing"))) }
+        XCTAssertTrue(reports({ _ = s.sidebar }, brewing), "the sidebar row shows the verb")
+        XCTAssertFalse(reports(parts) {
+            s.apply(.threadActivity(threadId: "a", activity: Fixtures.activity("a", verb: "Pondering")))
+        })
+        XCTAssertTrue(reports(parts) { s.apply(.threadStatus(threadId: "a", status: .needsInput)) })
+        XCTAssertEqual(s.waitingInput, 1)
+        XCTAssertEqual(s.waitingInput, s.sidebar.counts.input)
+        XCTAssertEqual(s.marks, s.sidebar.marks)
+        XCTAssertEqual(s.threadColors, s.sidebar.threadColors)
+    }
+
     /// The working line's clock and token count move every second; the sidebar shows neither.
     func testActivityTicksDoNotRebuildTheSidebar() {
         let s = store()

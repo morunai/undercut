@@ -124,6 +124,9 @@ enum MarkdownCache {
         for text in long(messages) { colourCode(in: blocks(for: text)) }
     }
 
+    /// The same for one text (a Markdown file). Call it off the main actor.
+    static func prepare(text: String) { colourCode(in: blocks(for: text)) }
+
     /// The same for a fetched page or rows about to be revealed: the newest replies, as many as a chat shows at once.
     nonisolated static func prepareOffMain(_ messages: [TranscriptMessage]) async {
         let texts = long(messages).suffix(60)

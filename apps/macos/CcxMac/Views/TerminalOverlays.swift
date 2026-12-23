@@ -11,10 +11,12 @@ struct FindBar: View {
         VStack(alignment: .trailing, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .medium)).foregroundStyle(Chrome.textTertiary)
-                // Owns the keyboard while the bar is open: the query never reaches the shell behind it.
+                // Owns the keyboard while the bar is open: the query never reaches the shell behind it. Other
+                // terminals of the window (the split's other pane, the drawer) keep theirs.
                 CaptureField(captureId: "find-\(history.threadId)", placeholder: "Find in terminal history",
                              text: $history.query, font: .systemFont(ofSize: 12.5),
                              textColor: NSColor(Chrome.textPrimary), selectAll: true,
+                             scope: { [model, id = history.threadId] in model.terminals.existing(.thread(id))?.view },
                              focusRequest: history.focusRequest, accessibilityId: "find.field",
                              onSubmit: { shift in shift ? history.previous() : history.next() },
                              onEscape: { close() })

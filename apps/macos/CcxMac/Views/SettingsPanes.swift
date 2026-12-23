@@ -113,7 +113,8 @@ struct ClaudePane: View {
             .disabled(!supported || settings == nil || busy)
         }
         .formStyle(.grouped)
-        .task { await load() }
+        // Again once the service answers or is back: opened too early, the pane would stay off.
+        .task(id: "\(supported)-\(model.store.connectionEpoch)") { await load() }
         .confirmationDialog(confirming == .lastChecks ? "Skip the last safety checks too?" : "Let Claude work without asking?",
                             isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
                             presenting: confirming) { step in
@@ -196,7 +197,7 @@ struct IntegrationPane: View {
             }
         }
         .formStyle(.grouped)
-        .task { await load() }
+        .task(id: model.store.connectionEpoch) { await load() }
         .sheet(isPresented: $consent) {
             if let settings {
                 OutsideSessionsConsent(settings: settings) { apply(!settings.enabled) }

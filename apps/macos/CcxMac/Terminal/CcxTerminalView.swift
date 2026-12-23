@@ -21,7 +21,7 @@ final class CcxTerminalView: TerminalView {
 
     // MARK: Copying what the program selected
 
-    /// The clipboard this terminal writes (tests use their own).
+    /// The clipboard this terminal reads and writes (tests use their own).
     var pasteboard: NSPasteboard = .general
     /// What the last mouse selection in tmux or the program copied, while it is still highlighted there: ⌘C and the
     /// menu's Copy take it when nothing is selected here.
@@ -235,7 +235,7 @@ final class CcxTerminalView: TerminalView {
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dropOperation(sender) }
 
     private func dropOperation(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard InputCapture.shared.allowsInput(to: self),
+        guard InputCapture.shared.allowsInput(to: self), !TerminalDrop.isInternal(sender.draggingPasteboard),
               sender.draggingPasteboard.availableType(from: TerminalDrop.types) != nil else { return [] }
         return .copy
     }
@@ -489,7 +489,7 @@ final class CcxTerminalView: TerminalView {
     override func becomeFirstResponder() -> Bool {
         guard InputCapture.shared.allowsInput(to: self) else {
             // AppKit then makes the window first responder: give the keyboard back to the overlay's field.
-            DispatchQueue.main.async { InputCapture.shared.topField?.takeFocus() }
+            DispatchQueue.main.async { [weak self] in InputCapture.shared.topField(in: self?.window, for: self)?.takeFocus() }
             return false
         }
         return super.becomeFirstResponder()
@@ -524,8 +524,8 @@ final class CcxTerminalView: TerminalView {
     }
 
     override func paste(_ sender: Any) {
-        if InputCapture.shared.isCaptured(in: window) {
-            _ = InputCapture.shared.interceptText(NSPasteboard.general.string(forType: .string) ?? "", from: self)
+        if !InputCapture.shared.allowsInput(to: self) {
+            _ = InputCapture.shared.interceptText(pasteboard.string(forType: .string) ?? "", from: self)
             return
         }
         if pasteUploadsIfRemote() { return }

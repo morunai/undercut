@@ -162,7 +162,7 @@ struct CommandPalette: View {
                                    subtitle: "Lane · " + (store.project(l.projectID)?.name ?? ""), symbol: "arrow.triangle.branch"))
         }
         let project = model.currentProjectId
-        let current = model.selectedThread
+        let current = model.activeThread
         // Only what can run now.
         let actions: [(id: String, title: String, symbol: String, keys: String?, can: Bool)] = [
             ("new-terminal", "New Terminal", "terminal", "⌘T", project != nil),
@@ -203,8 +203,8 @@ struct CommandPalette: View {
             case "new-claude": model.newThread(.claude)
             case "new-worktree": model.newThread(.worktree)
             case "add-project": model.addProject()
-            case "fork": if let t = model.selectedThread { model.fork(t.id) }
-            case "rename": if let t = model.selectedThread { model.sheet = .renameThread(t.id) }
+            case "fork": if let t = model.activeThread { model.fork(t.id) }
+            case "rename": if let t = model.activeThread { model.sheet = .renameThread(t.id) }
             case "inbox": if !model.inboxOpen { model.toggleInbox() }
             case "usage": model.toggleUsage()
             case "panel": model.toggleAgentsPanel()
@@ -213,7 +213,7 @@ struct CommandPalette: View {
             case "new-group": model.newGroup()
             case "drawer": model.toggleDrawer()
             case "drawer-new": if let t = model.activeThread { model.newDrawerTerminal(t.id) }
-            case "ungroup": if let t = model.selectedThread { Task { await model.store.moveThread(t.id, toGroup: nil) } }
+            case "ungroup": if let t = model.activeThread { Task { await model.store.moveThread(t.id, toGroup: nil) } }
             default: runGroupAction(a)
             }
         case .lane(let id): model.openLane(id)
@@ -242,7 +242,7 @@ struct CommandPalette: View {
         let project = store.project(pid)?.name ?? ""
         var out = [PaletteItem(id: "a-new-group", kind: .action("new-group"), title: "New Group", subtitle: project,
                                symbol: "square.grid.2x2", shortcut: "⌥⌘N")]
-        let current = model.selectedThread
+        let current = model.activeThread
         let currentGroup = model.currentGroupId
         if current != nil, currentGroup != nil {
             out.append(PaletteItem(id: "a-ungroup", kind: .action("ungroup"), title: "Remove Thread from Group",
@@ -287,7 +287,7 @@ struct CommandPalette: View {
             model.revealGroup = g.id
         case "new": model.newThread(.claude, projectId: g.projectId, groupId: g.id)
         case "term": model.newThread(.terminal, projectId: g.projectId, groupId: g.id)
-        case "move": if let t = model.selectedThread { Task { await model.store.moveThread(t.id, toGroup: g.id) } }
+        case "move": if let t = model.activeThread { Task { await model.store.moveThread(t.id, toGroup: g.id) } }
         case "rename":
             model.sidebarFilter = .all
             model.revealGroup = g.id

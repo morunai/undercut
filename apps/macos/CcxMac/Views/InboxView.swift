@@ -297,7 +297,7 @@ private struct RunningRow: View {
                 Text(thread.doing).font(.system(size: 12)).foregroundStyle(Chrome.textTertiary).lineLimit(1)
                 Spacer(minLength: 8)
                 if let since = thread.since {
-                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    TimelineView(.aligned(every: 1)) { ctx in
                         Text(SidebarTime.elapsed(Int(ctx.date.timeIntervalSince1970) - since / 1000))
                             .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(SB.workingText).fixedSize()
                     }

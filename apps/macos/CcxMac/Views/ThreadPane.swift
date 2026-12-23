@@ -342,7 +342,7 @@ private struct ThreadHeader: View {
     }
 
     /// The history is the terminal's; the chat has no search.
-    private var canFind: Bool { !thread.isUnmanaged && !model.showsChat(thread) }
+    private var canFind: Bool { model.canFind(thread) }
 }
 
 extension AppModel {

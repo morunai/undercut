@@ -56,7 +56,8 @@ final class InputCapture {
 
     /// Captured for the terminals of `window`: a field in that window, or a sheet / palette of that window's model
     /// (another window's overlay leaves them alone). nil: any capture anywhere (a view not in a window yet).
-    func isCaptured(in window: NSWindow?) -> Bool {
+    /// `view`: the terminal asking; a field scoped to another terminal (its find bar) does not count for it.
+    func isCaptured(in window: NSWindow?, for view: NSView? = nil) -> Bool {
         guard let window else { return isCaptured }
         if disabled { return false }
         owners.removeAll { $0.field?.window == nil }
@@ -64,16 +65,24 @@ final class InputCapture {
         func mine(_ w: NSWindow?) -> Bool { w != nil && (w === window || window.sheetParent === w) }
         // A model whose window is not known yet (or closed) cannot block another window's terminals.
         let local = modelWindow()
-        return owners.contains { mine($0.field?.window) }
+        return owners.contains { mine($0.field?.window) && reaches($0, view) }
             || ((local == nil ? extras.isEmpty : mine(local)) && modelCaptured())
             || extras.contains { mine($0.window()) && $0.captured() }
     }
 
-    /// The field that owns typing for `window` (its own, else nil).
-    func topField(in window: NSWindow?) -> CaptureTextField? {
+    /// The field that owns typing for `window` (its own, else nil), as seen from the terminal `view`.
+    func topField(in window: NSWindow?, for view: NSView? = nil) -> CaptureTextField? {
         guard let window else { return topField }
         owners.removeAll { $0.field?.window == nil }
-        return owners.last { $0.field?.window === window || $0.field?.window?.sheetParent === window }?.field
+        return owners.last {
+            ($0.field?.window === window || $0.field?.window?.sheetParent === window) && reaches($0, view)
+        }?.field
+    }
+
+    /// A field scoped to one terminal takes the keyboard from that one only (unknown terminal: from all, to be safe).
+    private func reaches(_ owner: Owner, _ view: NSView?) -> Bool {
+        guard let view, let scope = owner.field?.scope, let target = scope() else { return true }
+        return target === view
     }
 
     private(set) var wasCaptured = false
@@ -109,7 +118,7 @@ final class InputCapture {
     }
 
     /// Whether a terminal view may take typed input (or first responder).
-    func allowsInput(to view: NSView) -> Bool { !isCaptured(in: view.window) }
+    func allowsInput(to view: NSView) -> Bool { !isCaptured(in: view.window, for: view) }
 
     // MARK: Registration
 
@@ -165,9 +174,9 @@ final class InputCapture {
     /// A key event reached a terminal view. Returns true when it was taken away from the terminal: handed to the
     /// capturing field (focused first), or held until that field exists.
     func intercept(_ event: NSEvent, from view: NSView) -> Bool {
-        guard isCaptured(in: view.window) else { return false }
+        guard isCaptured(in: view.window, for: view) else { return false }
         blockedCount += 1
-        if let field = topField(in: view.window), field.takeFocus(), let responder = field.window?.firstResponder, responder !== view {
+        if let field = topField(in: view.window, for: view), field.takeFocus(), let responder = field.window?.firstResponder, responder !== view {
             responder.keyDown(with: event)
         } else if event.type == .keyDown {
             pending.append(event)
@@ -179,9 +188,9 @@ final class InputCapture {
     /// Typed text (IME commit, services) or a paste reached a terminal while captured: drop it from the terminal and
     /// give it to the field when there is one.
     func interceptText(_ text: String, from view: NSView) -> Bool {
-        guard isCaptured(in: view.window) else { return false }
+        guard isCaptured(in: view.window, for: view) else { return false }
         blockedCount += 1
-        if let field = topField(in: view.window), field.takeFocus(), let editor = field.currentEditor() as? NSTextView {
+        if let field = topField(in: view.window, for: view), field.takeFocus(), let editor = field.currentEditor() as? NSTextView {
             editor.insertText(text, replacementRange: editor.selectedRange())
         }
         return true

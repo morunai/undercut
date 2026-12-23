@@ -97,7 +97,7 @@ struct AppCommands: Commands {
             }
         }
         CommandGroup(after: .textEditing) {
-            let hasTerminal = model.activeThread.map { !model.showsChat($0) } ?? false
+            let hasTerminal = model.activeThread.map { model.canFind($0) } ?? false
             Button("Find in Terminal History…") { model.openFind() }.keyboardShortcut("f")
                 .disabled(!hasTerminal)
             Button("Find Next") { model.findNext(backwards: false) }.keyboardShortcut("g")
@@ -182,8 +182,9 @@ struct AppCommands: Commands {
             }
             Divider()
             Button(t?.kind == .terminal ? "End Shell…" : "Delete Thread…") {
-                // In a text field ⌘⌫ deletes to the start of the line, as everywhere on the Mac.
-                if TextEditing.deleteToLineStart() { return }
+                // In a text field or a terminal ⌘⌫ deletes to the start of the line, as everywhere on the Mac.
+                // Chosen from the menu with the mouse, the item means the thread.
+                if NSApp.currentEvent?.type == .keyDown, TextEditing.deleteToLineStart() { return }
                 if let t { here?.sheet = .deleteThread(t.id) }
             }
                 .keyboardShortcut(.delete, modifiers: [.command])
@@ -201,8 +202,13 @@ struct AppCommands: Commands {
 /// What a menu shortcut leaves to the text being edited.
 @MainActor
 enum TextEditing {
-    /// ⌘⌫ while a text field or editor has the keyboard. False: nothing is being edited.
+    /// ⌘⌫ while a text field, an editor or a terminal has the keyboard. False: nothing is being edited.
     static func deleteToLineStart(in window: NSWindow? = NSApp.keyWindow) -> Bool {
+        // A shell and Claude Code take ⌃U for it.
+        if let terminal = window?.firstResponder as? CcxTerminalView {
+            terminal.send(txt: "\u{15}")
+            return true
+        }
         guard let editor = window?.firstResponder as? NSTextView, editor.isEditable else { return false }
         editor.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:)))
         return true

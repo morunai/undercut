@@ -88,7 +88,7 @@ struct MarkdownFileView: View {
             let now = await Task.detached { MarkdownFileContent.stamp(file) }.value
             if content == nil || now != stamp {
                 stamp = now
-                content = await Task.detached { MarkdownFileContent.load(file) }.value
+                content = await Task.detached { MarkdownFileContent.loadReady(file) }.value
             }
             try? await Task.sleep(for: .seconds(1))
         }

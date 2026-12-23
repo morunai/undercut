@@ -72,6 +72,11 @@ final class MacStore {
     /// The sidebar as data. Rebuilt after events that can change it and only assigned when it changed, so the
     /// sidebar does not re-render for transcript, statusline or other events (hundreds of rows stay cheap).
     private(set) var sidebar = SidebarModel()
+    /// Parts of `sidebar` the tab bar and the menu bar read, each assigned only when it changed: `sidebar` itself
+    /// changes with every tool call of any working thread.
+    private(set) var marks: [String: ThreadMark] = [:]
+    private(set) var threadColors: [String: GroupColor] = [:]
+    private(set) var waitingInput = 0
     /// What waits for the user and what runs, across projects; kept like `sidebar`.
     private(set) var inbox = Inbox()
     /// Thread id → what its turn is doing now ("Edit LoginStep.tsx"), from the newest tool call streamed in.
@@ -350,6 +355,9 @@ final class MacStore {
         let next = SidebarModel.build(state: state.current, groups: groups, worktrees: worktrees, toolHints: toolHints)
         if next != sidebar {
             sidebar = next
+            if next.marks != marks { marks = next.marks }
+            if next.threadColors != threadColors { threadColors = next.threadColors }
+            if next.counts.input != waitingInput { waitingInput = next.counts.input }
             if TerminalSession.perfProbe {
                 let rows = next.projects.reduce(0) { n, p in
                     n + (p.groups.flatMap(\.trees) + p.ungrouped + p.done).reduce(0) { $0 + $1.rows.count }

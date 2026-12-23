@@ -129,6 +129,10 @@ final class TerminalSettings {
     /// Blur radius of the desktop behind a translucent terminal, in points. Not below minBlur: the desktop is
     /// sampled at 1/8 resolution, which a lighter blur shows as blocks.
     var backgroundBlur: Double { didSet { save() } }
+    /// "Show a thread's terminals on the right" (beside the main terminal instead of under it).
+    var drawerOnRight: Bool { didSet { defaults.set(drawerOnRight, forKey: "ccx.drawerOnRight") } }
+    /// Running agents and shells as a small count beside a thread's title, not on a line of their own under it.
+    var compactBackground: Bool { didSet { defaults.set(compactBackground, forKey: "ccx.compactBackground") } }
     /// Out of the box a little of the desktop shows through, so the blur is seen; 100% turns it off.
     static let defaultOpacity = 0.85
     static let defaultBlur = 30.0
@@ -158,6 +162,8 @@ final class TerminalSettings {
         chatFontSize = defaults.object(forKey: "chat.fontSize") as? Double ?? Self.defaultChatFontSize
         backgroundOpacity = defaults.object(forKey: "term.backgroundOpacity") as? Double ?? Self.defaultOpacity
         backgroundBlur = defaults.object(forKey: "term.backgroundBlur") as? Double ?? Self.defaultBlur
+        drawerOnRight = defaults.bool(forKey: "ccx.drawerOnRight")
+        compactBackground = defaults.bool(forKey: "ccx.compactBackground")
     }
 
     private func save() {

@@ -57,4 +57,12 @@ enum MarkdownFileContent: Equatable, Sendable {
         guard let data = try? Data(contentsOf: url) else { return .unreadable }
         return .text(String(decoding: data, as: UTF8.self))
     }
+
+    /// `load`, with the text parsed and its code coloured already: call it off the main actor, so a long file that is
+    /// rewritten again and again does not stall the terminal beside it.
+    static func loadReady(_ url: URL) -> MarkdownFileContent {
+        let content = load(url)
+        if case .text(let text) = content { MarkdownCache.prepare(text: text) }
+        return content
+    }
 }
