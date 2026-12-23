@@ -520,6 +520,13 @@ describe("routes", () => {
     expect(text).not.toContain("/secret/path");
     expect(JSON.parse(text)).toEqual({ error: { code: "internal", message: "internal error" } });
     expect(logged.some((l) => l.includes("/v1/threads/thr_a/prompt"))).toBe(true);
+
+    threads.failNext = new CcxError("internal", "git worktree add failed: hook exit 1");
+    const told = await call("POST", routePath("prompt", { id: "thr_a" }), { text: "x" });
+    expect(told.status).toBe(500);
+    expect(await told.json()).toEqual({
+      error: { code: "internal", message: "git worktree add failed: hook exit 1" },
+    });
   });
 
   test("POST /v1/permissions/:id", async () => {
