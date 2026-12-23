@@ -22,7 +22,7 @@ import { tempDir } from "../testing";
 import { ensureTerminalFiles } from "../threads/terminal";
 import type { ExecLike } from "./doctor";
 import { HELPER_APP, helperDir, helperExecutable } from "./helper";
-import type { InstallResult } from "./installer";
+import { ensureLaunchSettings, type InstallResult } from "./installer";
 import {
   appBundleIdOf,
   daemonPath,
@@ -344,11 +344,12 @@ describe("ccx setup", () => {
       launchAgent: "removed",
       executable: "removed",
       cli: "removed",
-      hooksDir: "removed",
+      hooksDir: "unchanged",
     });
     expect(verbs(w.calls)).toEqual(["bootout"]);
     expect(existsSync(launchAgentPath(w.home))).toBe(false);
-    expect(existsSync(join(w.ccxHome, "hooks"))).toBe(false); // emptied by uninstall, then removed
+    // Claudes still running keep calling the hook scripts they started with.
+    expect(existsSync(join(w.ccxHome, "hooks", "ccx-hook"))).toBe(true);
     expect(existsSync(join(w.ccxHome, "bin"))).toBe(false);
     expect(existsSync(join(w.binDir, "ccx"))).toBe(false);
     expect(existsSync(installedExecutable(w.ccxHome))).toBe(false);
@@ -422,7 +423,7 @@ describe("ccx setup", () => {
     // Its own label: only its files go; a user's script in hooks/ stays (and so does the directory).
     w.setLoadedHome(w.ccxHome);
     writeFileSync(join(w.ccxHome, "hooks", "my-script"), "#!/bin/sh\n");
-    const ok = await runUninstall({ ...w.opts }, w.deps);
+    const ok = await runUninstall({ ...w.opts, purge: true }, w.deps);
     expect(ok.ok).toBe(true);
     expect(existsSync(join(w.ccxHome, "hooks", "my-script"))).toBe(true);
     expect(existsSync(join(w.ccxHome, "hooks", "ccx-hook"))).toBe(false);
@@ -581,6 +582,34 @@ describe("ccx setup", () => {
     const w2 = world();
     await runSetup(w2.opts, w2.deps);
     expect(existsSync(join(w2.ccxHome, ".ccx-home"))).toBe(true);
+  });
+
+  test("after --purge, the hook commands claudes already loaded exit 0 instead of blocking them", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    const hooks = join(w.ccxHome, "hooks");
+    const settings = JSON.parse(
+      readFileSync(
+        ensureLaunchSettings(w.ccxHome, { binDir: hooks, userSettingsPath: join(w.home, "none.json") }),
+        "utf8",
+      ),
+    ) as { hooks: Record<string, { hooks: { command: string }[] }[]>; statusLine: { command: string } };
+    const commands = [
+      ...Object.values(settings.hooks).flatMap((groups) => groups.flatMap((g) => g.hooks.map((h) => h.command))),
+      settings.statusLine.command,
+    ];
+    expect(commands.every((c) => c.includes(hooks))).toBe(true);
+    const r = await runUninstall({ ...w.opts, purge: true }, w.deps);
+    expect(r.hooksDir).toBe("removed");
+    expect(existsSync(hooks)).toBe(false);
+    for (const command of commands) {
+      const out = spawnSync("/bin/sh", ["-c", command], { input: "{}", env: { PATH: "/usr/bin:/bin", HOME: w.home } });
+      expect({ command, status: out.status, out: out.stdout.length + out.stderr.length }).toEqual({
+        command,
+        status: 0,
+        out: 0,
+      });
+    }
   });
 
   test("--purge also removes the terminal-tab folder and the zsh state written into it", async () => {

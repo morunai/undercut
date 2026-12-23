@@ -822,7 +822,8 @@ const BOOTOUT_WAIT_MS = 5000;
  * manifest (plus the daemon's generated terminal files, recognised by their header) are removed; directories
  * only when empty. The service must be confirmed gone (launchd drops it asynchronously after bootout, so this
  * polls); a failed bootout or a service state launchctl cannot report stops here (the executable and plist stay).
- * Hook scripts stay while Claude Code's settings may still reference them. A file that cannot be removed makes the
+ * Hook scripts stay while Claude Code's settings may still reference them, and without `purge` (running claudes
+ * keep the hook commands they started with). A file that cannot be removed makes the
  * result `ok: false` with a note, and the install manifest is kept so a later run can finish.
  */
 export async function runUninstall(
@@ -928,9 +929,10 @@ export async function runUninstall(
 
   const hooks = hookScriptsDir(o.ccxHome);
   const scripts = Object.keys(HOOK_SCRIPTS).map((n) => join(hooks, n));
+  // Claudes still running keep the hook commands they started with; the scripts do nothing without the daemon.
   if (report.globalHooks === "failed") {
     notes.push(`kept ${hooks}: Claude Code's settings may still run them`);
-  } else {
+  } else if (o.purge) {
     for (const f of scripts) if ((manifest === undefined || installed.has(f)) && rm(f)) report.hooksDir = "removed";
   }
   // The daemon's terminal-tab files.
@@ -943,7 +945,7 @@ export async function runUninstall(
     ...[".zshenv", ".zprofile", ".zshrc", ".zlogin"].map((n) => join(zsh, n)),
   ];
   for (const f of generated) if (isGeneratedTerminalFile(f) && rm(f)) report.hooksDir = "removed";
-  for (const d of [...(report.globalHooks === "failed" ? [] : [hooks]), zsh, shell, shim, dirname(exe)]) {
+  for (const d of [...(report.globalHooks === "failed" || !o.purge ? [] : [hooks]), zsh, shell, shim, dirname(exe)]) {
     rmEmptyDir(d, notes);
   }
   for (const d of manifest?.dirs ?? []) if (d.startsWith(`${o.ccxHome}/`)) rmEmptyDir(d, notes);
@@ -953,7 +955,10 @@ export async function runUninstall(
   } else rm(manifestPath(o.ccxHome));
 
   if (o.purge) report.data = purgeData(o.ccxHome, o.home, notes);
-  else notes.push(`kept ${o.ccxHome} data (ccx.db, token, logs); tmux and running claude sessions are untouched`);
+  else
+    notes.push(
+      `kept ${o.ccxHome} data (ccx.db, token, logs, hook scripts); tmux and running claude sessions are untouched`,
+    );
   if (report.data === "conflict" || report.data === "failed") report.ok = false;
   return report;
 }

@@ -136,7 +136,7 @@ describe("install on an Orca-like multi-event settings.json", () => {
     const all = JSON.stringify(after);
     expect(all.split(MANAGED_MARKER).length - 1).toBe(HOOK_EVENTS.length + 1);
     expect(after.hooks.Stop.at(-1).hooks[0].command).toBe(
-      `CCX_HOME=${ccxHome} /bin/dash '/opt/ccx dir/bin/ccx-hook' Stop ${MANAGED_MARKER}`,
+      `[ ! -r '/opt/ccx dir/bin/ccx-hook' ] || CCX_HOME=${ccxHome} exec /bin/dash '/opt/ccx dir/bin/ccx-hook' Stop ${MANAGED_MARKER}`,
     );
     // stash still holds the user's original, not our wrapper
     uninstall(opts);
@@ -269,7 +269,7 @@ describe("safety", () => {
     const { settingsPath, ccxHome, opts } = setup("plain-settings.json");
     install(opts);
     const s = JSON.parse(read(settingsPath));
-    expect(s.hooks.Stop[0].hooks[0].command).toStartWith(`CCX_HOME=${ccxHome} /bin/dash `);
+    expect(s.hooks.Stop[0].hooks[0].command).toContain(`] || CCX_HOME=${ccxHome} exec /bin/dash `);
   });
 });
 
@@ -395,6 +395,43 @@ test("status reports missing / outdated", () => {
   expect(getStatus(opts).events.every((e) => !e.installed)).toBe(true);
   install(opts);
   expect(getStatus({ ...opts, binDir: "/elsewhere" }).events.every((e) => e.installed && !e.current)).toBe(true);
+});
+
+test("hooks written by an older version (no guard) still count as current, and install upgrades them", () => {
+  const { settingsPath, opts } = setup("orca-settings.json");
+  install(opts);
+  const text = read(settingsPath);
+  const old = text.replace(/\[ ! -r (\S+) \] \|\| (CCX_HOME=\S+ )?exec /g, "$2");
+  expect(old).not.toBe(text);
+  expect(old).toContain(`CCX_HOME=${opts.ccxHome} /bin/dash ${BIN}/ccx-hook Stop ${MANAGED_MARKER}`);
+  writeFileSync(settingsPath, old);
+  expect(getStatus(opts).events.every((e) => e.installed && e.current)).toBe(true);
+  install(opts);
+  const s = JSON.parse(read(settingsPath));
+  for (const spec of HOOK_EVENTS) {
+    const commands = (s.hooks[spec.event] as { hooks: { command: string }[] }[]).flatMap((g) => g.hooks);
+    const ours = commands.filter((h) => h.command.endsWith(MANAGED_MARKER));
+    expect(ours).toHaveLength(1);
+    expect(ours[0]?.command).toStartWith("[ ! -r ");
+  }
+  uninstall(opts);
+  expect(read(settingsPath)).not.toContain(MANAGED_MARKER);
+});
+
+test("a hook or statusline whose script is gone exits 0 and prints nothing", async () => {
+  const { settingsPath, opts } = setup("orca-settings.json", { binDir: "/nonexistent/ccx dir/bin" });
+  install(opts);
+  const s = JSON.parse(read(settingsPath));
+  const ours = [
+    ...HOOK_EVENTS.map((spec) => s.hooks[spec.event].at(-1).hooks[0].command as string),
+    s.statusLine.command as string,
+  ];
+  for (const sh of ["/bin/sh", "/bin/dash"].filter((x) => existsSync(x))) {
+    for (const command of ours) {
+      const r = await run([sh, "-c", command], { stdin: "{}", env: { PATH: basePath, HOME: opts.ccxHome } });
+      expect({ command, code: r.code, out: r.stdout.length + r.stderr.length }).toEqual({ command, code: 0, out: 0 });
+    }
+  }
 });
 
 describe("registrations (SPEC §4.2 as amended, Q7, D15)", () => {

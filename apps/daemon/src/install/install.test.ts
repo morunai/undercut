@@ -264,7 +264,7 @@ describe("ensureLaunchSettings: the statusline relay runs the user's own statusL
     const settings = JSON.parse(read(path));
     expect(settings.statusLine).toEqual({
       type: "command",
-      command: `${binDir}/ccx-statusline --ccx-launch`,
+      command: `[ ! -r ${binDir}/ccx-statusline ] || exec ${binDir}/ccx-statusline --ccx-launch`,
       padding: 1,
     });
     expect(Object.keys(settings.hooks).length).toBeGreaterThan(0);
@@ -283,7 +283,9 @@ describe("ensureLaunchSettings: the statusline relay runs the user's own statusL
     const ccxHome = join(dir, "ccx");
     const userSettingsPath = join(dir, "settings.json");
     const path = ensureLaunchSettings(ccxHome, { binDir, shell: null, userSettingsPath });
-    expect(JSON.parse(read(path)).statusLine.command).toBe(`${binDir}/ccx-statusline --ccx-launch`);
+    expect(JSON.parse(read(path)).statusLine.command).toBe(
+      `[ ! -r ${binDir}/ccx-statusline ] || exec ${binDir}/ccx-statusline --ccx-launch`,
+    );
     expect(read(join(ccxHome, "launch-statusline.cmd"))).toBe("");
 
     writeFileSync(
