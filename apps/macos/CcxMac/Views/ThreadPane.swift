@@ -284,11 +284,12 @@ private struct ThreadHeader: View {
             }
             if model.store.isPlainShell(thread), TabExitState.of(thread) == nil, !model.offersClaude(in: thread) {
                 Button { model.startClaude(thread.id) } label: {
-                    Label("Start Claude", systemImage: "sparkle").font(.system(size: 11.5, weight: .semibold))
+                    Label(narrow ? "Claude" : "Start Claude", systemImage: "sparkle").font(.system(size: 11.5, weight: .semibold)).fixedSize()
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .controlSize(.small)
                 .help("Run claude in this shell")
+                .accessibilityLabel("Start Claude")
             }
             if !thread.isUnmanaged && thread.canFork != false && !narrow {
                 BarButton(symbol: "arrow.turn.down.right", help: "Fork into a new tab") { model.fork(thread.id) }
@@ -532,7 +533,7 @@ struct TerminalWell: View {
                 }
                 if history.findOpen {
                     FindBar(history: history)
-                        .padding(.top, 10).padding(.trailing, 12)
+                        .padding(.top, 10).padding(.leading, 8).padding(.trailing, 12)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 }
             }

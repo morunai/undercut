@@ -114,8 +114,7 @@ private struct MatchList: View {
                 }
                 .padding(4)
             }
-            .frame(width: 420)
-            .frame(maxHeight: 230)
+            .frame(maxWidth: 420, maxHeight: 230)
             .fixedSize(horizontal: false, vertical: true)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.10)))

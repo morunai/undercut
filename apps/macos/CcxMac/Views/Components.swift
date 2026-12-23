@@ -77,9 +77,11 @@ struct WorkingLine: View {
         case .working:
             HStack(spacing: 5) {
                 SpinnerGlyph(size: size)
-                Text(indicator.text)
-                    .foregroundStyle(Chrome.textSecondary)
-                    .lineLimit(1)
+                // In a narrow split pane the tokens go first, then the verb: the time says most.
+                ViewThatFits(in: .horizontal) {
+                    ForEach(indicator.shorterTexts, id: \.self) { Text($0).lineLimit(1) }
+                }
+                .foregroundStyle(Chrome.textSecondary)
             }
             .font(font)
             .monospacedDigit()

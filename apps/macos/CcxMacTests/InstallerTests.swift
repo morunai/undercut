@@ -19,6 +19,18 @@ final class InstallerTests: XCTestCase {
         return DaemonConfig.fromEnvironment(env, userHome: dir)
     }
 
+    func testAProgramNeverHoldsTheAppUp() async {
+        let started = Date.now
+        let background = await ProcessRunner().run("/bin/sh", ["-c", "sleep 20 & echo out; echo err >&2; exit 3"])
+        XCTAssertEqual(background, .init(status: 3, stdout: "out\n", stderr: "err\n"))
+        // As an interactive zsh does with a .zshrc that hangs.
+        let deaf = await ProcessRunner().run("/bin/sh", ["-c", "trap '' TERM; while :; do sleep 0.1; done"], timeout: 0.2)
+        XCTAssertFalse(deaf.ok)
+        let long = await ProcessRunner().run("/bin/sh", ["-c", "yes 0123456789 | head -n 50000"], timeout: 5)
+        XCTAssertEqual(long.stdout.count, 550_000)
+        XCTAssertLessThan(Date.now.timeIntervalSince(started), 10)
+    }
+
     func testThePathIsAskedInTheShellsOwnLanguage() {
         XCTAssertEqual(DaemonInstaller.pathProbe(shell: nil).shell, "/bin/zsh")
         XCTAssertEqual(DaemonInstaller.pathProbe(shell: "/bin/bash").shell, "/bin/bash")

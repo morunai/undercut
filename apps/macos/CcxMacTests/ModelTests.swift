@@ -91,6 +91,8 @@ final class WorkingIndicatorTests: XCTestCase {
 
     func testFormatting() {
         XCTAssertEqual(WorkingIndicator.duration(17), "17s")
+        XCTAssertEqual(WorkingIndicator(phase: .working, verb: "Composing", elapsed: 17, tokens: 7700).shorterTexts,
+                       ["Composing… 17s · ↓ 7.7k tokens", "Composing… 17s", "17s"])
         XCTAssertEqual(WorkingIndicator.duration(125), "2m 05s")
         XCTAssertEqual(WorkingIndicator.duration(3725), "1h 02m")
         XCTAssertEqual(WorkingIndicator.tokens(980), "980")
