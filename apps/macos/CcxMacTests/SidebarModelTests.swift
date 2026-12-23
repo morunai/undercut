@@ -30,6 +30,19 @@ final class SidebarModelTests: XCTestCase {
 
     private func rows(_ trees: [SidebarTree]) -> [String] { trees.flatMap { $0.rows.map(\.id) } }
 
+    func testADropOnDoneIsOnlyTakenWhenTheRowWouldMoveThere() {
+        let s = state([
+            t("thr_root"), t("thr_fork", parent: "thr_root"),
+            t("thr_r2"), t("thr_f2", status: "done", parent: "thr_r2"),
+            t("thr_alone", group: "grp_a"),
+        ])
+        let m = SidebarModel.build(state: s, groups: [auth])
+        XCTAssertFalse(m.movesToDone("thr_root"), "its fork is still open")
+        XCTAssertFalse(m.movesToDone("thr_fork"), "its root is still open")
+        XCTAssertTrue(m.movesToDone("thr_r2"), "the last open thread of its tree")
+        XCTAssertTrue(m.movesToDone("thr_alone"))
+    }
+
     // MARK: Grouping
 
     func testThreadsGoIntoTheirGroupsInGroupOrderAndForksFollowTheirRoot() {

@@ -183,6 +183,14 @@ struct SidebarModel: Equatable, Sendable {
     /// Thread id → its icon and status, as its row shows them (tabs, palette, pickers).
     var marks: [String: ThreadMark] = [:]
 
+    /// Whether marking this thread done moves its row to Done: a root and its forks go there together, once all are done.
+    func movesToDone(_ id: String) -> Bool {
+        for tree in projects.flatMap({ $0.groups.flatMap(\.trees) + $0.ungrouped }) where tree.rows.contains(where: { $0.id == id }) {
+            return tree.rows.allSatisfy { $0.id == id || $0.status == .done }
+        }
+        return true
+    }
+
     // MARK: Build
 
     static func build(state: DaemonState, groups: [GroupInfo], worktrees: [String: [ProjectWorktree]] = [:],
