@@ -641,13 +641,28 @@ private struct AssistantText: View {
     let message: TranscriptMessage
 
     var body: some View {
-        // No .textSelection: it would switch off the inline-code renderer. Long press copies instead.
-        MarkdownText(text: message.text ?? "")
-            .contextMenu {
-                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text ?? "" }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("chat.assistant")
+        VStack(alignment: .leading, spacing: CCXSpace.s4) {
+            // No .textSelection: it would switch off the inline-code renderer. Long press copies instead.
+            MarkdownText(text: message.text ?? "")
+                .contextMenu {
+                    Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text ?? "" }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("chat.assistant")
+            if message.truncated == true { ShownInPart() }
+        }
+    }
+}
+
+/// Under a text your Mac cut short (over 32,768 characters): it does not just end there.
+struct ShownInPart: View {
+    var what = "message"
+
+    var body: some View {
+        Text("Long \(what), shown in part")
+            .font(ChatStyle.meta)
+            .foregroundStyle(ChatStyle.muted)
+            .accessibilityIdentifier("chat.shownInPart")
     }
 }
 

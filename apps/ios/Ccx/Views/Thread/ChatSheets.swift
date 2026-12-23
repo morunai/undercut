@@ -530,12 +530,16 @@ private struct MessagePage: View {
     let part: (TranscriptMessage) -> String?
 
     var body: some View {
-        let text = store.feed(threadId: key.threadId, agentId: key.agentId).message(uuid).flatMap(part) ?? ""
+        let message = store.feed(threadId: key.threadId, agentId: key.agentId).message(uuid)
+        let text = message.flatMap(part) ?? ""
         ScrollView {
-            MarkdownText(text: text)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, CCXSpace.s24)
-                .padding(.vertical, CCXSpace.s8)
+            VStack(alignment: .leading, spacing: CCXSpace.s8) {
+                MarkdownText(text: text)
+                if message?.truncated == true { ShownInPart() }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CCXSpace.s24)
+            .padding(.vertical, CCXSpace.s8)
         }
         .toolbar { ToolbarItem(placement: .topBarTrailing) { CopyButton(text: text) } }
         .navigationTitle(title)
@@ -610,6 +614,9 @@ private struct AgentPage: View {
                             .textSelection(.enabled)
                             .padding(CCXSpace.s16)
                             .well()
+                        if call?.result?.truncated == true {
+                            ShownInPart(what: "output").padding(.horizontal, CCXSpace.s16).padding(.top, CCXSpace.s4)
+                        }
                     }
                 }
             }
