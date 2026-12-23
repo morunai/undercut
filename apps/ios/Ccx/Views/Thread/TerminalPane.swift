@@ -11,6 +11,7 @@ import UIKit
 /// size control to the phone on purpose. Lane shells (opened from the phone) attach as `primary`.
 struct TerminalPane: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
     let target: PtyTarget
     /// The thread (terminal tabs: Start Claude / exit states over the terminal).
     var thread: CcxThread?
@@ -69,6 +70,8 @@ struct TerminalPane: View {
             }
         }
         .onChange(of: store.wakes) { bridge.coordinator?.wake() }
+        // The Mac gets its size back when the app goes, not once the daemon finds the socket dead.
+        .onChange(of: scenePhase) { _, phase in if phase == .background { bridge.coordinator?.suspend() } }
         // The daemon is back (it restarted, or the phone found it again).
         .onChange(of: store.connectionEpoch) { bridge.coordinator?.wake() }
         // A restarted shell shows itself.
@@ -536,6 +539,13 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
         nextTry?.cancel()
         quiet?.cancel()
         drop()
+    }
+
+    /// The app left the screen: let go of the terminal. Back on screen, `wake()` attaches again.
+    func suspend() {
+        guard connection != nil else { return }
+        disconnect()
+        canReattach = true
     }
 
     private func drop() {
