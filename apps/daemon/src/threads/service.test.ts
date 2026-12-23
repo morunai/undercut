@@ -1501,6 +1501,22 @@ describe("project rename and delete", () => {
     expect(svc.snapshot().projects.find((p) => p.id === project.id)).toBeUndefined();
   });
 
+  test("the state carries statuslines without all of what Claude Code said; the store keeps it", async () => {
+    const { project } = await svc.createProject({ repoPath: repo });
+    store.insertThread(makeThread({ id: "thr_line", projectId: project.id }));
+    const raw = { cwd: "/repos/a", context_window: { context_window_size: 1_000_000, used_percentage: 3 } };
+    store.upsertStatusline({ threadId: "thr_line", contextPct: 3, raw, updatedAt: 5 });
+    expect(svc.snapshot().statuslines).toEqual([
+      {
+        threadId: "thr_line",
+        contextPct: 3,
+        raw: { context_window: { context_window_size: 1_000_000 } },
+        updatedAt: 5,
+      },
+    ]);
+    expect(store.getStatusline("thr_line")?.raw).toEqual(raw);
+  });
+
   test("deleteProject of an empty project needs no force", async () => {
     const { project } = await svc.createProject({ repoPath: repo });
     expect(await svc.deleteProject(project.id, { force: false })).toEqual({

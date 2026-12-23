@@ -68,6 +68,7 @@ import { type BranchGit, createBranchGit } from "../git/branches";
 import { checkoutOf } from "../git/common-dir";
 import { headBranch } from "../git/head";
 import { folderNameForBranch, isFolderName } from "../git/worktrees";
+import { statuslineForClients } from "../hooks/statusline";
 import type {
   Clock,
   DeleteThreadChoices,
@@ -2095,6 +2096,7 @@ export class DaemonThreadService implements ThreadService, ForkThreadSink {
     return {
       ...state,
       projects,
+      statuslines: state.statuslines.map(statuslineForClients),
       ...(this.deps.lanes ? { lanes: this.deps.lanes() } : {}),
       ...(this.deps.projectWorktrees ? { worktrees: this.deps.projectWorktrees.list() } : {}),
       ...(this.deps.activities ? { activities: this.deps.activities() } : {}),

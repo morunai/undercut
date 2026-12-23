@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { HookEventName, HookIngestResponse, Thread } from "@ccx/protocol";
+import type { HookEventName, HookIngestResponse, Statusline, Thread } from "@ccx/protocol";
 import { ManualClock } from "../clock";
 import { CcxError } from "../errors";
 import { InMemoryEventBus } from "../events";
@@ -775,6 +775,13 @@ describe("statusline (D35)", () => {
       limit5hPct: 79,
       limit7dPct: 10,
       updatedAt: T0,
+      raw: { cwd: raw.cwd },
+    });
+    // The event carries the figures, not all of what Claude Code said.
+    const [event] = events.filter((e) => e.type === "statusline");
+    expect(event?.payload.statusline).toEqual({
+      ...(store.getStatusline("thr_a") as Statusline),
+      raw: { context_window: { context_window_size: raw.context_window.context_window_size } },
     });
     clock.advance(1000);
     await hook("Statusline", { session_id: "s1", cost: { total_cost_usd: 0.02 } });

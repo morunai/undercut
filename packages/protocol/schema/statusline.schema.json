@@ -48,7 +48,7 @@
     },
     "raw": {
       "type": "object",
-      "description": "Unmodified statusline stdin JSON."
+      "description": "What a client gets of the statusline JSON: context_window.context_window_size, or {} when that is unknown. The daemon keeps all of it."
     },
     "updatedAt": {
       "type": "integer",

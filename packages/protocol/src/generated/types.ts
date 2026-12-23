@@ -1473,7 +1473,8 @@ export type Statusline = {
      */
     modelId?: string;
     /**
-     * Unmodified statusline stdin JSON.
+     * What a client gets of the statusline JSON: context_window.context_window_size, or {} when
+     * that is unknown. The daemon keeps all of it.
      */
     raw:      { [key: string]: unknown };
     threadId: string;

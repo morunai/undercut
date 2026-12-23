@@ -1994,7 +1994,8 @@ public struct Statusline: Codable {
     public let model: String?
     /// Full id of `model`: `claude-opus-5-6`.
     public let modelID: String?
-    /// Unmodified statusline stdin JSON.
+    /// What a client gets of the statusline JSON: context_window.context_window_size, or {} when
+    /// that is unknown. The daemon keeps all of it.
     public let raw: [String: JSONAny]
     public let threadID: String
     /// Unix epoch milliseconds.
