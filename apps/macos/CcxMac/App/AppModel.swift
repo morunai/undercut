@@ -320,9 +320,9 @@ final class AppModel {
         if isRemote {
             measureLatency()
             let store = store
-            network = NetworkWatcher(online: { _ in }, changed: { store.wake() })
-            wakes = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { store.wake() }
+            network = NetworkWatcher(online: { _ in }, changed: { [weak store] in store?.wake() })
+            wakes = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak store] _ in
+                MainActor.assumeIsolated { store?.wake() }
             }
         }
     }
@@ -341,6 +341,10 @@ final class AppModel {
         store.stop()
         if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
         stopWaitingForInput()
+        // Else the notification center keeps the block, and with it this window's whole store.
+        if let wakes { NSWorkspace.shared.notificationCenter.removeObserver(wakes) }
+        wakes = nil
+        network = nil
         notifier.uninstall()
         daemon.stopRemote()
         for s in terminals.all { terminals.close(s.target) }
