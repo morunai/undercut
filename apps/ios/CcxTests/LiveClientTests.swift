@@ -42,6 +42,10 @@ struct LiveClientWiringTests {
         let thread = try #require(client.ptyRequest(.thread("thr_a"), cols: 66, rows: 5000, role: .viewer))
         #expect(thread.url?.absoluteString == "ws://127.0.0.1:47800/v1/threads/thr_a/pty?cols=66&rows=1000&role=viewer&lineScroll=true")
         #expect(thread.value(forHTTPHeaderField: "Authorization") == "Bearer tok123")
+        // An ended thread is shown without being started again.
+        let only = thread.attachingOnly
+        #expect(only.url?.absoluteString == "ws://127.0.0.1:47800/v1/threads/thr_a/pty?cols=66&rows=1000&role=viewer&lineScroll=true&open=false")
+        #expect(only.value(forHTTPHeaderField: "Authorization") == "Bearer tok123")
         let lane = try #require(client.ptyRequest(.lane("lane_0123456789abcdef"), cols: 0, rows: 24, role: .primary))
         #expect(lane.url?.absoluteString == "ws://127.0.0.1:47800/v1/lanes/lane_0123456789abcdef/pty?cols=1&rows=24&role=primary&lineScroll=true")
         // Never a token in the URL (ADR 0002 C11).

@@ -111,13 +111,14 @@ export class TmuxPtyBridge implements PtyBridge {
     threadId: string,
     rawSize: PtySize,
     onData: (chunk: Uint8Array) => void,
-    opts: { role?: PtyRole; lineScroll?: boolean } = {},
+    opts: { role?: PtyRole; lineScroll?: boolean; noOpen?: boolean } = {},
   ): Promise<PtySession> {
     const { tmux } = this.deps;
     const size = clampSize(rawSize);
     const role: PtyRole = opts.role ?? "primary";
     const window = this.deps.resolveWindow(threadId);
-    await this.notifyOpen(threadId);
+    // noOpen: what ended stays ended; the view shows its last screen.
+    if (!opts.noOpen) await this.notifyOpen(threadId);
     const clientId = `pty-${randomBytes(6).toString("hex")}`;
     const view = await tmux.createView(clientId, window);
     const pacer = new OutputPacer(onData);

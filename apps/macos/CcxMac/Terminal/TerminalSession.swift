@@ -131,10 +131,12 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         pty = nil
         old?.close()
         let term = view.getTerminal()
-        guard let request = api.ptyRequest(target, cols: term.cols, rows: term.rows) else {
+        guard var request = api.ptyRequest(target, cols: term.cols, rows: term.rows) else {
             phase = .failed("This daemon has no terminal bridge.")
             return
         }
+        // An ended thread shows its last screen; only its Resume / Restart button starts it again.
+        if case .thread = target, shouldReattach?() == false { request = request.attachingOnly }
         // A fresh attach redraws the whole screen; start from a clean emulator state.
         if quiet {
             resetOnFirstOutput = true

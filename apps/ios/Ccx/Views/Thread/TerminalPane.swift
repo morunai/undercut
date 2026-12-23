@@ -484,7 +484,9 @@ final class TerminalHostCoordinator: NSObject, TerminalViewDelegate {
         nextTry?.cancel()
         nextTry = nil
         let terminal = view.getTerminal()
-        guard let request = client.ptyRequest(target, cols: terminal.cols, rows: terminal.rows, role: role) else { return }
+        guard var request = client.ptyRequest(target, cols: terminal.cols, rows: terminal.rows, role: role) else { return }
+        // An ended thread shows its last screen; only its Resume / Restart button starts it again.
+        if case .thread = target, !mayReattach() { request = request.attachingOnly }
         let connection = PtyConnection(request: request)
         // The screen of the connection before stays up until this one draws; then it starts from a clean terminal.
         var clear = screenUsed

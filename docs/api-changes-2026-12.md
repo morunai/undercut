@@ -1849,3 +1849,9 @@ question to its answer, which is the label of the chosen option, several joined 
 - `PATCH /v1/threads/:id { "projectId": "prj_…" | null }` moves a terminal to another project, or out of every project
   (`null`). With `groupId`: into that group of the new project; otherwise it is ungrouped. The shell goes on in the folder
   it is in. 409 for any other kind of thread, a thread with its own worktree, and one with threads below it.
+
+## Attaching a terminal without starting what ended
+
+- `WS …/pty?open=false` only attaches: a thread whose Claude or shell ended is not started again, and its last screen
+  stays readable. `POST /v1/threads/:id/open` starts it, and the attached terminal shows it. An older daemon ignores the
+  parameter and starts it as before.

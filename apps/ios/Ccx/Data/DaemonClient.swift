@@ -259,6 +259,17 @@ extension DaemonClient {
     func deleteTerminal(terminalId: String) async throws { throw DaemonClientError.unsupported }
 }
 
+extension URLRequest {
+    /// The same terminal request with `open=false`: attach only, without starting what ended there.
+    var attachingOnly: URLRequest {
+        guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return self }
+        parts.queryItems = (parts.queryItems ?? []) + [URLQueryItem(name: "open", value: "false")]
+        var request = self
+        request.url = parts.url ?? url
+        return request
+    }
+}
+
 enum PtyTarget: Hashable, Sendable {
     case thread(String)
     case lane(String)
