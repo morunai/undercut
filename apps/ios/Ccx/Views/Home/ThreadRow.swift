@@ -301,23 +301,30 @@ struct NestPicker: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let thread: CcxThread
+    /// The thread tapped, until the Mac has moved this one under it.
+    @State private var moving: String?
 
     var body: some View {
         let candidates = ThreadNesting.candidates(for: thread, in: store.state.threads)
         NavigationStack {
             List(candidates, id: \.id) { c in
                 Button {
+                    moving = c.id
                     Task {
-                        if await store.moveThread(thread.id, under: c.id) { dismiss() }
+                        if await store.moveThread(thread.id, under: c.id) { dismiss() } else { moving = nil }
                     }
                 } label: {
                     HStack(spacing: CCXSpace.s8) {
                         ThreadMark(thread: c)
                         Text(c.title).foregroundStyle(Color.ccxTextPrimary).lineLimit(1)
+                        if moving == c.id {
+                            Spacer()
+                            ProgressView()
+                        }
                     }
                 }
                 .listRowBackground(Color.ccxFillHover)
-                .disabled(store.isOffline)
+                .disabled(store.isOffline || moving != nil)
                 .accessibilityIdentifier("nest.\(c.id)")
             }
             .scrollContentBackground(.hidden)
