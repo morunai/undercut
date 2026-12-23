@@ -307,6 +307,21 @@ final class ThreadHistoryTests: XCTestCase {
         h.close()
     }
 
+    func testATabScrolledBackElsewhereShowsItWhenItIsSeenAgain() async throws {
+        let api = FakeAPI()
+        let h = ThreadHistory(threadId: "thr_1", api: api)
+        await h.refreshPosition()
+        XCTAssertFalse(h.isScrolledBack)
+        h.isShown = false
+        api.scrollResult = Fixtures.position(live: false, offset: 40)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(polls(api), 1, "not read while nobody sees it")
+        h.isShown = true
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(h.isScrolledBack, "Jump to Live is offered")
+        h.isShown = false
+    }
+
     /// Hidden and shown again while a read was under way: the stopped poll must not make room for a second one.
     func testStoppingAndStartingLeavesOnePoll() async throws {
         let api = FakeAPI()

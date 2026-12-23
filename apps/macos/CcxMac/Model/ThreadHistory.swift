@@ -189,10 +189,11 @@ final class ThreadHistory {
     }
 
     /// Whether the thread's terminal can be seen: a position nobody sees is not polled (each read starts tmux twice).
+    /// Seen again, it is read once: the iPhone may have scrolled it back meanwhile.
     @ObservationIgnored var isShown = true {
         didSet {
             guard isShown != oldValue else { return }
-            if !isShown { stopPolling() } else if findOpen || isScrolledBack { startPolling() }
+            if !isShown { stopPolling() } else { startPolling() }
         }
     }
 
