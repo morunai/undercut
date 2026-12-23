@@ -612,6 +612,35 @@ describe("ccx setup", () => {
     }
   });
 
+  test("--purge deletes the files sent from a phone and the launch files; a linked or stray upload stays", async () => {
+    const w = world();
+    await runSetup(w.opts, w.deps);
+    const upload = join(w.ccxHome, "uploads", `thr_${"b".repeat(26)}`, "1766000000000-abcd1234");
+    mkdirSync(upload, { recursive: true });
+    writeFileSync(join(upload, "IMG_0001.jpg"), "x");
+    mkdirSync(join(w.ccxHome, "uploads", "drops", "1766000000001-0123abcd"), { recursive: true });
+    writeFileSync(join(w.ccxHome, "uploads", "drops", "1766000000001-0123abcd", "notes.md"), "x");
+    writeFileSync(join(w.ccxHome, "claude-launch.json"), "{}");
+    writeFileSync(join(w.ccxHome, "launch-statusline.cmd"), "");
+    const r = await runUninstall({ ...w.opts, purge: true }, w.deps);
+    expect(r.data).toBe("removed");
+    expect(existsSync(w.ccxHome)).toBe(false);
+
+    const w2 = world();
+    await runSetup(w2.opts, w2.deps);
+    const mine = realpathSync(tempDir("photos-"));
+    mkdirSync(join(mine, "1766000000000-abcd1234"));
+    writeFileSync(join(mine, "1766000000000-abcd1234", "IMG.jpg"), "mine");
+    mkdirSync(join(w2.ccxHome, "uploads"));
+    symlinkSync(mine, join(w2.ccxHome, "uploads", "drops"));
+    writeFileSync(join(w2.ccxHome, "uploads", "stray.txt"), "mine");
+    const r2 = await runUninstall({ ...w2.opts, purge: true }, w2.deps);
+    expect(r2.data).toBe("updated");
+    expect(readFileSync(join(mine, "1766000000000-abcd1234", "IMG.jpg"), "utf8")).toBe("mine");
+    expect(readFileSync(join(w2.ccxHome, "uploads", "stray.txt"), "utf8")).toBe("mine");
+    expect(r2.notes.join(" ")).toContain("files ccx does not recognise");
+  });
+
   test("--purge also removes the terminal-tab folder and the zsh state written into it", async () => {
     const w = world();
     await runSetup(w.opts, w.deps);

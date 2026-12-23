@@ -41,6 +41,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { ensureHookScripts, HOOK_SCRIPTS, isCompiledBinary } from "@ccx/hooks";
 import type { HealthResponse, Prerequisites } from "@ccx/protocol";
 import { ensureCcxHome, HOME_MARKER } from "../config";
+import { UPLOAD_DIR_RE } from "../files/service";
 import { isShimFile } from "../threads/terminal";
 import { type ExecLike, LAUNCHD_LABEL } from "./doctor";
 import { helperDir, installHelper, removeHelper } from "./helper";
@@ -748,7 +749,7 @@ export interface UninstallOptions extends Pick<SetupOptions, "home" | "ccxHome" 
   label?: string;
   /** Its plist (default ~/Library/LaunchAgents/<label>.plist). */
   plistPath?: string;
-  /** Also delete ccx's data in $CCX_HOME (database, token, logs, exports), only when ccx provably owns it. */
+  /** Also delete ccx's data in $CCX_HOME (database, token, logs, exports, uploads), only when ccx provably owns it. */
   purge?: boolean;
 }
 
@@ -971,6 +972,8 @@ const DATA_FILES = [
   "token",
   "audit.jsonl",
   "launch-settings.json",
+  "launch-statusline.cmd",
+  "claude-launch.json",
   "mcp.json",
   "lineage-searched.json",
   HOME_MARKER,
@@ -1007,7 +1010,8 @@ function isRegularFile(path: string): boolean {
 /**
  * Delete ccx's data, only in a $CCX_HOME ccx provably owns (its marker file, or its database and token) and never
  * a protected root ($HOME, /, a top-level folder). Only files in the exact layout ccx writes: known top-level
- * files, `logs/<name>.log`, `exports/<prj_id>/<thr_id>/<timestamp>.md`, and zsh's state in ccx's own ZDOTDIR.
+ * files, `logs/<name>.log`, `exports/<prj_id>/<thr_id>/<timestamp>.md`, `uploads/<group>/<ms>-<hex>/<name>`, and
+ * zsh's state in ccx's own ZDOTDIR.
  * A symlink is never followed (a symlinked `logs` or `exports` is left alone); directories only when empty,
  * $CCX_HOME last.
  */
@@ -1049,6 +1053,22 @@ function purgeData(ccxHome: string, home: string, notes: string[]): StepStatus {
     }
     rmEmptyDir(exports, notes);
   }
+  // Files sent from a phone or a Mac: `uploads/<thread id or "drops">/<ms>-<hex>/<name>` (files/service.ts).
+  const uploads = join(dir, "uploads");
+  if (isRealDir(uploads)) {
+    for (const group of readdirSafe(uploads)) {
+      const gdir = join(uploads, group);
+      if (!isRealDir(gdir)) continue;
+      for (const upload of readdirSafe(gdir)) {
+        const udir = join(gdir, upload);
+        if (!UPLOAD_DIR_RE.test(upload) || !isRealDir(udir)) continue;
+        for (const name of readdirSafe(udir)) rm(join(udir, name));
+        rmEmptyDir(udir, notes);
+      }
+      rmEmptyDir(gdir, notes);
+    }
+    rmEmptyDir(uploads, notes);
+  }
   // Terminal tabs: zsh state in ccx's ZDOTDIR (the generated wrapper files went with uninstall).
   const shell = join(dir, "shell");
   const zsh = join(shell, "zsh");
@@ -1067,7 +1087,7 @@ function purgeData(ccxHome: string, home: string, notes: string[]): StepStatus {
   }
   if (failed) return "failed";
   if (rmEmptyDir(dir, notes)) return "removed";
-  notes.push(`${dir} still holds files ccx did not create: left in place (${readdirSafe(dir).join(", ")})`);
+  notes.push(`${dir} still holds files ccx does not recognise: left in place (${readdirSafe(dir).join(", ")})`);
   return "updated";
 }
 
