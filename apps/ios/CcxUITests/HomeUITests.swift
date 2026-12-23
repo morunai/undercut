@@ -46,6 +46,45 @@ final class HomeUITests: XCTestCase {
     }
 
     @MainActor
+    func testAddsAFolderOfTheMacAsAProject() {
+        let app = launch()
+        let add = app.element("project.add")
+        // At the end of the chips.
+        for _ in 0..<6 where add.frame.maxX > app.frame.maxX {
+            let row = app.element("chip.prj_acme").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            row.press(forDuration: 0.05, thenDragTo: row.withOffset(CGVector(dx: -250, dy: 0)))
+        }
+        add.tap()
+        let confirm = app.element("project.add.confirm")
+        XCTAssertTrue(app.element("project.add.up").waitForExistence(timeout: 5))
+        while !app.element("project.add.open.Downloads").exists { app.element("project.add.up").tap() }
+        XCTAssertFalse(confirm.isEnabled, "the home folder is no project")
+        app.element("project.add.open.work").tap()
+        XCTAssertTrue(app.element("project.add.open.invoices").waitForExistence(timeout: 5))
+        screenshot(app, "add-1-folders")
+        app.element("project.add.open.invoices").tap()
+        XCTAssertTrue(app.staticTexts["No folders in here."].waitForExistence(timeout: 5))
+        screenshot(app, "add-2-here")
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["No threads yet"].waitForExistence(timeout: 5), "it is picked")
+        screenshot(app, "add-3-added")
+
+        // Also where a new thread asks for its project.
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.element("chip.all").waitForExistence(timeout: 10))
+        app.element("threads.new").tap()
+        app.element("new.addProject").tap()
+        XCTAssertTrue(app.element("project.add.open.work").waitForExistence(timeout: 5), "beside the newest project")
+        app.element("project.add.open.work").tap()
+        XCTAssertTrue(app.element("project.add.open.landing-page").waitForExistence(timeout: 5))
+        app.element("project.add.open.landing-page").tap()
+        XCTAssertTrue(app.element("project.add.open.assets").waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.element("new.claude").waitForExistence(timeout: 5), "on with the thread")
+    }
+
+    @MainActor
     func testAllThreadsInOneListByWhatTheyNeed() {
         let app = launch()
         XCTAssertTrue(selected(app, "chip.all"))

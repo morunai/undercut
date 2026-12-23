@@ -231,10 +231,10 @@ export function notificationKey(n: TaskNotification): string {
   return `${n.taskId}|${n.status}|${u?.subagentTokens ?? ""}|${u?.toolUses ?? ""}|${u?.durationMs ?? ""}`;
 }
 
-/** `(exit code N)` in a shell notification summary. */
+/** `… completed (exit code 0)`, `… failed with exit code 3`: the end of a shell notification's summary. */
 export function exitCodeFromSummary(summary: string | undefined): number | undefined {
   if (!summary) return undefined;
-  const m = /\(exit code (-?\d+)\)/.exec(summary);
+  const m = /[( ]exit code (-?\d+)\)?\s*$/.exec(summary);
   return m ? Number(m[1]) : undefined;
 }
 

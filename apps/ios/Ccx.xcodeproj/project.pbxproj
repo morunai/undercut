@@ -35,6 +35,7 @@
 		3291572D9EC2E183EF5FEBE5 /* HitchMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFDDC1AD062C1732B086A995 /* HitchMonitor.swift */; };
 		33BC34F1E1855B5486097CF7 /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9627DC9D9C0A306D3E248A8A /* DesignTokens.swift */; };
 		379E9BBA252643227C770792 /* FileLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FFB459DCF0C91031D312203 /* FileLink.swift */; };
+		37BE8D0B995DD7A3E8469D08 /* AddProjectSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A58CD861C58FA612AE483416 /* AddProjectSheet.swift */; };
 		3A69DB7FF4992A957E742018 /* NetworkWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64FECFB60726DEC061565FAF /* NetworkWatcher.swift */; };
 		3DAEAD32D0E82403FADC9090 /* ThreadSectionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD29B1F5CB58A6233FD5654F /* ThreadSectionsTests.swift */; };
 		3DC734C05EC19DC5ED989772 /* HumanError.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5FB7C245EEE488E1655E8A2 /* HumanError.swift */; };
@@ -258,6 +259,7 @@
 		9D41668EEB29B5362C2A7272 /* LostAnswerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LostAnswerTests.swift; sourceTree = "<group>"; };
 		9FFB459DCF0C91031D312203 /* FileLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileLink.swift; sourceTree = "<group>"; };
 		A1BEDC202267D25781A7F4E8 /* WorkKindTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkKindTests.swift; sourceTree = "<group>"; };
+		A58CD861C58FA612AE483416 /* AddProjectSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddProjectSheet.swift; sourceTree = "<group>"; };
 		A5BDF7C04D949C3CD677CC83 /* ChatRowsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatRowsUITests.swift; sourceTree = "<group>"; };
 		A6F1725D987621C509207061 /* ConnectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectView.swift; sourceTree = "<group>"; };
 		A74B645D3AFAE859FAA208B5 /* Inbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Inbox.swift; sourceTree = "<group>"; };
@@ -413,6 +415,7 @@
 		5318915BED7EE6ADA68A0C8F /* Threads */ = {
 			isa = PBXGroup;
 			children = (
+				A58CD861C58FA612AE483416 /* AddProjectSheet.swift */,
 				6853858419DD7E3CAD46CF83 /* DeleteSheet.swift */,
 				8F3528D5F5C347AB934697ED /* ManageActions.swift */,
 				0469A87F5328E37A8706ED3E /* NewThreadSheet.swift */,
@@ -747,6 +750,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				97BC45E3AFEE3C6AE3732766 /* ActionButtons.swift in Sources */,
+				37BE8D0B995DD7A3E8469D08 /* AddProjectSheet.swift in Sources */,
 				F4E674F3E1479FD752B1C9DE /* AppModel.swift in Sources */,
 				1408C585D6029A2F827D0A0C /* AppStore.swift in Sources */,
 				8E88EE04AE7B6B7ADE3C708B /* Attachments.swift in Sources */,

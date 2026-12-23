@@ -108,7 +108,7 @@ export interface SignInSources {
   managedSettings?: string;
 }
 
-const MANAGED_SETTINGS = "/Library/Application Support/ClaudeCode/managed-settings.json";
+export const MANAGED_SETTINGS = "/Library/Application Support/ClaudeCode/managed-settings.json";
 
 /**
  * How claude authenticates, from the environment, Claude Code's settings files and `~/.claude.json` (never the

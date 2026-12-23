@@ -374,6 +374,17 @@ final class LiveDaemonClient: DaemonClient {
                                    body: TakeoverRequest(processes: processes), timeout: Self.slowTimeout))
     }
 
+    func listFolder(_ path: String) async throws -> DirListResponse {
+        try JSONDecoder().decode(DirListResponse.self,
+                                 from: await send(request("v1/fs/list", query: [URLQueryItem(name: "path", value: path)])))
+    }
+
+    func addProject(path: String) async throws -> Project {
+        let data = try await send(request("v1/projects", method: "POST", body: CreateProjectRequest(name: nil, repoPath: path),
+                                          timeout: Self.slowTimeout))
+        return try JSONDecoder().decode(CreateProjectResponse.self, from: data).project
+    }
+
     func renameProject(projectId: String, name: String) async throws {
         let body = ["name": name] // UpdateProjectRequest {name}
         _ = try await send(request("v1/projects/\(escape(projectId))", method: "PATCH", body: body))

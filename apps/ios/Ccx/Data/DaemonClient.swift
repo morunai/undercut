@@ -166,6 +166,12 @@ protocol DaemonClient: Sendable {
     /// `PATCH /v1/projects/:id {name}`: display name only, never the folder.
     func renameProject(projectId: String, name: String) async throws
 
+    /// `GET /v1/fs/list`: a folder of the Mac (`~` is its home). 404 when it is not there.
+    func listFolder(_ path: String) async throws -> DirListResponse
+
+    /// `POST /v1/projects`: the folder at `path`, or the repository it is in. The project it is already, when it is one.
+    func addProject(path: String) async throws -> Project
+
     /// `DELETE /v1/projects/:id[?force=true]`: without `force` a project that still has threads is a 409.
     /// The project folder is never touched.
     /// 200: the receipt; 202 (a large project, capability `jobs`): the job that goes on removing it.
@@ -240,6 +246,8 @@ extension DaemonClient {
         throw DaemonClientError.unsupported
     }
     func renameProject(projectId: String, name: String) async throws { throw DaemonClientError.unsupported }
+    func listFolder(_ path: String) async throws -> DirListResponse { throw DaemonClientError.unsupported }
+    func addProject(path: String) async throws -> Project { throw DaemonClientError.unsupported }
     func deleteProject(projectId: String, force: Bool) async throws -> ProjectDeleteAnswer {
         throw DaemonClientError.unsupported
     }

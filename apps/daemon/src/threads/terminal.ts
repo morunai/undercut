@@ -64,18 +64,31 @@ export function terminalPaths(ccxHome: string): TerminalPaths {
 }
 
 /** Subcommands / flags that are not an interactive session: passed to the real claude untouched. */
-const PASSTHROUGH = [
-  "mcp",
+export const PASSTHROUGH: readonly string[] = [
+  "accept-program",
+  "agents",
+  "attach",
+  "auth",
+  "auto-mode",
   "config",
   "doctor",
-  "update",
-  "upgrade",
+  "gateway",
+  "import",
   "install",
+  "kill",
+  "logs",
+  "mcp",
   "migrate-installer",
-  "setup-token",
   "plugin",
   "plugins",
-  "agents",
+  "purge",
+  "respawn",
+  "rm",
+  "setup-token",
+  "stop",
+  "ultrareview",
+  "update",
+  "upgrade",
   "-v",
   "--version",
   "-h",
@@ -151,12 +164,13 @@ for a in "$@"; do
     -p | --print | --print=*) exec "$real" "$@" ;;
   esac
 done
-if [ -n "\${CCX_MCP_CONFIG-}" ]; then set -- --mcp-config "$CCX_MCP_CONFIG" "$@"; fi
 if [ -n "\${CCX_SETTINGS-}" ]; then
   set -- --settings "$CCX_SETTINGS" "$@"
   CCX_LAUNCH_HOOKS=1
   export CCX_LAUNCH_HOOKS
 fi
+# --mcp-config takes every word up to the next option, so with "=": a prompt typed after claude is not one of its files.
+if [ -n "\${CCX_MCP_CONFIG-}" ]; then set -- "--mcp-config=$CCX_MCP_CONFIG" "$@"; fi
 unset CLAUDECODE
 # Claude Code caps itself to 256 colours inside tmux unless told otherwise.
 CLAUDE_CODE_TMUX_TRUECOLOR=\${CLAUDE_CODE_TMUX_TRUECOLOR-1}

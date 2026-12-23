@@ -194,9 +194,12 @@ ccx thread list
   question, **Answer…** shows the choices and takes your answer, or words of your own; the terminal takes it too.
 - **Without permission prompts:** Settings → **Claude** → **Skip permission prompts** starts Claude with
   `--dangerously-skip-permissions`. **Also skip the last safety checks** sets
-  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` as well, and then nothing asks any more, not even about dangerous
-  `rm` commands or in Claude in Chrome. Both are off by default, apply to threads Undercut starts on this Mac from then on
-  (also from the iPhone), and can only be changed on the Mac itself. A `claude` you type in a terminal is left alone.
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` as well, and says yes to the dangerous `rm` commands Claude Code
+  still asks about (it prints that the variable "has no effect in this session", because Undercut answers in its place).
+  Questions, plans, and rules of your own that ask about commands still wait for you. Both are off by default, apply to
+  threads Undercut starts on this Mac from then on (also from the iPhone), and can only be changed on the Mac itself. A
+  `claude` you type in a terminal starts as you type it; with the second switch on, one you started with
+  `--dangerously-skip-permissions` is not stopped by `rm` either.
 - **Drop files** onto a terminal to type their paths, as in Terminal.app. Claude Code attaches a dropped image.
 - **macOS keeps asking for folders?** Settings → Background Service → **Full Disk Access** opens the switch in System
   Settings: turn on **Undercut Helper** (if it is not listed, drag it in with **Show Helper in Finder**). Updates keep
@@ -279,6 +282,9 @@ What you get: the threads of all projects in one list (what waits for you first,
 read yet; the chips on top narrow it to a project), chat view with a composer, permission cards (Allow / Deny), and the real TUI: the terminal button at the top
 right lists Claude's terminal and the thread's other terminals, and opens new ones; the chat button there goes back.
 Workspaces have a lanes menu that opens a shell in a lane.
+
+**Add a project:** **+** at the end of the project chips (or the folder button where a new thread asks for its project)
+walks through the Mac's folders. Open the one you want and tap **Add This Folder**; it does not have to be a git repository.
 
 **Several Macs:** the laptop button above the list → **Pair Another Mac…**, then pick a Mac there. One Mac is shown at a
 time, under its name, and only that one sends notifications.
