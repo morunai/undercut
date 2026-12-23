@@ -26,6 +26,9 @@ export interface ExecOptions {
  */
 export const EXEC_TIMEOUT_MS = 120_000;
 
+/** How long pipes may stay silent after the process ended before they count as left open by another one. */
+const LEFT_OPEN_MS = 500;
+
 export async function exec(argv: readonly string[], opts: ExecOptions = {}): Promise<ExecResult> {
   let proc: ReturnType<typeof Bun.spawn>;
   try {
@@ -45,31 +48,47 @@ export async function exec(argv: readonly string[], opts: ExecOptions = {}): Pro
     proc.kill("SIGKILL");
   }, opts.timeoutMs ?? EXEC_TIMEOUT_MS);
   let cut: true | undefined;
-  const head = async (stream: ReadableStream<Uint8Array>, max: number) => {
+  let read = 0;
+  /** What a stream said so far; `done` when it ended or was cut. */
+  const collect = (stream: ReadableStream<Uint8Array>, max = Number.POSITIVE_INFINITY) => {
+    const reader = stream.getReader();
     const decoder = new TextDecoder();
-    let text = "";
-    let bytes = 0;
-    for await (const chunk of stream) {
-      text += decoder.decode(chunk, { stream: true });
-      bytes += chunk.length;
-      if (bytes < max) continue;
-      cut = true;
-      proc.kill("SIGKILL");
-      break;
-    }
-    return text;
+    const out = { text: "", done: Promise.resolve(), stop: () => void reader.cancel().catch(() => {}) };
+    out.done = (async () => {
+      let bytes = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        out.text += decoder.decode(value, { stream: true });
+        bytes += value.length;
+        read += value.length;
+        if (bytes < max) continue;
+        cut = true;
+        proc.kill("SIGKILL");
+        out.stop();
+        break;
+      }
+      out.text += decoder.decode();
+    })();
+    return out;
   };
+  const stdout = collect(proc.stdout as ReadableStream<Uint8Array>, opts.maxBytes);
+  const stderr = collect(proc.stderr as ReadableStream<Uint8Array>);
   try {
-    const [stdout, stderr, code] = await Promise.all([
-      opts.maxBytes === undefined
-        ? new Response(proc.stdout as ReadableStream).text()
-        : head(proc.stdout as ReadableStream<Uint8Array>, opts.maxBytes),
-      new Response(proc.stderr as ReadableStream).text(),
-      proc.exited,
-    ]);
+    const ended = Promise.all([stdout.done, stderr.done]);
+    ended.catch(() => {});
+    const code = await proc.exited;
     if (timedOut) throw new CcxError("internal", `${argv[0]} ${argv[1] ?? ""} timed out`.trim());
-    return { code, stdout, stderr, ...(cut ? { cut } : {}) };
+    // A process it left in the background may hold the pipes open for ever (a git hook's `npm install &`): once
+    // nothing more comes, what was read is the answer.
+    for (let before = -1; before !== read && !timedOut; ) {
+      before = read;
+      if (await Promise.race([ended.then(() => true), Bun.sleep(LEFT_OPEN_MS).then(() => false)])) break;
+    }
+    return { code, stdout: stdout.text, stderr: stderr.text, ...(cut ? { cut } : {}) };
   } finally {
     clearTimeout(timer);
+    stdout.stop();
+    stderr.stop();
   }
 }

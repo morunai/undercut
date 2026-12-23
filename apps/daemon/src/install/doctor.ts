@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { routePath } from "@ccx/protocol";
 import { type EnvSource, loopbackOrigin, parsePort, resolvePaths } from "../config";
 import { tailscaleFromCli, tailscaleFromInterfaces } from "../config/bind";
+import { exec } from "../tmux/exec";
 import {
   type CcxInstallOptions,
   claudeConfigDir,
@@ -57,14 +58,15 @@ export interface DoctorDeps {
   timeoutMs?: number;
 }
 
+/** 124 when it did not end in time. */
 export const defaultExec: ExecLike = async (argv, opts = {}) => {
-  const proc = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: opts.timeoutMs ?? 5000 });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  return { code, stdout, stderr };
+  try {
+    return await exec(argv, { timeoutMs: opts.timeoutMs ?? 5000 });
+  } catch (err) {
+    const message = (err as Error).message;
+    if (message.endsWith("timed out")) return { code: 124, stdout: "", stderr: message };
+    throw err;
+  }
 };
 
 /** Compare dotted versions numerically ("3.6a" → 3.6, suffix letters compare after numbers). */
