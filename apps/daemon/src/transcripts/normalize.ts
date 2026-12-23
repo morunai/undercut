@@ -125,6 +125,15 @@ function contentText(content: unknown): { text: string; images: number; blocks: 
   return { text: parts.join("\n"), images, blocks };
 }
 
+const PASTED_RE = /<pasted_content id="([^"\n]*)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g;
+
+/** What was typed or pasted, without the tags Claude Code puts around a paste of several lines or a long one. */
+export function withoutPasteTags(text: string): string {
+  if (!text.includes("<pasted_content id=")) return text;
+  const bare = text.replace(PASTED_RE, (_, _id, pasted: string) => pasted);
+  return bare === text ? text : bare.replace(/^\n+|\n+$/g, "");
+}
+
 /** tool_result `content`: string, or blocks (text kept, others summarised as `[type]`). */
 function toolResultText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -472,7 +481,7 @@ export class DefaultTranscriptNormalizer implements TranscriptNormalizer {
     }
 
     if (rawText === "" && images === 0) return;
-    const c = clip(rawText, this.maxText);
+    const c = clip(withoutPasteTags(rawText), this.maxText);
     const msg: TranscriptMessageOf<"user"> = { kind: "user", ...base(), text: c.text };
     if (c.truncated) msg.truncated = true;
     if (images > 0) msg.imageCount = images;
@@ -486,7 +495,7 @@ export class DefaultTranscriptNormalizer implements TranscriptNormalizer {
     if (isObj(a.origin) && a.origin.kind !== "human") return;
     const { text, images } = contentText(a.prompt);
     if (text === "" && images === 0) return;
-    const c = clip(text, this.maxText);
+    const c = clip(withoutPasteTags(text), this.maxText);
     const msg: TranscriptMessageOf<"user"> = { kind: "user", ...base(), text: c.text };
     if (c.truncated) msg.truncated = true;
     if (images > 0) msg.imageCount = images;

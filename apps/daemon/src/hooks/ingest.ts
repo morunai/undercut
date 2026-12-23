@@ -53,6 +53,7 @@ import type { HookPermissionBroker } from "../permissions/broker";
 import { inputDigest } from "../permissions/digest";
 import { firePush, noopPusher, type Pusher } from "../permissions/push";
 import { singleLine } from "../text";
+import { withoutPasteTags } from "../transcripts/normalize";
 import { createHookAgentTracker, signalsForHook } from "./agents";
 import { createStopExporter, type StopExporter } from "./exports";
 import { LiveText } from "./live-text";
@@ -590,7 +591,8 @@ export class DaemonHookIngest implements HookIngest {
       else this.midTurn.delete(thread.id);
       this.setStatus(thread.id, "working");
       // The first prompt titles a thread that still has its placeholder ("New thread", "Terminal").
-      if (prompt && !thread.unmanaged && !p.agent_id) this.deps.threads.promptSubmitted?.(thread.id, prompt);
+      if (prompt && !thread.unmanaged && !p.agent_id)
+        this.deps.threads.promptSubmitted?.(thread.id, withoutPasteTags(prompt));
     }
     this.applyAgents("UserPromptSubmit", thread, sid, p, now);
   }

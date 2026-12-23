@@ -211,6 +211,29 @@ describe("notifications (D22)", () => {
     expect(line({ commandMode: "prompt", prompt: 5 })).toEqual([]);
   });
 
+  test("a pasted prompt is shown without Claude Code's tags, typed or read mid-turn", () => {
+    const norm = new DefaultTranscriptNormalizer();
+    const text = (line: object) => {
+      const [m] = norm.normalizeLine(
+        { uuid: "p1", timestamp: "2026-12-22T15:10:51.755Z", ...line },
+        { sessionId: "s" },
+      ).messages;
+      return m?.kind === "user" ? m.text : undefined;
+    };
+    const user = (content: string) => text({ type: "user", origin: { kind: "human" }, message: { content } });
+    const paste = '\n\n<pasted_content id="19c3">\none\ntwo\n\n/tmp/Photo.jpg\n</pasted_content id="19c3">\n';
+    expect(user(paste)).toBe("one\ntwo\n\n/tmp/Photo.jpg");
+    expect(user(`look at this:${paste}and this:${paste.replaceAll("19c3", "ab01")}`)).toBe(
+      "look at this:\n\none\ntwo\n\n/tmp/Photo.jpg\nand this:\n\none\ntwo\n\n/tmp/Photo.jpg",
+    );
+    expect(
+      text({ type: "attachment", attachment: { type: "queued_command", commandMode: "prompt", prompt: paste } }),
+    ).toBe("one\ntwo\n\n/tmp/Photo.jpg");
+    // Someone writing about the tags, not a paste.
+    const about = 'what is <pasted_content id="1"> for?';
+    expect(user(about)).toBe(about);
+  });
+
   test("requires <task-id>; human prompts never parse", () => {
     expect(parseTaskNotifications("<task-notification><status>completed</status></task-notification>")).toEqual([]);
     const norm = new DefaultTranscriptNormalizer();
