@@ -554,6 +554,29 @@ actor MockDaemonClient: DaemonClient {
                                              "updatedAt": .number(Double(Date.now.epochMs))])))
     }
 
+    /// The made-up projects' folders, and two that are none yet.
+    func listFolder(_ path: String) async throws -> DirListResponse {
+        let home = "/Users/me"
+        let path = path == "~" ? home : path
+        let known = state.projects.filter { !$0.isHome }.map { $0.repoPath.replacingOccurrences(of: "~", with: home) }
+            + ["\(home)/work/invoices", "\(home)/work/landing-page/assets", "\(home)/Downloads"]
+        let prefix = path == "/" ? "/" : path + "/"
+        let names = Set(known.filter { $0.hasPrefix(prefix) }.compactMap { $0.dropFirst(prefix.count).split(separator: "/").first.map(String.init) })
+        guard !names.isEmpty || known.contains(path) else {
+            throw DaemonClientError.http(status: 404, code: "not_found", message: "no such file or folder: \(path)")
+        }
+        return DirListResponse(entries: names.sorted().map { DirEntry(hidden: nil, kind: .dir, modifiedAt: nil, name: $0, size: nil) },
+                               home: home, parent: path == "/" ? nil : (path as NSString).deletingLastPathComponent, path: path, truncated: false)
+    }
+
+    func addProject(path: String) async throws -> Project {
+        if let project = state.projects.first(where: { $0.repoPath == path }) { return project }
+        let project = Project.make(createdAt: Date.now.epochMs, id: "prj_new_\(UUID().uuidString.prefix(6).lowercased())", kind: .repo,
+                                   name: (path as NSString).lastPathComponent, pinned: false, repoPath: path)
+        emit(.projectUpserted(project))
+        return project
+    }
+
     func renameProject(projectId: String, name: String) async throws {
         guard let project = state.project(projectId) else { throw MockError.unknownProject(projectId) }
         emit(.projectUpserted(Project.make(createdAt: project.createdAt, id: project.id, kind: project.kind, name: name,

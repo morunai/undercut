@@ -17,6 +17,7 @@ struct HomeView: View {
     @State private var deletingGroup: ThreadGroup?
     @State private var openLane: Lane?
     @State private var showsUsage = false
+    @State private var addsProject = false
     @State private var filter: ThreadFilter = .all
     @State private var query = ""
 
@@ -60,7 +61,7 @@ struct HomeView: View {
             .safeAreaBar(edge: .top, spacing: 0) {
                 if !store.state.projects.isEmpty {
                     VStack(spacing: 0) {
-                        ProjectChips(renaming: $renaming, deleting: $deleting)
+                        ProjectChips(renaming: $renaming, deleting: $deleting) { addsProject = true }
                         ConnectionBanner()
                     }
                 }
@@ -263,8 +264,16 @@ struct HomeView: View {
         } else if !store.hasLoaded {
             ProgressView("Connecting…").foregroundStyle(Color.ccxTextSecondary)
         } else if store.state.projects.isEmpty {
-            ContentUnavailableView("No projects", systemImage: "folder",
-                                   description: Text("Add a folder in \(Brand.name) on your Mac and it shows up here."))
+            ContentUnavailableView {
+                Label("No projects", systemImage: "folder")
+            } description: {
+                Text("A project is a folder on your Mac that Claude works in.")
+            } actions: {
+                Button("Add Project") { addsProject = true }
+                    .buttonStyle(.primaryAction)
+                    .disabled(store.isOffline)
+                    .accessibilityIdentifier("project.add")
+            }
         } else if !narrowed, project.map({ store.state.threads(inProject: $0.id).isEmpty && store.state.groups(inProject: $0.id).isEmpty })
             ?? store.state.threads.isEmpty {
             ContentUnavailableView("No threads yet", systemImage: "bubble.left.and.text.bubble.right",
@@ -311,7 +320,7 @@ struct HomeView: View {
 
     private var sheets: HomeSheets {
         HomeSheets(renaming: $renaming, deleting: $deleting, creating: $creating, nesting: $nesting, changingIcon: $changingIcon,
-                   regrouping: $regrouping, newGroupIn: $newGroupIn, deletingGroup: $deletingGroup, openLane: $openLane, showsUsage: $showsUsage)
+                   regrouping: $regrouping, newGroupIn: $newGroupIn, deletingGroup: $deletingGroup, openLane: $openLane, showsUsage: $showsUsage, addsProject: $addsProject)
     }
 }
 
@@ -329,6 +338,7 @@ private struct HomeSheets: ViewModifier {
     @Binding var deletingGroup: ThreadGroup?
     @Binding var openLane: Lane?
     @Binding var showsUsage: Bool
+    @Binding var addsProject: Bool
 
     func body(content: Content) -> some View {
         content
@@ -346,6 +356,12 @@ private struct HomeSheets: ViewModifier {
             }
             .sheet(item: $newGroupIn) { NewGroupSheet(projectId: $0.id) }
             .sheet(isPresented: $showsUsage) { AccountUsageSheet() }
+            .sheet(isPresented: $addsProject) {
+                AddProjectSheet { project in
+                    addsProject = false
+                    withAnimation(.snappy) { router.pick(project: project.id) }
+                }
+            }
             .fullScreenCover(item: $openLane) { LaneTerminalScreen(lane: $0) }
             .confirmationDialog("Delete “\(deletingGroup?.name ?? "")”?",
                                 isPresented: Binding(get: { deletingGroup != nil }, set: { if !$0 { deletingGroup = nil } }),
@@ -367,10 +383,13 @@ private struct NewThreadFlow: View {
     let target: HomeView.NewThreadTarget
     let created: (String) -> Void
     @State private var picked: String?
+    @State private var addsProject = false
 
     var body: some View {
         if let id = target.projectId ?? picked {
             NewThreadSheet(projectId: id, groupId: target.groupId, created: created)
+        } else if addsProject {
+            AddProjectSheet { picked = $0.id }
         } else {
             NavigationStack {
                 List(store.sortedProjects) { project in
@@ -403,6 +422,11 @@ private struct NewThreadFlow: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Add Project", systemImage: "folder.badge.plus") { addsProject = true }
+                            .disabled(store.isOffline)
+                            .accessibilityIdentifier("new.addProject")
+                    }
                 }
             }
             .presentationDetents([.medium, .large])

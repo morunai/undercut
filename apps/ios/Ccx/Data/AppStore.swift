@@ -1124,6 +1124,22 @@ final class AppStore {
         }
     }
 
+    func listFolder(_ path: String) async throws -> DirListResponse { try await client.listFolder(path) }
+
+    /// The project of the Mac's folder at `path`; nil: `lastError` says why not.
+    func addProject(path: String) async -> Project? {
+        do {
+            let project = try await client.addProject(path: path)
+            apply(.projectUpserted(project))
+            return project
+        } catch where HumanError.mayHaveArrived(error) {
+            lastError = Self.stillWorking("The project appears in the list when it's ready.", error)
+        } catch {
+            lastError = AppError("Couldn't add the project", error)
+        }
+        return nil
+    }
+
     @discardableResult
     func renameProject(_ projectId: String, to name: String) async -> Bool {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
