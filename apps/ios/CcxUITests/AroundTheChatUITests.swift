@@ -27,6 +27,19 @@ final class AroundTheChatUITests: XCTestCase {
         XCTAssertFalse(notice.exists)
     }
 
+    /// Offline, the notice of another thread sits under the banner, not on its Retry.
+    @MainActor
+    func testANoticeLeavesTheOfflineBannerFree() {
+        let app = launch(["-ccxScreen", "thread", "-ccxThread", "thr_passkeys_redis"], script: "waitsOffline")
+        let notice = app.element("notice.thr_passkeys"), banner = app.element("banner.offline")
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        XCTAssertTrue(banner.waitForExistence(timeout: 15))
+        sleep(1)
+        screenshot(app, "around-10-notice-offline")
+        XCTAssertFalse(notice.frame.intersects(banner.frame))
+        XCTAssertTrue(app.element("banner.retry").isHittable)
+    }
+
     @MainActor
     func testAfterAnAnswerTheNextThreadThatWaitsIsOneTapAway() {
         let app = launch(["-ccxScreen", "permission"])

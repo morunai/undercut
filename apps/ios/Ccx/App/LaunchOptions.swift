@@ -120,8 +120,8 @@ struct LaunchOptions: Sendable {
         if mockAcme { MockFixture.addAcme(to: &fixture.state, now: .now) }
         if let mockChat { MockFixture.addChatRows(to: &fixture.state, waitsFor: mockChat, now: .now) }
         return MockDaemonClient(fixture: fixture,
-                         options: .init(script: mockScript == "demo" ? .demo : .none,
-                                        offlineAfter: mockScript == "offline" ? .seconds(1) : nil,
+                         options: .init(script: mockScript == "demo" ? .demo : mockScript == "waitsOffline" ? .waitsElsewhere : .none,
+                                        offlineAfter: mockScript == "offline" || mockScript == "waitsOffline" ? .seconds(1) : nil,
                                         transcriptPageSize: transcriptPage,
                                         uploadDelay: .seconds(uploadDelay),
                                         createDelay: mockNew == "slow" ? .seconds(3) : .zero,
