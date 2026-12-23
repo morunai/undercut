@@ -258,6 +258,30 @@ final class TabSelectionTests: XCTestCase {
         XCTAssertEqual(m.tabs.tabs, [a, c, b], "a tab that is not open here")
     }
 
+    /// A drawer terminal nobody can see would stay attached and fed until the app quits.
+    func testClosingAThreadsTabLetsGoOfItsDrawerTerminals() {
+        let m = model()
+        func drawer(_ id: String, of thread: String) -> PtyTarget {
+            m.store.apply(.terminalUpserted(Fixtures.decode(AuxTerminal.self, ["id": id, "threadId": thread, "title": "zsh", "cwd": "/tmp",
+                                                                                "order": 0, "createdAt": 1, "ports": []])))
+            _ = m.terminals.session(for: .terminal(id))
+            return .terminal(id)
+        }
+        let ofA = drawer("trm_a", of: "a"), ofB = drawer("trm_b", of: "b"), ofC = drawer("trm_c", of: "c")
+        m.drawerOpen.insert("a")
+        m.close(a)
+        XCTAssertNil(m.terminals.existing(ofA))
+        XCTAssertNotNil(m.terminals.existing(ofB), "another thread's stays")
+        XCTAssertTrue(m.drawerOpen.contains("a"), "it is there again when the tab comes back")
+        m.open(a)
+        XCTAssertNotNil(m.terminalSession(ofA))
+        m.closeOtherTabs(b)
+        XCTAssertNil(m.terminals.existing(ofA))
+        XCTAssertNil(m.terminals.existing(ofC))
+        XCTAssertNotNil(m.terminals.existing(ofB))
+        m.close(b)
+    }
+
     func testCloseTabClosesThePaneInUse() {
         let m = model()
         m.setSplit(b)

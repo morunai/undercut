@@ -533,8 +533,18 @@ final class AppModel {
     func close(_ tab: TabID) {
         if case .file(let path) = tab, peekFile == path { peekFile = nil }
         tabs.close(tab)
-        if let target = tab.ptyTarget { terminals.close(target) }
+        closeTerminals(of: tab)
         focusSelectedTerminal()
+    }
+
+    /// A closed tab lets go of its terminal, a thread's also of the ones in its drawer: nobody sees them, and they
+    /// would stay attached and fed. tmux keeps them; opening the tab again attaches again.
+    private func closeTerminals(of tab: TabID) {
+        guard let target = tab.ptyTarget else { return }
+        terminals.close(target)
+        if case .thread(let id) = tab {
+            for t in store.terminals(forThread: id) { terminals.close(.terminal(t.id)) }
+        }
     }
 
     /// Back to the selected tab, from a landing page or the Inbox.
@@ -559,7 +569,7 @@ final class AppModel {
     }
 
     func closeOtherTabs(_ tab: TabID) {
-        for t in tabs.tabs where t != tab { if let target = t.ptyTarget { terminals.close(target) } }
+        for t in tabs.tabs where t != tab { closeTerminals(of: t) }
         tabs.closeOthers(tab)
         focusSelectedTerminal()
     }
@@ -1022,7 +1032,7 @@ final class AppModel {
             case .file: true
             }
         }
-        for t in before where !tabs.tabs.contains(t) { if let target = t.ptyTarget { terminals.close(target) } }
+        for t in before where !tabs.tabs.contains(t) { closeTerminals(of: t) }
     }
 
     private func persistTabs() {
