@@ -154,7 +154,7 @@ Every accepted decision and its owning module. "→" names the interface or file
 | Q6 | Unmanaged sessions shown, no phone permission cards | hooks/ (`UnmanagedSessions`, `Thread.unmanaged`), packages/hooks permission hook (exit 0 without thread id) |
 | Q7 | PreToolUse/PostToolUse matcher `Agent\|Task\|Bash`; tailer fills `toolUseId` for other tools | protocol `HOOK_REGISTRATIONS`; permissions/ + transcripts/ |
 | Q8 | `ThreadStatus` adds `exited`, `dormant`; `done` is user-set; Agent statuses enumerated; `pendingSessionId`, `tmuxPaneId`, `agentId`, `backgroundTaskId`, `parentAgentId` | protocol schemas; threads/ (`updateThread` `done`), hooks/ |
-| Q9 | Never force `--permission-mode`; show the mode | threads/launch.ts (C28), hooks/ (`permissionMode`) |
+| Q9 | Never force `--permission-mode`; show the mode; `--dangerously-skip-permissions` only by the user's setting | threads/launch.ts (C28), threads/claude-settings.ts, hooks/ (`permissionMode`) |
 | Q10 | `PromptRequest.asCommand`; without it a leading `/` gets a space; `!` per H5 baseline | threads/ (`sendPrompt`) |
 | Q11 | Dedicated `tmux -L ccx`, `ccx attach <thread>`, grouped view session per client | tmux/ (`DEFAULT_TMUX_SOCKET`), config/ (`CCX_TMUX_SOCKET` default `ccx`), cli/ (`attach`, `ssh-attach`) |
 | Q12 | Never auto-accept trust; one-click human action in the app | threads/ (`trustThread`, `POST /v1/threads/:id/trust`), apps |

@@ -10,6 +10,10 @@ struct SettingsView: View {
                 .frame(width: 640, height: 640)
                 .tabItem { Label("Terminal", systemImage: "terminal") }
                 .tag("terminal")
+            ClaudePane()
+                .frame(width: 640, height: 400)
+                .tabItem { Label("Claude", systemImage: "sparkle") }
+                .tag("claude")
             DevicesPane()
                 .frame(width: 640, height: 380)
                 .tabItem { Label("Devices", systemImage: "iphone.gen3") }

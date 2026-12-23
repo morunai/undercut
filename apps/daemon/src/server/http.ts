@@ -2,6 +2,7 @@ import { isAbsolute } from "node:path";
 import {
   BRANCH_LIMIT_MAX,
   BRANCH_PARAMS,
+  type ClaudeLaunchSettings,
   DELETE_BRANCH_TIP_PARAM,
   DELETE_CHOICE_PARAMS,
   DELETE_FORCE_PARAM,
@@ -135,6 +136,11 @@ export interface HttpDeps {
   jobSyncMs?: number;
   /** GET/POST /v1/threads/:id/size-control (PtyWsHandler). Absent → 501. */
   sizeControl?: Pick<PtyWsHandler, "sizeControl" | "giveSizeControl">;
+  /** GET/PUT /v1/settings/claude (threads/claude-settings.ts). Absent → 501. */
+  claudeSettings?: {
+    get(): ClaudeLaunchSettings;
+    set(next: ClaudeLaunchSettings): ClaudeLaunchSettings;
+  };
   /** GET/PUT /v1/settings/outside-sessions (install/outside.ts). Absent → 501. */
   outsideSessions?: {
     get(): Promise<OutsideSessionsSettings>;
@@ -534,6 +540,17 @@ export function createFetchHandler(deps: HttpDeps) {
       }
       const input = await body(req, "OutsideSessionsRequest");
       return json(await deps.outsideSessions.set(input.enabled));
+    })
+    .add("GET", ROUTES.claudeSettings.path, async () => {
+      if (!deps.claudeSettings) throw notImplemented("claude settings");
+      return json(deps.claudeSettings.get());
+    })
+    .add("PUT", ROUTES.setClaudeSettings.path, async ({ req, cred }) => {
+      if (!deps.claudeSettings) throw notImplemented("claude settings");
+      if (!local || cred.kind !== "main") {
+        throw new CcxError("forbidden", "only the Mac itself can change what Claude may do without asking");
+      }
+      return json(deps.claudeSettings.set(await body(req, "ClaudeLaunchSettings")));
     })
     .add("POST", ROUTES.takeoverThread.path, async ({ req }, { id }) => {
       if (!deps.takeover) throw notImplemented("take over");

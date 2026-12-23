@@ -1815,3 +1815,21 @@ question to its answer, which is the label of the chosen option, several joined 
 - A request answered in the terminal is now `cancelled` as soon as the transcript has the result of its call, for every
   tool. Before, only Bash and agents had that; an edit or a question stayed `pending` until Claude's next command or the
   end of its turn.
+
+## Permission prompts (capability `settings.claude`)
+
+`GET /v1/settings/claude` and `PUT /v1/settings/claude` read and replace how ccx starts Claude Code:
+
+```json
+{ "skipPermissions": true, "skipLastChecks": false }
+```
+
+- `skipPermissions`: `--dangerously-skip-permissions`. `skipLastChecks`: also
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`; without `skipPermissions` it is stored and answered as `false`.
+- `PUT` works only on the Mac itself with the main token (403 for a paired device and on the Tailscale listener).
+- Used from the next start of a thread's claude on: new threads, forks, resumes. Terminal threads are not changed.
+
+## Pasted prompts
+
+- The text of a `user` message no longer has the `<pasted_content id="…">` tags Claude Code puts around a paste of several
+  lines or a long one, and neither has a thread's title made from it.

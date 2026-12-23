@@ -1,5 +1,6 @@
 import type {
   AdoptRequest,
+  ClaudeLaunchSettings,
   CreateGroupRequest,
   CreateProjectRequest,
   CreateTerminalRequest,
@@ -46,6 +47,7 @@ export interface RequestBodies {
   PairingClaimRequest: PairingClaimRequest;
   PairingPollRequest: PairingPollRequest;
   AdoptRequest: AdoptRequest;
+  ClaudeLaunchSettings: ClaudeLaunchSettings;
   OutsideSessionsRequest: OutsideSessionsRequest;
   SizeControlRequest: SizeControlRequest;
   ScrollRequest: ScrollRequest;
@@ -117,6 +119,7 @@ export function warmValidators(): void {
     "PairingClaimRequest",
     "PairingPollRequest",
     "AdoptRequest",
+    "ClaudeLaunchSettings",
     "OutsideSessionsRequest",
     "SizeControlRequest",
     "ScrollRequest",

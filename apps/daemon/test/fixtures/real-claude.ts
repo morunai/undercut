@@ -141,7 +141,10 @@ export async function startRealClaude(claude: string, name: string, opts: { path
   );
   writeFileSync(
     join(config, "settings.json"),
-    JSON.stringify({ permissions: { defaultMode: "default", allow: ["Bash(sleep:*)", "Write"] } }),
+    JSON.stringify({
+      permissions: { defaultMode: "default", allow: ["Bash(sleep:*)", "Write"] },
+      skipDangerousModePermissionPrompt: true, // its warning was accepted before
+    }),
   );
 
   let daemon: ChildProcess | undefined;

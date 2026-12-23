@@ -55,6 +55,7 @@ import { ActivityMonitor } from "./threads/activity";
 import { createClaudeProbe } from "./threads/adopt";
 import { BranchTracker } from "./threads/branch-tracker";
 import { ThreadChangesReader } from "./threads/changes";
+import { ClaudeSettings } from "./threads/claude-settings";
 import { ElsewhereTracker } from "./threads/elsewhere";
 import { HistoryService } from "./threads/history";
 import { ModelList } from "./threads/models";
@@ -262,7 +263,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       }
       return launchContext();
     };
+    const claudeSettings = new ClaudeSettings(config.home, log);
     const launchContext = (): LaunchContext => ({
+      permissions: claudeSettings.get(),
       ...(terminal ? { terminal } : {}),
       claudeBin: config.claudeBin,
       daemonUrl: url,
@@ -606,6 +609,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       folderAccess: { list: () => folderAccess.list(), refresh: () => folderAccess.refresh() },
       ...(fullDiskAccess ? { fullDiskAccess: () => fullDiskAccess.current() } : {}),
       pairing,
+      claudeSettings,
       outsideSessions: new OutsideSessions({ home: env.HOME || homedir(), ccxHome: config.home, env }),
       files: remoteFiles,
       history: new HistoryService({ store, tmux }),

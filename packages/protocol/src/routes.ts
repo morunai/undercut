@@ -1,6 +1,7 @@
 import type {
   AdoptCheckResponse,
   AdoptRequest,
+  ClaudeLaunchSettings,
   CreateGroupRequest,
   CreateProjectRequest,
   CreateProjectResponse,
@@ -343,6 +344,9 @@ export const ROUTES = {
   /** "Outside-session integration": ccx's hooks in Claude Code's user settings (consent in the app's Settings). */
   outsideSessions: { method: "GET", path: "/v1/settings/outside-sessions" },
   setOutsideSessions: { method: "PUT", path: "/v1/settings/outside-sessions" },
+  /** How ccx starts Claude Code (permission prompts). Changed on the Mac itself only. */
+  claudeSettings: { method: "GET", path: "/v1/settings/claude" },
+  setClaudeSettings: { method: "PUT", path: "/v1/settings/claude" },
   /** Kill the outside claude running this thread's session (Thread.openElsewhere) and resume it in ccx. */
   takeoverThread: { method: "POST", path: "/v1/threads/:id/takeover" },
   prompt: { method: "POST", path: "/v1/threads/:id/prompt" },
@@ -458,6 +462,8 @@ export interface RouteBodies {
   adoptCheck: { request: undefined; response: AdoptCheckResponse };
   outsideSessions: { request: undefined; response: OutsideSessionsSettings };
   setOutsideSessions: { request: OutsideSessionsRequest; response: OutsideSessionsSettings };
+  claudeSettings: { request: undefined; response: ClaudeLaunchSettings };
+  setClaudeSettings: { request: ClaudeLaunchSettings; response: ClaudeLaunchSettings };
   takeoverThread: { request: TakeoverRequest; response: TakeoverResponse };
   prompt: { request: PromptRequest; response: PromptResponse };
   interruptThread: { request: undefined; response: OkResponse };

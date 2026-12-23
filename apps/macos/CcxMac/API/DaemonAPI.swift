@@ -122,6 +122,10 @@ protocol DaemonAPI: Sendable {
 
     /// `POST /v1/prerequisites`: check tmux / claude / git again now.
     func recheckPrerequisites() async throws -> PrerequisitesResponse
+    /// `GET /v1/settings/claude`
+    func claudeSettings() async throws -> ClaudeLaunchSettings
+    /// `PUT /v1/settings/claude`
+    func setClaudeSettings(_ settings: ClaudeLaunchSettings) async throws -> ClaudeLaunchSettings
     /// `GET /v1/settings/outside-sessions`
     func outsideSessions() async throws -> OutsideSessionsSettings
     /// `PUT /v1/settings/outside-sessions {enabled}`

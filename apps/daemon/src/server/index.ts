@@ -95,6 +95,8 @@ export interface ServerOptions {
   shells?: HttpDeps["shells"];
   /** Terminal history search and scrolling. */
   history?: HttpDeps["history"];
+  /** GET/PUT /v1/settings/claude. */
+  claudeSettings?: HttpDeps["claudeSettings"];
   /** GET/PUT /v1/settings/outside-sessions. */
   outsideSessions?: HttpDeps["outsideSessions"];
   /** GET /v1/fs/*, POST /v1/uploads (files/service.ts). */
@@ -162,6 +164,7 @@ export function startServer(opts: ServerOptions): RunningServer {
       ...(opts.folderAccess ? { folderAccess: opts.folderAccess } : {}),
       ...(opts.fullDiskAccess ? { fullDiskAccess: opts.fullDiskAccess } : {}),
       ...(opts.pairing ? { pairing: opts.pairing } : {}),
+      ...(opts.claudeSettings ? { claudeSettings: opts.claudeSettings } : {}),
       ...(opts.outsideSessions ? { outsideSessions: opts.outsideSessions } : {}),
       ...(opts.history ? { history: opts.history } : {}),
       ...(opts.files ? { files: opts.files } : {}),

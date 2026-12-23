@@ -4209,6 +4209,24 @@ export type OutsideSessionsRequest = {
 }
 
 /**
+ * GET/PUT /v1/settings/claude (capability `settings.claude`): how ccx starts Claude Code in
+ * its threads. Both are off by default. Changed on the Mac itself only, and used from the
+ * next start of a thread's claude on.
+ */
+export type ClaudeLaunchSettings = {
+    /**
+     * `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`: also what Claude Code still asks
+     * about then (dangerous rm commands, Claude in Chrome). Only with `skipPermissions`; false
+     * in the answer without it.
+     */
+    skipLastChecks: boolean;
+    /**
+     * `--dangerously-skip-permissions`: Claude does everything without asking.
+     */
+    skipPermissions: boolean;
+}
+
+/**
  * GET /v1/lanes[?threadId=&projectId=]. Lanes of workspace projects (ADR 0003), oldest
  * first.
  */

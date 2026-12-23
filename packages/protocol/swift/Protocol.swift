@@ -101,6 +101,7 @@
 //   let outsideSessionsChange = try? JSONDecoder().decode(OutsideSessionsChange.self, from: jsonData)
 //   let outsideSessionsSettings = try? JSONDecoder().decode(OutsideSessionsSettings.self, from: jsonData)
 //   let outsideSessionsRequest = try? JSONDecoder().decode(OutsideSessionsRequest.self, from: jsonData)
+//   let claudeLaunchSettings = try? JSONDecoder().decode(ClaudeLaunchSettings.self, from: jsonData)
 //   let listLanesResponse = try? JSONDecoder().decode(ListLanesResponse.self, from: jsonData)
 //   let dirEntry = try? JSONDecoder().decode(DirEntry.self, from: jsonData)
 //   let dirListResponse = try? JSONDecoder().decode(DirListResponse.self, from: jsonData)
@@ -4707,6 +4708,29 @@ public struct OutsideSessionsRequest: Codable {
 
     public init(enabled: Bool) {
         self.enabled = enabled
+    }
+}
+
+/// GET/PUT /v1/settings/claude (capability `settings.claude`): how ccx starts Claude Code in
+/// its threads. Both are off by default. Changed on the Mac itself only, and used from the
+/// next start of a thread's claude on.
+// MARK: - ClaudeLaunchSettings
+public struct ClaudeLaunchSettings: Codable {
+    /// `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`: also what Claude Code still asks
+    /// about then (dangerous rm commands, Claude in Chrome). Only with `skipPermissions`; false
+    /// in the answer without it.
+    public let skipLastChecks: Bool
+    /// `--dangerously-skip-permissions`: Claude does everything without asking.
+    public let skipPermissions: Bool
+
+    public enum CodingKeys: String, CodingKey {
+        case skipLastChecks = "skipLastChecks"
+        case skipPermissions = "skipPermissions"
+    }
+
+    public init(skipLastChecks: Bool, skipPermissions: Bool) {
+        self.skipLastChecks = skipLastChecks
+        self.skipPermissions = skipPermissions
     }
 }
 

@@ -105,6 +105,8 @@ const ALL: Array<[string, string, unknown?]> = [
   [ROUTES.adoptThread.method, routePath("adoptThread", { id: "thr_a" })],
   [ROUTES.adoptCheck.method, routePath("adoptCheck", { id: "thr_a" })],
   [ROUTES.outsideSessions.method, ROUTES.outsideSessions.path],
+  [ROUTES.claudeSettings.method, ROUTES.claudeSettings.path],
+  [ROUTES.setClaudeSettings.method, ROUTES.setClaudeSettings.path, { skipPermissions: true, skipLastChecks: false }],
   [ROUTES.setOutsideSessions.method, ROUTES.setOutsideSessions.path, { enabled: true }],
   [ROUTES.takeoverThread.method, routePath("takeoverThread", { id: "thr_a" })],
   [ROUTES.pty.method, routePath("pty", { id: "thr_a" })],
@@ -712,6 +714,43 @@ describe("listener classes (ADR 0002 D1, D14, D18)", () => {
       expect(res?.status).toBe(404);
     }
     expect((await hit("GET", ROUTES.state.path))?.status).toBe(200);
+  });
+
+  test("what Claude may do without asking is changed on the Mac itself only", async () => {
+    let held = { skipPermissions: false, skipLastChecks: false };
+    const make = (listener: "local" | "remote") =>
+      createFetchHandler({
+        token: TOKEN,
+        listener,
+        threads: new FakeThreadService(new InMemoryEventBus()),
+        hooks: new FakeHookIngest(),
+        health: { version: "x", startedAt: 0 },
+        claudeSettings: {
+          get: () => held,
+          set: (next) => {
+            held = next;
+            return held;
+          },
+        },
+      });
+    const put = async (listener: "local" | "remote", body: object) => {
+      const host = listener === "local" ? "127.0.0.1" : "100.64.0.5";
+      const res = await make(listener)(
+        new Request(`http://${host}:47800${ROUTES.setClaudeSettings.path}`, {
+          method: "PUT",
+          headers: { ...AUTH, host: `${host}:47800`, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        server,
+      );
+      return res?.status;
+    };
+    const on = { skipPermissions: true, skipLastChecks: false };
+    expect(await put("remote", on)).toBe(403);
+    expect(held.skipPermissions).toBe(false);
+    expect(await put("local", { skipPermissions: "yes" })).toBe(400);
+    expect(await put("local", on)).toBe(200);
+    expect(held).toEqual(on);
   });
 
   test("a long answer to another device is compressed when it can read that; short ones and loopback are not", async () => {

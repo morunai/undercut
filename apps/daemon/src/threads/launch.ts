@@ -6,10 +6,10 @@
  * itself is what survives `respawn-pane` (D27, tmux-io §3.1); `-e` alone does not. The token is never in argv
  * or env (S12): hooks and the MCP server read `$CCX_HOME/token`.
  *
- * C28 / Q9 / Q12: never `--permission-mode`, `--dangerously-skip-permissions`, `--allowedTools`, nor anything
- * that answers the trust dialog.
+ * C28 / Q9 / Q12: never `--permission-mode`, `--allowedTools`, nor anything that answers the trust dialog.
+ * `--dangerously-skip-permissions` only when the user turned it on for this Mac (threads/claude-settings.ts).
  */
-import { LAUNCH_HOOKS_ENV, type Thread } from "@ccx/protocol";
+import { type ClaudeLaunchSettings, LAUNCH_HOOKS_ENV, type Thread } from "@ccx/protocol";
 import { CcxError } from "../errors";
 import type { LaunchMode, LaunchSpec, Store } from "../interfaces";
 import { singleLine } from "../text";
@@ -44,6 +44,8 @@ export interface LaunchContext {
   scrubEnv?: Readonly<Record<string, string | undefined>>;
   /** `env` binary used for the wrapper. Default /usr/bin/env. */
   envBin?: string;
+  /** What the user lets Claude do without asking. Omitted → it asks. */
+  permissions?: ClaudeLaunchSettings;
   /** `terminal` threads: the claude shim and shell wrapper files (threads/terminal.ts ensureTerminalFiles). */
   terminal?: TerminalPaths;
   /** `terminal` threads: the login shell. Default $SHELL, else /bin/zsh. */
@@ -80,8 +82,12 @@ export function launchEnv(ctx: LaunchContext, threadId: string): Record<string, 
  */
 export const MAX_LAUNCH_PROMPT_BYTES = 8 * 1024;
 
-/** Flags ccx must never pass (ADR 0002 C28, Q9). */
-export const FORBIDDEN_CLAUDE_FLAGS = ["--dangerously-skip-permissions", "--permission-mode", "--allowedTools"];
+/** The user's setting only, never a client's or Claude's wish. */
+export const SKIP_PERMISSIONS_FLAG = "--dangerously-skip-permissions";
+export const SKIP_LAST_CHECKS_ENV = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS";
+
+/** Flags ccx must never pass by itself (ADR 0002 C28, Q9). */
+export const FORBIDDEN_CLAUDE_FLAGS = [SKIP_PERMISSIONS_FLAG, "--permission-mode", "--allowedTools"];
 
 /** Session ids passed to `--resume` / `--session-id`: Claude Code UUIDs (or test ids), never an option. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -103,9 +109,10 @@ export function launchArgs(
   claudeBin: string,
   mode: LaunchMode,
   rawPrompt?: string,
-  opts: LaunchOptions & { mcpConfig?: string; settingsPath?: string } = {},
+  opts: LaunchOptions & { mcpConfig?: string; settingsPath?: string; skipPermissions?: boolean } = {},
 ): string[] {
   const argv = [claudeBin];
+  if (opts.skipPermissions) argv.push(SKIP_PERMISSIONS_FLAG);
   if (opts.mcpConfig) argv.push("--mcp-config", opts.mcpConfig);
   if (opts.settingsPath) argv.push("--settings", opts.settingsPath);
   if (mode.kind === "resume") argv.push("--resume", checkSessionId(mode.sessionId));
@@ -175,8 +182,11 @@ export function buildLaunch(
   opts: LaunchOptions = {},
 ): LaunchSpec {
   const env = launchEnv(ctx, thread.id);
+  const skipPermissions = ctx.permissions?.skipPermissions === true;
+  if (skipPermissions && ctx.permissions?.skipLastChecks) env[SKIP_LAST_CHECKS_ENV] = "1";
   const claude = launchArgs(ctx.claudeBin, mode, prompt, {
     ...opts,
+    skipPermissions,
     ...(ctx.mcpConfig ? { mcpConfig: ctx.mcpConfig } : {}),
     ...(ctx.settingsPath ? { settingsPath: ctx.settingsPath } : {}),
   });

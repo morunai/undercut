@@ -14,7 +14,7 @@ with the answers below. Where this file and an ADR differ, this file wins.
 | Agent row close (Q3) | Close on `<task-notification>` terminal status / `PostToolUse status:"completed"`; `SubagentStop` only refreshes. |
 | needs_input + push (Q4) | Driven by `PermissionRequest`; `Notification` is a backup signal. |
 | Unmanaged sessions (Q6) | Shown in the app (principle 4) but get no phone permission cards in v1. |
-| Permission mode (Q9) | ccx never forces `--permission-mode`; the UI shows the current mode. |
+| Permission mode (Q9) | ccx never forces `--permission-mode`; the UI shows the current mode. Since 2026-12-23 the user can turn on `--dangerously-skip-permissions` for the threads ccx starts (Settings → Claude, off by default, local listener and main token only). |
 | Trust dialog (Q12, S7) | Never auto-accepted; surfaced in the app as a one-click human action. |
 
 SPEC.md amendments implied by these decisions are tracked in the M2 PR (SPEC §4.3 wording, §4.2 hook table, M6 fallback wording).

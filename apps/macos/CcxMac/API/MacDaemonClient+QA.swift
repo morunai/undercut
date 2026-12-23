@@ -104,6 +104,16 @@ extension MacDaemonClient {
         try decode(PrerequisitesResponse.self, try await send("POST", "v1/prerequisites"))
     }
 
+    func claudeSettings() async throws -> ClaudeLaunchSettings {
+        try decode(ClaudeLaunchSettings.self, try await send("GET", "v1/settings/claude"))
+    }
+
+    func setClaudeSettings(_ settings: ClaudeLaunchSettings) async throws -> ClaudeLaunchSettings {
+        try decode(ClaudeLaunchSettings.self, try await send("PUT", "v1/settings/claude", body: [
+            "skipPermissions": settings.skipPermissions, "skipLastChecks": settings.skipLastChecks,
+        ]))
+    }
+
     func outsideSessions() async throws -> OutsideSessionsSettings {
         try decode(OutsideSessionsSettings.self, try await send("GET", "v1/settings/outside-sessions"))
     }

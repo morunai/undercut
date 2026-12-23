@@ -72,6 +72,93 @@ struct DevicesPane: View {
     }
 }
 
+/// Settings › Claude: what Claude Code may do without asking when Undercut starts it. Each step is confirmed on the way up.
+struct ClaudePane: View {
+    @Environment(AppModel.self) private var model
+    @State private var settings: ClaudeLaunchSettings?
+    @State private var problem: String?
+    @State private var confirming: Step?
+    @State private var busy = false
+
+    private enum Step { case permissions, lastChecks }
+
+    var body: some View {
+        let supported = model.daemon.supports("settings.claude")
+        Form {
+            Section {
+                Toggle(isOn: Binding(get: { settings?.skipPermissions ?? false }, set: { on in
+                    if on { confirming = .permissions } else { save(false, false) }
+                })) {
+                    label("Skip permission prompts",
+                          "Claude edits files and runs commands without asking you first.", "--dangerously-skip-permissions")
+                }
+                .accessibilityIdentifier("settings.skipPermissions")
+                Toggle(isOn: Binding(get: { settings?.skipLastChecks ?? false }, set: { on in
+                    if on { confirming = .lastChecks } else { save(true, false) }
+                })) {
+                    label("Also skip the last safety checks",
+                          "Commands like rm -rf on important folders, and Claude in Chrome on any site, run without asking too.",
+                          "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1")
+                }
+                .disabled(settings?.skipPermissions != true)
+                .accessibilityIdentifier("settings.skipLastChecks")
+                if !supported { Text("Update the background service to change this.").font(.system(size: 11.5)).foregroundStyle(.orange) }
+                if let problem { Text(problem).font(.system(size: 11.5)).foregroundStyle(.orange) }
+            } header: {
+                Text("Permissions")
+            } footer: {
+                Text("For threads \(Brand.name) starts on this Mac, also from your iPhone. Threads already running keep what they started with until Claude is started again. A claude you type in a terminal is not changed.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            .disabled(!supported || settings == nil || busy)
+        }
+        .formStyle(.grouped)
+        .task { await load() }
+        .confirmationDialog(confirming == .lastChecks ? "Skip the last safety checks too?" : "Let Claude work without asking?",
+                            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                            presenting: confirming) { step in
+            Button("Turn On", role: .destructive) { save(true, step == .lastChecks) }
+            Button("Cancel", role: .cancel) {}
+        } message: { step in
+            Text(step == .lastChecks
+                 ? "Nothing stands between a mistake and your files then. Keep a backup of what matters."
+                 : "Claude can change and delete files and run any command as you. Text it reads on the web or in a repository can mislead it. The first time, Claude Code asks you to accept this in the terminal.")
+        }
+    }
+
+    private func label(_ title: String, _ detail: String, _ technical: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 13))
+            Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary)
+            Text(technical).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.tertiary).textSelection(.enabled)
+        }
+    }
+
+    private func load() async {
+        guard model.daemon.supports("settings.claude") else { return }
+        do {
+            settings = try await model.api.claudeSettings()
+            problem = nil
+        } catch {
+            problem = ErrorText.humanize(error).sentence
+        }
+    }
+
+    private func save(_ skipPermissions: Bool, _ skipLastChecks: Bool) {
+        busy = true
+        Task {
+            do {
+                settings = try await model.api.setClaudeSettings(ClaudeLaunchSettings(skipLastChecks: skipLastChecks,
+                                                                                      skipPermissions: skipPermissions))
+                problem = nil
+            } catch {
+                problem = ErrorText.humanize(error).sentence
+            }
+            busy = false
+        }
+    }
+}
+
 /// Settings › Outside Sessions (Q2b): ccx's hooks in Claude Code's user settings, with explicit consent showing
 /// exactly what changes.
 struct IntegrationPane: View {

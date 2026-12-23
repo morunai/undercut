@@ -194,6 +194,14 @@ final class FakeAPI: DaemonAPI, @unchecked Sendable {
         guard let outside else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
         return outside
     }
+    var claude = ClaudeLaunchSettings(skipLastChecks: false, skipPermissions: false)
+    func claudeSettings() async throws -> ClaudeLaunchSettings { claude }
+    func setClaudeSettings(_ settings: ClaudeLaunchSettings) async throws -> ClaudeLaunchSettings {
+        try record("setClaudeSettings \(settings.skipPermissions) \(settings.skipLastChecks)")
+        claude = settings
+        return claude
+    }
+
     func setOutsideSessions(enabled: Bool) async throws -> OutsideSessionsSettings {
         try record("setOutsideSessions \(enabled)")
         guard let outside else { throw DaemonClientError.http(status: 404, code: nil, message: nil) }
