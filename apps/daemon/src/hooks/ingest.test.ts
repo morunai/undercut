@@ -873,6 +873,17 @@ describe("live text (MessageDisplay)", () => {
     expect(thread()).toEqual(before);
   });
 
+  test("a reply is sent whole to a client that connects only while its turn is on", async () => {
+    await hook("SessionStart", { source: "startup", cwd: "/repos/prj_a/wt-a" });
+    await hook("UserPromptSubmit", { prompt: "hi" });
+    await hook("MessageDisplay", { ...line, final: false });
+    expect(ingest.liveReplies().map((p) => [p.messageId, p.text, p.whole])).toEqual([["m1", "Hi\n", true]]);
+    // Interrupted: no Stop comes.
+    store.updateThread("thr_a", { status: "idle" });
+    expect(ingest.liveReplies()).toEqual([]);
+    ingest.close();
+  });
+
   test("of a session nobody knows is dropped, and adopts no thread", async () => {
     await hook("MessageDisplay", line);
     await unmanagedHook("MessageDisplay", { ...line, cwd: "/elsewhere" });

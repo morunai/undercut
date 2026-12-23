@@ -280,7 +280,11 @@ export class DaemonHookIngest implements HookIngest {
   }
 
   liveReplies(): EventPayload<"transcript.partial">[] {
-    return this.liveText.whole();
+    // A reply cut off (interrupt, API error, crash) gets no Stop: only a turn still on is writing.
+    return this.liveText.whole().filter((p) => {
+      const status = this.deps.store.getThread(p.threadId)?.status;
+      return status === "working" || status === "needs_input";
+    });
   }
 
   /** Shutdown: samples still held go to the store. */

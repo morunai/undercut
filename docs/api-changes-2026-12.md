@@ -1357,8 +1357,8 @@ the main agent's text on the way there:
 
 - `part` counts from 0 for each message. Append `text` only when `part` is the next one; after a gap show nothing and
   wait for the finished message.
-- When you connect halfway, the events socket sends you the reply so far once, with `whole: true`: `text` is all of
-  parts 0 to `part`. Replace what you hold with it; the next part is `part` + 1. Older apps drop it as a gap.
+- When you connect halfway through a turn (thread `working` or `needs_input`), the events socket sends you the reply
+  so far once, with `whole: true`: `text` is all of parts 0 to `part`. Replace what you hold with it; the next part is `part` + 1. Older apps drop it as a gap.
 - The finished message still arrives as `transcript.appended` and is the truth. Its `uuid` is unrelated to
   `messageId`: replace the live text when an `assistant_text` starts with it. Either can arrive first.
 - A turn that ends without `final: true` was interrupted: drop the live text.
