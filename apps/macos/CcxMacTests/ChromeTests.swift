@@ -59,6 +59,21 @@ final class ChromeTests: XCTestCase {
         XCTAssertFalse(TextEditing.deleteToLineStart(in: nil))
     }
 
+    func testCommandDeleteInATerminalClearsTheLineInsteadOfDeletingTheThread() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let terminal = CcxTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        let sink = TerminalInputTests.Sink()
+        terminal.terminalDelegate = sink
+        window.contentView?.addSubview(terminal)
+        XCTAssertTrue(window.makeFirstResponder(terminal))
+        XCTAssertTrue(TextEditing.deleteToLineStart(in: window))
+        XCTAssertEqual(sink.sent, [0x15], "⌃U")
+        window.makeFirstResponder(nil)
+        XCTAssertFalse(TextEditing.deleteToLineStart(in: window))
+        XCTAssertEqual(sink.sent, [0x15])
+    }
+
     func testThreadCommandsDoNotReachTheMainWindowBehindSettings() {
         let main = model(FakeAPI()), other = model(FakeAPI())
         let window = NSWindow(), settings = NSWindow()
